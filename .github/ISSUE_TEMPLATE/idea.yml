@@ -1,0 +1,18 @@
+name: Idea
+description: Suggest a new rule, template, script or skill, or a change to one
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+      description: What you would like the kit to do, and any other ways you considered.
+    validations:
+      required: true

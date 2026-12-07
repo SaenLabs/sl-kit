@@ -2,10 +2,21 @@
 
 Thank you for helping. Bug reports, ideas and pull requests are all welcome.
 
+## How to contribute
+
+1. Fork the repo on GitHub and create a branch from `main`.
+2. Make the change, then run `npm test` and `npm run check:public-safe`.
+3. Open a pull request to `main` and fill in the template.
+4. CI runs after a maintainer approves the run. The `ci-ok` check must be green before the maintainer merges.
+
+The steps are in full under "Making a change" below.
+
 ## Before you start
 
 - For a bug or an idea, open an issue first using one of the templates. For a small fix, a pull request on its own
   is fine.
+- If you use the kit in your own repo and have a suggestion, use the "Kit suggestion from an adopter" form. Give
+  numbers only, and nothing from a private repo.
 - Never report a security problem in a public issue. See [SECURITY.md](SECURITY.md).
 
 ## Where the files live
