@@ -1,0 +1,4 @@
+The stand-in private name is added by the test, in a names file (PUBLIC_SAFE_NAMES_FILE).
+See the Zebra Fox{{}} Product repo.
+const client = new ZebraFox{{}}Product();
+cd zebra-fox-product{{}}/frontend

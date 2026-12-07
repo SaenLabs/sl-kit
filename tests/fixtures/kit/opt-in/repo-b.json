@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "layers": ["core", "checkpoint", "skills"],
+  "integrationBranch": "feat/{NN}-{slug}",
+  "worktreeRoot": "../repo-b-wt",
+  "commands": {
+    "verifyCommit": "cd app && npm run type-check && npm run check:structure",
+    "verifyPr": "cd app && npm run type-check && npm run lint && node scripts/verify-test-run.mjs",
+    "worktreeSetup": "npm ci && bash app/scripts/local-database.sh init"
+  },
+  "productRules": "CLAUDE.md",
+  "productConstitution": "CONSTITUTION.md",
+  "storyProductSections": "docs/epics/_story-product-sections.md"
+}

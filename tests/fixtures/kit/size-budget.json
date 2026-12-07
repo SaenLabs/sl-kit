@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 1,
+  "margin": { "percent": 5, "minLines": 20, "minBytes": 1024, "why": "A one-paragraph fix lands without a fixture change and a new feature does not; the minimums keep small files, such as the 33-line retro template, workable. A file more than the margin under its record fails until the record is lowered, so headroom never piles up." },
+  "newFile": {
+    ".mjs": { "lines": 500, "bytes": 40960, "why": "The strictest code-file limit known in an adopting repo (500 lines and 40 KB), so a new script never needs an exclusion there." },
+    ".md": { "lines": 350, "bytes": 30720, "why": "The largest skill added in kit 1.4.0 (sl-fast-checks) is 287 lines and 17,032 bytes; 350 lines and 30 KB stay well under a 50 KB docs limit." }
+  },
+  "files": {
+    "core/docs/WORKFLOW.md": [
+      { "lines": 552, "bytes": 44008, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 658, "bytes": 53734, "reason": "grown in kit 1.5.0 by 101.2 and 101.18; the size on the batch 2 base e4bc4f8" },
+      { "lines": 682, "bytes": 55645, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 683, "bytes": 55756, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
+      { "lines": 242, "bytes": 17543, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/epics/EPIC-BLUEPRINT.md": [
+      { "lines": 285, "bytes": 13871, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 297, "bytes": 15292, "reason": "grown in kit 1.5.0 by 101.2 and 101.18; the size on the batch 2 base e4bc4f8" },
+      { "lines": 298, "bytes": 15529, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 302, "bytes": 15749, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/epics/_story-template.md": [
+      { "lines": 198, "bytes": 9414, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 212, "bytes": 9989, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
+      { "lines": 216, "bytes": 10250, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 217, "bytes": 10508, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/epics/_batches-template.md": [
+      { "lines": 70, "bytes": 4738, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 74, "bytes": 5152, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
+      { "lines": 75, "bytes": 5238, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 76, "bytes": 5445, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/epics/_retro-template.md": [
+      { "lines": 33, "bytes": 1912, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 43, "bytes": 2381, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" }
+    ],
+    "core/docs/process/RULES.md": [
+      { "lines": 120, "bytes": 8372, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 153, "bytes": 11317, "reason": "grown in kit 1.5.0 by 101.2 and 101.18; the size on the batch 2 base e4bc4f8" },
+      { "lines": 161, "bytes": 12167, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 169, "bytes": 12949, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
+      { "lines": 170, "bytes": 13107, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/process/CONSTITUTION-CORE.md": [
+      { "lines": 182, "bytes": 9435, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 185, "bytes": 9799, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
+      { "lines": 186, "bytes": 9882, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/process-kit-check.mjs": [
+      { "lines": 304, "bytes": 11590, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 350, "bytes": 14467, "reason": "grown in kit 1.5.0 by 101.7; the size on the batch 2 base e4bc4f8" },
+      { "lines": 385, "bytes": 16474, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 407, "bytes": 18063, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" }
+    ],
+    "core/.saen/read-process.mjs": [
+      { "lines": 94, "bytes": 2994, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+    ],
+    "core/.saen/collision-check.mjs": [
+      { "lines": 364, "bytes": 16540, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 476, "bytes": 21935, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/.saen/opt-in.mjs": [
+      { "lines": 675, "bytes": 36396, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 1046, "bytes": 57194, "reason": "grown in kit 1.5.0 by 101.1; the size on the batch 2 base e4bc4f8" },
+      { "lines": 1047, "bytes": 57288, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 1048, "bytes": 57404, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
+      { "lines": 1073, "bytes": 58895, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 1116, "bytes": 61849, "reason": "grown in kit 1.7.0 by 104.5: the broker group and the two database hooks" }
+    ],
+    "core/.saen/run-ledger.mjs": [
+      { "lines": 1391, "bytes": 70474, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 1548, "bytes": 79667, "reason": "grown in kit 1.7.0 by 104.5: db-up, the down hook and the containers at finish" },
+      { "lines": 1595, "bytes": 82494, "reason": "grown in kit 1.7.0 by 104.8: the container steps wait for docker to be quiet" }
+    ],
+    "core/.saen/full-check.mjs": [
+      { "lines": 975, "bytes": 45870, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 992, "bytes": 46804, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 1036, "bytes": 50495, "reason": "grown in kit 1.7.0 by 104.4: its final lease, queued runs (R11) and stop reading again" },
+      { "lines": 1051, "bytes": 52047, "reason": "grown in kit 1.7.0 by R13: a full check inside a live lease runs within it" }
+    ],
+    "core/.saen/fix-lane-check.mjs": [
+      { "lines": 544, "bytes": 28471, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 545, "bytes": 28493, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/.saen/local-gate.mjs": [
+      { "lines": 980, "bytes": 48232, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 1091, "bytes": 55081, "reason": "grown in kit 1.5.0 by 101.4; the size on the batch 2 base e4bc4f8" },
+      { "lines": 1143, "bytes": 57762, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/.saen/rerun.mjs": [
+      { "lines": 389, "bytes": 19234, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+    ],
+    "core/.saen/known-failures.mjs": [
+      { "lines": 520, "bytes": 29350, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+    ],
+    "core/.saen/turn.mjs": [
+      { "lines": 622, "bytes": 29191, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 642, "bytes": 30216, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "checkpoint/.claude/skills/sl-sync-it/SKILL.md": [
+      { "lines": 307, "bytes": 14525, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 354, "bytes": 17795, "reason": "grown in kit 1.5.0 by 101.17; the size on the batch 2 base e4bc4f8" },
+      { "lines": 355, "bytes": 17964, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "skills/.claude/skills/sl-epic-new/SKILL.md": [
+      { "lines": 391, "bytes": 21340, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 438, "bytes": 24260, "reason": "grown in kit 1.5.0 by 101.18; the size on the batch 2 base e4bc4f8" },
+      { "lines": 442, "bytes": 24757, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 443, "bytes": 24898, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "skills/.claude/skills/sl-epic-review/SKILL.md": [
+      { "lines": 631, "bytes": 43763, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 676, "bytes": 46899, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" },
+      { "lines": 677, "bytes": 46992, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "skills/.claude/skills/sl-fast-checks/SKILL.md": [
+      { "lines": 287, "bytes": 17032, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 288, "bytes": 17227, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
+      { "lines": 319, "bytes": 19843, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
+      { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" }
+    ],
+    "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
+      { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 328, "bytes": 21005, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" }
+    ],
+    "skills/.claude/skills/sl-next/SKILL.md": [
+      { "lines": 174, "bytes": 8916, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+    ],
+    "skills/.claude/skills/sl-pr-review/SKILL.md": [
+      { "lines": 480, "bytes": 35767, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 527, "bytes": 39053, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" }
+    ],
+    "skills/.claude/skills/sl-verify-story/SKILL.md": [
+      { "lines": 327, "bytes": 21872, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 327, "bytes": 21931, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "guard/.saen/command-guard.mjs": [
+      { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+    ],
+    "core/docs/epics/_brief-template.md": [
+      { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },
+      { "lines": 75, "bytes": 2875, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/docs/epics/_handoff-template.md": [
+      { "lines": 52, "bytes": 1727, "reason": "added in kit 1.5.0 by 101.17; the size at the batch 2 merge" },
+      { "lines": 54, "bytes": 1903, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "core/docs/epics/_release-report-template.md": [
+      { "lines": 77, "bytes": 2993, "reason": "added in kit 1.5.0 by 101.13; the size at the batch 2 merge" },
+      { "lines": 80, "bytes": 3307, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/checks-ran.mjs": [
+      { "lines": 438, "bytes": 22794, "reason": "added in kit 1.5.0 by 101.3; the size at the batch 2 merge" },
+      { "lines": 480, "bytes": 25554, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/judge-check.mjs": [
+      { "lines": 432, "bytes": 22319, "reason": "added in kit 1.5.0 by 101.4; the size at the batch 2 merge" },
+      { "lines": 441, "bytes": 23286, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 441, "bytes": 23279, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" }
+    ],
+    "core/.saen/frozen-tests.mjs": [
+      { "lines": 691, "bytes": 31328, "reason": "added in kit 1.5.0 by 101.6; the size at the batch 2 merge" },
+      { "lines": 697, "bytes": 32112, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/quality-floor.mjs": [
+      { "lines": 162, "bytes": 8160, "reason": "added in kit 1.5.0 by 101.7; the size at the batch 2 merge" },
+      { "lines": 233, "bytes": 12215, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/ratchet.mjs": [
+      { "lines": 291, "bytes": 14086, "reason": "added in kit 1.5.0 by 101.7; the size at the batch 2 merge" }
+    ],
+    "core/.saen/deps-gate.mjs": [
+      { "lines": 498, "bytes": 32674, "reason": "added in kit 1.5.0 by 101.8; the size at the batch 2 merge" },
+      { "lines": 577, "bytes": 39618, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 589, "bytes": 40182, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" }
+    ],
+    "core/.saen/nightly.mjs": [
+      { "lines": 499, "bytes": 30109, "reason": "added in kit 1.5.0 by 101.9; the size at the batch 2 merge" },
+      { "lines": 500, "bytes": 30732, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "core/.saen/release-report.mjs": [
+      { "lines": 1246, "bytes": 60999, "reason": "added in kit 1.5.0 by 101.13; the size at the batch 2 merge" },
+      { "lines": 1284, "bytes": 63412, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 1284, "bytes": 63415, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" }
+    ],
+    "skills/.claude/skills/sl-quality/SKILL.md": [
+      { "lines": 223, "bytes": 21185, "reason": "added in kit 1.5.0 by 101.11; the size at the batch 2 merge" },
+      { "lines": 235, "bytes": 22049, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+    ],
+    "guard/.saen/agent-lock.mjs": [
+      { "lines": 1465, "bytes": 63955, "reason": "added in kit 1.5.0 by 101.5; the size at the batch 2 merge" },
+      { "lines": 1777, "bytes": 79665, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 2041, "bytes": 93093, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
+      { "lines": 2205, "bytes": 101599, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+    ],
+    "guard/.saen/session-guard.mjs": [
+      { "lines": 488, "bytes": 22855, "reason": "added in kit 1.5.0 by 101.17; the size at the batch 2 merge" },
+      { "lines": 517, "bytes": 25061, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 520, "bytes": 25248, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 707, "bytes": 35256, "reason": "grown in kit 1.7.0 by 104.12: the status ping on Stop" }
+    ],
+    "core/.saen/workers.mjs": [
+      { "lines": 352, "bytes": 17069, "reason": "added in kit 1.6.0 (102.4); the size at the batch 2 merge" },
+      { "lines": 371, "bytes": 19809, "reason": "grown in kit 1.7.0 by 104.4: may-start asks the broker" }
+    ],
+    "core/.saen/affected-tests.mjs": [
+      { "lines": 785, "bytes": 35914, "reason": "added in kit 1.6.0 (102.2); the size at the batch 2 merge" }
+    ],
+    "core/docs/workflow/settings.md": [
+      { "lines": 37, "bytes": 5131, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
+      { "lines": 42, "bytes": 6299, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" }
+    ],
+    "core/docs/workflow/plan.md": [
+      { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" }
+    ],
+    "core/docs/workflow/build.md": [
+      { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
+      { "lines": 210, "bytes": 16004, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
+      { "lines": 223, "bytes": 17159, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
+      { "lines": 239, "bytes": 18611, "reason": "changed in kit 1.7.0 (104.10: the texts for companion files, the scope check at READY and the light push); the size at the story's tip" }
+    ],
+    "core/docs/workflow/finish-and-release.md": [
+      { "lines": 163, "bytes": 12384, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
+      { "lines": 180, "bytes": 13892, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" }
+    ],
+    "core/docs/workflow/bug-path.md": [
+      { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" }
+    ],
+    "core/.saen/parallel-suite.mjs": [
+      { "lines": 363, "bytes": 17464, "reason": "added in kit 1.6.0 (102.3); the size at the batch 2 merge" },
+      { "lines": 395, "bytes": 19335, "reason": "grown in kit 1.7.0 by 104.4: groups sized from its lease" }
+    ]
+  }
+}

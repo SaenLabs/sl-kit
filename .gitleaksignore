@@ -1,0 +1,8 @@
+# tests/kit/process-kit-command-guard.test.mjs, commit 1a59af9: the fake marker "sk-MARKER-7f3a" in the agent-lock test that proves a secret is never printed. The value is made up and opens nothing.
+1a59af99272b060f18a7079d1038aa30edfb8b60:tests/kit/process-kit-command-guard.test.mjs:generic-api-key:1818
+# tests/kit/process-kit-command-guard.test.mjs, commit 1a59af9: the same fake marker "sk-MARKER-7f3a" in the second test that proves a secret is never printed.
+1a59af99272b060f18a7079d1038aa30edfb8b60:tests/kit/process-kit-command-guard.test.mjs:generic-api-key:1835
+# tests/kit/process-kit-command-guard.test.mjs, commit 9f93f47 (on local branches only, read by `gitleaks git .`): the same fake marker "sk-MARKER-7f3a" in the agent-lock test that proves a secret is never printed.
+9f93f4792aefdaf371c029664b0de7e00ec941e0:tests/kit/process-kit-command-guard.test.mjs:generic-api-key:1815
+# tests/kit/process-kit-command-guard.test.mjs, commit 9f93f47 (on local branches only, read by `gitleaks git .`): the same fake marker "sk-MARKER-7f3a" in the second test that proves a secret is never printed.
+9f93f4792aefdaf371c029664b0de7e00ec941e0:tests/kit/process-kit-command-guard.test.mjs:generic-api-key:1832

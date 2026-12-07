@@ -1,0 +1,206 @@
+// broker-names.mjs: the named resources and the quiet window of broker.mjs.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins and
+// starts nothing itself. Importing it runs nothing; the system argument of each function is for tests.
+//
+//   node .saen/broker.mjs run ... [--needs <name>[,<name>]] [--quiet <name>[,<name>]] [--changes <name>[,<name>]] -- <command>
+//   --needs    the run holds each name alone: while its lease lives, no other lease needs that name (a stack, a port)
+//   --quiet    the run keeps the name still (docker: no container or network changes): quiet runs of a name share it,
+//              and a quiet run does not start while a run that --changes the name is live
+//   --changes  the run changes the name: it does not start while a quiet run of that name is live
+// A name is 1 to 32 of a-z, 0-9 and -, at most 8 names a run, none both --quiet and --changes. The names of --needs
+// and those of --quiet and --changes are apart: `--needs docker` and `--quiet docker` never meet. A lease that names
+// any records all three lists (`needs`, `quiet`, `changes`, each sorted, without repeats) and they are free when the
+// lease is: it ends, is released, or its process is gone. The broker checks and takes all of a run's names in the
+// one lease it writes under leases/.lock, so two runs never each hold a part of what the other needs (no deadlock).
+// The queue stays class, then arrival; a run that a name blocks is passed over, so a run that does not name it starts
+// as before, and once the name is free the first run in the queue that names it takes it. Inside a lease (SAEN_LEASE)
+// a run's names must be held by that lease; otherwise it exits 2 (the outer run passes them).
+//
+// FOR THE OTHER KIT SCRIPTS.
+//   parseNames(args)          args { needs, quiet, changes }, each a comma list, a list or undefined: {} when none,
+//                             else { needs, quiet, changes }. Throws an Error whose message may be printed
+//   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
+//                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
+//                             `waits for <name>[ to be quiet] (held by <class> '<what>')`
+//   waitQuiet(name, system)   a promise that resolves once no live lease is quiet on name: at once when none is,
+//                             otherwise within POLL_MS of the last one's end. For the kit's own container steps
+//                             (a system.ledger of { SYSTEM, openState, identity } is used in place of ./run-ledger.mjs)
+//   outerMissing(id, names, system)  a promise of the first name the lease `id` does not hold (`--needs stack`), or null
+//   watchQuiet(lease, system) when the lease is quiet on docker and ./broker-watch.mjs is there, its watchDocker(lease,
+//                             system); a promise of { stop() } in any case. A watch that cannot start says so once
+//   statusOf(leases, system)  a promise of the status lines: `names: <n>`, a line per held name, then those of
+//                             broker-watch.mjs's statusLines when it is there
+//   withLock(dir, me, system, alive, work)  broker.mjs's lock: runs work() (synchronous) holding <dir>/.lock (O_EXCL,
+//                             O_NOFOLLOW, 0600, naming me { pid, bootId, start }) and returns what it returns. A lock
+//                             whose holder is gone (alive(holder) false) is taken over at once; one that cannot be
+//                             read once it is older than LOCK_STALE_MS (10 s); one of a live holder once older than
+//                             LIVE_STALE_MS (60 s), with one line (a stopped holder never blocks every run for good)
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, existsSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { join } from 'node:path'
+
+const NAME = /^[a-z0-9-]{1,32}$/
+const KINDS = ['needs', 'quiet', 'changes']
+const MAX_NAMES = 8
+const POLL_MS = 500
+const LOCK_POLL_MS = 25
+const LOCK_STALE_MS = 10_000 // a lock that cannot be read (empty, half written): by the file's age
+const LIVE_STALE_MS = 60_000 // a live holder: broker-caps.mjs makes at most one 10 s systemctl call under the lock
+const LEASE_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
+const WATCH = new URL('./broker-watch.mjs', import.meta.url)
+// what blocks a run's name: [its list, the list of another live lease that blocks it, the words after the name]
+const BLOCKS = [['needs', 'needs', ''], ['changes', 'quiet', ' to be quiet'], ['quiet', 'changes', '']]
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)
+
+/**
+ * What this file needs beside a broker or run-ledger system: run-ledger.mjs imports this file (story 104.8), so its
+ * SYSTEM is read when a function runs, never as this file loads.
+ */
+export const SYSTEM = Object.freeze({
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+  /** broker-watch.mjs (story 104.8) when it is there, else null. */
+  loadWatch: () => (existsSync(WATCH) ? import(WATCH.href) : null),
+})
+
+/** An entry's list of one kind: only names of the right shape (a broken lease file names nothing). */
+const listOf = (entry, kind) => (Array.isArray(entry?.[kind]) ? entry[kind].filter((name) => typeof name === 'string' && NAME.test(name)) : [])
+
+/** The names a run asks for. See the top of this file. */
+export function parseNames(args) {
+  if (args === null || typeof args !== 'object') throw new Error('the names must be given as { needs, quiet, changes }')
+  const lists = {}
+  for (const kind of KINDS) {
+    const given = args[kind] ?? []
+    const parts = typeof given === 'string' ? given.split(',') : given
+    if (!Array.isArray(parts) || !parts.every((name) => typeof name === 'string' && NAME.test(name))) {
+      throw new Error(`--${kind}: a name is 1 to 32 of a-z, 0-9 and -, several apart by commas`)
+    }
+    lists[kind] = [...new Set(parts)].sort()
+  }
+  if (KINDS.reduce((total, kind) => total + lists[kind].length, 0) > MAX_NAMES) throw new Error(`at most ${MAX_NAMES} names a run`)
+  const both = lists.quiet.find((name) => lists.changes.includes(name))
+  if (both !== undefined) throw new Error(`'${both}' cannot be both --quiet and --changes`)
+  return KINDS.some((kind) => lists[kind].length > 0) ? lists : {}
+}
+
+/** Whether a run may take its names now. See the top of this file. */
+export function canTake(lease, snapshot) {
+  const others = (snapshot?.leases ?? []).filter((other) => other?.id !== lease?.id).sort((a, b) => (a.since ?? 0) - (b.since ?? 0))
+  for (const [mine, theirs, words] of BLOCKS) {
+    for (const name of listOf(lease, mine)) {
+      const holder = others.find((other) => listOf(other, theirs).includes(name))
+      if (holder !== undefined) return { ok: false, name, holder, text: `waits for ${name}${words} (held by ${holder.class} '${holder.what}')` }
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * The ledger's functions and a system with all a lease read needs: run-ledger.mjs's, this file's, then the caller's.
+ * run-ledger.mjs passes itself as system.ledger: when it is the main module it is still being evaluated (its top-level
+ * await), so importing it here would wait for itself and never settle (exit 13, story 104.8).
+ */
+async function ledgerOf(system) {
+  const ledger = system?.ledger ?? (await import('./run-ledger.mjs'))
+  return { ledger, system: { ...ledger.SYSTEM, ...SYSTEM, ...system } }
+}
+/** The live leases of the state folder (none when it cannot be read). A lease is live as broker.mjs says. */
+function liveLeases({ ledger, system }) {
+  const state = attempt(() => ledger.openState(system))
+  if (state === null) return []
+  const alive = (entry, now = system.identity ? system.identity(entry.pid) : ledger.identity(entry.pid, system)) =>
+    now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
+  return attempt(() => readdirSync(join(state.path, 'leases')), []).flatMap((file) => {
+    const match = LEASE_FILE.exec(file)
+    const value = match === null ? null : attempt(() => JSON.parse(state.read(`leases/${file}`)?.toString() ?? 'null'))
+    const shaped = value?.id === match?.[1] && Number.isSafeInteger(value?.pid) && value.pid > 0
+    return shaped && attempt(() => alive(value), true) ? [value] : []
+  })
+}
+
+/** Resolves once no live lease is quiet on name. See the top of this file. */
+export async function waitQuiet(name, system = SYSTEM) {
+  if (typeof name !== 'string' || !NAME.test(name)) throw new Error('a name is 1 to 32 of a-z, 0-9 and -')
+  const read = await ledgerOf(system)
+  while (liveLeases(read).some((lease) => listOf(lease, 'quiet').includes(name))) await read.system.sleep(POLL_MS)
+}
+
+/** The first name a lease inside which a run starts does not hold, or null. See the top of this file. */
+export async function outerMissing(id, names, system = SYSTEM) {
+  const outer = liveLeases(await ledgerOf(system)).find((lease) => lease.id === id)
+  for (const kind of KINDS) for (const name of names?.[kind] ?? []) if (!listOf(outer, kind).includes(name)) return `--${kind} ${name}`
+  return null
+}
+
+/** broker-watch.mjs, or null when it is not there or cannot be loaded (said once). */
+async function watchModule(system) {
+  try {
+    return (await (system.loadWatch ?? SYSTEM.loadWatch)()) ?? null
+  } catch (error) {
+    attempt(() => system.err(`broker: broker-watch.mjs could not be loaded (${printable(error instanceof Error ? error.message : error)})\n`))
+    return null
+  }
+}
+
+/** The docker watch of a quiet run. See the top of this file. */
+export async function watchQuiet(lease, system = SYSTEM) {
+  const none = { stop: () => {} }
+  if (!listOf(lease, 'quiet').includes('docker')) return none
+  const watch = await watchModule(system)
+  if (typeof watch?.watchDocker !== 'function') return none
+  try {
+    const watcher = watch.watchDocker(lease, system)
+    return { stop: () => attempt(() => watcher?.stop?.()) }
+  } catch (error) {
+    attempt(() => system.err(`broker: the docker watch could not start (${printable(error instanceof Error ? error.message : error)}); the run goes on\n`))
+    return none
+  }
+}
+
+/** The status lines of the names. See the top of this file. */
+export async function statusOf(leases, system = SYSTEM) {
+  const held = leases.flatMap((lease) => KINDS.flatMap((kind) => listOf(lease, kind).map((name) => ({ name, kind, lease }))))
+  held.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)))
+  const lines = [`names: ${held.length}`, ...held.map(({ name, kind, lease }) => `  ${name}  ${kind}  ${lease.class}  '${lease.what}'  ${lease.id}`)]
+  const watch = leases.some((lease) => listOf(lease, 'quiet').includes('docker')) ? await watchModule(system) : null
+  const more = typeof watch?.statusLines === 'function' ? attempt(() => watch.statusLines(leases, system), []) : []
+  return [...lines, ...(Array.isArray(more) ? more.map(String) : [])]
+}
+
+/** broker.mjs's lock. See the top of this file. */
+export async function withLock(dir, me, system, alive, work) {
+  const path = join(dir, '.lock')
+  const token = randomUUID()
+  for (;;) {
+    let fd
+    try { fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    if (fd === undefined && !takeOver(path, dir, system, alive)) await system.sleep(LOCK_POLL_MS)
+    if (fd === undefined) continue
+    try { writeSync(fd, JSON.stringify({ pid: me.pid, bootId: me.bootId, start: me.start, at: system.wall(), token })) } finally { closeSync(fd) }
+    try {
+      return work()
+    } finally {
+      // when it was taken over as stale, it is gone or another's by now: left alone
+      attempt(() => JSON.parse(readFileSync(path, 'utf8')).token === token && unlinkSync(path))
+    }
+  }
+}
+/** Moves a stale lock aside: true when the caller should try again at once. */
+function takeOver(path, dir, system, alive) {
+  const text = attempt(() => readFileSync(path, 'utf8'))
+  if (text === null) return true // gone (or unreadable: the open says which)
+  const holder = attempt(() => JSON.parse(text)) // null while it is being written, or broken: its age decides
+  const at = Number.isFinite(holder?.at) ? holder.at : attempt(() => lstatSync(path).mtimeMs, 0)
+  const named = Number.isSafeInteger(holder?.pid) && holder.pid > 0
+  const dead = named && !alive(holder)
+  if (!dead && system.wall() - at < (named ? LIVE_STALE_MS : LOCK_STALE_MS)) return false
+  const aside = `.lock-${randomUUID()}`
+  if (attempt(() => renameSync(path, join(dir, aside)), false) === false) return true // another run took it over first
+  if (named && !dead) attempt(() => system.err(`broker: the lock's holder (pid ${holder.pid}) is alive but held it for ${LIVE_STALE_MS / 1000} s; taken over\n`))
+  // a new run's lock, made since it was read: given back, unless a newer one is there already
+  attempt(() => readFileSync(join(dir, aside), 'utf8') !== text && linkSync(join(dir, aside), path))
+  attempt(() => unlinkSync(join(dir, aside)))
+  return true
+}

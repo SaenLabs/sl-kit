@@ -1,0 +1,1142 @@
+#!/usr/bin/env node
+// opt-in.mjs: reads the repo's optional settings: the switches for new rules, and what they need.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and git only, and it changes nothing.
+//
+//   node .saen/opt-in.mjs show  [--commit <commit>]   prints each value, one `<key>: <value>` line per key
+//   node .saen/opt-in.mjs check [--commit <commit>]   says whether the settings are good
+//
+// Exit codes: 0 the settings are good; 1 they are in error (one line per error on stderr); 2 bad arguments,
+// or the script was not started from its file but as a folder (`node <folder>`), or given to node as text,
+// through stdin or with -e.
+//
+// The keys, each with its value when it is missing. All are optional:
+//   optIn.runLedger, optIn.fixLane, optIn.agentLimits, optIn.localGate    true or false; false
+//   fullCheck.timeoutMinutes    a whole number from 1 to 720; 240
+//   fullCheck.memoryMaxGb       a whole number from 1 to 1024; "not set" (the full check works out its own)
+//   fixLane.riskPaths           1 to 100 path patterns (see pathPatternProblem); none. Required when the
+//                               optIn.fixLane switch is true
+//   localGate.lightBranches     1 to 100 branch patterns (see branchPatternProblem); none. A push of a branch
+//                               whose name fits one runs commands.verifyCommit only (local-gate.mjs). A pattern
+//                               that fits the default branch makes it light too
+//   localGate.warnMinutes       a whole number from 1 to 720; "not set". A longer commands.verifyPr run prints a
+//                               warning (local-gate.mjs)
+//   standingServices            a list of { port, name, stack }, and no other key; none. port is from 1 to 65535.
+//                               name is any text that is not blank: it is only ever printed. stack is optional:
+//                               the id of a stack, 1 to 64 ASCII letters, digits, `_`, `.` and `-`, the first
+//                               one a letter or a digit. No stack can have any other id, so an entry with one
+//                               would protect nothing
+// The keys of kit 1.5.0. All are optional too; the quality floor reads its keys with no switch:
+//   optIn.checksRan, optIn.judgeFromMain, optIn.frozenTests, optIn.depsGate, optIn.nightly    true or false; false
+//   ci.expectedChecks           1 to 100 checks; none. An entry is a text, the name of a check run from any app;
+//                               exactly { "name", "appId" }, the name of a check run from the GitHub App with that
+//                               id (a whole number from 1 to 2147483647); or exactly { "context" }, the context of a
+//                               commit status. A name or context is text of 1 to 200 characters, not blank, with no
+//                               control character. A check-run name is there once (with or without appId), and a
+//                               context once. Required when optIn.checksRan is true
+//   judgeFiles                  1 to 100 path patterns (a top-level list); none. Required when optIn.judgeFromMain
+//                               is true
+//   commands.lint, commands.typecheck, commands.secrets, commands.deps
+//                               text of 1 to 4000 characters, not blank, with no control character, and holding
+//                               neither {story} nor {port} (nothing fills them); "not set". These four are the
+//                               quality floor's commands: what a missing one means is the floor's to say. The
+//                               group is open: its other keys (verifyCommit, verifyPr, verifyChanged, worktreeSetup
+//                               and the rest) are read by the scripts that read them today, and never checked here.
+//                               A key that is nearly one of the four (`Lint`, `type-check`, `secret`) is an error
+//   qualityFloor.exceptions     an object; none. Its keys are floor checks: lint, typecheck, secrets, deps. Each
+//                               value is exactly { "reason", "approvedBy", "date", "reviewBy" }: reason text of 1 to
+//                               500 characters and approvedBy of 1 to 100, both not blank and with no control
+//                               character; date and reviewBy real dates, YYYY-MM-DD, reviewBy not before date. See
+//                               AN EXCEPTION TO THE QUALITY FLOOR
+//   qualityFloor.baselines      1 to 100 entries, each exactly { "file", "kind" }; none. file is a path pattern with
+//                               no *, once in the list; kind is eslint, gitleaks, lines or count. ratchet.mjs reads
+//                               this list from the base commit
+//   deps.approvedFile           one path pattern with no *; "not set". Required when optIn.depsGate is true
+//   nightly.window              "HH:MM-HH:MM", 24-hour times on this computer's clock, start and end not the same;
+//                               an end before the start crosses midnight; "not set". Required when optIn.nightly
+//                               is true
+//   nightly.maxLoad             a number above 0 and at most 1024, per CPU: the highest one-minute load average,
+//                               divided by the number of CPUs, at which a nightly run may start; 0.5
+//   nightly.turn                a turn's name as turn.mjs takes it: 1 to 64 ASCII letters, digits, `.`, `_` and
+//                               `-`, not `.` or `..`; "full-run"
+//   nightly.branch              one branch name: a branch pattern with no *; "not set" (the remote's HEAD,
+//                               refs/remotes/origin/HEAD, falling back to main)
+// The keys of kit 1.6.0. All are optional:
+//   workers.max                 a whole number from 1 to 8; 4. The most builders an epic's coordinator runs at
+//                               once; above four only while the machine is quiet (workers.mjs)
+//   workers.maxLoad             a number above 0 and at most 1, per CPU: the one-minute load average divided by
+//                               the machine's CPUs (os.cpus()) under which workers.mjs lets more
+//                               than four builders run; 0.5
+// The keys of kit 1.7.0. All are optional:
+//   broker.reserveCpu           a whole number, 0 or more; 4. What the broker (broker.mjs) keeps free for the
+//                               owner's own work
+//   broker.reserveMemGb         a number, 0 or more; 8. The same for memory, in GB. Neither is compared with this
+//                               computer's CPUs or memory: the broker works with what is there when it runs
+//   broker.caps                 auto or off; auto. Live caps on the broker's runs where the system allows them
+//   commands.storyDbUp, commands.storyDbDown
+//                               text of 1 to 4000 characters, not blank, with no control character; "not set".
+//                               {story} and {port} are filled by run-ledger.mjs (db-up and finish)
+//   story.companions            1 to 64 path patterns (see pathPatternProblem); none. More companion files for
+//                               story-scope.mjs, beside its own list: a story's branch may change a file that fits
+//                               one without listing it in `## Files`
+//
+// WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
+// rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
+// while the file is in error. For the switched features it fails open, which is safe because a rule that
+// needs a switch at a PR reads it from the merge base (see WHERE IT READS). These are errors, and each one
+// names its key:
+//   - a value of the wrong type or out of range, and an unknown key inside one of the groups above (commands
+//     is open: only a near miss of its four keys is an error there);
+//   - a switch that is true without the value it needs;
+//   - a top-level key that is nearly one of the names above, or is one in the wrong place: `optin`, `opt-in`,
+//     `optIns`, `runLedger`, `optIn.runLedger`, `commands.verifyPr`. The whole key, and each part of it between
+//     dots, is compared with every name above (groups and the keys inside them), except that letter case,
+//     everything but the ASCII letters and digits, and one `s` at the end do not count. No other misspelling is
+//     caught: a key such as `fullChek` counts as another script's, and the setting it was meant to change keeps
+//     its default;
+//   - one of these keys given twice in the same object, because JSON would keep only the last one. Under
+//     commands, only the four floor commands and the two database hooks count;
+//   - a file that is missing, larger than 1 MiB, not UTF-8, not valid JSON or not a JSON object, or that is,
+//     or sits behind, a symbolic link.
+// Every other top-level key belongs to another script, and is neither read nor checked here. New settings are
+// read only through this file.
+//
+// AN EXCEPTION TO THE QUALITY FLOOR (qualityFloor.exceptions):
+//   - approvedBy is the approver's name as text. This script checks its shape only: it is a record, not a proof.
+//   - An exception is read from the settings on disk, like the floor's commands. The floor check prints
+//     "exception <key> added on this branch: it counts once the owner merges" (or "changed") for each one a
+//     branch adds or changes against the default branch, when refs/remotes/origin/HEAD or origin/main is known
+//     locally (with neither it prints no line: fetch first), and `quality-floor.mjs check --base <commit>` names
+//     each one for the PR. The owner's merge is the approval: only the owner merges, and the agent lock refuses
+//     an agent's merge into the default branch and its push to it.
+//   - What the kit cannot prove: that the owner, and not an agent using the owner's GitHub login or git identity
+//     on the owner's computer, made that merge; nor that the reason is true. The merged PR, whose diff shows the
+//     exception, is the record.
+//
+// WHERE IT READS. The repo is the git repo of the working folder, never the one that holds this script, and
+// git's environment variables (a git hook sets some) do not change that. The file is `.saen/process.json` in
+// the top folder of that repo (see WHICH REPO). Without --commit it is the file on disk; with --commit it is
+// that commit's copy, and the work tree and the index are not read. Replace refs are ignored, and nothing is
+// fetched: the commit and its file must already be in the repo. A commit's full id always means that commit.
+// Any other name that fits more than one thing (two of a branch, a tag and a short id, for example) is an
+// error, whatever git config says. A short id that no branch or tag has as its name, and that fits only one
+// commit, is that commit, whatever other objects it fits. A rule that needs a switch at the PR reads it from
+// the merge base's full commit id, so a PR cannot turn on a switch and use it.
+//
+// WHICH REPO. A PR can commit a folder that git takes for a bare repo, with its own refs and config. git run
+// in that folder, or in one below it, would use it. So git never chooses the repo here:
+//   1. From the working folder, with its links resolved, going up, the first folder with a `.git` (a folder, a
+//      file or a link) is the top folder. Anything but "there is none" is an error, never a reason to go
+//      further up. So is a working folder that is in that `.git`. The script relies on git's own protection:
+//      git refuses to check out a path with a part named `.git` (in any letter case). This was checked only
+//      with git 2.53.0, for 18 cases: `.git`, `.GIT` and `.gIt`, each as a folder, a file and a link, at the
+//      top and in a subfolder.
+//   2. Its git folder is where that `.git` leads: the folder itself, or the path in a file (`gitdir: <path>`,
+//      from the top folder when it is relative), with links resolved. Any git folder but `<top>/.git` must be
+//      outside the top folder, because a commit can change what is inside it.
+//   3. Every git command runs in the top folder, where git looks at the `.git` first. It also gets
+//      `safe.bareRepository=explicit`, with which git 2.38 and later refuse a bare repo that they find themselves.
+//   4. git goes on looking when a `.git` is not a repo, and its config can name another work tree. So before
+//      anything else is read, git's own git folder and work tree must be the ones from steps 1 and 2. If not,
+//      it is an error: an empty `.git`, a bare repo, or a `core.worktree` that is not the top folder.
+// Clones, worktrees, submodules, `--separate-git-dir` and a `.git` that is a link all work. A worktree's `.git`
+// file decides: the path back to it, which the main repo keeps, is not read, and is old after a move by hand.
+// A path that is not UTF-8 is an error.
+// What this does not cover: the folders and the `.git` can change between the checks and the read, so it trusts
+// every process that can change them, such as this user's. It trusts the owner's git config, and the `git` that
+// PATH names. A submodule is its own repo, so in one, its own settings and refs are read.
+//
+// THE READER, for the other kit scripts. No function here throws (except as gitEnv says), and importing this
+// file runs nothing:
+//   readWorkTreeSettings(cwd)          the settings on disk
+//   readCommitSettings(commit, cwd)    one commit's copy. A missing or bad commit is an error; it never
+//                                      falls back to the file on disk
+//   Both return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
+//     ok        true when the settings are good. A script that starts or stops anything checks it first,
+//               and refuses (exit 3) when it is false
+//     errors    texts with control characters already escaped; empty when ok
+//     settings  always complete: {
+//                 optIn: { runLedger, fixLane, agentLimits, localGate,
+//                          checksRan, judgeFromMain, frozenTests, depsGate, nightly },    booleans
+//                 fullCheck: { timeoutMinutes, memoryMaxGb },    numbers; memoryMaxGb is null when not set
+//                                                                (arithmetic reads null as 0: test for it)
+//                 fixLane: { riskPaths },                        a list of patterns, [] when none
+//                 localGate: { lightBranches, warnMinutes },     a list of patterns, [] when none; a number, or
+//                                                                null when not set
+//                 standingServices,                              a list of { port, name, stack? }, [] when none
+//                 ci: { expectedChecks },                        a list, [] when none; each entry as the file has
+//                                                                it: a text, { name, appId } or { context }
+//                 judgeFiles,                                    a list of patterns, [] when none
+//                 commands: { lint, typecheck, secrets, deps },  texts, null when not set. These four and
+//                                                                { storyDbUp, storyDbDown }: read every other
+//                                                                command as today
+//                 qualityFloor: { exceptions, baselines },       an object, {} when none (keyed by lint,
+//                                                                typecheck, secrets, deps); a list of
+//                                                                { file, kind }, [] when none
+//                 deps: { approvedFile },                        a path, null when not set
+//                 nightly: { window, maxLoad, turn, branch },    a text or null; a number (per CPU, 0.5 when not
+//                                                                set); a text ("full-run" when not set); a
+//                                                                branch name, or null when not set
+//                 workers: { max, maxLoad },                     a whole number (4 when not set); a number (per
+//                                                                CPU, 0.5 when not set)
+//                 broker: { reserveCpu, reserveMemGb, caps },    numbers (4 and 8 when not set); auto or off
+//                 story: { companions },                         a list of patterns, [] when none
+//               }. These texts are as the file has them: escape them before you print them
+//   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
+//                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
+//                                      real paths of the top folder and the git folder, and error is null. When
+//                                      ok is false, error is a text (escaped), and top and gitDir are null
+//   SAFE_GIT                           the options that every git command needs: a frozen list
+//   gitEnv(extra)                      a new environment: this process's, without its GIT_* variables, and then
+//                                      with `extra` (an object) added. `extra` wins, and can set GIT_* variables,
+//                                      so it must come from the script and never from input. It does not change
+//                                      process.env, and throws only when reading `extra` does
+//   findTop(cwd)                       only steps 1 and 2, without git, so it does not prove that git uses that
+//                                      repo. It is exported for the tests: other scripts use openRepo. It
+//                                      returns what openRepo does
+//   pathPatternProblem(value)          null when the value is a good path pattern, or what is wrong with it.
+//                                      It does not match paths
+//   branchPatternProblem(value)        null when the value is a good branch pattern, or what is wrong with it: a
+//                                      good path pattern without `**`, white space, ~ ^ or :, with at most 3 `*`,
+//                                      and with no part that starts with `-`. Each `*` stands for any text without /
+//   isCommitName(value)                true when the value is safe to hand to git as a commit's name
+//   matchesPath(pattern, path)         true when the path pattern fits the path, as fix-lane-check.mjs matches:
+//                                      the whole path is compared; `*` stands for any text inside one part,
+//                                      `**` as a whole part for any number of parts, none included (`a/**` also
+//                                      fits `a`); letter case does not count, an accent written as its own
+//                                      character is the same as one that is part of the letter, and characters
+//                                      that cannot be seen are taken out. A pattern that pathPatternProblem
+//                                      refuses, and any argument that is not text, fit nothing. It never throws.
+//                                      The 1.5 scripts use it and keep no matcher of their own
+//
+// FOR A SCRIPT THAT RUNS GIT. Call openRepo before any git command, and stop when ok is false. Never go on with
+// its null `top`: with `cwd: null`, node starts git in the working folder. Run every git command in `top`, with
+// SAFE_GIT before the command's name and gitEnv() as its environment. The rest is each script's own choice, but
+// it needs `--no-replace-objects` wherever replace refs matter, and GIT_ALLOW_PROTOCOL=none so that nothing is
+// fetched. For example:
+//     import { spawnSync } from 'node:child_process'
+//     import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
+//     const { ok, error, top } = openRepo()
+//     if (!ok) throw new Error(error) // or stop in the script's own way
+//     const head = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, 'rev-parse', '--verify', 'HEAD'], {
+//       cwd: top,
+//       env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' }),
+//     })
+//     if (head.status !== 0) throw new Error('git cannot read HEAD')
+import { spawnSync } from 'node:child_process'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+const FILE = '.saen/process.json'
+const MAX_BYTES = 1024 * 1024
+const MAX_GIT_FILE_BYTES = 8 * 1024 // a `.git` file holds one path, and no path is this long
+const GIT_TIMEOUT_MS = 30_000
+const USAGE = 'usage: node .saen/opt-in.mjs show|check [--commit <commit>]'
+
+const SWITCHES = ['runLedger', 'fixLane', 'agentLimits', 'localGate', 'checksRan', 'judgeFromMain', 'frozenTests', 'depsGate', 'nightly']
+const LIMITS = { timeoutMinutes: 720, memoryMaxGb: 1024 }
+const WARN_MINUTES = 720
+/** The groups whose every key is known: any other key in one is an error. */
+const GROUPS = {
+  optIn: SWITCHES,
+  fullCheck: Object.keys(LIMITS),
+  fixLane: ['riskPaths'],
+  localGate: ['lightBranches', 'warnMinutes'],
+  ci: ['expectedChecks'],
+  qualityFloor: ['exceptions', 'baselines'],
+  deps: ['approvedFile'],
+  nightly: ['window', 'maxLoad', 'turn', 'branch'],
+  workers: ['max', 'maxLoad'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps'],
+  story: ['companions'],
+}
+/** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
+const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands']
+/** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
+const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
+const ALL_NAMES = new Set([...TOP_KEYS, ...Object.values(GROUPS).flat()].map(plainName))
+const FLOOR_NAMES = new Set(FLOOR_CHECKS.map(plainName))
+/** The database hooks of run-ledger.mjs: checked here too, and {story} and {port} are allowed in them. */
+const DB_HOOKS = ['storyDbUp', 'storyDbDown']
+const DB_HOOK_NAMES = new Set(DB_HOOKS.map(plainName))
+const MAX_COMMAND_LENGTH = 4000
+const MAX_CHECK_NAME_LENGTH = 200
+const MAX_APP_ID = 2147483647
+const MAX_LOAD = 1024
+const MAX_WORKERS = 8
+const BASELINE_KINDS = ['eslint', 'gitleaks', 'lines', 'count']
+const EXCEPTION_FIELDS = { reason: 500, approvedBy: 100 }
+const TURN_NAME = /^[A-Za-z0-9._-]{1,64}$/ // as turn.mjs takes it
+const WINDOW = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/ // without the m flag, $ is the end
+const MAX_PATTERNS = 100
+const MAX_COMPANIONS = 64
+const MAX_PATTERN_LENGTH = 200
+const MAX_STARS = 3 // more would let a matching regex backtrack for a long time on a long branch name
+const STACK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ never matches before a line break
+
+// Control characters (C0, DEL, C1) and the Unicode marks that reorder the text around them or break a line:
+// the same set the process kit check escapes, printed the same way.
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/ // eslint-disable-line no-control-regex
+
+function safeText(text) {
+  return text.replace(new RegExp(HIDDEN, 'g'), (c) => {
+    const code = c.charCodeAt(0)
+    return code <= 0xff ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`
+  })
+}
+
+/** A problem with where or how the settings are stored: the reader turns it into an error. */
+class SettingsError extends Error {}
+
+/** New objects on every call, so a caller that changes its result changes no other result. */
+function defaults() {
+  return {
+    optIn: Object.fromEntries(SWITCHES.map((name) => [name, false])),
+    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null },
+    fixLane: { riskPaths: [] },
+    localGate: { lightBranches: [], warnMinutes: null },
+    standingServices: [],
+    ci: { expectedChecks: [] },
+    judgeFiles: [],
+    commands: { lint: null, typecheck: null, secrets: null, deps: null, storyDbUp: null, storyDbDown: null },
+    qualityFloor: { exceptions: {}, baselines: [] },
+    deps: { approvedFile: null },
+    nightly: { window: null, maxLoad: 0.5, turn: 'full-run', branch: null },
+    workers: { max: 4, maxLoad: 0.5 },
+    broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' },
+    story: { companions: [] },
+  }
+}
+
+const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isWholeNumber = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
+const isText = (value) => typeof value === 'string' && value.trim() !== ''
+
+/** A bad value as an error shows it. */
+function found(value) {
+  if (Array.isArray(value)) return 'found a list'
+  if (isObject(value)) return 'found an object'
+  const text = typeof value === 'string' ? JSON.stringify(value) : String(value)
+  return `found ${text.length > 100 ? `${text.slice(0, 100)}...` : text}`
+}
+
+// ── what a good value is ─────────────────────────────────────────────────────
+
+/** null when `value` is a good path pattern, otherwise what is wrong with it. */
+export function pathPatternProblem(value) {
+  if (typeof value !== 'string') return 'must be text'
+  const length = [...value].length
+  if (length < 1 || length > MAX_PATTERN_LENGTH) return `must have 1 to ${MAX_PATTERN_LENGTH} characters`
+  // half of a surrogate pair is not a character, so no path can hold it
+  if (HIDDEN.test(value) || /[\ud800-\udfff]/u.test(value)) return 'must not hold a control character'
+  if (value.startsWith('/') || value.startsWith('!')) return 'must not start with / or !'
+  if (/[\\?[\]{}]/.test(value)) return 'must not hold \\ ? [ ] { or }'
+  for (const part of value.split('/')) {
+    if (part === '' || part === '.' || part === '..') return 'must not have an empty, . or .. part'
+    if (part !== '**' && part.includes('**')) return 'must have ** only as a whole part between slashes'
+  }
+  return null
+}
+
+/** null when `value` is a good branch pattern, otherwise what is wrong with it. See THE READER at the top. */
+export function branchPatternProblem(value) {
+  const problem = pathPatternProblem(value)
+  if (problem !== null) return problem
+  if (value.includes('**')) return 'must not hold **; one * stands for any text without /'
+  if (value.split('*').length > MAX_STARS + 1) return `must hold at most ${MAX_STARS} *`
+  if (/\s/.test(value)) return 'must not hold white space'
+  if (/[~^:]/.test(value)) return 'must not hold ~ ^ or :'
+  if (value.split('/').some((part) => part.startsWith('-'))) return 'must not have a part that starts with -'
+  return null
+}
+
+/** True when `value` is safe to hand to git as a commit's name: some text, no leading `-`, no space, no control character. */
+export function isCommitName(value) {
+  return typeof value === 'string' && value !== '' && !value.startsWith('-') && !/\s/.test(value) && !HIDDEN.test(value)
+}
+
+// ── how a path pattern fits a path: the meaning fix-lane-check.mjs gives it ──
+
+/**
+ * The text with letter case taken out. Neither step is enough alone, beyond ASCII: only the first turns the
+ * Kelvin sign into a k, only the second turns the long s into an s. A few different letters become the same
+ * one, so a match can only be too wide.
+ */
+const fold = (text) => text.toLowerCase().toUpperCase()
+
+/**
+ * A path or a pattern in the two forms that are compared, each split at the slashes: the text itself, and the
+ * text with accents written apart and the characters that cannot be seen taken out. A match in either is one.
+ */
+const forms = (text) =>
+  [text, text.normalize('NFD').replace(/\p{Default_Ignorable_Code_Point}/gu, '')].map((form) => fold(form).split('/'))
+
+/**
+ * True when the whole of `items` fits `pattern`, in which `star` stands for any number of items, none included.
+ * Only the last star is tried again, so the number of steps is at most the two lengths multiplied.
+ */
+function fits(pattern, items, star, same) {
+  let p = 0
+  let i = 0
+  let afterStar = -1
+  let next = 0
+  while (i < items.length) {
+    if (p < pattern.length && pattern[p] === star) {
+      p += 1
+      afterStar = p
+      next = i
+    } else if (p < pattern.length && same(pattern[p], items[i])) {
+      p += 1
+      i += 1
+    } else if (afterStar >= 0) {
+      next += 1
+      p = afterStar
+      i = next
+    } else {
+      return false
+    }
+  }
+  while (p < pattern.length && pattern[p] === star) p += 1
+  return p === pattern.length
+}
+
+const fitsPart = (pattern, part) => fits(pattern, part, '*', (a, b) => a === b)
+
+/** True when the path pattern fits the path. See THE READER at the top. It never throws. */
+export function matchesPath(pattern, path) {
+  try {
+    if (pathPatternProblem(pattern) !== null || typeof path !== 'string') return false
+    const paths = forms(path)
+    return forms(pattern).some((parts, form) => fits(parts, paths[form], '**', fitsPart))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The first new key that is in the same object twice, or null. `text` must be valid JSON: there, a string
+ * followed by a colon is always a key, and a bracket outside a string is always a real one.
+ */
+function repeatedKey(text) {
+  const open = [] // the keys seen so far in each open object; a list gets an empty set
+  let isNew = false // the current top-level key is one of TOP_KEYS
+  let inCommands = false // it is `commands`, an open group: only its floor commands count
+  for (const [token, colon] of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|[{}[\]]/g)) {
+    if (token === '{' || token === '[') {
+      open.push(new Set())
+    } else if (token === '}' || token === ']') {
+      open.pop()
+    } else if (colon) {
+      const key = JSON.parse(token.slice(0, -colon.length))
+      const keys = open[open.length - 1]
+      if (open.length === 1) {
+        isNew = TOP_KEYS.includes(key)
+        inCommands = key === 'commands'
+      }
+      const read = FLOOR_CHECKS.includes(key) || DB_HOOKS.includes(key)
+      const counts = isNew && (!inCommands || open.length === 1 || (open.length === 2 && read))
+      if (counts && keys.has(key)) return open.length === 1 || !inCommands ? key : `commands.${key}`
+      keys.add(key)
+    }
+  }
+  return null
+}
+
+/** Checks the new keys of `file`. Adds what is wrong to `errors`, and returns every value. */
+function readKeys(file, errors) {
+  const settings = defaults()
+  const wrong = (key, what) => errors.push(`${key}: ${what}`)
+
+  for (const key of Object.keys(file)) {
+    if (TOP_KEYS.includes(key)) continue
+    if ([key, ...key.split('.')].some((part) => ALL_NAMES.has(plainName(part)))) {
+      wrong(key, `unknown key; the top-level keys are ${TOP_KEYS.join(', ')}`)
+    }
+  }
+
+  // each group: an object that holds known keys only; a missing or bad one is read as an empty one
+  const groups = {}
+  for (const [name, known] of Object.entries(GROUPS)) {
+    groups[name] = {}
+    if (!has(file, name)) continue
+    if (!isObject(file[name])) {
+      wrong(name, `must be an object, ${found(file[name])}`)
+      continue
+    }
+    groups[name] = file[name]
+    for (const key of Object.keys(file[name])) {
+      if (!known.includes(key)) wrong(`${name}.${key}`, `unknown key; ${name} can hold ${known.join(', ')}`)
+    }
+  }
+
+  for (const name of SWITCHES) {
+    if (!has(groups.optIn, name)) continue
+    const value = groups.optIn[name]
+    if (typeof value === 'boolean') settings.optIn[name] = value
+    else wrong(`optIn.${name}`, `must be true or false, ${found(value)}`)
+  }
+
+  for (const [name, max] of Object.entries(LIMITS)) {
+    if (!has(groups.fullCheck, name)) continue
+    const value = groups.fullCheck[name]
+    if (isWholeNumber(value, max)) settings.fullCheck[name] = value
+    else wrong(`fullCheck.${name}`, `must be a whole number from 1 to ${max}, ${found(value)}`)
+  }
+
+  if (has(groups.fixLane, 'riskPaths')) {
+    const value = groups.fixLane.riskPaths
+    if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PATTERNS) {
+      wrong('fixLane.riskPaths', `must be a list of 1 to ${MAX_PATTERNS} path patterns`)
+    } else {
+      value.forEach((pattern, i) => {
+        const problem = pathPatternProblem(pattern)
+        if (problem) wrong(`fixLane.riskPaths[${i}]`, `${problem}, ${found(pattern)}`)
+      })
+      settings.fixLane.riskPaths = value
+    }
+  } else if (settings.optIn.fixLane) {
+    wrong('fixLane.riskPaths', 'missing; it is required when optIn.fixLane is true')
+  }
+
+  if (has(groups.localGate, 'lightBranches')) {
+    const value = groups.localGate.lightBranches
+    if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PATTERNS) {
+      wrong('localGate.lightBranches', `must be a list of 1 to ${MAX_PATTERNS} branch patterns`)
+    } else {
+      value.forEach((pattern, i) => {
+        const problem = branchPatternProblem(pattern)
+        if (problem) wrong(`localGate.lightBranches[${i}]`, `${problem}, ${found(pattern)}`)
+      })
+      settings.localGate.lightBranches = value
+    }
+  }
+
+  if (has(groups.localGate, 'warnMinutes')) {
+    const value = groups.localGate.warnMinutes
+    if (isWholeNumber(value, WARN_MINUTES)) settings.localGate.warnMinutes = value
+    else wrong('localGate.warnMinutes', `must be a whole number from 1 to ${WARN_MINUTES}, ${found(value)}`)
+  }
+
+  if (has(file, 'standingServices')) {
+    const value = file.standingServices
+    if (Array.isArray(value)) {
+      value.forEach((service, i) => checkService(service, `standingServices[${i}]`, wrong))
+      settings.standingServices = value
+    } else {
+      wrong('standingServices', `must be a list, ${found(value)}`)
+    }
+  }
+
+  readNewKeys(file, groups, settings, wrong)
+  return settings
+}
+
+/** True when `value` is text of 1 to `max` characters, not blank, with no control character. */
+const isPlainText = (value, max) =>
+  typeof value === 'string' && value.trim() !== '' && [...value].length <= max && !HIDDEN.test(value)
+
+/** A list of 1 to 100 entries at `key`, each checked by `check(entry, at)`; true when it is a list of the right size. */
+function checkList(key, value, what, wrong, check) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PATTERNS) {
+    wrong(key, `must be a list of 1 to ${MAX_PATTERNS} ${what}, ${found(value)}`)
+    return false
+  }
+  value.forEach((entry, i) => check(entry, `${key}[${i}]`))
+  return true
+}
+
+/** null when `value` is one path: a good path pattern with no `*`, otherwise what is wrong with it. */
+function onePathProblem(value) {
+  const problem = pathPatternProblem(value)
+  if (problem !== null) return problem
+  return value.includes('*') ? 'must be one path, with no *' : null
+}
+
+/** True when `value` is a real calendar date written YYYY-MM-DD. */
+function isRealDate(value) {
+  const match = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null
+  if (!match) return false
+  const [year, month, day] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  date.setUTCFullYear(year) // Date.UTC reads a year below 100 as 1900 and more
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+/** Checks the keys of kit 1.5.0 (see the top of this file), and puts each good value in `settings`. */
+function readNewKeys(file, groups, settings, wrong) {
+  const needs = (key, name) => wrong(key, `missing; it is required when optIn.${name} is true`)
+
+  // ci.expectedChecks
+  if (has(groups.ci, 'expectedChecks')) {
+    const value = groups.ci.expectedChecks
+    const names = new Set()
+    const contexts = new Set()
+    const checkName = (text, at, seen, what) => {
+      if (!isPlainText(text, MAX_CHECK_NAME_LENGTH)) {
+        wrong(at, `must be text of 1 to ${MAX_CHECK_NAME_LENGTH} characters, not blank, with no control character, ${found(text)}`)
+      } else if (seen.has(text)) {
+        wrong(at, `the ${what} ${JSON.stringify(text)} is there twice`)
+      } else {
+        seen.add(text)
+      }
+    }
+    const good = checkList('ci.expectedChecks', value, 'checks', wrong, (entry, at) => {
+      if (typeof entry === 'string') return checkName(entry, at, names, 'check name')
+      const keys = isObject(entry) ? Object.keys(entry).sort().join(',') : null
+      if (keys === 'appId,name') {
+        if (!isWholeNumber(entry.appId, MAX_APP_ID)) wrong(`${at}.appId`, `must be a whole number from 1 to ${MAX_APP_ID}, ${found(entry.appId)}`)
+        checkName(entry.name, `${at}.name`, names, 'check name')
+      } else if (keys === 'context') {
+        checkName(entry.context, `${at}.context`, contexts, 'context')
+      } else {
+        wrong(at, `must be a check's name, { "name", "appId" } or { "context" }, ${found(entry)}`)
+      }
+    })
+    if (good) settings.ci.expectedChecks = value
+  } else if (settings.optIn.checksRan) {
+    needs('ci.expectedChecks', 'checksRan')
+  }
+
+  // judgeFiles
+  if (has(file, 'judgeFiles')) {
+    const good = checkList('judgeFiles', file.judgeFiles, 'path patterns', wrong, (pattern, at) => {
+      const problem = pathPatternProblem(pattern)
+      if (problem) wrong(at, `${problem}, ${found(pattern)}`)
+    })
+    if (good) settings.judgeFiles = file.judgeFiles
+  } else if (settings.optIn.judgeFromMain) {
+    needs('judgeFiles', 'judgeFromMain')
+  }
+
+  // commands: an open group, of which only the floor's four commands are read
+  if (has(file, 'commands')) {
+    const commands = file.commands
+    if (!isObject(commands)) {
+      wrong('commands', `must be an object, ${found(commands)}`)
+    } else {
+      for (const key of Object.keys(commands)) {
+        if (FLOOR_CHECKS.includes(key)) {
+          const value = commands[key]
+          if (!isPlainText(value, MAX_COMMAND_LENGTH) || value.includes('{story}') || value.includes('{port}')) {
+            const rule = `must be text of 1 to ${MAX_COMMAND_LENGTH} characters, not blank, with no control character, {story} or {port}`
+            wrong(`commands.${key}`, `${rule}, ${found(value)}`)
+          } else {
+            settings.commands[key] = value
+          }
+        } else if (DB_HOOKS.includes(key)) {
+          const value = commands[key]
+          if (isPlainText(value, MAX_COMMAND_LENGTH)) settings.commands[key] = value
+          else wrong(`commands.${key}`, `must be text of 1 to ${MAX_COMMAND_LENGTH} characters, not blank, with no control character, ${found(value)}`)
+        } else if ([key, ...key.split('.')].some((part) => FLOOR_NAMES.has(plainName(part)))) {
+          wrong(`commands.${key}`, `unknown key, nearly one of the quality floor's commands: ${FLOOR_CHECKS.join(', ')}`)
+        } else if ([key, ...key.split('.')].some((part) => DB_HOOK_NAMES.has(plainName(part)))) {
+          wrong(`commands.${key}`, `unknown key, nearly one of the database hooks: ${DB_HOOKS.join(', ')}`)
+        }
+      }
+    }
+  }
+
+  // qualityFloor.exceptions
+  if (has(groups.qualityFloor, 'exceptions')) {
+    const value = groups.qualityFloor.exceptions
+    if (!isObject(value)) {
+      wrong('qualityFloor.exceptions', `must be an object whose keys are ${FLOOR_CHECKS.join(', ')}, ${found(value)}`)
+    } else {
+      for (const check of Object.keys(value)) {
+        const at = `qualityFloor.exceptions.${check}`
+        if (!FLOOR_CHECKS.includes(check)) wrong(at, `unknown check; an exception can be for ${FLOOR_CHECKS.join(', ')}`)
+        else checkException(value[check], at, wrong)
+      }
+      settings.qualityFloor.exceptions = value
+    }
+  }
+
+  // qualityFloor.baselines
+  if (has(groups.qualityFloor, 'baselines')) {
+    const files = new Set()
+    const good = checkList('qualityFloor.baselines', groups.qualityFloor.baselines, 'baselines', wrong, (entry, at) => {
+      if (!isObject(entry)) return wrong(at, `must be { "file", "kind" }, ${found(entry)}`)
+      for (const key of Object.keys(entry)) {
+        if (key !== 'file' && key !== 'kind') wrong(`${at}.${key}`, 'unknown key; a baseline can hold file, kind')
+      }
+      const file = has(entry, 'file') ? entry.file : undefined
+      const kind = has(entry, 'kind') ? entry.kind : undefined
+      const problem = onePathProblem(file)
+      if (problem) wrong(`${at}.file`, `${problem}, ${found(file)}`)
+      else if (files.has(file)) wrong(`${at}.file`, `the file ${JSON.stringify(file)} is there twice`)
+      else files.add(file)
+      if (!BASELINE_KINDS.includes(kind)) wrong(`${at}.kind`, `must be one of ${BASELINE_KINDS.join(', ')}, ${found(kind)}`)
+    })
+    if (good) settings.qualityFloor.baselines = groups.qualityFloor.baselines
+  }
+
+  // deps.approvedFile
+  if (has(groups.deps, 'approvedFile')) {
+    const value = groups.deps.approvedFile
+    const problem = onePathProblem(value)
+    if (problem) wrong('deps.approvedFile', `${problem}, ${found(value)}`)
+    else settings.deps.approvedFile = value
+  } else if (settings.optIn.depsGate) {
+    needs('deps.approvedFile', 'depsGate')
+  }
+
+  // nightly
+  const nightly = groups.nightly
+  if (has(nightly, 'window')) {
+    const match = typeof nightly.window === 'string' ? WINDOW.exec(nightly.window) : null
+    if (match && `${match[1]}${match[2]}` !== `${match[3]}${match[4]}`) settings.nightly.window = nightly.window
+    else wrong('nightly.window', `must be "HH:MM-HH:MM", two different 24-hour times, ${found(nightly.window)}`)
+  } else if (settings.optIn.nightly) {
+    needs('nightly.window', 'nightly')
+  }
+  if (has(nightly, 'maxLoad')) {
+    const value = nightly.maxLoad
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_LOAD) settings.nightly.maxLoad = value
+    else wrong('nightly.maxLoad', `must be a number above 0 and at most ${MAX_LOAD} (per CPU), ${found(value)}`)
+  }
+  if (has(nightly, 'turn')) {
+    const value = nightly.turn
+    if (typeof value === 'string' && TURN_NAME.test(value) && value !== '.' && value !== '..') settings.nightly.turn = value
+    else wrong('nightly.turn', `must be 1 to 64 ASCII letters, digits, . _ or -, and not . or .., ${found(value)}`)
+  }
+  if (has(nightly, 'branch')) {
+    const value = nightly.branch
+    const problem = branchPatternProblem(value) ?? (value.includes('*') ? 'must be one branch name, with no *' : null)
+    if (problem) wrong('nightly.branch', `${problem}, ${found(value)}`)
+    else settings.nightly.branch = value
+  }
+
+  // workers
+  if (has(groups.workers, 'max')) {
+    const value = groups.workers.max
+    if (isWholeNumber(value, MAX_WORKERS)) settings.workers.max = value
+    else wrong('workers.max', `must be a whole number from 1 to ${MAX_WORKERS}, ${found(value)}`)
+  }
+  if (has(groups.workers, 'maxLoad')) {
+    const value = groups.workers.maxLoad
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1) settings.workers.maxLoad = value
+    else wrong('workers.maxLoad', `must be a number above 0 and at most 1 (per CPU), ${found(value)}`)
+  }
+
+  // broker: never compared with this computer, so the same file is good on every computer
+  const broker = groups.broker
+  if (has(broker, 'reserveCpu')) {
+    const value = broker.reserveCpu
+    if (Number.isInteger(value) && value >= 0) settings.broker.reserveCpu = value
+    else wrong('broker.reserveCpu', `must be a whole number, 0 or more, ${found(value)}`)
+  }
+  if (has(broker, 'reserveMemGb')) {
+    const value = broker.reserveMemGb
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) settings.broker.reserveMemGb = value
+    else wrong('broker.reserveMemGb', `must be a number, 0 or more (GB), ${found(value)}`)
+  }
+  if (has(broker, 'caps')) {
+    if (broker.caps === 'auto' || broker.caps === 'off') settings.broker.caps = broker.caps
+    else wrong('broker.caps', `must be auto or off, ${found(broker.caps)}`)
+  }
+
+  // story.companions (story-scope.mjs)
+  if (has(groups.story, 'companions')) {
+    const value = groups.story.companions
+    if (!Array.isArray(value) || value.length < 1 || value.length > MAX_COMPANIONS) {
+      wrong('story.companions', `must be a list of 1 to ${MAX_COMPANIONS} path patterns, ${found(value)}`)
+    } else {
+      let good = true
+      value.forEach((pattern, i) => {
+        const problem = isText(pattern) ? pathPatternProblem(pattern) : 'must be text, not blank'
+        if (problem) {
+          good = false
+          wrong(`story.companions[${i}]`, `${problem}, ${found(pattern)}`)
+        }
+      })
+      if (good) settings.story.companions = value
+    }
+  }
+}
+
+/** Checks one exception to the quality floor: exactly { reason, approvedBy, date, reviewBy }. */
+function checkException(exception, at, wrong) {
+  if (!isObject(exception)) {
+    wrong(at, `must be { "reason", "approvedBy", "date", "reviewBy" }, ${found(exception)}`)
+    return
+  }
+  const fields = [...Object.keys(EXCEPTION_FIELDS), 'date', 'reviewBy']
+  for (const key of Object.keys(exception)) {
+    if (!fields.includes(key)) wrong(`${at}.${key}`, `unknown key; an exception holds ${fields.join(', ')}`)
+  }
+  const own = (key) => (has(exception, key) ? exception[key] : undefined)
+  for (const [key, max] of Object.entries(EXCEPTION_FIELDS)) {
+    if (!isPlainText(own(key), max)) {
+      wrong(`${at}.${key}`, `must be text of 1 to ${max} characters, not blank, with no control character, ${found(own(key))}`)
+    }
+  }
+  for (const key of ['date', 'reviewBy']) {
+    if (!isRealDate(own(key))) wrong(`${at}.${key}`, `must be a real date, YYYY-MM-DD, ${found(own(key))}`)
+  }
+  if (isRealDate(own('date')) && isRealDate(own('reviewBy')) && own('reviewBy') < own('date')) {
+    wrong(`${at}.reviewBy`, `must not be before date (${own('date')}), ${found(own('reviewBy'))}`)
+  }
+}
+
+function checkService(service, at, wrong) {
+  if (!isObject(service)) {
+    wrong(at, `must be an object, ${found(service)}`)
+    return
+  }
+  for (const key of Object.keys(service)) {
+    if (!['port', 'name', 'stack'].includes(key)) wrong(`${at}.${key}`, 'unknown key; a service can hold port, name, stack')
+  }
+  const own = (key) => (has(service, key) ? service[key] : undefined)
+  if (!isWholeNumber(own('port'), 65535)) wrong(`${at}.port`, `must be a whole number from 1 to 65535, ${found(own('port'))}`)
+  if (!isText(own('name'))) wrong(`${at}.name`, `must be text that is not blank, ${found(own('name'))}`)
+  // test() would turn a number or a list into text, so the type is checked first
+  if (has(service, 'stack') && !(typeof service.stack === 'string' && STACK_ID.test(service.stack))) {
+    const rule = 'must be a stack id (1 to 64 ASCII letters, digits, _ . or -, the first one a letter or a digit)'
+    wrong(`${at}.stack`, `${rule}, ${found(service.stack)}`)
+  }
+}
+
+// ── where the settings come from ─────────────────────────────────────────────
+
+const NO_REPO = 'the working folder is not in a git repo with a work tree'
+const unsure = (why) => new SettingsError(`cannot be sure which git repo this is: ${why}`)
+
+/** The bytes as text. Bytes that are not UTF-8 throw: as text, they could name another folder. */
+const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+const realPath = (path) => utf8(realpathSync.native(path, 'buffer'))
+
+/** True when `folder` has a `.git` of any kind. Only "there is none" is false: any other error throws. */
+function hasGitEntry(folder) {
+  try {
+    lstatSync(join(folder, '.git'))
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** The git folder that the `.git` of `top` leads to, worked out as git does it but without git. */
+function gitFolder(top) {
+  const entry = join(top, '.git')
+  const stat = statSync(entry) // the end of a link
+  let path = entry
+  if (!stat.isDirectory()) {
+    // the type is checked first, because reading a pipe would wait
+    const text = stat.isFile() && stat.size <= MAX_GIT_FILE_BYTES ? utf8(readFileSync(entry)) : ''
+    if (!text.startsWith('gitdir: ')) throw unsure(`${entry} is not a folder, or a file that names one`)
+    path = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '')
+    // not join(), which would remove `link/..` without following the link
+    if (!isAbsolute(path)) path = `${top}/${path}`
+  }
+  const gitDir = realPath(path)
+  if (gitDir !== entry && relative(top, gitDir).split(sep)[0] !== '..') {
+    throw unsure(`${entry} leads to ${gitDir}, which is inside the work tree, where a commit can change it`)
+  }
+  return gitDir
+}
+
+/** The result of findTop and openRepo when something was thrown. A bad `cwd` object can make node throw anything. */
+function refused(thrown) {
+  let known = unsure('an unknown error')
+  try {
+    if (thrown instanceof SettingsError) known = thrown
+    else if (thrown instanceof Error) known = unsure(thrown.message)
+  } catch {
+    // what was thrown cannot even be read
+  }
+  return { ok: false, error: safeText(known.message), top: null, gitDir: null }
+}
+
+/** The top folder of the repo that `cwd` is in, and its git folder: steps 1 and 2 of WHICH REPO. It never throws. */
+export function findTop(cwd) {
+  try {
+    let folder = realPath(cwd ?? '.')
+    let from = null
+    while (!hasGitEntry(folder)) {
+      from = folder
+      folder = dirname(folder)
+      if (folder === from) throw new SettingsError(`${NO_REPO}: no folder from it up to the root has a .git`)
+    }
+    if (from === join(folder, '.git')) throw new SettingsError(`${NO_REPO}: it is in ${from}`)
+    return { ok: true, error: null, top: folder, gitDir: gitFolder(folder) }
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/**
+ * The options that every git command needs. From git 2.38 on, this one refuses a bare repo that git finds by
+ * itself; an older git ignores it.
+ */
+export const SAFE_GIT = Object.freeze(['-c', 'safe.bareRepository=explicit'])
+
+/** A new environment without the caller's GIT_* variables (they can name another repo), and then `extra`. */
+export function gitEnv(extra) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  return { ...env, ...extra }
+}
+
+/**
+ * Runs git in `top`, the folder that findTop gave: there, git finds the `.git` before it looks at any other
+ * repo. git gets no replace refs, and has no way to reach another repo, so a partial clone does not fetch.
+ */
+function git(top, args) {
+  const result = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], {
+    cwd: top,
+    env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: MAX_BYTES,
+    timeout: GIT_TIMEOUT_MS,
+  })
+  if (result.error && result.error.code === 'ENOBUFS') throw new SettingsError(`${FILE} is larger than ${MAX_BYTES} bytes`)
+  if (result.error) throw new SettingsError(`cannot run git in ${top}: ${result.error.message}`)
+  return { ok: result.status === 0, stdout: result.stdout, stderr: result.stderr.toString('utf8') }
+}
+
+/**
+ * The repo that `cwd` is in, once git's own answers are the same git folder and the same work tree: steps 1 to 4
+ * of WHICH REPO. It never throws.
+ */
+export function openRepo(cwd) {
+  const found = findTop(cwd)
+  if (!found.ok) return found
+  const { top, gitDir } = found
+  try {
+    // git goes on looking when a `.git` is not a repo, and config can name another work tree
+    for (const [option, what, expected] of [
+      ['--absolute-git-dir', 'git folder', gitDir],
+      ['--show-toplevel', 'work tree', top],
+    ]) {
+      const answer = git(top, ['rev-parse', option])
+      if (!answer.ok) throw new SettingsError(`${NO_REPO}: git cannot use ${top}`)
+      let path = null
+      try {
+        path = realPath(answer.stdout.subarray(0, -1)) // without git's line break; a name can end in one too
+      } catch {
+        // git's answer is not a path that is there, so it is not the one expected
+      }
+      if (path !== expected) throw unsure(`git does not say that its ${what} is ${expected}`)
+    }
+    return found
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/** The top folder that openRepo gives. */
+function repoTop(cwd) {
+  const { ok, error, top } = openRepo(cwd)
+  if (!ok) throw new SettingsError(error)
+  return top
+}
+
+const isMissing = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR'
+
+/** The bytes of the file on disk. */
+function workTreeBytes(cwd) {
+  const top = repoTop(cwd)
+  const path = join(top, FILE)
+  let fd
+  try {
+    if (lstatSync(join(top, '.saen')).isSymbolicLink()) throw new SettingsError(`${FILE} is behind a symbolic link`)
+    // O_NOFOLLOW refuses a link even when one takes the file's place now; O_NONBLOCK never waits on a pipe
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) throw new SettingsError(`${FILE} is not a regular file`)
+    if (stat.size > MAX_BYTES) throw new SettingsError(`${FILE} is larger than ${MAX_BYTES} bytes`)
+    return readFileSync(fd)
+  } catch (error) {
+    if (error instanceof SettingsError) throw error
+    if (isMissing(error)) throw new SettingsError(`${FILE} is missing`)
+    if (error.code === 'ELOOP') throw new SettingsError(`${FILE} is a symbolic link`)
+    throw new SettingsError(`${FILE} cannot be read: ${error.message}`)
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/**
+ * True when `commit`, which is not a full id, is the name of more than one thing. git warns about most of these.
+ * It does not when a branch or tag has the name of a short id that fits several objects, or of `git describe`
+ * output (which ends in `-g` and a short id): it takes the branch or tag.
+ */
+function fitsMore(commit, stderr, top) {
+  if (/is ambiguous/.test(stderr)) return true
+  const name = commit.split(/[~^]|@\{/)[0] // without a suffix such as ~1
+  const shortId = /(?:^|-g)([0-9a-f]{4,})$/i.exec(name)
+  if (!shortId) return false
+  const ref = git(top, ['rev-parse', '--verify', '--quiet', '--symbolic-full-name', name])
+  const objects = git(top, ['rev-parse', `--disambiguate=${shortId[1]}`])
+  return ref.stdout.length > 0 && objects.stdout.length > 0
+}
+
+/** The bytes of one commit's copy of the file. */
+function commitBytes(commit, cwd) {
+  if (!isCommitName(commit)) throw new SettingsError('the commit name is missing or not safe to hand to git')
+  const top = repoTop(cwd)
+
+  // git config can turn off the warning that fitsMore looks for
+  const parsed = git(top, ['-c', 'core.warnAmbiguousRefs=true', 'rev-parse', '--verify', `${commit}^{commit}`])
+  const id = parsed.stdout.toString('utf8').trim()
+  if (!parsed.ok || !/^[0-9a-f]{40,64}$/.test(id)) throw new SettingsError(`${commit} is not a known commit`)
+  // a full id always means that object, whatever a branch is called
+  if (commit.toLowerCase() !== id && fitsMore(commit, parsed.stderr, top)) {
+    throw new SettingsError(`${commit} is the name of more than one thing; give the commit's full id`)
+  }
+
+  const entry = (path) => {
+    const listed = git(top, ['ls-tree', '-z', '--full-tree', id, '--', path])
+    if (!listed.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+    const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([^\0]*)\0$/.exec(listed.stdout.toString('utf8'))
+    return match && match[4] === path ? { mode: match[1], id: match[3] } : null
+  }
+  const folder = entry('.saen')
+  if (folder && folder.mode === '120000') throw new SettingsError(`${FILE} is behind a symbolic link in ${commit}`)
+  const file = entry(FILE)
+  if (!file) throw new SettingsError(`${FILE} is missing in ${commit}`)
+  if (file.mode === '120000') throw new SettingsError(`${FILE} is a symbolic link in ${commit}`)
+  if (file.mode !== '100644' && file.mode !== '100755') throw new SettingsError(`${FILE} is not a regular file in ${commit}`)
+
+  const blob = git(top, ['cat-file', 'blob', file.id])
+  if (!blob.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+  return blob.stdout
+}
+
+// ── the reader ───────────────────────────────────────────────────────────────
+
+function parse(bytes) {
+  let text
+  try {
+    // ignoreBOM keeps a byte order mark in the text, so JSON.parse refuses it, as it does for today's scripts
+    text = utf8(bytes)
+  } catch {
+    throw new SettingsError(`${FILE} is not valid UTF-8`)
+  }
+  let file
+  try {
+    file = JSON.parse(text)
+  } catch (error) {
+    throw new SettingsError(`${FILE} is not valid JSON: ${error.message}`)
+  }
+  if (!isObject(file)) throw new SettingsError(`${FILE} must be a JSON object, ${found(file)}`)
+  return { file, repeated: repeatedKey(text) }
+}
+
+/** Any error, even one nobody thought of, gives the defaults: every switch off. */
+function read(getBytes) {
+  const errors = []
+  try {
+    const { file, repeated } = parse(getBytes())
+    if (repeated !== null) errors.push(`${repeated}: the key is there twice`)
+    const settings = readKeys(file, errors)
+    if (errors.length === 0) return { ok: true, errors, settings }
+  } catch (error) {
+    errors.push(error instanceof SettingsError ? error.message : `the settings cannot be read: ${error}`)
+  }
+  return { ok: false, errors: errors.map(safeText), settings: defaults() }
+}
+
+/** The settings on disk. `cwd` is any folder of the repo; the default is the working folder. */
+export function readWorkTreeSettings(cwd) {
+  return read(() => workTreeBytes(cwd))
+}
+
+/** One commit's copy of the settings. `cwd` is any folder of the repo; the default is the working folder. */
+export function readCommitSettings(commit, cwd) {
+  return read(() => commitBytes(commit, cwd))
+}
+
+// ── the commands ─────────────────────────────────────────────────────────────
+
+function show(settings) {
+  const list = (value) => (value.length === 0 ? 'none' : safeText(JSON.stringify(value)))
+  const text = (value) => (value === null ? 'not set' : safeText(String(value)))
+  const { optIn, fullCheck, fixLane, localGate, standingServices, ci, judgeFiles, commands, qualityFloor, deps, nightly, workers, broker, story } = settings
+  return [
+    ...SWITCHES.map((name) => `optIn.${name}: ${optIn[name] ? 'on' : 'off'}`),
+    `fullCheck.timeoutMinutes: ${fullCheck.timeoutMinutes}`,
+    `fullCheck.memoryMaxGb: ${fullCheck.memoryMaxGb === null ? 'not set' : fullCheck.memoryMaxGb}`,
+    `fixLane.riskPaths: ${list(fixLane.riskPaths)}`,
+    `localGate.lightBranches: ${list(localGate.lightBranches)}`,
+    `localGate.warnMinutes: ${localGate.warnMinutes === null ? 'not set' : localGate.warnMinutes}`,
+    `standingServices: ${list(standingServices)}`,
+    `ci.expectedChecks: ${list(ci.expectedChecks)}`,
+    `judgeFiles: ${list(judgeFiles)}`,
+    ...FLOOR_CHECKS.map((name) => `commands.${name}: ${text(commands[name])}`),
+    `qualityFloor.exceptions: ${list(Object.keys(qualityFloor.exceptions).length === 0 ? [] : qualityFloor.exceptions)}`,
+    `qualityFloor.baselines: ${list(qualityFloor.baselines)}`,
+    `deps.approvedFile: ${text(deps.approvedFile)}`,
+    `nightly.window: ${text(nightly.window)}`,
+    `nightly.maxLoad: ${nightly.maxLoad}`,
+    `nightly.turn: ${text(nightly.turn)}`,
+    `nightly.branch: ${text(nightly.branch)}`,
+    `story.companions: ${list(story.companions)}`,
+    `workers.max: ${workers.max}`,
+    `workers.maxLoad: ${workers.maxLoad}`,
+    `broker.reserveCpu: ${broker.reserveCpu}`,
+    `broker.reserveMemGb: ${broker.reserveMemGb}`,
+    `broker.caps: ${broker.caps}`,
+  ]
+}
+
+function usage(message) {
+  process.stderr.write(`opt-in: ${safeText(message)}\n${USAGE}\n`)
+  return 2
+}
+
+// Returns the exit code. Output is written before returning, and the process ends on its own,
+// so nothing written to a pipe is cut short by an early exit.
+function main(args) {
+  const [command, option, commit] = args
+  if (command !== 'show' && command !== 'check') return usage('the command must be show or check')
+  if (args.length > 1) {
+    if (option !== '--commit' || args.length !== 3) return usage('the only option is --commit <commit>, once, after the command')
+    if (!isCommitName(commit)) {
+      return usage('the commit must not be empty, start with -, or hold a space or a control character')
+    }
+  }
+
+  const { ok, errors, settings } = args.length > 1 ? readCommitSettings(commit) : readWorkTreeSettings()
+  for (const error of errors) process.stderr.write(`opt-in: ${error}\n`)
+  if (!ok) process.stderr.write('opt-in: the settings are in error, so every switch is off\n')
+  if (command === 'show') process.stdout.write(`${show(settings).join('\n')}\n`)
+  else if (ok) process.stdout.write('ok: the settings are good\n')
+  return ok ? 0 : 1
+}
+
+/**
+ * How node started this script: 'file' from its file, also through a symbolic link; 'text' when node was given
+ * its text, through stdin or with -e; 'folder' for `node <folder>`, when the folder's package.json (or index.js)
+ * leads to this script; null when it was not started but imported.
+ */
+function startedFrom() {
+  try {
+    const own = fileURLToPath(import.meta.url)
+    // node names such code `[eval1]`, in the working folder; an imported file has its own name
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    const [, arg] = process.argv
+    if (realpathSync(arg) === realpathSync(own)) return 'file'
+    // with -e or -p, argv[1] is only the code's first argument, so this script was imported
+    const isCode = process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))
+    // node starts the file that require() finds for the folder. The folder's own path is not enough to tell:
+    // another script in it can be the one that was started, and import this one
+    if (isCode || !statSync(arg).isDirectory()) return null
+    return realpathSync(createRequire(own).resolve(arg)) === realpathSync(own) ? 'folder' : null
+  } catch {
+    return null
+  }
+}
+
+const started = startedFrom()
+if (started === 'file') process.exitCode = main(process.argv.slice(2))
+// doing nothing and exiting 0 would look like good settings
+if (started === 'text' || started === 'folder') {
+  process.exitCode = usage('start this script from its file, not from a folder, through stdin or with -e')
+}

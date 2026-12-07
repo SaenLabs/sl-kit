@@ -1,0 +1,1284 @@
+#!/usr/bin/env node
+// release-report.mjs: writes the report of a release, so that each release shows where its tokens went, how often
+// its loops ran, how long its full runs and CI took, what is still open, and which changes to the workflow it
+// suggests, for the owner to approve or refuse row by row.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins. It starts git and, only with --ci-branch, `gh api` for GET requests. It reads only, sends
+// nothing, and writes one file.
+//
+//   node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...
+//                                 [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]
+//
+// Exit codes: 0 the report is written; 1 the report is written but something could not be read (each item named on
+// stderr and in the report's "What could not be read"), or it is refused and nothing is written (a bad template, a
+// report for that version already there, `docs` or `docs/releases` a link; stderr says "nothing written"); 2 bad
+// arguments, or the script was not started from its file but as a folder, through stdin or with -e; 3 HEAD's
+// settings are in error: nothing is written.
+//
+// THE ARGUMENTS.
+//   --version     1.2.3 or 1.2.3-<label> (each number 1 to 4 digits, the label 1 to 32 of A-Z a-z 0-9 . -, the first
+//                 a letter or a digit). It names the file. Given once
+//   --epic        1 to 50, each once: a folder name under docs/epics/ (digits, `-`, then a-z 0-9 . -), which must be
+//                 a real folder there, not a link
+//   --from        optional: the previous release's commit. The local gate's pass records are read for the commits
+//                 in <from>..HEAD; without it they are "not asked"
+//   --session     0 to 20: a Claude Code session transcript of a main session (a regular file, not a link)
+//   --ci-branch   0 to 20, each once: a branch name (opt-in.mjs's branchPatternProblem, and no `*`). Only with it
+//                 does gh run
+//   --print       writes the report to stdout, and no file
+//
+// WHAT IT READS, each read only:
+//   - each epic's docs/epics/<epic>/_evidence/agent-runs.jsonl (a regular file of at most 5 MiB, not a link, in a
+//     real _evidence folder): one JSON object a line with exactly the keys date (YYYY-MM-DD), story (XX.N or -),
+//     stage (research, stories, tests, build, merge, checks, walk, security-review, final-review, fix, fix-review,
+//     other), model (1 to 64 of a-z 0-9 . -, the first a letter or a digit), tokens (a whole number from 0, or
+//     null), minutes (a number from 0, or null), kind (agent, loop, run) and note (text or null). A line of any other
+//     shape, or longer than 64 KiB, is skipped and named by epic and line number; a blank line is passed over.
+//     `tokens: null` is "not reported" and never counted as 0. `note` is never printed. Every line's tokens count,
+//     whatever its kind;
+//   - each --session file, line by line. A line of type "assistant" with message.id, message.model and
+//     message.usage (input_tokens and output_tokens, whole numbers; cache_creation_input_tokens and
+//     cache_read_input_tokens, whole numbers or missing) is a message. One message is written on several lines, so
+//     each message.id is counted once, with the largest figure of each kind among its lines. A line with
+//     isSidechain true is left out (agents are counted in the log). When no line has that shape, the session is
+//     "format not recognised: not counted" (exit 1). A session's count is input + output + cache creation; cache
+//     reads are left out of it and shown on a line of their own, outside rule 6, because the log's tokens (the
+//     Agent tool's reported totals) do not hold the parent session's cache reads. The two are comparable only
+//     roughly. Only model
+//     names (as the log's rule, else `other`) and numbers reach the report: no text from the transcript, and never
+//     its path, only "session 1", "session 2";
+//   - the full runs: the log's `kind: run` lines, and the local gate's pass records (<git common folder>/
+//     saen-local-gate/passed/<commit id>, JSON with `minutes`, as local-gate.mjs writes them) for the commits in
+//     <from>..HEAD. A record that is a link, not a regular file or not JSON with minutes is skipped and named. The two
+//     are shown apart, never added together;
+//   - CI minutes, only with --ci-branch: the GitHub repo from origin's push URL (local-gate.mjs's githubRepo), then
+//     `gh api --hostname github.com --paginate repos/<owner>/<repo>/actions/runs?branch=<branch>&per_page=100` and,
+//     for each run, `gh api --hostname github.com --paginate repos/<owner>/<repo>/actions/runs/<id>/jobs?per_page=100`.
+//     No method or field flag is ever passed (a field makes gh api send a POST), and --hostname is fixed so GH_HOST
+//     cannot send a request elsewhere. A job's minutes are completed_at - started_at, rounded up to the minute; the
+//     sum is an estimate, and the GitHub billing page is the record. gh missing, failing, or printing nothing or no
+//     JSON is named (exit 1), and the report is still written. At most 1000 runs a branch are read;
+//   - HEAD's committed .saen/known-failures.json (a regular file of at most 1 MiB), and qualityFloor.exceptions from
+//     HEAD's committed settings (opt-in.mjs's readCommitSettings). The work tree is not read for either. An exception
+//     whose reviewBy is before the report's date (today in this computer's local time, the date the report shows) is
+//     marked overdue: it is due through the whole reviewBy day;
+//   - which checks run the floor commands: commands.verifyPr in HEAD's committed .saen/process.json, HEAD's
+//     committed copy of each script file that commands.verifyPr names (a word ending in .sh, .bash, .mjs, .cjs, .js,
+//     .py or .ts, such as `bash scripts/check-all.sh`; one level: a script it starts in turn is not read), and HEAD's
+//     committed files under .github/workflows/ (each at most 1 MiB, at most 200). A floor command (commands.lint,
+//     commands.typecheck, commands.secrets, commands.deps) that is set counts as run when that text holds the
+//     command's own text or its key. When no text names it and a script file that commands.verifyPr names cannot be
+//     read at HEAD (missing, a link, too large), the report says "not seen" for commands.verifyPr, not "no". By text
+//     only: nothing is run;
+//   - the template, docs/epics/_release-report-template.md: a regular file of at most 64 KiB, UTF-8, holding each
+//     placeholder ({{version}}, {{date}}, {{epics}}, {{tokens}}, {{main-session}}, {{loops}}, {{runs}}, {{ci}},
+//     {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}) exactly once and no other, and one line
+//     `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, and nothing is written.
+//
+// WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
+// docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
+// version is refused, its bytes unchanged. Every text from a file or from GitHub is printed with control characters
+// escaped (\xNN, \uNNNN; a line break too), `\`, `|`, a backquote, `[` and `]` with a `\` before them, `<` and `>` as
+// `&lt;` and `&gt;`, and cut at 100 characters, so no text from a file makes a link, an image, code or a new cell.
+//
+// PROPOSED CHANGES. One row for each fixed rule that fires, with its figure; the limits are the template's:
+//   1. the stage with the most agent tokens holds over the stage-share limit of them;
+//   2. a stage has the loops limit or more `loop` lines in one epic (one row per epic and stage);
+//   3. a full run (a log run line or a pass record) took over the run-minutes limit;
+//   4. a known failure is still ruled `fix` (one row each);
+//   5. each quality-floor exception (overdue when its reviewBy has passed);
+//   6. the main sessions' count (input + output + cache creation, no cache reads) is above all the log's tokens
+//      together;
+//   7. a floor command that is set but that neither commands.verifyPr (with its script files) nor a workflow file
+//      names, or that no workflow names while commands.verifyPr's script cannot be read ("not seen").
+// The Answer cell is always empty: the owner writes approve or refuse.
+//
+// WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; every git command runs in its top folder with
+// SAFE_GIT, gitEnv and --no-replace-objects, and GIT_ALLOW_PROTOCOL=none, so nothing is fetched.
+//
+// WHAT THIS DOES NOT COVER. The log is the coordinator's record, not a proof: a figure it leaves out is missing
+// here too. The transcript format can change with any Claude Code release. A floor command named in a workflow file
+// that never runs it (a job that is off, a step behind a condition) still counts as run. CI minutes are job
+// durations, not billed minutes. It trusts the `git`, `node` and `gh` that PATH and the system give, gh's own login,
+// and every process of this user; the folders can change between the checks and the write.
+//
+// Importing this file runs nothing. It exports main and SYSTEM, for its tests; a test passes its own system to main.
+import { spawnSync } from 'node:child_process'
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { githubRepo } from './local-gate.mjs'
+import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+
+const NAME = 'release-report'
+const USAGE = [
+  'usage: node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...',
+  '                                     [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]',
+].join('\n')
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/
+const EPIC = /^\d{1,4}-[a-z0-9][a-z0-9.-]{0,79}$/
+const COMMIT_NAME = /^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,255}$/
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
+const STORY = /^(?:\d{1,4}\.\d{1,4}|-)$/
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+const KNOWN_ID = /^[A-Za-z0-9._-]{1,64}$/
+const STAGES = ['research', 'stories', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
+const KINDS = ['agent', 'loop', 'run']
+const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
+const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'known-failures', 'exceptions', 'unread', 'proposals']
+const LIMITS_LINE = /^Limits: stage share (\d{1,3})%, loops (\d{1,4}), run minutes (\d{1,5})\.$/gm
+const FLOOR = ['lint', 'typecheck', 'secrets', 'deps']
+const TEMPLATE = ['docs', 'epics', '_release-report-template.md']
+const LOG = ['_evidence', 'agent-runs.jsonl']
+const RECORD_FOLDERS = ['saen-local-gate', 'passed']
+const MAX_EPICS = 50
+const MAX_SESSIONS = 20
+const MAX_BRANCHES = 20
+const MAX_LOG = 5 * 1024 * 1024
+const MAX_LOG_LINE = 64 * 1024
+const MAX_TEMPLATE = 64 * 1024
+const MAX_SESSION_LINE = 64 * 1024 * 1024
+const MAX_RECORD = 64 * 1024
+const MAX_REGISTER = 1024 * 1024
+const MAX_WORKFLOW = 1024 * 1024
+const MAX_WORKFLOWS = 200
+const MAX_COMMITS = 10_000
+const MAX_RUNS = 1000
+const MAX_CELL = 100
+const MAX_GIT_BYTES = 64 * 1024 * 1024
+const MAX_GH_BYTES = 256 * 1024 * 1024
+const GIT_TIMEOUT_MS = 120_000
+const GH_TIMEOUT_MS = 120_000
+// a control character, or one that changes how text is shown
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu // eslint-disable-line no-control-regex
+
+// ── the system ───────────────────────────────────────────────────────────────
+
+/** Everything this script asks of the system besides git and its files. A test passes its own to main. */
+export const SYSTEM = Object.freeze({
+  cwd: () => process.cwd(),
+  now: () => Date.now(),
+  out: (text) => process.stdout.write(text),
+  err: (text) => process.stderr.write(text),
+  /** Runs gh from a list of arguments, no shell: { missing, code, stdout, stderr }. */
+  runGh: (args, cwd) => {
+    const ran = spawnSync('gh', args, {
+      cwd,
+      env: gitEnv({ GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1', CLICOLOR: '0' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: MAX_GH_BYTES,
+    })
+    return {
+      missing: ran.error?.code === 'ENOENT',
+      code: ran.error ? null : ran.status,
+      stdout: ran.stdout ?? Buffer.alloc(0),
+      stderr: ran.stderr ?? Buffer.alloc(0),
+    }
+  },
+})
+
+// ── small helpers ────────────────────────────────────────────────────────────
+
+class Refusal extends Error {}
+const refuse = (why) => {
+  throw new Refusal(why)
+}
+class SettingsInError extends Error {}
+class BadArguments extends Error {}
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+
+/** Text safe to print on one line: control and hidden characters as \xNN or \uNNNN. */
+function escapeText(text) {
+  return String(text).replace(HIDDEN, (c) => {
+    const code = c.charCodeAt(0)
+    return code <= 0xff ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`
+  })
+}
+
+/** Text from a file or from GitHub, for a table cell: cut at MAX_CELL characters, then escaped. */
+function cell(text) {
+  const chars = [...String(text)]
+  const cut = chars.length > MAX_CELL ? `${chars.slice(0, MAX_CELL).join('')}…` : chars.join('')
+  // one pass, the \ among them, so a \ in the text cannot undo an escape; escapeText's own \xNN come after
+  return escapeText(cut.replace(/[\\|`[\]]/g, '\\$&')).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** A real date, YYYY-MM-DD. */
+function isDate(value) {
+  const match = typeof value === 'string' ? DATE.exec(value) : null
+  if (match === null) return false
+  const [y, m, d] = match.slice(1).map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
+}
+
+const minutesText = (value) => (value === null ? 'not reported' : String(Math.round(value * 10) / 10))
+const share = (part, whole) => (whole > 0 ? `${((part * 100) / whole).toFixed(1)}%` : '-')
+const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((row) => `| ${row.join(' | ')} |`)].join('\n')
+
+/** gh's error as one short line: the first line that is not blank, with anything shaped like a token hidden. */
+function oneLine(bytes) {
+  const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes ?? '')
+  const first = text.split(/\r?\n/).find((line) => line.trim() !== '') ?? 'no message'
+  const hidden = first.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)/g, '[token hidden]')
+  return escapeText(hidden.length > 200 ? `${hidden.slice(0, 200)}...` : hidden)
+}
+
+/** Runs git in `top` with SAFE_GIT, gitEnv and no replace refs. */
+function git(top, args) {
+  const ran = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], {
+    cwd: top,
+    env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: MAX_GIT_BYTES,
+  })
+  return { ok: !ran.error && ran.status === 0, stdout: ran.stdout ?? Buffer.alloc(0), stderr: (ran.stderr ?? Buffer.alloc(0)).toString('utf8') }
+}
+
+/**
+ * A regular file's bytes, opened without following a link and without waiting on a pipe: { bytes } or { why }.
+ * `max` is the largest size read.
+ */
+function readRegular(path, max) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code === 'ENOENT') return { why: 'is missing', missing: true }
+    if (error.code === 'ELOOP') return { why: 'is a symbolic link' }
+    return { why: 'cannot be opened' }
+  }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return { why: 'is not a regular file' }
+    if (stat.size > max) return { why: `is larger than ${max} bytes` }
+    const bytes = Buffer.alloc(stat.size)
+    let done = 0
+    while (done < bytes.length) {
+      const read = readSync(fd, bytes, done, bytes.length - done, null)
+      if (read === 0) break
+      done += read
+    }
+    return { bytes: bytes.subarray(0, done) }
+  } catch {
+    return { why: 'cannot be read' }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** 'folder', 'missing', 'link' or 'other' for a path, without following a link. */
+function kindOf(path) {
+  try {
+    const stat = lstatSync(path)
+    if (stat.isSymbolicLink()) return 'link'
+    return stat.isDirectory() ? 'folder' : 'other'
+  } catch (error) {
+    return error.code === 'ENOENT' ? 'missing' : 'other'
+  }
+}
+
+// ── the arguments ────────────────────────────────────────────────────────────
+
+/** { version, epics, from, sessions, branches, print }, checked; throws BadArguments. */
+function parse(argv) {
+  const asked = { version: null, epics: [], from: null, sessions: [], branches: [], print: false }
+  const bad = () => {
+    throw new BadArguments()
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]
+    if (flag === '--print') {
+      if (asked.print) bad()
+      asked.print = true
+      continue
+    }
+    if (i + 1 >= argv.length) bad()
+    const value = argv[++i]
+    if (typeof value !== 'string') bad()
+    if (flag === '--version' || flag === '--from') {
+      const key = flag.slice(2)
+      if (asked[key] !== null) bad()
+      asked[key] = value
+    } else if (flag === '--epic') asked.epics.push(value)
+    else if (flag === '--session') asked.sessions.push(value)
+    else if (flag === '--ci-branch') asked.branches.push(value)
+    else bad()
+  }
+  if (asked.version === null || !VERSION.test(asked.version)) bad()
+  if (asked.epics.length < 1 || asked.epics.length > MAX_EPICS || new Set(asked.epics).size !== asked.epics.length) bad()
+  if (!asked.epics.every((epic) => EPIC.test(epic))) bad()
+  if (asked.from !== null && (!isCommitName(asked.from) || !COMMIT_NAME.test(asked.from))) bad()
+  if (asked.sessions.length > MAX_SESSIONS) bad()
+  if (!asked.sessions.every((path) => path !== '' && !path.startsWith('-') && !path.includes('\0'))) bad()
+  if (asked.branches.length > MAX_BRANCHES || new Set(asked.branches).size !== asked.branches.length) bad()
+  if (!asked.branches.every((branch) => branchPatternProblem(branch) === null && !branch.includes('*'))) bad()
+  return asked
+}
+
+// ── the repo ─────────────────────────────────────────────────────────────────
+
+/** The repo's top folder and git folder. Refuses unless openRepo answers with them. */
+function openTop(system) {
+  const { ok, error, top, gitDir } = openRepo(system.cwd())
+  if (ok !== true || typeof top !== 'string' || !isAbsolute(top)) refuse(error || 'the repo cannot be read')
+  return { top, gitDir }
+}
+
+/** The full id that a name gives, peeled to a commit, or null. */
+function commitId(top, name) {
+  const ran = git(top, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`])
+  const id = ran.ok ? ran.stdout.toString('latin1').trim() : ''
+  return COMMIT.test(id) ? id : null
+}
+
+/** The git common folder (shared by every worktree), as run-ledger.mjs finds it; null when it cannot be read. */
+function commonFolder(top, gitDir) {
+  try {
+    const ran = git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    const found = ran.ok ? utf8(ran.stdout).replace(/\n$/, '') : ''
+    if (!isAbsolute(found)) return null
+    const path = utf8(realpathSync.native(found, 'buffer'))
+    return path === gitDir || join(path, 'worktrees') === dirname(gitDir) ? path : null
+  } catch {
+    return null
+  }
+}
+
+/** A committed file of `commit`: { bytes } when it is a regular file of at most `max` bytes, { missing } or { why }. */
+function committedFile(top, commit, path, max) {
+  const listed = git(top, ['ls-tree', '-z', '--full-tree', commit, '--', path])
+  if (!listed.ok) return { why: 'cannot be listed' }
+  const text = listed.stdout.toString('latin1')
+  if (text === '') return { missing: true }
+  const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t/.exec(text)
+  if (match === null) return { why: 'cannot be listed' }
+  if (match[1] === '120000') return { why: 'is a symbolic link' }
+  if (match[2] !== 'blob' || !['100644', '100755'].includes(match[1])) return { why: 'is not a regular file' }
+  const size = git(top, ['cat-file', '-s', match[3]])
+  const bytes = Number(size.stdout.toString('latin1').trim())
+  if (!size.ok || !Number.isSafeInteger(bytes)) return { why: 'cannot be read' }
+  if (bytes > max) return { why: `is larger than ${max} bytes` }
+  const blob = git(top, ['cat-file', 'blob', match[3]])
+  return blob.ok ? { bytes: blob.stdout } : { why: 'cannot be read' }
+}
+
+// ── the template ─────────────────────────────────────────────────────────────
+
+/** { text, limits } of the template; refuses when it is not as the header says. */
+function readTemplate(top) {
+  const path = join(top, ...TEMPLATE)
+  const read = readRegular(path, MAX_TEMPLATE)
+  const where = TEMPLATE.join('/')
+  if (read.bytes === undefined) refuse(`the template ${where} ${read.why}`)
+  let text
+  try {
+    text = utf8(read.bytes)
+  } catch {
+    refuse(`the template ${where} is not UTF-8`)
+  }
+  for (const name of PLACEHOLDERS) {
+    const count = text.split(`{{${name}}}`).length - 1
+    if (count !== 1) refuse(`the template ${where} holds {{${name}}} ${count === 0 ? 'nowhere' : `${count} times`}; it must hold it once`)
+  }
+  const unknown = [...text.matchAll(/\{\{([^{}]*)\}\}/g)].map((m) => m[1]).filter((name) => !PLACEHOLDERS.includes(name))
+  if (unknown.length > 0) refuse(`the template ${where} holds a placeholder this script does not fill: {{${escapeText(unknown[0].slice(0, 40))}}}`)
+  const lines = [...text.matchAll(LIMITS_LINE)]
+  if (lines.length !== 1) refuse(`the template ${where} must hold one line "Limits: stage share <n>%, loops <n>, run minutes <n>."`)
+  const [stageShare, loops, runMinutes] = lines[0].slice(1).map(Number)
+  if (stageShare < 1 || stageShare > 100 || loops < 1 || runMinutes < 1) refuse(`the template ${where} has a limit out of range`)
+  return { text, limits: { stageShare, loops, runMinutes } }
+}
+
+/** The report: each placeholder replaced once, in one pass, so no filled text is read again. */
+const fill = (template, values) => template.replace(/\{\{([a-z-]+)\}\}/g, (whole, name) => (Object.hasOwn(values, name) ? values[name] : whole))
+
+// ── the agent-run logs ───────────────────────────────────────────────────────
+
+/** A log line's entry, or the reason it is not one. */
+function logEntry(bytes) {
+  if (bytes.length > MAX_LOG_LINE) return `longer than ${MAX_LOG_LINE} bytes`
+  let value
+  try {
+    value = JSON.parse(utf8(bytes))
+  } catch {
+    return 'not UTF-8 JSON'
+  }
+  if (!isObject(value)) return 'not a JSON object'
+  const keys = Object.keys(value)
+  if (keys.length !== LOG_KEYS.length || !LOG_KEYS.every((key) => Object.hasOwn(value, key))) return `not exactly the keys ${LOG_KEYS.join(', ')}`
+  if (!isDate(value.date)) return 'date is not a real YYYY-MM-DD date'
+  if (typeof value.story !== 'string' || !STORY.test(value.story)) return 'story is not XX.N or -'
+  if (!STAGES.includes(value.stage)) return 'stage is not one of the known stages'
+  if (typeof value.model !== 'string' || !MODEL.test(value.model)) return 'model is not 1 to 64 of a-z 0-9 . -'
+  if (value.tokens !== null && !isCount(value.tokens)) return 'tokens is not a whole number from 0, or null'
+  if (value.minutes !== null && !(typeof value.minutes === 'number' && Number.isFinite(value.minutes) && value.minutes >= 0)) return 'minutes is not a number from 0, or null'
+  if (!KINDS.includes(value.kind)) return 'kind is not agent, loop or run'
+  if (value.note !== null && typeof value.note !== 'string') return 'note is not text or null'
+  return { stage: value.stage, model: value.model, tokens: value.tokens, minutes: value.minutes, kind: value.kind, date: value.date, story: value.story }
+}
+
+/** Every epic's log lines: [{ epic, line, ...entry }]. Each line or file that cannot be read is named in `unread`. */
+function readLogs(top, epics, unread) {
+  const entries = []
+  for (const epic of epics) {
+    const folder = join(top, 'docs', 'epics', epic, LOG[0])
+    const where = `docs/epics/${epic}/${LOG.join('/')}`
+    const kind = kindOf(folder)
+    if (kind !== 'folder') {
+      unread.push(`${where}: ${kind === 'missing' ? 'is missing' : `${LOG[0]} is ${kind === 'link' ? 'a symbolic link' : 'not a folder'}`}: not read`)
+      continue
+    }
+    const read = readRegular(join(folder, LOG[1]), MAX_LOG)
+    if (read.bytes === undefined) {
+      unread.push(`${where} ${read.why}: not read`)
+      continue
+    }
+    let start = 0
+    let line = 0
+    const bytes = read.bytes
+    while (start < bytes.length) {
+      let end = bytes.indexOf(0x0a, start)
+      if (end === -1) end = bytes.length
+      line += 1
+      let piece = bytes.subarray(start, end)
+      if (piece.length > 0 && piece[piece.length - 1] === 0x0d) piece = piece.subarray(0, piece.length - 1)
+      start = end + 1
+      if (piece.length === 0 || /^\s*$/.test(piece.toString('latin1'))) continue
+      const entry = logEntry(piece)
+      if (typeof entry === 'string') unread.push(`${where} line ${line}: ${entry}: skipped`)
+      else entries.push({ epic, line, ...entry })
+    }
+  }
+  return entries
+}
+
+/** Adds an entry's figures to a group of a map. */
+function addTo(map, key, entry) {
+  const group = map.get(key) ?? { lines: 0, tokens: 0, reported: 0, notReported: 0, minutes: 0, minutesReported: 0 }
+  group.lines += 1
+  if (entry.tokens === null) group.notReported += 1
+  else {
+    group.tokens += entry.tokens
+    group.reported += 1
+  }
+  if (entry.minutes !== null) {
+    group.minutes += entry.minutes
+    group.minutesReported += 1
+  }
+  map.set(key, group)
+}
+const tokensText = (group) => (group.reported === 0 ? 'not reported' : String(group.tokens))
+const groupMinutes = (group) => (group.minutesReported === 0 ? 'not reported' : minutesText(group.minutes))
+const stageOrder = (a, b) => STAGES.indexOf(a) - STAGES.indexOf(b)
+
+/** The tokens section and the figures the rules need. */
+function tokensPart(entries, epics) {
+  const byEpic = new Map()
+  const byStageModel = new Map()
+  const byStage = new Map()
+  const byModel = new Map()
+  const epicTotals = new Map()
+  const total = { lines: 0, tokens: 0, reported: 0, notReported: 0, minutes: 0, minutesReported: 0 }
+  for (const entry of entries) {
+    addTo(byEpic, `${entry.epic}\0${entry.stage}\0${entry.model}`, entry)
+    addTo(epicTotals, entry.epic, entry)
+    addTo(byStageModel, `${entry.stage}\0${entry.model}`, entry)
+    addTo(byStage, entry.stage, entry)
+    addTo(byModel, entry.model, entry)
+    addTo(new Map([['', total]]), '', entry)
+  }
+  if (entries.length === 0) return { text: 'No line of the agent-run logs could be read.', total, byStage }
+  const epicRows = []
+  for (const epic of epics) {
+    const keys = [...byEpic.keys()].filter((key) => key.startsWith(`${epic}\0`)).map((key) => key.split('\0'))
+    keys.sort((a, b) => stageOrder(a[1], b[1]) || a[2].localeCompare(b[2]))
+    for (const [, stage, model] of keys) {
+      const group = byEpic.get(`${epic}\0${stage}\0${model}`)
+      epicRows.push([epic, stage, model, group.lines, tokensText(group), group.notReported, groupMinutes(group)])
+    }
+    const all = epicTotals.get(epic)
+    if (all !== undefined) epicRows.push([epic, '**all**', '**all**', all.lines, `**${tokensText(all)}**`, all.notReported, groupMinutes(all)])
+  }
+  const stageModelRows = [...byStageModel.keys()]
+    .map((key) => key.split('\0'))
+    .sort((a, b) => stageOrder(a[0], b[0]) || a[1].localeCompare(b[1]))
+    .map(([stage, model]) => {
+      const group = byStageModel.get(`${stage}\0${model}`)
+      return [stage, model, group.lines, tokensText(group), group.notReported, share(group.tokens, total.tokens)]
+    })
+  const stageRows = [...byStage.keys()].sort(stageOrder).map((stage) => {
+    const group = byStage.get(stage)
+    return [stage, group.lines, tokensText(group), group.notReported, share(group.tokens, total.tokens)]
+  })
+  const modelRows = [...byModel.keys()].sort().map((model) => {
+    const group = byModel.get(model)
+    return [model, group.lines, tokensText(group), group.notReported, share(group.tokens, total.tokens)]
+  })
+  const text = [
+    '#### By epic, stage and model',
+    '',
+    table(['Epic', 'Stage', 'Model', 'Lines', 'Tokens', 'Not reported', 'Minutes'], epicRows),
+    '',
+    '#### The release, by stage and model',
+    '',
+    table(['Stage', 'Model', 'Lines', 'Tokens', 'Not reported', 'Share'], stageModelRows),
+    '',
+    '#### The release, by stage',
+    '',
+    table(['Stage', 'Lines', 'Tokens', 'Not reported', 'Share'], stageRows),
+    '',
+    '#### The release, by model',
+    '',
+    table(['Model', 'Lines', 'Tokens', 'Not reported', 'Share'], modelRows),
+    '',
+    `Release total: **${total.tokens}** tokens reported on ${plural(total.reported, 'line')}; ${plural(total.notReported, 'line')} not reported (left out of the sums).`,
+  ].join('\n')
+  return { text, total, byStage }
+}
+
+/** The loops section, and the counts per epic and stage. */
+function loopsPart(entries, epics) {
+  const counts = new Map()
+  for (const entry of entries) {
+    if (entry.kind !== 'loop') continue
+    const key = `${entry.epic}\0${entry.stage}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const rows = []
+  for (const epic of epics) {
+    for (const stage of STAGES) {
+      const count = counts.get(`${epic}\0${stage}`)
+      if (count !== undefined) rows.push({ epic, stage, count })
+    }
+  }
+  const text = rows.length === 0 ? 'No `loop` line in the logs.' : table(['Epic', 'Stage', 'Loops'], rows.map((row) => [row.epic, row.stage, row.count]))
+  return { text, rows }
+}
+
+// ── the main sessions ────────────────────────────────────────────────────────
+
+/** A transcript line's message: { id, model, figures, sidechain }, or null when it does not have that shape. */
+function sessionMessage(bytes) {
+  let value
+  try {
+    value = JSON.parse(utf8(bytes))
+  } catch {
+    return undefined
+  }
+  if (!isObject(value) || value.type !== 'assistant' || !isObject(value.message)) return null
+  const { id, model, usage } = value.message
+  if (typeof id !== 'string' || id === '' || id.length > 512 || typeof model !== 'string' || !isObject(usage)) return null
+  const optional = (figure) => (figure === undefined || figure === null ? 0 : figure)
+  const figures = [usage.input_tokens, usage.output_tokens, optional(usage.cache_creation_input_tokens), optional(usage.cache_read_input_tokens)]
+  if (!figures.every(isCount)) return null
+  return { id, model: MODEL.test(model) ? model : 'other', figures, sidechain: value.isSidechain === true }
+}
+
+/** One transcript: { models: Map(model → { messages, figures }), notJson } or { why }. Never its path or text. */
+function readSession(path) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code === 'ENOENT') return { why: 'is missing' }
+    if (error.code === 'ELOOP') return { why: 'is a symbolic link' }
+    return { why: 'cannot be opened' }
+  }
+  const messages = new Map()
+  let recognised = false
+  let notJson = 0
+  let tooLong = 0
+  try {
+    if (!fstatSync(fd).isFile()) return { why: 'is not a regular file' }
+    const take = (piece) => {
+      if (piece.length > 0 && piece[piece.length - 1] === 0x0d) piece = piece.subarray(0, piece.length - 1)
+      if (piece.length === 0) return
+      const message = sessionMessage(piece)
+      if (message === undefined) {
+        notJson += 1
+        return
+      }
+      if (message === null) return
+      recognised = true
+      if (message.sidechain) return
+      const kept = messages.get(message.id)
+      if (kept === undefined) messages.set(message.id, { model: message.model, figures: message.figures })
+      else kept.figures = kept.figures.map((figure, i) => Math.max(figure, message.figures[i]))
+    }
+    const buffer = Buffer.alloc(1024 * 1024)
+    let carry = []
+    let carried = 0
+    let dropping = false
+    for (;;) {
+      const read = readSync(fd, buffer, 0, buffer.length, null)
+      if (read === 0) break
+      let start = 0
+      while (start < read) {
+        const end = buffer.indexOf(0x0a, start)
+        const stop = end === -1 || end >= read ? read : end
+        const part = buffer.subarray(start, stop)
+        if (!dropping) {
+          carried += part.length
+          if (carried > MAX_SESSION_LINE) {
+            dropping = true
+            carry = []
+          } else carry.push(Buffer.from(part))
+        }
+        if (stop === read && (end === -1 || end >= read)) break
+        if (dropping) tooLong += 1
+        else take(Buffer.concat(carry))
+        carry = []
+        carried = 0
+        dropping = false
+        start = stop + 1
+      }
+    }
+    if (dropping) tooLong += 1
+    else if (carried > 0) take(Buffer.concat(carry))
+  } catch {
+    return { why: 'cannot be read' }
+  } finally {
+    closeSync(fd)
+  }
+  if (!recognised) return { why: 'format not recognised: not counted' }
+  const models = new Map()
+  for (const { model, figures } of messages.values()) {
+    const group = models.get(model) ?? { messages: 0, figures: [0, 0, 0, 0] }
+    group.messages += 1
+    group.figures = group.figures.map((figure, i) => figure + figures[i])
+    models.set(model, group)
+  }
+  return { models, notJson, tooLong }
+}
+
+/** The main-session section and its total (null when no session was asked or counted). */
+function sessionsPart(system, paths, unread) {
+  if (paths.length === 0) return { text: 'Not asked: give `--session <transcript>` for each main session of the release.', total: null }
+  const rows = []
+  const notes = []
+  const all = [0, 0, 0, 0]
+  let messages = 0
+  let counted = 0
+  const reads = []
+  paths.forEach((path, i) => {
+    const name = `session ${i + 1}`
+    const read = readSession(resolve(system.cwd(), path))
+    if (read.why !== undefined) {
+      notes.push(`${name}: ${read.why}${read.why.endsWith('not counted') ? '' : ': not counted'}`)
+      unread.push(`${name}: ${read.why}${read.why.endsWith('not counted') ? '' : ': not counted'}`)
+      return
+    }
+    counted += 1
+    for (const model of [...read.models.keys()].sort()) {
+      const group = read.models.get(model)
+      const [input, output, write, cacheRead] = group.figures
+      rows.push([name, model, group.messages, input, output, write, input + output + write])
+      reads.push(`${name} ${model}: ${cacheRead}`)
+      group.figures.forEach((figure, j) => {
+        all[j] += figure
+      })
+      messages += group.messages
+    }
+    if (read.notJson > 0 || read.tooLong > 0) notes.push(`${name}: ${plural(read.notJson + read.tooLong, 'line')} that could not be read as JSON passed over`)
+  })
+  const total = all[0] + all[1] + all[2]
+  const parts = []
+  if (rows.length > 0) {
+    rows.push(['**all**', '**all**', messages, all[0], all[1], all[2], `**${total}**`])
+    parts.push(table(['Session', 'Model', 'Messages', 'Input', 'Output', 'Cache write', 'Counted'], rows))
+    parts.push(
+      `Counted is input + output + cache write. Cache reads, left out of the count and of rule 6: **${all[3]}** ` +
+        `(${reads.join('; ')}). The agents' tokens in the log hold no cache reads of this session, so the two are comparable only roughly.`,
+    )
+  }
+  if (notes.length > 0) parts.push(notes.map((note) => `- ${note}`).join('\n'))
+  if (rows.length === 0 && notes.length === 0) parts.push('No message was counted.')
+  return { text: parts.join('\n\n'), total: counted > 0 ? total : null }
+}
+
+// ── the full runs ────────────────────────────────────────────────────────────
+
+/** The pass records of the commits in from..HEAD: [{ commit, minutes }]. */
+function passRecords(top, gitDir, from, head, unread) {
+  const common = commonFolder(top, gitDir)
+  if (common === null) {
+    unread.push("the git common folder cannot be read: the pass records were not read")
+    return []
+  }
+  let folder = common
+  for (const part of RECORD_FOLDERS) {
+    folder = join(folder, part)
+    const kind = kindOf(folder)
+    if (kind === 'missing') return []
+    if (kind !== 'folder') {
+      unread.push(`the pass-record folder ${RECORD_FOLDERS.join('/')} is ${kind === 'link' ? 'a symbolic link' : 'not a folder'}: not read`)
+      return []
+    }
+  }
+  const listed = git(top, ['rev-list', `--max-count=${MAX_COMMITS + 1}`, '--end-of-options', `${from}..${head}`])
+  if (!listed.ok) {
+    unread.push('git cannot list the commits in --from..HEAD: the pass records were not read')
+    return []
+  }
+  const commits = listed.stdout.toString('latin1').split('\n').filter((id) => COMMIT.test(id))
+  if (commits.length > MAX_COMMITS) {
+    unread.push(`more than ${MAX_COMMITS} commits in --from..HEAD: only the newest ${MAX_COMMITS} were read`)
+    commits.length = MAX_COMMITS
+  }
+  const records = []
+  for (const commit of commits) {
+    const read = readRegular(join(folder, commit), MAX_RECORD)
+    if (read.missing) continue
+    if (read.bytes === undefined) {
+      unread.push(`the pass record of ${commit.slice(0, 12)} ${read.why}: skipped`)
+      continue
+    }
+    let value = null
+    try {
+      value = JSON.parse(utf8(read.bytes))
+    } catch {
+      // named below
+    }
+    if (!isObject(value) || typeof value.minutes !== 'number' || !Number.isFinite(value.minutes) || value.minutes < 0) {
+      unread.push(`the pass record of ${commit.slice(0, 12)} is not JSON with minutes: skipped`)
+      continue
+    }
+    records.push({ commit, minutes: value.minutes })
+  }
+  return records
+}
+
+/** The runs section, and every run with its minutes (for rule 3). */
+function runsPart(entries, records, from) {
+  const runs = entries.filter((entry) => entry.kind === 'run')
+  const logText =
+    runs.length === 0
+      ? 'No `run` line in the logs.'
+      : table(
+          ['Epic', 'Line', 'Date', 'Story', 'Stage', 'Minutes'],
+          runs.map((run) => [run.epic, run.line, run.date, run.story, run.stage, minutesText(run.minutes)]),
+        )
+  let recordText
+  if (from === null) recordText = 'Not asked: give `--from <the previous release commit>` to read them.'
+  else if (records.length === 0) recordText = `No pass record for the commits in ${from.slice(0, 12)}..HEAD.`
+  else recordText = table(['Commit', 'Minutes'], records.map((record) => [`\`${record.commit.slice(0, 12)}\``, minutesText(record.minutes)]))
+  const text = [
+    '#### From the agent-run logs (`kind: run`)',
+    '',
+    logText,
+    '',
+    `#### The local gate's pass records${from === null ? '' : ` (the commits in ${from.slice(0, 12)}..HEAD)`}`,
+    '',
+    recordText,
+    '',
+    'The two lists are shown apart and never added together: a run can be in both.',
+  ].join('\n')
+  const timed = [
+    ...runs.filter((run) => run.minutes !== null).map((run) => ({ what: `${run.epic} line ${run.line}`, minutes: run.minutes })),
+    ...records.map((record) => ({ what: `the pass record of ${record.commit.slice(0, 12)}`, minutes: record.minutes })),
+  ]
+  return { text, timed }
+}
+
+// ── CI minutes ───────────────────────────────────────────────────────────────
+
+/** The JSON documents gh --paginate printed one after another, or null when it is not that. */
+function jsonPages(bytes) {
+  let text
+  try {
+    text = utf8(bytes)
+  } catch {
+    return null
+  }
+  const pages = []
+  let i = 0
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i])) i++
+    if (i >= text.length) break
+    if (text[i] !== '{' && text[i] !== '[') return null
+    let depth = 0
+    let inString = false
+    let j = i
+    for (; j < text.length; j++) {
+      const c = text[j]
+      if (inString) {
+        if (c === '\\') j++
+        else if (c === '"') inString = false
+      } else if (c === '"') inString = true
+      else if (c === '{' || c === '[') depth++
+      else if (c === '}' || c === ']') {
+        depth--
+        if (depth === 0) break
+      }
+    }
+    if (depth !== 0 || j >= text.length) return null
+    try {
+      pages.push(JSON.parse(text.slice(i, j + 1)))
+    } catch {
+      return null
+    }
+    i = j + 1
+  }
+  return pages.length === 0 ? null : pages
+}
+
+/** One paged GET through gh: the pages, or null after naming the failure. `state.missing` stops every later call. */
+function ghPages(system, top, path, state, unread) {
+  if (state.missing) return null
+  const ran = system.runGh(['api', '--hostname', 'github.com', '--paginate', path], top)
+  if (ran.missing) {
+    state.missing = true
+    unread.push('gh (the GitHub CLI) is not installed or not on PATH: the CI minutes were not read')
+    return null
+  }
+  const where = `gh api ${escapeText(path)}`
+  if (ran.code !== 0) {
+    unread.push(`${where} failed (${ran.code === null ? 'it did not finish' : `exit ${ran.code}`}): ${oneLine(ran.stderr)}`)
+    return null
+  }
+  const pages = jsonPages(Buffer.isBuffer(ran.stdout) ? ran.stdout : Buffer.from(String(ran.stdout)))
+  if (pages === null) unread.push(`${where} printed ${ran.stdout.length === 0 ? 'nothing' : 'no JSON'}`)
+  return pages
+}
+
+const timeOf = (value) => (typeof value === 'string' ? Date.parse(value) : Number.NaN)
+
+/** The CI section, and its total job minutes. */
+function ciPart(system, top, branches, unread) {
+  if (branches.length === 0) return 'Not asked: give `--ci-branch <branch>` for each branch whose GitHub Actions runs belong to the release.'
+  const url = git(top, ['remote', 'get-url', '--push', 'origin'])
+  let found = null
+  try {
+    found = url.ok ? githubRepo(utf8(url.stdout).replace(/\n$/, '')) : null
+  } catch {
+    found = null
+  }
+  if (found === null) {
+    unread.push('the remote origin is not a github.com repo: the CI minutes were not read')
+    return 'Not read: the remote `origin` is not a github.com repo.'
+  }
+  const where = `repos/${found.owner}/${found.repo}/actions/runs`
+  const state = { missing: false }
+  const rows = []
+  let all = 0
+  let unfinished = 0
+  for (const branch of branches) {
+    const pages = ghPages(system, top, `${where}?branch=${encodeURIComponent(branch)}&per_page=100`, state, unread)
+    if (pages === null) continue
+    if (!pages.every((page) => isObject(page) && Array.isArray(page.workflow_runs))) {
+      unread.push(`the runs of ${cell(branch)} are not shaped as GitHub gives them: not counted`)
+      continue
+    }
+    let runs = pages.flatMap((page) => page.workflow_runs)
+    if (!runs.every((run) => isObject(run) && isCount(run.id))) {
+      unread.push(`a run of ${cell(branch)} has no id: the branch was not counted`)
+      continue
+    }
+    if (runs.length > MAX_RUNS) {
+      unread.push(`${cell(branch)} has more than ${MAX_RUNS} runs: only the first ${MAX_RUNS} were read`)
+      runs = runs.slice(0, MAX_RUNS)
+    }
+    const workflows = new Map()
+    for (const run of runs) {
+      const jobsPages = ghPages(system, top, `${where}/${run.id}/jobs?per_page=100`, state, unread)
+      if (jobsPages === null) continue
+      if (!jobsPages.every((page) => isObject(page) && Array.isArray(page.jobs) && page.jobs.every(isObject))) {
+        unread.push(`the jobs of run ${run.id} are not shaped as GitHub gives them: not counted`)
+        continue
+      }
+      const name = typeof run.name === 'string' ? run.name : '(no name)'
+      const group = workflows.get(name) ?? { runs: 0, jobs: 0, minutes: 0 }
+      group.runs += 1
+      for (const job of jobsPages.flatMap((page) => page.jobs)) {
+        const started = timeOf(job.started_at)
+        const completed = timeOf(job.completed_at)
+        if (Number.isNaN(started) || Number.isNaN(completed)) {
+          unfinished += 1
+          continue
+        }
+        group.jobs += 1
+        group.minutes += Math.max(0, Math.ceil((completed - started) / 60_000))
+      }
+      workflows.set(name, group)
+    }
+    for (const [name, group] of [...workflows.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      rows.push([cell(branch), cell(name), group.runs, group.jobs, group.minutes])
+      all += group.minutes
+    }
+  }
+  const parts = []
+  if (rows.length > 0) parts.push(table(['Branch', 'Workflow', 'Runs', 'Jobs', 'Job minutes'], rows))
+  else parts.push('No run was counted.')
+  parts.push(`Total: **${all}** job minutes (an estimate; the GitHub billing page is the record).`)
+  if (unfinished > 0) parts.push(`${plural(unfinished, 'job')} without a start and an end time not counted.`)
+  return parts.join('\n\n')
+}
+
+// ── known failures, exceptions and the floor ─────────────────────────────────
+
+/** HEAD's register entries: [{ id, check, ruling, by, story, firstSeen }], or null after naming why. */
+function registerEntries(top, head, unread) {
+  const where = "HEAD's .saen/known-failures.json"
+  const read = committedFile(top, head, '.saen/known-failures.json', MAX_REGISTER)
+  if (read.missing) return []
+  if (read.bytes === undefined) {
+    unread.push(`${where} ${read.why}: not read`)
+    return null
+  }
+  let value = null
+  try {
+    value = JSON.parse(utf8(read.bytes))
+  } catch {
+    // named below
+  }
+  if (!isObject(value) || !Array.isArray(value.entries) || !value.entries.every((entry) => isObject(entry) && typeof entry.id === 'string' && KNOWN_ID.test(entry.id))) {
+    unread.push(`${where} is not a register (an object whose entries each have an id): not read`)
+    return null
+  }
+  return value.entries
+}
+
+const textOr = (value, none = '-') => (typeof value === 'string' && value.trim() !== '' ? cell(value) : none)
+
+function knownPart(entries) {
+  if (entries === null) return 'Not read: see "What could not be read".'
+  if (entries.length === 0) return 'None: HEAD has no register, or its register holds no entry.'
+  return table(
+    ['Id', 'Check', 'Ruling', 'By', 'Story', 'First seen'],
+    entries.map((entry) => [
+      cell(entry.id),
+      textOr(entry.check),
+      textOr(entry.ruling),
+      textOr(entry.by),
+      textOr(entry.story, 'none'),
+      isObject(entry.firstSeen) && isDate(entry.firstSeen.date) ? entry.firstSeen.date : '-',
+    ]),
+  )
+}
+
+/** A word of commands.verifyPr that names a script file: its path, or null. */
+const SCRIPT_WORD = /^(?:\.\/)?([A-Za-z0-9_][A-Za-z0-9_./-]{0,250}\.(?:sh|bash|mjs|cjs|js|py|ts))$/
+function scriptPaths(command) {
+  const paths = []
+  for (const raw of command.split(/[\s;&|()<>]+/)) {
+    const match = SCRIPT_WORD.exec(raw.replace(/^(['"])(.*)\1$/, '$2'))
+    if (match !== null && !match[1].split('/').includes('..') && !paths.includes(match[1])) paths.push(match[1])
+  }
+  return paths
+}
+
+/** { texts, unseen } of the script files commands.verifyPr names, as HEAD has them; unseen: one could not be read. */
+function verifyPrScripts(top, head, verifyPr) {
+  const texts = []
+  let unseen = false
+  for (const path of verifyPr === null ? [] : scriptPaths(verifyPr)) {
+    const read = committedFile(top, head, path, MAX_WORKFLOW)
+    if (read.bytes === undefined) unseen = true
+    else texts.push(read.bytes.toString('utf8'))
+  }
+  return { texts, unseen }
+}
+
+/** HEAD's commands.verifyPr, read from the committed settings' text as local-gate.mjs reads it; null when not set. */
+function verifyPrOf(top, head) {
+  const read = committedFile(top, head, '.saen/process.json', 1024 * 1024)
+  if (read.bytes === undefined) return null
+  try {
+    const value = JSON.parse(utf8(read.bytes))
+    const command = isObject(value) && isObject(value.commands) && Object.hasOwn(value.commands, 'verifyPr') ? value.commands.verifyPr : null
+    return typeof command === 'string' && command.trim() !== '' ? command : null
+  } catch {
+    return null
+  }
+}
+
+/** The texts of HEAD's committed workflow files. */
+function workflowTexts(top, head, unread) {
+  const listed = git(top, ['ls-tree', '-r', '-z', '--full-tree', head, '--', '.github/workflows'])
+  if (!listed.ok) {
+    unread.push("HEAD's .github/workflows cannot be listed: not read")
+    return []
+  }
+  const texts = []
+  const items = listed.stdout.toString('utf8').split('\0').filter(Boolean)
+  if (items.length > MAX_WORKFLOWS) unread.push(`HEAD has more than ${MAX_WORKFLOWS} files under .github/workflows: only the first ${MAX_WORKFLOWS} were read`)
+  for (const item of items.slice(0, MAX_WORKFLOWS)) {
+    const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.*)$/s.exec(item)
+    if (match === null) continue
+    const [, mode, type, id, path] = match
+    if (type !== 'blob') continue
+    if (mode === '120000' || !['100644', '100755'].includes(mode)) {
+      unread.push(`${cell(path)} is not a regular file: not read`)
+      continue
+    }
+    const size = Number(git(top, ['cat-file', '-s', id]).stdout.toString('latin1').trim())
+    if (!Number.isSafeInteger(size) || size > MAX_WORKFLOW) {
+      unread.push(`${cell(path)} is larger than ${MAX_WORKFLOW} bytes: not read`)
+      continue
+    }
+    const blob = git(top, ['cat-file', 'blob', id])
+    if (blob.ok) texts.push(blob.stdout.toString('utf8'))
+    else unread.push(`${cell(path)} cannot be read: not read`)
+  }
+  return texts
+}
+
+/** The exceptions section (with the floor commands), the exceptions and the floor rows. */
+function exceptionsPart(settings, today, verifyPr, scripts, workflows) {
+  const exceptions = Object.entries(settings.qualityFloor.exceptions)
+    .filter(([key]) => FLOOR.includes(key))
+    .map(([key, value]) => ({ key, ...value, overdue: value.reviewBy < today }))
+  const exceptionText =
+    exceptions.length === 0
+      ? 'None.'
+      : table(
+          ['Check', 'Reason', 'Approved by', 'Date', 'Review by', 'Review'],
+          exceptions.map((e) => [e.key, cell(e.reason), cell(e.approvedBy), e.date, e.reviewBy, e.overdue ? '**overdue**' : 'not yet']),
+        )
+  const floor = FLOOR.map((key) => {
+    const command = settings.commands[key]
+    const names = (text) => command !== null && (text.includes(command) || text.includes(`commands.${key}`))
+    const seen = verifyPr !== null && (names(verifyPr) || scripts.texts.some(names))
+    return { key, set: command !== null, inVerifyPr: seen ? 'yes' : scripts.unseen ? 'not seen' : 'no', inWorkflow: workflows.some(names) }
+  })
+  const yes = (value) => (value ? 'yes' : 'no')
+  const floorText = table(
+    ['Check', 'Set', 'In commands.verifyPr', 'In a CI workflow'],
+    floor.map((f) => [`commands.${f.key}`, yes(f.set), f.set ? f.inVerifyPr : '-', f.set ? yes(f.inWorkflow) : '-']),
+  )
+  const text = [exceptionText, '', '#### The floor commands, and what runs them', '', floorText].join('\n')
+  return { text, exceptions, floor }
+}
+
+// ── the proposals ────────────────────────────────────────────────────────────
+
+function proposals({ limits, tokens, loops, timed, known, exceptions, floor, mainTotal }) {
+  const rows = []
+  const add = (proposal, evidence, where) => rows.push([rows.length + 1, proposal, evidence, where, ''])
+  // 1. the stage with the most agent tokens, over the stage-share limit
+  if (tokens.total.tokens > 0) {
+    let top = null
+    for (const stage of STAGES) {
+      const group = tokens.byStage.get(stage)
+      if (group !== undefined && (top === null || group.tokens > top.tokens)) top = { stage, tokens: group.tokens }
+    }
+    if (top !== null && top.tokens * 100 > limits.stageShare * tokens.total.tokens) {
+      add(
+        `(rule 1) The ${top.stage} stage holds most of the agent tokens: can it use a smaller model, a shorter brief or fewer agents?`,
+        `${top.tokens} of ${tokens.total.tokens} tokens (${share(top.tokens, tokens.total.tokens)}; the limit is ${limits.stageShare}%)`,
+        'repo workflow',
+      )
+    }
+  }
+  // 2. a stage with the loops limit or more loop lines in one epic
+  for (const row of loops.rows) {
+    if (row.count >= limits.loops) {
+      add(`(rule 2) The ${row.stage} stage repeated in ${row.epic}: why, and what would stop it?`, `${row.count} loop lines (the limit is ${limits.loops})`, 'repo workflow')
+    }
+  }
+  // 3. a full run over the run-minutes limit
+  const long = timed.filter((run) => run.minutes > limits.runMinutes).sort((a, b) => b.minutes - a.minutes)
+  if (long.length > 0) {
+    add(
+      '(rule 3) Make the full run faster without weakening it (`sl-fast-checks`)',
+      `${plural(long.length, 'run')} over ${limits.runMinutes} minutes; the longest ${minutesText(long[0].minutes)} minutes (${long[0].what})`,
+      'check',
+    )
+  }
+  // 4. a known failure still ruled fix
+  for (const entry of known ?? []) {
+    if (entry.ruling === 'fix') add(`(rule 4) Fix the known failure ${cell(entry.id)}, or rule it`, `ruled fix; story ${textOr(entry.story, 'none')}`, 'check')
+  }
+  // 5. each quality-floor exception
+  for (const e of exceptions) {
+    add(
+      `(rule 5) Is the ${e.key} exception still needed?`,
+      `approved by ${cell(e.approvedBy)} on ${e.date}; review by ${e.reviewBy}${e.overdue ? ' (**overdue**)' : ''}`,
+      'repo workflow',
+    )
+  }
+  // 6. the main sessions above all agents together
+  if (mainTotal !== null && mainTotal > tokens.total.tokens) {
+    add("(rule 6) Is the coordinator doing an agent's work?", `the main sessions counted ${mainTotal} tokens (no cache reads); all agents together ${tokens.total.tokens}`, 'repo workflow')
+  }
+  // 7. a floor command that nothing runs
+  for (const f of floor) {
+    if (f.set && f.inVerifyPr !== 'yes' && !f.inWorkflow) {
+      const evidence =
+        f.inVerifyPr === 'no'
+          ? `commands.${f.key} is set, but neither commands.verifyPr nor a workflow file names it`
+          : `commands.${f.key} is set, but no workflow file names it, and a script commands.verifyPr names cannot be read (not seen)`
+      add(`(rule 7) Call commands.${f.key} from commands.verifyPr and from CI (\`sl-quality\`)`, evidence, 'check')
+    }
+  }
+  const text = table(['#', 'Proposal', 'Evidence', 'Where (kit, repo workflow, skill, check)', 'Answer'], rows)
+  return rows.length === 0 ? `${text}\n\nNo fixed rule fired.` : text
+}
+
+// ── writing ──────────────────────────────────────────────────────────────────
+
+/** Refuses when docs or docs/releases is a link or not a folder, or when the report is already there. */
+function checkTarget(top, version) {
+  for (const parts of [['docs'], ['docs', 'releases']]) {
+    const kind = kindOf(join(top, ...parts))
+    if (kind === 'link') refuse(`${parts.join('/')} is a symbolic link`)
+    if (kind === 'other') refuse(`${parts.join('/')} is not a folder`)
+  }
+  try {
+    lstatSync(join(top, 'docs', 'releases', `${version}.md`))
+    refuse(`a report for ${version} is already there (docs/releases/${version}.md)`)
+  } catch (error) {
+    if (error instanceof Refusal) throw error
+  }
+}
+
+/** Writes the report, created new, never through a link. */
+function writeReport(top, version, text) {
+  checkTarget(top, version)
+  for (const parts of [['docs'], ['docs', 'releases']]) {
+    const path = join(top, ...parts)
+    if (kindOf(path) === 'missing') {
+      try {
+        mkdirSync(path, { mode: 0o755 })
+      } catch (error) {
+        if (error.code !== 'EEXIST') refuse(`${parts.join('/')} cannot be made`)
+      }
+    }
+    if (kindOf(path) !== 'folder') refuse(`${parts.join('/')} is not a real folder`)
+  }
+  let fd
+  try {
+    fd = openSync(join(top, 'docs', 'releases', `${version}.md`), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644)
+  } catch (error) {
+    refuse(error.code === 'EEXIST' ? `a report for ${version} is already there (docs/releases/${version}.md)` : `docs/releases/${version}.md cannot be made`)
+  }
+  try {
+    fchmodSync(fd, 0o644)
+    const bytes = Buffer.from(text, 'utf8')
+    let done = 0
+    while (done < bytes.length) done += writeSync(fd, bytes, done, bytes.length - done)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// ── the command line ─────────────────────────────────────────────────────────
+
+/** Returns the exit code. A test passes its own system; the command line cannot. */
+export async function main(argv, system = SYSTEM) {
+  const err = (text) => system.err(`${NAME}: ${text}\n`)
+  let asked
+  try {
+    asked = parse(argv)
+  } catch {
+    err('the arguments are missing, unknown or badly shaped') // never a value
+    system.err(`${USAGE}\n`)
+    return 2
+  }
+  try {
+    const { top, gitDir } = openTop(system)
+    const head = commitId(top, 'HEAD')
+    if (head === null) refuse('git cannot read HEAD')
+    const { ok, errors, settings } = readCommitSettings(head, top)
+    if (ok !== true) throw new SettingsInError(errors.join('; '))
+    const from = asked.from === null ? null : commitId(top, asked.from)
+    if (asked.from !== null && from === null) throw new BadArguments('--from is not a commit in this repo')
+    for (const parts of [['docs'], ['docs', 'epics']]) {
+      const kind = kindOf(join(top, ...parts))
+      if (kind === 'link') refuse(`${parts.join('/')} is a symbolic link`)
+      if (kind !== 'folder') throw new BadArguments(`${parts.join('/')} is not a folder`)
+    }
+    for (const epic of asked.epics) {
+      if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') throw new BadArguments(`docs/epics/${epic} is not a real folder`)
+    }
+    const { text: template, limits } = readTemplate(top)
+    if (!asked.print) checkTarget(top, asked.version)
+
+    const now = new Date(system.now()) // the local date: the day the owner reads the report on
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n, i) => String(n).padStart(i === 0 ? 4 : 2, '0')).join('-')
+    const unread = []
+    const entries = readLogs(top, asked.epics, unread)
+    const tokens = tokensPart(entries, asked.epics)
+    const loops = loopsPart(entries, asked.epics)
+    const sessions = sessionsPart(system, asked.sessions, unread)
+    const records = from === null ? [] : passRecords(top, gitDir, from, head, unread)
+    const runs = runsPart(entries, records, from)
+    const ci = ciPart(system, top, asked.branches, unread)
+    const known = registerEntries(top, head, unread)
+    const verifyPr = verifyPrOf(top, head)
+    const exceptions = exceptionsPart(settings, today, verifyPr, verifyPrScripts(top, head, verifyPr), workflowTexts(top, head, unread))
+    const values = {
+      version: asked.version,
+      date: today,
+      epics: asked.epics.map((epic) => `\`${epic}\``).join(', '),
+      tokens: tokens.text,
+      'main-session': sessions.text,
+      loops: loops.text,
+      runs: runs.text,
+      ci,
+      'known-failures': knownPart(known),
+      exceptions: exceptions.text,
+      unread: unread.length === 0 ? 'Nothing: every input was read.' : unread.map((item) => `- ${item}`).join('\n'),
+      proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal: sessions.total }),
+    }
+    const report = fill(template, values)
+    if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
+    else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
+    for (const item of unread) err(`could not read: ${item}`)
+    if (!asked.print) system.out(`${NAME}: wrote docs/releases/${asked.version}.md${unread.length > 0 ? `; ${plural(unread.length, 'item')} could not be read` : ''}\n`)
+    return unread.length > 0 ? 1 : 0
+  } catch (error) {
+    if (error instanceof BadArguments) {
+      err(`${escapeText(error.message || 'the arguments are missing, unknown or badly shaped')}; nothing written`)
+      system.err(`${USAGE}\n`)
+      return 2
+    }
+    if (error instanceof SettingsInError) {
+      err(`refused: HEAD's .saen/process.json is in error: ${escapeText(error.message)}; nothing written`)
+      return 3
+    }
+    if (error instanceof Refusal) err(`refused: ${escapeText(error.message)}; nothing written`)
+    else err(`an error: ${escapeText(error instanceof Error ? error.message : String(error))}; nothing written`)
+    return 1
+  }
+}
+
+/**
+ * How node started this script: 'file' from its file, also through a symbolic link; 'text' when node was given
+ * its text, through stdin or with -e; 'search' when node had to look for it (`node <folder>`, or `node x` for
+ * x.js); null when it was not started but imported. (As in local-gate.mjs.)
+ */
+function startedFrom() {
+  try {
+    const own = fileURLToPath(import.meta.url)
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    const [, arg] = process.argv
+    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
+    const script = realpathSync(own)
+    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
+    if (!isAbsolute(arg)) return null
+    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
+  } catch {
+    return null
+  }
+}
+
+const started = startedFrom()
+if (started === 'file') {
+  process.exitCode = await main(process.argv.slice(2))
+} else if (started !== null) {
+  process.stderr.write(`${NAME}: start this script from its file, by its full name, not from a folder, through stdin or with -e\n${USAGE}\n`)
+  process.exitCode = 2
+}

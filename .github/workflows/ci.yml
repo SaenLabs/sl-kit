@@ -1,0 +1,80 @@
+# Runs on pull requests (forks included) and on pushes to main. Pull requests from forks run untrusted code, so
+# this workflow has a read-only token, no secrets, actions pinned to full commit SHAs, and no event value placed
+# in a shell line. A newer push to the same branch or pull request cancels the run before it, and each job stops
+# after 20 minutes. tests/workflows.test.mjs enforces each of these rules.
+#
+# The whole suite takes too long for one job on GitHub's runner, so `test` runs one job per test group, side by side
+# (scripts/test-group.mjs lists the groups; its `rest` group runs every file no other group names, and
+# tests/workflows.test.mjs fails unless every test file runs in exactly one group). `checks` runs the other checks
+# once. `ci-ok` fails unless every other job passed: it is the one check a branch rule needs to require.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [full-check, run-ledger, command-guard, fix-lane-and-turn, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - run: node scripts/test-group.mjs "$TEST_GROUP"
+        env:
+          TEST_GROUP: ${{ matrix.group }}
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run check:public-safe
+      - run: node .saen/process-kit-check.mjs
+      - run: node bin/saenlabs-kit.mjs check
+
+  ci-ok:
+    needs: [test, checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          if [ -z "$RESULTS" ]; then
+            echo "::error::no job results"
+            exit 1
+          fi
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a job this check needs ended as $result"
+              exit 1
+            fi
+          done

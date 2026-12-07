@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "layers": ["core", "checkpoint", "skills", "guard"],
+  "integrationBranch": "feature/epic-{NN}-{slug}",
+  "worktreeRoot": "../repo-a-wt",
+  "commands": {
+    "verifyCommit": "sh scripts/verify.sh commit",
+    "verifyChanged": "npm --prefix web test",
+    "verifyPr": "npm --prefix web run verify",
+    "worktreeSetup": "scripts/worktree-setup.sh {story} {port}"
+  },
+  "productRules": "CLAUDE.md",
+  "productConstitution": "CONSTITUTION.md"
+}

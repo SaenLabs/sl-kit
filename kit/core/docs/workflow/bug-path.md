@@ -1,0 +1,55 @@
+<!-- workflow:index -->
+# Workflow: the bug path
+
+Part of `docs/WORKFLOW.md`, which every session reads first; read this file when a bug or a fix-lane fix starts.
+The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
+<!-- /workflow:index -->
+
+## The bug path
+
+A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), except where the fix lane below applies.
+
+- A bug in a story's own work, found before the story reports, is fixed by that story's worker within its `## Files`.
+- A bug found at a batch gate or at the final gate goes back to the story that caused it. The fix is committed with
+  the story's id, and the gate re-checks the fix as its section says (§ 2 step 5; § 3 "After a final-gate
+  finding").
+- Unless the fix lane below applies, a bug found outside an epic gets a bug-fix story before any code changes
+  (`CONST-STORY-FIRST`), written from the story template (its title or Goal says fix, bug or regression). The
+  story goes in the epic the code belongs to when that epic is still open; otherwise in a new epic folder, which
+  may hold that one story and a one-batch plan. It needs no brief, and the owner gives one answer, on the plan
+  (the table below).
+- Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix,
+  re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
+  regression test with its failing and passing runs.
+- A Sonnet-built story with a High or Medium from the PR's reviews is fixed on Opus (see "The model follows the
+  risk"). A failure that survives two fix attempts goes to the owner, as § 1 says.
+
+| The bug | What is written | The owner's answer |
+|---|---|---|
+| In a story's own work, before the story reports | nothing new: the story's worker fixes it within its `## Files` | none |
+| Found at a batch gate or at the final gate | the fix, under the story that caused it | none, unless a Done When or the Goal changes |
+| Outside an epic, fix lane off (the default) | a bug-fix story and a one-batch plan, no brief | one answer, on the plan |
+| Outside an epic, fix lane on, not risky, at most five files | a fix note | none; the owner merges the PR |
+| One that changes a screen | the planned screen in the story's `## Screens and flow`, or in the fix note | approved with the plan; in the fix lane, shown, not approved |
+
+**The fix lane (opt-in).** Only where `optIn.fixLane` is on in the merge base with `origin/main`
+(`node .saen/opt-in.mjs show --commit "$(git merge-base origin/main HEAD)"`). A bug found outside an epic may be fixed
+on a fix note instead of a story when the fix is not risky ("The model follows the risk"; unclear counts as risky) and
+changes at most five files. Every changed path counts, tests and generated files included; only the note does not.
+Before any code, write `docs/fixes/YYYY-MM-DD-<slug>.md`, at most one page: the goal, the root cause, the failing test
+with its command, and the files; by the final commit it also lists the six bug-fix steps with their evidence
+(`CONST-CITE-OR-SPOT-CHECK`). One change is never split across several notes to fit the limit. Work on a
+`fix/<slug>` branch and follow the Bug Fix Loop. On the final commit, run `node .saen/fix-lane-check.mjs` and put its
+result in the PR. Anything but exit 0 with both result lines means: stop and write the story. A yes does not show
+that the fix is low risk; that still needs judgement. Run `commands.verifyPr` once on that commit. Then one fresh
+**Opus** agent reviews the whole diff once, as the final review. It checks that the result names this commit, runs
+the merge base's copies of `fix-lane-check.mjs` and `opt-in.mjs` together from a temporary folder, with the repo
+as the working folder (`git show <merge base>:.saen/<name>` into that folder; if the merge base has no copy of
+either script, the lane is off: stop and write the story), and judges the risk itself, and the changed screens are
+walked (none: the PR says so). Findings are fixed once, and only the checks, this script included, run again; a
+failure that survives two fix attempts goes to the owner. If the fix turns out to be risky, or needs a sixth file,
+stop and write the story. No fix needs its own approval; only the owner merges.
+
+A fix that changes a screen also follows "UI and flow first" (§ 1). Where `optIn.fixLane` is on, a fix-lane fix that
+changes a screen shows the planned change in its fix note, before any code (a mockup or a screenshot of the planned
+change), and before/after in the PR; it needs no separate approval, as the lane says.

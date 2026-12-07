@@ -1,0 +1,341 @@
+---
+name: sl-fast-checks
+description: Make a slow check chain fast without weakening it. Use it when the full chain (`commands.verifyPr`) takes over about 20 to 30 minutes, when planning how checks run in an epic (per story, per batch, at the PR, at a release), or when setting up test running in a new repo. Covers shards sized to the machine, change-based selection, waits, seeded state, and the proof that nothing was weakened. Also covers a red full run: the re-run, the register of known failures, an early final run and a fair turn for a shared test database.
+---
+
+# Fast checks, nothing weakened
+
+A check chain that takes hours is skipped, run late or run once too often. Make it fast by using the whole machine,
+running only what a change touches, and removing waste inside the checks. Never make it fast by dropping or loosening
+a check.
+
+This skill is for browser and end-to-end checks first, but the same steps fit any slow chain. The settings it names
+are the kit's: `commands.verifyPr` is the full chain, `commands.verifyChanged` is the checks a change touches, and
+`localGate.warnMinutes` makes the local gate warn when the full chain runs too long. That warning is the sign to use
+this skill.
+
+Measure before changing anything. Time the whole chain, then time each check file. Work on the slowest files first, and
+write the numbers down so the next run can be compared.
+
+## 1. When each level runs (the biggest saving; it costs nothing)
+
+- **Builder (per story):** only the checks for the files it touched: `commands.verifyChanged` where the repo sets it,
+  else the story's own new checks and the existing checks that run the files it changed, the unit tests for those
+  files among them (see 3). Never the full chain, and never another story's checks.
+- **Builders run side by side.** A lock or a turn is only for a shared service a check writes to, such as one local
+  test database. Checks that don't touch it run in parallel, each on its own port block. To remove even that wait,
+  give each builder its own seeded database or schema (see 2). Each builder starts its heavy runs as
+  `node .saen/broker.mjs run --class builder --what <label> -- <command>`, which holds a run in line until its minimum
+  fits (see 2).
+- **Batch merge:** the checks the batch's changes touch (see 3). The full chain only when a shared file changed.
+- **PR:** the lean checks, on the final commit: `commands.verifyCommit` and the checks the epic's change touches. The
+  full chain runs here only when the epic changed a shared file or the final commit is a release.
+- **Release:** the full chain and the long journeys **once**, on the release commit, from a clean build. A run
+  started before the last code change is void.
+
+## 2. Use the machine: run the full chain in parallel shards
+
+A shard is one slice of the chain that runs on its own, at the same time as the others.
+
+- **The shard count follows the grant.** A test tool's browsers run on the CPU, not on a graphics card. Start the
+  chain through the broker (see "Run it through the broker" below) and start with `SAEN_CPUS` ÷ 4 shards, then
+  measure: add one shard, run the chain, and stop when the total time stops dropping. Memory is the other limit,
+  because each shard has its own server and browser: divide `SAEN_MEM_GB` by what one shard needs.
+- **A GPU does not help.** Chromium runs the pages and the test steps on the CPU. Only a page that draws with WebGL
+  or plays heavy video uses a graphics card. Do not buy, rent or configure one to speed up the checks.
+- **Each shard has its own** port block, server, data folder, screenshot folder and log. Nothing is shared between
+  shards by accident.
+- **Balance by recorded per-file times**, longest file first. Keep files that share state (one index file, one real
+  database stack, an ordered walk) in the same shard.
+- **A sharded run runs every file.** It does not stop at the first failure. It writes one combined summary that names
+  each failure's log.
+- **A check that fails only in parallel points at shared state.** Fix the isolation, never the assertion.
+
+### A single-worker setting needs a written reason
+
+Look for settings that make the whole chain run one test at a time: `workers: 1`, `fullyParallel: false`,
+`--runInBand`, `-p 1`, or the same idea in another tool.
+
+- Each one carries a written reason in a comment beside it: what is shared, and what it would take to remove it.
+- "For debugging" is not a reason for the shared config. Debugging belongs in a local flag, such as `--workers=1`
+  on the command line or an environment variable set on your own computer.
+- A single-worker setting with no reason is the first thing to look at when the chain is slow. Find what is shared,
+  isolate it, and remove the setting.
+
+### Checks that write to one database
+
+These can still run in parallel. Give each shard its own database or its own schema, seeded the same way.
+
+- Size the number of databases to the memory the container engine really has and to the run's grant (`SAEN_MEM_GB`).
+  Read the engine's from `docker info` (`CPUs` and `Total Memory`) on the computer that runs the chain.
+- Where `commands.storyDbUp` and `commands.storyDbDown` are set, each story gets its own database:
+  `node .saen/run-ledger.mjs db-up --story XX.N` creates it, `finish --story XX.N` drops it. `{story}` and `{port}` in
+  both commands are replaced.
+- Measure how many stacks fit. Never take the number from an old note. A limit found on a smaller machine, or in a
+  smaller virtual machine, is not this machine's limit.
+- A schema per shard costs less memory than a database stack per shard. Use it when the checks allow it.
+
+### Run it through the broker
+
+Start every heavy run (a test suite, a build, a browser run) as
+`node .saen/broker.mjs run --class <class> --what <label> -- <command>`. The full check is started with
+`node .saen/full-check.mjs start`, which takes its own lease.
+
+- **The class** is `release`, `final`, `builder` or `nightly`, served in that order; `builder` when none is given.
+  A release run is class `release`, the PR or final-gate run `final`, a builder's checks `builder`, a scheduled job
+  `nightly`.
+- **The minimum and the maximum** are the run's own: `--cpu <min>[-<max>]` and `--mem <min>[-<max>]G`. A run that can
+  split into groups states a small minimum, so it starts sooner and a higher class can take back what it needs. With
+  `--mem` the run also gets a memory limit, never below 1.25 times what it uses; without it, none (its memory is
+  still counted).
+- **Waiting is automatic.** The run prints `broker: <class> '<what>' waits for <n> CPUs and <m> GB (queue <k>)` and
+  starts by itself, printing `broker: <class> '<what>' starts with <n> CPUs, <m> GB`. Nobody polls the load, sleeps or
+  asks again.
+- **Size the workers from the grant**, never from a number written in a brief: `{cpus}` in the arguments is replaced
+  by it (`pytest -n {cpus}`, `vitest --maxWorkers={cpus}`), and `SAEN_CPUS` and `SAEN_MEM_GB` are in the environment.
+  A started process keeps its own worker count (`pytest -n 8` stays 8); a run shrinks by being split into groups, and
+  `node .saen/parallel-suite.mjs` reads its grant before each group.
+- **Give-back.** On Linux with user systemd, a lower class gives CPU and memory back while it runs when a higher class
+  waits, never below its own minimum, and is never stopped: `broker: gave back <n> CPUs from <class> '<what>' for
+  <class> '<what>'`. Give a container the run starts the label `saen.lease=$SAEN_LEASE`, so the broker changes its
+  CPU share the same way (never its memory: that limit is the repo's own `--memory`), and a container started for a
+  story the labels `saen.repo=<id>` (the name of the repo's main checkout folder) and `saen.story=<XX.N>`, so
+  `finish --story XX.N` removes it.
+- **Name a shared thing** (a shared test stack, a port range, one test database) with `--needs <name>[,<name>]`,
+  instead of a lock folder or a sleep loop. One run holds a name at a time; the next in line, by class and then
+  arrival, starts when it is free, and a run that does not name it never waits for it. A run that has to wait prints
+  `broker: <class> '<what>' waits for <name> (held by <class> '<what>')`. A name is `[a-z0-9-]{1,32}` and a run names
+  at most 8.
+- **Keep Docker still for the long browser runs.** Start the final-gate and release browser runs with `--quiet docker`.
+  Several quiet runs overlap; a run marked `--changes docker` and the kit's own container steps wait until the last one
+  ends.
+- **Mark a command that starts or stops containers** with `--changes docker` (`docker compose up`, `docker rm`, a script
+  that does either). While a quiet run lives it prints
+  `broker: <class> '<what>' waits for <name> to be quiet (held by <class> '<what>')` and starts when the last quiet run
+  ends, and a new quiet run waits while it runs. The story database hooks and the container cleanup already wait, and
+  print `run-ledger: waiting for docker to be quiet`.
+- **Before a browser failure is called new**, read the Docker events recorded for that run: `node .saen/broker.mjs
+  status` lists them while the run lives, and `<stateDir>/quiet/<lease id>.jsonl` (`<stateDir>` is `~/.saen-kit`) keeps
+  one line for each, `{time, type, action, name}`. The run prints `broker: docker changed during quiet run '<what>':
+  <type> <action> <name>` as events arrive. A failure that one of them caused is labelled with it, not counted as new.
+- **Off.** `SAEN_BROKER=off` runs the command directly and prints `broker: off (SAEN_BROKER=off), running directly`,
+  then the names it does not hold (`; not held: --needs stack`). `node .saen/broker.mjs status` shows what runs, what
+  waits and what is free.
+
+## 3. Run only what a change touches (for builders and story merges)
+
+- Keep a committed map: each check file, the app files it runs (browser JS and CSS coverage), and the content it
+  reads. Refresh it at every batch close.
+- `commands.verifyChanged` (a `test:changed <base>` style script) runs the checks mapped to the changed files, plus
+  a smoke check. A change to a shared file (app shell, router, store, theme tokens, server entry) runs the full
+  sharded chain.
+- Prove the map. Plant a small mutation in about 10 app files; the selected checks must fail on each one.
+
+## 4. Remove waste inside the checks
+
+- Profile first. For each file, split the time into server start, browser start, setup, fixed sleeps, screenshots
+  and real assertions.
+- Replace fixed sleeps (`waitForTimeout`, `setTimeout`) with a wait on the condition they stand for: an element, a
+  response, an event. It is faster and less flaky.
+- **Replace a wait on a real clock** (a work shift, a timer, an expiry, a debounce, a scheduled job) with a controllable
+  clock in the check, where the product allows it: the test tool's fake clock for time in the browser, or a clock
+  the server reads only in test mode. Move time forward instead of waiting for it. The controllable clock never
+  reaches production. Keep one check on the real clock where the real clock is what the check proves.
+- Seed state directly (storage, fixtures) when a check replays a long flow only to reach its start. Keep the flow
+  where the flow itself is what the check proves.
+- Crawlers: use a pool of fresh contexts in parallel, instead of one page at a time, and show that the visited list is
+  identical.
+- Screenshots only where the evidence needs them. Otherwise take them on failure.
+
+## 5. Proof that nothing was weakened
+
+- No assertion is removed or loosened. The diff shows the assertion count and text unchanged, or each change is
+  quoted old and new and shown failing on the old code first.
+- Each changed check file passes 3 times in a row. The sharded chain passes 3 times in a row. This is the speed story's
+  own proof, run inside that story; for all other work the full chain still runs once per release.
+- The full chain still runs once per release: faster, never skipped.
+- Record per-file times (for example in a committed `chain-times.json`), so slow files are visible. Any file over 5
+  minutes is split.
+
+## When the full run is red
+
+A red full run is not a reason to run the full chain again at once, and it is not a reason to wait. Handle it in this
+order. The scripts named here are the kit's, in `.saen/`: `rerun.mjs`, `known-failures.mjs` and `turn.mjs`. The
+re-run, the register and the early run are the coordinator's steps (`docs/WORKFLOW.md` § 3), not a builder's.
+
+### Fix, then re-run what failed and what the fix touches
+
+Fix the failures, commit, then run once:
+
+```sh
+node .saen/rerun.mjs --run <run folder> --since <commit the red run was on>
+```
+
+It reads the failed checks (`commands.failureList`) and the checks the fix touches (`commands.checksForChange`), joins
+them without repeats, and runs them (`commands.runChecks`). It prints how many came from each source.
+
+- Re-running only what failed misses what the fix broke. That is why the checks the fix touches run too.
+- When `commands.checksForChange` prints `FULL`, the fix touches a shared file. The script runs nothing and exits 3. Run
+  the full chain.
+- A re-run is never a pass. Only `commands.verifyPr` on the release commit is one. The full chain runs again only on
+  the release commit, or on `FULL`.
+
+### Write down a failure that is not fixed the same day
+
+A failure that stays gets an entry in `.saen/known-failures.json`:
+
+- the exact failure line, the same text `commands.failureList` prints, compared letter for letter;
+- the ruling: `fix` (a story will fix it) or `accepted` (the owner accepts it);
+- `by`: who ruled, for either ruling;
+- the story that fixes it.
+
+Only the owner or the coordinator adds an entry, and only the owner rules one `accepted`; a builder never adds one. The
+code cannot check that `by` is the owner: the commit history of the register is the record.
+
+The register's top level holds the current batch: `{ "batch": 3, "entries": [ ... ] }`. The coordinator raises
+`batch` by one at every batch close, and it never restarts, also across epics. An entry recorded in a later batch than
+the register's is an error.
+
+The full run passes only when every failure in it is on the register. `commands.verifyPr` empties the run folder
+(here `.runs/full`, with `.runs/` in `.gitignore`), runs the chain, keeps its exit code and ends with the check, in
+place of the chain's own exit code:
+
+```sh
+rm -rf .runs/full && mkdir -p .runs/full && scripts/chain.sh; code=$?; node .saen/known-failures.mjs check --run .runs/full --chain-exit "$code"
+```
+
+The check prints `passed with K known failures: <ids>`, or one line for each failure that is not on the register and
+for each entry that has run out. When the chain failed and `commands.failureList` names no failure, the check fails:
+a step the list does not read, or a stale run folder, cannot turn a red chain green.
+
+- A `fix` entry lasts to the end of the batch after the one it was recorded in. After that, or with no story, it fails
+  the run again. An `accepted` entry stays.
+- The local gate does not know which entries a run matched. Its line and the commit status say
+  `register holds K known failures (<ids>)`: every entry in HEAD's register, which can be more than the check's
+  `passed with` line names. It refuses a register that is on disk but not committed.
+- `node .saen/known-failures.mjs show` lists the entries. `node .saen/known-failures.mjs release` exits 1 while any
+  entry is not accepted, or has no story. It does not run by itself: add it to the repo's release checklist.
+- A line that changes between runs (a time, a port, a random id) never matches. Make the check print a steady line.
+
+### Start the final run early
+
+When most stories have merged, run the full chain on a detached worktree of that commit
+(`git worktree add --detach <folder> <commit>`). Merges into the integration branch then never disturb the run. The
+stories merged after it get a re-run on the final head, as above, with `--since` the early run's commit. When the
+early run was green, its failure list is empty, so that re-run needs `--allow-empty`. The early run is an extra run:
+the release still needs the full run on the release commit (the local gate), and that run is the one that counts, so
+the early run saves the waiting and nothing else. Remove the worktree when it is done.
+
+### Never edit a script while a run of it is going
+
+Bash reads a script as it runs, so an edit to the file can break the run in the middle, with an error that looks like a
+test failure. Copy the script, edit the copy, and start the next run from the copy.
+
+### A fair turn for a shared test database
+
+Until each shard and builder has its own database or schema (see 2), those that share one take turns:
+
+```sh
+node .saen/turn.mjs run <name> -- <command>
+```
+
+First come first served. A gap (30 seconds unless `--gap` says otherwise) follows each hold, and a holder that asks
+again joins the back of the queue, so no one waits for hours while another takes the database back to back. A holder
+that dies loses its place, so the queue never stays blocked. `node .saen/turn.mjs status <name>` shows the holder and
+the queue. Use one name for one database.
+
+### The three repo commands
+
+A repo sets them in `.saen/process.json`. All three are optional, and `rerun.mjs` names the one it needs if it is
+missing. Each gets its value in an environment variable, never in the command text.
+
+```json
+"commands": {
+  "failureList": "node scripts/failure-list.mjs",
+  "checksForChange": "node scripts/checks-for-change.mjs",
+  "runChecks": "node scripts/run-checks.mjs"
+}
+```
+
+**`commands.failureList`** gets `SAEN_RUN_DIR`, the folder of the run. It prints one failure a line: the check, a tab,
+the failure line, with a line for every failed step (lint, type-check, build and the rest), not only tests. It exits
+non-zero when the run did not finish, never an empty list for a run that is incomplete. The run folder is emptied at
+the start of each run, so a crashed run cannot leave the last run's summary behind, and it is ignored by git or sits
+outside the work tree (otherwise the local gate's `verify` finds the tree not clean after the run). Example for a
+chain whose steps each write a `summary.json` into the run folder at their end:
+
+```js
+// scripts/failure-list.mjs
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// every step of the chain, each writing <step>/summary.json: { finished, failures: [{ check, line }] }
+const steps = ['lint', 'typecheck', 'build', 'test']
+for (const step of steps) {
+  const summary = JSON.parse(readFileSync(join(process.env.SAEN_RUN_DIR, step, 'summary.json'), 'utf8'))
+  if (summary.finished !== true) {
+    console.error(`${step} did not finish`)
+    process.exit(2)
+  }
+  for (const f of summary.failures) console.log(`${f.check}\t${f.line}`)
+}
+```
+
+A missing `summary.json` throws, so the command exits non-zero. It prints lines such as
+`tests/cart.test.js<TAB>expected 3 items, got 2` and `typecheck<TAB>src/cart.ts(3,7): error TS2322`.
+
+**`commands.checksForChange`** gets `SAEN_BASE`, the commit the red run was on. It prints the checks that the change
+from that commit to the work tree touches, one name a line, or the single line `FULL`. Example with a committed map
+from folders to checks (the map in 3):
+
+```js
+// scripts/checks-for-change.mjs
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+// checks-map.json: { "shared": ["package.json"], "checks": { "src/cart/": ["tests/cart.test.js"] } }
+const map = JSON.parse(readFileSync('checks-map.json', 'utf8'))
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).split('\n').filter(Boolean)
+const changed = git('diff', '--name-only', '--no-renames', process.env.SAEN_BASE)
+const files = [...changed, ...git('ls-files', '--others', '--exclude-standard')]
+const folders = (f) => Object.keys(map.checks).filter((p) => f.startsWith(p))
+const isShared = (f) => map.shared.some((p) => f.startsWith(p)) || folders(f).length === 0
+
+if (files.some(isShared)) {
+  console.log('FULL')
+} else {
+  const names = new Set(files.flatMap((f) => folders(f).flatMap((p) => map.checks[p])))
+  for (const name of [...names].sort()) console.log(name)
+}
+```
+
+A file the map does not know counts as shared and prints `FULL`: the safe answer is the full chain, never an empty list.
+
+**`commands.runChecks`** gets `SAEN_FILES`, a file that holds the checks to run, one name a line. It runs them and exits
+with their result. Example with a test runner that takes file names:
+
+```js
+// scripts/run-checks.mjs
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+const names = readFileSync(process.env.SAEN_FILES, 'utf8').split('\n').filter(Boolean)
+const run = spawnSync(process.execPath, ['--test', '--', ...names], { stdio: 'inherit' })
+process.exit(run.status ?? 1)
+```
+
+Make the runner write the same `summary.json` into its own run folder, so the next `commands.failureList` can read it.
+`--no-renames` lists both the old and the new path of a renamed file, and `--` keeps a name that starts with `-` from
+being read as an option. Check that your runner takes names after `--`; where it does not, refuse a name that starts
+with `-` instead.
+
+## Targets that worked as a guide
+
+A builder's changed-set run under 10 minutes. The full sharded chain under 30 minutes on a 16-CPU machine. Use them
+as a guide, not as a rule: measure your own chain, and write the result beside the setting that produced it.
+
+## What this skill does not do
+
+The kit cannot read every test tool's settings, so it cannot enforce any of this. The rule in `docs/WORKFLOW.md`
+and this skill guide the work, and `localGate.warnMinutes` shows when the chain is too slow. The speed work itself is
+a story of its own in each repo, planned and approved like any other story, before the local gate is turned on.

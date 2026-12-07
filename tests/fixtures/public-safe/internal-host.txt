@@ -1,0 +1,5 @@
+localhost:3000 and example.com are fine.
+curl http://build.ci.inter{{}}nal/status
+DATABASE at abcdefghijklmnopqrst.supa{{}}base.co
+ssh 10.{{}}20.30.40
+deploy to my-app.up.rail{{}}way.app

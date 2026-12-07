@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "kitVersion": "1.7.0",
+  "layers": {
+    "core": {
+      "files": [
+        "docs/WORKFLOW.md",
+        "docs/epics/EPIC-BLUEPRINT.md",
+        "docs/epics/_story-template.md",
+        "docs/epics/_batches-template.md",
+        "docs/epics/_retro-template.md",
+        "docs/process/RULES.md",
+        "docs/process/CONSTITUTION-CORE.md",
+        ".saen/process-kit-check.mjs",
+        ".saen/read-process.mjs",
+        ".saen/collision-check.mjs",
+        ".saen/opt-in.mjs",
+        ".saen/run-ledger.mjs",
+        ".saen/full-check.mjs",
+        ".saen/fix-lane-check.mjs",
+        ".saen/local-gate.mjs",
+        ".saen/rerun.mjs",
+        ".saen/known-failures.mjs",
+        ".saen/turn.mjs",
+        "docs/epics/_brief-template.md",
+        "docs/epics/_handoff-template.md",
+        "docs/epics/_release-report-template.md",
+        ".saen/checks-ran.mjs",
+        ".saen/judge-check.mjs",
+        ".saen/frozen-tests.mjs",
+        ".saen/quality-floor.mjs",
+        ".saen/ratchet.mjs",
+        ".saen/deps-gate.mjs",
+        ".saen/nightly.mjs",
+        ".saen/release-report.mjs",
+        ".saen/workers.mjs",
+        ".saen/affected-tests.mjs",
+        "docs/workflow/settings.md",
+        "docs/workflow/plan.md",
+        "docs/workflow/build.md",
+        "docs/workflow/finish-and-release.md",
+        "docs/workflow/bug-path.md",
+        ".saen/parallel-suite.mjs",
+        ".saen/broker.mjs",
+        ".saen/broker-caps.mjs",
+        ".saen/story-scope.mjs",
+        ".saen/broker-names.mjs",
+        ".saen/broker-watch.mjs"
+      ]
+    },
+    "checkpoint": {
+      "files": [
+        ".claude/skills/sl-sync-it/SKILL.md"
+      ]
+    },
+    "skills": {
+      "files": [
+        ".claude/skills/sl-epic-new/SKILL.md",
+        ".claude/skills/sl-epic-review/SKILL.md",
+        ".claude/skills/sl-fast-checks/SKILL.md",
+        ".claude/skills/sl-final-PR-check/SKILL.md",
+        ".claude/skills/sl-next/SKILL.md",
+        ".claude/skills/sl-pr-review/SKILL.md",
+        ".claude/skills/sl-quality/SKILL.md",
+        ".claude/skills/sl-verify-story/SKILL.md"
+      ]
+    },
+    "guard": {
+      "files": [
+        ".saen/command-guard.mjs",
+        ".saen/agent-lock.mjs",
+        ".saen/session-guard.mjs"
+      ]
+    }
+  },
+  "retired": [
+    ".claude/skills/rav-final-pr-check/SKILL.md",
+    ".claude/skills/rav-sync-it/SKILL.md",
+    ".claude/skills/rav-epic-new/SKILL.md",
+    ".claude/skills/rav-epic-review/SKILL.md",
+    ".claude/skills/rav-final-PR-check/SKILL.md",
+    ".claude/skills/rav-next/SKILL.md",
+    ".claude/skills/rav-pr-review/SKILL.md",
+    ".claude/skills/rav-verify-story/SKILL.md"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "layers": ["core", "checkpoint", "skills"],
+  "integrationBranch": "feature/epic-{NN}-{slug}",
+  "worktreeRoot": "../repo-d-wt",
+  "commands": {
+    "verifyCommit": "npm run type-check",
+    "verifyPr": "npm run build && npm run type-check && npm test && node .saen/process-kit-check.mjs",
+    "worktreeSetup": "npm ci"
+  },
+  "productRules": "CLAUDE.md"
+}

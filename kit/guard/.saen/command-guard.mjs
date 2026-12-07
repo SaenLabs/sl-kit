@@ -1,0 +1,1156 @@
+#!/usr/bin/env node
+/**
+ * command-guard.mjs — a Claude Code PreToolUse hook that refuses common hook, push and process-stopping mistakes.
+ *
+ * A MISTAKE GUARD, NOT A SECURITY BOUNDARY: script files, variables, other tools and encoded commands can get past it.
+ * It reads the hook JSON on stdin and decides from that alone. Exit 0 with no output: no decision. Exit 2 with one
+ * fixed line on stderr: refused. It never prints the command.
+ *
+ * It does not parse Bash's grammar. Three steps, each one pass, and any doubt is a refusal:
+ *   1. hasTrigger  does the text hold a word any rule is about? If not, nothing else is read.
+ *   2. Reader      turns the text into words and operators by Bash's quoting rules.
+ *   3. checkList   cuts the words into simple commands and checks each one. No structure is kept: cutting too
+ *                  often only adds commands to check.
+ */
+const MAX_INPUT = 1024 * 1024
+const MAX_COMMAND = 128 * 1024
+const MAX_DEPTH = 20
+const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
+const INPUT_MS = 5000
+
+const REASONS = {
+  payload: 'the hook input is not one this guard can check, so the call is refused.',
+  internal: 'the check failed, so the call is refused.',
+  unreadable: 'this command holds something the guard cannot read with certainty. Write it more simply, or split it.',
+  hooks: 'git hooks stay on: no --no-verify or -n, HUSKY, hooks path, or git setting that loads settings, defines an alias or moves a push. Fix what the hook reports.',
+  hooksOff:
+    "hooks-off git is allowed only in the exact forms of the kit's PR skills: run the skill's block as written. " +
+    'Never retry without -c core.hooksPath=/dev/null while a PR is checked out: its hooks would run.',
+  gates: 'quality gates stay on: no SKIP_* variable may be set. The owner can run the command in their own terminal.',
+  main: 'pushing to main or master is not allowed. Push a feature branch and open a PR.',
+  force: 'force pushes are not allowed on any branch. The owner can run one in their own terminal.',
+  push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
+  verb: 'the git verb must be a literal word.',
+  kill: 'stop processes by PID or port: kill <pid>, kill $(lsof -ti :<port>) or pkill -P <pid>. A name or pattern also matches other sessions.',
+  redefine: 'a program this guard checks must not be redefined as a function or an alias.',
+  shell: 'the text given to a shell cannot be read. Run the command directly.',
+  inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
+}
+class Refusal extends Error {
+  constructor(key) {
+    super(key)
+    this.key = key
+  }
+}
+const refuse = (key) => {
+  throw new Refusal(key)
+}
+
+// Markers inside a word's text. A command holding control characters is refused first, so none can be typed.
+const VAR = '\x01' // a variable or ${…}: unknown text
+const OUT = '\x02' // the output of $(…), backticks, <(…) or >(…)
+const NAME = '\x03' // NAME + name + NAME: "$name", in the form text only
+
+// ── step 1: the trigger ─────────────────────────────────────────────────────
+
+const TRIGGERS = ['no-verify', 'hookspath', 'husky', 'skip_', 'git_config', 'push', 'send-pack', 'commit', 'kill', 'snice', 'set-url', '--no-v']
+const AFTER_GIT = [' -c', '--config-env', 'config']
+
+/** Also with each $(…), backtick text and output marker left out, and a $ before a quote: they can split a word. */
+function hasTrigger(text) {
+  return triggerIn(text) || triggerIn(withoutSubstitutions(text))
+}
+/** The text as the trigger step reads it: no line continuation, quote or backslash, and in lower case. */
+const plain = (text) => text.replaceAll('\\\n', '').replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '').replaceAll('\t', ' ').toLowerCase()
+/** The trigger words in a text, read both ways, as hasTrigger reads it. */
+const triggerWords = (text) => TRIGGERS.filter((w) => [text, withoutSubstitutions(text)].some((t) => plain(t).includes(w)))
+function triggerIn(text) {
+  const t = plain(text)
+  if (TRIGGERS.some((w) => t.includes(w))) return true
+  return t.split('\n').some((line) => {
+    const at = line.indexOf('git')
+    return at >= 0 && (AFTER_GIT.some((w) => line.indexOf(w, at + 3) >= 0) || /\bam\b/.test(line.slice(at + 3)))
+  })
+}
+/** One pass that counts parentheses and ignores quotes: the reader decides the rest. */
+function withoutSubstitutions(text) {
+  let out = ''
+  let depth = 0
+  let backtick = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '`') backtick = !backtick
+    else if (c === '$' && text[i + 1] === '(') {
+      depth++
+      i++
+    } else if (c === '(') depth += depth ? 1 : 0
+    else if (c === ')') depth -= depth ? 1 : 0
+    else if (!depth && !backtick && c !== OUT) out += c
+  }
+  return out
+}
+
+// ── step 2: the words ───────────────────────────────────────────────────────
+
+const IDENTIFIER_AHEAD = /[A-Za-z_][A-Za-z0-9_]*/y
+const HEREDOC_END = /^[A-Za-z0-9_-]+$/
+
+/**
+ * A word: { value, form, raw, quoted, spans, glob, brace, nested, params }
+ *   value   its text, quotes removed, with VAR and OUT for what can't be known
+ *   form    the same, but "$name" keeps its name (for the hooks-off forms)
+ *   raw     as typed, lines joined · lines: it holds a newline · quoted: any quote or backslash · spans: the text of each quoted part
+ *   glob    an unquoted * ? [ or a leading ~ · brace: an unquoted { with a , or ..
+ *   nested  the lists read inside it ({ tokens }) · params: the text of each ${…}
+ * An operator token: { op, glued, target?, heredoc? }. A redirect's target is a word.
+ */
+class Reader {
+  constructor(text, depth, budget, inSubstitution = false) {
+    if (depth > MAX_DEPTH) refuse('unreadable')
+    budget.work += text.length
+    if (budget.work > MAX_WORK) refuse('unreadable')
+    Object.assign(this, { text, depth, budget, inSubstitution, pos: 0 })
+  }
+
+  deeper() {
+    if (++this.depth > MAX_DEPTH) refuse('unreadable')
+  }
+
+  /** A backslash-newline here would split an operator ($ and (, or < and <) that Bash joins again. */
+  notSplit() {
+    if (this.text.startsWith('\\\n', this.pos)) refuse('unreadable')
+  }
+
+  /** Reads to the end of the text, or to the `)` that closes a substitution. */
+  list(closing = false) {
+    const { text } = this
+    const tokens = []
+    const pending = [] // heredocs whose body starts after the next newline
+    const parens = { open: [], patterns: 0 } // open: for each (, true when Bash may read its text as a pattern
+    const before = this.inSubstitution
+    this.inSubstitution = before || closing
+    for (;;) {
+      const c = text[this.pos]
+      if (c === undefined) {
+        if (closing || parens.open.length || pending.length) refuse('unreadable')
+        this.inSubstitution = before
+        return { tokens }
+      }
+      if (c === ' ' || c === '\t') this.pos++
+      else if (text.startsWith('\\\n', this.pos)) this.pos += 2
+      else if (c === '#') {
+        // Inside a pattern's ( ), or after =~, Bash may not read this # as a comment.
+        if (parens.patterns || tokens.at(-1)?.value === '=~') refuse('unreadable')
+        const end = text.indexOf('\n', this.pos)
+        this.pos = end < 0 ? text.length : end
+      } else if (c === '\n') {
+        this.pos++
+        for (const h of pending.splice(0)) this.heredoc(h)
+        tokens.push({ op: '\n' })
+      } else if (c === '(') {
+        this.pos++
+        this.notSplit()
+        if (text[this.pos] === '(') refuse('unreadable')
+        const glued = this.pos > 1 && /[^\s;&|()<>]/.test(text[this.pos - 2]) // x( … ), @( … ), x=( … )
+        const pattern = glued || tokens.at(-1)?.value === '=~'
+        parens.open.push(pattern)
+        if (pattern) parens.patterns++
+        tokens.push({ op: '(' })
+      } else if (c === ')') {
+        this.pos++
+        if (closing && !parens.open.length) {
+          if (pending.length) refuse('unreadable')
+          this.inSubstitution = before
+          return { tokens }
+        }
+        if (parens.open.pop()) parens.patterns--
+        tokens.push({ op: ')' })
+      } else if (c === ';' || c === '&' || c === '|') {
+        const next = text[this.pos + 1]
+        if (c === '&' && next === '>') this.redirect(tokens, pending, parens, '&')
+        else {
+          const op = next === c || (c === '|' && next === '&') ? c + next : c
+          this.pos += op.length
+          tokens.push({ op })
+        }
+      } else if ((c === '<' || c === '>') && text[this.pos + 1] !== '(') this.redirect(tokens, pending, parens, '')
+      else {
+        const word = this.word()
+        if (pending.length && word.lines) refuse('unreadable')
+        const next = text[this.pos]
+        if ((next === '<' || next === '>') && /^\d+$/.test(word.raw) && text[this.pos + 1] !== '(') this.redirect(tokens, pending, parens, word.raw)
+        else tokens.push(word)
+      }
+    }
+  }
+
+  redirect(tokens, pending, parens, fd) {
+    const { text } = this
+    if (fd === '&') this.pos++
+    const first = text[this.pos++]
+    this.notSplit()
+    let op = first
+    const longer = first === '<' ? ['<<<', '<<-', '<<', '<&', '<>'] : ['>>', '>&', '>|']
+    const found = longer.find((o) => text.startsWith(o, this.pos - 1))
+    if (found) {
+      op = found
+      this.pos += found.length - 1
+      this.notSplit()
+    }
+    while (text[this.pos] === ' ' || text[this.pos] === '\t' || text.startsWith('\\\n', this.pos)) this.pos += text[this.pos] === '\\' ? 2 : 1
+    if (text[this.pos] === undefined || /[\n;&|()#]/.test(text[this.pos])) refuse('unreadable')
+    const target = this.word()
+    if (!target.raw || (pending.length && target.lines)) refuse('unreadable')
+    const token = { op: fd + op, redirect: true, target }
+    if (op === '<<' || op === '<<-') {
+      if (parens.patterns || !HEREDOC_END.test(target.value)) refuse('unreadable')
+      token.heredoc = { end: target.value, quoted: target.quoted, tabs: op === '<<-', body: '', nested: [], params: [] }
+      pending.push(token.heredoc)
+    }
+    tokens.push(token)
+  }
+
+  /** The body of a heredoc, from this position to its end line. */
+  heredoc(h) {
+    const { text } = this
+    const lines = []
+    for (;;) {
+      if (this.pos >= text.length) refuse('unreadable')
+      let line = ''
+      for (;;) {
+        let end = text.indexOf('\n', this.pos)
+        if (end < 0) end = text.length
+        const part = text.slice(this.pos, end)
+        this.pos = Math.min(end + 1, text.length)
+        // With an unquoted end word, Bash joins a line that ends in an odd number of backslashes to the next one.
+        let slashes = 0
+        while (part[part.length - 1 - slashes] === '\\') slashes++
+        if (h.quoted || slashes % 2 === 0 || end === text.length) {
+          line += part
+          break
+        }
+        line += part.slice(0, -1)
+      }
+      if (h.tabs) line = line.replace(/^\t+/, '')
+      if (line === h.end) break
+      // Older Bash versions end a heredoc inside $(…) at `EOF)`.
+      if (this.inSubstitution && line.startsWith(h.end) && line.slice(h.end.length).trimStart().startsWith(')')) refuse('unreadable')
+      lines.push(line)
+    }
+    // The newline after the end line still separates commands.
+    if (this.text[this.pos - 1] === '\n') this.pos--
+    h.body = lines.join('\n')
+    if (h.quoted) return
+    const inner = new Reader(h.body, this.depth + 1, this.budget, true)
+    const word = newWord()
+    inner.expansions(word, null)
+    h.body = word.value
+    h.nested = word.nested
+    h.params = word.params
+  }
+
+  word() {
+    const { text } = this
+    const word = newWord()
+    const start = this.pos
+    let subscript = false // inside name[…], which Bash reads to its ] whatever it holds
+    let name = true // the text so far could still be a name: checked one character at a time, not read again
+    let open = false
+    let comma = false
+    for (;;) {
+      const c = text[this.pos]
+      if (c === undefined || ' \t\n;&|()'.includes(c)) break
+      const atName = name && this.pos > start
+      name = name && /[A-Za-z_]/.test(c) || (atName && /\d/.test(c))
+      if (c === '<' || c === '>') {
+        if (text[this.pos + 1] !== '(') break
+        this.pos++
+        this.substitution(word, c === '>')
+      } else if (c === '\\') {
+        this.pos += 2
+        if (this.pos > text.length) refuse('unreadable')
+        if (text[this.pos - 1] !== '\n') {
+          word.quoted = true
+          add(word, text[this.pos - 1])
+        }
+      } else if (c === "'") {
+        const end = text.indexOf("'", this.pos + 1)
+        if (end < 0) refuse('unreadable')
+        word.quoted = true
+        word.spans.push(text.slice(this.pos + 1, end))
+        add(word, text.slice(this.pos + 1, end))
+        this.pos = end + 1
+      } else if (c === '"') {
+        word.quoted = true
+        const from = word.value.length
+        this.pos++
+        this.expansions(word, '"')
+        word.spans.push(word.value.slice(from))
+      } else if (c === '$') this.dollar(word, false)
+      else if (c === '`') this.backticks(word, false)
+      else {
+        if (c === '[' && atName) subscript = true
+        else if (c === ']') subscript = false
+        if (c === '*' || c === '?' || c === '[' || (c === '~' && this.pos === start)) word.glob = true
+        if (c === '{') open = true
+        else if (open && (c === ',' || text.startsWith('..', this.pos))) comma = true
+        add(word, c)
+        this.pos++
+      }
+    }
+    if (subscript) refuse('unreadable')
+    word.brace = open && comma
+    const typed = text.slice(start, this.pos)
+    word.lines = typed.includes('\n')
+    word.raw = typed.replaceAll('\\\n', '') // Bash joins the lines before it looks for a keyword
+    if (this.inSubstitution && word.raw === 'case') refuse('unreadable')
+    return word
+  }
+
+  /** Text in which only \, $ and backticks are special: "…" (quote is '"') or a heredoc body (quote is null). */
+  expansions(word, quote) {
+    const { text } = this
+    for (;;) {
+      const c = text[this.pos]
+      if (c === undefined) {
+        if (quote) refuse('unreadable')
+        return
+      }
+      if (c === quote) {
+        this.pos++
+        return
+      }
+      if (c === '\\') {
+        const next = text[this.pos + 1]
+        if (next === undefined && quote) refuse('unreadable')
+        if (next !== '\n') add(word, next !== undefined && ('$`\\'.includes(next) || next === quote) ? next : c + (next ?? ''))
+        this.pos += 2
+      } else if (c === '$') this.dollar(word, true)
+      else if (c === '`') this.backticks(word, quote === '"')
+      else {
+        add(word, c)
+        this.pos++
+      }
+    }
+  }
+
+  dollar(word, inText) {
+    const { text } = this
+    this.pos++
+    this.notSplit()
+    const c = text[this.pos]
+    if (c === '(') return this.substitution(word)
+    if (c === '[' || (!inText && (c === "'" || c === '"'))) refuse('unreadable')
+    if (c === '{') return this.parameter(word)
+    IDENTIFIER_AHEAD.lastIndex = this.pos
+    const name = IDENTIFIER_AHEAD.exec(text)?.[0]
+    if (name) {
+      this.pos += name.length
+      word.value += VAR
+      word.form += inText ? NAME + name + NAME : VAR
+    } else if (c !== undefined && /[0-9@*#?$!-]/.test(c)) {
+      this.pos++
+      add(word, VAR)
+    } else add(word, '$')
+  }
+
+  /** At the `(` of $(…), <(…) or >(…). */
+  substitution(word, output = false) {
+    this.pos++
+    this.notSplit()
+    if (this.text[this.pos] === '(') refuse('unreadable')
+    this.deeper()
+    const nested = this.list(true)
+    this.depth--
+    word.nested.push({ ...nested, output })
+    add(word, OUT)
+  }
+
+  backticks(word, inQuotes) {
+    const end = this.text.indexOf('`', this.pos + 1)
+    if (end < 0 || this.text[end - 1] === '\\') refuse('unreadable')
+    const inner = this.text.slice(this.pos + 1, end).replace(inQuotes ? /\\([$\\"])/g : /\\([$\\])/g, '$1')
+    word.nested.push(new Reader(inner, this.depth + 1, this.budget, true).list())
+    this.pos = end + 1
+    add(word, OUT)
+  }
+
+  /** ${…}, at its `{`: Bash ends it at the first } that isn't escaped or inside something else. */
+  parameter(word) {
+    const { text } = this
+    this.pos++
+    const inside = newWord()
+    this.deeper()
+    for (;;) {
+      const c = text[this.pos]
+      if (c === undefined || c === "'" || c === '"') refuse('unreadable')
+      if (c === '}') break
+      if ((c === '<' || c === '>') && text[this.pos + 1] === '(') refuse('unreadable')
+      if (c === '\\') {
+        if (text[this.pos + 1] !== '\n') add(inside, text[this.pos + 1] ?? '')
+        this.pos += 2
+      } else if (c === '$') this.dollar(inside, false)
+      else if (c === '`') this.backticks(inside, false)
+      else {
+        add(inside, c)
+        this.pos++
+      }
+    }
+    this.depth--
+    this.pos++
+    word.nested.push(...inside.nested)
+    word.params.push(inside.value, ...inside.params)
+    add(word, inside.value.includes(OUT) ? OUT : VAR)
+  }
+}
+const newWord = () => ({ value: '', form: '', raw: '', lines: false, quoted: false, spans: [], glob: false, brace: false, nested: [], params: [] })
+function add(word, text) {
+  word.value += text
+  word.form += text
+}
+
+// ── step 3: the commands ────────────────────────────────────────────────────
+
+const KEYWORDS = new Set('if then elif else fi for while until do done case in esac function select time !'.split(' '))
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'])
+const KILLERS = new Set(['kill', 'pkill', 'killall', 'skill', 'snice'])
+const WRAPPERS = new Set('sudo doas env xargs exec nohup command builtin time timeout nice ionice stdbuf setsid'.split(' '))
+const READ_ONLY = new Set(['cat', 'cut', 'grep', 'head', 'nl', 'rg', 'tail', 'tr', 'wc']) // what a pipe may show text with
+const NO_REDEFINE = new Set(['git', ...KILLERS, ...SHELLS, ...WRAPPERS, ...READ_ONLY, 'eval', 'echo', 'printf', 'tee', 'gh'])
+const HEREDOC_SHELLS = new Set([...SHELLS, 'ssh', 'su', 'source', '.', 'at', 'batch'])
+const SETTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly', 'read', 'mapfile', 'readarray', 'getopts', 'let'])
+const NAME_FIRST = new Set(['for', 'select', 'case', 'function']) // the next word is a name, not a program: `for echo do …`
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
+const SETS_PATH = /^PATH(\[[^\]]*\])?\+?=/
+
+const isLiteral = (w) => w !== undefined && !w.glob && !w.brace && !w.value.includes(VAR) && !w.value.includes(OUT)
+const programName = (w) => (w.glob || w.brace ? '' : w.value.slice(w.value.lastIndexOf('/') + 1).toLowerCase())
+/** The same for a program trusted with text that isn't run: a bare name, or one in /bin or /usr/bin. */
+const textProgramName = (w) => {
+  const name = w.value.replace(/^(\/usr)?\/bin\//, '')
+  return w.glob || w.brace || name.includes('/') ? '' : name
+}
+const allNested = (cmd) => [...cmd.words, ...cmd.redirects.map((r) => r.target)].flatMap((w) => w.nested)
+
+/** Cuts a list into simple commands: { words, redirects, keyword, pipedTo, pipedFrom, tail }. */
+function cutCommands({ tokens }) {
+  const cmds = []
+  let cmd
+  const start = () => {
+    cmd = { words: [], redirects: [], keyword: '', pipedTo: false, pipedFrom: false, tail: false }
+    cmds.push(cmd)
+  }
+  start()
+  let piped = false
+  for (const t of tokens) {
+    if (t.op !== undefined && !t.redirect) {
+      if (t.op === '(' && cmd.words.length) {
+        if (NO_REDEFINE.has(programName(cmd.words.at(-1)))) refuse('redefine')
+        cmd.beforeParen = true
+      }
+      if (t.op === '\n' && piped && !cmd.words.length && !cmd.redirects.length) continue // a | at the end of a line
+      piped = t.op === '|' || t.op === '|&'
+      cmd.pipedTo = piped
+      start()
+      cmd.pipedFrom = piped
+      continue
+    }
+    if (t.redirect) {
+      t.at = cmd.words.length
+      cmd.redirects.push(t)
+      continue
+    }
+    if (!cmd.words.length && !cmd.redirects.length && (KEYWORDS.has(t.raw) || t.raw === '{' || t.raw === '}')) {
+      if (cmd.keyword === 'function' && NO_REDEFINE.has(t.raw)) refuse('redefine') // function time
+      start()
+      cmd.keyword = t.raw
+      continue
+    }
+    if (t.raw === '{' || t.raw === '}') {
+      // Bash reads this brace as an ordinary word unless it follows a name or a ;. The words before it stay a
+      // command, and a guarded one with such a brace can't be read for certain.
+      if (cmd.words.some((w) => programName(w) === 'git' || KILLERS.has(programName(w)))) refuse('unreadable')
+      start()
+      continue
+    }
+    cmd.words.push(t)
+  }
+  return cmds
+}
+
+/**
+ * The index of the program: after assignments, and wrappers followed by nothing but a flag without a value. Every
+ * wrapper is skipped, but one that isn't a bare name, or in /bin or /usr/bin, can do anything: `trusted` is false.
+ * It is also false when PATH is set here, because a bare name can then be any program.
+ */
+function findProgram(words) {
+  let at = 0
+  let trusted = true
+  for (;;) {
+    for (; at < words.length && ASSIGNMENT.test(words[at].raw); at++) if (SETS_PATH.test(words[at].value)) trusted = false
+    if (at >= words.length || !WRAPPERS.has(programName(words[at]))) return { at, trusted }
+    if (!WRAPPERS.has(textProgramName(words[at]))) trusted = false
+    const wrapper = programName(words[at++])
+    while (wrapper === 'xargs' && ['-0', '-r', '-t'].includes(words[at]?.value)) at++
+    if (wrapper === 'timeout' && /^\d/.test(words[at]?.value ?? '')) at++ // its duration
+  }
+}
+
+/** Words that set a guarded variable, or hold a hook word. Returns the reason, or ''. */
+function settingIn(text) {
+  const lower = text.toLowerCase()
+  if (lower.includes('hookspath')) return 'hooksOff'
+  if (lower.includes('no-verify')) return 'hooks'
+  for (const m of text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    const next = text[m.index + m[0].length]
+    if (next !== '=' && next !== '[' && !(next === '+' && text[m.index + m[0].length + 1] === '=')) continue
+    if (text[m.index - 1] !== '$' && guardedName(m[0])) return guardedName(m[0])
+  }
+  return ''
+}
+function guardedName(name) {
+  if (name.startsWith('SKIP_')) return 'gates'
+  return /^(HUSKY|HUSKY_SKIP_HOOKS|GIT_CONFIG.*)$/i.test(name) ? 'hooks' : ''
+}
+
+/** These choose which settings files git loads (git(1), git-config(1)). Refused when the same command runs git. */
+const GIT_SETTINGS_NAME = /^(HOME|XDG_CONFIG_HOME|GIT_DIR|GIT_COMMON_DIR)$/
+function noteSettingsName(name, budget) {
+  if (GIT_SETTINGS_NAME.test(name)) budget.settingsName = true
+}
+
+const LSOF_PORT = /^(tcp)?:\d{1,5}$/
+function isLsofCommand(cmd) {
+  const v = cmd.words.map((w) => w.value)
+  return v.length === 3 && v[0] === 'lsof' && v[1] === '-ti' && LSOF_PORT.test(v[2]) && cmd.words.every(isLiteral) && !cmd.redirects.length
+}
+function isLsofList(list) {
+  const cmds = cutCommands(list).filter((c) => c.words.length || c.redirects.length)
+  return cmds.length === 1 && isLsofCommand(cmds[0])
+}
+
+/**
+ * Reads a text as a command list of its own.
+ * ctx: { depth, budget, shown, message, xargs }
+ *   shown    the output is only shown, so text that isn't run may be allowed
+ *   message  this list is the value of a commit message or a gh title or body
+ *   xargs    '' or how the PIDs given by an outer xargs were found: 'port' or 'other'
+ */
+function checkText(text, ctx) {
+  // The whole command holds a trigger, so these count even in a text that holds none.
+  if (ctx.depth > 0 && /\bgit\b/i.test(text)) ctx.budget.git = true
+  const coproc = ctx.depth > 0 && text.replaceAll('\\\n', '').includes('coproc')
+  if (!coproc && !hasTrigger(text)) return
+  checkList(new Reader(text, ctx.depth, ctx.budget).list(), ctx)
+}
+
+function checkList(list, ctx) {
+  const cmds = cutCommands(list)
+  ctx.budget.work += cmds.length
+  for (const cmd of cmds) {
+    Object.assign(cmd, findProgram(cmd.words)) // at, trusted
+    cmd.program = cmd.words[cmd.at] ? programName(cmd.words[cmd.at]) : ''
+    cmd.textProgram = cmd.trusted && cmd.words[cmd.at] ? textProgramName(cmd.words[cmd.at]) : ''
+  }
+  const definesFunction = cmds.some((c) => c.beforeParen || c.keyword === 'function')
+  // Is each command's output only shown? From the last to the first: a pipe may lead only to read-only programs.
+  let shown = ctx.shown
+  for (let i = cmds.length - 1; i >= 0; i--) {
+    const cmd = cmds[i]
+    const next = cmds[i + 1]
+    const readOnly = next && next.at === 0 && READ_ONLY.has(next.textProgram) && !runsProgram(next)
+    cmd.shown = ctx.shown && (!cmd.pipedTo || Boolean(readOnly && next.shown))
+    // A pipe after `}`, `)`, `fi` or `done`, or any pipe in a list that defines a function, can carry the text of
+    // any earlier command. So can a >(…) anywhere.
+    const group = cmd.pipedTo && !cmd.shown && (!cmd.words.length || definesFunction)
+    if (group || allNested(cmd).some((n) => n.output)) shown = false
+  }
+  // The usual "$(cat <<'EOF' … EOF)" message: one cat with one heredoc and nothing else.
+  const only = ctx.message ? cmds.filter((c) => c.words.length || c.redirects.length) : []
+  const catMessage = only.length === 1 && only[0].words.length === 1 && only[0].words[0].raw === 'cat' && only[0].redirects.length === 1 && only[0].redirects[0].heredoc
+  cmds.forEach((cmd, i) => checkCommand({ ...cmd, shown: Boolean(catMessage) || (shown && cmd.shown) }, cmds[i - 1], ctx))
+}
+
+/** rg can run a program on each file. */
+const runsProgram = (cmd) => cmd.program === 'rg' && cmd.words.some((w) => !isLiteral(w) ? w.value.startsWith('-') : /^--(pre|hostname-bin)/.test(w.value))
+
+function checkCommand(cmd, previous, ctx) {
+  const { words, redirects, program, textProgram, at, shown } = cmd
+  if (!words.length && !redirects.length) return
+  const inner = { depth: ctx.depth + 1, budget: ctx.budget, shown: false, message: false, xargs: '' }
+
+  // Text can be sent to a coproc's shell later. It may follow `time -p`, or `for x do`.
+  const first = words.find((w) => !w.value.startsWith('-'))
+  if (first?.raw === 'coproc' || (NAME_FIRST.has(cmd.keyword) && words.some((w) => w.raw === 'coproc'))) refuse('unreadable')
+  if (hasHooksOff(cmd)) {
+    if (isHooksOffForm(cmd)) return
+    if (!textNotRun(cmd).all) refuseHooksOffUnlessText(cmd)
+  }
+  if (cmd.keyword === 'function' && NO_REDEFINE.has(programName(words[0] ?? newWord()))) refuse('redefine')
+  if ((cmd.keyword === 'for' || cmd.keyword === 'select') && words[0]) {
+    noteSettingsName(words[0].value, ctx.budget)
+    if (guardedName(words[0].value)) refuse(guardedName(words[0].value))
+  }
+  if (program === 'alias' && words.some((w) => NO_REDEFINE.has(w.value.split('=')[0].toLowerCase()) && w.value.includes('='))) refuse('redefine')
+  const printfSets = program === 'printf' && words.some((w) => w.value.startsWith('-v'))
+  if (SETTERS.has(program) || printfSets) {
+    for (const w of words.slice(at + 1)) {
+      const name = printfSets ? w.value.replace(/^-v/, '') : w.value
+      noteSettingsName(name, ctx.budget)
+      const reason = guardedName(name)
+      if (reason) refuse(reason)
+    }
+  }
+
+  // PATH set here, in any spelling, also counts in the texts this command gives a shell.
+  const pathAt = words.findIndex((w) => SETS_PATH.test(w.value))
+  const innerShown = shown && pathAt < 0
+  const text = textNotRun(cmd)
+  const xargsIndex = words.findIndex((w) => programName(w) === 'xargs')
+  const xargs = xargsIndex < 0 ? ctx.xargs : xargsFrom(cmd, xargsIndex, previous)
+
+  // Guarded programs: the program itself, and every argument that could be one.
+  const inline = new Set()
+  const shellText = new Set()
+  const scan = { flag: -1, seen: new Set() } // what the two scans below have read, so that no word is read twice
+  if (!text.all) {
+    for (let i = 0; i < words.length; i++) {
+      if (text.words.has(i)) continue
+      const name = programName(words[i])
+      if (name === 'git' || name.startsWith('git-')) checkGit(words, i, ctx, xargsIndex >= 0 && xargsIndex < i)
+      else if (KILLERS.has(name)) {
+        // `docker kill web` names one exact container, not a program.
+        const container = i === at + 1 && (program === 'docker' || program === 'podman')
+        checkKill(name, words.slice(i + 1), i > xargsIndex ? xargs : '', ctx, container)
+      }
+      else if (name === 'env') checkEnv(words, i, ctx)
+      else if (SHELLS.has(name)) findShellText(words, i, shellText, scan)
+      else findInline(name, words, i, inline, scan)
+    }
+    const name = words[at]
+    if (name && words.length > at + 1 && (name.glob || name.brace) && name.raw !== '[' && name.raw !== '[[') {
+      if (words.some((w) => hasTrigger(w.value))) refuse('unreadable')
+    }
+    if (words.some((w) => w.brace && w.value.startsWith('{') && hasTrigger(w.value))) refuse('unreadable')
+  }
+  if (program === 'eval') {
+    const joined = words.slice(at + 1).map((w) => w.value).join(' ')
+    for (const m of joined.matchAll(/\b([A-Z_]+)\+?=/g)) noteSettingsName(m[1], ctx.budget)
+    words.forEach((_, i) => i > at && shellText.add(i))
+    if (joined !== VAR) {
+      if (joined.includes(OUT)) refuse('shell')
+      checkText(joined, { ...inner, shown: innerShown, xargs })
+    }
+  }
+
+  words.forEach((w, i) => {
+    if (inline.has(i)) checkInline(w.value, /^(node|nodejs)$/.test(program))
+    else if (shellText.has(i)) {
+      if (program !== 'eval' && w.value !== VAR) {
+        if (w.value.includes(OUT)) refuse('shell')
+        checkText(w.value, { ...inner, shown: innerShown, xargs })
+      }
+    } else if (!text.all && !text.words.has(i)) checkOther(w, { ...inner, shown: innerShown, xargs })
+    checkParts(w, { ...inner, message: text.words.has(i) && shown })
+  })
+
+  const shell = words.some((w) => HEREDOC_SHELLS.has(programName(w)))
+  // `env "PATH=…" cat` and `env -i PATH=… cat` too.
+  const cat = words.some((w, i) => (i === at || (pathAt >= 0 && pathAt < i)) && ['cat', 'tee'].includes(programName(w)))
+  // `git commit -F -`, `-F-` or `--file=-` reads its message from a heredoc on stdin.
+  const verb = textProgram === 'git' ? gitVerb(words, at) : -1
+  const stdinMessage = words[verb]?.value === 'commit' && commitFlags(words, verb + 1).stdinMessage
+  for (const { op, target, heredoc } of redirects) {
+    checkParts(target, inner)
+    if (!heredoc) {
+      checkOther(target, { ...inner, xargs })
+      continue
+    }
+    for (const n of heredoc.nested) checkList(n, inner)
+    for (const p of heredoc.params) checkParameter(p, inner)
+    if ((textProgram === 'cat' || textProgram === 'tee' || (stdinMessage && /^0?<<-?$/.test(op))) && shown) continue
+    if (shell || cat) checkText(heredoc.body, { ...inner, shown: shell && innerShown, xargs })
+    if (!shell) {
+      const reason = settingIn(heredoc.body)
+      if (reason) refuse(reason)
+    }
+  }
+}
+
+/** Which words are text that isn't run: all of them (grep, echo…), or the ones that are message values. */
+function textNotRun(cmd) {
+  const { words, at, trusted, textProgram, shown } = cmd
+  const none = { all: false, words: new Set() }
+  if (!shown || !trusted || NAME_FIRST.has(cmd.keyword)) return none
+  if (textProgram === 'grep' || textProgram === 'echo' || (textProgram === 'rg' && !runsProgram(cmd))) return { all: true, words: none.words }
+  if (textProgram === 'printf') return { all: !words.some((w) => w.value.startsWith('-v')), words: none.words }
+  if (textProgram === 'gh' && ['pr', 'issue', 'release'].includes(words[at + 1]?.value)) {
+    return { all: false, words: literalOnly(words, messageValues(words, at + 1, ['--title', '--body'], /^-[tb]/)) }
+  }
+  if (textProgram === 'git') {
+    const verb = gitVerb(words, at)
+    if (words[verb]?.value === 'commit') return { all: false, words: literalOnly(words, commitFlags(words, verb + 1).messages) }
+  }
+  return none
+}
+/** A message value is text that isn't run only when it is literal, or only a $(…), which is checked on its own. */
+function literalOnly(words, found) {
+  return new Set([...found].filter((i) => isLiteral(words[i]) || /^(--?[a-z]+=?)?\x02$/.test(words[i]?.value ?? '')))
+}
+function messageValues(words, from, long, short) {
+  const found = new Set()
+  for (let i = from; i < words.length; i++) {
+    const v = words[i].value
+    if (long.includes(v) || (short.test(v) && v.length === 2)) found.add(++i)
+    else if (long.some((l) => v.startsWith(`${l}=`)) || short.test(v)) found.add(i)
+  }
+  return found
+}
+
+/** True when the joined word holds a trigger word that its parts, kept apart, do not: --no-veri fy holds --no-v only. */
+function joinMakesTrigger(joined, apart) {
+  if (!hasTrigger(joined)) return false
+  if (!hasTrigger(apart)) return true
+  const before = triggerWords(apart)
+  return triggerWords(joined).some((w) => !before.includes(w))
+}
+/** A word that isn't exempt: no hook or gate word, and a quoted one that holds a trigger is read as commands. */
+function checkOther(word, ctx) {
+  if (ASSIGNMENT.test(word.value)) noteSettingsName(/^\w+/.exec(word.value)[0], ctx.budget)
+  const reason = settingIn(word.value)
+  if (reason) refuse(reason)
+  // An empty $(…) or backticks can join a guarded word or program: pu$(true)sh, g`:`it.
+  const joined = word.value.replaceAll(OUT, '')
+  if (joined !== word.value && (/^(.*\/)?git(-[a-z-]+)?$/i.test(joined) || joinMakesTrigger(joined, word.value.replaceAll(OUT, ' ')))) refuse('unreadable')
+  if (!word.quoted || !hasTrigger(word.value)) return
+  const texts = new Set([word.value, ...word.spans])
+  if (word.value.includes('=')) texts.add(word.value.slice(word.value.indexOf('=') + 1))
+  if (/^-[A-Za-z]./.test(word.value)) texts.add(word.value.slice(2)) // env '-Sgit …'
+  for (const t of texts) checkText(t, ctx)
+}
+/** The $(…), backticks and ${…} in any word, exempt or not. */
+function checkParts(word, ctx) {
+  for (const n of word.nested) checkList(n, n.output === undefined ? { ...ctx, message: false } : ctx)
+  for (const p of word.params) checkParameter(p, ctx)
+}
+function checkParameter(text, ctx) {
+  const m = /^[!#]?([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])?(\[[^\]]*\])?(:?[-+=?])?/.exec(text)
+  if (m[3]?.endsWith('=') && guardedName(m[1] ?? '')) refuse(guardedName(m[1]))
+  if (m[3]?.endsWith('=')) noteSettingsName(m[1] ?? '', ctx.budget)
+  const rest = text.slice(m[0].length)
+  const reason = settingIn(rest)
+  if (reason) refuse(reason)
+  if (m[3]) checkText(rest, { ...ctx, message: false })
+}
+
+/** `env -S`, also in a group of options: its text has its own escapes (\_ is a space), so it can't be read for certain. */
+function checkEnv(words, i, ctx) {
+  let j = i + 1
+  for (; words[j]?.value.startsWith('-'); j++) {
+    const v = words[j].value
+    if (/^(-[^-uCaPLU]*S|--s)/.test(v)) refuse('shell')
+    if (/^(-[^-uCaPLU]*[uCaPLU]|--(unset|chdir|argv0))$/.test(v)) j++ // its value
+  }
+  ctx.budget.work += j - i
+  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
+}
+
+/** The text after `sh -c` (or -lc…). */
+function findShellText(words, i, found, scan) {
+  if (scan.flag <= i) {
+    scan.flag = i + 1
+    while (scan.flag < words.length && !/^-[A-Za-z]*c[A-Za-z]*$/.test(words[scan.flag].value)) scan.flag++
+    // Options may follow -c; -o and -O take a value. Found once for each -c, so no word is read twice.
+    scan.text = scan.flag + 1
+    while (scan.text < words.length && /^[-+]/.test(words[scan.text].value)) scan.text += /^[-+][A-Za-z]*[oO]$/.test(words[scan.text].value) ? 2 : 1
+  }
+  if (scan.text < words.length) found.add(scan.text)
+}
+
+// ── inline programs ─────────────────────────────────────────────────────────
+
+/** Each: the programs, the flags before a program's text, the same with the text glued on, and flags with another value. */
+const INLINE_FLAGS = [
+  [/^(node|nodejs|bun)$/, /^(-e|-p|-pe|--eval|--print)$/, /^--(eval|print)=/, /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions)$/],
+  [/^(python|pypy)[0-9.]*$/, /^-[bBdEiIOPqsSuvx]*c$/, /^-[bBdEiIOPqsSuvx]*c/, /^-[WX]$/],
+  [/^perl[0-9.]*$/, /^-[nplaws0-9i]*[eE]$/, /^-[nplaws0-9i]*[eE]/, /^-I$/],
+  [/^ruby[0-9.]*$/, /^-[nplaws0-9i]*[eE]$/, /^-[nplaws0-9i]*[eE]/, /^-[rIC]$/],
+]
+function findInline(name, words, i, found, scan) {
+  if (name === 'deno' && words[i + 1]?.value === 'eval') {
+    let j = i + 2
+    while (words[j]?.value.startsWith('-')) j++
+    if (j < words.length) found.add(j)
+    return
+  }
+  const at = INLINE_FLAGS.findIndex(([program]) => program.test(name))
+  if (at < 0) return
+  const [, flag, glued, valueFlag] = INLINE_FLAGS[at]
+  for (let j = i + 1; j < words.length; j++) {
+    // The same rules read on from a word the same way each time.
+    const key = j * INLINE_FLAGS.length + at
+    if (scan.seen.has(key)) return
+    scan.seen.add(key)
+    const v = words[j].value
+    if (flag.test(v)) found.add(++j)
+    else if (glued.test(v)) found.add(j)
+    else if (valueFlag.test(v)) j++
+    else if (!v.startsWith('-')) return
+  }
+}
+
+/** The one call `sl-pr-review` makes; only one copy is taken out before the check. */
+const ALLOWED_CALL = 'execFileSync("git", ["-c", "core.hooksPath=/dev/null", "cat-file", "blob", meta[3]])'
+function checkInline(text, node) {
+  const at = node ? text.indexOf(ALLOWED_CALL) : -1
+  const t = (at < 0 ? text : `${text.slice(0, at)} ${text.slice(at + ALLOWED_CALL.length)}`).replaceAll(OUT, '').toLowerCase()
+  if (['no-verify', 'hookspath', 'husky', 'skip_', 'git_config'].some((w) => t.includes(w))) refuse('inline')
+  if (/\b(kill|pkill|killall)\b/.test(t)) refuse('inline')
+  if (/\bgit\b/.test(t) && /\b(push|send-pack|commit)\b/.test(t)) refuse('inline')
+}
+
+// ── stopping processes ──────────────────────────────────────────────────────
+
+const SIGNAL = /^-(\d{1,2}|(SIG)?(HUP|INT|QUIT|KILL|TERM|USR1|USR2|STOP|CONT|ABRT|ALRM))$/
+const PIDS = /^\d+(,\d+)*$/
+
+/** What kill may be given: numeric PIDs, process groups (-12), jobs (%1) and variables, which can't be known. */
+const KILL_TARGET = /^[-%]?[\d\x01]+$/
+/** -1 is every process the user may signal, 0 the caller's own group; as a parent PID, 0 and 1 are the system's. */
+const EVERY_PROCESS = /^-0*1$|^-?0+$/
+const SYSTEM_PARENT = /(^|,)0*[01](,|$)/
+/** A ${…} with a default: its own text must be a target too. */
+const PARAMETER_DEFAULT = /^[A-Za-z0-9_@*#?!]+(?:\[[^\]]*\])?:?[-=+](.*)$/s
+
+function checkKill(name, args, xargs, ctx, container) {
+  ctx.budget.work += args.length
+  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
+  if (name === 'skill' || name === 'snice') refuse('kill')
+  if (name === 'killall') {
+    if (!(args.length === 1 && args[0].value === '-l')) refuse('kill')
+  } else if (name === 'pkill') {
+    let parents = 0
+    let signals = 0
+    for (let i = 0; i < args.length; i++) {
+      const v = args[i].value
+      if (SYSTEM_PARENT.test(v === '-P' ? (args[i + 1]?.value ?? '') : v.startsWith('-P') ? v.slice(2) : '')) refuse('kill')
+      if (v === '-P' && PIDS.test(args[i + 1]?.value ?? '')) {
+        parents++
+        i++
+      } else if (v.startsWith('-P') && PIDS.test(v.slice(2))) parents++
+      else if (SIGNAL.test(v)) signals++
+      else refuse('kill')
+    }
+    if (!parents || signals > 1) refuse('kill')
+  } else {
+    if (xargs === 'other') refuse('kill')
+    let from = 0
+    const first = args[0]?.value ?? ''
+    if (first === '-l' || first === '-L') from = args.length // it only lists signals
+    else if (/^(-s|-n|--signal)$/.test(first)) from = 2
+    else if (/^-([A-Za-z][A-Za-z0-9+-]*|\d{1,2}|\x01)$/.test(first)) from = 1
+    if (args[from]?.value === '--') from++
+    const oneName = container && args.every(isLiteral) && args.filter((a, n) => n >= from && !a.value.startsWith('-')).length === 1
+    args.forEach((a, n) => {
+      if (a.value.includes(OUT)) {
+        if (a.value !== OUT || a.nested.length !== 1 || a.nested[0].output === true || !isLsofList(a.nested[0])) refuse('kill')
+      } else if (a.value.includes('{}')) {
+        if (xargs !== 'port') refuse('kill')
+      } else if (n >= from && !oneName) {
+        if (!KILL_TARGET.test(a.value) || EVERY_PROCESS.test(a.value)) refuse('kill')
+        for (const p of a.params) {
+          const text = PARAMETER_DEFAULT.exec(p)?.[1]
+          if (text && (!KILL_TARGET.test(text) || EVERY_PROCESS.test(text))) refuse('kill')
+        }
+      }
+    })
+  }
+}
+/** 'port' when xargs reads its PIDs straight from the exact lsof command, else 'other'. */
+function xargsFrom(cmd, index, previous) {
+  if (!cmd.pipedFrom || !previous || !isLsofCommand(previous) || cmd.redirects.some((r) => r.op.includes('<'))) return 'other'
+  for (let i = index + 1; i < cmd.words.length; i++) {
+    const v = cmd.words[i].value
+    if (v === '-n' || v === '-I') i++
+    else if (!/^(-r|-t|--no-run-if-empty|-n\d+|-I.+)$/.test(v)) return v.startsWith('-') ? 'other' : 'port'
+  }
+  return 'port'
+}
+
+// ── git ─────────────────────────────────────────────────────────────────────
+
+const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--attr-source', '--shallow-file'])
+function gitVerb(words, i) {
+  let j = i + 1
+  while (j < words.length && words[j].value.startsWith('-')) j += GIT_VALUE_OPTIONS.has(words[j].value) ? 2 : 1
+  return j
+}
+
+/** Settings that load other settings, define an alias or change where a push goes. The key is up to its =. */
+const BAD_KEY = /^(include|includeif|alias|push|url)(\.|$)|^remote\.(.*\.)?(push|pushurl|url|mirror|pushdefault)$|^branch\..*\.(remote|pushremote|merge)$/
+function checkKey(setting) {
+  const key = setting.split('=')[0].toLowerCase()
+  if (key.includes('hookspath')) refuse('hooksOff')
+  if (!key || key.includes(VAR) || key.includes(OUT) || BAD_KEY.test(key)) refuse('hooks')
+}
+
+function checkGit(words, i, ctx, fromXargs) {
+  ctx.budget.git = true
+  const dashed = programName(words[i])
+  const verbAt = dashed === 'git' ? gitVerb(words, i) : i
+  ctx.budget.work += verbAt - i
+  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
+  for (let j = i + 1; j < verbAt; j++) {
+    const v = words[j].value
+    if (/^--git-dir(=|$)/.test(v)) refuse('hooks') // another repo's settings and hooks
+    if (v === '-c' || v === '--config-env') checkKey(words[++j]?.value ?? '')
+    else if (v.startsWith('--config-env=')) checkKey(v.slice('--config-env='.length))
+    else if (GIT_VALUE_OPTIONS.has(v)) j++
+    else if (!isLiteral(words[j])) refuse('verb')
+  }
+  // xargs adds words that can't be known: a verb, or where a push goes.
+  if (verbAt >= words.length) return fromXargs ? refuse('verb') : undefined
+  if (dashed === 'git' && !isLiteral(words[verbAt])) refuse('verb')
+  const verb = dashed === 'git' ? words[verbAt].value.toLowerCase() : dashed.slice('git-'.length)
+  if (!['commit', 'push', 'send-pack', 'http-push', 'subtree', 'config', 'clone', 'remote', 'merge', 'rebase', 'am', 'cherry-pick', 'pull'].includes(verb)) return
+  const args = words.slice(verbAt + 1)
+  ctx.budget.work += args.length
+  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
+  if (verb === 'commit') {
+    if (fromXargs || commitFlags(words, verbAt + 1).noVerify) refuse('hooks') // xargs can add -n
+    return
+  }
+  // A shortened --no-verify, down to --no-v.
+  if (args.some((w) => w.value.length >= '--no-v'.length && '--no-verify'.startsWith(w.value))) refuse('hooks')
+  if (verb === 'push') fromXargs ? refuse('push') : checkPush(args)
+  else if (verb === 'am' && amSkipsHooks(args)) refuse('hooks')
+  else if (verb === 'send-pack' || verb === 'http-push') refuse('push')
+  else if (verb === 'subtree' && args.some((w) => w.value === 'push' || !isLiteral(w))) refuse('push')
+  else if (verb === 'remote' && args.some((w) => /^--(pu|mirror)/.test(w.value) || w.value === 'set-url')) refuse('hooks')
+  else if (verb === 'config') checkConfig(args)
+  else if (verb === 'clone') {
+    args.forEach((w, n) => {
+      const v = w.value
+      if (v === '-c' || (v.length > 4 && '--config'.startsWith(v))) checkKey(args[n + 1]?.value ?? '')
+      else if (/^(-c.|--con[a-z]*=)/.test(v)) checkKey(v.replace(/^(-c|--con[a-z]*=)/, ''))
+    })
+  }
+}
+
+/** `git am -n`, also in a group of flags. -C, -p and -S take the rest of the group as a value; -C and -p also the next word. */
+function amSkipsHooks(args) {
+  for (let i = 0; i < args.length; i++) {
+    const { value: v, quoted, brace } = args[i]
+    if (v === '--') return false
+    if (!quoted && (v.startsWith(OUT) || (brace && /^[-{]/.test(v)))) return true // it could hold a flag
+    if (!/^-[^-]/.test(v)) continue
+    const valueAt = v.search(/[CpS]/)
+    if ((valueAt < 0 ? v : v.slice(0, valueAt)).includes('n')) return true
+    if (valueAt === v.length - 1 && v[valueAt] !== 'S') i++
+  }
+  return false
+}
+
+/** `git config`: reads are allowed, except of the hooks path (settingIn refuses that everywhere). */
+function checkConfig(args) {
+  const values = args.map((w) => w.value)
+  if (values.some((v) => /^(--)?rename-section$|^(--edit|-e|edit)$/.test(v))) refuse('hooks')
+  // Removing the core section removes core.hooksPath; a pattern that names hooks reads it.
+  if (values.some((v) => /^(--)?remove-section$/.test(v)) && values.some((v) => v.toLowerCase() === 'core')) refuse('hooks')
+  const regexp = values.some((v) => /^--get-r/.test(v)) || (values[0] === 'get' && values.some((v) => /^--regexp/.test(v)))
+  if (regexp && values.some((v) => v.toLowerCase().includes('hook'))) refuse('hooks')
+  if (values.some((v) => /^(--get.*|--list|-l)$/.test(v)) || ['get', 'list'].includes(values[0])) return
+  const positional = values.filter((v, n) => !v.startsWith('-') && !/^(-f|--file|--blob|--type|--default|--comment|--value)$/.test(values[n - 1] ?? ''))
+  if (positional.length === 1 && !values.some((v) => /^--(unset|add|replace)/.test(v)) && positional[0].includes('.')) return
+  if (!positional.length) refuse('hooks')
+  for (const p of positional.slice(0, 2)) checkKey(p)
+}
+
+const COMMIT_VALUES = ['--message', '--file', '--author', '--date', '--template', '--reuse-message', '--reedit-message', '--fixup', '--squash', '--cleanup', '--trailer', '--pathspec-from-file']
+/** Reads `git commit` flags: whether hooks are skipped, and which words are (or hold) message values. */
+function commitFlags(words, from) {
+  const messages = new Set()
+  let noVerify = false
+  let stdinMessage = false // -F - and --file=-: the message is read from stdin
+  for (let i = from; i < words.length; i++) {
+    const w = words[i]
+    const v = w.value
+    if (v === '--') break
+    if (!w.quoted && (v.startsWith(OUT) || (w.brace && /^[-{]/.test(v)))) noVerify = true // it could hold a flag
+    if (v.startsWith('--')) {
+      if (v.length >= '--no-v'.length && '--no-verify'.startsWith(v)) noVerify = true
+      const name = v.split('=')[0]
+      const option = name.length > 3 && COMMIT_VALUES.find((o) => o.startsWith(name))
+      if (!option) continue
+      if (!v.includes('=')) i++
+      if (option === '--message') messages.add(i)
+      if (v === '--file=-') stdinMessage = true
+    } else if (v.startsWith('-')) {
+      for (let k = 1; k < v.length; k++) {
+        if (v[k] === 'n') noVerify = true
+        if ('SuU'.includes(v[k])) break // the rest is its own value
+        if ('mFCct'.includes(v[k])) {
+          if (v[k] === 'F' && (k === v.length - 1 ? words[i + 1]?.value : v.slice(k + 1)) === '-') stdinMessage = true
+          if (k === v.length - 1) i++
+          if (v[k] === 'm') messages.add(i)
+          break
+        }
+      }
+    }
+  }
+  return { messages, noVerify, stdinMessage }
+}
+
+const PUSH_OPTIONS = new Set([
+  '--set-upstream', '--dry-run', '--quiet', '--verbose', '--progress', '--no-progress', '--porcelain', '--tags', '--follow-tags',
+  '--atomic', '--thin', '--no-thin', '--ipv4', '--ipv6', '--delete', '--verify',
+])
+function checkPush(args) {
+  if (args.some((w) => /^(--forc|\+)/.test(w.value) || /^-[A-Za-z0-9]*f/.test(w.value))) refuse('force')
+  if (!args.every(isLiteral)) refuse('push')
+  const positional = []
+  let options = true
+  for (const { value: v } of args) {
+    if (options && v === '--') options = false
+    else if (options && v.startsWith('--')) {
+      if (!PUSH_OPTIONS.has(v)) refuse('push')
+    } else if (options && v.startsWith('-')) {
+      if (!/^-[unqvd46]+$/.test(v)) refuse('push')
+    } else positional.push(v)
+  }
+  const [remote, ...refs] = positional
+  for (const ref of refs) {
+    const parts = ref.split(':')
+    const target = parts.at(-1)
+    if (/^(refs\/)?(heads\/)?(main|master)$/i.test(target)) refuse('main')
+    if (parts.length > 2 || !/^[\p{L}\p{N}._/#@+=,%!-]+$/u.test(target) || /^(head|@)$/i.test(target)) refuse('push')
+  }
+  if (!remote || !refs.length) refuse('push')
+}
+
+// ── the hooks-off forms ─────────────────────────────────────────────────────
+
+/**
+ * Each: the verb and its words, then the redirects the skills' blocks use with it (one at most, at the end).
+ * <R> is "$BASE_REF" or a typed ref; <ref> is a typed ref only. $NAME must be typed "$NAME".
+ */
+const READ_TO = ['2>/dev/null']
+const HOOKS_OFF_FORMS = [
+  ['fetch origin $BASE'],
+  ['fetch origin <ref>'],
+  ['fetch origin pull/<digits>/head', ...READ_TO],
+  ['fetch origin pull/$PR/head', ...READ_TO],
+  ['switch --detach $GOT'],
+  ['switch --detach origin/$BASE'],
+  ['switch --detach <ref>'],
+  ['switch <ref>'],
+  ['rev-parse HEAD'],
+  ['rev-parse --show-toplevel'],
+  ['rev-parse <R>'],
+  ['rev-parse --verify --quiet <R>^{commit}', '>/dev/null'],
+  ['rev-parse --verify --quiet FETCH_HEAD^{commit}'],
+  ['cat-file -e <R>:.saen/process.json', ...READ_TO],
+  ['cat-file -e <R>:.saen/read-process.mjs', ...READ_TO],
+  ['cat-file -e FETCH_HEAD:.saen/process.json', ...READ_TO],
+  ['cat-file -e HEAD:.saen/process.json', ...READ_TO],
+  ['cat-file -e HEAD:.saen/product.json', ...READ_TO],
+  ['show FETCH_HEAD:.saen/process.json'],
+  ['show HEAD:.saen/process.json', '>$KIT_TMP/head/.saen/process.json'],
+  ['show HEAD:.saen/product.json'],
+  ['show HEAD:$APP_ROOT/package.json', ...READ_TO],
+  ['show <R>:.saen/read-process.mjs', '>$KIT_TMP/base/.saen/read-process.mjs'],
+  ['show <R>:.saen/process.json', '>$KIT_TMP/base/.saen/process.json'],
+  ['ls-tree HEAD -- .saen/process.json'],
+  ['ls-tree HEAD -- $APP_ROOT'],
+  ['diff --quiet <R> HEAD -- .saen/process.json'],
+  ['diff --no-ext-diff --no-textconv <R> HEAD -- .saen/process.json'],
+  ['diff --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv <R> HEAD --', '>$RAW'],
+  ['diff --name-only --no-renames <R> HEAD -- *.sql'],
+].map((form) => form.map((text) => text.replace(/\$([A-Z_]+)/g, (_, name) => NAME + name + NAME)))
+const TYPED_REF = /^[A-Za-z0-9._/][A-Za-z0-9._/-]*$/
+
+function matchesWord(pattern, word) {
+  if (pattern === 'pull/<digits>/head') return /^pull\/\d+\/head$/.test(word)
+  const tag = /^<(R|ref)>/.exec(pattern)
+  if (!tag) return word === pattern
+  const suffix = pattern.slice(tag[0].length)
+  if (!word.endsWith(suffix)) return false
+  const ref = word.slice(0, word.length - suffix.length)
+  return TYPED_REF.test(ref) || (tag[1] === 'R' && ref === `${NAME}BASE_REF${NAME}`)
+}
+
+const hasHooksOff = (cmd) => cmd.words.some((w) => w.value.toLowerCase().includes('hookspath'))
+function isHooksOffForm({ words, redirects }) {
+  if (words[0].raw !== 'git' || words[1]?.raw !== '-c' || words[2]?.raw !== 'core.hooksPath=/dev/null') return false
+  if (words[3]?.raw !== words[3]?.value || words.some((w) => w.glob || w.brace || w.nested.length)) return false
+  if (redirects.length > 1 || redirects.some((r) => r.at !== words.length || r.heredoc || r.target.glob || r.target.brace)) return false
+  const typed = words.slice(3).map((w) => w.form)
+  return HOOKS_OFF_FORMS.some(([form, ...allowed]) => {
+    const patterns = form.split(' ')
+    if (patterns.length !== typed.length || !patterns.every((p, i) => matchesWord(p, typed[i]))) return false
+    return redirects.every((r) => allowed.includes(r.op + r.target.form))
+  })
+}
+/** A git command that turns hooks off with -c but matches no form gets the fixed reason before any other check. */
+function refuseHooksOffUnlessText(cmd) {
+  const { words: text } = textNotRun(cmd)
+  const git = cmd.words.findIndex((w) => programName(w) === 'git')
+  if (git < 0) return
+  const verb = gitVerb(cmd.words, git)
+  if (cmd.words.some((w, i) => i < verb && !text.has(i) && w.value.toLowerCase().includes('hookspath'))) refuse('hooksOff')
+}
+
+// ── the payload ─────────────────────────────────────────────────────────────
+
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function checkPayload(bytes) {
+  let input
+  try {
+    input = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+  } catch {
+    refuse('payload')
+  }
+  if (!isObject(input) || input.hook_event_name !== 'PreToolUse') refuse('payload')
+  const { tool_name: tool, tool_input: args } = input
+  if (typeof tool !== 'string' || !tool || !isObject(args)) refuse('payload')
+  if (tool !== 'Bash' && !(tool === 'Monitor' && Object.hasOwn(args, 'command'))) return
+  const { command } = args
+  if (typeof command !== 'string' || !command.trim() || Buffer.byteLength(command) > MAX_COMMAND) refuse('payload')
+  if (/[^\P{Cc}\t\n]/u.test(command)) refuse('payload')
+  const budget = { work: 0, settingsName: false, git: false }
+  checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' })
+  if (budget.settingsName && budget.git) refuse('hooks')
+}
+
+// The exit code is 2 until a check finishes; a finished check sets it to 0.
+process.exitCode = 2
+let finished = false
+function finish(key) {
+  if (finished) return
+  finished = true
+  process.exitCode = key ? 2 : 0
+  if (!key) process.exit()
+  process.stderr.write(`command-guard: ${REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
+}
+process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
+
+const chunks = []
+let size = 0
+setTimeout(() => finish('payload'), INPUT_MS)
+process.stdin.on('error', () => finish('payload'))
+process.stdin.on('data', (chunk) => {
+  size += chunk.length
+  if (size > MAX_INPUT) finish('payload')
+  else chunks.push(chunk)
+})
+process.stdin.on('end', () => {
+  if (finished) return
+  let reason = ''
+  try {
+    checkPayload(Buffer.concat(chunks))
+  } catch (error) {
+    reason = error instanceof Refusal ? error.key : 'internal'
+  }
+  finish(reason)
+})

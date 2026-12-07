@@ -1,0 +1,8 @@
+saenlabs-kit is the package name; Saen Labs is the company.
+Paths: ~/projects, ./scripts, /home/<user>/, /usr/local/bin, https://example.com/home/page
+Hosts: localhost:3000, example.com, app.example.org, 127.0.0.1, 8.8.8.8
+Files: .env.local, .env.example, .npmrc
+Prefixes alone: ghp_, npm_, AKIA
+Secrets by reference: GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}, NPM_TOKEN=<your token>, API_TOKEN=$API_TOKEN
+const API_TOKEN = process.env.API_TOKEN;
+A zebra and a fox, apart, are fine.

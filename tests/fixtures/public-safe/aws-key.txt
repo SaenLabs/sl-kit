@@ -1,0 +1,3 @@
+Keys come from the environment, never from a file.
+aws_access_key_id = AK{{}}IAZ7Q2X4C6V8B0N1M3
+aws_secret_access_key{{}} = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY

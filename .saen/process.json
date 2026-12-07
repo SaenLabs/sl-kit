@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "layers": ["core", "checkpoint", "skills"],
+  "integrationBranch": "feature/epic-{NN}-{slug}",
+  "worktreeRoot": "../saenlabs-kit-wt",
+  "commands": {
+    "verifyCommit": "npm test && npm run check:public-safe",
+    "verifyPr": "npm ci && node .saen/parallel-suite.mjs && npm run check:public-safe && node .saen/process-kit-check.mjs && node bin/saenlabs-kit.mjs check",
+    "worktreeSetup": "npm ci",
+    "testGroups": "node scripts/test-group.mjs --list",
+    "testGroup": "node scripts/test-group.mjs \"$SAEN_GROUP\"",
+    "lint": "git ls-files -z -- '*.mjs' | xargs -0 -n1 node --check",
+    "secrets": "node scripts/check-public-safe.mjs",
+    "deps": "npm audit --audit-level=high"
+  },
+  "productRules": "CONTRIBUTING.md",
+  "qualityFloor": {
+    "exceptions": {
+      "typecheck": { "reason": "plain JavaScript with no tsconfig; a type check would need its own story", "approvedBy": "owner", "date": "2026-12-04", "reviewBy": "2027-03-04" }
+    }
+  },
+  "optIn": {
+    "runLedger": false,
+    "fixLane": false,
+    "agentLimits": false
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "layers": [
+    "core"
+  ],
+  "exclude": [
+    {
+      "path": "docs/epics/EPIC-BLUEPRINT.md",
+      "reason": "this repo keeps its own blueprint: its hooks and commands cite its headings by name"
+    }
+  ],
+  "integrationBranch": "feature/epic-{NN}-{slug}",
+  "worktreeRoot": "../repo-c-wt",
+  "commands": {
+    "verifyCommit": "cd frontend && npm run type-check && npm run lint",
+    "verifyChanged": "cd frontend && npx jest --changedSince=origin/main --testPathPattern='^((?!integration|e2e).)*\\.test\\.(ts|tsx)$' --watchAll=false --passWithNoTests",
+    "verifyPr": "cd frontend && npm run type-check && npm run lint && npm run build && npm run test:integration && npm run test:unit"
+  },
+  "productRules": "CLAUDE.md",
+  "productConstitution": "CONSTITUTION.md"
+}

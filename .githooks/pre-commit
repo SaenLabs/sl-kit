@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuses a commit that would add a private package scope, a home path, an internal host or a secret, and a
+# private name when PUBLIC_SAFE_NAMES_FILE points at a file that lists them (one per line, kept outside the repo).
+# Turn it on once per clone with `npm run hooks` (it sets core.hooksPath to .githooks).
+exec node scripts/check-public-safe.mjs

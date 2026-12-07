@@ -1,0 +1,4 @@
+Use ~/projects or a relative path instead.
+cd /home/{{}}alice/projects/kit
+open /Users/{{}}bob/Library
+dir C:\Users\{{}}carol\AppData

@@ -1,0 +1,1068 @@
+#!/usr/bin/env node
+// full-check.mjs: runs the repo's own commands.verifyPr in the background, exactly as HEAD has it, and gives a
+// short, truthful result that says whether it passed for one exact commit.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins. It starts only git, itself (the runner), /bin/bash with the check and, on macOS, the
+// tools run-ledger.mjs names. It changes no check, and decides nothing about a merge or a release.
+//
+//   node .saen/full-check.mjs start [--story S] [--port P]
+//       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
+//       for the broker (queue <k>)` when its lease waits in the broker's line
+//   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
+//   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
+//   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
+// Without --run, a command uses this worktree's latest run: the newest one that saved `started` or `queued`.
+//
+// Exit codes (wait and status): 0 passed, for the commit HEAD is on now, with a clean work tree; 1 any other
+// result, also `passed, but not for the current commit` and, for another worktree's run, `passed, but not this
+// worktree's run`; 3 refused; 4 running or queued (status only).
+// start: 0 the check started, or is queued; 1 an error, or no answer from the runner in 30 seconds; 3 refused.
+// stop: 0 nothing from that run is still running; 1 something is, or may be.
+// Every command: 2 bad arguments; 3 the system is neither Linux nor macOS, or there is no run to use.
+// start also exits 3 when optIn.agentLimits is off in HEAD's settings, the settings are in error, HEAD is
+// detached, the work tree is not clean, or commands.verifyPr is missing; it then writes nothing.
+//
+// THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
+// failed, incomplete, changed, passed. Only the check's exit code says whether it passed: never its output.
+//   refused      nothing ran: another run could still be going, the total memory limit would be too high, the
+//                memory could not be read, or the work tree changed before the command started
+//   cancelled    `stop`, or another SIGTERM, reached the runner
+//   timed-out    fullCheck.timeoutMinutes was reached
+//   over-memory  the memory limit was reached, or the memory could not be measured 5 times in a row
+//   failed       the command exited with another code than 0, was ended by a signal, or could not start
+//   incomplete   something was left running in its group, a git command failed at the end, or the runner is
+//                gone with no result
+//   changed      the command exited 0, but HEAD, the tree or the clean state is not as it was at the start
+// The runner saves each result once (saveOnce), so a result is never replaced.
+//
+// CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file
+// in `git ls-files -v` has the tag H (so none is assume-unchanged or skip-worktree, as a sparse checkout is), and
+// every git command worked. git runs with no hooks, no file monitor and no untracked cache, and ignores any GIT_*
+// value from outside (opt-in.mjs's openRepo, SAFE_GIT and gitEnv).
+//
+// THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves
+// its record, checks this worktree's other runs and the total memory limit, takes a broker.mjs lease of class
+// `final` named by the run id (a quarter to three quarters of the CPUs beside the reserve, 2 GB up to a quarter of the
+// memory limit, see finalLease; it waits in the broker's line, saving
+// `queued` with its place when it does; SAEN_BROKER=off means no lease, and a broker that refuses or fails means no lease
+// with its reason saved as `noLease` in `started` and printed by `start`; a
+// SIGTERM while it waits leaves the line and saves `cancelled`; INSIDE A LEASE, SAEN_LEASE naming a live lease of this
+// user, it takes none and runs within that grant, as broker.mjs run does, and `start` says so in one line on stderr; when
+// that lease ends while the check runs, the check is stopped as `cancelled`: start it outside `broker.mjs run`),
+// checks again that the work tree is clean and on the same commit, saves `started` (with the lease id, or null;
+// inside a lease, `within` with that lease's id), and only then runs the command with /bin/bash -c in the top folder,
+// in its own group, with the environment `start` was given, SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB, and no input. It
+// frees its own lease once the group is stopped. The environment is never saved. The
+// check's output goes to the run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers
+// stops what is left in the group, the runner excepted: SIGTERM, up to 10 seconds, never a standing service, and
+// SIGKILL only over the memory limit (`force`).
+//
+// THE MEMORY LIMIT, for the group without the runner. M is the computer's memory or, on Linux, the smallest
+// memory.max on the runner's own cgroup path, whichever is smaller. The limit is fullCheck.memoryMaxGb, lowered
+// to three quarters of M when it is higher, or half of M when it is not set. A reading adds up RSS
+// (/proc/<pid>/statm; macOS /bin/ps). On Linux a reading over the limit is taken again as PSS (smaps_rollup),
+// and only that counts. THE TOTAL: the limits of every check that could still be going, for this user in any
+// repo, plus this one's, may not be more than three quarters of M. One whose limit is unknown counts as half of
+// M; one whose record is good but whose runner or group cannot be read, as the larger of its limit and half.
+//
+// WHERE: checks/<repo id>/<run id>/ in run-ledger.mjs's state folder (SAEN_STATE_DIR in tests only), with its
+// safe-file functions. The repo id is a hash of run-ledger.mjs's repoPath. A run id starts with a hash of the
+// worktree's top folder. Nothing here deletes a run.
+//
+// The runner calls saveOnce, which reads the umask; node's manual says that sets it to 0 for a moment. So this
+// script uses only node's sync file functions, and starts nothing while one runs (run-ledger.mjs, checkUmask).
+//
+// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit and decide, for its tests, and
+// checksGoing(system), read-only, for workers.mjs: every run of every repo that could still be going ('yes') or
+// cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the time in ms its runner saved
+// (`started`, else its record), or null. It throws when the state folder or a list of runs cannot be read.
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, constants, existsSync, lstatSync, openSync, realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { devNull } from 'node:os'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { acquire, grantOf, release, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
+import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
+
+const NAME = 'full-check'
+// run-ledger.mjs's rule for a story id, which it does not export
+const STORY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const PORT = /^[1-9][0-9]{0,4}$/
+const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'incomplete', 'changed', 'passed']
+const GIB = 2 ** 30
+const ANSWER_WAIT_MS = 30_000
+const STOP_WAIT_MS = 30_000
+const POLL_MS = 100
+const READ_EVERY_MS = 1000
+const FAILED_READINGS = 5
+const GIT_TIMEOUT_MS = 60_000
+const MAX_GIT_BYTES = 256 * 1024 * 1024
+const MAX_LINES = 12
+const MAX_NAMED = 5
+const USAGE = [
+  'usage: node .saen/full-check.mjs start [--story S] [--port P]',
+  '       node .saen/full-check.mjs wait|status|stop [--run ID]',
+].join('\n')
+const GIT_CONFIG = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false', 'core.untrackedCache=false'].flatMap((c) => ['-c', c])
+
+// ── the system ───────────────────────────────────────────────────────────────
+
+const SCRIPT = fileURLToPath(import.meta.url)
+
+/**
+ * broker.mjs's system (run-ledger.mjs's within it), and what this script needs besides. A test passes its own as a
+ * function argument; nothing else can swap it: no option, variable or setting.
+ */
+export const SYSTEM = Object.freeze({
+  ...BROKER_SYSTEM,
+  minuteMs: 60_000, // the unit of fullCheck.timeoutMinutes
+  gib: GIB, // the unit of fullCheck.memoryMaxGb
+  wall: () => Date.now(),
+  /** A file's or folder's last change, in ms, without following a link; null when it cannot be read. */
+  changedAt: (path) => {
+    try {
+      return lstatSync(path).mtimeMs
+    } catch {
+      return null
+    }
+  },
+  /** Runs git, and gives { ok, stdout, stderr }; never throws. */
+  git: (top, args) => {
+    const ran = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...GIT_CONFIG, ...args], {
+      cwd: top,
+      env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_GIT_BYTES,
+    })
+    const ok = !ran.error && ran.status === 0
+    return { ok, status: ran.error ? null : ran.status, stdout: ran.stdout ?? Buffer.alloc(0), stderr: ran.stderr ?? Buffer.alloc(0) }
+  },
+  /** Starts the runner in a new session, so in its own group, with this process's environment. Its PID, or undefined. */
+  startRunner: (args, cwd) => {
+    try {
+      const child = spawn(process.execPath, [SCRIPT, '_runner', ...args], { cwd, detached: true, stdio: 'ignore' })
+      child.on('error', () => {})
+      child.unref()
+      return child.pid
+    } catch {
+      return undefined
+    }
+  },
+  /** Starts the check in the caller's group, with `env` (this process's by default). { pid, ended }: ended gives
+   * { code, signal, error }. */
+  startCheck: (command, cwd, output, env = process.env) => {
+    let child
+    try {
+      child = spawn('/bin/bash', ['-c', command], { cwd, env, detached: false, shell: false, stdio: ['ignore', output, output] })
+    } catch {
+      return { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
+    }
+    const ended = new Promise((done) => {
+      child.on('error', () => done({ code: null, signal: null, error: true }))
+      child.on('exit', (code, signal) => done({ code, signal, error: false }))
+    })
+    child.unref()
+    return { pid: child.pid, ended }
+  },
+  /** Calls `act` on each SIGTERM that reaches this process. */
+  onStop: (act) => process.on('SIGTERM', act),
+})
+
+// ── small helpers ────────────────────────────────────────────────────────────
+
+/** What fn returns, or `otherwise` when it throws. */
+const attemptOr = (fn, otherwise) => { try { return fn() } catch { return otherwise } } // prettier-ignore
+const ignoredLease = 'SAEN_LEASE names no live lease of this user; it is ignored'
+const isPid = (value) => Number.isSafeInteger(value) && value > 1 && value < 2 ** 31
+const isText = (value) => typeof value === 'string' && value !== ''
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+const sameProcess = (a, b) => a.pid === b.pid && a.bootId === b.bootId && a.start === b.start
+const isIdentity = (value) =>
+  isPid(value?.pid) && isPid(value.group) && isText(value.bootId) && isText(value.start) && Number.isSafeInteger(value.uid)
+const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+
+class Refusal extends Error {}
+const refuse = (why) => {
+  throw new Refusal(why)
+}
+
+// ── git: the commit and the clean state ──────────────────────────────────────
+
+/** The repo of the working folder (opt-in.mjs chooses it). Throws unless git agrees. */
+function findTop(cwd) {
+  const { ok, error, top } = openRepo(cwd)
+  if (ok !== true || !isText(top) || !isAbsolute(top)) throw new Error(error || 'the repo cannot be read')
+  return top
+}
+
+/** { commit, tree, branch }: branch is false when HEAD is detached. Throws when git cannot say. */
+function readHead(system, top) {
+  // --verify takes one name only; without it, a name that cannot be read makes git exit with an error too (and
+  // --end-of-options would be printed back; both names here are fixed)
+  const ran = system.git(top, ['rev-parse', 'HEAD^{commit}', 'HEAD^{tree}'])
+  const match = ran.ok ? /^([0-9a-f]{40,64})\n([0-9a-f]{40,64})\n$/.exec(ran.stdout.toString('latin1')) : null
+  if (match === null || !COMMIT.test(match[1])) throw new Error('git cannot read HEAD')
+  const branch = system.git(top, ['symbolic-ref', '-q', 'HEAD'])
+  if (!branch.ok && branch.status !== 1) throw new Error('git cannot say whether HEAD is on a branch')
+  return { commit: match[1], tree: match[2], branch: branch.ok }
+}
+
+/** 'clean', 'not clean' or 'cannot read'. See CLEAN at the top of this file. */
+function cleanState(system, top) {
+  const status = system.git(top, ['status', '--porcelain=v2', '--untracked-files=all', '--ignore-submodules=none', '--no-show-stash'])
+  const files = system.git(top, ['ls-files', '-v', '-z'])
+  if (!status.ok || status.stderr.length > 0 || !files.ok || files.stderr.length > 0) return 'cannot read'
+  if (status.stdout.length > 0) return 'not clean'
+  const entries = files.stdout.toString('latin1').split('\0')
+  if (entries.pop() !== '') return 'cannot read'
+  return entries.every((entry) => entry.startsWith('H ')) ? 'clean' : 'not clean'
+}
+
+/** HEAD, its tree and the clean state now: { commit, tree, clean }, or null when git cannot tell. */
+function snapshot(system, top) {
+  try {
+    const head = readHead(system, top)
+    const clean = cleanState(system, top)
+    return clean === 'cannot read' ? null : { commit: head.commit, tree: head.tree, clean: clean === 'clean', branch: head.branch }
+  } catch {
+    return null
+  }
+}
+
+/** One commit's commands.verifyPr, byte for byte, or null when it has none. Throws when it cannot be read. */
+function readCommand(system, top, commit) {
+  const ran = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+  if (!ran.ok) throw new Refusal('HEAD has no .saen/process.json that can be read')
+  let value
+  try {
+    value = JSON.parse(utf8(ran.stdout))
+  } catch {
+    refuse("HEAD's .saen/process.json is not valid JSON")
+  }
+  const command = value?.commands?.verifyPr
+  return typeof command === 'string' && command.trim() !== '' ? command : null
+}
+
+/** The command with its placeholders filled in. Refuses when one is needed and not given. */
+function fill(command, { story, port }) {
+  if (command.includes('{story}') && story === undefined) refuse('commands.verifyPr needs --story')
+  if (command.includes('{port}') && port === undefined) refuse('commands.verifyPr needs --port')
+  return command.replaceAll('{story}', story ?? '{story}').replaceAll('{port}', port === undefined ? '{port}' : String(port))
+}
+
+/** The settings of one commit, checked: refuses when they are in error or the switch is off. */
+function commitSettings(commit, top) {
+  const { ok, errors, settings } = readCommitSettings(commit, top)
+  if (ok !== true) refuse(`the settings in HEAD are in error: ${errors[0] ?? 'unknown'}`)
+  if (settings.optIn.agentLimits !== true) refuse('optIn.agentLimits is off in HEAD')
+  return settings
+}
+
+// ── memory ───────────────────────────────────────────────────────────────────
+
+/** The computer's memory in bytes, or null. */
+function computerMemory(system) {
+  try {
+    if (system.platform === 'darwin') {
+      const text = system.tool('/usr/sbin/sysctl', ['-n', 'hw.memsize'])?.text ?? ''
+      return /^\d+\n$/.test(text) ? Number(text) : null
+    }
+    const match = /^MemTotal: +(\d+) kB$/m.exec(system.readFile('/proc/meminfo').toString('latin1'))
+    return match ? Number(match[1]) * 1024 : null
+  } catch {
+    return null
+  }
+}
+
+/** Linux: the smallest memory.max on this process's cgroup path; Infinity when none is set; null when unreadable. */
+function cgroupMemory(system) {
+  if (system.platform !== 'linux') return Infinity
+  let path
+  try {
+    const lines = system.readFile('/proc/self/cgroup').toString('latin1').split('\n')
+    const line = lines.find((one) => one.startsWith('0::'))
+    if (line === undefined) return Infinity // cgroup v1 only: there is no limit that this script can read
+    path = line.slice(3)
+    if (!path.startsWith('/') || path.split('/').includes('..')) return null
+  } catch {
+    return null
+  }
+  let smallest = Infinity
+  for (let folder = path; ; folder = dirname(folder)) {
+    if (folder !== '/') {
+      let text
+      try {
+        text = system.readFile(join('/sys/fs/cgroup', folder, 'memory.max')).toString('latin1')
+      } catch (error) {
+        if (error?.code !== 'ENOENT') return null
+        text = 'max\n'
+      }
+      if (/^\d+\n$/.test(text)) smallest = Math.min(smallest, Number(text))
+      else if (text !== 'max\n') return null
+    }
+    if (folder === '/') return smallest
+  }
+}
+
+/**
+ * The memory limit in bytes: `gb` (in units of `gib`), lowered to three quarters of M when higher; half of M when
+ * `gb` is null. M is the smaller of the two figures.
+ */
+export function memoryLimit(gb, computer, cgroup, gib = GIB) {
+  const most = Math.floor((Math.min(computer, cgroup) * 3) / 4)
+  if (gb === null) return { bytes: Math.floor(Math.min(computer, cgroup) / 2), lowered: false }
+  return gb * gib > most ? { bytes: most, lowered: true } : { bytes: gb * gib, lowered: false }
+}
+
+/** Linux: bytes per page, from this process's own two figures for the same memory; null when unclear. */
+function pageSize(system) {
+  try {
+    const pages = Number(system.readFile('/proc/self/statm').toString('latin1').split(' ')[1])
+    const kb = Number(/^VmRSS:\s+(\d+) kB$/m.exec(system.readFile('/proc/self/status').toString('latin1'))?.[1])
+    const ratio = (kb * 1024) / pages
+    return [4096, 16384, 65536].find((size) => Math.abs(ratio - size) / size < 0.25) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** One member's memory in bytes: a number, 'gone', or null when it cannot be read. */
+function linuxMemory(pid, file, system, page) {
+  let text
+  try {
+    text = system.readFile(`/proc/${pid}/${file}`).toString('latin1')
+  } catch (error) {
+    return error?.code === 'ENOENT' || error?.code === 'ESRCH' ? 'gone' : null
+  }
+  if (file === 'statm') {
+    const resident = /^\d+ (\d+) /.exec(text)?.[1]
+    return resident === undefined || page === null ? null : Number(resident) * page
+  }
+  const pss = /^Pss: +(\d+) kB$/m.exec(text)?.[1]
+  return pss === undefined ? null : Number(pss) * 1024
+}
+
+/**
+ * One reading of the group's memory without the runner: { ok: true, bytes, pss } or { ok: false }. A member that
+ * is gone counts as 0. A member that cannot be measured fails the reading only when it is still the same process.
+ */
+function measure(runner, limit, system, page) {
+  const listed = groupMembers(runner.group, system)
+  if (listed.is !== 'read') return { ok: false }
+  const members = listed.members.filter(({ pid }) => pid !== runner.pid)
+  const stillThere = (member) => {
+    const again = identity(member.pid, system)
+    return again.is !== 'gone' && !(again.is === 'running' && !sameProcess(again, member))
+  }
+  const sizes = new Map()
+  if (system.platform === 'darwin') {
+    const text = system.tool('/bin/ps', ['-A', '-o', 'pid=', '-o', 'rss='])?.text
+    if (text === undefined) return { ok: false }
+    for (const line of text.split('\n')) {
+      const match = /^ *(\d+) +(\d+) *$/.exec(line)
+      if (match) sizes.set(Number(match[1]), Number(match[2]) * 1024)
+    }
+  }
+  const read = (member, file) => {
+    const size = system.platform === 'darwin' ? (sizes.get(member.pid) ?? 'gone') : linuxMemory(member.pid, file, system, page)
+    if (size === 'gone') return 0
+    if (size === null) return stillThere(member) ? null : 0
+    return size
+  }
+  const rss = members.map((member) => read(member, 'statm'))
+  if (rss.includes(null)) return { ok: false }
+  const total = rss.reduce((a, b) => a + b, 0)
+  if (total <= limit || system.platform === 'darwin') return { ok: true, bytes: total, pss: false }
+  // RSS counts shared memory once for each member: only PSS counts
+  const pss = members.map((member, i) => read(member, 'smaps_rollup') ?? rss[i])
+  return { ok: true, bytes: pss.reduce((a, b) => a + b, 0), pss: true }
+}
+
+// ── the state folder ─────────────────────────────────────────────────────────
+
+const runFolder = (repoId, runId) => `checks/${repoId}/${runId}`
+const worktreeOf = (top) => `w${sha256(top).slice(0, 12)}`
+
+function newRunId(top, system) {
+  const time = new Date(system.wall()).toISOString().replace(/[-:.Z]/g, '').replace(/^(\d{8}T\d{9}).*$/, '$1')
+  return `${worktreeOf(top)}-${time}-${randomBytes(4).toString('hex')}`
+}
+
+/** A JSON file of the state folder: the value, 'missing', or 'bad' when it cannot be read or is not JSON. */
+function readJson(state, name) {
+  try {
+    const bytes = state.read(name)
+    return bytes === null ? 'missing' : JSON.parse(utf8(bytes))
+  } catch {
+    return 'bad'
+  }
+}
+
+const isRecord = (value, repoId, runId) =>
+  value?.id === runId &&
+  value.repoId === repoId &&
+  isText(value.top) &&
+  runId.startsWith(`${worktreeOf(value.top)}-`) &&
+  COMMIT.test(value.commit ?? '') &&
+  /^[0-9a-f]{40,64}$/.test(value.tree ?? '') &&
+  /^[0-9a-f]{64}$/.test(value.commandHash ?? '') &&
+  Number.isSafeInteger(value.timeoutMinutes) &&
+  isIdentity(value.runner) &&
+  value.runner.group === value.runner.pid &&
+  (value.memoryLimit === null || (Number.isSafeInteger(value.memoryLimit) && value.memoryLimit > 0)) &&
+  Number.isFinite(value.at)
+
+const isResult = (value, runId) =>
+  value?.id === runId &&
+  RESULTS.includes(value.state) &&
+  (value.left === null || (Array.isArray(value.left) && value.left.every(isIdentity))) &&
+  Number.isFinite(value.seconds ?? 0)
+
+/** The run's files: { id, folder, path, record, started, result }, each 'missing', 'bad' or the value. */
+function readRun(state, repoId, runId) {
+  const folder = runFolder(repoId, runId)
+  const record = readJson(state, `${folder}/record`)
+  const started = readJson(state, `${folder}/started`)
+  const result = readJson(state, `${folder}/result`)
+  const queued = readJson(state, `${folder}/queued`)
+  return {
+    id: runId,
+    folder,
+    path: join(state.path, folder),
+    record: record === 'missing' || isRecord(record, repoId, runId) ? record : 'bad',
+    started: started === 'missing' || (started?.id === runId && Number.isFinite(started.at)) ? started : 'bad',
+    result: result === 'missing' || isResult(result, runId) ? result : 'bad',
+    queued: queued?.id === runId && Number.isFinite(queued.at) && Number.isSafeInteger(queued.queue) ? queued : null,
+  }
+}
+
+/** The names in one folder of the state folder; [] when it is missing. Throws when it cannot be read. */
+function listFolder(state, system, name) {
+  try {
+    return system.readDir(join(state.path, name)).filter((one) => typeof one === 'string')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw new Error(`the list of runs cannot be read: ${name}`)
+  }
+}
+
+/** Every run of one repo, or of every repo; a name that is not a run id is skipped. */
+function listRuns(state, system, repoId) {
+  const repos = repoId ? [repoId] : listFolder(state, system, 'checks').filter((one) => /^[0-9a-f]{64}$/.test(one))
+  return repos.flatMap((one) =>
+    listFolder(state, system, `checks/${one}`)
+      .filter((id) => RUN_ID.test(id))
+      .map((id) => ({ ...readRun(state, one, id), repoId: one })),
+  )
+}
+
+/** The boot time in ms, or null. */
+function bootTime(system) {
+  try {
+    if (system.platform === 'darwin') {
+      const sec = /\bsec = (\d+)\b/.exec(system.tool('/usr/sbin/sysctl', ['-n', 'kern.boottime'])?.text ?? '')?.[1]
+      return sec === undefined ? null : Number(sec) * 1000
+    }
+    const sec = /^btime (\d+)$/m.exec(system.readFile('/proc/stat').toString('latin1'))?.[1]
+    return sec === undefined ? null : Number(sec) * 1000
+  } catch {
+    return null
+  }
+}
+
+/** 'alive', 'gone' or 'cannot read', for one recorded identity. */
+function aliveness(recorded, system) {
+  const now = identity(recorded.pid, system)
+  if (now.is === 'cannot read') return 'cannot read'
+  if (now.is === 'gone' || now.bootId !== recorded.bootId) return 'gone'
+  return sameProcess(now, recorded) ? 'alive' : 'gone'
+}
+
+/**
+ * What is still in a run's group, without the runner: { is: 'empty' }, { is: 'members', members }, or
+ * { is: 'cannot read' }. A group whose number now belongs to another leader, or that was before a restart, is empty.
+ */
+function groupLeft(runner, system) {
+  const leader = identity(runner.group, system)
+  if (leader.is === 'cannot read') return { is: 'cannot read' }
+  if (leader.is === 'running' && (leader.bootId !== runner.bootId || !sameProcess(leader, runner))) return { is: 'empty' }
+  // after a restart, nothing of the group can be left
+  const self = identity(system.pid, system)
+  if (self.is !== 'running') return { is: 'cannot read' }
+  if (self.bootId !== runner.bootId) return { is: 'empty' }
+  const listed = groupMembers(runner.group, system)
+  if (listed.is !== 'read') return { is: 'cannot read' }
+  const members = listed.members.filter(({ pid }) => pid !== runner.pid && pid !== system.pid)
+  return members.length === 0 ? { is: 'empty' } : { is: 'members', members }
+}
+
+/**
+ * Whether a run could still be going: 'no', 'yes', or 'unreadable' (its record or group cannot be read). A folder
+ * last changed before this computer started holds nothing that can still be going.
+ */
+function couldBeGoing(run, system, boot) {
+  const old = () => {
+    const changed = system.changedAt(run.path)
+    return boot !== null && changed !== null && changed < boot
+  }
+  if (run.record === 'bad' || run.record === 'missing' || run.result === 'bad') return old() ? 'no' : 'unreadable'
+  const { runner } = run.record
+  if (run.result !== 'missing') {
+    if (run.result.left === null) {
+      const left = groupLeft(runner, system)
+      return left.is === 'empty' ? 'no' : left.is === 'members' ? 'yes' : 'unreadable'
+    }
+    const states = run.result.left.map((one) => aliveness(one, system))
+    if (states.includes('alive')) return 'yes'
+    return states.includes('cannot read') ? 'unreadable' : 'no'
+  }
+  const state = aliveness(runner, system)
+  if (state === 'alive') return 'yes'
+  if (state === 'cannot read') return 'unreadable'
+  const left = groupLeft(runner, system)
+  return left.is === 'empty' ? 'no' : left.is === 'members' ? 'yes' : 'unreadable'
+}
+
+/** Every run of every repo that could still be going or cannot be read. Read-only; see the top of this file. */
+export function checksGoing(system = SYSTEM) {
+  const state = openState(system)
+  const boot = bootTime(system)
+  const going = []
+  for (const run of listRuns(state, system)) {
+    const is = couldBeGoing(run, system, boot)
+    if (is === 'no') continue
+    const at = [run.started, run.record].find((one) => one !== 'missing' && one !== 'bad' && Number.isFinite(one?.at))?.at
+    going.push({ repoId: run.repoId, runId: run.id, start: at ?? null, going: is })
+  }
+  return going
+}
+
+// ── the result ───────────────────────────────────────────────────────────────
+
+/**
+ * The result, from what happened. The first that fits, in the order at the top of this file.
+ * `facts`: { refused, stop: 'cancelled'|'timed-out'|'over-memory'|null, exit: { code, signal, error } or null,
+ * left: identities or null, gitFailed, same }.
+ */
+export function decide({ refused, stop, exit, left, gitFailed, same }) {
+  if (refused) return 'refused'
+  if (stop === 'cancelled' || stop === 'timed-out' || stop === 'over-memory') return stop
+  if (exit === null || exit.error || exit.signal !== null || exit.code !== 0) return 'failed'
+  if (left === null || left.length > 0 || gitFailed) return 'incomplete'
+  return same === true ? 'passed' : 'changed'
+}
+
+const exitCodeOf = (state) => ({ passed: 0, refused: 3, running: 4, queued: 4 })[state] ?? 1
+const going = (word) => word === 'running' || word === 'queued'
+
+// ── the runner ───────────────────────────────────────────────────────────────
+
+/**
+ * The runner's `final` lease, named by the run id. With R the CPUs beside broker.reserveCpu and L the memory limit in
+ * GB: CPUs from a quarter of R to three quarters of it, memory from 2 GB (L when less) up to a quarter of L, at least 4
+ * GB and at most L; no scope (acquire() starts none). It waits in the broker's line. null with SAEN_BROKER=off, and
+ * { noLease: <why> } when the broker refuses or fails: the check then runs as before, and `started` says `lease: null`
+ * (and `noLease`). Inside a live lease of this user (SAEN_LEASE): no second lease; the
+ * outer one's id and grant, its memory at most the memory limit, marked `within` (never freed here).
+ */
+async function finalLease(runId, bytes, abort, onWait, broker, system) {
+  const env = system.env()
+  if (env.SAEN_BROKER === 'off') return null
+  const gb = bytes / GIB
+  const outer = env.SAEN_LEASE === undefined ? null : attemptOr(() => grantOf(env.SAEN_LEASE, system), null)
+  if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 } }
+  const cpus = Math.max(1, system.cpus())
+  const room = Math.max(1, cpus - Math.min(broker?.reserveCpu ?? 4, cpus - 1))
+  const [cpu, tenth] = [Math.max(1, Math.floor(room / 4)), (n) => Math.floor(n * 10 + 1e-9) / 10]
+  const mem = tenth(Math.min(2, gb))
+  const spec = { class: 'final', what: runId, cpu: { min: cpu, max: Math.max(cpu, Math.floor((3 * room) / 4)) }, mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, abort }
+  // the broker's one wait line (`... (queue <k>)`) is when this run is queued
+  const err = (text) => { const k = /\(queue (\d+)\)\n?$/.exec(String(text))?.[1]; if (k !== undefined) onWait(Number(k)) } // prettier-ignore
+  return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
+}
+
+/** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
+async function runner({ run: runId, commit, story, port }, system) {
+  const me = identity(system.pid, system)
+  if (me.is !== 'running' || me.group !== system.pid) return 2 // only a runner that `start` started leads its group
+  const top = findTop(system.cwd())
+  const repo = repoPath(top)
+  if (repo.is !== 'read') return 1
+  const repoId = sha256(repo.path)
+  if (!runId.startsWith(`${worktreeOf(top)}-`)) return 2
+  const state = openState(system)
+  const folder = runFolder(repoId, runId)
+  const t0 = system.now()
+  const save = (name, value) => saveOnce(state, `${folder}/${name}`, `${JSON.stringify({ id: runId, ...value })}\n`)
+
+  // the record, before anything else is checked
+  let settings = null
+  let command = null
+  let limit = null
+  let why = null
+  try {
+    settings = commitSettings(commit, top)
+    command = readCommand(system, top, commit)
+    if (command === null) refuse('commands.verifyPr is missing in HEAD')
+    command = fill(command, { story, port })
+    const computer = computerMemory(system)
+    const cgroup = cgroupMemory(system)
+    if (computer === null || cgroup === null) refuse('the memory the check can use cannot be read')
+    limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib)
+  } catch (error) {
+    why = error.message
+  }
+  const tree = system.git(top, ['rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`])
+  const record = {
+    repoId,
+    top,
+    commit,
+    tree: tree.ok ? tree.stdout.toString('latin1').trim() : '0'.repeat(40),
+    commandHash: sha256(command ?? ''),
+    timeoutMinutes: settings?.fullCheck.timeoutMinutes ?? 0,
+    memoryLimit: limit?.bytes ?? null,
+    lowered: limit?.lowered ?? false,
+    runner: { pid: me.pid, bootId: me.bootId, start: me.start, group: me.group, uid: me.uid },
+    at: system.wall(),
+  }
+  if (!save('record', record)) return 1
+  const finish = (value) => (save('result', { seconds: (system.now() - t0) / 1000, left: [], ...value }) ? exitCodeOf(value.state) : 1)
+  const refused = (reason) => finish({ state: 'refused', why: reason, exitCode: null, signal: null })
+
+  // a SIGTERM from here on (stop) cancels the run: while it waits for the broker, it leaves the line
+  let stop = null
+  let wake = () => {}
+  const waiting = new AbortController()
+  system.onStop(() => {
+    stop ??= 'cancelled'
+    waiting.abort()
+    wake()
+  })
+  const cancelled = (reason) => finish({ state: 'cancelled', why: reason, exitCode: null, signal: null })
+
+  // anything that could still be going, here and in the total; then the lease (queued while it waits)
+  let [lease, noLease] = [null, null]
+  try {
+    if (why !== null) refuse(why)
+    const boot = bootTime(system)
+    const here = worktreeOf(top)
+    const mine = listRuns(state, system, repoId).filter((one) => one.id !== runId && one.id.startsWith(`${here}-`))
+    const busy = mine.filter((one) => couldBeGoing(one, system, boot) !== 'no')
+    if (busy.length > 0) refuse(`another run could still be going: ${busy.map((one) => one.path).join(', ')}`)
+    const computer = computerMemory(system)
+    if (computer === null) refuse('the computer memory cannot be read')
+    const cgroup = cgroupMemory(system)
+    if (cgroup === null) refuse('the memory the check can use cannot be read')
+    // the total, and the half that counts for a run whose limit is unknown, are of M, the same M as the limit
+    const usable = Math.min(computer, cgroup)
+    const half = Math.floor(usable / 2)
+    let total = limit.bytes
+    const halves = []
+    for (const one of listRuns(state, system)) {
+      if (one.id === runId) continue
+      const going = couldBeGoing(one, system, boot)
+      if (going === 'no') continue
+      const own = one.record !== 'bad' && one.record !== 'missing' ? one.record.memoryLimit : null
+      // a run whose runner or group cannot be read counts as the larger of its own limit and half
+      const asHalf = own === null || (going !== 'yes' && own < half)
+      if (asHalf) halves.push(one.path)
+      total += asHalf ? half : own
+    }
+    if (total > Math.floor((usable * 3) / 4)) {
+      refuse(`the total memory limit would be too high${halves.length > 0 ? `; counted as half: ${halves.join(', ')}` : ''}`)
+    }
+    const queue = (k) => save('queued', { at: system.wall(), queue: k })
+    lease = stop === null ? await finalLease(runId, limit.bytes, waiting.signal, queue, settings.broker, system) : null
+    if (lease?.noLease !== undefined) [noLease, lease] = [lease.noLease, null]
+    if (stop !== null) {
+      if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {})
+      return cancelled('stopped before the check started')
+    }
+    const now = snapshot(system, top)
+    if (now === null || now.commit !== commit || !now.clean || !now.branch) refuse('the work tree changed before the check started')
+  } catch (error) {
+    if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {})
+    return refused(error.message)
+  }
+  const inside = lease?.within ? { within: lease.id, cpus: lease.cpu.grant, memGb: lease.mem.grant } : noLease === null ? {} : { noLease }
+  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside })) return 1
+  const leaseEnv = lease === null ? {} : { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: String(lease.mem.grant) }
+
+  // the check
+  const at = system.now()
+  let exit = null
+  let check
+  let log
+  try {
+    log = openSync(join(state.path, folder, 'log'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv })
+  } catch {
+    check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
+  } finally {
+    if (log !== undefined) closeSync(log)
+  }
+  check.ended.then((value) => {
+    exit = value
+    wake()
+  })
+  const deadline = at + settings.fullCheck.timeoutMinutes * system.minuteMs
+  const page = system.platform === 'linux' ? pageSize(system) : 0
+  let failures = 0
+  let measuredOut = false
+  let lostLease = null
+  while (exit === null && stop === null) {
+    if (system.now() >= deadline) {
+      stop = 'timed-out'
+      break
+    }
+    // within a lease that has ended (its `broker.mjs run` returned): no lease holds this check's room any more
+    if (lease?.within && attemptOr(() => grantOf(lease.id, system), null) === null) {
+      ;[stop, lostLease] = ['cancelled', 'the lease it ran within ended: start the full check outside broker.mjs run']
+      break
+    }
+    const reading = measure(me, limit.bytes, system, page)
+    if (!reading.ok) {
+      failures += 1
+      if (failures >= FAILED_READINGS && groupLeft(me, system).is !== 'empty') {
+        stop = 'over-memory'
+        measuredOut = true
+      }
+    } else {
+      failures = 0
+      if (reading.bytes > limit.bytes) stop = 'over-memory'
+    }
+    if (stop !== null) break
+    await new Promise((done) => {
+      wake = done
+      system.sleep(READ_EVERY_MS).then(done)
+    })
+  }
+
+  // the end: stop what is left, then save the result
+  const force = stop === 'over-memory' && !measuredOut
+  const stopped = await stopMembers(me, { standingServices: settings.standingServices, force }, system)
+  if (exit === null) await Promise.race([check.ended, system.sleep(POLL_MS)])
+  if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {}) // else this process's end frees it
+  const left = stopped.left === null ? null : stopped.left.map(({ pid, bootId, start, group, uid, name }) => ({ pid, bootId, start, group, uid, name: String(name ?? '') }))
+  const end = snapshot(system, top)
+  const same = end !== null && end.commit === commit && end.tree === record.tree && end.clean
+  const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same })
+  const stoppedWhy = measuredOut ? 'memory could not be measured' : (stopped.why ?? (['still running', 'standing service', 'cannot read', 'cannot check ports', 'refused', 'leader gone'].includes(stopped.is) ? stopped.is : null))
+  // a git failure is named, never git's own output
+  const reason = end === null ? [stoppedWhy, 'a git command failed at the end'].filter(Boolean).join('; ') : stoppedWhy
+  return finish({
+    state: result,
+    why: lostLease ?? reason,
+    exitCode: exit?.code ?? null,
+    signal: exit?.signal ?? null,
+    seconds: (system.now() - at) / 1000,
+    left,
+  })
+}
+
+// ── the commands ─────────────────────────────────────────────────────────────
+
+/** The options in `args`, or null when anything is missing, unknown or badly shaped. */
+function parse([command, ...args]) {
+  const allowed = {
+    start: ['--story', '--port'],
+    wait: ['--run'],
+    status: ['--run'],
+    stop: ['--run'],
+    _runner: ['--run', '--commit', '--story', '--port'],
+  }[command]
+  if (!Array.isArray(allowed)) return null
+  const good = {
+    '--story': (value) => STORY.test(value),
+    '--port': (value) => PORT.test(value) && Number(value) <= 65535,
+    '--run': (value) => RUN_ID.test(value),
+    '--commit': (value) => COMMIT.test(value),
+  }
+  const options = { command }
+  for (let i = 0; i < args.length; i += 2) {
+    const [name, value] = args.slice(i, i + 2)
+    if (!allowed.includes(name) || value === undefined || !good[name](value)) return null
+    const key = name.slice(2)
+    if (Object.hasOwn(options, key)) return null
+    options[key] = name === '--port' ? Number(value) : value
+  }
+  if (command === '_runner' && (!options.run || !options.commit)) return null
+  return options
+}
+
+/** The lines that describe a run, at most MAX_LINES with the caller's. */
+function describe(run, word, overridden, extra = []) {
+  const record = run.record !== 'bad' && run.record !== 'missing' ? run.record : null
+  const result = run.result !== 'bad' && run.result !== 'missing' ? run.result : null
+  const lines = [`${word}${overridden ? ' (state folder overridden)' : ''}`, `run: ${run.id}`]
+  if (record) lines.push(`commit: ${record.commit}`)
+  if (result) {
+    const code = result.signal ? `signal ${result.signal}` : result.exitCode === null ? 'none' : String(result.exitCode)
+    lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
+    if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
+  }
+  lines.push(`log: ${join(run.path, 'log')}`, ...extra)
+  return lines
+}
+
+/** A line that names what is still running, or none. */
+function named(left) {
+  if (left === null) return ['still running: cannot be read']
+  if (left.length === 0) return []
+  const shown = left.slice(0, MAX_NAMED).map(({ pid, name }) => `${pid}${name ? ` ${String(name).slice(0, 64)}` : ''}`)
+  return [`still running: ${shown.join(', ')}${left.length > MAX_NAMED ? `, and ${left.length - MAX_NAMED} more` : ''}`]
+}
+
+/** What is still running from a run now, by identity: a list, or null when it cannot be read. */
+function stillRunning(run, system) {
+  const record = run.record !== 'bad' && run.record !== 'missing' ? run.record : null
+  const result = run.result !== 'bad' && run.result !== 'missing' ? run.result : null
+  if (record === null) return null
+  const found = []
+  if (result !== null && result.left !== null) {
+    for (const one of result.left) {
+      const state = aliveness(one, system)
+      if (state === 'cannot read') return null
+      if (state === 'alive') found.push(one)
+    }
+  }
+  if (aliveness(record.runner, system) === 'alive') return found
+  const left = groupLeft(record.runner, system)
+  if (left.is === 'cannot read') return null
+  if (left.is === 'members') for (const member of left.members) if (!found.some((one) => sameProcess(one, member))) found.push(member)
+  return found
+}
+
+/** The state of a run now: its result, `running`, or `incomplete` when its runner is gone with no result. */
+function stateOf(run, system) {
+  // a broken record or result, or one for another run, is never read as a result
+  if (run.record === 'missing' || run.record === 'bad' || run.result === 'bad') return 'incomplete'
+  if (run.result !== 'missing') return run.result.state
+  if (aliveness(run.record.runner, system) === 'gone') return 'incomplete'
+  return run.started === 'missing' && run.queued !== null ? 'queued' : 'running'
+}
+
+/** The run that wait, status and stop use, or null. */
+function chooseRun(state, system, repoId, top, given) {
+  if (given !== undefined) {
+    const one = readRun(state, repoId, given)
+    return one.record === 'missing' && one.started === 'missing' && one.result === 'missing' ? null : one
+  }
+  const here = worktreeOf(top)
+  const since = (one) => (one.started !== 'missing' && one.started !== 'bad' ? one.started.at : (one.queued?.at ?? null))
+  const runs = listRuns(state, system, repoId).filter((one) => one.id.startsWith(`${here}-`) && since(one) !== null)
+  runs.sort((a, b) => since(b) - since(a) || (a.id < b.id ? 1 : -1))
+  return runs[0] ?? null
+}
+
+/** The lines and exit code for a run's state, with the check against the current commit for a pass. */
+function report(run, word, system, top, overridden) {
+  let shown = word
+  let code = exitCodeOf(word)
+  if (word === 'passed') {
+    const now = snapshot(system, top)
+    const record = run.record
+    if (record.top !== top) {
+      // a pass in another worktree says nothing about this one
+      shown = "passed, but not this worktree's run"
+      code = 1
+    } else if (now === null || now.commit !== record.commit || !now.clean) {
+      shown = 'passed, but not for the current commit'
+      code = 1
+    }
+  }
+  const left = going(word) ? [] : stillRunning(run, system)
+  return { lines: describe(run, shown, overridden, named(left)), code }
+}
+
+async function start(asked, { top, state, repoId, out, err, system }) {
+  const head = readHead(system, top)
+  if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
+  commitSettings(head.commit, top)
+  const clean = cleanState(system, top)
+  if (clean === 'cannot read') throw new Error('git cannot say whether the work tree is clean')
+  if (clean !== 'clean') refuse('the work tree is not clean: commit or remove every change first')
+  const command = readCommand(system, top, head.commit)
+  if (command === null) refuse('commands.verifyPr is missing in HEAD')
+  fill(command, asked)
+
+  const runId = newRunId(top, system)
+  const args = ['--run', runId, '--commit', head.commit]
+  if (asked.story !== undefined) args.push('--story', asked.story)
+  if (asked.port !== undefined) args.push('--port', String(asked.port))
+  const pid = system.startRunner(args, top)
+  if (pid === undefined) throw new Error('the runner could not be started')
+  const outerLease = system.env().SAEN_BROKER === 'off' ? undefined : system.env().SAEN_LEASE
+
+  const end = system.now() + ANSWER_WAIT_MS
+  for (;;) {
+    const run = readRun(state, repoId, runId)
+    if (run.result !== 'missing' && run.result !== 'bad' && run.result.state === 'refused') {
+      err(`refused: ${run.result.why ?? 'unknown'}`)
+      return 3
+    }
+    const record = run.record !== 'missing' && run.record !== 'bad'
+    if (record && run.started === 'missing' && run.queued !== null) {
+      if (outerLease !== undefined) err(ignoredLease)
+      out(`queued: ${runId} waits for the broker (queue ${run.queued.queue})`)
+      out(`memory limit: ${(run.record.memoryLimit / system.gib).toFixed(2)} GB${run.record.lowered ? ' (memory limit lowered)' : ''}`)
+      return 0
+    }
+    if (run.started !== 'missing' && run.started !== 'bad' && record) {
+      const gb = (run.record.memoryLimit / system.gib).toFixed(2)
+      const { within, cpus, memGb } = run.started
+      if (typeof within === 'string') err(`inside lease ${safeText(within)}, the check runs within its grant (${cpus} CPUs, ${memGb} GB); no second lease`)
+      else if (outerLease !== undefined) err(ignoredLease)
+      if (typeof run.started.noLease === 'string') err(`no broker lease (${safeText(run.started.noLease)}): the check runs outside the broker`)
+      out(`started: ${runId}`)
+      out(`memory limit: ${gb} GB${run.record.lowered ? ' (memory limit lowered)' : ''}`)
+      return 0
+    }
+    if (system.now() >= end) break
+    await system.sleep(POLL_MS)
+  }
+  err(`no answer from the runner within 30 seconds: run ${runId}; see: node .saen/full-check.mjs status --run ${runId}`)
+  return 1
+}
+
+async function waitOrStatus(asked, { top, state, repoId, out, err, system }) {
+  let run = chooseRun(state, system, repoId, top, asked.run)
+  if (run === null) {
+    err('there is no run to use')
+    return 3
+  }
+  for (;;) {
+    const word = stateOf(run, system)
+    if (!going(word) || asked.command === 'status') {
+      const { lines, code } = report(run, word, system, top, state.overridden)
+      lines.slice(0, MAX_LINES - 1).forEach((line) => out(line))
+      return code
+    }
+    await system.sleep(READ_EVERY_MS)
+    run = readRun(state, repoId, run.id)
+  }
+}
+
+async function stopRun(asked, { top, state, repoId, out, err, system }) {
+  let run = chooseRun(state, system, repoId, top, asked.run)
+  if (run === null) {
+    err('there is no run to use')
+    return 3
+  }
+  const record = run.record !== 'bad' && run.record !== 'missing' ? run.record : null
+  const end = system.now() + STOP_WAIT_MS
+  if (record !== null && going(stateOf(run, system))) {
+    const now = identity(record.runner.pid, system)
+    const matches = now.is === 'running' && sameProcess(now, record.runner) && now.group === record.runner.group && now.uid === system.uid
+    if (matches) {
+      try {
+        system.signal(record.runner.pid, 'SIGTERM')
+        out('asked the runner to stop')
+      } catch {
+        out('the runner could not be asked to stop')
+      }
+      while (system.now() < end) {
+        run = readRun(state, repoId, run.id)
+        if (!going(stateOf(run, system))) break
+        await system.sleep(POLL_MS)
+      }
+    }
+  }
+  const word = stateOf(run, system)
+  let left = going(word) ? null : stillRunning(run, system)
+  // a runner that has saved its result and is ending (a zombie whose threads are still going) cannot be read for a
+  // moment: read again until it can, within the same 30 seconds
+  while (left === null && !going(word) && run.record !== 'bad' && run.record !== 'missing' && system.now() < end) {
+    await system.sleep(POLL_MS)
+    left = stillRunning(run, system)
+  }
+  const runnerLine = going(word) ? [`still running: ${run.record.runner.pid} (the runner)`] : named(left)
+  describe(run, word, state.overridden, runnerLine).slice(0, MAX_LINES - 2).forEach((line) => out(line))
+  return !going(word) && left !== null && left.length === 0 ? 0 : 1
+}
+
+/** Returns the exit code. A test passes its own system; the command line cannot. */
+export async function main(args, system = SYSTEM) {
+  const out = (text) => system.out(`${safeText(text)}\n`)
+  const err = (text) => system.err(`${NAME}: ${safeText(text)}\n`)
+  const asked = parse(args)
+  if (asked === null) {
+    err('the arguments are missing, unknown or badly shaped') // never a value
+    system.err(`${USAGE}\n`)
+    return 2
+  }
+  if (system.platform !== 'linux' && system.platform !== 'darwin') {
+    err(`not supported on ${system.platform}`)
+    return 3
+  }
+  if (asked.command === '_runner') {
+    try {
+      return await runner(asked, system)
+    } catch {
+      return 1
+    }
+  }
+  try {
+    const given = system.stateDir()
+    if (given !== undefined) out(`state folder: ${given}`)
+    const top = findTop(system.cwd())
+    const repo = repoPath(top)
+    if (repo.is !== 'read') throw new Error(`cannot read ${repo.why}`)
+    const state = openState(system)
+    const context = { top, state, repoId: sha256(repo.path), out, err, system }
+    if (asked.command === 'start') return await start(asked, context)
+    if (asked.command === 'stop') return await stopRun(asked, context)
+    return await waitOrStatus(asked, context)
+  } catch (error) {
+    if (error instanceof Refusal) {
+      err(`refused: ${error.message}`)
+      return 3
+    }
+    err(error.message)
+    return 1
+  }
+}
+
+/**
+ * How node started this script: 'file' from its file, also through a symbolic link; 'text' when node was given
+ * its text, through stdin or with -e; 'search' when node had to look for it: for `node <folder>`, when the
+ * folder's package.json (or index.js) leads to this script, and for `node x`, when x.js does; null when it was
+ * not started but imported. (As in fix-lane-check.mjs.)
+ */
+function startedFrom() {
+  try {
+    const own = fileURLToPath(import.meta.url)
+    // node names such code `[eval1]`, in the working folder; an imported file has its own name
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    // with -e or -p, argv[1] is only the code's first argument, whatever it names, so this script was imported
+    const [, arg] = process.argv
+    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
+    const script = realpathSync(own)
+    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
+    // When node starts a file, argv[1] is a full path, and node looks for the file as require() does. The path
+    // alone is not enough to tell: another script in the folder can be the one that was started, and import this one
+    if (!isAbsolute(arg)) return null
+    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
+  } catch {
+    return null
+  }
+}
+
+const started = startedFrom()
+if (started === 'file') {
+  const code = await main(process.argv.slice(2))
+  // the runner ends when its result is saved, even if something it could not stop still holds a handle
+  if (process.argv[2] === '_runner') process.exit(code)
+  process.exitCode = code
+} else if (started !== null) {
+  process.stderr.write(`${NAME}: start this script from its file, by its full name, not from a folder, through stdin or with -e\n${USAGE}\n`)
+  process.exitCode = 2
+}

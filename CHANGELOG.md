@@ -1,0 +1,304 @@
+# Changelog
+
+All notable changes to `saenlabs-kit` are listed here, newest first. The package version and the kit version
+(`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
+[semantic versioning](https://semver.org/).
+
+## 1.7.0
+
+Runs on a shared computer now share its CPUs and memory through a broker instead of a load check. Nothing is switched on
+by surprise: a repo that syncs 1.7.0 changes no setting, the broker's defaults keep 4 CPUs and 8 GB for the owner's own
+work, the story database hooks run only where a repo sets them, and `SAEN_BROKER=off` runs any command directly and says
+so. 1.7.0 also carries the unreleased 1.6.1 cleanup (the last item below). Five scripts are new in `core`:
+`.saen/broker.mjs`, `.saen/broker-caps.mjs`, `.saen/broker-names.mjs`, `.saen/broker-watch.mjs` and
+`.saen/story-scope.mjs`. Linux and macOS only, as before.
+
+- The broker: `node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]]
+  [--mem <min>[-<max>]G] [--what <label>] -- <command>` gives a run a lease, a share of the CPUs and memory between the
+  minimum and the maximum it states (1 to 4 CPUs and 1 to 4 GB when not given), and frees it when the run ends or dies.
+  A run that cannot get its minimum waits in order of class (`release`, `final`, `builder`, `nightly`; `builder` when
+  not given), then of arrival, and is woken when enough is free; nothing polls. The run sees its grant as `SAEN_CPUS`
+  and `SAEN_MEM_GB`, and `{cpus}` in its arguments is replaced by it. A run started inside a live lease runs within that
+  grant and takes no second lease. Leases are files in the state folder (`~/.saen-kit/leases/`), changed under one
+  lock; there is no service to keep running. `node .saen/broker.mjs status` shows what runs, what waits, what is free
+  and the last give-backs.
+- Live limits (`broker-caps.mjs`), on Linux with user systemd: each run starts in its own systemd scope with a CPU
+  limit, and with a memory limit only when it states `--mem` (never below 1.25 times what it uses). When a higher class
+  waits, a lower class gives CPU and memory back while it runs, never below its minimum, and gets them back when they
+  are free; no run is ever stopped. A container labelled `saen.lease=$SAEN_LEASE` follows the run's CPU share; its
+  memory limit stays the repo's own. Without user systemd (macOS, containers), or with `broker.caps` set to `off`, the
+  broker queues and sizes runs only.
+- New settings: `broker.reserveCpu` (4 when missing), `broker.reserveMemGb` (8 when missing) and `broker.caps` (`auto`
+  or `off`). `node .saen/opt-in.mjs show` prints them after the `workers.*` lines.
+- `workers.mjs may-start`, `parallel-suite.mjs` and `full-check.mjs` use the broker. `may-start` says yes only while one
+  more builder's minimum fits now, and prints why when it does not. `parallel-suite.mjs` reads its lease before each test
+  group and runs at most one group for each 4 CPUs of it. The full check takes its own `final` lease (start it with
+  `node .saen/full-check.mjs start`, never through `broker.mjs run`); queued behind other runs it reports `queued`
+  instead of timing out. `workers.maxLoad` is now the load per CPU above which the broker grants less to new runs.
+  Holds still count: a full check, a held turn and `workers.mjs hold` take their share off what the broker can grant.
+- Named resources (`broker-names.mjs`): `--needs <name>[,<name>]` claims a shared thing (a test stack, a port range,
+  one test database) for the run, in place of lock folders and sleep loops. One run holds a name at a time, the queue
+  goes by class then arrival, and a run that does not name it never waits for it. A name is `[a-z0-9-]{1,32}`, at most
+  8 a run.
+- A quiet window (`broker-watch.mjs`): a run with `--quiet docker` keeps containers still while it runs. Runs marked
+  `--changes docker`, and the kit's own container steps (the story database hooks and the container cleanup at finish),
+  wait until the last quiet run ends; several quiet runs may overlap. Docker events during a quiet run are recorded in
+  `~/.saen-kit/quiet/<lease id>.jsonl` and shown by `status`, so a browser failure caused by one is labelled, not
+  counted as new.
+- A database per story: the optional `commands.storyDbUp` and `commands.storyDbDown` (with `{story}` and `{port}`
+  replaced) are run by `node .saen/run-ledger.mjs db-up --story XX.N` and `finish --story XX.N`, so builders stop taking
+  turns on one test database. Finish also removes the containers labelled both `saen.repo=<main checkout folder name>`
+  and `saen.story=XX.N`. The kit ships the hooks, not a database.
+- Companion files: a builder may change a test fixture, a snapshot, a `size-budget.json` row, a lock or hash file, or
+  the manifest entry for a new file without stopping, and reports each. At READY the coordinator runs
+  `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, which prints `listed:`, `companion:`
+  or `outside:` for each changed path and exits 1 when one is outside the story's `## Files`. A repo adds its own
+  patterns with `story.companions` in `.saen/process.json`, read from the merge base so a branch cannot widen its own
+  scope.
+- Lint before the full check: a light push (a branch that fits `localGate.lightBranches`) runs `commands.verifyCommit`,
+  then `commands.lint`, then `commands.typecheck`, each when set and not twice, so a lint or type error stops the push.
+- Status pings: with the session guard on, a coordinator waiting on agents or runs posts a one-line status at least
+  every 10 minutes; the guard holds a stop once (never twice within 10 minutes) with `session-guard: post a one-line
+  status (what runs, what is next) before waiting again` when work still runs and the last message is older.
+- The texts: the build stage, the settings page, the README and the skills that said "may-start" or "hold if the load
+  is high" now say to run heavy commands through the broker, and builder briefs no longer carry load numbers.
+- From the unreleased 1.6.1 (cleanup): the docs and skills no longer name one distributor's private setup. The
+  skills, `docs/epics/EPIC-BLUEPRINT.md`, the story template, `docs/process/CONSTITUTION-CORE.md`,
+  `docs/workflow/build.md` and the README speak of an extra layer, one that `.saen/process.json` names and this package
+  does not ship. The skills' Step 0 reads the product identity (`.saen/product.json`) when `layers` names any such
+  layer, so a distributor's own copy of the kit works as before; their output says `extra layer: yes|no` and
+  `skipped: no extra layer`, and `sl-epic-review` reads every `docs/process/CONSTITUTION-*.md`. The 1.6.0 notes no
+  longer name a private command, and the test fixtures use neutral names.
+
+## 1.6.0
+
+Not tagged and not published to npm: npm publishing waits for the owner (`RELEASING.md`, "The first release").
+
+Nothing is switched on by surprise. A repo that syncs 1.6.0 changes no setting: `workers.max` is 4 when it is not set,
+as the cap was in 1.5.0, and the parallel suite runs only where a repo sets `commands.testGroups` and
+`commands.testGroup` and calls `node .saen/parallel-suite.mjs` from `commands.verifyPr`. The owner replaces the two
+hooks' entries in the user-level Claude settings with the 1.6.0 text (the README gives it): with
+`$CLAUDE_PROJECT_DIR` empty the 1.5.0 entry switched the hook off without a word. `docs/WORKFLOW.md` is now a short
+core with five stage files under `docs/workflow/`; a repo that keeps its own `docs/WORKFLOW.md` (an excluded kit file)
+still receives the five stage files, and its own file does not point to them. A repo whose settings name an extra layer
+that this package does not ship syncs from the copy of the kit its distributor provides, not from this public package.
+
+- The coordinator never waits on a suite: a new section "While a check runs (step 8)" in `docs/workflow/build.md`. While a
+  full check runs (`commands.verifyPr`, `full-check.mjs`, the local gate's `verify`, or CI on a pushed branch), the
+  coordinator starts every step that does not need its result, and on a failure redoes only what the fix changes. The
+  next batch branches once parts 1 and 2 of the batch gate pass, and a red batch-gate run stops new merges until its
+  fix has merged. The release run does not wait either. The handoff and `STATUS.md` templates gain a "Running now, and
+  what waits on it" line, and `sl-sync-it` writes it.
+- `.saen/affected-tests.mjs` in `core`: `[--base <commit>] [<path> ...]` lists every test of every file that imports,
+  runs or copies a changed file, one path a line and a summary line. It follows relative imports, workspace packages by
+  name and `tsconfig.json` `paths` with `baseUrl`, scripts started by path, paths named in the text, and files with the
+  same bytes as a changed file. A changed file it cannot place lists its whole test group, and says so on stderr.
+  Builders and fixers run that list as well as their own tests, and the READY check and the fix round ask for it.
+  Aliases that only a bundler defines, and a path built at run time, are not followed.
+- `.saen/parallel-suite.mjs` in `core`, and the settings `commands.testGroups` (the names of the repo's test groups, one
+  a line) and `commands.testGroup` (runs the group named in `$SAEN_GROUP`): the groups run side by side while the load per
+  CPU is under `workers.maxLoad`, and one after another when it is not or when `SAEN_SERIAL=1` is set. The output
+  of each group, the exit code and the local gate's pass record are the same in both modes, and each group's minutes are
+  printed. It is meant for `commands.verifyPr`, so every runner that calls it gets the same groups. This repo's own full
+  suite took 789 seconds (13.2 minutes) one group after another and 367 seconds (6.1 minutes) side by side, on one
+  computer. A run stopped by SIGTERM, SIGINT or SIGHUP stops every group's processes. The kit does not prove that the
+  groups together run every test: the repo does (here, `tests/workflows.test.mjs`).
+- `workers.max` (1 to 8, 4 when missing) and `workers.maxLoad` (above 0 and at most 1, 0.5 when missing) in
+  `opt-in.mjs`, and `.saen/workers.mjs` in `core`: `may-start --running <n> [--own <id>]` says whether the next builder
+  may start. Up to four builders it says yes; above four only while the load per CPU is under `workers.maxLoad` and no
+  other session holds a heavy run, and it is asked again before each wave and each new builder. A hold is a full check
+  that could still be going (`full-check.mjs` exports `checksGoing`), a held turn (`turn.mjs`), a run of
+  `commands.verifyPr` by the local gate, or `workers.mjs hold --what <label> -- <command>`, which holds the machine for
+  a heavy run started by hand. Holds are kept in `holds.jsonl` in the state folder, shared by every repo of the user; a
+  hold whose process is gone never counts, and above four the answer fails closed (`cannot tell`). The settings are read
+  from HEAD, so an edit that is not committed cannot raise the cap. Linux and macOS only.
+- Adoption follows the tip: a story whose `Depends on` line names a story of the same batch with `(follows the tip)`
+  starts with that batch, works against the integration branch's latest commit, re-vendors once after the story it
+  follows has merged, and is merged after it. `.saen/collision-check.mjs` accepts the marker only when the two stories
+  share no path, and refuses it on a story of a later batch, on two stories that follow each other, and on a plain
+  mention of a same-batch story. The story, batches and blueprint templates and the `sl-epic-new` and `sl-epic-review`
+  skills say so. With no marker the check prints what it printed in 1.5.0.
+- The agent lock and the session guard: the settings entry takes the hook's working directory when `$CLAUDE_PROJECT_DIR`
+  is empty, instead of exiting 0 (`d="${CLAUDE_PROJECT_DIR:-$PWD}"`); replace the 1.5.0 entry with the one in the
+  README. The lock also refuses moving, renaming or deleting the default branch or an integration branch (a name that
+  fits `integrationBranch`): `git update-ref` of it, `git branch -f`, `-C`, `-M`, `-d`, `-D` or `-m` of it,
+  `git checkout -B`, `git switch -C`, `git worktree add -B`, a `git fetch` into it and a `git push .` into it, for the
+  coordinator's session too. Creating the branch, merging into it and `git push origin <name>` stay allowed, and a
+  history rewrite of an integration branch goes onto a new branch name, or the owner runs it. Not caught: `git reset`
+  on a checked-out integration branch, `git push` with the repo's own path (not `.`) as the remote,
+  `git rebase <upstream> <integration branch>` (it moves that branch), and a merge into the integration branch run in
+  the main checkout (`git -C <main checkout> merge story/…`; allowed by design: the lead merges stories there).
+  `git switch`, `git branch` and `git worktree add` with a variable (`git switch "$B"`), allowed in 1.5.0, are now
+  refused, because a quoted variable can carry a force option; name the branch instead. A test now compares the
+  README's copies of both entries with the scripts' headers.
+- Commit trailers: `docs/process/RULES.md` (commit rule 1) and the README say to set `"attribution": false` in
+  `~/.claude/settings.json`, so no builder adds a `Co-Authored-By:` line, a pull request line or a session link, and the
+  worker rule in `docs/workflow/build.md` says a builder's or fixer's commit carries no AI trailer. `false` needs Claude
+  Code 2.1.281 or later (run `claude --version` first): an older version rejects it and skips the whole settings file
+  that holds it, the agent lock's entry with it, so the README gives the object form for an older version.
+- `docs/WORKFLOW.md` is a short core that every session reads whole (726 lines and 60,094 bytes before; 242 lines and
+  17,543 bytes now), with a table of which stage file to read: `docs/workflow/plan.md` (research, the brief, the plan;
+  117 lines), `build.md` (a batch; 195 lines), `finish-and-release.md` (the final gate, the retro, the PR, the report and
+  the release; 163 lines), `bug-path.md` (a bug and the fix lane; 55 lines) and `settings.md` (the keys of
+  `.saen/process.json`; 37 lines). Each moved section keeps its heading and its words, and the core keeps a heading and
+  a pointer for each, so every citation such as `docs/WORKFLOW.md` § 2 step 4 still leads to its text. A test checks
+  that no sentence was lost or changed. The built-in risk paths of `.saen/fix-lane-check.mjs` list `docs/workflow/**`.
+- The README says that kit files are checked by the kit lock, run as they are and never edited in a repo, so a repo that
+  limits file size should have that check skip the files `.saen/process-kit.lock.json` lists. It names
+  `docs/workflow/settings.md` as the file that lists the optional settings keys, and says that a repo which keeps its own
+  `docs/WORKFLOW.md` (an excluded kit file) still receives the five stage files, which its own file does not point to.
+- Tests (not part of the package): the fix-lane check's tests now remove their scratch folders as each test ends. The
+  run-ledger stacks failure seen once in Epic 101 did not reproduce in ten runs under a bounded load, and that test is
+  unchanged.
+
+## 1.5.0
+
+Not tagged and not published to npm: npm publishing waits for the owner (`RELEASING.md`, "The first release"). The quality floor has no switch: a repo that syncs 1.5.0 fails
+`saenlabs-kit check` and `node .saen/process-kit-check.mjs` until each of its four checks has a command or an approved
+exception. The other new checks are off until a repo turns on their switch, and the two new hooks in `guard` do nothing
+until the owner adds their entries to the Claude settings. A new script exits 0 for a pass, 1 for a finding or a
+refusal, 2 for a usage error and 3 when the settings are not good; the two hooks refuse with exit 2, which is what
+Claude Code reads as a refusal.
+
+- The quality floor (no switch): `.saen/quality-floor.mjs check [--commit <commit>] [--base <commit>]` in `core`. A repo
+  sets `commands.lint`, `commands.typecheck`, `commands.secrets` and `commands.deps`, or records an exception under
+  `qualityFloor.exceptions` for the key it cannot run: `{ reason, approvedBy, date, reviewBy }`. The check fails a floor
+  check with neither, a command that does nothing (made only of `true`, `:`, `exit` or `echo`), and a command with an
+  exception for the same key; each line says where to fix it. An exception is read from the settings on disk: the check
+  prints "exception <key> added on this branch: it counts once the owner merges" (or "changed") for each one a branch
+  adds or changes, without failing, and with `--base` it names each one for the pull request. The owner's merge is the
+  approval, and the agent lock stops agents merging. `reviewBy` is named in the release report when it is past.
+  `process-kit-check.mjs` and `saenlabs-kit check` run the floor when the lock lists it. It proves that a command is
+  set, not that it runs or means anything (`true || npm run lint` passes), and it cannot tell who wrote an exception:
+  the merged pull request is the record.
+- `.saen/ratchet.mjs` in `core`: `check --base <commit>` fails when a baseline file that `qualityFloor.baselines` lists
+  (`{ file, kind }`, kind `eslint`, `gitleaks`, `lines` or `count`) grew against the base commit. The list is read from
+  the base, so a pull request cannot add, drop or re-kind a baseline. The `lines` kind compares lines as a set and can
+  miss a new violation that repeats an old line; a refactor that renames a source file moves its ESLint suppressions to
+  a new key and fails, and the owner rules on it.
+- `optIn.checksRan` (off by default) and `.saen/checks-ran.mjs` in `core`: `--commit <commit> --base <commit>` fails
+  unless every check in `ci.expectedChecks` ran on the commit and passed. A cancelled, skipped, missing or unfinished
+  check is never read as green. The list and the switch are read from the base commit, which must be a commit on the
+  default branch (fetch it first); the result line names the base it read. It reads GitHub with `gh`, for GET requests
+  only. Not covered: a commit with more than 1000 check suites.
+- `optIn.judgeFromMain` (off by default), `judgeFiles` and `.saen/judge-check.mjs` in `core`: `changed --base <commit>`
+  names each judge file a branch changes, and `run --base <commit> <kit script>` runs the base commit's copy of a kit
+  script, named as `ratchet.mjs` or `.saen/ratchet.mjs`. The judge files are those `judgeFiles` lists,
+  `.saen/process.json`, the lock, `.claude/settings.json`, `.claude/settings.local.json` and every file the lock lists.
+  `local-gate.mjs` then reads `optIn.localGate`, `localGate.lightBranches` and `commands.verifyPr` from the merge base,
+  keeps `judgeBase` in its pass record and gives `commands.verifyPr` the variable `SAEN_JUDGE_BASE`. On a developer's
+  computer these scripts are the checked-out copies: only a CI job that runs from the default branch's copy judges a
+  pull request by `main`.
+- `optIn.frozenTests` (off by default) and `.saen/frozen-tests.mjs` in `core`: `record <story>` writes the SHA-256 of
+  each acceptance test into the story's new `## Acceptance tests` table, `check <story> --base <commit>` fails when a
+  frozen test changed, was deleted, or gained a skip, only or todo marker, or when the number of tests fell, counting
+  from the merge base of the base and the story branch (so `--base <integration branch>` is right), and
+  `prove <story> -- <command>` shows that the tests fail before the build. The check is strict on purpose: a
+  formatting-only edit of a frozen file fails, and the coordinator rules on each case. A marker reached through an
+  alias, and a runner config that excludes files, are not seen.
+- `optIn.depsGate` (off by default), `deps.approvedFile` and `.saen/deps-gate.mjs` in `core`:
+  `--base <branch, ref or commit>` (such as `origin/main`) fails unless every package a pull request adds is on the
+  approved list, a JSON file read from the base: `{ "npm", "pypi", "exact", "registries" }`, each optional. It reads
+  `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `requirements*.txt` and
+  `pyproject.toml`, and uses no network. A git, URL or file dependency needs an exact `name@spec`. A `package-lock.json`
+  entry passes as from the registry only when its `resolved` URL is on registry.npmjs.org, or on a host `registries`
+  lists. An index, source or override table added or changed (uv, Poetry and PDM tables in `pyproject.toml`; the
+  overrides and catalogs of `pnpm-workspace.yaml`) fails unless `exact` lists it as `<table>@<value as JSON>`, which the
+  finding prints; so does a new `registry=` line in `.npmrc`. A new transitive package is listed and not blocked, and an
+  approved package that later turns malicious is not caught. Untested: pnpm lockfile v6, Poetry groups and uv sources.
+- `optIn.nightly` (off by default), `nightly.window`, `nightly.maxLoad` (per CPU, 0.5 unless set), `nightly.turn`,
+  `nightly.branch` and `.saen/nightly.mjs` in `core`: `run` runs `commands.verifyPr` once a night, inside the window and
+  only while the load per CPU is low, on a clean worktree of the default branch's commit, and writes a dated report;
+  `schedule` prints a crontab line and a systemd timer pair and installs nothing; it reads the settings from the default
+  branch as last fetched from `origin`, so merge and fetch first, and install the line from a checkout kept on the
+  default branch. Linux and macOS only. Untested: macOS, an installed timer, and a `%` in the repo's path.
+- `.saen/release-report.mjs` and `docs/epics/_release-report-template.md` in `core` (no switch):
+  `--version <version> --epic <folder name>` writes `docs/releases/<version>.md` (`--print` shows it and writes nothing)
+  with the tokens per stage and model, loops, run and CI times, the open known failures, each floor exception (past
+  `reviewBy` named) and proposed changes for the owner to approve row by row. It reads each epic's
+  `_evidence/agent-runs.jsonl`, the log of agent runs that `docs/WORKFLOW.md` now describes, and optionally Claude Code
+  session transcripts (numbers and model names only; the format is undocumented, so the read is best effort). It uses
+  `gh`, for GET requests, only with `--ci-branch`.
+- `.saen/agent-lock.mjs` in `guard`: a Claude Code PreToolUse hook that refuses an agent's merge into the default
+  branch, push to it, push of a story branch, hook skip (`--no-verify`, `-n`, `HUSKY=`, `SKIP_*=`) and change to a
+  ruleset or branch protection, and an edit to a judge file, which a story worktree may make only when its approved
+  story lists the path under `## Files`. The owner turns it on once with one entry in the user-level Claude settings
+  (the README gives it), which runs the lock only in a repo that has the file. It is a lock against mistakes, not a
+  security boundary: a script file the agent wrote, another language and a tool that is not hooked get past it.
+  `onFailure: "block"` needs Claude Code 2.1.295 or later, and whether a user-level hook receives
+  `$CLAUDE_PROJECT_DIR` is untested.
+- `.saen/session-guard.mjs` in `guard`: a hook for `UserPromptSubmit`, `Stop` and `SessionStart` that reminds the lead to
+  refresh the epic's `HANDOFF.md`, holds a stop once when it is stale and files changed, prints the handoff after a clear
+  or a compaction, and `status` says `safe to clear` or `compact instead` with the reasons. It never blocks a session
+  for a failure of its own. Not yet run in a live Claude Code session. `docs/epics/_handoff-template.md` is the
+  handoff's shape, and `sl-sync-it` writes `HANDOFF.md` and says whether it is safe to clear.
+- A skill, `sl-quality`, in the `skills` layer: the free lint, type-check, secret-scan, dependency-scan and static
+  analysis tools for TypeScript and Python, where each check runs (agent loop, commit, push, CI, release run, nightly),
+  CI patterns that keep a pull request from changing its own judge, shrink-only baselines, and mutation and property
+  tests for risky code. It installs nothing and changes no setting. Its sources were read on 2026-12-04, and its CI
+  examples were not run on GitHub Actions.
+- The brief: `docs/epics/_brief-template.md`, a section "The brief" in `docs/WORKFLOW.md`, the first item of the
+  story-first rule in `docs/process/RULES.md`, and a new Phase 2.2 in `sl-epic-new`. The owner approves the epic's brief
+  (a summary and, for a screen, mockups; for work no user sees, a short spec) before any story file is drafted, and the
+  plan approval, the owner's second answer, becomes a check that the stories match it. A bug needs no brief. In an epic
+  of three stories or fewer the stories may be drafted before the brief is approved, and one answer approves both. Not
+  yet run in a live `/sl-epic-new`.
+- The way of working changed in `docs/WORKFLOW.md`, `docs/process/RULES.md` and `docs/process/CONSTITUTION-CORE.md`: the
+  final gate before a pull request runs the lean checks, and `commands.verifyPr` runs once per release (a new section
+  "Release", with an optional nightly run and the release report); builders commit and never push, and only the epic
+  branch is pushed; the model names Fable, Opus and Sonnet are tiers, defined in one table ("The model follows the
+  risk"); the coordinator is one session on Opus at medium effort; the coordinator has four clear points; the final
+  review has two stages, each a fresh agent, the second trying to disprove each finding, then one review of only the fix
+  diff; a check that did not run has not passed; a change never edits the checks that judge it. The story template gains
+  `## Acceptance tests`, and the retro template gains "Stop, revert or simplify?" and a cost table built from the
+  agent-run log.
+- Reviews: `sl-epic-review`, `sl-pr-review` and `sl-final-PR-check` run in two stages that end with `[FIND-PASS] <head sha>`
+  and `[DISPROVE-PASS] <head sha>`; the lenses read types, lint, dead code, size and duplication from the tools
+  (`commands.lint`, `commands.typecheck`, the ratchet), and a finding needs an input, a path and a result. The request
+  gate file is named `middleware.ts`, or `proxy.ts` on Next 16. `sl-fast-checks` says where each level of checks runs
+  under the new gates.
+- `opt-in.mjs` reads the five switches and the keys `ci.expectedChecks`, `judgeFiles`, `commands.lint`,
+  `commands.typecheck`, `commands.secrets`, `commands.deps`, `qualityFloor.exceptions`, `qualityFloor.baselines`,
+  `deps.approvedFile`, `nightly.window`, `nightly.maxLoad`, `nightly.turn` and `nightly.branch`, and exports
+  `matchesPath`, the one path matcher the new scripts share. While the settings are in error the quality floor fails
+  closed. A key that nearly spells one of these is an error.
+- A test that keeps each kit file within a size budget (`tests/fixtures/kit/size-budget.json`): a new file stays under
+  the limit for its type, and a file already shipped may not grow past its record. The test is not part of the package.
+
+## 1.4.0
+
+Never published: this version was prepared for npm but not released.
+
+- The kit, in four layers under `kit/`: `core` (the workflow, the rules, templates for epics, stories, batches and
+  retros, and Node scripts in `.saen/` that read the settings and check the plan), `checkpoint` (a Claude Code skill
+  that saves the state of the work mid-session), `skills` (Claude Code skills to plan an epic, review a plan or a
+  pull request, and verify a story) and `guard` (a Claude Code hook script that stops common mistakes).
+- The `saenlabs-kit` command, with `sync`, `check` and `status`. It is plain JavaScript with no runtime dependency
+  and needs Node 22.12 or later.
+- `optIn.localGate` (off by default) and `.saen/local-gate.mjs` in `core`: the repo's own checks run on the
+  developer's computer before each commit (`commands.verifyCommit`) and push (`commands.verifyPr`, once per commit,
+  kept as a pass record in git's folder), and `post-status` sends a `local-verify` commit status to GitHub with `gh`.
+  Its settings are `localGate.lightBranches` and `localGate.warnMinutes`.
+- `.saen/rerun.mjs` in `core`: after a red full run, it re-runs the checks that failed plus the checks the fix
+  touches, through three commands a repo sets (`commands.failureList`, `commands.checksForChange`,
+  `commands.runChecks`). A fix that touches a shared file (`FULL`) needs the full chain (exit 3). A re-run writes no
+  pass record.
+- `.saen/known-failures.mjs` in `core`: a register of known failures (`.saen/known-failures.json`, the repo's own file,
+  `{ "batch": <N>, "entries": [...] }`, with the current batch that the coordinator raises at every batch close).
+  `check --run <folder> --chain-exit <code>` passes a full run only when every failure that `commands.failureList`
+  prints matches a live entry exactly, and fails a chain that exited non-zero with no failure listed; an entry
+  without a fix story, or an entry to fix that is older than the batch after its own, fails the run again, while an
+  accepted entry stays. Every entry names who ruled (`by`). `release` waits until every entry is accepted with its
+  story; `show` lists them. `local-gate.mjs verify` keeps HEAD's entry ids in the pass record, refuses a register
+  that is on disk but not committed, and `verify`, `status` and `post-status` say "register holds K known failures
+  (<ids>)".
+- `.saen/turn.mjs` in `core`: commands that share one local resource, such as a test database, take turns in the order
+  they asked (`run <name> [--gap <s>] -- <command>`, run without a shell), with a gap between holds (30 s by default). A
+  holder that asks again joins the back of the queue, and the ticket of a holder that crashed is dropped. `status
+  <name>` shows the holder and the queue. Linux and macOS only.
+- A skill, `sl-fast-checks`, in the `skills` layer: how to make a slow check chain fast without weakening it (when
+  each level of checks runs, shards sized to the machine, change-based selection, waits, seeded state, and the proof
+  that nothing was weakened). A rule in `docs/WORKFLOW.md`: the full chain uses the machine, and a single-worker
+  setting carries a written reason beside it.
+- The skills are named `sl-*`. A repo synced from an earlier kit has the old skill paths removed by `sync`; a
+  removed file that was edited by hand is refused instead of being deleted.

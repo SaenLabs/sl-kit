@@ -1,0 +1,470 @@
+# sl-kit reference
+
+The full description of `saenlabs-kit`: how to add the kit to a repo, what to do after the sync, the quality floor, the
+layers, the guard, the switches and the release report. The [README](../README.md) is the short version.
+
+A process kit for repos that are worked on with Claude Code, Anthropic's coding agent. It
+gives a repo a written way of working: plan the work as an epic of small stories, build the stories in batches,
+check each one against its "Done When" list, and review everything once before the pull request. The kit is plain
+files: rules and templates in Markdown, small Node scripts that check them, and Claude Code skills that follow them.
+
+## Add it to a repo
+
+You need Node 22.12 or later and a git repo.
+
+1. Create `.saen/process.json` in your repo. It names the layers you want and the commands that check your code:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "layers": ["core", "checkpoint", "skills"],
+     "integrationBranch": "feature/epic-{NN}-{slug}",
+     "worktreeRoot": "../my-repo-wt",
+     "commands": {
+       "verifyCommit": "npm run lint && npm test",
+       "verifyPr": "npm ci && npm run build && npm test",
+       "lint": "npm run lint",
+       "typecheck": "npm run typecheck",
+       "secrets": "gitleaks git",
+       "deps": "npm audit --audit-level=high"
+     },
+     "productRules": "CLAUDE.md"
+   }
+   ```
+
+   `schemaVersion` is `1` and `layers` lists the layers you take (see [Layers](#layers)). These five keys are
+   required too, and the kit's rules and skills read them instead of guessing:
+
+   | Key | What it holds |
+   |---|---|
+   | `integrationBranch` | The name of the branch an epic's stories are merged into before its one pull request. `{NN}` becomes the epic's number and `{slug}` its short name, both taken from the epic's folder: the epic in `docs/epics/07-search-page/` gets `feature/epic-07-search-page`. |
+   | `worktreeRoot` | The folder, relative to the repo, where each story gets its own git worktree while it is built. Keep it outside the repo, as in `../my-repo-wt`. |
+   | `commands.verifyCommit` | The quick check a story's builder runs before each commit, such as lint and the unit tests. |
+   | `commands.verifyPr` | The full check that must pass on the final commit before the pull request: install, build, every test. |
+   | `productRules` | The path of your repo's own rules file, such as `CLAUDE.md`. Rules that belong to your repo go there, never into a kit file. |
+
+   `docs/workflow/settings.md`, after the sync, lists the optional keys. From kit 1.5.0 the settings also need the four
+   commands of the [quality floor](#the-quality-floor) (`lint`, `typecheck`, `secrets` and `deps` above), or an
+   approved exception for each: until they do, `check` fails. Replace the example commands with your repo's own;
+   `/sl-quality` names free tools for each.
+
+2. See what the first sync would do:
+
+   ```sh
+   npx saenlabs-kit@latest sync --dry-run
+   ```
+
+   It prints every file it would add or replace and writes nothing. **The first sync replaces a file of yours that
+   sits at a kit path**, such as your own `docs/WORKFLOW.md`, without asking: until the lock exists, the kit treats
+   those paths as its own. Move or rename such a file first, or list it under `exclude` in `.saen/process.json`
+   (`"exclude": [{ "path": "docs/WORKFLOW.md", "reason": "this repo keeps its own" }]`). A repo that keeps its own
+   `docs/WORKFLOW.md` this way (an excluded kit file) still receives the five stage files in `docs/workflow/`
+   (`settings.md`, `plan.md`, `build.md`, `finish-and-release.md` and `bug-path.md`), which its own file does not point
+   to: read them by name, or add a line to your file that points to them.
+
+3. Copy the kit in:
+
+   ```sh
+   npx saenlabs-kit@latest sync
+   ```
+
+   This writes the files of each layer you named and a lock file, `.saen/process-kit.lock.json`, with a hash of
+   each file. From then on it refuses to overwrite a kit file you changed by hand, and names the file.
+
+4. Run `npx saenlabs-kit@latest check`. It fails while a floor check has neither a command nor an exception, and
+   each line it prints says where to fix it.
+
+5. Commit the new files.
+
+To update the kit later, run `npx saenlabs-kit@latest sync --dry-run`, then `npx saenlabs-kit@latest sync`, and commit
+the result. Other commands: `npx saenlabs-kit@latest check` fails when a kit file was edited in place or the lock does
+not match, and `npx saenlabs-kit@latest status` prints the kit version, layers and changed files. A repo without the
+command can run the same check with plain Node: `node .saen/process-kit-check.mjs`.
+
+## After the sync
+
+- Read `docs/WORKFLOW.md`. It is the way of working the rest of the kit follows: how an epic's brief and then its
+  stories are approved, how the stories are built in batches, what runs once before the pull request and what runs
+  once per release. It is a short core that every session reads whole; the rules of each stage are in the files under
+  `docs/workflow/`, which its first table says when to read.
+- Start Claude Code in the repo. The `skills` layer adds these skills: `/sl-epic-new` plans a new epic and its
+  stories, `/sl-epic-review` reviews a plan, a batch or a pull request, `/sl-verify-story` checks one story against
+  its Done When list, `/sl-pr-review` reviews a pull request, `/sl-final-PR-check` reviews a whole epic before it is
+  pushed, `/sl-fast-checks` shows how to make a slow check chain fast without weakening it, `/sl-quality` chooses and
+  places the free lint, type-check, secret-scan and dependency-scan checks for the languages of the repo, and
+  `/sl-next` suggests the next step. The model names in the kit's text (**Fable**, **Opus**, **Sonnet**) are tiers:
+  the table in `docs/WORKFLOW.md`, "The model follows the risk", says which is which; use the closest model you have.
+  The `checkpoint` layer adds `/sl-sync-it`, which saves the state of the work mid-session and writes the epic's
+  `HANDOFF.md`, so a session that follows a clear or a compaction starts from it.
+- Builders that share one local resource, such as a test database, can take turns: `node .saen/turn.mjs run <name> --
+  <command>` waits for the turn in the order asked, with a gap between holds (30 seconds unless `--gap` says otherwise),
+  and `node .saen/turn.mjs status <name>` shows the holder and the queue. Linux and macOS only.
+- A builder or a fixer lists the tests its change affects with `node .saen/affected-tests.mjs --base <integration
+  branch>`: every test of every file that imports, runs or copies a changed file, and a whole test group where it
+  cannot tell. It follows relative imports, workspace packages by name, and `tsconfig.json` `paths` with `baseUrl`; a
+  bundler's own aliases are not followed.
+- Start every heavy run (a test suite, a build, a browser run) with `node .saen/broker.mjs run
+  [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] -- <command>`.
+  It gives the run a lease: a share of the computer's CPUs and memory between the minimum and the maximum the run states
+  (`--cpu` and `--mem`; 1 to 4 CPUs and 1 to 4 GB when not given), and frees it when the run ends or dies.
+  A run that cannot get its minimum waits in order of class (`release`, `final`, `builder`, `nightly`; `builder` when not
+  given), then of arrival, and starts when enough is free: nobody polls. The run sees its grant as `SAEN_CPUS` and
+  `SAEN_MEM_GB`, and `{cpus}` in its arguments is replaced by it (`pytest -n {cpus}`, `vitest --maxWorkers={cpus}`).
+  The full check takes its own `final` lease: start it with `node .saen/full-check.mjs start`, never through
+  `broker.mjs run`.
+- The broker keeps `broker.reserveCpu` CPUs (4 when missing) and `broker.reserveMemGb` GB (8 when missing) for your own
+  work. On Linux with user systemd, each run starts in its own scope with a CPU limit, and with a memory limit only when
+  it states `--mem` (never below 1.25 times what it uses), and a lower class gives CPU and memory back while it runs when
+  a higher class waits, never below its minimum and never stopped; `broker.caps` set to `off` turns the limits off, and
+  without user systemd (macOS, containers) the broker queues and sizes only. A container labelled
+  `saen.lease=$SAEN_LEASE` follows the run's CPU share; its memory limit stays the repo's own. `node .saen/broker.mjs
+  status` shows what runs, what waits and what is free, and `SAEN_BROKER=off` runs the command directly. Linux and macOS
+  only.
+- `node .saen/parallel-suite.mjs` runs the repo's test groups (`commands.testGroups` and `commands.testGroup`) side by
+  side while the load per CPU is under `workers.maxLoad`, and one after another when it is not or when `SAEN_SERIAL=1`
+  is set; the output, the exit code and the local gate's pass record are the same either way. Run under a broker lease,
+  it reads its grant before each group and runs at most one group for each 4 CPUs of it (never fewer than one), so a
+  run shrinks or grows between groups. Put it in `commands.verifyPr` in place of the single test command.
+- `workers.max` (1 to 8, 4 when missing) sets how many builders the coordinator runs at once, and `workers.maxLoad`
+  (above 0 and at most 1, 0.5 when missing) is the load per CPU above which the broker grants less to new runs (a
+  running grant is not lowered).
+  `node .saen/workers.mjs may-start --running <n>` asks the broker and says yes only while one more builder's minimum
+  fits now; it prints why when it does not. Holds still count: start a heavy run by hand with `node .saen/broker.mjs
+  run`, so other sessions see it, and a full check, a held turn or `node .saen/workers.mjs hold --what <label> --
+  <command>` takes its share off what the broker can grant.
+- A repo that sets `commands.storyDbUp` and `commands.storyDbDown` gets a throwaway database for each story:
+  `node .saen/run-ledger.mjs db-up --story XX.N` runs the first once, and `node .saen/run-ledger.mjs finish --story XX.N`
+  runs the second and removes the containers labelled both `saen.repo=<id>` (the name of the repo's main checkout
+  folder) and `saen.story=XX.N`. Both take `{story}` and `{port}`. The kit ships the hooks, not a database.
+- Name a shared thing a run needs alone (a shared test stack, a port range, one test database) with `node
+  .saen/broker.mjs run [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command>` instead of a lock
+  folder or a sleep loop: one run holds a name at a time, the next in line, by class and then arrival, starts when it is
+  free, and a run that does not name it never waits for it. A name is `[a-z0-9-]{1,32}` and a run names at most 8.
+- Run the final-gate and release browser runs with `--quiet docker`: several quiet runs overlap, and a command marked
+  `--changes docker` (any command that starts or stops containers) waits until the last one ends, as do the kit's own
+  story database hooks and container cleanup; a new quiet run waits while a `--changes docker` run goes. `node
+  .saen/broker.mjs status` shows who holds each name and the Docker events recorded during a quiet run, which the
+  broker also keeps in `<stateDir>/quiet/<lease id>.jsonl` (`<stateDir>` is `~/.saen-kit`): read them before calling a
+  browser failure new.
+- A builder may change a companion file without stopping: a test fixture, a snapshot, a `size-budget.json` row, a lock
+  file or a manifest entry for a new file (the patterns are in `docs/workflow/build.md`, worker rules), and each is
+  reported. Add your own with `story.companions` in `.saen/process.json`, 1 to 64 path patterns. At READY the
+  coordinator runs `node .saen/story-scope.mjs --story <story file> --base <integration branch>`: it prints
+  `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each path the story's branch changed, and exits 1
+  when one is outside the story's `## Files`.
+- A push of a branch that fits `localGate.lightBranches` runs `commands.verifyCommit`, then `commands.lint`, then
+  `commands.typecheck` (each when it is set, and not twice when two have the same text), so a lint or type error stops
+  the push and does not wait for the full check.
+- With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
+  while agents or runs go. The guard holds a stop once, and never twice within 10 minutes, with `session-guard: post a
+  one-line status (what runs, what is next) before waiting again`, when work still runs and the last message to the
+  owner is more than 10 minutes old.
+- Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
+- Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
+  have that check skip the files `.saen/process-kit.lock.json` lists.
+
+Some kit text names an extra layer and a "Platform concerns touched" section in the story template, which asks for
+an organization's own concern ids. An extra layer is one that `.saen/process.json` names and this package does not
+ship: a distributor that runs many similar products adds it to its own copy of the kit. A repo without one answers
+`none` in that section and skips every step, signal or review lens marked **extra layer** (the skills do this on their
+own when every name in `layers` is one this package ships).
+
+## The quality floor
+
+The quality floor is the one rule with no switch: a repo that syncs kit 1.5.0 is checked against it by
+`node .saen/process-kit-check.mjs` and `npx saenlabs-kit@latest check`. It asks for four checks, each a command in
+`.saen/process.json`:
+
+```json
+{
+  "commands": {
+    "lint": "npm run lint",
+    "typecheck": "npm run typecheck",
+    "secrets": "gitleaks git",
+    "deps": "npm audit --audit-level=high"
+  }
+}
+```
+
+The commands above are examples; `/sl-quality` names free tools for TypeScript and Python. A repo that cannot run one
+of the four records an exception for it, under the key `lint`, `typecheck`, `secrets` or `deps`:
+
+```json
+{
+  "qualityFloor": {
+    "exceptions": {
+      "typecheck": {
+        "reason": "plain JavaScript, no type checker",
+        "approvedBy": "the owner's name",
+        "date": "2026-12-04",
+        "reviewBy": "2027-06-04"
+      }
+    }
+  }
+}
+```
+
+`reason` says why the check cannot run, `approvedBy` names who approved it, `date` is the day the owner approved it
+(today or earlier), and `reviewBy` is the date by which the exception is looked at again; a release report names each
+one that is past it.
+
+Only the owner approves an exception. It is read from the settings on disk, and the kit check prints "exception <key>
+added on this branch: it counts once the owner merges" (or "changed") for each one a branch adds or changes, so the
+owner sees it before the merge. It prints that line only when `origin/HEAD` or `origin/main` is known locally; with
+neither (a remote not named `origin`, or a checkout of one ref only), it prints no line, so run `git fetch` first. The
+owner's merge is the approval, and the agent lock stops agents merging. In CI, `node .saen/quality-floor.mjs check
+--base <commit>` lists the same for the pull request (`/sl-quality` gives the step, which does not fail the job). That
+list is information, not a gate: the owner reads it in the pull request and merges when the exception is right. The
+check fails a floor check that has neither a command nor an exception, a command that does nothing (only `true`, `:`,
+`exit` or `echo`), and a command with an exception for the same key. It proves that a command is set. It does not prove
+that the command runs, or that it means anything: keep the four in the commands your CI and `commands.verifyPr` run. It
+cannot tell who wrote `approvedBy`: the merged pull request is the record.
+
+A baseline of known problems, such as ESLint's suppression file or a gitleaks report, only shrinks. List each one in
+`qualityFloor.baselines` as `{ "file": "<path>", "kind": "eslint" }` (the kinds are `eslint`, `gitleaks`, `lines` and
+`count`), and `node .saen/ratchet.mjs check --base <commit>` fails when a pull request makes one grow. Where
+`judgeFromMain` is on, each baseline must also fit a `judgeFiles` pattern, or the ratchet fails. Put the secret
+scanner's own allow lists (`.gitleaks.toml`, `.gitleaksignore`) in `judgeFiles` too: gitleaks reads them from the
+folder it scans, so a branch that adds one could otherwise excuse its own secret.
+
+## Layers
+
+| Layer | What it adds |
+|---|---|
+| `core` | The workflow (`docs/WORKFLOW.md` and its stage files in `docs/workflow/`), the rules (`docs/process/`), templates for epics, briefs, stories, batches, retros, handoffs and release reports, and Node scripts in `.saen/` that read your settings, check the plan and check the quality floor |
+| `checkpoint` | A Claude Code skill that saves the state of the work mid-session |
+| `skills` | Claude Code skills to plan an epic, review a plan or a pull request, verify a story, and speed up a slow check chain |
+| `guard` | Claude Code hook scripts: one that stops common mistakes, such as skipping git hooks or pushing to `main`, one that refuses an agent's merges and edits to the files that judge its work, and one that keeps the epic's handoff fresh |
+
+Take only the layers you want. A layer's files are kept identical in every repo that uses the kit; your own rules go
+in the file named by `productRules`.
+
+## Using the guard
+
+The `guard` layer is off until you add it. It is a mistake guard, not a security boundary: script files, variables,
+other tools and encoded commands can get past it. Keep branch protection, git hooks, CI and reviews.
+
+The layer holds three scripts, each a Claude Code hook that does nothing until its own settings entry is added:
+`command-guard.mjs`, described here, and `agent-lock.mjs` and `session-guard.mjs`, described after it. Take the
+`checkpoint` layer with it: the session guard asks for `/sl-sync-it`, which that layer adds.
+
+Use Claude Code 2.1.333 or later on every computer: that is the version the guard was tested on. Versions before
+2.1.295 cannot fail closed (if the hook is missing, crashes or times out, the command runs), so don't turn the guard
+on there.
+
+To keep Claude Code's commit trailer, pull request line and session link off, add `"attribution": false` to
+`~/.claude/settings.json`. Run `claude --version` first: `false` needs Claude Code 2.1.281 or later, and an older
+version rejects it and skips the whole settings file that holds it, the agent lock's and the session guard's entries
+with it. On an older version use the object form instead: `"attribution": { "commit": "", "pr": "", "sessionUrl":
+false }` (Claude Code's settings reference, read 2026-12-04).
+
+1. Add `guard` to `layers` in `.saen/process.json` and run `npx saenlabs-kit@latest sync --dry-run`. **If it says
+   `replace .saen/command-guard.mjs` (or the same for `agent-lock.mjs` or `session-guard.mjs`), stop: your own file
+   would be replaced.** Otherwise run the sync.
+2. Add this entry to `hooks.PreToolUse` in `.claude/settings.json`, keeping what is there. The sync never edits that
+   file:
+
+   ```json
+   { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node",
+     "args": ["${CLAUDE_PROJECT_DIR}/.saen/command-guard.mjs"], "timeout": 10, "onFailure": "block" }] }
+   ```
+
+If any hook denies a command, it stays denied. The guard refuses `SKIP_*` settings, every force push, and any push
+that doesn't name its remote and branch; if you decide one is needed, run it in your own terminal. To turn the guard
+off, remove the settings entry first, then the layer; the sync never deletes the file, so delete it yourself. If the
+settings entry is there but the script is missing, every Bash command is refused: fix it from your own terminal, and
+never remove the hook to get unstuck.
+
+**A checked-out pull request runs its own hooks.** Hooks and settings come from the folder where the Claude Code
+session started. After a pull request is checked out there, the next Bash call runs the pull request's copy of
+`.saen/command-guard.mjs`, and Claude Code can load its `.claude/settings.json`, before any check asks you to confirm
+anything. This is true of every hook kept in a repo, not only this one. Check out only pull requests whose author you
+trust. To keep your own hooks in force, start the session in your usual checkout, make a second worktree
+(`git worktree add --detach <folder> HEAD`), and run the pull request's commands with `cd <folder> &&`. Don't add that
+folder with `/add-dir`: that loads its skills.
+
+### The agent lock
+
+`.saen/agent-lock.mjs` (the `guard` layer) is a Claude Code hook that refuses an agent's command or edit that would
+get round the checks: a merge into the default branch (`gh pr merge` and the API calls that merge), a push to the
+default branch, a push of a story branch (builders commit and never push), a hook skip (`--no-verify`, `-n`, `HUSKY=`,
+`SKIP_*=`, a changed hooks path), a change to a ruleset or branch protection, and an edit to a judge file. A judge file
+is one of the checks that judge the work: the paths `judgeFiles` in `.saen/process.json` lists, every file the kit's
+lock lists, `.saen/process.json` and the lock themselves, and Claude's project settings. It may be edited only in a
+story worktree whose approved story lists the path under `## Files`, so the owner's approval of the plan is the
+permission. A refused call prints one fixed line, and the agent stops and asks.
+
+Since kit 1.5.0 the lock also refuses:
+
+- a push of `HEAD` after a branch switch or `git worktree add` in the same command (name the branch instead);
+- `git init` or `git clone` into a folder that may hold judge files;
+- a write to a remote-tracking ref or the default branch's ref (`update-ref`, `symbolic-ref`, a fetch or push to such
+  a destination);
+- a file write by `perl -i`, `dd of=`, `find -delete` or `find -exec` that may reach a judge file;
+- a GitHub API write to refs, contents, statuses or check runs, and a pull request approval;
+- any of these inside a shell function, `time`, `coproc`, `flock`, `watch`, `strace` or `script -c`, which it reads.
+
+Since kit 1.6.0 it also refuses moving or deleting the default branch or an integration branch (a name that fits
+`integrationBranch`): `update-ref` of an integration branch, `branch -f` of an integration branch (and `-C`, `-M`, `-d`,
+`-D`, `-m`, and the delete prefixes `--d` and `--de`), `checkout -B`, `switch -C`, `worktree add -B`, `symbolic-ref` of
+such a branch, a fetch into it (a glob fetch destination into branches too), `git pull` with a destination and
+`git push .` into it. This holds for every session, the coordinator's too: a history rewrite of an integration branch
+goes onto a new branch name, or you run it. Creating the branch, merging into it and pushing it to `origin` stay
+allowed. `git switch`, `git branch` and `git worktree add` with a variable (`git switch "$B"`) are refused, because a
+quoted variable can carry a force option (`B=-Cmain`); name the branch instead (`git branch --list` and
+`git switch --detach` with a variable stay allowed). Not caught: `git rebase <upstream> <integration branch>` (it moves
+that branch), a merge into the integration branch run in the main checkout (`git -C <main checkout> merge story/…`, also
+from a story worktree; allowed by design: the lead merges stories there).
+
+Turn it on once, for every repo: add this one entry to `hooks.PreToolUse` in your user-level Claude settings,
+`~/.claude/settings.json`, keeping what is there. It runs the lock only where the repo has `.saen/agent-lock.mjs`, and
+does nothing elsewhere. The sync never edits that file, and the lock refuses an agent's edit of it once it is on:
+
+```json
+{ "matcher": "Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command",
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\"",
+  "timeout": 10, "onFailure": "block" }] }
+```
+
+`onFailure: "block"` needs Claude Code 2.1.295 or later: an older version ignores it and lets a call through when the
+hook crashes. Whether a user-level hook receives `$CLAUDE_PROJECT_DIR` is untested; when it is unset or empty, the
+entry takes the hook's working directory (since kit 1.6.0; before, the lock was then off with no word). A session
+started in a subfolder of the repo, or outside it before a `cd` into it, still finds no lock, and neither does a
+checkout of a branch from before the guard layer. Check that the lock refuses a `gh pr merge` in your repo before you
+rely on it. It is a lock against mistakes, not a security boundary: a script file the agent wrote and runs, another
+language, a shell alias or a tool that is not hooked get past it; so does a kit command that rewrites kit files, such
+as `npx saenlabs-kit sync --force`. Branch protection and your own merge stay the boundary.
+
+### The session guard
+
+`.saen/session-guard.mjs` (the `guard` layer) keeps the epic's `HANDOFF.md` fresh, the file `/sl-sync-it` writes so
+that a session after a `/clear` or a compaction starts from the facts and not from memory. Every fifth prompt it
+prints a reminder when the handoff is older than 30 minutes, the session log is large or an epic has no handoff. It
+holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written. After a
+clear or a compaction it prints the handoff's "Where we are", "Next steps" and "Open decisions". `node
+.saen/session-guard.mjs status` prints `safe to clear`, or `compact instead:` with the reasons (a stale handoff, an
+open entry in the run ledger, a full check or a turn still running).
+
+Add these entries to `hooks` in `~/.claude/settings.json`, keeping what is there. They run the guard only where the
+repo has `.saen/session-guard.mjs`:
+
+```json
+"UserPromptSubmit": [{ "hooks": [{ "type": "command", "timeout": 10,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/session-guard.mjs\" || exit 0; exec node \"$d/.saen/session-guard.mjs\"" }] }],
+"Stop": [{ "hooks": [{ "type": "command", "timeout": 10,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/session-guard.mjs\" || exit 0; exec node \"$d/.saen/session-guard.mjs\"" }] }],
+"SessionStart": [{ "matcher": "clear|compact", "hooks": [{ "type": "command", "timeout": 10,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/session-guard.mjs\" || exit 0; exec node \"$d/.saen/session-guard.mjs\"" }] }]
+```
+
+The guard never traps a session: anything it cannot read is a plain exit 0. It was tested with scripted hook input,
+not yet in a live Claude Code session.
+
+## Switches
+
+Newer rules start switched off, so updating the kit never changes how a repo works by surprise. Turn one on in
+`.saen/process.json`:
+
+```json
+{ "optIn": { "runLedger": true } }
+```
+
+The switches:
+
+- `runLedger`: a server, browser or test runner a story starts is recorded, and stopped when the story's work ends
+  (`.saen/run-ledger.mjs`).
+- `agentLimits`: agents hand off at about 150k tokens, and the full check runs in the background
+  (`.saen/full-check.mjs`).
+- `fixLane`: a small fix outside an epic can go on a one-page fix note instead of a story, away from `riskPaths`
+  (`.saen/fix-lane-check.mjs`).
+- `localGate`: the repo's own checks run on your computer before each commit and push, and `post-status` can send a
+  `local-verify` status to GitHub, so the full check of a PR you push uses no GitHub minutes; a PR from a fork keeps
+  its CI (`.saen/local-gate.mjs`; run `node .saen/local-gate.mjs install` once per clone). It is a mistake gate, not
+  a security boundary, for Linux and macOS.
+- `checksRan`: a pull request fails unless every check in `ci.expectedChecks` ran on its head commit and passed, so a
+  cancelled, skipped, missing or unfinished check is never read as green (`.saen/checks-ran.mjs`; it reads GitHub with
+  `gh`, for GET requests only). Each entry is a check run's name, `{ "name", "appId" }` for one GitHub App's check run,
+  or `{ "context" }` for a commit status. Run it once the pull request's checks have ended:
+  `node .saen/checks-ran.mjs --commit <head commit> --base <base commit>`. The base must be a commit on the default
+  branch (fetch it first), and the result line names the base it read.
+- `judgeFromMain`: a pull request cannot change the checks that judge it. `.saen/judge-check.mjs changed --base
+  <commit>` names each judge file a branch changes, and `run --base <commit> <kit script>` runs a kit script from the
+  base commit's copy, for example:
+  `node .saen/judge-check.mjs run --base origin/main ratchet.mjs check --base origin/main`. It needs the default
+  branch as `origin/main` (or `origin/HEAD`) in the repo: fetch it first. The repo's own judge files go in the
+  top-level `judgeFiles` list. With `localGate` on, the local gate then reads `commands.verifyPr` from the merge base
+  too. A job on a developer's computer runs the checked-out copies of these scripts: only a CI job that runs from the
+  default branch's copy really judges a pull request by `main`.
+- `frozenTests`: a story's acceptance tests are fixed by hash. A separate test writer writes them from the story's Done
+  When items, `node .saen/frozen-tests.mjs record <story file>` (the story's path, such as
+  `docs/epics/07-search-page/stories/STORY-07.1-search-box.md`) writes each file's SHA-256 into the story's
+  `## Acceptance tests` table, and `check <story file> --base <integration branch>` fails when a frozen test changed,
+  was deleted, or gained a skip, only or todo marker, or when the number of tests fell. It counts from the merge base of
+  the integration branch and the story branch, so the tests other stories merged since do not count; `prove` runs the
+  tests before the build and needs them to fail. The check is strict on purpose: a formatting-only edit of a frozen file
+  fails too, and the coordinator rules on it.
+- `depsGate`: a pull request that adds a package fails unless the owner approved that package's name on the default
+  branch first (`node .saen/deps-gate.mjs --base <branch name or commit>`, such as `--base origin/main`). The approved
+  list is the JSON file `deps.approvedFile` names:
+  `{ "npm": [names], "pypi": [names], "exact": ["<name>@<spec>"], "registries": [hosts] }`, each key optional. It reads
+  `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `requirements*.txt` and
+  `pyproject.toml`, and uses no network. A `package-lock.json` entry whose `resolved` URL is not on registry.npmjs.org
+  fails unless `registries` lists its host. A git, URL or file dependency needs `exact` to list it as `<name>@<spec>`.
+  An index, source or override table that is added or changed (the uv, Poetry and PDM ones in `pyproject.toml`, the
+  overrides and catalogs in `pnpm-workspace.yaml`) fails unless `exact` lists it as `<table>@<value as JSON>`, which the
+  finding prints; so does a new `registry=` line in `.npmrc`. A new transitive package is listed, not blocked, and a
+  package approved earlier that later turns malicious is not caught.
+- `nightly`: once a night, inside `nightly.window` (`HH:MM-HH:MM`) and only while the one-minute load per CPU is under
+  `nightly.maxLoad` (0.5 unless set), `node .saen/nightly.mjs run` runs `commands.verifyPr` on a clean checkout of
+  the default branch and writes a dated report, so a red `main` is known the next morning. `node .saen/nightly.mjs
+  schedule` prints a crontab line and a systemd timer to install by hand; it installs nothing. It reads the switch
+  and `nightly.window` from `origin`'s default branch as last fetched, not from your work tree: merge the pull
+  request that sets them, run `git fetch`, then `schedule`. The printed line runs `git fetch` itself before each run,
+  unpacks the `.saen` scripts of `origin`'s default branch (`git archive`) into a new temporary folder, runs
+  `nightly.mjs` from there and removes the folder, so the scheduled run never uses the checkout's own scripts, even when
+  the checkout is on another branch or has local changes. `nightly.turn` and `nightly.branch` are optional. Linux and
+  macOS only; macOS and an installed timer are untested.
+
+After a red full run, `node .saen/rerun.mjs --run <folder> --since <commit>` re-runs the checks that failed plus the
+checks the fix touches, through three commands the repo sets in `.saen/process.json` (`commands.failureList`,
+`commands.checksForChange`, `commands.runChecks`). A fix that touches a shared file still needs the full chain, and a
+re-run is never a pass record.
+
+A full run can pass with known failures only when each one is written down: `.saen/known-failures.json` lists every
+failure not fixed the same day, with its ruling, who ruled and its fix story, and holds the current batch, which the
+coordinator raises by one at every batch close and never restarts. Only the owner or the coordinator adds an entry,
+and only the owner rules one accepted; a builder never adds one. The script cannot check who `by` names: the commit
+history of the register is the record. `commands.verifyPr` keeps the chain's exit code and ends with the check:
+
+```sh
+<chain>; code=$?; node .saen/known-failures.mjs check --run <run folder> --chain-exit "$code"
+```
+
+It passes only when every failure of the run matches a live entry exactly (it reads them with the repo's
+`commands.failureList`, which prints a line for every failed step, not only tests: lint, type-check and build too),
+and a failed chain with no failure listed fails. The run folder is emptied at the start of each run and is ignored by
+git or outside the work tree. An entry to fix lasts to the end of the batch after the one it was recorded in; an
+accepted entry stays. `release` waits until every entry is accepted with its story; add it to the repo's release
+checklist. `show` lists the entries. The local gate refuses a register that is on disk but not committed, and its line
+and `local-verify` status say "register holds K known failures (<ids>)".
+
+The switches and their settings are listed in `.saen/opt-in.mjs` after the first sync. A switch that needs a setting
+(`ci.expectedChecks`, `judgeFiles`, `deps.approvedFile` or `nightly.window`) is a settings error while that setting is
+missing. Turn on one switch at a time, in its own pull request, and run `node .saen/opt-in.mjs check` in it. A
+check that reads its switch from the base or the default branch (`checksRan`, `judgeFromMain`, `frozenTests`,
+`depsGate`, `nightly` and the ratchet) does nothing in the pull request that turns its switch on: the switch takes
+effect for it once that pull request is merged.
+
+## The release report
+
+After each release, run `node .saen/release-report.mjs --version <version> --epic <folder name>`, with one `--epic` for
+each epic the release holds; the folder name is the one under `docs/epics`, such as `07-search-page`, not a path. It has
+no switch. It writes `docs/releases/<version>.md` from `docs/epics/_release-report-template.md`; add `--print` to see
+the report on the screen first, and it writes no file. The report holds where the tokens went by stage and model, how
+often each loop ran, how long the full runs and CI took, the known failures still open, each quality-floor exception,
+with those past their `reviewBy` date named, and changes to the way of working that it proposes, which the owner
+approves or refuses row by row. It reads each epic's `_evidence/agent-runs.jsonl`, the log the coordinator keeps of
+every agent run (`docs/WORKFLOW.md` describes it), and, for each `--session <transcript>` you give it, a Claude Code
+session transcript: numbers and model names only, read on your own computer. Claude Code does not document that file's
+format, so the read is best effort and says when it could not recognise a file. It sends nothing; only with
+`--ci-branch` does it run `gh`, for GET requests.

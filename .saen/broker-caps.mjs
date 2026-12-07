@@ -1,0 +1,256 @@
+// broker-caps.mjs: live CPU and memory caps for the runs broker.mjs starts, and what they use.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs; it
+// has no command line. It uses Node built-ins and starts only systemctl, systemd-run (through broker.mjs) and docker,
+// each from a list of arguments, never through a shell, each with a 10 s limit. Importing it runs nothing; the system
+// argument of each function is for tests.
+//
+// CAPS ON: Linux, broker.caps `auto`, cgroup v2, a user session (XDG_RUNTIME_DIR), a user systemd that answers
+// `systemctl --user show` as running or degraded, and the cpu and memory controllers delegated to it.
+// THE SCOPE: each run starts as `systemd-run --user --scope --quiet --unit=saen-<lease id> --slice=app.slice -p
+// CPUQuota=<CPUs x 100>% [-p MemoryHigh=<GB>G -p MemoryMax=<limit>G] -- <command>`; its lease records the scope's
+// control group (`scope`). MEMORY CAPS only for a run that stated its range (`run --mem`, the lease's `memCap`); a
+// run without one gets none (R18), and its memory is only counted. MemoryHigh is the larger of the grant and 1.25 x
+// what the run uses now: past it the kernel throttles and reclaims, it stops nothing. MemoryMax, the hard stop, is
+// the largest of the run's memory maximum, 1.25 x its grant and 1.25 x what it uses now. Both are rounded up to 0.1
+// GB: never below what the run uses.
+// GIVE-BACK (rebalance, under broker.mjs's lock, when a run waits and cannot fit, when a lease ends and when a waiting
+// run leaves): only for THE HEAD, the first waiting run that no name blocks. When it lacks CPUs or memory, counted
+// from the real free figures (what other work holds below 0 included), runs of a lower class only (nightly first, then
+// builder; the most recently started first) are lowered towards their minimum: CPUs one for one, memory only down to
+// the larger of the minimum and 1.25 x what the run uses. Only when that makes the whole room the head needs;
+// otherwise nothing is lowered, and running runs of a higher class than the head are raised back. When the head has
+// room now, nothing changes: the room is the head's. When nothing waits
+// (or every waiting run is blocked by a name), runs below their maximum are raised back (release first, then final,
+// builder, nightly; the earliest first) within the free room. Each change is `systemctl --user set-property --runtime saen-<id>.scope
+// CPUQuota=… [MemoryHigh=… MemoryMax=…]`; a scope that has ended is skipped without an error. After one call that
+// does not answer, this process makes no more (said once), so the lock is never held long. It never stops a process. Then (settle, after the lock) one line per change and, when the CPU grant changed, the running containers
+// labelled `saen.lease=<id>` get `docker update --cpus <CPUs>`: CPU only, never --memory (a container's use is not
+// in the lease, and a memory limit below it would kill the container). Docker missing or not answering is said once
+// and not asked again.
+import { spawnSync } from 'node:child_process'
+import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
+import process from 'node:process'
+import { SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
+
+const NAME = 'broker'
+const GIB = 1024 ** 3
+const CLASSES = ['release', 'final', 'builder', 'nightly']
+const TIMEOUT_MS = 10_000
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const CGROUP_PATH = /^[\w@.:-]+(?:\/[\w@.:-]+)*$/
+const CONTAINER = /^[0-9a-f]{12,64}$/
+const TOOL_ENV = ['PATH', 'HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT']
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const sum = (list, of) => list.reduce((total, one) => total + of(one), 0)
+const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
+const tenthUp = (n) => Math.ceil(n * 10 - 1e-9) / 10
+const gb = (n) => String(tenth(n))
+const rank = (entry) => CLASSES.indexOf(entry.class)
+
+/** The machine's CPUs, which the broker shares: os.cpus(), never availableParallelism(), which inside a lease's scope
+ * is the scope's CPUQuota (R12); availableParallelism() only when os.cpus() lists none. os: for tests. */
+export function machineCpus(os = { cpus, availableParallelism }) {
+  const listed = attempt(() => os.cpus().length, 0)
+  return listed > 0 ? listed : os.availableParallelism()
+}
+/** Linux: MemTotal and MemAvailable; macOS: the memory size and vm_stat's free, inactive and speculative pages. */
+export function readMemory(system) {
+  return attempt(() => {
+    if (system.platform === 'linux') {
+      const text = system.readFile('/proc/meminfo').toString('latin1')
+      const kb = (key) => Number(new RegExp(`^${key}:\\s+(\\d+) kB$`, 'm').exec(text)?.[1]) * 1024
+      const found = { total: kb('MemTotal'), available: kb('MemAvailable') }
+      return found.total > 0 && found.available >= 0 ? found : null
+    }
+    const text = system.tool('/usr/bin/vm_stat', [])?.text ?? ''
+    const page = Number(/page size of (\d+) bytes/.exec(text)?.[1])
+    const pages = (key) => Number(new RegExp(`^Pages ${key}:\\s+(\\d+)\\.$`, 'm').exec(text)?.[1] ?? 0)
+    return { total: totalmem(), available: page > 0 ? (pages('free') + pages('inactive') + pages('speculative')) * page : freemem() }
+  })
+}
+/** A lease's use: its scope's memory.current (a path inside /sys/fs/cgroup), else its process tree's RSS (Linux
+ * /proc; macOS `ps -o rss= -g`). Bytes, or null when it cannot be read. */
+export function useOf(lease, system) {
+  return attempt(() => {
+    if (lease.scope !== undefined) {
+      const path = String(lease.scope).replace(/^\/+/, '')
+      if (!CGROUP_PATH.test(path) || path.split('/').some((part) => /^\.+$/.test(part))) return null
+      return Number(system.readFile(`/sys/fs/cgroup/${path}/memory.current`).toString('latin1').trim())
+    }
+    if (system.platform === 'darwin') return sum(system.tool('/bin/ps', ['-o', 'rss=', '-g', String(lease.pid)]).text.split('\n').filter(Boolean), Number) * 1024
+    const children = new Map()
+    for (const name of system.readDir('/proc').filter((one) => /^\d+$/.test(one))) {
+      const stat = attempt(() => system.readFile(`/proc/${name}/stat`).toString('latin1'), '')
+      const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) // the name may hold anything
+      if (parent > 0) (children.get(parent) ?? children.set(parent, []).get(parent)).push(Number(name))
+    }
+    let total = 0
+    for (const todo = [lease.pid]; todo.length > 0; ) {
+      const pid = todo.pop()
+      total += Number(/^VmRSS:\s+(\d+) kB$/m.exec(attempt(() => system.readFile(`/proc/${pid}/status`).toString('latin1'), ''))?.[1] ?? 0) * 1024
+      todo.push(...(children.get(pid) ?? []))
+    }
+    return total
+  })
+}
+
+/** run-ledger.mjs's system and what the caps need besides. broker.mjs's SYSTEM includes it. */
+export const SYSTEM = Object.freeze({
+  ...LEDGER_SYSTEM,
+  env: () => process.env,
+  memory: () => readMemory(LEDGER_SYSTEM),
+  /** The bytes a lease uses now, or null. A method: it reads through the system it is called on. */
+  memoryUse(lease) { return useOf(lease, this) },
+  /** A program with a list of arguments, no shell: { status, text }, or { why } when it is missing, late or cannot start. */
+  exec: (program, args, env) => {
+    const ran = spawnSync(program, args, { env, stdio: ['ignore', 'pipe', 'ignore'], timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false })
+    if (ran.error?.code === 'ENOENT') return { why: 'missing' }
+    if (ran.error?.code === 'ETIMEDOUT') return { why: `no answer in ${TIMEOUT_MS / 1000} s` }
+    return ran.error || ran.status === null ? { why: 'it could not be started' } : { status: ran.status, text: ran.stdout }
+  },
+})
+
+/** The environment systemctl and docker get: only what finds the user's session and docker, and LC_ALL=C. */
+function toolEnv(system) {
+  const env = attempt(() => system.env(), {}) ?? {}
+  return Object.fromEntries([...TOOL_ENV.filter((key) => typeof env[key] === 'string').map((key) => [key, env[key]]), ['LC_ALL', 'C']])
+}
+/** Whether live caps are on here: { on, reason, root } (root: user systemd's control group, when on). settings: the
+ * broker settings as broker.mjs reads them (`caps`), or null when they cannot be read. */
+export function capsAvailable(settings, system = SYSTEM) {
+  const off = (reason) => ({ on: false, reason })
+  if (settings?.caps === 'off') return off('broker.caps is off')
+  if (settings === null || settings === undefined) return off('the settings cannot be read')
+  if (system.platform !== 'linux') return off('live caps need Linux with user systemd')
+  const controllers = (path) => attempt(() => system.readFile(`/sys/fs/cgroup/${path}cgroup.controllers`).toString('latin1').trim().split(/\s+/))
+  if (controllers('') === null) return off('no cgroup v2 at /sys/fs/cgroup')
+  const env = toolEnv(system)
+  if (env.XDG_RUNTIME_DIR === undefined && env.DBUS_SESSION_BUS_ADDRESS === undefined) return off('no user session (XDG_RUNTIME_DIR is not set)')
+  const ran = system.exec('systemctl', ['--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup'], env)
+  if (ran.why) return off(`systemctl is ${ran.why === 'missing' ? 'missing' : `not answering (${ran.why})`}`)
+  const state = /^SystemState=(.*)$/m.exec(ran.text ?? '')?.[1]
+  if (ran.status !== 0 || !['running', 'degraded'].includes(state)) return off(`user systemd is not running (${safeText(state || 'no answer').slice(0, 40)})`)
+  const root = /^ControlGroup=\/(.*)$/m.exec(ran.text)?.[1] ?? ''
+  if (!CGROUP_PATH.test(root) || root.split('/').some((part) => /^\.+$/.test(part))) return off('user systemd has no control group')
+  const has = controllers(`${root}/`)
+  if (!has?.includes('cpu') || !has.includes('memory')) return off('cpu and memory are not delegated to user systemd')
+  return { on: true, reason: 'user systemd scopes', root }
+}
+
+const unit = (lease) => {
+  if (!UUID.test(lease?.id ?? '')) throw new Error('not a lease id')
+  return `saen-${lease.id}`
+}
+/** The scope's control group, under user systemd's (caps.root). */
+export const scopeOf = (caps, id) => `${caps.root}/app.slice/${unit({ id })}.scope`
+/** The properties of a lease's scope; useGb: what the run uses now. Memory only for a run that stated its range. */
+const properties = (lease, useGb) => [
+  `CPUQuota=${Math.round(lease.cpu.grant * 100)}%`,
+  ...(lease.memCap === true ? [`MemoryHigh=${tenthUp(Math.max(lease.mem.grant, 1.25 * useGb))}G`, `MemoryMax=${tenthUp(Math.max(lease.mem.max, 1.25 * lease.mem.grant, 1.25 * useGb))}G`] : []),
+]
+/** The systemd-run arguments to put before a lease's command (the run uses nothing yet). */
+export function startArgs(lease) {
+  return ['systemd-run', '--user', '--scope', '--quiet', `--unit=${unit(lease)}`, '--slice=app.slice', ...properties(lease, 0).flatMap((one) => ['-p', one]), '--']
+}
+const useGbOf = (lease, system) => {
+  const used = attempt(() => system.memoryUse(lease))
+  return Number.isFinite(used) && used > 0 ? used / GIB : 0
+}
+const systemdLate = new WeakSet() // the systems for which a set-property did not answer: no more calls (the lock)
+/** Sets a lease's scope to its grant: true when set; false when it failed (an ended scope among others). */
+function setScope(lease, system, useGb = useGbOf(lease, system)) {
+  if (systemdLate.has(system)) return false
+  const ran = system.exec('systemctl', ['--user', 'set-property', '--runtime', `${unit(lease)}.scope`, ...properties(lease, useGb)], toolEnv(system))
+  if (ran.why) (systemdLate.add(system), system.err(`${NAME}: systemctl did not answer (${ran.why}); live caps are not changed again by this run\n`))
+  return ran.status === 0
+}
+const dockerOff = new WeakSet() // the systems for which docker was found missing or not answering
+/** Updates the running containers labelled with the lease: their number, or null when docker cannot be reached. */
+export function containers(lease, system = SYSTEM) {
+  if (dockerOff.has(system)) return null
+  const env = toolEnv(system)
+  const listed = system.exec('docker', ['ps', '-q', '--filter', `label=saen.lease=${lease.id}`], env)
+  if (listed.why || listed.status !== 0) {
+    dockerOff.add(system)
+    system.err(`${NAME}: docker cannot be reached (${listed.why ?? 'its daemon did not answer'}); containers are not capped\n`)
+    return null
+  }
+  const ids = listed.text.split('\n').map((one) => one.trim()).filter((one) => CONTAINER.test(one))
+  if (ids.length === 0) return 0
+  return system.exec('docker', ['update', '--cpus', String(lease.cpu.grant), ...ids], env).status === 0 ? ids.length : 0
+}
+/** Sets a lease's scope (when it has one) and its containers to its grant: { scope, containers }. */
+export function apply(lease, system = SYSTEM) {
+  return { scope: lease.scope === undefined ? null : setScope(lease, system), containers: containers(lease, system) }
+}
+
+const withGrant = (lease, cpu, mem) => ({ ...lease, cpu: { ...lease.cpu, grant: cpu }, mem: { ...lease.mem, grant: tenth(mem) } })
+/** What runs of a lower class than the waiting run give, towards their minimum, while the waiting run lacks room;
+ * null when it has room now. */
+function giveBack(head, capped, free, system) {
+  const short = free.short ?? { cpu: 0, mem: 0 } // what is missing below 0: other work holds it
+  const need = { cpu: Math.max(0, head.cpu.min - free.cpu + short.cpu), mem: Math.max(0, tenthUp(head.mem.min - free.mem + short.mem)) }
+  if (need.cpu === 0 && need.mem === 0) return null
+  const lower = capped.filter((one) => rank(one) > rank(head)).sort((a, b) => rank(b) - rank(a) || b.since - a.since)
+  const room = lower.map((one) => {
+    const use = useGbOf(one, system)
+    return { one, use, cpu: one.cpu.grant - one.cpu.min, mem: tenth(Math.max(0, one.mem.grant - Math.max(one.mem.min, Math.min(one.mem.grant, tenthUp(1.25 * use))))) }
+  })
+  if (sum(room, (r) => r.cpu) < need.cpu || sum(room, (r) => r.mem) < need.mem - 1e-9) return [] // cannot make room
+  const changes = []
+  for (const { one, use, cpu, mem } of room) {
+    const give = { cpu: Math.min(need.cpu, cpu), mem: tenthUp(Math.min(need.mem, mem)) }
+    if (give.cpu === 0 && give.mem === 0) continue
+    const lease = withGrant(one, one.cpu.grant - give.cpu, one.mem.grant - give.mem)
+    if (!setScope(lease, system, use)) continue // ended, or not started yet: the next one gives
+    changes.push({ lease, cpu: -give.cpu, mem: -give.mem, for: head })
+    need.cpu -= give.cpu
+    need.mem = tenth(need.mem - give.mem + 1e-9)
+    if (need.cpu <= 0 && need.mem <= 0) break
+  }
+  return changes
+}
+/** Raises runs below their maximum within the free room: higher classes first, then the earliest. */
+function raiseBack(capped, free, system) {
+  const room = { cpu: free.cpu, mem: free.mem }
+  const changes = []
+  for (const one of [...capped].sort((a, b) => rank(a) - rank(b) || a.since - b.since)) {
+    const use = useGbOf(one, system)
+    const unused = (grant) => Math.max(0, grant - use)
+    const cpu = Math.max(0, Math.min(one.cpu.max - one.cpu.grant, room.cpu))
+    const mem = tenth(Math.max(0, Math.min(one.mem.max - one.mem.grant, Math.max(0, use - one.mem.grant) + room.mem)))
+    if (cpu === 0 && mem === 0) continue
+    const lease = withGrant(one, one.cpu.grant + cpu, one.mem.grant + mem)
+    if (!setScope(lease, system, use)) continue
+    room.cpu -= cpu
+    room.mem -= unused(lease.mem.grant) - unused(one.mem.grant)
+    changes.push({ lease, cpu, mem, for: null })
+  }
+  return changes
+}
+/** Gives room to the head, or back to runs below their maximum. snapshot: broker.mjs's { leases, queue (in order),
+ * free ({ cpu, mem, short }), caps, head (the first waiting run no name blocks, or null; queue[0] when absent) }.
+ * Returns the changes made: { lease (its new grant), cpu, mem (what changed: below 0 given back), for (the head, or
+ * null) }. broker.mjs writes the leases. */
+export function rebalance(snapshot, system = SYSTEM) {
+  if (snapshot?.caps?.on !== true || !snapshot.free) return []
+  const capped = snapshot.leases.filter((one) => typeof one.scope === 'string')
+  const head = 'head' in snapshot ? snapshot.head : snapshot.queue[0]
+  if (head === undefined || head === null) return raiseBack(capped, snapshot.free, system)
+  const given = giveBack(head, capped, snapshot.free, system)
+  if (given === null) return [] // the head has room now: nothing is raised with it (N1)
+  // no squeeze can make the room: the free room goes back first to the running runs of a higher class than the head
+  return given.length > 0 ? given : raiseBack(capped.filter((one) => rank(one) < rank(head)), snapshot.free, system)
+}
+/** After the lock: one line per change, and the containers of each changed lease follow its grant. */
+export function settle(changes, system = SYSTEM) {
+  for (const { lease, cpu, mem, for: head } of changes) {
+    const from = `${lease.class} '${lease.what}'`
+    if (head) {
+      if (cpu < 0) system.err(`${NAME}: gave back ${-cpu} CPUs from ${from} for ${head.class} '${head.what}'\n`)
+      if (mem < 0) system.err(`${NAME}: gave back ${gb(-mem)} GB from ${from} for ${head.class} '${head.what}'\n`)
+    } else system.err(`${NAME}: raised ${from} back to ${lease.cpu.grant} CPUs, ${gb(lease.mem.grant)} GB\n`)
+    if (cpu !== 0) containers(lease, system) // CPU only (F2)
+  }
+}

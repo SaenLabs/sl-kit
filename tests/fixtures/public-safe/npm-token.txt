@@ -1,0 +1,2 @@
+//registry.npmjs.org/:_authToken=${NPM_TOKEN} is fine.
+np{{}}m_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kitVersion": "1.1.0",
+  "layers": {
+    "core": {
+      "files": [
+        "docs/WORKFLOW.md",
+        "docs/epics/EPIC-BLUEPRINT.md",
+        ".saen/read-process.mjs"
+      ]
+    },
+    "checkpoint": { "files": [".claude/skills/old-sync-it/SKILL.md"] },
+    "skills": {
+      "files": [
+        ".claude/skills/old-final-PR-check/SKILL.md",
+        ".claude/skills/old-next/SKILL.md"
+      ]
+    },
+    "extra": { "files": ["docs/process/RULES-EXTRA.md"] }
+  },
+  "retired": [
+    "docs/old/deep/LEGACY.md",
+    ".claude/skills/old-final-pr-check/SKILL.md"
+  ]
+}

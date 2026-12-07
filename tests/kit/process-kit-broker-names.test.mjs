@@ -1,0 +1,515 @@
+/**
+ * process-kit-broker-names.test.mjs — story 104.7: named resources and the quiet window of the broker,
+ * `kit/core/.saen/broker-names.mjs` and its call points in `kit/core/.saen/broker.mjs`.
+ *
+ * As process-kit-broker.test.mjs: main runs in this process with a test system (its own CPUs, load, memory, settings
+ * and state folder, fake child processes the test ends), and process identity is the real one, so a lease "of a dead
+ * process" names a process this test started and ended. Every state folder is a new folder under the system's
+ * temporary folder. The test system's loadWatch gives no docker watch unless a test passes a fake one, so no test
+ * here starts docker. One break-it test starts the broker as its own node process and kills it with SIGKILL.
+ *
+ * KIT_BROKER_SCRIPT and KIT_BROKER_NAMES_SCRIPT can name other copies of the scripts.
+ */
+import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const REPO = join(__dirname, '..', '..')
+const SCRIPT = process.env.KIT_BROKER_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'broker.mjs')
+const NAMES_SCRIPT = process.env.KIT_BROKER_NAMES_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'broker-names.mjs')
+const LONG = 120_000
+const GIB = 1024 ** 3
+
+const scratch = []
+const started = []
+afterAll(() => {
+  for (const child of started) if (child.exitCode === null && child.signalCode === null) attempt(() => process.kill(-child.pid, 'SIGKILL'))
+  for (const d of scratch) rmSync(d, { recursive: true, force: true })
+})
+const attempt = (fn) => { try { return fn() } catch { return null } }
+function temp(prefix = 'kit-names-') {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  scratch.push(d)
+  return d
+}
+/** A new state folder; throws unless it is under the temporary folder. */
+function newState() {
+  const d = temp('kit-names-state-')
+  if (!d.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('refused: not a temporary folder')
+  return d
+}
+const HOME = temp('kit-names-home-')
+const BASE_ENV = { PATH: process.env.PATH ?? '', HOME, TMPDIR: tmpdir(), LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+
+let broker
+let names
+beforeAll(async () => {
+  broker = await import(pathToFileURL(SCRIPT).href)
+  names = await import(pathToFileURL(NAMES_SCRIPT).href)
+})
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+async function until(test, what, limit = 30_000) {
+  const end = Date.now() + limit
+  for (;;) {
+    if (await test()) return
+    if (Date.now() > end) throw new Error(`waited ${limit} ms for ${what}`)
+    await sleep(10)
+  }
+}
+
+const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } }
+
+let nextPid = 950_000
+function fakeChild() {
+  const child = new EventEmitter()
+  Object.assign(child, { pid: nextPid++, exitCode: null, signalCode: null, signals: [] })
+  child.kill = (name) => child.signals.push(name)
+  child.end = (code, signal = null) => {
+    Object.assign(child, { exitCode: code, signalCode: signal })
+    child.emit('exit', code, signal)
+  }
+  return child
+}
+
+/** A test system: 40 CPUs, reserve 4 (room for 36), no load, 64 GB with 32 available; fake children; no docker watch. */
+function lab({ state = newState(), cpus = 40, env = {}, system = {} } = {}) {
+  const l = { state, out: '', err: '', spawned: [] }
+  l.system = {
+    ...broker.SYSTEM,
+    cwd: () => HOME,
+    stateDir: () => state,
+    cpus: () => cpus,
+    loadavg: () => [0, 0, 0],
+    memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
+    memoryUse: () => 0,
+    settings: () => ({ ok: true, errors: [], settings: SETTINGS }),
+    env: () => ({ ...BASE_ENV, ...env }),
+    out: (text) => (l.out += text),
+    err: (text) => (l.err += text),
+    onSignals: () => () => {},
+    loadWatch: () => null,
+    spawn: (program, args, envOf) => {
+      const child = fakeChild()
+      l.spawned.push({ program, args, env: envOf, child })
+      return child
+    },
+    ...system,
+  }
+  l.run = (args) => broker.main(args, l.system)
+  return l
+}
+
+const leasesDir = (state) => join(state, 'leases')
+const entries = (state, ext) => (existsSync(leasesDir(state)) ? readdirSync(leasesDir(state)).filter((n) => n.endsWith(ext)) : [])
+const leases = (state) => entries(state, '.json').map((n) => attempt(() => JSON.parse(readFileSync(join(leasesDir(state), n), 'utf8')))).filter(Boolean)
+const runFake = (l, ...args) => l.run(['run', ...args, '--', 'node', 'x'])
+/** The spawned child of the run labelled what. */
+const childOf = (l, what) => l.spawned.find((one) => one.env.SAEN_LEASE && leases(l.state).some((x) => x.id === one.env.SAEN_LEASE && x.what === what))?.child
+const startsOf = (l) => l.err.split('\n').filter((line) => line.includes(' starts with ')).map((line) => /'([^']+)'/.exec(line)[1])
+
+function idOf(pid) {
+  const found = broker.SYSTEM.identity(pid)
+  if (found.is !== 'running') throw new Error(`process ${pid} cannot be read`)
+  return { pid, bootId: found.bootId, start: found.start }
+}
+const deadIdent = () => ({ pid: spawnSync(process.execPath, ['-e', '']).pid, bootId: idOf(process.pid).bootId, start: '1' })
+/** Writes a live (or, with ident, any) lease holding the names given. */
+function writeLease(state, { ident = idOf(process.pid), cls = 'final', what = 'held', needs, quiet, changes } = {}) {
+  mkdirSync(leasesDir(state), { recursive: true, mode: 0o700 })
+  const id = randomUUID()
+  const named = needs || quiet || changes ? { needs: needs ?? [], quiet: quiet ?? [], changes: changes ?? [] } : {}
+  const lease = { id, ...ident, class: cls, what, cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...named }
+  writeFileSync(join(leasesDir(state), `${id}.json`), JSON.stringify(lease), { mode: 0o600 })
+  return id
+}
+const dropLease = (state, id) => rmSync(join(leasesDir(state), `${id}.json`), { force: true })
+
+// ── DW-1: --needs ───────────────────────────────────────────────────────────
+
+describe('DW-1: --needs holds a name alone; the queue goes by class, then arrival', () => {
+  it('one run holds stack; a final waiter goes before an earlier builder; a run without --needs stack starts meanwhile', async () => {
+    const l = lab()
+    const a = runFake(l, '--needs', 'stack', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A')
+    const b = runFake(l, '--needs', 'stack', '--what', 'B')
+    await until(() => entries(l.state, '.wait').length === 1, 'B waits')
+    const f = runFake(l, '--class', 'final', '--needs', 'stack', '--what', 'F')
+    await until(() => entries(l.state, '.wait').length === 2, 'F waits')
+    const c = runFake(l, '--what', 'C')
+    await until(() => l.spawned.length === 2, 'C starts while stack is held')
+    expect(l.err).toContain("broker: builder 'B' waits for stack (held by builder 'A')\n")
+    expect(l.err).toContain("broker: final 'F' waits for stack (held by builder 'A')\n")
+    expect(leases(l.state).filter((x) => x.needs?.includes('stack')).map((x) => x.what)).toEqual(['A'])
+    childOf(l, 'A').end(0)
+    await until(() => startsOf(l).includes('F'), 'F starts')
+    await sleep(300)
+    expect(startsOf(l)).toEqual(['A', 'C', 'F'])
+    expect(leases(l.state).filter((x) => x.needs?.includes('stack')).map((x) => x.what)).toEqual(['F'])
+    expect(l.err).toContain("broker: builder 'B' waits for stack (held by final 'F')\n")
+    childOf(l, 'F').end(0)
+    await until(() => startsOf(l).includes('B'), 'B starts')
+    childOf(l, 'B').end(0)
+    childOf(l, 'C').end(0)
+    expect(await Promise.all([a, b, f, c])).toEqual([0, 0, 0, 0])
+    expect(startsOf(l)).toEqual(['A', 'C', 'F', 'B'])
+    expect(entries(l.state, '')).toEqual([])
+  }, LONG)
+})
+
+// ── DW-2: --quiet and --changes ─────────────────────────────────────────────
+
+describe('DW-2: quiet runs share a name; --changes waits for them, and a running --changes holds new quiet runs', () => {
+  it('two final --quiet docker runs run at once; a --changes docker run waits until both end, and says so', async () => {
+    const l = lab()
+    const q1 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q1')
+    const q2 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q2')
+    await until(() => l.spawned.length === 2, 'both quiet runs start')
+    const c = runFake(l, '--changes', 'docker', '--what', 'C')
+    await until(() => entries(l.state, '.wait').length === 1, 'C waits')
+    expect(l.err).toMatch(/broker: builder 'C' waits for docker to be quiet \(held by final 'Q[12]'\)\n/)
+    childOf(l, 'Q1').end(0)
+    await sleep(1_500)
+    expect(l.spawned.length).toBe(2)
+    expect(l.err).toContain("broker: builder 'C' waits for docker to be quiet (held by final 'Q2')\n")
+    childOf(l, 'Q2').end(0)
+    await until(() => l.spawned.length === 3, 'C starts')
+    childOf(l, 'C').end(0)
+    expect(await Promise.all([q1, q2, c])).toEqual([0, 0, 0])
+  }, LONG)
+
+  it('a --changes docker run already running makes a new --quiet docker run wait for it', async () => {
+    const l = lab()
+    const c = runFake(l, '--changes', 'docker', '--what', 'C')
+    await until(() => l.spawned.length === 1, 'C')
+    const q = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q')
+    await until(() => entries(l.state, '.wait').length === 1, 'Q waits')
+    expect(l.err).toContain("broker: final 'Q' waits for docker (held by builder 'C')\n")
+    await sleep(1_200)
+    expect(l.spawned.length).toBe(1)
+    childOf(l, 'C').end(0)
+    await until(() => l.spawned.length === 2, 'Q starts')
+    childOf(l, 'Q').end(0)
+    expect(await Promise.all([c, q])).toEqual([0, 0])
+  }, LONG)
+})
+
+// ── DW-3: name rules, the lease file, a dead holder ─────────────────────────
+
+describe('DW-3: names are [a-z0-9-]{1,32}, at most 8 a run; they live in the lease and are freed with it', () => {
+  it('anything else exits 2 before a lease is asked for', async () => {
+    const bad = [
+      ['--needs', 'Stack'], ['--needs', ''], ['--needs', 'a,,b'], ['--needs', 'a b'], ['--needs', 'x'.repeat(33)], ['--quiet', 'dock_er'],
+      ['--needs', 'a,b,c,d,e', '--quiet', 'f,g', '--changes', 'h,i'], ['--quiet', 'docker', '--changes', 'docker'], ['--needs', 'a', '--needs', 'b'],
+      ['--needs', '../x'],
+    ]
+    for (const args of bad) {
+      const l = lab()
+      expect(await runFake(l, ...args), args.join(' ')).toBe(2)
+      expect(l.spawned).toEqual([])
+      expect(entries(l.state, '')).toEqual([])
+    }
+    expect(names.parseNames({ needs: 'x'.repeat(32) })).toEqual({ needs: ['x'.repeat(32)], quiet: [], changes: [] })
+    expect(names.parseNames({ needs: 'a,b,c,d,e', quiet: 'f,g', changes: 'h' }).changes).toEqual(['h'])
+  })
+
+  it('parseNames: sorted lists without repeats, {} when none, an Error for a bad shape', () => {
+    expect(names.parseNames({})).toEqual({})
+    expect(names.parseNames({ needs: undefined, quiet: [], changes: undefined })).toEqual({})
+    expect(names.parseNames({ needs: 'stack,db,stack', changes: ['docker'] })).toEqual({ needs: ['db', 'stack'], quiet: [], changes: ['docker'] })
+    for (const args of [null, 'stack', { needs: 'A' }, { needs: [1] }, { quiet: 'x', changes: 'x' }, { needs: 'a,b,c,d,e,f,g,h,i' }]) {
+      expect(() => names.parseNames(args), JSON.stringify(args)).toThrow(Error)
+    }
+  })
+
+  it('the lease holds needs, quiet and changes (sorted, no repeats); a run without names keeps the lease as before', async () => {
+    const l = lab()
+    const a = runFake(l, '--needs', 'stack,db,stack', '--quiet', 'docker', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A')
+    const [lease] = leases(l.state)
+    expect(lease).toMatchObject({ what: 'A', needs: ['db', 'stack'], quiet: ['docker'], changes: [] })
+    l.spawned[0].child.end(0)
+    expect(await a).toBe(0)
+    const b = runFake(l, '--what', 'B')
+    await until(() => l.spawned.length === 2, 'B')
+    expect(Object.keys(leases(l.state)[0]).sort()).toEqual(['bootId', 'class', 'cpu', 'id', 'mem', 'pid', 'since', 'start', 'what'])
+    l.spawned[1].child.end(0)
+    expect(await b).toBe(0)
+  })
+
+  it('a lease whose holder is dead frees its names: a run needing them starts at once, the stale lease is removed', async () => {
+    const l = lab()
+    const dead = writeLease(l.state, { ident: deadIdent(), needs: ['stack'], quiet: ['docker'] })
+    const a = runFake(l, '--needs', 'stack', '--changes', 'docker', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A', 5_000)
+    expect(entries(l.state, '.json')).not.toContain(`${dead}.json`)
+    expect(l.err).not.toContain('waits for')
+    l.spawned[0].child.end(0)
+    expect(await a).toBe(0)
+  })
+})
+
+// ── DW-4: waitQuiet ─────────────────────────────────────────────────────────
+
+describe('DW-4: waitQuiet(name, system)', () => {
+  it('resolves at once when no live quiet run of that name is there (none, another name, a dead one, a --changes one)', async () => {
+    const l = lab()
+    const begun = Date.now()
+    await names.waitQuiet('docker', l.system)
+    writeLease(l.state, { quiet: ['other'] })
+    writeLease(l.state, { ident: deadIdent(), quiet: ['docker'] })
+    writeLease(l.state, { changes: ['docker'], needs: ['docker'] })
+    await names.waitQuiet('docker', l.system)
+    expect(Date.now() - begun).toBeLessThan(500)
+  })
+
+  it('otherwise resolves when the last quiet run ends, within 2 s; it takes a run-ledger system as well', async () => {
+    const l = lab()
+    for (const system of [l.system, { stateDir: () => l.state }]) {
+      const one = writeLease(l.state, { quiet: ['docker'], what: 'one' })
+      const two = writeLease(l.state, { quiet: ['docker', 'stack'], what: 'two' })
+      let done = null
+      const waiting = names.waitQuiet('docker', system).then(() => (done = Date.now()))
+      await sleep(700)
+      dropLease(l.state, one)
+      await sleep(1_000)
+      expect(done).toBe(null)
+      const freed = Date.now()
+      dropLease(l.state, two)
+      await waiting
+      expect(done - freed).toBeLessThanOrEqual(2_000)
+    }
+  }, LONG)
+
+  it('with a run through main: a quiet run makes waitQuiet wait until it ends; a bad name rejects', async () => {
+    const l = lab()
+    const q = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q')
+    await until(() => l.spawned.length === 1, 'Q')
+    let done = null
+    const waiting = names.waitQuiet('docker', l.system).then(() => (done = Date.now()))
+    await sleep(800)
+    expect(done).toBe(null)
+    const ended = Date.now()
+    l.spawned[0].child.end(0)
+    expect(await q).toBe(0)
+    await waiting
+    expect(done - ended).toBeLessThanOrEqual(2_000)
+    await expect(names.waitQuiet('Docker', l.system)).rejects.toThrow()
+  }, LONG)
+})
+
+// ── DW-5: the docker watch call point, status, inside a lease, the size ─────
+
+describe('DW-5: broker.mjs starts and stops watchDocker for --quiet docker; status lists who holds each name', () => {
+  it('calls watchDocker(lease, system) at the start of a --quiet docker run and stop() at its end; not for other runs', async () => {
+    const calls = []
+    const fake = { watchDocker: (lease, system) => (calls.push(['start', lease.what, lease.quiet, typeof system.err]), { stop: () => calls.push(['stop', lease.what]) }) }
+    const l = lab({ system: { loadWatch: async () => fake } })
+    const q = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q')
+    await until(() => l.spawned.length === 1, 'Q')
+    expect(calls).toEqual([['start', 'Q', ['docker'], 'function']])
+    l.spawned[0].child.end(0)
+    expect(await q).toBe(0)
+    expect(calls).toEqual([['start', 'Q', ['docker'], 'function'], ['stop', 'Q']])
+    for (const args of [['--quiet', 'stack'], ['--changes', 'docker'], []]) {
+      const done = runFake(l, ...args, '--what', 'other')
+      await until(() => l.spawned.length === 2, 'other')
+      l.spawned.pop().child.end(0)
+      expect(await done).toBe(0)
+    }
+    expect(calls.length).toBe(2)
+  })
+
+  it('no broker-watch.mjs, a broken one or a throwing watchDocker: the run goes on (one line when it fails)', async () => {
+    for (const [loadWatch, said] of [
+      [() => null, null],
+      [async () => { throw new Error('bad module') }, 'broker-watch.mjs could not be loaded (bad module)'],
+      [async () => ({ watchDocker: () => { throw new Error('no docker') } }), 'the docker watch could not start (no docker); the run goes on'],
+    ]) {
+      const l = lab({ system: { loadWatch } })
+      const q = runFake(l, '--quiet', 'docker', '--what', 'Q')
+      await until(() => l.spawned.length === 1, 'Q')
+      l.spawned[0].child.end(3)
+      expect(await q).toBe(3)
+      if (said === null) expect(l.err).not.toContain('watch')
+      else expect(l.err.split('\n').filter((line) => line.includes(said))).toHaveLength(1)
+    }
+  })
+
+  it('the default loadWatch gives broker-watch.mjs when it is there, else null', async () => {
+    const there = existsSync(join(REPO, 'kit', 'core', '.saen', 'broker-watch.mjs'))
+    const loaded = await names.SYSTEM.loadWatch()
+    if (there) expect(typeof loaded.watchDocker).toBe('function')
+    else expect(loaded).toBe(null)
+  })
+
+  it('status lists who holds each name', async () => {
+    const l = lab()
+    const a = runFake(l, '--needs', 'stack', '--what', 'A')
+    const q = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q')
+    await until(() => l.spawned.length === 2, 'A and Q')
+    const s = lab({ state: l.state })
+    expect(await s.run(['status'])).toBe(0)
+    const ids = Object.fromEntries(leases(l.state).map((x) => [x.what, x.id]))
+    expect(s.out).toContain(`names: 2\n  docker  quiet  final  'Q'  ${ids.Q}\n  stack  needs  builder  'A'  ${ids.A}\n`)
+    l.spawned.forEach((one) => one.child.end(0))
+    expect(await Promise.all([a, q])).toEqual([0, 0])
+    const empty = lab({ state: l.state })
+    expect(await empty.run(['status'])).toBe(0)
+    expect(empty.out).toContain('names: 0\n')
+  })
+
+  it("status adds broker-watch.mjs's statusLines(leases) for live quiet docker runs; without the file, nothing more", async () => {
+    const l = lab()
+    const id = writeLease(l.state, { quiet: ['docker'], what: 'Q' })
+    const seen = []
+    const fake = { statusLines: (list) => (seen.push(list.map((x) => x.id)), ["  quiet docker 'Q': 2 docker events"]) }
+    const s = lab({ state: l.state, system: { loadWatch: async () => fake } })
+    expect(await s.run(['status'])).toBe(0)
+    expect(s.out).toContain(`names: 1\n  docker  quiet  final  'Q'  ${id}\n  quiet docker 'Q': 2 docker events\n`)
+    expect(seen).toEqual([[id]])
+    const none = lab({ state: l.state })
+    expect(await none.run(['status'])).toBe(0)
+    expect(none.out).not.toContain('docker events')
+  })
+
+  it('inside a lease: names the outer lease holds run within it; a name it does not hold exits 2', async () => {
+    const l = lab()
+    const outer = writeLease(l.state, { needs: ['stack'], quiet: ['docker'] })
+    const inside = lab({ state: l.state, env: { SAEN_LEASE: outer } })
+    const ok = runFake(inside, '--needs', 'stack', '--quiet', 'docker')
+    await until(() => inside.spawned.length === 1, 'the inner run')
+    expect(inside.spawned[0].env.SAEN_LEASE).toBe(outer)
+    inside.spawned[0].child.end(0)
+    expect(await ok).toBe(0)
+    for (const args of [['--needs', 'db'], ['--changes', 'docker'], ['--needs', 'stack,db']]) {
+      const refused = lab({ state: l.state, env: { SAEN_LEASE: outer } })
+      expect(await runFake(refused, ...args)).toBe(2)
+      expect(refused.spawned).toEqual([])
+      expect(refused.err).toMatch(/inside lease [0-9a-f-]{36}, which does not hold --(needs db|changes docker)/)
+    }
+    expect(entries(l.state, '.json')).toEqual([`${outer}.json`])
+  })
+
+  it('broker-names.mjs is at most 500 lines and 40,960 bytes, imports only node: modules, and importing it runs nothing', () => {
+    const text = readFileSync(NAMES_SCRIPT, 'utf8')
+    expect(text.split('\n').length - 1).toBeLessThanOrEqual(500)
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_960)
+    for (const m of text.matchAll(/^import .* from '([^']+)'$/gm)) expect(m[1]).toMatch(/^node:[a-z_/]+$/)
+    expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync|spawn/)
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(NAMES_SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {
+      cwd: HOME,
+      env: { ...BASE_ENV, SAEN_STATE_DIR: newState() },
+      encoding: 'utf8',
+    })
+    expect(r.stdout.trim()).toBe('SYSTEM,canTake,outerMissing,parseNames,statusOf,waitQuiet,watchQuiet,withLock')
+    expect(r.stderr).toBe('')
+  })
+})
+
+// ── break-it ────────────────────────────────────────────────────────────────
+
+describe('break-it', () => {
+  it('runs needing a,b and b,a: no deadlock, and no name is ever held by two leases', async () => {
+    const l = lab()
+    const x = runFake(l, '--needs', 'a', '--what', 'X')
+    await until(() => l.spawned.length === 1, 'X')
+    const one = runFake(l, '--needs', 'a,b', '--what', 'AB')
+    await until(() => entries(l.state, '.wait').length === 1, 'AB waits')
+    await sleep(5) // a later arrival: two arrivals in the same millisecond are ordered by their random ids
+    const two = runFake(l, '--needs', 'b,a', '--what', 'BA')
+    await until(() => entries(l.state, '.wait').length === 2, 'BA waits')
+    expect(leases(l.state).map((y) => y.what)).toEqual(['X']) // neither took b while a was held
+    l.spawned[0].child.end(0)
+    await until(() => l.spawned.length === 2, 'AB')
+    expect(leases(l.state)).toEqual([expect.objectContaining({ what: 'AB', needs: ['a', 'b'] })])
+    l.spawned[1].child.end(0)
+    await until(() => l.spawned.length === 3, 'BA')
+    expect(leases(l.state)).toEqual([expect.objectContaining({ what: 'BA', needs: ['a', 'b'] })])
+    l.spawned[2].child.end(0)
+    expect(await Promise.all([x, one, two])).toEqual([0, 0, 0])
+
+    const many = []
+    let worst = 0
+    let watching = true
+    const watch = (async () => {
+      while (watching) {
+        const held = leases(l.state).flatMap((y) => y.needs ?? [])
+        worst = Math.max(worst, ...['a', 'b'].map((n) => held.filter((h) => h === n).length))
+        await sleep(5)
+      }
+    })()
+    for (let i = 0; i < 10; i += 1) many.push(runFake(l, '--needs', i % 2 ? 'a,b' : 'b,a', '--what', `R${i}`))
+    for (let ended = 0; ended < 10; ended += 1) {
+      await until(() => l.spawned.length === 4 + ended, `run ${ended + 1} of 10 starts`)
+      await sleep(50)
+      expect(l.spawned.filter((one) => one.child.exitCode === null)).toHaveLength(1)
+      l.spawned.at(-1).child.end(0)
+    }
+    expect(await Promise.all(many)).toEqual(Array(10).fill(0))
+    watching = false
+    await watch
+    expect(worst).toBe(1)
+  }, LONG)
+
+  it('a quiet run that is killed (SIGKILL) frees its quiet hold with its lease', async () => {
+    const state = newState()
+    const runner = join(temp(), 'runner.mjs')
+    writeFileSync(
+      runner,
+      `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
+        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, loadWatch: () => null, cpus: () => 40, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(SETTINGS)} }) })\n`,
+    )
+    const child = spawn(process.execPath, [runner, 'run', '--class', 'final', '--quiet', 'docker', '--what', 'Q', '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], {
+      cwd: HOME,
+      env: { ...BASE_ENV, SAEN_STATE_DIR: state },
+      stdio: 'ignore',
+      detached: true,
+    })
+    started.push(child)
+    await until(() => leases(state).length === 1, 'the quiet lease')
+    expect(leases(state)[0]).toMatchObject({ pid: child.pid, quiet: ['docker'] })
+    const l = lab({ state })
+    const c = runFake(l, '--changes', 'docker', '--what', 'C')
+    await until(() => entries(state, '.wait').length === 1, 'C waits')
+    let quiet = null
+    const waiting = names.waitQuiet('docker', l.system).then(() => (quiet = Date.now()))
+    await sleep(600)
+    expect(quiet).toBe(null)
+    process.kill(-child.pid, 'SIGKILL') // the broker and its command
+    const killed = Date.now()
+    await until(() => l.spawned.length === 1, 'C starts', 10_000)
+    await waiting
+    expect(quiet - killed).toBeLessThanOrEqual(2_000)
+    l.spawned[0].child.end(0)
+    expect(await c).toBe(0)
+  }, LONG)
+
+  it('10 --changes docker runs waiting on a quiet run all start after it ends, in class order', async () => {
+    const l = lab()
+    const q = runFake(l, '--class', 'release', '--quiet', 'docker', '--what', 'Q')
+    await until(() => l.spawned.length === 1, 'Q')
+    const classes = ['nightly', 'builder', 'final', 'builder', 'release', 'nightly', 'final', 'builder', 'release', 'nightly']
+    const waiting = []
+    for (const [i, cls] of classes.entries()) {
+      waiting.push(runFake(l, '--class', cls, '--cpu', '1-1', '--mem', '1-1G', '--changes', 'docker', '--what', `C${i}`))
+      await until(() => entries(l.state, '.wait').length === i + 1, `C${i} waits`)
+      await sleep(3) // arrivals in the same millisecond are ordered by their random ids
+    }
+    await sleep(1_200)
+    expect(l.spawned.length).toBe(1)
+    l.spawned[0].child.end(0)
+    expect(await q).toBe(0)
+    await until(() => l.spawned.length === 11, 'all 10 start')
+    const rank = ['release', 'final', 'builder', 'nightly']
+    const expected = classes.map((cls, i) => ({ cls, i })).sort((a, b) => rank.indexOf(a.cls) - rank.indexOf(b.cls) || a.i - b.i).map(({ i }) => `C${i}`)
+    expect(startsOf(l).slice(1)).toEqual(expected)
+    l.spawned.slice(1).forEach((one) => one.child.end(0))
+    expect(await Promise.all(waiting)).toEqual(Array(10).fill(0))
+  }, LONG)
+})
