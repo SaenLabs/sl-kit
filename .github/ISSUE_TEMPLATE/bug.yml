@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in the kit does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems do not go here. Use the private security report link on the issue chooser. See SECURITY.md.
+        Remove private paths and names from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Kit version
+      description: The version `npx saenlabs-kit@latest status` prints in your repo.
+      placeholder: "1.7.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran, and what you saw. Paste the output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Node version
+      description: For example, Ubuntu 24.04 and the output of `node --version`.
+    validations:
+      required: true

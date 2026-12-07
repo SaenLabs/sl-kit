@@ -8,6 +8,80 @@ gives a repo a written way of working: plan the work as an epic of small stories
 check each one against its "Done When" list, and review everything once before the pull request. The kit is plain
 files: rules and templates in Markdown, small Node scripts that check them, and Claude Code skills that follow them.
 
+## What it is
+
+The npm package and the command are called `saenlabs-kit`. sl-kit gives a repo a written way of working with Claude
+Code. The owner approves a brief and a plan. Agents then build small stories in parallel, each in its own git worktree.
+Scripts check the work, one review runs at the end, and the owner merges. One command copies the kit into a repo, and a
+lock file records the hash of each file, so a kit file edited by hand is caught.
+
+### Who it is for
+
+Anyone who lets Claude Code build in a repo they care about, from one owner running several agents at once to a small
+team. It needs Node 22.12 or later and a git repo. A few scripts (the broker, the turn queue and the local gate) run
+on Linux and macOS only.
+
+### The problem
+
+An AI agent that works fast and alone tends to go wrong in the same few ways:
+
+- it merges its own work, or pushes to `main`;
+- it skips a check (`--no-verify`), or changes a test or a check until it passes;
+- it drifts from the plan the owner approved, and edits files outside its task;
+- several agents on one computer start test suites and databases at once, and each run breaks the others.
+
+### What you get
+
+- A workflow: a brief and a plan the owner approves, stories small enough to prove, batches of builders that run
+  side by side, one final review, one pull request.
+- Scripts that check it, so the rules do not rest on the agent's good will, and hooks that refuse the commands an
+  agent should not run.
+- Skills for each step, such as `/sl-epic-new` to plan an epic and `/sl-pr-review` to review a pull request.
+
+## What it stops
+
+| An agent could | sl-kit | Turned on by |
+|---|---|---|
+| Merge a pull request, push to `main`, skip a git hook, or edit a file that judges its work | The agent lock refuses the command or the edit, and the agent stops and asks | the `guard` layer and one hook entry in your Claude settings |
+| Rewrite a test until it passes | Frozen acceptance tests: each test file's hash is recorded, and the check fails when one changed, was deleted or gained a skip, or when the number of tests fell | `optIn.frozenTests` |
+| Change the checks that judge its own pull request | Checks are loaded from `main`: `.saen/judge-check.mjs` runs a kit script from the base commit's copy and names each judge file a branch changed | `optIn.judgeFromMain` |
+| Let a cancelled, skipped or missing check pass as green | Every expected check ran: the pull request fails unless each check in `ci.expectedChecks` ran on its head commit and passed | `optIn.checksRan` |
+| Ship with no lint, type check, secret scan or dependency scan | The quality floor: each of the four needs a command, or an exception that the owner approves by merging it | always on (the kit check fails without it) |
+| Change files outside its story | The scope check lists each changed path as `listed`, `companion` or `outside`, and fails on `outside` | `.saen/story-scope.mjs`, run at the READY check |
+| Start every test suite at once on one computer | The broker queues each heavy run by class (`release`, `final`, `builder`, `nightly`) and gives it a share of CPUs and memory | `.saen/broker.mjs run` |
+| Take more than its share while another run waits | Live CPU limits: on Linux with user systemd, each run has its own limit, and a lower class gives CPU and memory back while a higher class waits; no run is stopped | the broker, unless `broker.caps` is `off` |
+| Share one test database or port range with another run | Named resources: `--needs <name>` lets one run hold a name at a time | `.saen/broker.mjs run --needs` |
+| Change Docker under a running browser test | The quiet window: runs marked `--quiet docker` keep containers still, runs marked `--changes docker` wait for them, and the Docker events are recorded | `.saen/broker.mjs run --quiet` |
+
+The agent lock is a lock against mistakes, not a security boundary. Keep branch protection, CI and your own merge.
+
+## The flow in detail
+
+```mermaid
+flowchart TD
+    A["Idea"] --> B["Research<br/>agents read, the coordinator decides"]
+    B --> C["Brief"]
+    C --> D{{"Owner approves the brief"}}
+    D --> E["Stories and batch plan"]
+    E --> F{{"Owner approves the plan"}}
+    F --> G["Parallel builders<br/>one worktree each"]
+    G --> H["READY check<br/>evidence, scope, one key test"]
+    H -->|"not ready"| G
+    H --> I["Batch merge, then fast checks"]
+    I -->|"next batch"| G
+    I --> J["Final-commit checks<br/>the full chain when a shared file changed"]
+    J --> K["Two-stage final review<br/>find, then disprove"]
+    K --> L["One pull request"]
+    L --> M{{"The owner merges"}}
+    M --> N["Release"]
+    classDef owner fill:#fff3cd,stroke:#8a6d00,color:#000
+    class D,F,M owner
+```
+
+The yellow steps are the owner's. The full chain of checks also runs once at each release.
+[How sl-kit works (interactive flow)](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW) walks through every step,
+the model used at each stage and the loops.
+
 ## Add it to a repo
 
 You need Node 22.12 or later and a git repo.
@@ -468,3 +542,11 @@ every agent run (`docs/WORKFLOW.md` describes it), and, for each `--session <tra
 session transcript: numbers and model names only, read on your own computer. Claude Code does not document that file's
 format, so the read is best effort and says when it could not recognise a file. It sends nothing; only with
 `--ci-branch` does it run `gh`, for GET requests.
+
+## Other files
+
+- [How sl-kit works (interactive flow)](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW): every step, from idea to release.
+- [CHANGELOG.md](../CHANGELOG.md): what changed in each version.
+- [CONTRIBUTING.md](../CONTRIBUTING.md) and the [code of conduct](../CODE_OF_CONDUCT.md): pull requests are welcome.
+- [SECURITY.md](../SECURITY.md): how to report a security problem.
+- [LICENSE](../LICENSE): MIT.

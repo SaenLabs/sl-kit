@@ -1,0 +1,42 @@
+name: Kit suggestion from an adopter
+description: A change to a kit rule or file, based on using the kit in your own repo
+labels: [from-adopter]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Describe the kit, not your repo. Give counts and times, never code, paths or names.
+  - type: input
+    id: kit-file-or-rule
+    attributes:
+      label: Kit file or rule
+      description: The file under `kit/`, or the rule, that the suggestion is about.
+      placeholder: "kit/core/docs/workflow/build.md, the READY check"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What went wrong or cost time when you followed the rule or file.
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-change
+    attributes:
+      label: Proposed change
+      description: What the kit file or rule should say or do instead.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence, as numbers only
+      description: Counts, minutes or percentages, for example "4 of 12 stories sent back at the READY check". No quotes from code, logs or documents.
+  - type: checkboxes
+    id: private-check
+    attributes:
+      label: Public safety
+      options:
+        - label: This contains no code, paths, names or details from a private repo
+          required: true
