@@ -58,7 +58,7 @@ flowchart TD
 ```
 
 The yellow steps are the owner's. The full chain of checks also runs once at each release.
-[How sl-kit works (interactive flow)](https://claude.ai/artifact/TeDiEkDE74STwWxdbLgAw3) walks through every step,
+[How sl-kit works (interactive flow)](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW) walks through every step,
 the model used at each stage and the loops.
 
 ## What it stops
@@ -136,9 +136,13 @@ Take only the layers you want. Each layer's files are the same in every repo tha
 
 ## More
 
-- [How sl-kit works (interactive flow)](https://claude.ai/artifact/TeDiEkDE74STwWxdbLgAw3): every step, from idea to release.
+- [How sl-kit works (interactive flow)](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW): every step, from idea to release.
 - [docs/reference.md](docs/reference.md): the full setup, the settings, the guard, the switches and the release report.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md): pull requests are welcome.
 - [SECURITY.md](SECURITY.md): how to report a security problem.
 - [LICENSE](LICENSE): MIT.
+
+## Support
+
+sl-kit is free and MIT-licensed. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/ravish049).
