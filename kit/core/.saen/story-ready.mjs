@@ -6,7 +6,7 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and opt-in.mjs's openRepo only, and it changes nothing.
 //
-//   node .saen/story-ready.mjs --story <story file> [--base <ref>]
+//   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]
 //   node .saen/story-ready.mjs open-questions --epic <epic folder>
 //
 // The first prints one line per finding, in the order of the items, then nothing else; or, when there is none,
@@ -41,6 +41,12 @@
 //
 // --base <ref> is read and checked for its shape (a branch, tag or commit name); this check does not use it.
 //
+// APPROVALS (kit 1.8.1), for repos without the guard layer. After the lines above it prints approvals.mjs's verdict
+// for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
+// off; `approvals: approved` (or `exempt <date>`, `bug lane`); or the `approvals: <record>: <state>`
+// lines and the `story-ready: epic <folder> is not approved for building. ...` line, and the exit code is 1. Without
+// --transcript the owner's words are not checked, and one line says so.
+//
 // OPEN QUESTIONS. `open-questions --epic <folder>` reads the story files `<folder>/stories/STORY-<x>.<y>*.md` and the
 // epic's `<folder>/BATCHES.md`; it needs no repo, and the folder may be anywhere. In each story, the sections
 // `## Issues` and `## Open questions` hold rows: a table row (its status is the cell under the `Status` heading, or the
@@ -62,9 +68,10 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
+import { gate, verdictLines } from './approvals.mjs'
 
 const NAME = 'story-ready'
-const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
+const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
 const MAX_STORY = 1024 * 1024
 const LABEL_LENGTH = 60
 const QUESTION_LENGTH = 200
@@ -297,13 +304,13 @@ export function openQuestions(folder) {
  */
 function parse(args) {
   if (args[0] === 'open-questions') return args.length === 3 && args[1] === '--epic' && args[2] !== '' && !args[2].includes('\0') ? { epic: args[2] } : null
-  const found = { story: null, base: null }
+  const found = { story: null, base: null, transcript: null }
   for (let i = 0; i < args.length; i += 2) {
-    const key = { '--story': 'story', '--base': 'base' }[args[i]]
+    const key = { '--story': 'story', '--base': 'base', '--transcript': 'transcript' }[args[i]]
     if (key === undefined || found[key] !== null || i + 1 >= args.length || typeof args[i + 1] !== 'string') return null
     found[key] = args[i + 1]
   }
-  if (found.story === null || found.story === '') return null
+  if (found.story === null || found.story === '' || found.transcript === '' || found.transcript?.includes('\0')) return null
   if (found.base !== null && (!BASE.test(found.base) || found.base.startsWith('-'))) return null
   return found
 }
@@ -331,12 +338,21 @@ function check(system, asked) {
       if (!isUnder(root, path)) findings.push(`${NAME}: missing: ${show(path)} (${label})`)
     }
   }
-  if (findings.length === 0) {
-    system.out(`${NAME}: ready (${counted} items)\n`)
-    return 0
-  }
+  const approved = approvals(system, asked, root)
+  if (findings.length === 0) system.out(`${NAME}: ready (${counted} items)\n`)
   for (const line of findings) system.out(`${line}\n`)
-  return 1
+  for (const line of approved.lines) system.out(`${line}\n`)
+  return findings.length === 0 && approved.allowed ? 0 : 1
+}
+
+/** approvals.mjs's verdict for the story's epic, as lines (APPROVALS above); none when the gate is off. */
+function approvals(system, asked, root) {
+  const id = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/.exec(basename(asked.story))?.[1] ?? null
+  const words = asked.transcript !== null
+  const transcriptPath = words ? resolve(system.cwd(), asked.transcript) : null
+  const result = gate({ repo: root, story: id, transcriptPath, words })
+  if (result.allowed && result.why === 'off') return { allowed: true, lines: [] }
+  return { allowed: result.allowed, lines: verdictLines(result, NAME, words) }
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */

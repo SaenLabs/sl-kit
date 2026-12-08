@@ -598,3 +598,52 @@ describe('story 106.21, DW-3: story-ready.mjs open-questions --epic <folder>', (
     expect(mod.openQuestions(epic({ '9.1': 'none' }))).toEqual({ code: 0, lines: NONE })
   })
 })
+
+// ── story 107.1, DW-8: the approvals lines ───────────────────────────────────
+
+describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
+  const S1 = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const STORY = ['# Story 9.1: a story', '', '## Screens and flow', '', 'No UI', '', '## Done When', '', '- [x] **DW-1** a thing', '      - → `docs/e.md`', ''].join('\n')
+  const README = ['# Epic 9', '', '## Approvals', '', '- **Plan approved**: 2026-12-08, the owner: "approve the nine plan"', '- **UI approved**: not needed: no screens', '- **Ready to implement**: 2026-12-08, the owner: "approve the nine plan"', ''].join('\n')
+  /** A repo whose epic 9 folder and settings are committed on main, the epic's first commit on `date`. */
+  function epicLab(readme, settings = { approvals: { since: '2026-12-01' } }, date = '2026-12-05T12:00:00Z') {
+    const made = lab({ ...FILES, '.saen/process.json': JSON.stringify(settings), 'docs/epics/9-nine/README.md': readme, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md': STORY })
+    const amend = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '--no-edit', '--date', date]
+    const r = spawnSync('git', amend, { cwd: made.repo, encoding: 'utf8', env: { ...ENV, GIT_CONFIG_NOSYSTEM: '1', GIT_COMMITTER_DATE: date } })
+    if (r.status !== 0) throw new Error(r.stderr)
+    return { ...made, story: join(made.repo, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md') }
+  }
+  const run = (made, extra = []) => runScript(made.repo, ['--story', made.story, ...extra])
+  const WORDS = "approvals: the owner's words were not checked (no --transcript)"
+
+  it('not approved: the approvals lines after the ready line, exit 1', () => {
+    const r = run(epicLab('# Epic 9\n'))
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual([
+      'story-ready: ready (1 items)',
+      WORDS,
+      'approvals: Plan approved: missing',
+      'approvals: UI approved: missing',
+      'approvals: Ready to implement: missing',
+      'story-ready: epic 9-nine is not approved for building. Show the owner the plan page with the one question "Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/9-nine/README.md (docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged.',
+    ])
+  })
+  it('approved records with no --transcript: exit 0, and one line says the words were not checked', () => {
+    expect(run(epicLab(README))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, 'approvals: approved'] })
+  })
+  it('with --transcript the words are checked', () => {
+    const made = epicLab(README)
+    const log = join(made.dir, `${S1}.jsonl`)
+    const line = (text) => `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-12-08T10:00:00Z', message: { content: text } })}\n`
+    writeFileSync(log, line('approve the nine plan'))
+    expect(run(made, ['--transcript', log])).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', 'approvals: approved'] })
+    writeFileSync(log, line('something else'))
+    const r = run(made, ['--transcript', log])
+    expect(r.status).toBe(1)
+    expect(r.lines[1]).toBe(`approvals: Plan approved: words not found in an owner message of session ${S1}`)
+  })
+  it('exempt, or off: exit 0; off prints nothing more', () => {
+    expect(run(epicLab('# Epic 9\n', undefined, '2026-11-01T12:00:00Z'))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, 'approvals: exempt 2026-11-01'] })
+    expect(run(epicLab('# Epic 9\n', {}))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+  })
+})
