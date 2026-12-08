@@ -19,7 +19,8 @@
  * (the command's leading assignment, else the hook's) is good and logged. The refusal is one fixed line built from the
  * entry, never from the command. The settings, the lease and the log are read by the kit's require-lease.mjs beside
  * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
- * applies. git is read only when the text holds a pattern's first word (the settings file on disk names them).
+ * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
+ * once per new commit, never per call.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024

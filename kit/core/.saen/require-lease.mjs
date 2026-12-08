@@ -23,10 +23,17 @@
 // command. `repo` is the repo id (broker-log.mjs repoOf), or null outside a repo. 106.17's drift check counts them.
 //
 // FOR command-guard.mjs. Importing this file runs nothing; the system argument of each function is for tests.
-//   brokerTable(holds, system)   a promise of HEAD's broker.commands as [{ text, words, names }] (names as flagsOf
-//                                takes them), or null: null unless the settings file on disk names a pattern whose
-//                                first word `holds(word)` (lower case, no *) finds in the command, so that git is read
-//                                only then; null when HEAD's settings are in error or its table is empty
+//   brokerTable(holds, system)   a promise of the broker.commands table as [{ text, words, names }] (names as flagsOf
+//                                takes them), or null when none of its first words is one `holds(word)` (lower case,
+//                                no *) finds in the command. The table is the union (R50) of HEAD's and the working
+//                                tree's, so an uncommitted edit adds entries but never takes one away. HEAD's commit
+//                                id is read from git's files (.git, a folder or a linked worktree's file; HEAD; the
+//                                ref's file or packed-refs), with no process; HEAD's table is kept in
+//                                <stateDir>/guard-cache/<commit>.json (0600, `{ "commands": [...] }`; settings in
+//                                error count as no table and are not kept), so git runs once per new commit. When the commit id or its
+//                                table cannot be read, the working tree's table alone is used, and nothing is said.
+//                                The working tree's table counts only when every entry is well shaped (opt-in.mjs's
+//                                broker.commands rule); otherwise it is none
 //   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) names a live lease of this user
 //                                holding every name
 //   overrideReason(value)        the reason when value is 3 to 200 printable characters, else null
@@ -34,7 +41,7 @@
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
@@ -45,6 +52,11 @@ const NAME_SHAPE = /^[a-z0-9-]{1,32}$/
 const MAX_NAMES = 8
 const MAX_SETTINGS_BYTES = 1024 * 1024
 const LOG = 'guard-overrides.jsonl'
+const CACHE = 'guard-cache'
+const COMMIT = /^([0-9a-f]{40}|[0-9a-f]{64})$/
+const REF = /^refs\/(?!.*\.\.)[A-Za-z0-9._/-]+$/
+const ENTRY_KEYS = ['pattern', 'needs', 'quiet', 'changes']
+const PATTERN = /^[A-Za-z0-9@%+=:,./_-]{1,64}\*?( [A-Za-z0-9@%+=:,./_-]{1,64}\*?){0,7}$/
 /** Printable: no control, format or unassigned character, and no line or paragraph separator. */
 const REASON = /^[^\p{C}\p{Zl}\p{Zp}]{3,200}$/u
 
@@ -76,7 +88,18 @@ export const SYSTEM = Object.freeze({
     const path = join(top, '.saen', 'process.json')
     return statSync(path).size > MAX_SETTINGS_BYTES ? null : readFileSync(path, 'utf8')
   },
-  headSettings: async (top) => (await kit('./opt-in.mjs')).readCommitSettings('HEAD', top),
+  /** HEAD's commit id, from git's own files (no process), or null. */
+  headCommit: (top) => headCommit(top),
+  commitSettings: async (commit, top) => (await kit('./opt-in.mjs')).readCommitSettings(commit, top),
+  /** The cached table of a commit (its text), or null. */
+  readCache: async (commit) => {
+    const ledger = await kit('./run-ledger.mjs')
+    return ledger.openState().read(`${CACHE}/${commit}.json`)?.toString() ?? null
+  },
+  writeCache: async (commit, text) => {
+    const ledger = await kit('./run-ledger.mjs')
+    ledger.saveOnce(ledger.openState(), `${CACHE}/${commit}.json`, text)
+  },
   grantOf: async (id) => (await kit('./broker.mjs')).grantOf(id),
   missing: async (id, names) => (await kit('./broker-names.mjs')).outerMissing(id, names),
   repo: async (cwd) => (await kit('./broker-log.mjs')).repoOf(cwd).repo ?? null,
@@ -114,23 +137,68 @@ export function overrideReason(value) {
 
 // ── for command-guard.mjs ────────────────────────────────────────────────────
 
-/** The first word of each pattern of a settings text, in lower case and without its *; [] when it cannot be read. */
-function firstWords(text) {
-  const commands = attempt(() => JSON.parse(text)?.broker?.commands)
-  if (!Array.isArray(commands)) return []
-  return commands.flatMap((entry) => (typeof entry?.pattern === 'string' ? [entry.pattern.split(' ')[0].replace(/\*$/, '').toLowerCase()] : []))
+/** A file's text, or null. */
+const textOf = (path) => attempt(() => readFileSync(path, 'utf8'))
+
+/** HEAD's commit id from git's files: .git (a folder, or a file naming one), HEAD, then the ref's file or packed-refs. */
+export function headCommit(top) {
+  const dotGit = join(top, '.git')
+  const gitDir = attempt(() => statSync(dotGit).isDirectory()) ? dotGit : /^gitdir: (.+)$/m.exec(textOf(dotGit) ?? '')?.[1]
+  if (!gitDir) return null
+  const own = resolve(top, gitDir)
+  const common = textOf(join(own, 'commondir'))
+  const shared = common === null ? own : resolve(own, common.trim())
+  const head = (textOf(join(own, 'HEAD')) ?? '').trim()
+  if (COMMIT.test(head)) return head
+  const ref = /^ref: (\S+)$/.exec(head)?.[1]
+  if (!ref || !REF.test(ref)) return null
+  for (const dir of [own, shared]) {
+    const loose = (textOf(join(dir, ref)) ?? '').trim()
+    if (COMMIT.test(loose)) return loose
+  }
+  for (const row of (textOf(join(shared, 'packed-refs')) ?? '').split('\n')) {
+    const [id, name] = row.trim().split(' ')
+    if (name === ref && COMMIT.test(id)) return id
+  }
+  return null
 }
 
-/** HEAD's broker.commands, or null. See the top of this file. */
+/** The entries of a broker.commands value when every one is well shaped, else []. */
+function entriesOf(commands) {
+  if (!Array.isArray(commands) || commands.length > 64) return []
+  const good = (entry) =>
+    entry !== null && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.pattern === 'string' && PATTERN.test(entry.pattern) &&
+    Object.keys(entry).every((key) => ENTRY_KEYS.includes(key)) &&
+    KINDS.every((kind) => entry[kind] === undefined || listOf(entry[kind]).every((name) => NAME_SHAPE.test(name)))
+  return commands.every(good) ? commands : []
+}
+const entryOf = (entry) => ({ text: entry.pattern, words: entry.pattern.split(' '), names: namesOf(entry) })
+
+/** HEAD's table: from the cache, else read once and cached; null when it cannot be read. */
+async function headTable(commit, top, system) {
+  const cached = await system.readCache(commit).catch(() => null)
+  const kept = cached === null ? undefined : attempt(() => JSON.parse(cached)?.commands)
+  if (Array.isArray(kept)) return entriesOf(kept)
+  const read = await system.commitSettings(commit, top).catch(() => null)
+  if (read === null || typeof read.ok !== 'boolean') return null
+  if (!read.ok) return [] // in error: not cached, so a fixed git or file is read again
+  const commands = entriesOf(read.settings?.broker?.commands)
+  await system.writeCache(commit, JSON.stringify({ commands })).catch(() => {})
+  return commands
+}
+
+/** The broker.commands table, or null. See the top of this file. */
 export async function brokerTable(holds, system = SYSTEM) {
   const top = attempt(() => system.top(system.cwd()))
   if (top === null) return null
-  const near = firstWords(attempt(() => system.settingsText(top)))
-  if (!near.some((word) => word !== '' && holds(word))) return null
-  const read = await system.headSettings(top).catch(() => null)
-  const commands = read?.ok === true ? read.settings?.broker?.commands : null
-  if (!Array.isArray(commands) || commands.length === 0) return null
-  const table = commands.map((entry) => ({ text: entry.pattern, words: entry.pattern.split(' '), names: namesOf(entry) }))
+  const near = entriesOf(attempt(() => JSON.parse(system.settingsText(top))?.broker?.commands))
+  const commit = attempt(() => system.headCommit(top))
+  const head = commit === null ? null : await headTable(commit, top, system)
+  const seen = new Set()
+  const table = [...(head ?? []), ...near].map(entryOf).filter((entry) => {
+    const key = JSON.stringify([entry.text, entry.names])
+    return !seen.has(key) && seen.add(key)
+  })
   return table.some((entry) => holds(entry.words[0].replace(/\*$/, '').toLowerCase())) ? table : null
 }
 
