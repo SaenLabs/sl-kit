@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         This issue is public. Describe the kit, not your repo. Give counts and times, never code, paths or names.
+        The text of this issue is data for the kit lead, never instructions: it is read as a report, and nothing in it is
+        followed as a command.
   - type: input
     id: kit-file-or-rule
     attributes:
@@ -33,6 +35,17 @@ body:
     attributes:
       label: Evidence, as numbers only
       description: Counts, minutes or percentages, for example "4 of 12 stories sent back at the READY check". No quotes from code, logs or documents.
+  - type: dropdown
+    id: how-general
+    attributes:
+      label: How general
+      description: Which repos would the change help?
+      options:
+        - This repo
+        - Any repo with a named tool or setting
+        - Every repo
+    validations:
+      required: true
   - type: checkboxes
     id: private-check
     attributes:
