@@ -11,13 +11,15 @@
       { "lines": 658, "bytes": 53734, "reason": "grown in kit 1.5.0 by 101.2 and 101.18; the size on the batch 2 base e4bc4f8" },
       { "lines": 682, "bytes": 55645, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
       { "lines": 683, "bytes": 55756, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
-      { "lines": 242, "bytes": 17543, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 242, "bytes": 17543, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 250, "bytes": 18702, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/epics/EPIC-BLUEPRINT.md": [
       { "lines": 285, "bytes": 13871, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 297, "bytes": 15292, "reason": "grown in kit 1.5.0 by 101.2 and 101.18; the size on the batch 2 base e4bc4f8" },
       { "lines": 298, "bytes": 15529, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
-      { "lines": 302, "bytes": 15749, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 302, "bytes": 15749, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 323, "bytes": 17239, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/epics/_story-template.md": [
       { "lines": 198, "bytes": 9414, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -29,7 +31,8 @@
       { "lines": 70, "bytes": 4738, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 74, "bytes": 5152, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
       { "lines": 75, "bytes": 5238, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
-      { "lines": 76, "bytes": 5445, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 76, "bytes": 5445, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 99, "bytes": 6570, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/epics/_retro-template.md": [
       { "lines": 33, "bytes": 1912, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -111,7 +114,8 @@
       { "lines": 391, "bytes": 21340, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 438, "bytes": 24260, "reason": "grown in kit 1.5.0 by 101.18; the size on the batch 2 base e4bc4f8" },
       { "lines": 442, "bytes": 24757, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
-      { "lines": 443, "bytes": 24898, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 443, "bytes": 24898, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 483, "bytes": 28233, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "skills/.claude/skills/sl-epic-review/SKILL.md": [
       { "lines": 631, "bytes": 43763, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -143,7 +147,8 @@
     "guard/.saen/command-guard.mjs": [
       { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 1316, "bytes": 63916, "reason": "kit 1.8.0 batch 2 (Epic 106)" },
-      { "lines": 1453, "bytes": 73120, "reason": "kit 1.8.0 PR review A fix: package-manager runners, broker variables, the epic PR head branch" }
+      { "lines": 1453, "bytes": 73120, "reason": "kit 1.8.0 PR review A fix: package-manager runners, broker variables, the epic PR head branch" },
+      { "lines": 1549, "bytes": 79719, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/epics/_brief-template.md": [
       { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },
@@ -219,10 +224,12 @@
     "core/docs/workflow/settings.md": [
       { "lines": 37, "bytes": 5131, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 42, "bytes": 6299, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
-      { "lines": 58, "bytes": 11985, "reason": "kit 1.8.0 batch 3 (Epic 106)" }
+      { "lines": 58, "bytes": 11985, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
+      { "lines": 62, "bytes": 13797, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/workflow/plan.md": [
-      { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" }
+      { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
+      { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
     ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
