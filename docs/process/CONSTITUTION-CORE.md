@@ -162,8 +162,8 @@ Committed `.env` files leak secrets.
 
 **Verification**:
 - The repo's git hooks and its CI workflow gates.
-- `commands.verifyCommit` before a commit, the lean checks before a PR, and `commands.verifyPr` once per release, as
-  `docs/WORKFLOW.md` §§ 2 to 4 describe; the quality floor (`docs/process/RULES.md`, "The quality floor").
+- `commands.verifyCommit` before a commit, one light check per batch merge, and before the PR the fail-before run and
+  one full run (`commands.verifyPr`) on the final commit, as `docs/WORKFLOW.md`, "Check order", describes; the quality floor (`docs/process/RULES.md`, "The quality floor").
 
 **Banned bypasses**:
 - `git commit --no-verify` / `git push --no-verify`, `HUSKY=0` or `SKIP_*` without the owner's explicit request. Fix

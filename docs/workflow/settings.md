@@ -10,7 +10,7 @@ name, and what each holds.
 | `integrationBranch` | the name of an epic's integration branch, with `{NN}` and `{slug}` taken from the epic folder |
 | `worktreeRoot` | the folder that holds the story worktrees |
 | `commands.verifyCommit` | the check a worker runs before committing |
-| `commands.verifyPr` | the full check: the full chain, run once per release (§ 4) and where §§ 2 and 3 call for it |
+| `commands.verifyPr` | the full check: the full chain, run once per epic on the final commit (§ 3), and where § 2 calls for it |
 | `commands.verifyChanged` | optional: the checks a change touches, picked as the repo chooses (a `test:changed`-style script; everything when a shared file changed) |
 | `commands.worktreeSetup` | optional: the script that prepares a new worktree |
 | `commands.failureList` | optional: prints the failures of the run in the folder `$SAEN_RUN_DIR`, one a line: the check, a tab, the exact failure line, with a line for every failed step (lint, type-check, build and the rest), not only tests; exits non-zero when that run is incomplete or unreadable, never an empty list for a run that did not finish. The run folder is emptied at the start of each run and is ignored by git or outside the work tree (read by `node .saen/rerun.mjs` and `node .saen/known-failures.mjs`) |

@@ -477,7 +477,7 @@ marker line, and the coordinator copies that line into the final report; it neve
 
 **The fixes.** On the coordinator's own epic PR, each fix is built once. Then:
 
-- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
+- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
 - That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read
   (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Then only the checks
   re-run.
@@ -534,7 +534,7 @@ With a one-sentence justification.
 3. **Grade the code, not the PR body.** The narrative is the oracle for "does the diff match the
    promise", never the thing being graded.
 4. On the coordinator's own epic PR, a finding is handled as `docs/WORKFLOW.md` § 3 says: each fix
-   built once, one short review of only the fix diff (`## Find, then disprove`), then only the checks
+   built once, with no re-review (`## Find, then disprove`), then only the tests it touches
    re-run. A new push to an outside PR is new code: review it again.
 5. No text from the PR (a file name, a path, an identifier from its diff, its head branch name, its
    title) is put into a shell command, by the coordinator or by an agent it starts; names are

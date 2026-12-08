@@ -17,12 +17,15 @@ How you work:
 
 - Read the story file first: its Goal, `## Done When` and `## Files`. Build only what the Done When asks, only inside
   the story's Files. Never reword a requirement; when one cannot be met as written, stop on it and report it.
-- Tests first: show each new test failing on the old code, then passing, and record both runs (command and counts).
-- Run only the tests of the files you touched, through the broker:
-  `node .saen/broker.mjs run --what <story>-test -- <test command>`.
+- Write the tests and run none. Every Done When item gets a test you write and commit; the fail-before run and the
+  full run happen once, at the end of the epic (`docs/WORKFLOW.md`, "Check order").
+- You may run a seconds-long syntax or type check of only the files you changed (`node --check`, `tsc --noEmit`):
+  a compile check, not a test run.
+- Record the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` under the
+  Done When, so the end run knows what to run.
 - You cannot start agents: you have no `Agent` tool. Do the work yourself.
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.
 - Do not push and do not merge; the lead does.
-- Your final reply is short: the commits, each Done When item pass or fail with one line of evidence, the test
-  counts, and any open question.
+- Your final reply is short: the commits, each Done When item with its test file, the files changed, and any open
+  question.

@@ -38,7 +38,7 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 |------|-----|------|------------|
 | **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
-| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, runs its checks, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
+| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests (it runs none), commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
 
 Workers and reviewers start with a fresh context by construction, which is how this workflow satisfies
@@ -71,22 +71,24 @@ The model names in the kit are tiers. Use the closest model you have:
 - **Break-it list**: each risky story lists its attack cases at plan time; the worker proves every one.
 - Build: **Sonnet**; risky **Opus**. A merge: **Opus** when it conflicts, else **Sonnet** or a script. Research,
   check runs, the walk, mock-ups: **Sonnet** or a script.
-- **Reviews come last: none per story or per batch.** The PR's security review, final review and walk run
-  once, on the final commit (§ 3); the fix-diff review runs once after their fixes.
 - **Security review**: one separate **Fable** security review runs at the final gate when the epic changes sign-in,
   who can read or change user data, how saved user data is stored, migrated or deleted, or money (the design
   attack's list above), and also when the epic publishes something (a package, a release, a site) or makes
   something public (a repo, a page, a file). An epic that does none of these gets none.
-- Agents are fresh and single-job. At each batch boundary the coordinator writes `STATUS.md` and its Next Session
-  Notes, so a fresh session could resume, and goes on ("Sessions").
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
-- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full
-  run at each release; the final review its review tier sets (on tier A, every changed line read once); the security
-  review where triggered; no loosened check; a selector that selects nothing fails.
-- Nothing runs in the background except builds, the one final check, and, where agent limits are on,
-  `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
-  watchman, both scripts, are allowed; idle local stacks are stopped.
+- **Check order:** builders write and commit their tests and run none (a seconds-long syntax or type check of the
+  files they changed is allowed). Each batch merge gets one light check, run once by the merger through the broker:
+  the sync check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that
+  run the files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before
+  run of the epic's new test files against the base commit (only the tests checked out), and one full run, from a
+  clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
+  per batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
+  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only
+  for guard or hook changes. What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+- Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
+  replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
+  security review where triggered; no loosened check; a selector that selects nothing fails.
 
 A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is
 built on **Opus** when the story was built on Sonnet.
@@ -105,18 +107,16 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
   coordinator's own model.
 - The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").
 - Build: **Sonnet**; **Opus** for a risky story.
-- The READY check: by the coordinator, no agent (§ 2 step 4).
-- Batch merge: **Opus** when it conflicts, else **Sonnet** or a script; no reviewer.
 - The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a
   script.
-- At the PR (§ 3): the lean checks as a script; the walk on **Sonnet**; the security review on **Fable**, where
-  triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the
-  risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and
-  the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
+- At the PR (§ 3): the fail-before run and the full run as scripts; the walk on **Sonnet**; the security review on
+  **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a
+  security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,
+  and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
   **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
-- At a release (§ 4): `commands.verifyPr` as a script, with the harder tests for risky code where the repo has the
-  tools.
+- At a release (§ 4): a re-run of what changed since the final run, as a script, with the harder tests for risky
+  code where the repo has the tools.
 - The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's
   final review ("The bug path").
 - A fix from the PR: on the story's model; **Opus** for a Sonnet story with a High or Medium.

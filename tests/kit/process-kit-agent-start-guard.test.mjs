@@ -296,6 +296,36 @@ describe('review A M9: builder starts named another way are refused for an epic 
   }, 120_000)
 })
 
+describe('review A M9 (R11): the Workflow and EnterWorktree tools reach the guard too', () => {
+  it('a workflow script or a worktree entry that names a story is refused for an epic not approved; approved, it passes', async () => {
+    const repo = lab()
+    const log = approvedLog(repo)
+    const flows = {
+      'builder in a script': { script: "await agent({ subagent_type: 'sl-builder', prompt: 'Build STORY-12.1.' })" },
+      'branch in an argument': { script: 'await agent({ prompt: args.p })', args: { p: 'Commit on story/12.1-a.' } },
+      'implement, nested': { script: 'run()', args: { steps: [{ text: 'Implement story 12.1 now.' }] } },
+    }
+    const entries = { 'worktree named for the story': { name: 'story-12.1' }, 'worktree path': { name: '../wt/12.1' } }
+    expect(await results(repo, flows, { transcript: log, tool: 'Workflow' })).toEqual(want(flows, 2, gateText(repo, log)))
+    expect(await results(repo, entries, { transcript: log, tool: 'EnterWorktree' })).toEqual(want(entries, 2, gateText(repo, log)))
+    const builderNoStory = { 'sl-builder, no story': { script: "await agent({ subagent_type: 'sl-builder', prompt: 'Build the next one.' })" } }
+    expect(await results(repo, builderNoStory, { transcript: log, tool: 'Workflow' })).toEqual(want(builderNoStory, 2, BUILDER))
+    const research = { research: { script: "await agent({ prompt: 'Summarise the hooks reference.' })" } }
+    expect(await results(repo, research, { transcript: log, tool: 'Workflow' })).toEqual(want(research, 0, ''))
+    expect(await results(repo, { plain: { name: 'scratch' } }, { transcript: log, tool: 'EnterWorktree' })).toEqual(want({ plain: 0 }, 0, ''))
+    writeFileSync(join(repo.root, `docs/epics/${FOLDER}/README.md`), R1)
+    expect(await results(repo, flows, { transcript: log, tool: 'Workflow' })).toEqual(want(flows, 0, ''))
+    expect(await results(repo, entries, { transcript: log, tool: 'EnterWorktree' })).toEqual(want(entries, 0, ''))
+  }, 120_000)
+  it('asStart reads every string at most 6 levels deep, and only EnterWorktree is a worktree start', () => {
+    expect(G.asStart('EnterWorktree', { name: 'x' })).toEqual({ prompt: 'x', description: '', isolation: 'worktree' })
+    expect(G.asStart('Workflow', { a: { b: ['STORY-12.1'] } })).toEqual({ prompt: 'STORY-12.1', description: '' })
+    expect(G.asStart('Workflow', { s: 'use kit:sl-builder' }).subagent_type).toBe('sl-builder')
+    expect(G.asStart('Workflow', { s: 'my-sl-builder-notes' }).subagent_type).toBeUndefined()
+    expect(G.asStart('Workflow', { a: { b: { c: { d: { e: { f: { g: 'deep' } } } } } } }).prompt).toBe('')
+  })
+})
+
 describe('review A M6: approvals.mjs missing while the kit lock lists it: the start is refused, not let through', () => {
   it('a builder start that names STORY-12.1', async () => {
     const repo = lab()

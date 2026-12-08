@@ -152,7 +152,7 @@ const PINS = [
   // DW-6: the changelog
   ['C1', F.CHANGELOG, 'log', 'The gate is on from its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`, the day of the repo\'s first sync at 1.8.1 or later. It is not off until `approvals.since` is set'],
   ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.'],
-  ['C3', F.CHANGELOG, 'log', '2. Add the two hook entries to the repo\'s `.claude/settings.json` (`docs/reference.md`, "The approvals gate"): `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task`, and `brief-warning.mjs` under `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.'],
+  ['C3', F.CHANGELOG, 'log', '2. Add the two hook entries to the repo\'s `.claude/settings.json` (`docs/reference.md`, "The approvals gate"): `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and `brief-warning.mjs` under `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.'],
   ['C4', F.CHANGELOG, 'log', '3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a builder or a commit.'],
 ]
 
@@ -259,7 +259,7 @@ function settingsProblems(settings, contract) {
 /** DW-5: the hook entries of the approvals gate, as JSON, and the session guard's text they are built on. */
 const GUARD = (script) => `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/${script}" || exit 0; exec node "$d/.saen/${script}"`
 const ENTRIES = {
-  PreToolUse: [{ matcher: 'Agent|Task', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.saen/agent-start-guard.mjs'], timeout: 10, onFailure: 'block' }] }],
+  PreToolUse: [{ matcher: 'Agent|Task|Workflow|EnterWorktree', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.saen/agent-start-guard.mjs'], timeout: 10, onFailure: 'block' }] }],
   PostToolUse: [{ matcher: 'Write|Edit|MultiEdit', hooks: [{ type: 'command', timeout: 10, command: GUARD('brief-warning.mjs') }] }],
 }
 /** The fenced blocks of a text: [{ lang, body }]. */
@@ -538,7 +538,7 @@ describe('docs/reference.md: the hook entries and the refusal line are the epic\
 
   it('fails on a copy with an entry changed or the refusal line reworded', () => {
     const reference = read(F.REFERENCE)
-    expect(hookProblems(reference.replace('"matcher": "Agent|Task"', '"matcher": "Agent"'))).not.toEqual([])
+    expect(hookProblems(reference.replace('"matcher": "Agent|Task|Workflow|EnterWorktree"', '"matcher": "Agent|Task"'))).not.toEqual([])
     expect(hookProblems(reference.replace('.saen/brief-warning.mjs\\" || exit 0', '.saen/brief-warning.mjs\\" || exit 1'))).not.toEqual([])
     expect(hookProblems(reference.replace('"timeout": 10, "onFailure": "block" }] }],\n"PostToolUse"', '"timeout": 10 }] }],\n"PostToolUse"'))).not.toEqual([])
     expect(refusalProblems(reference.replace('is not approved for building', 'is not approved for work'))).not.toEqual([])

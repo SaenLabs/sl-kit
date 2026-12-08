@@ -28,7 +28,8 @@ const PINNED = [
   'The find pass ends with the line [FIND-PASS] <head sha>.',
   'The disprove pass ends with the line [DISPROVE-PASS] <head sha>.',
   'No marker for the commit under review, no verdict: the report says review incomplete.',
-  'After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.',
+  // Changed by kit 1.8.1 R11 (the check order): the fixes are not reviewed again.
+  'After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.',
 ]
 
 /** The sentences the 1.5 rules replace: gone from the skill that held them (DW-3). */
@@ -258,12 +259,12 @@ describe('DW-3 as the story states it: the grep counts print 0', () => {
   })
 })
 
-describe('sl-epic-review keeps what it said about Phase B, and adds the fix diff', () => {
-  it('"Phase B is not re-run after fixes" is still there, each time followed by the fix-diff review', () => {
+describe('sl-epic-review keeps what it said about Phase B; the fixes get no review (kit 1.8.1 R11)', () => {
+  it('"Phase B is not re-run after fixes" is still there, each time followed by the no-review line', () => {
     const flat = collapse(skillText('sl-epic-review'))
     const at = [...flat.matchAll(/Phase B is not re-run after fixes/g)].map((m) => m.index)
     expect(at.length).toBeGreaterThanOrEqual(2)
-    for (const i of at) expect(flat.slice(i, i + 200), `at ${i}`).toContain('only the fix diff')
+    for (const i of at) expect(flat.slice(i, i + 200), `at ${i}`).toContain('the fixes get no review, only the tests they touch re-run')
   })
 })
 

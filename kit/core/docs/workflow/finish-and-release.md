@@ -12,10 +12,14 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 The final gate runs once, on the final commit of the finished integration branch, before anything is pushed and
 before the one PR:
 
-- the lean checks, once, on that exact commit: `commands.verifyCommit`, then `commands.verifyChanged` over the epic's
-  whole change from `main` where the repo sets it (else every test that reads a file the epic changed). The full
-  chain runs here too when the epic changed a shared file (§ 2 step 5) or when this commit is a release (§ 4);
-  otherwise it runs once per release.
+- the fail-before run, once: the epic's new test files, run against the base commit with only those tests checked
+  out (`git worktree add --detach <dir> <base>`, then `git checkout <final commit> -- <the new test files>` there).
+  Each new test must fail. A new test that passes on the base commit proves nothing: it is fixed or replaced in the
+  fix pass, never accepted;
+- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`. The
+  reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it;
+- the live-session gate, once per epic and only when the epic changed a guard or a hook: the changed hooks tried in a
+  real session (a refused command is refused, an allowed one passes), with the lines they print recorded;
 - one walk, on **Sonnet**: every screen the epic touched as one journey, each persona of § 1 rule 8, at desktop and
   phone width, with zero console errors and no sideways scrolling. An epic with no screens says so and names what
   stands in for the walk;
@@ -36,15 +40,28 @@ before the one PR:
   per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
+**What still guards quality** when builders run no tests:
+
+1. Every Done When item still has a test, written by the builder; a builder runs only a seconds-long syntax or type
+   check of the files it changed (`node --check`, `tsc --noEmit`), a compile check, not a test run.
+2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.
+3. The full run is from a clean build, with no build output or cache.
+4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard,
+   a kit script other scripts load) re-runs the full suite, not only the touched tests.
+5. The reviews are unchanged: the security review where its trigger holds or a guard changed, and the final review.
+   Their findings are fixed with tests.
+6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never
+   skipped, and a test is never weakened.
+
 On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the
-shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage and the
-fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.
+shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage runs
+on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.
 
 An open question that one story leaves to another fails the gate until it is ruled:
 `node .saen/story-ready.mjs open-questions --epic <folder>` prints
 `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.
 
-The final gate's heavy runs (the full chain where it runs here, the early run) start as
+The final gate's heavy runs (the fail-before run, the full run) start as
 `node .saen/broker.mjs run --class final --what <label> -- <command>`, and `full-check.mjs` takes its own `final` lease.
 Shards and workers are sized from the grant (`{cpus}`, `SAEN_CPUS`).
 
@@ -57,20 +74,14 @@ Every finding is fixed, accepted in writing, or (a Low, at the final gate) moved
 `STATUS.md`. A failure found here goes back to the story that caused it. A High, a Medium, or a Low that can lose
 data blocks the PR until it is fixed or the owner accepts it in writing.
 
-**A red full run, known failures, the early run** (the coordinator's steps; the worker rules do not carry them):
+**A red full run, known failures** (the coordinator's steps; the worker rules do not carry them):
 
-- **Start the full run early:** where the full chain runs at this gate (a shared file changed, or the final commit is
-  a release), when most stories have merged, run it on a detached worktree of that commit; merges then never disturb
-  it. It is an extra run: the run on the final commit is still the one that counts (the local gate's pass record
-  needs it). The stories merged after it get a re-run on the final head,
-  `node .saen/rerun.mjs --run <dir> --since <the early run's commit>`; when the early run was green, its failure list
-  is empty, so that re-run needs `--allow-empty`.
 - **Before a browser failure is called new,** read the Docker events recorded for that run: `node .saen/broker.mjs
   status` lists them while the run lives, and `<stateDir>/quiet/<lease id>.jsonl` keeps them. A failure that a recorded
   network or container event caused is labelled with that event, not counted as new.
 - **After a red full run:** fix, commit, then run `node .saen/rerun.mjs --run <dir> --since <commit>` once: it runs the
   checks that failed and the checks the fix touches. Re-running only what failed misses what the fix broke. The full
-  chain runs again only on the release commit, or when the fix touches a shared file (`FULL`).
+  chain runs again only when the fix touches a shared file (`FULL`).
 - **A failure not fixed the same day** gets a register entry (`.saen/known-failures.json`) with the exact failure line,
   the ruling, who ruled (`by`) and the story that fixes it. Only the owner or the coordinator adds an entry, and only
   the owner rules one `accepted`; a builder never adds one. The code cannot check that `by` is the owner: the commit
@@ -92,11 +103,9 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   (on **Opus** for a Sonnet story). The fixer also runs every test that
   `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
   its result.
-- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes
-  are checked, not reviewed again. That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a
-  file the Fable find agent read. Then only the checks re-run:
-  `node .saen/rerun.mjs` runs what failed and what the fixes touch, and the full chain runs when a fix touches a
-  shared file or the commit is a release. Nothing else is re-reviewed or re-walked.
+- The fix pass re-runs only the tests it touches, with no re-review: `node .saen/rerun.mjs` runs what failed and what
+  the fixes touch, and the full suite when a fix touches a shared file (item 4 of "What still guards quality").
+  Nothing is re-reviewed or re-walked.
 - A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
   if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 
@@ -131,8 +140,8 @@ carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gat
 when its tier is below the script's. The lead may raise the tier and never lowers it; rule files are at least tier B; a
 Must finding of a tier-B review raises the PR to tier A once.
 
-Before a PR, the lean checks have passed on the PR head with a clean tree. The repo's hooks and CI run as usual; a
-failing check is fixed, never bypassed.
+Before a PR, the final gate's full run and the fix pass's re-runs have passed, with a clean tree. The repo's hooks
+and CI run as usual; a failing check is fixed, never bypassed.
 
 Where `optIn.localGate` is on: `node .saen/local-gate.mjs verify` runs on the release commit (§ 4), and a repo that
 keeps lean checks per epic lists its epic branches in `localGate.lightBranches`, so an epic branch's push runs
@@ -182,15 +191,15 @@ The owner tries it and says "merge". Only the owner merges to `main`.
 A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge
 to `main` treats each epic's final gate as its release.
 
-- **One full run.** `commands.verifyPr` runs once on the release commit, from a clean build: no build output or cache
-  from an earlier run. A fix after it re-runs only what failed or changed (`node .saen/rerun.mjs`); the full chain
-  runs again when a fix touches a shared file.
+- **One full run per epic.** The final gate's full run, on the final commit from a clean build, is the release run
+  when that commit is released. A later release or re-vendor re-runs only what changed since it
+  (`node .saen/rerun.mjs`), and the full suite only when a shared file changed.
 - **Harder tests for risky code.** In the same run, each risky story's changed code gets mutation tests and property
   tests, where the repo has the tools (`sl-quality`). They run once, here.
 - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night,
   inside `nightly.window`, and only while the computer's load per CPU is under `nightly.maxLoad`. A red nightly run
   gets a story or a register entry the next day.
-- **The release run does not wait either.** While `commands.verifyPr` runs on the release commit, the coordinator
+- **The release run does not wait either.** While a release run goes, the coordinator
   starts the reviews, the walk, the release notes and the adoption work that do not need its result (§ 2 step 8).
   The release run starts as `node .saen/broker.mjs run --class release --what <label> -- <command>`: class `release` is
   served before every other class, and lower classes give back CPU and memory while it waits.
