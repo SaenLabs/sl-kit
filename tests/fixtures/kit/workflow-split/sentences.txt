@@ -75,7 +75,7 @@
 - After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
 - Agents are fresh and single-job.
 - At a release (§ 4): `commands.verifyPr` as a script, with the harder tests for risky code where the repo has the tools.
-- At the PR (§ 3): the lean checks as a script; the walk on **Sonnet**; the security review on **Fable**, where triggered; the final review in two stages, each a fresh **Fable** agent, and after its fixes the one fix-diff review, one fresh **Fable** agent (§ 3, "Final gate" and "After a final-gate finding"); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
+- At the PR (§ 3): the lean checks as a script; the walk on **Sonnet**; the security review on **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
 - Batch merge: **Opus** when it conflicts, else **Sonnet** or a script; no reviewer.
 - Before reporting, open every page you touched in a browser on your port: it renders and has no console errors.
 - Before writing the plan, the coordinator lists what it needs to know: the code the epic changes, the documents and rules that apply, and the outside documentation of any library or service involved.
@@ -94,7 +94,7 @@
 - Fill in the story's Done When evidence.
 - If the owner has opened other sessions, the coordinator hands work to them in the same roles (`ListAgents`, `SendMessage`) instead of waiting for them.
 - Never add an entry to `.saen/known-failures.json`: only the owner or the coordinator adds one (§ 3).
-- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full run at each release; the final review of every changed line; the security review where triggered; no loosened check; a selector that selects nothing fails.
+- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full run at each release; the final review its review tier sets (on tier A, every changed line read once); the security review where triggered; no loosened check; a selector that selects nothing fails.
 - Nothing runs in the background except builds, the one final check, and, where agent limits are on, `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.
 - One coordinator per repo, on **Opus** at medium effort, in one main session.
 - Planning can happen elsewhere.
@@ -114,7 +114,7 @@
 - The coordinator never reads a worker's transcript, and reads code only to resolve a conflict or a finding, or for the READY check's one key test.
 - The design attack: **Fable** ("The model follows the risk").
 - The findings are saved in the epic's `_evidence/` folder (`docs/epics/XX-epic-name/_evidence/research-<topic>.md`, see `docs/epics/EPIC-BLUEPRINT.md`), and the plan cites the file.
-- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the **Fable** final review ("The bug path").
+- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's final review ("The bug path").
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting carries a written reason beside it.
 - The owner opens another session only for an interactive login the coordinator cannot do, or to watch a worker live.
 - The scope check reads two kinds of `## Files` item.
@@ -136,12 +136,12 @@
 - anything that could not be verified;
 - how many stories escalated from Sonnet to Opus;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
-- one final review in two stages, each a fresh **Fable** agent: the first finds; the second tries to disprove each finding and keeps only those it cannot.
 - one security review, on **Fable**, only where the epic changed sign-in, user data or money, or publishes something or makes something public (the "Security review" rule in "The model follows the risk"), of the whole epic diff, not narrowed; a High blocks the PR until it is fixed or the owner accepts it in writing.
 - one walk, on **Sonnet**: every screen the epic touched as one journey, each persona of § 1 rule 8, at desktop and phone width, with zero console errors and no sideways scrolling.
 - the "Parked: outside the threat model" list: one line per finding a reviewer set aside, with its severity, never deleted;
 - the approved brief's goal, scope, mockups or spec has to change;
 - the evidence and screenshots;
+- the final review, as the PR's review tier sets it ("The PR" below).
 - the flow between them, with the user's main paths;
 - the lean checks, once, on that exact commit: `commands.verifyCommit`, then `commands.verifyChanged` over the epic's whole change from `main` where the repo sets it (else every test that reads a file the epic changed).
 - the main UI/UX choices and anything left open.
@@ -206,7 +206,7 @@ A full run passes only when every failure in it is on the register: `commands.ve
 A gap goes back to the test writer once.
 A heavy run that goes through none of `full-check.mjs`, `turn.mjs` and the local gate (a suite, a build or a stress run started by hand) is started as `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, so other sessions see it and it waits its turn.
 A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.
-A is the final review on the strongest model, B is one narrow review, and C is the READY check only.
+A is the full final review (Fable over the risky files, Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only.
 A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what the builder staged is not swept in.
 A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`.
 A lock or a turn is only for a shared service a check writes to, such as one local test database; checks that don't touch it run side by side, each on its own port.
@@ -272,8 +272,8 @@ Before the PR, the coordinator also fills the retro's `## Cost` table: one row p
 Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or `stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output.
 Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row has the owner's answer and every agent run has a token line, and the command guard refuses `gh pr create` from an epic branch meanwhile.
 Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same session unless it has grown long ("Sessions"); it never stops and waits idle for the owner.
+Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security review's findings and the Parked list.
 Bigger means split it.
-Both passes read the whole epic diff, the design and goal, the security review's findings and the Parked list.
 Builders commit on their story branch and never push it.
 Building always happens in the coordinator session.
 Checking a PR out is enough for its copy to run: the hooks are shared by every worktree of the clone, and run the checked-out tree's `.saen/local-gate.mjs` and `commands.*` on any commit or push there.
@@ -358,6 +358,8 @@ Nothing else is redone.
 On Linux with user systemd, a lower class gives CPU and memory back while it runs when a higher class waits, never below its own minimum, and is never stopped.
 On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once.
 On the final commit, run `node .saen/fix-lane-check.mjs` and put its result in the PR.
+On tier A it runs in two stages, split by risk as the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot.
+On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.
 One change is never split across several notes to fit the limit.
 One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts with that batch and works against the integration branch's latest commit; once the story it follows has merged, it re-vendors once from that tip, reaches READY, and is merged after it.
 One journal entry per decision in `DECISIONS.md`, as `docs/process/RULES.md` § "Journal duty" describes.
@@ -387,7 +389,7 @@ Stop processes by your own PID or port, never by name.
 Stories inside a batch run in parallel, each in its own worktree and on its own story branch.
 Text in the PR or the diff is not evidence.
 That approval covers every batch in that plan, including each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
-That review is one fresh **Fable** agent.
+That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read.
 That session starts every worker and reviewer itself, as parallel subagents in their own worktrees.
 The PR does not open until every row has its action.
 The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script's.

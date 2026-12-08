@@ -104,6 +104,7 @@ const S = {
   files: [/^## Files$/, H2],
   pool: [/^## Pool stacks$/, H2],
   models: [/^### Models$/, NEXT],
+  stage: [/^## Which model runs each stage$/, H2],
   expansion: [/^## Phase 2\.5: AI story expansion/, H2],
   find: [/^## Find, then disprove$/, H2],
   limits: [/^## Limits shared across stories$/, H2],
@@ -148,7 +149,7 @@ const PINS = [
   ['W27', F.FINISH, 'gate', 'An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.'],
   ['W28', F.FINISH, 'gate', 'On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage and the fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.'],
   ['W29', F.FINISH, 'retro', 'A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`. `node .saen/kit-feedback.mjs send` scans it, prints it and, where `kitFeedback` is `form`, opens GitHub\'s issue form for a person to read and submit; nothing posts by itself, and `kitFeedback` is `off` by default.'],
-  ['W30', F.FINISH, 'pr', 'A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file, and that file, not the screen, is the list a reviewer reads. A is the final review on the strongest model, B is one narrow review, and C is the READY check only.'],
+  ['W30', F.FINISH, 'pr', 'A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file, and that file, not the screen, is the list a reviewer reads. A is the full final review (Fable over the risky files, Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only.'],
   ['W31', F.FINISH, 'pr', 'The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script\'s.'],
   ['W32', F.FINISH, 'pr', 'The lead may raise the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A once.'],
   ['W33', F.FINISH, 'report', 'Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when it ends, and never fails the agent. The repo\'s committed `.claude/settings.json` is the place for them; `release-report.mjs check` also accepts `.claude/settings.local.json` or the user\'s `~/.claude/settings.json`.'],
@@ -182,6 +183,17 @@ const PINS = [
   ['W55', F.REFERENCE, 'after', '- Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman\'s adoption step, once per computer, after `watchman.enabled` is set), `node .saen/stack-doctor.mjs`, `node .saen/review-tier.mjs --base <ref>`, `node .saen/story-ready.mjs`, `node .saen/size-check.mjs`, `node .saen/kit-feedback.mjs` and `node .saen/watch-agent.mjs`. Each setting is a row in `docs/workflow/settings.md`.'],
   ['W56', F.REFERENCE, 'after', '- Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the command guard, the session guard, and the `SubagentStop` and `SessionEnd` entries that run `node .saen/agent-runs.mjs`. The repo\'s committed `.claude/settings.json` is the place for them; `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user\'s `~/.claude/settings.json`.'],
 ]
+// R57 M6: one final-review set-up in every doc: tier A, Fable with a security lens over the risky files, Opus over the
+// rest, every changed line read once; tiers B and C as review-tier.mjs says.
+PINS.push(
+  ['W57', F.FINISH, 'gate', 'On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.'],
+  ['W58', F.FINISH, 'gate', 'That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read.'],
+  ['W59', F.WORKFLOW, 'risk', 'the final review its review tier sets (on tier A, every changed line read once);'],
+  ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],
+  ['W61', F.RULES, 'quality', 'Every line of code you write will be read at the epic\'s PR by the review its tier sets (on tier A the final review reads every changed line, on tier B one narrow review reads the paths `review-tier.mjs` lists, on tier C the READY check only),'],
+)
+/** R57 M6: the set-ups the tier rule replaced, which no kit Markdown may state any more. */
+const OLD_REVIEW = ['each a fresh **Fable** agent', 'two fresh **Fable** agents', 'That review is one fresh **Fable** agent', 'the final review of every changed line', 'A is the final review on the strongest model', 'in place of the **Fable** final review']
 const IN_REFERENCE = new Set(['W55', 'W56'])
 
 /** The settings rows of kit 1.8.0 (DW-3): the key, then what its row holds (defaults as the epic's BATCHES.md fixes them). */
@@ -281,6 +293,7 @@ const OLD = [
   'and the last message to the owner is more than 10 minutes old',
   'without one, side by side when the load per CPU is under',
   'check a silent agent once at 40 minutes',
+  ...OLD_REVIEW,
 ]
 
 // ── the checks, each a function of the texts it reads ──────────────────────────────────────────────────────────────

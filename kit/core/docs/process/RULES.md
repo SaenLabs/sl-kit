@@ -69,9 +69,11 @@ Never rewrite or delete an existing entry. Superseding a decision means adding a
 
 ## Code quality standard
 
-Every line of code you write will be read at the epic's PR by the final review, by a security review where the
-change touches sign-in, user data or money, or publishes something or makes it public (`docs/WORKFLOW.md` § 3), and
-by a human reviewer before merge. Write code as if it will be audited, because it will be.
+Every line of code you write will be read at the epic's PR by the review its tier sets (on tier A the final review
+reads every changed line, on tier B one narrow review reads the paths `review-tier.mjs` lists, on tier C the READY
+check only), by a security review where the change touches sign-in, user data or money, or publishes something or
+makes it public (`docs/WORKFLOW.md` § 3), and by a human reviewer before merge. Write code as if it will be audited,
+because it will be.
 
 - **No shortcuts**: every branch, every error path, every edge case handled correctly the first time.
 - **No "good enough"**: if a pattern exists in the codebase, follow it exactly.

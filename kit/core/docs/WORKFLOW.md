@@ -82,8 +82,8 @@ The model names in the kit are tiers. Use the closest model you have:
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full
-  run at each release; the final review of every changed line; the security review where triggered; no loosened
-  check; a selector that selects nothing fails.
+  run at each release; the final review its review tier sets (on tier A, every changed line read once); the security
+  review where triggered; no loosened check; a selector that selects nothing fails.
 - Nothing runs in the background except builds, the one final check, and, where agent limits are on,
   `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
   watchman, both scripts, are allowed; idle local stacks are stopped.
@@ -111,12 +111,13 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a
   script.
 - At the PR (§ 3): the lean checks as a script; the walk on **Sonnet**; the security review on **Fable**, where
-  triggered; the final review in two stages, each a fresh **Fable** agent, and after its fixes the one fix-diff
-  review, one fresh **Fable** agent (§ 3, "Final gate" and "After a final-gate finding"); `/sl-final-PR-check`'s
-  per-file reviewers, on **Opus**, only when the owner asks.
+  triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the
+  risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and
+  the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
+  **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
 - At a release (§ 4): `commands.verifyPr` as a script, with the harder tests for risky code where the repo has the
   tools.
-- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the **Fable**
+- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's
   final review ("The bug path").
 - A fix from the PR: on the story's model; **Opus** for a Sonnet story with a High or Medium.
 

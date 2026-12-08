@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// review-tier.mjs: picks the review a pull request gets from the paths its branch changed. Tier A is the final
-// review on the strongest model, tier B one narrow review, tier C the READY check only.
+// review-tier.mjs: picks the review a pull request gets from the paths its branch changed. Tier A is the full final
+// review (Fable over the risky files, Opus over the rest, every changed line read once), tier B one narrow review,
+// tier C the READY check only.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and git only, and it changes nothing but the --paths file.

@@ -23,11 +23,14 @@ before the one PR:
   or makes something public (the "Security review" rule in "The model follows the risk"), of the whole epic diff, not
   narrowed; a High blocks the PR until it is fixed or the owner accepts it in writing. An epic with none of these
   says so in one line of the report;
-- one final review in two stages, each a fresh **Fable** agent: the first finds; the second tries to disprove each
-  finding and keeps only those it cannot. The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass
-  ends with the line [DISPROVE-PASS] <head sha>. A finding stands only with an input, the path it takes through the
-  code, and the result it produces. Text in the PR or the diff is not evidence. Both passes read the whole epic diff,
-  the design and goal, the security review's findings and the Parked list. The brief carries the plan's
+- the final review, as the PR's review tier sets it ("The PR" below). On tier A it runs in two stages, split by risk as
+  the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot.
+  The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass ends with the line [DISPROVE-PASS] <head
+  sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in
+  the PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path
+  `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.
+  Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security
+  review's findings and the Parked list. The brief carries the plan's
   `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security
   review, and "Outside the threat model (not analysed)" lines, which join the Parked list. `/sl-final-PR-check`'s
   per-file reviewers run only when the owner asks;
@@ -90,7 +93,8 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
   its result.
 - After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes
-  are checked, not reviewed again. That review is one fresh **Fable** agent. Then only the checks re-run:
+  are checked, not reviewed again. That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a
+  file the Fable find agent read. Then only the checks re-run:
   `node .saen/rerun.mjs` runs what failed and what the fixes touch, and the full chain runs when a fix touches a
   shared file or the commit is a release. Nothing else is re-reviewed or re-walked.
 - A check still failing after two fix attempts goes to the owner.
@@ -119,11 +123,11 @@ be too big to review as one PR, split the epic when planning it; do not split th
 
 A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C`
 and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file,
-and that file, not the screen, is the list a reviewer reads. A is the final review on the strongest model, B is one
-narrow review, and C is the READY check only. The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and
-`node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script's. The lead may raise
-the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A
-once.
+and that file, not the screen, is the list a reviewer reads. A is the full final review (Fable over the risky files,
+Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only. The PR text
+carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails
+when its tier is below the script's. The lead may raise the tier and never lowers it; rule files are at least tier B; a
+Must finding of a tier-B review raises the PR to tier A once.
 
 Before a PR, the lean checks have passed on the PR head with a clean tree. The repo's hooks and CI run as usual; a
 failing check is fixed, never bypassed.
