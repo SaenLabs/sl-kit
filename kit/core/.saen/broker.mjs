@@ -402,7 +402,7 @@ async function run(asked, system) {
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
     const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
     const leaseEnv = { ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }
-    own = await on('idle', 'watchOwn', lease, settings) // rule 6 on its own lease (R47)
+    own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
     code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system, (group) => note(group)) // the reap's group (M2)
   } catch (error) {
     code = report(error, system) // a stack that could not start

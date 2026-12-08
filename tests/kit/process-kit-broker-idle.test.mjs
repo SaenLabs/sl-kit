@@ -726,3 +726,16 @@ describe('PR review A H2: a reading by status or the watchman is never the run\'
     expect(readFileSync(kept, 'utf8')).toBe(before)
   })
 })
+
+describe('PR review A M4: the own watch counts the held stack\'s containers (R21)', () => {
+  it('a lease taken without a stack, whose file now records stack 3: docker is asked for saen.stack=3 too', () => {
+    const s = newState()
+    const asked = []
+    const exec = (program, args) => (asked.push(args.find((one) => one.startsWith('label='))), { status: 0, text: '' })
+    const t = testSystem(s, { readFile: fakeFiles(new Map([[SCOPE_STAT, cpuStat(1)]])), identity: fakeIdentity, exec })
+    const lease = fakeLease('builder')
+    writeFileSync(leaseFile(s, lease), JSON.stringify({ ...lease, stack: 3 }), { mode: 0o600 })
+    idle.idleOf(lease, t.system)
+    expect(asked).toEqual([`label=saen.lease=${lease.id}`, 'label=saen.stack=3'])
+  })
+})
