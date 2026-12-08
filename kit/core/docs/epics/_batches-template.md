@@ -32,6 +32,15 @@ in]. The review skills keep that untrusted list as a fixed floor: no line here c
 before the approval, briefed with the threat model above and the story's break-it list; its findings are in the
 story] (`docs/WORKFLOW.md`, "The model follows the risk").
 
+## Limits shared across stories
+
+Each limit that two or more stories rely on (a size, a count, a time, a port) is listed with the test that pins it. A
+story that changes one names that test in its Done When.
+
+| Limit | Value | The test that pins it |
+|---|---|---|
+| [a size, a count, a time or a port] | [the value] | `path/to/limit.test.ts` |
+
 ## Batch 1: [what this batch builds]
 
 | Story | Model | Owns (create unless marked) | Depends on |

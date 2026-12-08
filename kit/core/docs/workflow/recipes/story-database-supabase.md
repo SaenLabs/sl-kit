@@ -99,20 +99,8 @@ status` lists the pool). Give each stack its template when it starts, and have i
 
 `node .saen/require-lease.mjs` is the first command of the value. It exits 2 with `require-lease: run it through the
 broker: node .saen/broker.mjs run <flags> -- <command>` when `SAEN_LEASE` names no live lease, so `&&` stops
-`stack-up.sh` before a container starts. The broker starts a stack with `SAEN_LEASE` set when a run takes it.
-
-A stack that the broker starts ahead of a run, for one that waits, has `SAEN_STACK_ID` but no `SAEN_LEASE`, and the
-value above would refuse it. A repo that lets the broker start stacks ahead of a run lets that start through, and
-keeps refusing a hand start (which has neither variable):
-
-```json
-{
-  "commands": {
-    "stackUp":
-      "[[ -n $SAEN_STACK_ID && -z $SAEN_LEASE ]] || node .saen/require-lease.mjs && scripts/stack-up.sh {stack}"
-  }
-}
-```
+`stack-up.sh` before a container starts. The broker starts a stack with `SAEN_LEASE` set: the lease of the run that
+takes it, and the lease of the waiting run when it starts a stack ahead of one.
 
 `scripts/stack-up.sh` is yours. Its shape, with the ports and names your own:
 
