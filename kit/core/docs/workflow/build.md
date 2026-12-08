@@ -180,7 +180,8 @@ review and the final review.
 - The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which
   must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and
   `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too
-  long is a companion.
+  long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of
+  its own).
 - Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side
   navigation.
 - Report: status (done or blocked), the commits, each Done When with its evidence, the files changed, anything you

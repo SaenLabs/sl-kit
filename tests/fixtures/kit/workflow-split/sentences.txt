@@ -194,7 +194,7 @@ A failing check goes back to the story's worker.
 A failure found here goes back to the story that caused it.
 A failure that a recorded network or container event caused is labelled with that event, not counted as new.
 A failure that survives two fix attempts goes to the owner, as § 1 says.
-A file added to split a listed file that got too long is a companion.
+A file added to split a listed file that got too long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of its own).
 A finding stands only with an input, the path it takes through the code, and the result it produces.
 A fix after it re-runs only what failed or changed (`node .saen/rerun.mjs`); the full chain runs again when a fix touches a shared file.
 A fix found later (at a later batch gate or at the final gate) recreates the story branch from the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is merged as step 4 says.
