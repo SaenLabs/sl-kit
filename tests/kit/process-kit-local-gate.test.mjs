@@ -1696,6 +1696,38 @@ describe('story 106.21, DW-4: the pre-push hook runs size-check.mjs when sizeLim
     expect(r.stderr).toContain('local-gate: the push is refused\n')
   })
 
+  it('R57 M1: the pushed commit is measured, not the work tree: a file cut on disk but not committed is refused', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/big.mjs': rows(6) })
+    writeFileSync(join(lab.repo, 'src/big.mjs'), rows(4)) // not committed
+    const r = light(lab)
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/big.mjs has 6 lines (limit 5)\n')
+    expect(lab.ran()).toEqual([])
+  })
+
+  it('R57 M1: a pushed ref that is not HEAD is the one measured', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/a.mjs': rows(2) })
+    git(lab.repo, 'checkout', '-q', '-b', 'docs/big')
+    put(lab, { 'src/big.mjs': rows(6) })
+    const big = lab.head()
+    git(lab.repo, 'checkout', '-q', '-')
+    const r = lab.prePush(lab.line('refs/heads/docs/big', big, 'refs/heads/docs/big'))
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/big.mjs has 6 lines (limit 5)\n')
+    const small = lab.head() // the commit before the big file
+    git(lab.repo, 'checkout', '-q', 'docs/big')
+    expect(light(lab).status, 'HEAD holds the big file').toBe(1)
+    expect(lab.prePush(lab.line('refs/heads/docs/x', small)).status, 'the pushed commit has no big file').toBe(0)
+  })
+
+  it('R57 M1: the baseline is read from the pushed commit, not the work tree', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/old.mjs': rows(8) })
+    writeFileSync(join(lab.repo, BASELINE), '{"src/old.mjs": 8}\n') // not committed
+    const r = light(lab)
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/old.mjs has 8 lines (limit 5)\n')
+  })
+
   it('a baseline that cannot be read refuses the push, naming it', () => {
     const lab = sizeLab({ lines: 5 }, { 'src/a.mjs': rows(2), [BASELINE]: 'not json' })
     const r = light(lab)
