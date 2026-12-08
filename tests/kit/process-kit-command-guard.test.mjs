@@ -2025,7 +2025,8 @@ describe('broker commands (106.9)', () => {
     mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
     const id = uuid()
     const names = needs ? { needs, quiet: [], changes: [] } : {}
-    const value = { id, ...ident, class: 'builder', what: 'e2e', cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...names }
+    const { repo } = (await import(join(CORE, 'broker-log.mjs'))).repoOf(join(state, '..')) // the repo the lease was taken in (review A M8)
+    const value = { id, ...ident, class: 'builder', what: 'e2e', cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...names, repo }
     writeFileSync(join(state, 'leases', `${id}.json`), JSON.stringify(value), { mode: 0o600 })
     return id
   }

@@ -10,7 +10,7 @@
 //
 // THE POOL of a repo is <stateDir>/stacks/<name>-<hash>.json (mode 0600; the name is the repo id with every other
 // character than A-Za-z0-9 . _ - made `-`, the hash its sha256): { repo, commands, limits, sizes, stacks: [{ n, state,
-// lease?, worktree, since, freeSince?, by? }] }. Each change is made holding stacks/.lock (broker-names.mjs withLock);
+// lease?, for?, worktree, since, freeSince?, by? }] }. Each change is made holding stacks/.lock (broker-names.mjs withLock);
 // the commands run after the lock is given back. A state is busy (a lease holds it), free, starting (its stackUp
 // runs), resetting (its stackReset runs), stopping (its stackDown runs) or `stop failed`; `by` names the process of a
 // starting, resetting or stopping stack. A pool file that is a link, another user's, looser than 0600 or not a pool:
@@ -45,6 +45,8 @@
 //                       fills what a pool lacks. A stackDown that fails leaves the stack `stop failed`: tried once at
 //                       each later sweep, never in a loop
 //   list(system)        [{stack, repo, state, lease?, idleMin}] of every pool, for `status`
+//   startOf(repo, n, system)  { for, by } of the repo's stack n while a sweep starts it for a waiting run (`for` its
+//                       lease id, `by` the sweeping process), else null: require-lease.mjs's proof for R49 (M6)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -429,7 +431,7 @@ async function sweepPool(where, file, settings, started, system) {
     if (pool_.stacks.some((stack) => stack.state === 'free' || stack.state === 'starting')) return { write: false }
     const room = roomOf(pool_, { ...limits, ...pool_.limits }, system)
     if (!room.ok) return { write: false }
-    pool_.stacks.push({ n: room.n, state: 'starting', worktree: first.worktree, since: system.wall(), by: mine(system) })
+    pool_.stacks.push({ n: room.n, state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system) })
     return { start: room.n }
   })
   if (got.start === undefined) return actions
@@ -472,4 +474,12 @@ export function list(system = SYSTEM) {
       idleMin: stack.state === 'free' ? Math.max(0, Math.floor((now - (stack.freeSince ?? now)) / 60_000)) : 0,
     }))
   })
+}
+
+/** The start record of a stack a sweep starts for a waiting run. See the top of this file. */
+export function startOf(repo, n, system = SYSTEM) {
+  const sys = { ...SYSTEM, ...system }
+  const where = isText(repo) ? attempt(() => folder(sys, false)) : null
+  const stack = where ? attempt(() => readPool(where, fileOf(repo), repo))?.stacks.find((one) => one.n === n) : undefined
+  return stack?.state === 'starting' && isText(stack.for) && Number.isSafeInteger(stack.by?.pid) ? { for: stack.for, by: stack.by } : null
 }

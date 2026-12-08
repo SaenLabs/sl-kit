@@ -2,15 +2,24 @@
 // require-lease.mjs: refuses a run that no broker lease holds (R22), and the broker part of command-guard.mjs.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins and the
-// kit's own files beside it (opt-in.mjs, broker.mjs, broker-names.mjs, broker-log.mjs, run-ledger.mjs), each loaded
-// only when it is needed. It starts nothing itself; through opt-in.mjs and broker-log.mjs it starts git.
+// kit's own files beside it (opt-in.mjs, broker.mjs, broker-names.mjs, broker-log.mjs, broker-stacks.mjs,
+// run-ledger.mjs), each loaded only when it is needed. It starts only /bin/ps on macOS (a parent's PID), from a list of
+// arguments; through opt-in.mjs and broker-log.mjs it starts git.
 //
 //   node .saen/require-lease.mjs [--needs <name>[,<name>]]
 //       for a repo's browser setup and its commands.stackUp: a guard that the words of a command cannot get past
 //       (`npm run e2e` passes command-guard.mjs; the setup it runs calls this). In this order:
-//         SAEN_BROKER=off                exit 0 and `require-lease: SAEN_BROKER=off; not checked` on stderr
+//         SAEN_BROKER=off                an override (M8): exit 0 and `require-lease: SAEN_BROKER=off; not checked,
+//                                        logged` once the override log has its line (pattern `require-lease [--needs
+//                                        <names>] (SAEN_BROKER=off)`, reason SAEN_GUARD_OVERRIDE or `SAEN_BROKER=off`);
+//                                        refused (as below) when the line cannot be written
 //         SAEN_LEASE names a live lease of this user (broker.mjs grantOf: run-ledger.mjs's identity, the user's own
-//         state file, never a link) that holds every --needs name (broker-names.mjs outerMissing)      exit 0
+//         state file, never a link) that holds every --needs name (broker-names.mjs outerMissing), of the caller's
+//         repo id (broker-log.mjs repoOf; none outside a repo), whose process is the caller or one of its parents
+//         (M8)                                                                                       exit 0
+//         SAEN_LEASE names a waiting run (`<id>.wait`, live, the caller's repo, holding the names) and the pool's start
+//         record of stack SAEN_STACK_ID (broker-stacks.mjs startOf) names it and a process that is a parent of the
+//         caller: the sweep's stackUp for that run (R49, M6)                                         exit 0
 //         SAEN_GUARD_OVERRIDE=<reason>   3 to 200 printable characters: exit 0, logged as command-guard.mjs logs an
 //                                        override (pattern `require-lease` and its flags); refused when the line
 //                                        cannot be written
@@ -34,11 +43,12 @@
 //                                table cannot be read, the working tree's table alone is used, and nothing is said.
 //                                The working tree's table counts only when every entry is well shaped (opt-in.mjs's
 //                                broker.commands rule); otherwise it is none
-//   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) names a live lease of this user
-//                                holding every name
+//   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) passes as above: a live lease (or a
+//                                waiting run with its start record) of this user and repo, holding every name
 //   overrideReason(value)        the reason when value is 3 to 200 printable characters, else null
 //   logOverride(pattern, reason, system)  a promise: true once the line is written, false when it cannot be
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -101,6 +111,17 @@ export const SYSTEM = Object.freeze({
     ledger.saveOnce(ledger.openState(), `${CACHE}/${commit}.json`, text)
   },
   grantOf: async (id) => (await kit('./broker.mjs')).grantOf(id),
+  pid: process.pid,
+  /** A lease file (`<id>.json`, or `<id>.wait` with wait) of this user's state folder, parsed, or null. */
+  entry: async (id, wait) => JSON.parse((await kit('./run-ledger.mjs')).openState().read(`leases/${id}.${wait ? 'wait' : 'json'}`)?.toString() ?? 'null'),
+  identity: async (pid) => (await kit('./run-ledger.mjs')).identity(pid),
+  /** A process's parent PID (Linux /proc, macOS /bin/ps), or null. */
+  parent: (pid) => {
+    if (process.platform === 'darwin') return Number(spawnSync('/bin/ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', shell: false, timeout: 5_000 }).stdout?.trim()) || null
+    const text = readFileSync(`/proc/${pid}/stat`, 'latin1')
+    return Number(text.slice(text.lastIndexOf(')') + 2).split(' ')[1]) || null
+  },
+  startOf: async (repo, n) => (await kit('./broker-stacks.mjs')).startOf(repo, n),
   missing: async (id, names) => (await kit('./broker-names.mjs')).outerMissing(id, names),
   repo: async (cwd) => (await kit('./broker-log.mjs')).repoOf(cwd).repo ?? null,
   append: async (value) => {
@@ -202,13 +223,41 @@ export async function brokerTable(holds, system = SYSTEM) {
   return table.some((entry) => holds(entry.words[0].replace(/\*$/, '').toLowerCase())) ? table : null
 }
 
+/** Whether pid is the caller or one of its parents (M8). */
+function ancestor(pid, system) {
+  for (let at = system.pid, n = 0; Number.isSafeInteger(at) && at > 1 && n < 256; n += 1) {
+    if (at === pid) return true
+    at = attempt(() => system.parent(at))
+  }
+  return false
+}
+/** Whether the process an entry or a start record names is that one still, and the caller or one of its parents. */
+const ours = async (one, system) => {
+  const now = await system.identity(one?.pid).catch(() => null)
+  return now?.is === 'running' && now.bootId === one.bootId && now.start === one.start && ancestor(one.pid, system)
+}
+
 /** True when SAEN_LEASE names a live lease of this user holding every name. See the top of this file. */
 export async function leaseHolds(names, system = SYSTEM) {
-  const id = system.env().SAEN_LEASE
+  const env = system.env()
+  const id = env.SAEN_LEASE
   if (typeof id !== 'string' || id === '') return false
   try {
-    if ((await system.grantOf(id)) === null) return false
-    return (await system.missing(id, namesOf(names))) === null
+    const repo = await system.repo(system.cwd()).catch(() => null)
+    const here = (entry) => (entry?.repo ?? null) === (repo ?? null) // the caller's repo only (M8)
+    if ((await system.grantOf(id)) !== null) {
+      const lease = await system.entry(id, false)
+      return lease?.id === id && here(lease) && (await ours(lease, system)) && (await system.missing(id, namesOf(names))) === null
+    }
+    // a stack a sweep starts for a waiting run (R49, M6): its start record names that run, from a parent of the caller
+    const n = /^[1-9]\d{0,5}$/.test(env.SAEN_STACK_ID ?? '') ? Number(env.SAEN_STACK_ID) : null
+    const wait = n === null ? null : await system.entry(id, true)
+    if (wait?.id !== id || !here(wait) || typeof wait.repo !== 'string') return false
+    const live = await system.identity(wait.pid).catch(() => null)
+    if (live?.is !== 'running' || live.start !== wait.start || live.bootId !== wait.bootId) return false
+    const start = await system.startOf(wait.repo, n)
+    const asked = namesOf(names)
+    return start?.for === id && (await ours(start.by, system)) && KINDS.every((kind) => (asked[kind] ?? []).every((name) => listOf(wait[kind]).includes(name)))
   } catch {
     return false
   }
@@ -242,10 +291,11 @@ export async function main(args, system = SYSTEM) {
   if (asked === null) return system.err(`${USAGE}\n`), 2
   if (system.platform !== 'linux' && system.platform !== 'darwin') return system.err(`${NAME}: this runs on Linux and macOS only\n`), 3
   const env = system.env()
-  if (env.SAEN_BROKER === 'off') return system.err(`${NAME}: SAEN_BROKER=off; not checked\n`), 0
-  if (await leaseHolds(asked, system)) return 0
   const reason = overrideReason(env.SAEN_GUARD_OVERRIDE)
   const pattern = asked.needs ? `${NAME} --needs ${asked.needs.join(',')}` : NAME
+  if (env.SAEN_BROKER === 'off') { // an override like SAEN_GUARD_OVERRIDE: logged, or refused when it cannot be (M8)
+    if (await logOverride(`${pattern} (SAEN_BROKER=off)`, reason ?? 'SAEN_BROKER=off', system)) return system.err(`${NAME}: SAEN_BROKER=off; not checked, logged\n`), 0
+  } else if (await leaseHolds(asked, system)) return 0
   if (reason !== null && (await logOverride(pattern, reason, system))) return 0
   return system.err(`${refusal(NAME, asked)}\n`), 2
 }
