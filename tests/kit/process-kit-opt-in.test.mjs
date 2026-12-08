@@ -224,7 +224,9 @@ const LINES_17 = [
   ...WORKERS_DEFAULT_LINES,
   ...BROKER_DEFAULT_LINES,
 ]
-const DEFAULT_LINES = [...LINES_17, ...KIT18_DEFAULT_LINES]
+/** The line of the approvals keys of 1.8.1 when none is set: printed last (story 107.1, DW-6). */
+const APPROVALS_DEFAULT_LINE = "approvals: from the kit lock's date, off when it has none (approvals.since not set); story branches story/{story}-*"
+const DEFAULT_LINES = [...LINES_17, ...KIT18_DEFAULT_LINES, APPROVALS_DEFAULT_LINE]
 /** The settings of 1.7.0 when none is set: no 1.8.0 value in it, and every value of it still as it was. */
 const DEFAULTS_17 = {
   optIn: Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, false])),
@@ -251,6 +253,7 @@ const DEFAULTS = {
   kitFeedback: KIT18_DEFAULTS.kitFeedback,
   watchman: KIT18_DEFAULTS.watchman,
   tokenWeights: KIT18_DEFAULTS.tokenWeights,
+  approvals: { since: null, storyBranch: 'story/{story}-*' },
 }
 /** The text of contract C4 in the settings contract. */
 function c4() {
@@ -311,6 +314,7 @@ const EVERYTHING = {
     sonnet: { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 },
     'opus-4.5': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   },
+  approvals: { since: '2026-12-01', storyBranch: 'build/{story}-*' }, // story 107.1
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -336,7 +340,7 @@ function expectError(dir, args, needle, env = {}) {
   expect(shown.stdout.split('\n').slice(0, OFF_LINES.length)).toEqual(OFF_LINES)
   // every switch is off; broker.stacks.lean is a value, and its default is on (story 106.5)
   expect(shown.stdout).not.toMatch(/^(?:optIn|watchman\.enabled)[^:\n]*: on$/m)
-  expect(shown.stdout.trimEnd().split('\n').slice(-KIT18_DEFAULT_LINES.length)).toEqual(KIT18_DEFAULT_LINES)
+  expect(shown.stdout.trimEnd().split('\n').slice(-KIT18_DEFAULT_LINES.length - 1, -1)).toEqual(KIT18_DEFAULT_LINES)
   expect(shown.stderr).toContain(needle)
   expectCheckFails(dir, args, needle, env)
 }
@@ -417,6 +421,7 @@ describe('off by default (DW-1)', () => {
         'watchman.everyMin: 30',
         'watchman.fix: all',
         `tokenWeights: ${JSON.stringify(EVERYTHING.tokenWeights)}`,
+        'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
       ].join('\n'),
       stderr: '',
@@ -1397,6 +1402,7 @@ describe('the repo comes from the working folder', () => {
     const dir = repo(withKeys(ON))
     expect(api(dir, 'Object.keys(m).sort()')).toEqual([
       'SAFE_GIT',
+      'approvalSettings',
       'branchPatternProblem',
       'findTop',
       'gitEnv',
@@ -2377,7 +2383,8 @@ describe('never blocks (DW-4)', () => {
 describe('contract C4 (DW-5)', () => {
   it('lists exactly the keys show prints', () => {
     const listed = [...c4().matchAll(/^\| (`.+?`) \|/gm)].flatMap(([, cell]) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]))
-    const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0])
+    // the approvals line of 1.8.1 (story 107.1) is the epic's settings contract's, not this fixture's
+    const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0]).filter((key) => key !== 'approvals')
     // 10 of 1.4, 5 new switches and 13 new values (story 101.1), 2 of 1.6 (story 102.4), 3 of 1.7 (story 104.5),
     // story.companions (story 104.11), 22 of 1.8 (story 106.5)
     expect(printed).toHaveLength(56)
@@ -2398,10 +2405,10 @@ describe('story 101.1, DW-1: off by default', () => {
       const shown = optIn(dir, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(56) // story.companions added by story 104.11, 22 lines by story 106.5
+      expect(lines).toHaveLength(57) // story.companions added by story 104.11, 22 lines by story 106.5, 1 by 107.1
       expect(lines.slice(4, 9)).toEqual(NEW_SWITCHES.map((switchName) => `optIn.${switchName}: off`))
       expect(lines.slice(0, 34).slice(-19)).toEqual([...NEW_DEFAULT_LINES, ...STORY_DEFAULT_LINES, ...WORKERS_DEFAULT_LINES, ...BROKER_DEFAULT_LINES])
-      expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
+      expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
     expect(api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)).toEqual([
@@ -2954,7 +2961,7 @@ describe('story 104.11, DW-2: story.companions, the extra companion patterns of 
 // ── story 106.5: the settings of kit 1.8.0 ───────────────────────────────────
 
 /** The keys 1.8.0 adds to the reader's settings, so a 1.7.0 reading can be cut out of a 1.8.0 one. */
-const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights']
+const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'approvals'] // approvals: 1.8.1
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
@@ -3161,7 +3168,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
       expect(lines.slice(0, 34), 'the 1.7.0 lines, as they were').toEqual(LINES_17)
-      expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
+      expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
     for (const reading of api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)) {
@@ -3198,7 +3205,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
     const shown = optIn(dir, ['show'])
     expect(shown.status, shown.stderr).toBe(0)
     const lines = shown.stdout.trimEnd().split('\n')
-    expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
+    expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
     expect(lines.slice(0, 5)).toEqual(['optIn.runLedger: on', 'optIn.fixLane: on', 'optIn.agentLimits: on', 'optIn.localGate: on', 'optIn.checksRan: on'])
     expect(lines.slice(31, 34)).toEqual(['broker.reserveCpu: 0', 'broker.reserveMemGb: 0.5', 'broker.caps: off'])
   })
@@ -3446,9 +3453,9 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(56)
+      expect(lines).toHaveLength(57) // the last, approvals, by story 107.1
       expect(lines[33]).toMatch(/^broker\.caps: /)
-      expect(lines.slice(34).map((line) => line.split(':')[0])).toEqual(KEYS_18)
+      expect(lines.slice(34, -1).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
         'broker.stacks.min', 'broker.stacks.max', 'broker.stacks.idleStopMin', 'broker.stacks.lean', 'broker.idle.reportMin', 'broker.idle.stopMin',
         'broker.maxWall', 'broker.psi.holdAvg10', 'broker.psi.disturbAvg10', 'broker.commands', 'commands.stackUp', 'commands.stackDown',
@@ -3459,7 +3466,7 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   })
 
   it('none, not set, on and off, as the 1.7.0 lines print them', () => {
-    const shown = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(34)
+    const shown = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(34, -1)
     expect(shown({})).toEqual(KIT18_DEFAULT_LINES)
     expect(shown({ ...stacks({ lean: false }), ...watchman({ enabled: true }), ...size({ lines: 450 }) })).toEqual(
       KIT18_DEFAULT_LINES.map((line) => ({
@@ -3659,5 +3666,35 @@ describe('story 106.5: the header of opt-in.mjs lists the keys of kit 1.8.0', ()
     ])
     expect(text).toContain("import { spawnSync } from 'node:child_process'")
     expect(code).not.toMatch(/availableParallelism|totalmem|freemem|os\.cpus|execSync|execFile|shell:\s*true|spawn\(/)
+  })
+})
+
+// ── story 107.1: the approvals keys of kit 1.8.1 ─────────────────────────────
+
+describe('story 107.1, DW-6: approvals.since and approvals.storyBranch', () => {
+  const approvals = (group) => withKeys({ approvals: group })
+  it.each([
+    ['since', '2026-02-30', 'approvals.since: must be a real date, YYYY-MM-DD, found "2026-02-30"'],
+    ['since', '2026-1-1', 'approvals.since: must be a real date'],
+    ['since', 20261201, 'approvals.since: must be a real date'],
+    ['storyBranch', 'story/*', 'approvals.storyBranch: must hold {story} exactly once'],
+    ['storyBranch', 'story/{story}-{story}', 'approvals.storyBranch: must hold {story} exactly once'],
+    ['storyBranch', 'story/{story}/**', 'approvals.storyBranch: must not hold **'],
+    ['storyBranch', 'a*/b*/{story}*-*', 'approvals.storyBranch: must hold at most 3 *'],
+    ['storyBranch', 'story/{story} x', 'approvals.storyBranch: must not hold white space'],
+    ['other', true, 'approvals.other: unknown key; approvals can hold since, storyBranch'],
+  ])('approvals.%s %j is a settings error', (key, value, needle) => {
+    expectError(repo(approvals({ [key]: value })), [], needle)
+  })
+  it('show prints the approvals line: on from the date, with the story branch pattern', () => {
+    const dir = repo(approvals({ since: '2026-12-08', storyBranch: 'work/{story}-*' }))
+    commitAll(dir)
+    for (const args of [[], ['--commit', 'HEAD']]) {
+      const shown = optIn(dir, ['show', ...args])
+      expect(shown).toMatchObject({ status: 0, stderr: '' })
+      expect(shown.stdout.trimEnd().split('\n').at(-1)).toBe('approvals: on from 2026-12-08; story branches work/{story}-*')
+    }
+    expect(api(dir, 'm.readWorkTreeSettings().settings.approvals')).toEqual({ since: '2026-12-08', storyBranch: 'work/{story}-*' })
+    expect(optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').at(-1)).toBe(APPROVALS_DEFAULT_LINE)
   })
 })
