@@ -48,8 +48,12 @@
 //   overrideReason(value)        the reason when value is 3 to 200 printable characters, else null
 //   logOverride(pattern, reason, system)  a promise: true once the line is written, false when it cannot be
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
+//   scriptTexts(name, dir, wide)  a promise of the texts of package.json script `name` (and `pre<name>`, `post<name>`)
+//                                in dir's package.json and, wide (a workspace flag), in each package.json up to
+//                                3 folders below dir (no node_modules or dot folder; at most 300 files, each at most
+//                                1 MiB): what `pnpm|npm|yarn|bun run <name>` runs (M7)
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -261,6 +265,32 @@ export async function leaseHolds(names, system = SYSTEM) {
   } catch {
     return false
   }
+}
+
+/** The package.json files of dir and, wide, below it. */
+function packageFiles(dir, wide) {
+  const found = []
+  const walk = (folder, depth) => {
+    if (found.length >= 300) return
+    const file = join(folder, 'package.json')
+    if (attempt(() => statSync(file).isFile() && statSync(file).size <= MAX_SETTINGS_BYTES)) found.push(file)
+    if (!wide || depth >= 3) return
+    for (const one of attempt(() => readdirSync(folder, { withFileTypes: true }), [])) {
+      if (one.isDirectory() && !one.name.startsWith('.') && one.name !== 'node_modules') walk(join(folder, one.name), depth + 1)
+    }
+  }
+  walk(resolve(dir), 0)
+  return found
+}
+/** What a package manager runs for a script. See the top of this file. */
+export async function scriptTexts(name, dir, wide = false) {
+  if (typeof name !== 'string' || typeof dir !== 'string' || name === '' || name.length > 214) return []
+  const texts = []
+  for (const file of packageFiles(dir, wide)) {
+    const scripts = attempt(() => JSON.parse(readFileSync(file, 'utf8'))?.scripts)
+    for (const key of [`pre${name}`, name, `post${name}`]) if (typeof scripts?.[key] === 'string' && Object.hasOwn(scripts, key)) texts.push(scripts[key])
+  }
+  return texts
 }
 
 /** Writes one line of the override log; false when it cannot. See the top of this file. */

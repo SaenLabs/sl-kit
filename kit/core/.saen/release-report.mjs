@@ -139,8 +139,10 @@
 //   - a row of the previous report (the newest below the version) whose Answer starts with approve names no story
 //     file (`STORY-<x>.<y>` in the row) that exists under docs/epics/*/stories/: `row <n> of <v> approved with no
 //     story`.
-// prGate(system) is the check the command guard runs before `gh pr create` (106.22): on a branch `feature/epic-<x>`,
-// the check of the epic folder `<x>` (or the one folder `<n>-*` of its number), without --version.
+// prGate(system, { cwd, branch }) is the check the command guard runs before `gh pr create` (106.22): on a branch
+// `<prefix><x>` (the head branch the command names, else the branch of the folder it runs in; prefix: HEAD's
+// integrationBranch before its first `{`, `feature/epic-` by default), the check of the epic folder `<x>` (or the one
+// folder `<n>-*` of its number), without --version.
 //
 // Importing this file runs nothing. It exports main, prGate and SYSTEM, for its tests and the guard; a test passes its
 // own system to main.
@@ -1591,9 +1593,9 @@ function runCheck(argv, system) {
   }
 }
 
-/** The epic folder a branch `feature/epic-<x>` names: <x> itself, or the one folder `<n>-*` of its number; or null. */
-function epicOfBranch(top, branch) {
-  const rest = branch.slice('feature/epic-'.length)
+/** The epic folder a branch `<prefix><x>` names: <x> itself, or the one folder `<n>-*` of its number; or null. */
+function epicOfBranch(top, branch, prefix = EPIC_PREFIX) {
+  const rest = branch.slice(prefix.length)
   if (EPIC.test(rest) && kindOf(join(top, 'docs', 'epics', rest)) === 'folder') return rest
   const number = /^(\d{1,4})(?:[-/]|$)/.exec(rest)?.[1]
   if (number === undefined) return null
@@ -1601,22 +1603,35 @@ function epicOfBranch(top, branch) {
   return found.length === 1 ? found[0] : null
 }
 
+const EPIC_PREFIX = 'feature/epic-'
+/** The text before the first `{` of HEAD's integrationBranch (`feature/epic-{NN}-{slug}` when it is not set). */
+function epicPrefix(top) {
+  const ran = git(top, ['show', 'HEAD:.saen/process.json'])
+  const template = ran.ok ? attemptParse(ran.stdout.toString('utf8'))?.integrationBranch : undefined
+  const prefix = typeof template === 'string' ? template.split('{')[0] : ''
+  return /^[A-Za-z0-9._/-]{1,100}$/.test(prefix) ? prefix : EPIC_PREFIX
+}
+const attemptParse = (text) => { try { return JSON.parse(text) } catch { return null } }
+
 /**
- * The check the command guard runs before `gh pr create` (106.22): { refused, lines }. Only a branch
- * `feature/epic-*` is checked; anything else (a story branch, no repo, a detached HEAD) is never refused.
+ * The check the command guard runs before `gh pr create` (106.22): { refused, lines }. The branch is options.branch
+ * (the command's --head, without an `owner:`), else the current branch of options.cwd (the folder the command runs
+ * in), else of the current folder; only a branch that starts with the repo's integrationBranch prefix (review B M8)
+ * is checked; anything else (a story branch, no repo, a detached HEAD) is never refused.
  */
-export function prGate(system = SYSTEM) {
+export function prGate(system = SYSTEM, options = {}) {
   let top
   try {
-    top = openTop(system).top
+    top = openTop(typeof options.cwd === 'string' ? { ...system, cwd: () => options.cwd } : system).top
   } catch {
     return { refused: false, lines: [] }
   }
-  const ran = git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
-  const branch = ran.ok ? ran.stdout.toString('utf8').trim() : ''
-  if (!branch.startsWith('feature/epic-')) return { refused: false, lines: [] }
+  const ran = typeof options.branch === 'string' && options.branch !== '' ? null : git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+  const branch = ran === null ? options.branch.replace(/^[^:]*:/, '').replace(/^refs\/heads\//, '') : ran.ok ? ran.stdout.toString('utf8').trim() : ''
+  const prefix = epicPrefix(top)
+  if (!branch.startsWith(prefix)) return { refused: false, lines: [] }
   try {
-    const epic = epicOfBranch(top, branch)
+    const epic = epicOfBranch(top, branch, prefix)
     if (epic === null) return { refused: true, lines: [`${NAME}: no epic folder under docs/epics for ${cell(branch)}`] }
     const { lines } = checkLines(system, top, { version: null, epics: [epic] })
     return { refused: lines.length > 0, lines }
