@@ -68,11 +68,39 @@ exceptions and the baselines with no switch, so a bad value in this file makes t
 | `broker.reserveCpu` | a whole number, 0 or more: the CPUs the broker keeps free for the owner's own work (not compared with this computer's; the broker works with what is there when it runs) | 4 |
 | `broker.reserveMemGb` | a number, 0 or more: the memory in GB the broker keeps free (not compared with this computer's either) | 8 |
 | `broker.caps` | `auto` (live caps where the system allows them) or `off` | `auto` |
+| `broker.stacks.min` | a whole number from 0 to 64: the pool stacks the broker keeps running | `0` |
+| `broker.stacks.max` | `"auto"` (what the machine has room for) or a whole number from 1 to 64, not under `min` | `"auto"` |
+| `broker.stacks.idleStopMin` | a whole number from 1 to 1440: the minutes a pool stack that the broker started may sit idle before it stops | `20` |
+| `broker.stacks.lean` | `true` or `false`: `commands.stackUp` gets `SAEN_STACK_LEAN=1` when `true` | `true` |
+| `broker.idle.reportMin` | a whole number from 1 to 1440: the minutes a run may do no work before the broker reports it | `15` |
+| `broker.idle.stopMin` | a whole number from 1 to 1440, above `reportMin`: the minutes after which a `builder` or `nightly` run that does no work is stopped (rule 6) | `30` |
+| `broker.maxWall` | an object whose keys are only `release`, `final`, `builder` and `nightly`, each a whole number of minutes from 1 to 10080: a longer run is reported, never stopped | `{}` (no limit) |
+| `broker.psi.holdAvg10` | a number above 0 and at most 100: the memory "some" avg10 percent above which a new run waits | `10` |
+| `broker.psi.disturbAvg10` | a number above 0 and at most 100: the memory "some" avg10 percent above which a `final` or `release` run is logged as disturbed | `25` |
+| `broker.commands` | a list of at most 64 `{ "pattern", "needs", "quiet", "changes" }`, only `pattern` required: `pattern` is 1 to 8 words one space apart, each 1 to 64 of `A-Za-z0-9@%+=:,./_-` and an optional `*` at its end; `needs`, `quiet` and `changes` are names (`[a-z0-9-]{1,32}`) as a comma list or a list, at most 8 in all, no name both `quiet` and `changes`; any other key is an error | none (`[]`) |
+| `broker.classCpu` | an object with only `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve) or a `--cpu` value, `<min>` or `<min>-<max>`, whole numbers from 1 to 9999, `max` not under `min` | `{ "final": "half-3/4", "release": "half-3/4" }` |
+| `commands.stackUp` | text of 1–4000 characters, not blank, no control character; `{stack}` is the only placeholder (`{story}` and `{port}` are errors); the broker sets `SAEN_STACK_ID` | not set |
+| `commands.stackDown` | as `commands.stackUp` | not set |
+| `commands.stackReset` | as `commands.stackUp` | not set |
+| `commands.stackDoctor` | as `commands.stackUp` | not set |
+| `reviewTiers.tierA` | at most 100 path patterns: a changed path that fits one gives a PR tier A | none (`[]`) |
+| `reviewTiers.rules` | at most 100 path patterns: a changed path that fits one (rule files) gives a PR at least tier B | `["docs/WORKFLOW.md", "docs/process/**", ".saen/**"]` |
+| `sizeLimit.lines` | `null` or a whole number from 1 to 100000: the most lines a checked file may have | not set (`null`: no limit) |
+| `sizeLimit.warnAt` | a number above 0 and at most 1: the share of `lines` at which a file is warned about | `0.9` |
+| `sizeLimit.include` | 1 to 100 path patterns of the files checked; a `{a,b}` group of 2 or more names, none empty and none holding `/`, stands for each of them (64 forms at most in one pattern) | `["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"]` |
+| `sizeLimit.baseline` | one path with no `*`: the file that lists the files already over the limit | `.saen/size-baseline.json` |
+| `kitFeedback` | `off`, `draft-only` or `form` (`ask` is an error: it is gone) | `off` |
+| `watchman.enabled` | `true` or `false` | `false` |
+| `watchman.everyMin` | a whole number from 1 to 1440: the minutes between two passes of the watchman | `10` |
+| `watchman.fix` | `kit-owned` (what the kit started), `off` (report only) or `all` | `kit-owned` |
+| `tokenWeights` | an object of at most 16 entries: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`) and exactly `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 | `{}` (weights not set) |
 
 A bad value, an unknown key in one of these groups, a near miss at the top level, or a file that cannot be read is an
 error: every switch is off, every value is its default (no floor commands, no exceptions), and a script that starts
 or stops something refuses to (exit 3). `commands` is an open group: its other keys belong to the scripts that read
-them, and only a near miss of one of the four floor commands is an error there.
+them, and only a near miss of one of the four floor commands or of the six hooks (`storyDbUp`, `storyDbDown`,
+`stackUp`, `stackDown`, `stackReset`, `stackDoctor`) is an error there. Kit 1.8.0 adds the rows from
+`broker.stacks.min` down to `tokenWeights`: a repo that sets none of them reads exactly as on 1.7.0.
 
 Who approves an exception to the quality floor:
 

@@ -168,7 +168,50 @@ const WORKERS_DEFAULT_LINES = ['workers.max: 4', 'workers.maxLoad: 0.5']
 const BROKER_DEFAULT_LINES = ['broker.reserveCpu: 4', 'broker.reserveMemGb: 8', 'broker.caps: auto']
 /** The line of story.companions when it is not set (story 104.11): printed before the workers lines. */
 const STORY_DEFAULT_LINES = ['story.companions: none']
-const DEFAULT_LINES = [
+/** The lines of the values that 1.8.0 adds, when none is set: printed after broker.caps (story 106.5, DW-5). */
+const KIT18_DEFAULT_LINES = [
+  'broker.stacks.min: 0',
+  'broker.stacks.max: auto',
+  'broker.stacks.idleStopMin: 20',
+  'broker.stacks.lean: on',
+  'broker.idle.reportMin: 15',
+  'broker.idle.stopMin: 30',
+  'broker.maxWall: none',
+  'broker.psi.holdAvg10: 10',
+  'broker.psi.disturbAvg10: 25',
+  'broker.commands: none',
+  'commands.stackUp: not set',
+  'commands.stackDown: not set',
+  'commands.stackReset: not set',
+  'commands.stackDoctor: not set',
+  'reviewTiers.tierA: none',
+  'reviewTiers.rules: ["docs/WORKFLOW.md","docs/process/**",".saen/**"]',
+  'sizeLimit.lines: not set',
+  'kitFeedback: off',
+  'watchman.enabled: off',
+  'watchman.everyMin: 10',
+  'watchman.fix: kit-owned',
+  'tokenWeights: none',
+]
+/** The values that 1.8.0 adds, when none is set (the settings contract of epic 106, written out). */
+const KIT18_DEFAULTS = {
+  broker: {
+    stacks: { min: 0, max: 'auto', idleStopMin: 20, lean: true },
+    idle: { reportMin: 15, stopMin: 30 },
+    maxWall: {},
+    psi: { holdAvg10: 10, disturbAvg10: 25 },
+    commands: [],
+    classCpu: { final: 'half-3/4', release: 'half-3/4' },
+  },
+  commands: { stackUp: null, stackDown: null, stackReset: null, stackDoctor: null },
+  reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] },
+  sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
+  kitFeedback: 'off',
+  watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
+  tokenWeights: {},
+}
+/** The 34 lines of 1.7.0, which stay as they were and come first. */
+const LINES_17 = [
   ...OFF_LINES,
   'fullCheck.timeoutMinutes: 240',
   'fullCheck.memoryMaxGb: not set',
@@ -181,7 +224,9 @@ const DEFAULT_LINES = [
   ...WORKERS_DEFAULT_LINES,
   ...BROKER_DEFAULT_LINES,
 ]
-const DEFAULTS = {
+const DEFAULT_LINES = [...LINES_17, ...KIT18_DEFAULT_LINES]
+/** The settings of 1.7.0 when none is set: no 1.8.0 value in it, and every value of it still as it was. */
+const DEFAULTS_17 = {
   optIn: Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, false])),
   fullCheck: { timeoutMinutes: 240, memoryMaxGb: null },
   fixLane: { riskPaths: [] },
@@ -196,6 +241,16 @@ const DEFAULTS = {
   workers: { max: 4, maxLoad: 0.5 },
   broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' },
   story: { companions: [] },
+}
+const DEFAULTS = {
+  ...DEFAULTS_17,
+  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands },
+  broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker },
+  reviewTiers: KIT18_DEFAULTS.reviewTiers,
+  sizeLimit: KIT18_DEFAULTS.sizeLimit,
+  kitFeedback: KIT18_DEFAULTS.kitFeedback,
+  watchman: KIT18_DEFAULTS.watchman,
+  tokenWeights: KIT18_DEFAULTS.tokenWeights,
 }
 /** The text of contract C4 in the settings contract. */
 function c4() {
@@ -229,13 +284,33 @@ const EVERYTHING = {
   commands: {
     lint: 'npm run lint', typecheck: 'npx tsc --noEmit', secrets: 'gitleaks detect', deps: 'npm audit',
     storyDbUp: 'scripts/db.sh up {story} {port}', storyDbDown: 'scripts/db.sh down {story} {port}',
+    stackUp: 'scripts/stack.sh up {stack}', stackDown: 'scripts/stack.sh down {stack} {stack}',
+    stackReset: 'scripts/stack.sh reset {stack}', stackDoctor: 'scripts/stack.sh doctor',
   },
   qualityFloor: { exceptions: { secrets: EXCEPTION }, baselines: [{ file: 'eslint-baseline.json', kind: 'eslint' }] },
   deps: { approvedFile: 'docs/approved-deps.json' },
   nightly: { window: '23:30-05:00', maxLoad: 0.75, turn: 'nightly.run', branch: 'release/next' },
   workers: { max: 8, maxLoad: 0.25 },
-  broker: { reserveCpu: 0, reserveMemGb: 0.5, caps: 'off' },
+  broker: {
+    reserveCpu: 0,
+    reserveMemGb: 0.5,
+    caps: 'off',
+    stacks: { min: 1, max: 3, idleStopMin: 45, lean: false },
+    idle: { reportMin: 5, stopMin: 10 },
+    maxWall: { final: 120, nightly: 600 },
+    psi: { holdAvg10: 5.5, disturbAvg10: 40 },
+    commands: [{ pattern: 'npx playwright test', needs: 'stack,browser', quiet: ['db'] }, { pattern: 'docker compose up*', changes: 'ports' }],
+    classCpu: { final: '2-8', release: 'half-3/4' },
+  },
   story: { companions: ['docs/generated/**', '**/*.snap.txt'] },
+  reviewTiers: { tierA: ['kit/**', 'src/auth/**'], rules: ['docs/**'] },
+  sizeLimit: { lines: 500, warnAt: 0.8, include: ['src/**/*.{ts,tsx}', 'lib/*.py'], baseline: 'config/size.json' },
+  kitFeedback: 'form',
+  watchman: { enabled: true, everyMin: 30, fix: 'all' },
+  tokenWeights: {
+    sonnet: { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+    'opus-4.5': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  },
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -259,7 +334,9 @@ function expectError(dir, args, needle, env = {}) {
   const shown = optIn(dir, ['show', ...args], env)
   expect(shown.status, shown.stderr).toBe(1)
   expect(shown.stdout.split('\n').slice(0, OFF_LINES.length)).toEqual(OFF_LINES)
-  expect(shown.stdout).not.toMatch(/: on$/m)
+  // every switch is off; broker.stacks.lean is a value, and its default is on (story 106.5)
+  expect(shown.stdout).not.toMatch(/^(?:optIn|watchman\.enabled)[^:\n]*: on$/m)
+  expect(shown.stdout.trimEnd().split('\n').slice(-KIT18_DEFAULT_LINES.length)).toEqual(KIT18_DEFAULT_LINES)
   expect(shown.stderr).toContain(needle)
   expectCheckFails(dir, args, needle, env)
 }
@@ -318,6 +395,28 @@ describe('off by default (DW-1)', () => {
         'broker.reserveCpu: 0',
         'broker.reserveMemGb: 0.5',
         'broker.caps: off',
+        'broker.stacks.min: 1',
+        'broker.stacks.max: 3',
+        'broker.stacks.idleStopMin: 45',
+        'broker.stacks.lean: off',
+        'broker.idle.reportMin: 5',
+        'broker.idle.stopMin: 10',
+        'broker.maxWall: {"final":120,"nightly":600}',
+        'broker.psi.holdAvg10: 5.5',
+        'broker.psi.disturbAvg10: 40',
+        `broker.commands: ${JSON.stringify(EVERYTHING.broker.commands)}`,
+        'commands.stackUp: scripts/stack.sh up {stack}',
+        'commands.stackDown: scripts/stack.sh down {stack} {stack}',
+        'commands.stackReset: scripts/stack.sh reset {stack}',
+        'commands.stackDoctor: scripts/stack.sh doctor',
+        'reviewTiers.tierA: ["kit/**","src/auth/**"]',
+        'reviewTiers.rules: ["docs/**"]',
+        'sizeLimit.lines: 500',
+        'kitFeedback: form',
+        'watchman.enabled: on',
+        'watchman.everyMin: 30',
+        'watchman.fix: all',
+        `tokenWeights: ${JSON.stringify(EVERYTHING.tokenWeights)}`,
         '',
       ].join('\n'),
       stderr: '',
@@ -2280,25 +2379,29 @@ describe('contract C4 (DW-5)', () => {
     const listed = [...c4().matchAll(/^\| (`.+?`) \|/gm)].flatMap(([, cell]) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]))
     const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0])
     // 10 of 1.4, 5 new switches and 13 new values (story 101.1), 2 of 1.6 (story 102.4), 3 of 1.7 (story 104.5),
-    // story.companions (story 104.11)
-    expect(printed).toHaveLength(34)
-    expect(listed).toEqual(printed)
+    // story.companions (story 104.11), 22 of 1.8 (story 106.5)
+    expect(printed).toHaveLength(56)
+    // the contract also has a row for each 1.8 key that show does not print (story 106.5, DW-6)
+    const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline']
+    expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed)
+    for (const key of NOT_PRINTED) expect(listed, key).toContain(key)
   })
 })
 
 // ── story 101.1: the settings of kit 1.5.0 ───────────────────────────────────
 
 describe('story 101.1, DW-1: off by default', () => {
-  it.each(REPOS)("%s's settings: show prints the 34 default lines, each new switch off, on disk and from a commit", (name) => {
+  it.each(REPOS)("%s's settings: show prints the 56 default lines, each new switch off, on disk and from a commit", (name) => {
     const dir = repo(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
     const commit = commitAll(dir)
     for (const args of [[], ['--commit', commit]]) {
       const shown = optIn(dir, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(34) // story.companions added by story 104.11
+      expect(lines).toHaveLength(56) // story.companions added by story 104.11, 22 lines by story 106.5
       expect(lines.slice(4, 9)).toEqual(NEW_SWITCHES.map((switchName) => `optIn.${switchName}: off`))
-      expect(lines.slice(-19)).toEqual([...NEW_DEFAULT_LINES, ...STORY_DEFAULT_LINES, ...WORKERS_DEFAULT_LINES, ...BROKER_DEFAULT_LINES])
+      expect(lines.slice(0, 34).slice(-19)).toEqual([...NEW_DEFAULT_LINES, ...STORY_DEFAULT_LINES, ...WORKERS_DEFAULT_LINES, ...BROKER_DEFAULT_LINES])
+      expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
     expect(api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)).toEqual([
@@ -2315,7 +2418,7 @@ describe('story 101.1, DW-2: every new key set to a good value', () => {
     expect(shown).toMatchObject({ status: 0, stderr: '' })
     const lines = shown.stdout.trimEnd().split('\n')
     expect(lines.slice(4, 9)).toEqual(NEW_SWITCHES.map((name) => `optIn.${name}: on`))
-    expect(lines.slice(-19, -6)).toEqual([
+    expect(lines.slice(0, 34).slice(-19, -6)).toEqual([
       'ci.expectedChecks: ["build",{"name":"test","appId":15368},{"context":"local-verify"}]',
       'judgeFiles: ["tests/**",".saen/*.mjs"]',
       'commands.lint: npm run lint',
@@ -2357,7 +2460,8 @@ describe('story 101.1, DW-2: every new key set to a good value', () => {
       // and the reader returns what was written
       const { settings } = api(dir, 'm.readWorkTreeSettings()')
       const [[group, value]] = Object.entries(keys)
-      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown'] // and the two hooks of story 104.5
+      // and the two hooks of story 104.5, and the four of story 106.5
+      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown', 'stackUp', 'stackDown', 'stackReset', 'stackDoctor']
       const floor = (commands) => Object.fromEntries(read.map((key) => [key, commands[key] ?? null]))
       if (group === 'commands') expect(settings.commands).toEqual(floor(value))
       else if (Array.isArray(value)) expect(settings[group]).toEqual(value)
@@ -2567,7 +2671,7 @@ describe('story 102.4, DW-1: the workers group', () => {
     const dir = repo(withKeys({}))
     const shown = optIn(dir, ['show'])
     expect(shown).toMatchObject({ status: 0, stderr: '' })
-    expect(shown.stdout.trimEnd().split('\n').slice(-5, -3)).toEqual(['workers.max: 4', 'workers.maxLoad: 0.5'])
+    expect(shown.stdout.trimEnd().split('\n').slice(0, 34).slice(-5, -3)).toEqual(['workers.max: 4', 'workers.maxLoad: 0.5'])
     expect(api(dir, 'm.readWorkTreeSettings()').settings.workers).toEqual({ max: 4, maxLoad: 0.5 })
   })
 
@@ -2577,7 +2681,7 @@ describe('story 102.4, DW-1: the workers group', () => {
     for (const args of [[], ['--commit', commit]]) {
       const shown = optIn(dir, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
-      expect(shown.stdout.trimEnd().split('\n').slice(-5, -3)).toEqual(['workers.max: 8', 'workers.maxLoad: 0.25'])
+      expect(shown.stdout.trimEnd().split('\n').slice(0, 34).slice(-5, -3)).toEqual(['workers.max: 8', 'workers.maxLoad: 0.25'])
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
   })
@@ -2793,7 +2897,7 @@ describe('story 104.11, DW-2: story.companions, the extra companion patterns of 
     const dir = repo(withKeys({}))
     expect(api(dir, 'm.readWorkTreeSettings()').settings.story).toEqual({ companions: [] })
     const lines = optIn(dir, ['show']).stdout.trimEnd().split('\n')
-    expect(lines.slice(-6, -5)).toEqual(['story.companions: none'])
+    expect(lines.slice(0, 34).slice(-6, -5)).toEqual(['story.companions: none'])
   })
 
   it('set: each pattern is read, on disk and from a commit, and show prints the list', () => {
@@ -2844,5 +2948,716 @@ describe('story 104.11, DW-2: story.companions, the extra companion patterns of 
   it('the header names the key and the reader field', () => {
     const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
     for (const key of ['story.companions', 'story: { companions }', 'story-scope.mjs']) expect(header, key).toContain(key)
+  })
+})
+
+// ── story 106.5: the settings of kit 1.8.0 ───────────────────────────────────
+
+/** The keys 1.8.0 adds to the reader's settings, so a 1.7.0 reading can be cut out of a 1.8.0 one. */
+const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights']
+const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
+const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
+const without18 = (settings) => ({
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => !NEW_TOP.includes(key))),
+  broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => !NEW_BROKER.includes(key))),
+  commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => !STACK_HOOKS.includes(key))),
+})
+/** The 1.7.0 part of EVERYTHING: every key of 1.7.0 set, none of 1.8.0. */
+const EVERYTHING_17 = without18(EVERYTHING)
+/** The keys show prints after broker.caps, in order (DW-5). */
+const KEYS_18 = KIT18_DEFAULT_LINES.map((line) => line.split(':')[0])
+
+const stacks = (keys) => ({ broker: { stacks: keys } })
+const idle = (keys) => ({ broker: { idle: keys } })
+const wall = (value) => ({ broker: { maxWall: value } })
+const psi = (keys) => ({ broker: { psi: keys } })
+const brokerCommands = (value) => ({ broker: { commands: value } })
+const classCpu = (value) => ({ broker: { classCpu: value } })
+const tiers = (keys) => ({ reviewTiers: keys })
+const size = (keys) => ({ sizeLimit: keys })
+const feedback = (value) => ({ kitFeedback: value })
+const watchman = (keys) => ({ watchman: keys })
+const weights = (value) => ({ tokenWeights: value })
+const WEIGHT = { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 }
+const patterns = (n, make = (i) => `src/${i}/**`) => Array.from({ length: n }, (_, i) => make(i))
+const entry = (pattern, more = {}) => ({ pattern, ...more })
+/** A file's text with a key whose name is `__proto__`: an object literal would set a prototype instead. */
+const rawProto = (value) => JSON.parse(`{"__proto__":${JSON.stringify(value)}}`)
+
+/** Bad 1.8.0 values: what is bad, the keys to add, and the key the error must name (story 106.5, DW-2 to DW-4). */
+const BAD_18 = [
+  // broker.stacks
+  ['stacks is a list', stacks([]), 'broker.stacks'],
+  ['stacks is text', stacks('auto'), 'broker.stacks'],
+  ['an unknown key: broker.stacks.minimum', stacks({ minimum: 1 }), 'broker.stacks.minimum'],
+  ...[-1, 65, 1.5, '1', null, true, []].map((v) => [`stacks.min is ${JSON.stringify(v)}`, stacks({ min: v }), 'broker.stacks.min']),
+  ...[0, 65, -1, 1.5, 'AUTO', 'Auto', 'auto ', '2', null, true, []].map((v) => [
+    `stacks.max is ${JSON.stringify(v)}`,
+    stacks({ max: v }),
+    'broker.stacks.max',
+  ]),
+  ['stacks.max under min', stacks({ min: 3, max: 2 }), 'broker.stacks.max'],
+  ['stacks.max 1 under a min of 64', stacks({ min: 64, max: 1 }), 'broker.stacks.max'],
+  ...[0, 1441, 1.5, '20', null, true].map((v) => [`stacks.idleStopMin is ${JSON.stringify(v)}`, stacks({ idleStopMin: v }), 'broker.stacks.idleStopMin']),
+  ...['true', 1, 0, null, 'on'].map((v) => [`stacks.lean is ${JSON.stringify(v)}`, stacks({ lean: v }), 'broker.stacks.lean']),
+  // broker.idle
+  ['idle is a list', idle([15, 30]), 'broker.idle'],
+  ['an unknown key: broker.idle.report', idle({ report: 5 }), 'broker.idle.report'],
+  ...[0, 1441, 1.5, '15', null, true].map((v) => [`idle.reportMin is ${JSON.stringify(v)}`, idle({ reportMin: v }), 'broker.idle.reportMin']),
+  ...[0, 1441, 1.5, '30', null, true].map((v) => [`idle.stopMin is ${JSON.stringify(v)}`, idle({ stopMin: v }), 'broker.idle.stopMin']),
+  ['stopMin equal to reportMin', idle({ reportMin: 20, stopMin: 20 }), 'broker.idle.stopMin'],
+  ['stopMin under reportMin', idle({ reportMin: 20, stopMin: 10 }), 'broker.idle.stopMin'],
+  ['stopMin alone, under the reportMin default of 15', idle({ stopMin: 15 }), 'broker.idle.stopMin'],
+  ['reportMin alone, not under the stopMin default of 30', idle({ reportMin: 30 }), 'broker.idle.stopMin'],
+  // broker.maxWall
+  ['maxWall is a list', wall([60]), 'broker.maxWall'],
+  ['maxWall is null', wall(null), 'broker.maxWall'],
+  ...['Builder', 'FINAL', 'release ', 'batch', 'toString', 'constructor', ''].map((key) => [
+    `a maxWall key that is not a class: ${JSON.stringify(key)}`,
+    wall({ [key]: 60 }),
+    `broker.maxWall.${key}`,
+  ]),
+  ['a maxWall key __proto__', wall(rawProto({ final: 5 })), 'broker.maxWall.__proto__'],
+  ...[0, 10081, -1, 1.5, '60', null, true, []].map((v) => [`maxWall.final is ${JSON.stringify(v)}`, wall({ final: v }), 'broker.maxWall.final']),
+  ['maxWall.nightly is 0', wall({ nightly: 0 }), 'broker.maxWall.nightly'],
+  // broker.psi
+  ['psi is a list', psi([10]), 'broker.psi'],
+  ['an unknown key: broker.psi.holdAvg', psi({ holdAvg: 10 }), 'broker.psi.holdAvg'],
+  ...[0, -0.1, 100.01, 101, '10', null, true, []].map((v) => [`psi.holdAvg10 is ${JSON.stringify(v)}`, psi({ holdAvg10: v }), 'broker.psi.holdAvg10']),
+  ...[0, -5, 100.01, '25', null, false].map((v) => [`psi.disturbAvg10 is ${JSON.stringify(v)}`, psi({ disturbAvg10: v }), 'broker.psi.disturbAvg10']),
+  // broker.classCpu
+  ['classCpu is a list', classCpu(['half-3/4']), 'broker.classCpu'],
+  ['an unknown key: broker.classCpu.builder', classCpu({ builder: '1-4' }), 'broker.classCpu.builder'],
+  ...['half', '3/4', 'HALF-3/4', 'half-3/4 ', '0', '0-4', '4-2', '1-', '-4', '1-2-3', '10000', '1.5', ' 2', '', 5, null, true, []].map((v) => [
+    `classCpu.final is ${JSON.stringify(v)}`,
+    classCpu({ final: v }),
+    'broker.classCpu.final',
+  ]),
+  ['classCpu.release is half', classCpu({ release: 'half' }), 'broker.classCpu.release'],
+  // broker.commands: the shape, and the pattern (DW-4)
+  ['commands is an object', brokerCommands({}), 'broker.commands'],
+  ['commands is text', brokerCommands('npx vitest'), 'broker.commands'],
+  ['commands has 65 entries', brokerCommands(patterns(65, (i) => entry(`run${i}`))), 'broker.commands'],
+  ['an entry is text', brokerCommands(['npx vitest']), 'broker.commands[0]'],
+  ['an entry is null', brokerCommands([entry('a'), null]), 'broker.commands[1]'],
+  ['an entry is a list', brokerCommands([['a']]), 'broker.commands[0]'],
+  ['an entry has an unknown key', brokerCommands([entry('a', { need: 'x' })]), 'broker.commands[0].need'],
+  ['an entry has Needs', brokerCommands([entry('a', { Needs: 'x' })]), 'broker.commands[0].Needs'],
+  ['an entry has no pattern', brokerCommands([{ needs: 'stack' }]), 'broker.commands[0].pattern'],
+  ...[
+    '', ' ', ' a', 'a ', 'a  b', 'a\tb', 'a\nb', '*', 'a *', '* a', '**', 'a**', 'a*b', '*a', 'a/*/b*', '"a"', "it's", 'say "hi"', '$HOME', 'a$b', 'a;b',
+    'a|b', 'a&b', 'a(b)', 'a<b', 'a>b', 'a`b`', 'a\\b', 'a b c d e f g h i', 'a'.repeat(65), 'é', 'a\u0007b', 7, null, true, ['a'], {},
+  ].map((v) => [`a pattern of ${JSON.stringify(v)}`, brokerCommands([entry('ok'), entry(v)]), 'broker.commands[1].pattern']),
+  ...['needs', 'quiet', 'changes'].flatMap((kind) =>
+    ['', 'Stack', 'a b', ',a', 'a,', 'a,,b', 'a_b', 'x'.repeat(33), 'a;b', 7, null, true, [7], ['A'], ['a b'], [''], [['a']], {}].map((v) => [
+      `${kind} is ${JSON.stringify(v)}`,
+      brokerCommands([entry('a', { [kind]: v })]),
+      `broker.commands[0].${kind}`,
+    ]),
+  ),
+  ['nine names in all', brokerCommands([entry('a', { needs: 'a,b,c,d,e', quiet: ['f', 'g'], changes: 'h,i' })]), 'broker.commands[0]'],
+  ['the same name quiet and changes', brokerCommands([entry('a', { quiet: 'x', changes: ['x'] })]), 'broker.commands[0].changes'],
+  // commands.stackUp, stackDown, stackReset, stackDoctor (DW-3)
+  ...STACK_HOOKS.flatMap((key) =>
+    ['', ' ', '\t', 'x'.repeat(4001), 'a\nb', '\u0007', 'up‮', 'up {story}', 'up {port}', 'up {stack} {story}', 42, null, true, ['up'], {}].map((v) => [
+      `commands.${key} is ${JSON.stringify(v)?.slice(0, 40)}`,
+      cmds({ [key]: v }),
+      `commands.${key}`,
+    ]),
+  ),
+  ...['stackup', 'stack_down', 'StackReset', 'stack-doctor', 'stackUps', 'STACKDOWN', 'stack.up', 'stack doctor', 'stackDoctors'].map((key) => [
+    `a near miss under commands: ${key}`,
+    cmds({ [key]: 'x' }),
+    `commands.${key}`,
+  ]),
+  // reviewTiers
+  ['reviewTiers is a list', tiers(['docs/**']), 'reviewTiers'],
+  ['reviewTiers is true', tiers(true), 'reviewTiers'],
+  ['an unknown key: reviewTiers.tier', tiers({ tier: ['a'] }), 'reviewTiers.tier'],
+  ['an unknown key: reviewTiers.tiera', tiers({ tiera: ['a'] }), 'reviewTiers.tiera'],
+  ...['tierA', 'rules'].flatMap((key) => [
+    [`${key} is text`, tiers({ [key]: 'docs/**' }), `reviewTiers.${key}`],
+    [`${key} is null`, tiers({ [key]: null }), `reviewTiers.${key}`],
+    [`${key} is an object`, tiers({ [key]: { 0: 'a', length: 1 } }), `reviewTiers.${key}`],
+    [`${key} has 101 patterns`, tiers({ [key]: patterns(101) }), `reviewTiers.${key}`],
+    [`${key} holds a number`, tiers({ [key]: ['docs/**', 7] }), `reviewTiers.${key}[1]`],
+    [`${key} holds a blank pattern`, tiers({ [key]: [' '] }), `reviewTiers.${key}[0]`],
+    ...['', '../x', '/x', '!x', 'a//b', 'a/**b', 'a?', 'a[b]', 'a{b,c}', 'a\\b', 'a\nb', 'x'.repeat(201)].map((p) => [
+      `${key} holds ${JSON.stringify(p).slice(0, 30)}`,
+      tiers({ [key]: ['docs/**', p] }),
+      `reviewTiers.${key}[1]`,
+    ]),
+  ]),
+  // sizeLimit
+  ['sizeLimit is a list', size([500]), 'sizeLimit'],
+  ['sizeLimit is a number', size(500), 'sizeLimit'],
+  ['an unknown key: sizeLimit.line', size({ line: 5 }), 'sizeLimit.line'],
+  ['an unknown key: sizeLimit.sizeWarn', size({ sizeWarn: 5 }), 'sizeLimit.sizeWarn'],
+  ...[0, -1, 100001, 1.5, '500', true, [], {}, 'null'].map((v) => [`sizeLimit.lines is ${JSON.stringify(v)}`, size({ lines: v }), 'sizeLimit.lines']),
+  ...[0, -0.5, 1.01, 2, '0.9', null, true, []].map((v) => [`sizeLimit.warnAt is ${JSON.stringify(v)}`, size({ warnAt: v }), 'sizeLimit.warnAt']),
+  ['include is text', size({ include: '**/*.js' }), 'sizeLimit.include'],
+  ['include is empty', size({ include: [] }), 'sizeLimit.include'],
+  ['include is null', size({ include: null }), 'sizeLimit.include'],
+  ['include has 101 patterns', size({ include: patterns(101) }), 'sizeLimit.include'],
+  ['include holds a number', size({ include: ['**/*.js', 7] }), 'sizeLimit.include[1]'],
+  ...[
+    '', '../x', '/x', '!x', 'a//b', 'a/**b', 'a?', 'a[b]', 'a\\b', 'a\nb', 'x'.repeat(201),
+    '**/*.{js}', '**/*.{js,}', '**/*.{,js}', '**/*.{a/b,c}', '**/*.{a,{b,c}}', '**/*.{a,b', '**/*.a,b}', '**/*.{a,b}}', '**/*.}{a,b}',
+    `${'{a,b}'.repeat(7)}`, // 128 forms
+  ].map((p) => [`include holds ${JSON.stringify(p).slice(0, 30)}`, size({ include: ['**/*.js', p] }), 'sizeLimit.include[1]']),
+  ...['*.json', '../x.json', '/etc/x', 'a//b', '', ' ', '!x', 'a/**', 'a{b}', 7, ['a'], null, true].map((v) => [
+    `sizeLimit.baseline is ${JSON.stringify(v)}`,
+    size({ baseline: v }),
+    'sizeLimit.baseline',
+  ]),
+  // kitFeedback (R19)
+  ...['ask', 'on', 'true', 'Off', 'OFF', 'draft_only', 'Draft-only', 'form ', ' form', '', true, false, null, 7, ['off'], {}].map((v) => [
+    `kitFeedback is ${JSON.stringify(v)}`,
+    feedback(v),
+    'kitFeedback',
+  ]),
+  // watchman
+  ['watchman is a list', watchman([]), 'watchman'],
+  ['watchman is true', watchman(true), 'watchman'],
+  ['an unknown key: watchman.enable', watchman({ enable: true }), 'watchman.enable'],
+  ['an unknown key: watchman.every', watchman({ every: 5 }), 'watchman.every'],
+  ...['true', 1, 0, null, 'on', []].map((v) => [`watchman.enabled is ${JSON.stringify(v)}`, watchman({ enabled: v }), 'watchman.enabled']),
+  ...[0, 1441, -1, 1.5, '10', null, true].map((v) => [`watchman.everyMin is ${JSON.stringify(v)}`, watchman({ everyMin: v }), 'watchman.everyMin']),
+  ...['kit_owned', 'Kit-Owned', 'kit-owned ', 'owned', 'on', 'ask', 'ALL', 'Off', '', true, null, 7, ['all']].map((v) => [
+    `watchman.fix is ${JSON.stringify(v)}`,
+    watchman({ fix: v }),
+    'watchman.fix',
+  ]),
+  // tokenWeights (R33)
+  ['tokenWeights is a list', weights([]), 'tokenWeights'],
+  ['tokenWeights is text', weights('sonnet'), 'tokenWeights'],
+  ['tokenWeights is null', weights(null), 'tokenWeights'],
+  ['tokenWeights has 17 models', weights(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`m${i}`, WEIGHT]))), 'tokenWeights'],
+  ...['Sonnet', 'a_b', 'a b', 'a/b', '', 'x'.repeat(33), 'é', 'a:b', 'toString'].map((name) => [
+    `a model name part of ${JSON.stringify(name)}`,
+    weights({ ok: WEIGHT, [name]: WEIGHT }),
+    `tokenWeights.${name}`,
+  ]),
+  ['a model name part __proto__', weights(rawProto(WEIGHT)), 'tokenWeights.__proto__'],
+  ...[5, null, 'x', [], true].map((v) => [`a weight of ${JSON.stringify(v)}`, weights({ sonnet: v }), 'tokenWeights.sonnet']),
+  ['a weight with an extra key', weights({ sonnet: { ...WEIGHT, total: 1 } }), 'tokenWeights.sonnet.total'],
+  ['a weight with cache_read', weights({ sonnet: { in: 1, out: 1, cache_read: 1, cacheWrite: 1 } }), 'tokenWeights.sonnet.cache_read'],
+  ...['in', 'out', 'cacheRead', 'cacheWrite'].flatMap((field) => [
+    [`a weight with no ${field}`, weights({ sonnet: Object.fromEntries(Object.entries(WEIGHT).filter(([k]) => k !== field)) }), `tokenWeights.sonnet.${field}`],
+    ...[-0.1, -1, 1000.5, 1001, '1', null, true, [], {}].map((v) => [
+      `${field} is ${JSON.stringify(v)}`,
+      weights({ sonnet: { ...WEIGHT, [field]: v } }),
+      `tokenWeights.sonnet.${field}`,
+    ]),
+  ]),
+]
+
+describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
+  it.each(REPOS)("%s's settings: the contract's defaults, every 1.7.0 value as it was, no error, on disk and from a commit", (name) => {
+    const dir = repo(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
+    const commit = commitAll(dir)
+    for (const args of [[], ['--commit', commit]]) {
+      const shown = optIn(dir, ['show', ...args])
+      expect(shown).toMatchObject({ status: 0, stderr: '' })
+      const lines = shown.stdout.trimEnd().split('\n')
+      expect(lines.slice(0, 34), 'the 1.7.0 lines, as they were').toEqual(LINES_17)
+      expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
+      expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
+    }
+    for (const reading of api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)) {
+      expect(reading).toMatchObject({ ok: true, errors: [] })
+      const { settings } = reading
+      expect(settings.broker.stacks).toEqual({ min: 0, max: 'auto', idleStopMin: 20, lean: true })
+      expect(settings.broker.idle).toEqual({ reportMin: 15, stopMin: 30 })
+      expect(settings.broker.maxWall).toEqual({})
+      expect(settings.broker.psi).toEqual({ holdAvg10: 10, disturbAvg10: 25 })
+      expect(settings.broker.commands).toEqual([])
+      expect(settings.broker.classCpu).toEqual({ final: 'half-3/4', release: 'half-3/4' })
+      for (const key of STACK_HOOKS) expect(settings.commands[key], key).toBeNull()
+      expect(settings.reviewTiers).toEqual({ tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] })
+      expect(settings.sizeLimit).toEqual({
+        lines: null,
+        warnAt: 0.9,
+        include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'],
+        baseline: '.saen/size-baseline.json',
+      })
+      expect(settings.kitFeedback).toBe('off')
+      expect(settings.watchman).toEqual({ enabled: false, everyMin: 10, fix: 'kit-owned' })
+      expect(settings.tokenWeights).toEqual({})
+      expect(without18(settings), 'every 1.7.0 value').toEqual(DEFAULTS_17)
+      expect(settings).toEqual(DEFAULTS)
+    }
+  })
+
+  it('a file with every 1.7.0 key set and no 1.8.0 key: the 1.7.0 values and lines are the same, the 1.8.0 ones are defaults', () => {
+    const dir = repo(withKeys(EVERYTHING_17))
+    const reading = api(dir, 'm.readWorkTreeSettings()')
+    expect(reading).toMatchObject({ ok: true, errors: [] })
+    expect(without18(reading.settings)).toEqual(EVERYTHING_17)
+    expect(reading.settings.broker).toEqual({ ...EVERYTHING_17.broker, ...KIT18_DEFAULTS.broker })
+    const shown = optIn(dir, ['show'])
+    expect(shown.status, shown.stderr).toBe(0)
+    const lines = shown.stdout.trimEnd().split('\n')
+    expect(lines.slice(34)).toEqual(KIT18_DEFAULT_LINES)
+    expect(lines.slice(0, 5)).toEqual(['optIn.runLedger: on', 'optIn.fixLane: on', 'optIn.agentLimits: on', 'optIn.localGate: on', 'optIn.checksRan: on'])
+    expect(lines.slice(31, 34)).toEqual(['broker.reserveCpu: 0', 'broker.reserveMemGb: 0.5', 'broker.caps: off'])
+  })
+
+  it('empty groups are the same as missing ones', () => {
+    const dir = repo(withKeys({ broker: {}, reviewTiers: {}, sizeLimit: {}, watchman: {}, tokenWeights: {} }))
+    expect(optIn(dir, ['show'])).toEqual({ status: 0, stdout: `${DEFAULT_LINES.join('\n')}\n`, stderr: '' })
+    expect(api(dir, 'm.readWorkTreeSettings()')).toEqual({ ok: true, errors: [], settings: DEFAULTS })
+    const nested = repo(withKeys({ broker: { stacks: {}, idle: {}, maxWall: {}, psi: {}, commands: [], classCpu: {} } }))
+    expect(api(nested, 'm.readWorkTreeSettings()')).toEqual({ ok: true, errors: [], settings: DEFAULTS })
+  })
+
+  it('a call changes nothing for the next: the 1.8.0 defaults are new objects each time', () => {
+    const code = `const a = m.readWorkTreeSettings().settings
+      a.broker.stacks.min = 9; a.broker.maxWall.final = 9; a.broker.commands.push(1); a.reviewTiers.rules.push('x')
+      a.sizeLimit.include.push('x'); a.tokenWeights.sonnet = 1; a.watchman.fix = 'all'
+      const b = m.readWorkTreeSettings().settings
+      return b`
+    expect(api(repo(withKeys()), `(() => { ${code} })()`)).toEqual(DEFAULTS)
+  })
+})
+
+describe('story 106.5, DW-2: each wrong value is an error that names its key', () => {
+  it.each(BAD_18)('%s: every switch off, exit 1, the key is named', (_, bad, key) => {
+    const dir = repo(withKeys(besideOn(bad)))
+    expectError(dir, [], `${key}:`)
+    const reading = api(dir, 'm.readWorkTreeSettings()')
+    expect(reading).toMatchObject({ ok: false, settings: DEFAULTS })
+    expect(reading.errors.join('\n')).toContain(`${key}:`)
+  })
+
+  it('the edges of each range are good values, and the reader returns what was written', () => {
+    for (const keys of [
+      stacks({ min: 0, max: 'auto', idleStopMin: 1, lean: false }),
+      stacks({ min: 64, max: 64, idleStopMin: 1440, lean: true }),
+      stacks({ min: 2, max: 2 }), // not under min: equal is good
+      stacks({ min: 0, max: 1 }),
+      stacks({ min: 63, max: 'auto' }),
+      idle({ reportMin: 1, stopMin: 2 }),
+      idle({ reportMin: 1439, stopMin: 1440 }),
+      idle({ reportMin: 14, stopMin: 15 }),
+      idle({ reportMin: 1 }), // the default stopMin of 30 is above it
+      wall({}),
+      wall({ release: 1, final: 10080, builder: 60, nightly: 5 }),
+      psi({ holdAvg10: 0.001, disturbAvg10: 100 }),
+      psi({ holdAvg10: 100, disturbAvg10: 100 }),
+      brokerCommands([]),
+      brokerCommands(patterns(64, (i) => entry(`run${i}`))),
+      classCpu({}),
+      classCpu({ final: '1', release: '9999-9999' }),
+      classCpu({ final: '1-4', release: 'half-3/4' }),
+      tiers({ tierA: [], rules: [] }),
+      tiers({ tierA: patterns(100), rules: patterns(100) }),
+      tiers({ rules: ['**'] }),
+      size({ lines: null }),
+      size({ lines: 1 }),
+      size({ lines: 100000, warnAt: 1 }),
+      size({ lines: 450, warnAt: 0.001 }),
+      size({ include: patterns(100) }),
+      size({ include: ['**'] }),
+      size({ baseline: 'a b/é.json' }),
+      feedback('off'),
+      feedback('draft-only'),
+      feedback('form'),
+      watchman({ enabled: true, everyMin: 1, fix: 'off' }),
+      watchman({ enabled: false, everyMin: 1440, fix: 'all' }),
+      watchman({ fix: 'kit-owned' }),
+      weights({}),
+      weights(Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`m${i}`, WEIGHT]))),
+      weights({ a: { in: 0, out: 0, cacheRead: 0, cacheWrite: 0 }, 'x.y-z0': { in: 1000, out: 1000, cacheRead: 1000, cacheWrite: 1000 } }),
+      weights({ ['x'.repeat(32)]: WEIGHT, constructor: WEIGHT, '1.5': WEIGHT }),
+    ]) {
+      const dir = repo(withKeys(keys))
+      const label = JSON.stringify(keys).slice(0, 120)
+      expect(optIn(dir, ['check']), label).toMatchObject({ status: 0, stderr: '' })
+      const reading = api(dir, 'm.readWorkTreeSettings()')
+      expect(reading, label).toMatchObject({ ok: true, errors: [] })
+      expect(reading.settings, label).toMatchObject(keys)
+    }
+  })
+
+  it('a key left out reads its default beside one that is set', () => {
+    const read = (keys) => api(repo(withKeys(keys)), 'm.readWorkTreeSettings()').settings
+    expect(read(stacks({ min: 2 })).broker.stacks).toEqual({ min: 2, max: 'auto', idleStopMin: 20, lean: true })
+    expect(read(stacks({ lean: false })).broker.stacks).toEqual({ min: 0, max: 'auto', idleStopMin: 20, lean: false })
+    expect(read(idle({ stopMin: 45 })).broker.idle).toEqual({ reportMin: 15, stopMin: 45 })
+    expect(read(psi({ disturbAvg10: 50 })).broker.psi).toEqual({ holdAvg10: 10, disturbAvg10: 50 })
+    expect(read(classCpu({ release: '2-6' })).broker.classCpu).toEqual({ final: 'half-3/4', release: '2-6' })
+    expect(read(tiers({ tierA: ['kit/**'] })).reviewTiers).toEqual({ tierA: ['kit/**'], rules: KIT18_DEFAULTS.reviewTiers.rules })
+    expect(read(tiers({ rules: [] })).reviewTiers).toEqual({ tierA: [], rules: [] })
+    expect(read(size({ lines: 500 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, lines: 500 })
+    expect(read(size({ lines: null, warnAt: 0.5 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, warnAt: 0.5 })
+    expect(read(watchman({ enabled: true })).watchman).toEqual({ enabled: true, everyMin: 10, fix: 'kit-owned' })
+    expect(read(feedback('draft-only')).kitFeedback).toBe('draft-only')
+    expect(read(weights({ sonnet: WEIGHT })).tokenWeights).toEqual({ sonnet: WEIGHT })
+  })
+
+  it('the group of one key does not set the rest: a file in error excuses nothing', () => {
+    // a good 1.8.0 value beside a bad 1.7.0 one: the reader returns the defaults, not the good value
+    const dir = repo(withKeys({ ...stacks({ min: 3 }), ...watchman({ enabled: true }), fullCheck: { timeoutMinutes: 0 } }))
+    expect(api(dir, 'm.readWorkTreeSettings()')).toMatchObject({ ok: false, settings: DEFAULTS })
+  })
+
+  it('the ask value is an error that names the new values (R19)', () => {
+    const reading = api(repo(withKeys(feedback('ask'))), 'm.readWorkTreeSettings()')
+    expect(reading.ok).toBe(false)
+    expect(reading.errors).toHaveLength(1)
+    expect(reading.errors[0]).toMatch(/^kitFeedback: .*off.*draft-only.*form/)
+    expect(reading.errors[0]).toContain('"ask"')
+  })
+
+  it('the watchman fix values are kit-owned, off and all, and nothing else (R25)', () => {
+    for (const fix of ['kit-owned', 'off', 'all']) expect(api(repo(withKeys(watchman({ fix }))), 'm.readWorkTreeSettings().settings.watchman.fix')).toBe(fix)
+  })
+
+  it('a class that is not release, final, builder or nightly is no maxWall key, and nothing reaches the prototype', () => {
+    const dir = repo(withKeys(wall(rawProto({ final: 5 }))))
+    const code = `(() => {
+      const r = m.readWorkTreeSettings()
+      return [r.ok, r.errors, ({}).final, Object.getPrototypeOf(r.settings.broker.maxWall) === Object.prototype,
+        Object.keys(r.settings.broker.maxWall), Object.prototype.hasOwnProperty.call(r.settings.broker.maxWall, '__proto__')]
+    })()`
+    const [ok, errors, leaked, plain, keys, own] = api(dir, code)
+    expect(ok).toBe(false)
+    expect(errors.join('\n')).toContain('broker.maxWall.__proto__:')
+    expect([leaked ?? null, plain, keys, own]).toEqual([null, true, [], false])
+    // a model name part that is an Object.prototype name is a good key: it sits on the object, not on its prototype
+    const model = repo(withKeys(weights({ constructor: WEIGHT, 'to-string': WEIGHT })))
+    const reading = api(model, '(() => { const r = m.readWorkTreeSettings(); return [r.ok, Object.keys(r.settings.tokenWeights), ({}).in] })()')
+    expect(reading[0]).toBe(true)
+    expect(reading[1]).toEqual(['constructor', 'to-string'])
+    expect(reading[2] ?? null).toBeNull()
+  })
+
+  it('a new key given twice is an error, not "the last one wins"', () => {
+    const text = JSON.stringify(withKeys()).slice(0, -1)
+    for (const [extra, needle] of [
+      ['"broker":{"stacks":{"min":1,"min":2}}', 'min: the key is there twice'],
+      ['"broker":{"stacks":{"max":2},"stacks":{"max":3}}', 'stacks: the key is there twice'],
+      ['"broker":{"maxWall":{"final":5,"final":6}}', 'final: the key is there twice'],
+      ['"broker":{"commands":[{"pattern":"a","pattern":"b"}]}', 'pattern: the key is there twice'],
+      ['"reviewTiers":{"tierA":["a"],"tierA":["b"]}', 'tierA: the key is there twice'],
+      ['"sizeLimit":{"lines":5,"lines":6}', 'lines: the key is there twice'],
+      ['"kitFeedback":"off","kitFeedback":"form"', 'kitFeedback: the key is there twice'],
+      ['"watchman":{"fix":"all"},"watchman":{"fix":"off"}', 'watchman: the key is there twice'],
+      ['"tokenWeights":{"sonnet":{"in":1,"out":1,"cacheRead":1,"cacheWrite":1},"sonnet":{"in":2,"out":2,"cacheRead":2,"cacheWrite":2}}', 'sonnet: the key is there twice'],
+    ]) {
+      expectError(repo(`${text},${extra}}`), [], needle)
+    }
+    // each of the four stack hooks, as the floor commands are
+    for (const key of STACK_HOOKS) {
+      expectError(repo(JSON.stringify(withKeys()).replace('"commands":{', `"commands":{"${key}":"a","${key}":"b",`)), [], `commands.${key}: the key is there twice`)
+    }
+    // a command that is not one of the hooks given twice is still not an error
+    const twice = text.replace('"verifyPr"', '"verifyPr":"a","verifyPr"')
+    expect(optIn(repo(`${twice}}`), ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+})
+
+describe('story 106.5, DW-3: the stack hooks', () => {
+  const hooks = (extra) => cmds(extra)
+
+  it('each hook is read as written, with {stack} once, repeated or not at all', () => {
+    for (const text of ['scripts/stack.sh up {stack}', 'a {stack} b {stack} c {stack}', 'true', 'x', 'x'.repeat(4000), '{stack}', 'up ${stack} {stackx}', 'é 😀 {stack}']) {
+      const dir = repo(withKeys(hooks(Object.fromEntries(STACK_HOOKS.map((key) => [key, text])))))
+      const reading = api(dir, 'm.readWorkTreeSettings()')
+      expect(reading, text.slice(0, 30)).toMatchObject({ ok: true, errors: [] })
+      for (const key of STACK_HOOKS) expect(reading.settings.commands[key]).toBe(text)
+      expect(optIn(dir, ['check'])).toMatchObject({ status: 0, stderr: '' })
+    }
+  })
+
+  it('a hook can be set alone, and show prints it and "not set" for the rest', () => {
+    const dir = repo(withKeys(hooks({ stackDoctor: 'node scripts/doctor.mjs {stack}' })))
+    const lines = optIn(dir, ['show']).stdout.trimEnd().split('\n')
+    expect(lines.slice(44, 48)).toEqual(['commands.stackUp: not set', 'commands.stackDown: not set', 'commands.stackReset: not set', 'commands.stackDoctor: node scripts/doctor.mjs {stack}'])
+  })
+
+  it('{story} and {port} are errors in a stack hook, as the one placeholder is {stack}; the database hooks still take them', () => {
+    expectError(repo(withKeys(hooks({ stackUp: 'up {story}' }))), [], 'commands.stackUp:')
+    expectError(repo(withKeys(hooks({ stackDown: 'down {stack} {port}' }))), [], 'commands.stackDown:')
+    const db = repo(withKeys(hooks({ storyDbUp: 'up {story} {port}', stackUp: 'up {stack}', stackUp2: 'x' })))
+    expect(optIn(db, ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+
+  it('names that only share a word with a hook are not errors', () => {
+    const dir = repo(withKeys(hooks({ stack: 'x', stackLog: 'x', stacks: 'x', up: 'x', down: 'x', reset: 'x', doctor: 'x', stackUpFile: 'x', verifyStack: 'x' })))
+    expect(optIn(dir, ['check'])).toMatchObject({ status: 0, stderr: '' })
+    expect(api(dir, 'm.readWorkTreeSettings().settings.commands')).toEqual(DEFAULTS.commands)
+  })
+
+  it('a hook is read from a commit', () => {
+    const dir = repo(withKeys(hooks({ stackUp: 'a {stack}', stackReset: 'b' })))
+    const commit = commitAll(dir)
+    put(dir, '{')
+    expect(api(dir, `m.readCommitSettings("${commit}").settings.commands`)).toEqual({ ...DEFAULTS.commands, stackUp: 'a {stack}', stackReset: 'b' })
+  })
+})
+
+describe('story 106.5, DW-4: broker.commands', () => {
+  it('an entry is read as written: a pattern, and needs, quiet and changes as a comma list or a list', () => {
+    const list = [
+      entry('npx playwright test', { needs: 'stack,browser', quiet: ['db'] }),
+      entry('docker compose up*', { changes: 'ports' }),
+      entry('pnpm exec vitest'),
+      entry('a', { needs: [] }),
+      entry('a', { needs: ['a', 'a', 'b'], quiet: 'c,c' }), // names given twice count once
+      entry('A-Za-z0-9@%+=:,./_-'),
+      entry('npm* run* build*'),
+      entry('a b c d e f g h'), // 8 words
+      entry(`${'x'.repeat(64)}*`),
+      entry('q', { needs: 'a,b,c,d', quiet: 'e,f', changes: ['g', 'h'] }), // 8 names in all
+      entry('q', { needs: ['x'.repeat(32), '0', '-', 'a-b-0'] }),
+    ]
+    const dir = repo(withKeys(brokerCommands(list)))
+    expect(optIn(dir, ['check'])).toMatchObject({ status: 0, stderr: '' })
+    expect(api(dir, 'm.readWorkTreeSettings().settings.broker.commands')).toEqual(list)
+    const commit = commitAll(dir)
+    put(dir, '{')
+    expect(api(dir, `m.readCommitSettings("${commit}").settings.broker.commands`)).toEqual(list)
+  })
+
+  it('64 entries are good, and 65 are not; no entry at all is good', () => {
+    const sixtyFour = patterns(64, (i) => entry(`run${i}`))
+    expect(api(repo(withKeys(brokerCommands(sixtyFour))), 'm.readWorkTreeSettings()')).toMatchObject({ ok: true })
+    expect(api(repo(withKeys(brokerCommands([]))), 'm.readWorkTreeSettings().settings.broker.commands')).toEqual([])
+    expectError(repo(withKeys(brokerCommands([...sixtyFour, entry('x')]))), [], 'broker.commands:')
+  })
+
+  it('a pattern of * alone, or of a word with a quote, $ or ;, is an error naming the entry', () => {
+    for (const pattern of ['*', 'npx *', "npx 'vitest'", 'npx "vitest"', 'npx $HOME', 'npx a;b', 'npx a$b']) {
+      expectError(repo(withKeys(brokerCommands([entry('ok'), entry(pattern)]))), [], 'broker.commands[1].pattern:')
+    }
+  })
+
+  it('every error of every entry is listed', () => {
+    const bad = brokerCommands([entry('*', { needs: 'A' }), { quiet: 'x', changes: 'x', other: 1 }])
+    const { errors } = api(repo(withKeys(bad)), 'm.readWorkTreeSettings()')
+    const keys = errors.map((error) => error.split(':')[0]).sort()
+    expect(keys).toEqual(['broker.commands[0].needs', 'broker.commands[0].pattern', 'broker.commands[1].changes', 'broker.commands[1].other', 'broker.commands[1].pattern'])
+  })
+})
+
+describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () => {
+  it('in this order, one line per key', () => {
+    for (const keys of [{}, EVERYTHING]) {
+      const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
+      expect(lines).toHaveLength(56)
+      expect(lines[33]).toMatch(/^broker\.caps: /)
+      expect(lines.slice(34).map((line) => line.split(':')[0])).toEqual(KEYS_18)
+      expect(KEYS_18).toEqual([
+        'broker.stacks.min', 'broker.stacks.max', 'broker.stacks.idleStopMin', 'broker.stacks.lean', 'broker.idle.reportMin', 'broker.idle.stopMin',
+        'broker.maxWall', 'broker.psi.holdAvg10', 'broker.psi.disturbAvg10', 'broker.commands', 'commands.stackUp', 'commands.stackDown',
+        'commands.stackReset', 'commands.stackDoctor', 'reviewTiers.tierA', 'reviewTiers.rules', 'sizeLimit.lines', 'kitFeedback', 'watchman.enabled',
+        'watchman.everyMin', 'watchman.fix', 'tokenWeights',
+      ])
+    }
+  })
+
+  it('none, not set, on and off, as the 1.7.0 lines print them', () => {
+    const shown = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(34)
+    expect(shown({})).toEqual(KIT18_DEFAULT_LINES)
+    expect(shown({ ...stacks({ lean: false }), ...watchman({ enabled: true }), ...size({ lines: 450 }) })).toEqual(
+      KIT18_DEFAULT_LINES.map((line) => ({
+        'broker.stacks.lean: on': 'broker.stacks.lean: off',
+        'watchman.enabled: off': 'watchman.enabled: on',
+        'sizeLimit.lines: not set': 'sizeLimit.lines: 450',
+      })[line] ?? line),
+    )
+    expect(shown({ ...wall({ builder: 90 }), ...tiers({ tierA: ['kit/**'], rules: [] }), ...feedback('draft-only'), ...weights({ sonnet: WEIGHT }) })).toEqual(
+      KIT18_DEFAULT_LINES.map((line) => ({
+        'broker.maxWall: none': 'broker.maxWall: {"builder":90}',
+        'reviewTiers.tierA: none': 'reviewTiers.tierA: ["kit/**"]',
+        'reviewTiers.rules: ["docs/WORKFLOW.md","docs/process/**",".saen/**"]': 'reviewTiers.rules: none',
+        'kitFeedback: off': 'kitFeedback: draft-only',
+        'tokenWeights: none': `tokenWeights: ${JSON.stringify({ sonnet: WEIGHT })}`,
+      })[line] ?? line),
+    )
+  })
+
+  it('the same from a commit, and the 1.7.0 lines before them do not change', () => {
+    const dir = repo(withKeys(EVERYTHING))
+    const commit = commitAll(dir)
+    const disk = optIn(dir, ['show']).stdout
+    expect(optIn(dir, ['show', '--commit', commit]).stdout).toBe(disk)
+    const plain = optIn(repo(withKeys(EVERYTHING_17)), ['show']).stdout.trimEnd().split('\n')
+    expect(plain.slice(0, 34)).toEqual(disk.trimEnd().split('\n').slice(0, 34))
+  })
+
+  it('a file in error prints the defaults', () => {
+    const shown = optIn(repo(withKeys({ ...EVERYTHING, kitFeedback: 'ask' })), ['show'])
+    expect(shown.status).toBe(1)
+    expect(shown.stdout).toBe(`${DEFAULT_LINES.join('\n')}\n`)
+  })
+})
+
+describe('story 106.5, DW-6: the settings contract and the near-miss names', () => {
+  /** [key, a fragment of its "When missing" cell]: a row for each key of 1.8.0, with its default. */
+  const ROWS_18 = [
+    ['broker.stacks.min', '0'], ['broker.stacks.max', '`"auto"`'], ['broker.stacks.idleStopMin', '20'], ['broker.stacks.lean', '`true`'],
+    ['broker.idle.reportMin', '15'], ['broker.idle.stopMin', '30'], ['broker.maxWall', '`{}`'], ['broker.psi.holdAvg10', '10'],
+    ['broker.psi.disturbAvg10', '25'], ['broker.commands', 'none'], ['broker.classCpu', '"final": "half-3/4", "release": "half-3/4"'],
+    ['commands.stackUp', 'not set'], ['commands.stackDown', 'not set'], ['commands.stackReset', 'not set'], ['commands.stackDoctor', 'not set'],
+    ['reviewTiers.tierA', 'none'], ['reviewTiers.rules', '"docs/WORKFLOW.md", "docs/process/**", ".saen/**"'],
+    ['sizeLimit.lines', 'not set'], ['sizeLimit.warnAt', '0.9'], ['sizeLimit.include', '"**/*.{js,mjs,cjs,ts,tsx,jsx,py}"'],
+    ['sizeLimit.baseline', '`.saen/size-baseline.json`'], ['kitFeedback', '`off`'], ['watchman.enabled', '`false`'], ['watchman.everyMin', '10'],
+    ['watchman.fix', '`kit-owned`'], ['tokenWeights', '`{}`'],
+  ]
+  const rows = () =>
+    new Map(
+      c4().split('\n').filter((line) => /^\| `/.test(line)).map((line) => {
+        const [, first, values, missing] = /^\| (.+?) \| (.+) \| (.+?) \|$/.exec(line) ?? []
+        return [first, { values, missing }]
+      }),
+    )
+
+  it('has a row for each 1.8.0 key, with its default', () => {
+    const table = rows()
+    for (const [key, fragment] of ROWS_18) {
+      const row = table.get(`\`${key}\``)
+      expect(row, `a row for ${key}`).toBeDefined()
+      expect(row.missing, key).toContain(fragment)
+      expect(row.values.length, `${key} says what is good`).toBeGreaterThan(8)
+    }
+  })
+
+  it('states the ranges of DW-2 and the rules of the hooks, broker.commands and tokenWeights', () => {
+    const table = rows()
+    const says = (key, ...needles) => needles.forEach((needle) => expect(table.get(`\`${key}\``).values, `${key}: ${needle}`).toContain(needle))
+    says('broker.stacks.min', '0 to 64')
+    says('broker.stacks.max', '"auto"', '1 to 64', 'not under')
+    says('broker.stacks.idleStopMin', '1 to 1440')
+    says('broker.idle.stopMin', '1 to 1440', 'above')
+    says('broker.maxWall', 'release', 'final', 'builder', 'nightly', '1 to 10080')
+    says('broker.psi.holdAvg10', 'above 0', '100')
+    says('broker.commands', '64', 'pattern', 'needs', 'quiet', 'changes')
+    says('commands.stackUp', '{stack}')
+    says('sizeLimit.lines', '1 to 100000')
+    says('sizeLimit.warnAt', 'above 0', '1')
+    says('kitFeedback', 'off', 'draft-only', 'form')
+    says('watchman.fix', 'kit-owned', 'off', 'all')
+    says('tokenWeights', 'cacheRead', 'cacheWrite', '0 to 1000')
+  })
+
+  it('the near-miss names of 1.8.0 are errors, whatever their case or punctuation', () => {
+    for (const key of ['reviewtier', 'watchmen', 'kitfeedbacks', 'tokenweight', 'ReviewTier', 'review-tiers', 'Watchmen', 'WATCHMEN', 'watch-men', 'x.watchmen.y', 'size_limit', 'sizelimits', 'kit-feedback', 'token_weights', 'Watchman']) {
+      expectError(repo(withKeys({ [key]: {} })), [], `${key}: unknown key`)
+    }
+  })
+
+  const NAMES_18 = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'tierA', 'warnAt', 'everyMin', 'stacks', 'maxWall', 'psi', 'idle', 'classCpu']
+  const REAL_TOP_18 = [
+    'optIn', 'fullCheck', 'fixLane', 'standingServices', 'localGate', 'ci', 'judgeFiles', 'commands', 'qualityFloor', 'deps', 'nightly', 'workers',
+    'broker', 'story', 'reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights',
+  ]
+  it.each(NAMES_18)('every near miss of %s at the top level is an error that names it', (name) => {
+    const other = name.endsWith('s') ? name.slice(0, -1) : `${name}s`
+    const keys = [name, other].flatMap((form) => {
+      const words = form.split(/(?=[A-Z])/)
+      const joined = ['-', '_', ' ', '.', '/', ''].flatMap((by) => [words.join(by), words.join(by).toLowerCase()])
+      return [...joined, words.join('_').toUpperCase(), form.toUpperCase(), ` ${form}`, `${form} `, `_${form}`, `${form}:`, `x.${form}.y`]
+    })
+    const near = [...new Set(keys)].filter((key) => !REAL_TOP_18.includes(key))
+    expect(near.length).toBeGreaterThan(10)
+    const { ok, errors } = api(repo(withKeys(Object.fromEntries(near.map((key) => [key, {}])))), 'm.readWorkTreeSettings()')
+    expect(ok).toBe(false)
+    expect(errors.map((error) => error.split(': unknown key')[0]).sort()).toEqual([...near].sort())
+  })
+
+  it('no 1.7.0 key becomes an error: the keys of the repos, of 1.7.0, and the words that only share one', () => {
+    // each name of 1.7.0 and of the four fixture repos is still a good top-level key or a good part of one
+    const real = REPOS.flatMap((name) => Object.keys(JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))))
+    const harmless = [
+      'fix', 'rules', 'lines', 'include', 'enabled', 'review', 'tier', 'tiers', 'size', 'sizes', 'limit', 'feedback', 'kit', 'token', 'weights',
+      'weight', 'watch', 'man', 'every', 'min', 'class', 'cpu', 'wall', 'pressure', 'stackHooks', 'sizeWarn', 'sizeLimitNotes',
+      'reviewTiersFile', 'kitFeedbackLog', 'watchmanLog', 'tokenWeightsFile', 'reviewer', 'noWatchman',
+    ]
+    const keys = Object.fromEntries([...real, ...harmless].map((key) => [key, {}]))
+    expect(optIn(repo({ ...keys, ...ON }), ['check'])).toMatchObject({ status: 0, stderr: '' })
+    // and every 1.7.0 key still reads as before
+    expect(api(repo(withKeys(EVERYTHING_17)), 'm.readWorkTreeSettings()').ok).toBe(true)
+  })
+})
+
+describe('story 106.5, break-it list', () => {
+  it('a file with every new key wrong at once: every error listed, every switch off, every value its default', () => {
+    const everyWrong = {
+      broker: {
+        stacks: { min: 65, max: 'AUTO', idleStopMin: 0, lean: 'yes' },
+        idle: { reportMin: 0, stopMin: 1441 },
+        maxWall: { Builder: 5 },
+        psi: { holdAvg10: 0, disturbAvg10: 101 },
+        commands: [{ pattern: '*' }],
+        classCpu: { final: 'half', release: '0' },
+      },
+      commands: { ...withKeys().commands, stackUp: 'up {story}', stackDown: '', stackReset: 5, stackDoctor: 'a\nb' },
+      reviewTiers: { tierA: 'kit/**', rules: ['../x'] },
+      sizeLimit: { lines: 0, warnAt: 2, include: [], baseline: '*.json' },
+      kitFeedback: 'ask',
+      watchman: { enabled: 'on', everyMin: 0, fix: 'some' },
+      tokenWeights: { Sonnet: WEIGHT },
+    }
+    const dir = repo(withKeys({ ...ON, ...everyWrong }))
+    const wanted = [
+      'broker.stacks.min', 'broker.stacks.max', 'broker.stacks.idleStopMin', 'broker.stacks.lean', 'broker.idle.reportMin', 'broker.idle.stopMin',
+      'broker.maxWall.Builder', 'broker.psi.holdAvg10', 'broker.psi.disturbAvg10', 'broker.commands[0].pattern', 'broker.classCpu.final',
+      'broker.classCpu.release', 'commands.stackUp', 'commands.stackDown', 'commands.stackReset', 'commands.stackDoctor', 'reviewTiers.tierA',
+      'reviewTiers.rules[0]', 'sizeLimit.lines', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline', 'kitFeedback', 'watchman.enabled',
+      'watchman.everyMin', 'watchman.fix', 'tokenWeights.Sonnet',
+    ]
+    const reading = api(dir, 'm.readWorkTreeSettings()')
+    expect(reading.ok).toBe(false)
+    expect(reading.errors.map((error) => error.split(': ')[0]).sort()).toEqual([...wanted].sort())
+    expect(reading.settings).toEqual(DEFAULTS)
+    const shown = optIn(dir, ['show'])
+    expect(shown.status).toBe(1)
+    expect(shown.stdout).toBe(`${DEFAULT_LINES.join('\n')}\n`)
+    for (const key of wanted) expect(shown.stderr, key).toContain(`opt-in: ${key}: `)
+    expect(optIn(dir, ['check'])).toMatchObject({ status: 1, stdout: '' })
+  })
+
+  it('{stack} repeated is allowed, {story} in a stack hook is an error', () => {
+    const good = repo(withKeys(cmds({ stackUp: 'up {stack} {stack} {stack}' })))
+    expect(optIn(good, ['check'])).toMatchObject({ status: 0, stderr: '' })
+    expectError(repo(withKeys(cmds({ stackUp: 'up {stack} {story}' }))), [], 'commands.stackUp:')
+  })
+
+  it('stacks.max of 0 or "AUTO" is an error', () => {
+    for (const max of [0, 'AUTO']) expectError(repo(withKeys(stacks({ max }))), [], 'broker.stacks.max:')
+  })
+
+  it('a maxWall key of Builder or __proto__ is an error; the four classes are good', () => {
+    expectError(repo(withKeys(wall({ Builder: 5 }))), [], 'broker.maxWall.Builder:')
+    expectError(repo('{"broker":{"maxWall":{"__proto__":{"final":5}}}}'), [], 'broker.maxWall.__proto__:')
+    expectError(repo('{"tokenWeights":{"__proto__":{"in":1,"out":1,"cacheRead":1,"cacheWrite":1}}}'), [], 'tokenWeights.__proto__:')
+    expect(optIn(repo(withKeys(wall({ release: 1, final: 2, builder: 3, nightly: 4 }))), ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+})
+
+describe('story 106.5: the header of opt-in.mjs lists the keys of kit 1.8.0', () => {
+  it('names each key and each new reader field, and says which words stay out of the near-miss check', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    for (const key of [
+      'The keys of kit 1.8.0', 'broker.stacks', 'broker.idle', 'broker.maxWall', 'broker.psi', 'broker.commands', 'broker.classCpu',
+      'commands.stackUp', 'commands.stackDown', 'commands.stackReset', 'commands.stackDoctor', 'reviewTiers', 'sizeLimit', 'kitFeedback',
+      'watchman', 'tokenWeights', 'reviewTiers: { tierA, rules }', 'sizeLimit: { lines, warnAt, include, baseline }',
+      'watchman: { enabled, everyMin, fix }', 'kitFeedback,', 'tokenWeights,', 'half-3/4', 'watchmen',
+    ]) {
+      expect(header, key).toContain(key)
+    }
+  })
+
+  it('still starts only git, from a list of arguments, and reads nothing of the computer', () => {
+    const text = readFileSync(SCRIPT, 'utf8')
+    const code = text.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n')
+    expect([...text.matchAll(/^import .* from '(node:[a-z_/]+)'$/gm)].map((m) => m[1])).toEqual([
+      'node:child_process', 'node:fs', 'node:module', 'node:path', 'node:process', 'node:url',
+    ])
+    expect(text).toContain("import { spawnSync } from 'node:child_process'")
+    expect(code).not.toMatch(/availableParallelism|totalmem|freemem|os\.cpus|execSync|execFile|shell:\s*true|spawn\(/)
   })
 })
