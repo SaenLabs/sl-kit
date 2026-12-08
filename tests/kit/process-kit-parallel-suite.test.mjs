@@ -10,11 +10,14 @@
  * Story 104.4: under a broker lease (SAEN_LEASE), the grant decides how many groups run at once. A test gives the
  * grant through a file the runner's grantOf reads before each group, so a test can lower it while groups run.
  *
+ * Story 106.6: without a live lease and with the broker on, each group takes its own lease. These tests set
+ * SAEN_BROKER=off in ENV, so the 1.7.0 cases keep the load rule they check; a test of the broker removes it.
+ *
  * KIT_PARALLEL_SUITE_SCRIPT can name another copy of the script (to show these tests failing on a broken one).
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { availableParallelism, cpus as osCpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -38,7 +41,10 @@ function temp(prefix = 'kit-parallel-suite-') {
 
 const HOME = temp('kit-parallel-suite-home-')
 const STATE = temp('kit-parallel-suite-state-')
-const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: STATE }
+const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: STATE, SAEN_BROKER: 'off' }
+/** ENV with the broker on (106.6). */
+const { SAEN_BROKER: _off, ...ON } = ENV // eslint-disable-line no-unused-vars
+const OFF_LINE = 'parallel-suite: the broker is off (SAEN_BROKER=off); the load decides\n'
 const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false']
 
 function git(dir, ...args) {
@@ -501,7 +507,7 @@ describe('under a broker lease, the grant decides (104.4 DW-2)', () => {
     const lab = new Lab()
     for (const lease of [LEASE, 'not-a-lease']) {
       const r = lab.run({ load: 0.9, env: { SAEN_LEASE: lease } })
-      expect(r.stderr).toBe('parallel-suite: SAEN_LEASE names no live lease of this user; it is ignored\n')
+      expect(r.stderr).toBe(`parallel-suite: SAEN_LEASE names no live lease of this user; it is ignored\n${OFF_LINE}`)
       expect(r.stdout).toContain('parallel-suite: serial (load 0.90 per CPU, at or over workers.maxLoad 0.5)')
       expect(r.status).toBe(0)
     }
@@ -534,11 +540,227 @@ describe('under a broker lease, the grant decides (104.4 DW-2)', () => {
     const r = spawnSync(process.execPath, [broker, 'run', '--cpu', String(cpu), '--mem', '1G', '--what', 'suite', '--', process.execPath, SCRIPT], {
       cwd: lab.repo,
       encoding: 'utf8',
-      env: { ...ENV, TMPDIR: lab.tmp, SAEN_STATE_DIR: temp('kit-parallel-suite-state-') },
+      env: { ...ON, TMPDIR: lab.tmp, SAEN_STATE_DIR: temp('kit-parallel-suite-state-') },
       timeout: 120_000,
     })
     expect(r.stderr).toMatch(new RegExp(`^broker: builder 'suite' starts with ${cpu} CPUs, `, 'm'))
     expect(r.stdout).toContain(`parallel-suite: ${at === 1 ? 'serial' : `parallel, ${at} groups at once`} (lease grant ${cpu} CPUs)`)
     expect(r.status, r.stderr).toBe(0)
   }, 120_000)
+})
+
+// ── story 106.6: groups sized from the room, a lease per group, progress, the named groups ran ──
+
+/** As RUNNER, with a broker the test drives through `plan.json` beside the repo: { <group>: 'grant' (the default),
+ * 'wait' (granted once $M/go-<group> exists, dropped on a stop), 'refuse' (exit 2) }, and { snapshotThrows: true }.
+ * Each call is a line of $M/broker.log; a grant gives 3 CPUs and 2.5 GB. */
+const BROKER_RUNNER = `
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}
+const [marks, planFile] = process.argv.slice(2)
+const plan = () => (existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {})
+const note = (line) => appendFileSync(marks + '/broker.log', line + '\\n')
+const acquire = (spec) => new Promise((done, fail) => {
+  note('acquire ' + JSON.stringify({ class: spec.class, what: spec.what, cpu: spec.cpu, mem: spec.mem }))
+  const how = plan()[spec.what] ?? 'grant'
+  if (how === 'refuse') return fail(Object.assign(new Error('its minimum is more than this computer has'), { exit: 2 }))
+  const id = randomUUID()
+  const give = () => (note('grant ' + spec.what + ' ' + id), done({ id, class: spec.class, what: spec.what, cpu: { ...spec.cpu, grant: 3 }, mem: { ...spec.mem, grant: 2.5 } }))
+  if (how === 'grant') return give()
+  note('wait ' + spec.what)
+  const t = setInterval(() => existsSync(marks + '/go-' + spec.what) && (clearInterval(t), give()), 50)
+  spec.abort.addEventListener('abort', () => (clearInterval(t), note('dropped ' + spec.what), fail(new Error('stopped while it waited'))))
+})
+const release = async (id) => (note('release ' + id), true)
+const snapshot = () => {
+  if (plan().snapshotThrows) throw new Error('a bug')
+  return { leases: [], queue: [], free: { cpu: 8, mem: 8 }, caps: {} }
+}
+process.exitCode = await main([], { ...SYSTEM, loadavg: () => [0, 0, 0], cpus: () => 16, acquire, release, snapshot })
+`
+
+/** Starts the script through BROKER_RUNNER with the broker on; ended gives { status, stdout, stderr }. */
+function startBroker(lab, plan = {}) {
+  writeFileSync(join(lab.dir, 'broker.mjs'), BROKER_RUNNER)
+  writeFileSync(join(lab.dir, 'plan.json'), JSON.stringify(plan))
+  const args = [join(lab.dir, 'broker.mjs'), lab.marks, join(lab.dir, 'plan.json')]
+  const child = spawn(process.execPath, args, { cwd: lab.repo, env: { ...ON, TMPDIR: lab.tmp }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const got = { stdout: '', stderr: '' }
+  child.stdout.on('data', (d) => (got.stdout += d))
+  child.stderr.on('data', (d) => (got.stderr += d))
+  return { child, ended: new Promise((done) => child.on('close', (status) => done({ ...got, status }))) }
+}
+const brokerLog = (lab) => (existsSync(join(lab.marks, 'broker.log')) ? readFileSync(join(lab.marks, 'broker.log'), 'utf8').split('\n').filter(Boolean) : [])
+/** A group that writes the environment it got: "<SAEN_LEASE> <SAEN_CPUS> <SAEN_MEM_GB> <SAEN_PROGRESS_FILE>". */
+const ENV_OF = 'echo "${SAEN_LEASE:--} ${SAEN_CPUS:--} ${SAEN_MEM_GB:--} ${SAEN_PROGRESS_FILE:--}" > "$M/env-$SAEN_GROUP"'
+
+describe('106.6 DW-1: under a live lease, each group gets its share of the grant', () => {
+  const LEASE = '0b5e4a7c-1f2d-4c3b-9a8e-7d6c5b4a3f21'
+  const holding = `${ENV_OF}; touch "$M/start-$SAEN_GROUP"; for i in $(seq 1 300); do [ -e "$M/go" ] && break; sleep 0.1; done`
+  const four = { g1: holding, g2: holding, g3: holding, g4: holding }
+
+  it('8 CPUs and 5 GB: K = 2, each 4 CPUs and 2.5 GB; the grant read again before each group (6 CPUs and 3.5 GB: K = 1)', async () => {
+    const lab = new Lab({ groups: four })
+    lab.grant({ id: LEASE, cpu: 8, mem: 5 })
+    const ended = lab.startLeased({ lease: LEASE })
+    await until(() => ['start-g1', 'start-g2'].every((name) => existsSync(join(lab.marks, name))), 30_000)
+    lab.grant({ id: LEASE, cpu: 6, mem: 3.5 })
+    writeFileSync(join(lab.marks, 'go'), '')
+    const r = await ended
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('parallel-suite: parallel, 2 groups at once (lease grant 8 CPUs)')
+    expect(['g1', 'g2', 'g3', 'g4'].map((name) => lab.mark(`env-${name}`))).toEqual([`${LEASE} 4 2.5 -`, `${LEASE} 4 2.5 -`, `${LEASE} 6 3.5 -`, `${LEASE} 6 3.5 -`])
+  }, 60_000)
+
+  it('break-it: a grant of 2 CPUs with 8 groups: every group gets at least 1 CPU, never 0; memory one decimal, down', async () => {
+    const eight = Object.fromEntries(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8'].map((name) => [name, ENV_OF]))
+    const lab = new Lab({ groups: eight })
+    lab.grant({ id: LEASE, cpu: 2, mem: 1.37 })
+    const r = await lab.startLeased({ lease: LEASE })
+    expect(r.status).toBe(0)
+    for (const name of Object.keys(eight)) expect(lab.mark(`env-${name}`)).toBe(`${LEASE} 2 1.3 -`)
+  }, 60_000)
+})
+
+describe('106.6 DW-2: without a live lease, with the broker on, each group takes its own lease', () => {
+  it('each group asks for a builder lease of 1-4 CPUs and 1-4 GB, runs with its own SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB, and frees it', async () => {
+    const lab = new Lab({ groups: { a: ENV_OF, b: ENV_OF, c: ENV_OF } })
+    const r = await startBroker(lab).ended
+    expect(r.status).toBe(0)
+    expect(r.stdout).toMatch(/^parallel-suite: parallel, each group on its own lease$/m)
+    expect(r.stdout).toContain('parallel-suite: 3 of 3 groups passed')
+    const log = brokerLog(lab)
+    for (const name of ['a', 'b', 'c']) {
+      expect(log).toContain(`acquire ${JSON.stringify({ class: 'builder', what: name, cpu: { min: 1, max: 4 }, mem: { min: 1, max: 4 } })}`)
+      const id = log.find((line) => line.startsWith(`grant ${name} `)).split(' ')[2]
+      expect(lab.mark(`env-${name}`)).toBe(`${id} 3 2.5 -`)
+      expect(log).toContain(`release ${id}`)
+    }
+  })
+
+  it('a group starts as soon as its lease is granted, whatever the order', async () => {
+    const lab = new Lab({ groups: { a: `${ENV_OF}; touch "$M/ran-a"`, b: `${ENV_OF}; touch "$M/ran-b"; touch "$M/go-a"` } })
+    const r = await startBroker(lab, { a: 'wait' }).ended
+    expect(r.status).toBe(0)
+    const log = brokerLog(lab)
+    expect(log.findIndex((line) => line.startsWith('grant b '))).toBeLessThan(log.findIndex((line) => line.startsWith('grant a ')))
+    expect(steady(r.stdout)).toBe(steady(lab.run(SERIAL).stdout))
+  })
+
+  it('break-it: a stop while three group leases wait: every wait is dropped and every granted lease freed', async () => {
+    const lab = new Lab({ groups: { s1: `echo $$ > "$M/pid-s1"; sleep 300 & wait`, s2: 'true', s3: 'true', s4: 'true' } })
+    const { child, ended } = startBroker(lab, { s2: 'wait', s3: 'wait', s4: 'wait' })
+    await until(() => existsSync(join(lab.marks, 'pid-s1')) && ['s2', 's3', 's4'].every((name) => brokerLog(lab).includes(`wait ${name}`)))
+    child.kill('SIGTERM')
+    const r = await ended
+    expect(r.status).toBe(1)
+    expect(r.stdout).toContain('parallel-suite: stopped')
+    const log = brokerLog(lab)
+    for (const name of ['s2', 's3', 's4']) expect(log).toContain(`dropped ${name}`)
+    const granted = log.filter((line) => line.startsWith('grant ')).map((line) => line.split(' ')[2])
+    expect(granted).toHaveLength(1)
+    expect(log).toContain(`release ${granted[0]}`)
+  }, 40_000)
+
+  it('SAEN_BROKER=off, or a broker that throws: the 1.7.0 load rule, one line says so', async () => {
+    const lab = new Lab({ groups: { a: ENV_OF, b: ENV_OF } })
+    const off = lab.run(PARALLEL)
+    expect(off.stderr).toBe(OFF_LINE)
+    expect(off.stdout).toContain('parallel-suite: parallel, 2 groups at once (load 0.00 per CPU, under workers.maxLoad 0.5)')
+    const thrown = await startBroker(lab, { snapshotThrows: true }).ended
+    expect(thrown.stderr).toBe('parallel-suite: the broker cannot answer (a bug); the load decides\n')
+    expect(thrown.stdout).toContain('parallel-suite: parallel, 2 groups at once (load 0.00 per CPU, under workers.maxLoad 0.5)')
+    expect(brokerLog(lab).filter((line) => line.startsWith('acquire'))).toEqual([])
+    expect(thrown.status).toBe(0)
+  })
+
+  it('the real broker: each group holds its own lease while it runs, and none is left', () => {
+    const lab = new Lab({ groups: { a: ENV_OF, b: ENV_OF }, settings: { broker: { reserveCpu: 0, reserveMemGb: 0, caps: 'off' } } })
+    const state = temp('kit-parallel-suite-state-')
+    const r = spawnSync(process.execPath, [lab.runner, '0', '16'], { cwd: lab.repo, encoding: 'utf8', env: { ...ON, TMPDIR: lab.tmp, SAEN_STATE_DIR: state }, timeout: 120_000 })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toMatch(/^parallel-suite: parallel, each group on its own lease$/m)
+    const seen = ['a', 'b'].map((name) => lab.mark(`env-${name}`).split(' '))
+    for (const [lease, cpus, mem] of seen) {
+      expect(lease).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      expect(Number(cpus)).toBeGreaterThanOrEqual(1)
+      expect(Number(cpus)).toBeLessThanOrEqual(4)
+      expect(Number(mem)).toBeGreaterThanOrEqual(1)
+      expect(Number(mem)).toBeLessThanOrEqual(4)
+    }
+    expect(seen[0][0]).not.toBe(seen[1][0])
+    expect(readdirSync(join(state, 'leases')).filter((name) => /\.(?:json|wait)$/.test(name))).toEqual([])
+  }, 120_000)
+})
+
+describe('106.6 DW-3: the progress file', () => {
+  it('serial: after each start and end one whole line; the groups do not get the suite\'s file', () => {
+    const dir = temp('kit-parallel-suite-progress-')
+    const file = join(dir, 'progress.txt')
+    const look = (name) => `${ENV_OF}; sleep 0.3; cp '${file}' "$M/seen-${name}"`
+    const lab = new Lab({ groups: { a: look('a'), b: `${look('b')}; exit 1`, c: look('c') } })
+    const r = lab.run({ ...SERIAL, env: { SAEN_SERIAL: '1', SAEN_PROGRESS_FILE: file } })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toBe('')
+    expect(lab.mark('seen-a')).toBe('0 of 3 groups done, 1 running, 0 failed')
+    expect(lab.mark('seen-b')).toBe('1 of 3 groups done, 1 running, 0 failed')
+    expect(lab.mark('seen-c')).toBe('2 of 3 groups done, 1 running, 1 failed')
+    expect(readFileSync(file, 'utf8')).toBe('3 of 3 groups done, 0 running, 1 failed\n')
+    expect(readdirSync(dir)).toEqual(['progress.txt'])
+    expect(lab.mark('env-a').endsWith(' -')).toBe(true)
+  })
+
+  it('without SAEN_PROGRESS_FILE nothing is written', () => {
+    const lab = new Lab({ groups: { a: 'echo a' } })
+    const r = lab.run(PARALLEL)
+    expect(r.status).toBe(0)
+    expect(readdirSync(lab.dir).sort()).toEqual(['g', 'leased.mjs', 'marks', 'repo', 'runner.mjs', 'tmp'])
+    expect(readdirSync(lab.marks)).toEqual([])
+  })
+
+  it('break-it: a link, or a folder it cannot write: nothing followed, one line, the result unchanged', () => {
+    const dir = temp('kit-parallel-suite-progress-')
+    const target = join(dir, 'target.txt')
+    writeFileSync(target, 'kept\n')
+    symlinkSync(target, join(dir, 'link.txt'))
+    const shut = join(dir, 'shut')
+    mkdirSync(shut, { mode: 0o500 })
+    for (const groups of [{ a: 'echo a', b: 'echo b' }, { a: 'echo a', b: 'exit 4' }]) {
+      const lab = new Lab({ groups })
+      const plain = lab.run(PARALLEL)
+      for (const file of [join(dir, 'link.txt'), join(shut, 'progress.txt')]) {
+        const r = lab.run({ ...PARALLEL, env: { SAEN_PROGRESS_FILE: file } })
+        expect(r.status).toBe(plain.status)
+        expect(steady(r.stdout)).toBe(steady(plain.stdout))
+        const lines = r.stderr.split('\n').filter((line) => line.startsWith('parallel-suite: the progress file'))
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toMatch(/^parallel-suite: the progress file cannot be written \(.+\); the run goes on$/)
+      }
+    }
+    expect(readFileSync(target, 'utf8')).toBe('kept\n')
+    expect(lstatSync(join(dir, 'link.txt')).isSymbolicLink()).toBe(true)
+    expect(readdirSync(shut)).toEqual([])
+  })
+})
+
+describe('106.6 DW-5: the named groups ran', () => {
+  it('zero groups listed stays refused, exit 1 (1.7.0)', () => {
+    const lab = new Lab({ groups: { a: 'touch "$M/ran-a"' }, list: 'true' })
+    const r = lab.run(PARALLEL)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('parallel-suite: refused: commands.testGroups printed no group; no group ran')
+    expect(lab.marksNow()).toEqual([])
+  })
+
+  it('break-it: a group lease the broker refuses: that group fails with a line, the others run, and the suite exits 1', async () => {
+    const lab = new Lab({ groups: { a: 'touch "$M/ran-a"', b: 'touch "$M/ran-b"', c: 'touch "$M/ran-c"' } })
+    const r = await startBroker(lab, { b: 'refuse' }).ended
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('parallel-suite: b got no lease (its minimum is more than this computer has)\n')
+    expect(lab.marksNow().filter((name) => name.startsWith('ran-'))).toEqual(['ran-a', 'ran-c'])
+    expect(r.stdout).toMatch(/^parallel-suite: b failed \(no lease\) in \d+\.\d minutes$/m)
+    expect(r.stdout).toContain('parallel-suite: 2 of 3 groups passed\nparallel-suite: 2 of 3 named groups ran\n')
+    expect(r.stdout.indexOf('parallel-suite: ── a ──')).toBeLessThan(r.stdout.indexOf('parallel-suite: ── b ──'))
+  })
 })
