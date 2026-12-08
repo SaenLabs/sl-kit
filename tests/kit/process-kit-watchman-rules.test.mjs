@@ -24,7 +24,7 @@ const EXPECTED = {
   'wait-long': 'lead', 'idle-holder': 'lead', wall: 'lead', 'run-overtime': 'lead', 'silent-agent': 'lead', 'leftover-browser': 'lead',
   'drift-kit-check': 'lead', 'drift-kit-behind': 'lead', 'drift-commands-empty': 'lead', 'drift-command-missing': 'lead', 'doctor-failed': 'lead',
   'final-stuck': 'owner', 'memory-pressure': 'owner', 'disk-low': 'owner', 'guard-layer-missing': 'owner', 'hooks-missing': 'owner',
-  'guard-overrides': 'owner', 'wait-queue': 'owner', recurring: 'owner', 'fix-failed': 'owner', 'timer-node-missing': 'owner',
+  'guard-overrides': 'owner', 'wait-queue': 'owner', recurring: 'owner', 'fix-failed': 'owner', 'watchman-install-stale': 'owner', 'timer-node-missing': 'owner',
 }
 
 describe('DW-5 the table', () => {

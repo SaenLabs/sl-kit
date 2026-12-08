@@ -62,7 +62,7 @@ export const RULES = Object.freeze([
   row('wall', 'lead', 'a run past broker.maxWall for its class', 'report'),
   row('run-overtime', 'lead', 'a run past 1.5 times its expected time, with progress', 'report'),
   row('silent-agent', 'lead', 'an agent silent 15 minutes after a tool call with no result', 'report'),
-  row('leftover-browser', 'lead', 'a browser process older than 10 minutes in no live lease', 'report the pid and age, never a signal'),
+  row('leftover-browser', 'lead', "browser processes of this user older than 10 minutes whose SAEN_LEASE names no live lease", 'one report with the count, never a signal'),
   row('drift-kit-check', 'lead', 'process-kit-check.mjs fails at HEAD', 'report'),
   row('drift-kit-behind', 'lead', 'the kit version is behind the newest seen on this machine', 'report'),
   row('drift-commands-empty', 'lead', 'broker.commands is empty while the guard layer is on', 'report'),
@@ -77,6 +77,7 @@ export const RULES = Object.freeze([
   row('wait-queue', 'owner', 'a run waits over 10 minutes and no step makes room', 'report with a queue estimate'),
   row('recurring', 'owner', 'an incident back a third time within 24 h after its fix', 'report'),
   row('fix-failed', 'owner', 'a fix that failed twice', 'report'),
+  row('watchman-install-stale', 'owner', "the installed timer's settings or kit version differ from its installing repo's HEAD", 'report; run install again'),
   row('timer-node-missing', 'owner', "the node folder recorded in the timer's timer.json is gone (watchman-install.mjs checkNode)", 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop'])
