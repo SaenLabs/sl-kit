@@ -1859,7 +1859,11 @@ describe('quick and quiet', () => {
     const source = readFileSync(GUARD, 'utf8')
     const imported = [...source.matchAll(/^\s*(?:import|export)\b[^'"\n]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
     expect(imported.filter((name) => !/^node:(buffer|util|process)$/.test(name))).toEqual([])
-    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    // 106.9: the one load of the kit's own require-lease.mjs, beside it in .saen/, for broker.commands. It is there
+    // exactly once and taken out before the check below; any other dynamic load is still found.
+    const HELPER_LOAD = ['import', "(new URL('require-lease.mjs', import.meta.url).href)"].join('')
+    expect(source.split(HELPER_LOAD).length - 1).toBe(1)
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(HELPER_LOAD, '')
     // Names in code, not the same words in the rule tables ('fetch origin …', --require).
     expect(code.match(/(?<![-'\w])(require|getBuiltinModule|binding|dlopen|fetch|WebSocket|EventSource|XMLHttpRequest|child_process|worker_threads|writeFile\w*|appendFile\w*|createWriteStream|mkdir\w*|globalThis|Function)\b|\bimport\s*\(|\beval\s*\(|process\.kill|process\[|\bfs\b|node:(fs|net|http|https|dns|tls|dgram)/g)).toBeNull()
   })
@@ -1966,6 +1970,231 @@ describe('optional layer', () => {
     expect(treeState(repo)).not.toEqual(before[0])
     expect(readFileSync(join(repo, PATH))).toEqual(readFileSync(GUARD))
   })
+})
+
+// ── story 106.9: broker.commands ────────────────────────────────────────────
+
+describe('broker commands (106.9)', () => {
+  const CORE = join(KIT, 'core', '.saen')
+  const TABLE = [{ pattern: 'playwright test', needs: 'stack' }, { pattern: 'vitest run e2e*' }, { pattern: 'docker compose up', quiet: ['docker'] }]
+  const line = (flags) => `command-guard: run it through the broker: node .saen/broker.mjs run ${flags} -- <command>\n`
+  const NEEDS_STACK = line('--needs stack')
+  const gitIn = (cwd, ...args) => {
+    const r = spawnSync('git', ['-c', 'user.email=kit@test', '-c', 'user.name=kit', ...args], { cwd, encoding: 'utf8' })
+    expect(r.status, r.stderr).toBe(0)
+  }
+  /** A repo with the kit's core files and the guard in .saen/, as a repo with both layers has them, and HEAD's settings. */
+  function repoWith(settings) {
+    const root = tempDir('kit-guard-broker-')
+    const saen = join(root, '.saen')
+    mkdirSync(saen)
+    for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(saen, name))
+    copyFileSync(GUARD, join(saen, 'command-guard.mjs'))
+    if (settings !== undefined) writeFileSync(join(saen, 'process.json'), typeof settings === 'string' ? settings : JSON.stringify(settings))
+    gitIn(root, 'init', '-q')
+    gitIn(root, 'add', '-A')
+    gitIn(root, 'commit', '-qm', 'base')
+    const state = join(root, 'state')
+    mkdirSync(state, { mode: 0o700 })
+    return { root, state, script: join(saen, 'command-guard.mjs') }
+  }
+  let table
+  const tableRepo = () => (table ??= repoWith({ broker: { commands: TABLE } }))
+  /** The guard of that repo, started in its top folder with only these variables (and PATH). */
+  const inRepo = (repo, command, env = {}) =>
+    guard(payload(command), [], repo.script, { cwd: repo.root, env: { PATH: process.env.PATH, HOME: repo.root, SAEN_STATE_DIR: repo.state, ...env } })
+  /** Each command's exit code and stderr in that repo. */
+  async function results(repo, commands, env) {
+    const got = []
+    for (const c of commands) {
+      const r = await inRepo(repo, c, env)
+      got.push([c, r.status, r.stdout, r.stderr])
+    }
+    return got
+  }
+  const want = (commands, status, stderr) => commands.map((c) => [c, status, '', stderr])
+  const uuid = () => createHash('sha256').update(`${process.pid} ${performance.now()} ${Math.random()}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
+  /** A lease file naming this test process (live) or an ended one (dead). */
+  async function writeLease(state, needs, live = true) {
+    const broker = await import(join(CORE, 'broker.mjs'))
+    const me = broker.SYSTEM.identity(process.pid)
+    const ident = live ? { pid: process.pid, bootId: me.bootId, start: me.start } : { pid: spawnSync('sh', ['-c', 'exit 0']).pid, bootId: me.bootId, start: '1' }
+    mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
+    const id = uuid()
+    const names = needs ? { needs, quiet: [], changes: [] } : {}
+    const value = { id, ...ident, class: 'builder', what: 'e2e', cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...names }
+    writeFileSync(join(state, 'leases', `${id}.json`), JSON.stringify(value), { mode: 0o600 })
+    return id
+  }
+  const MATCHED = bash('npx playwright test', 'FOO=1 npx playwright test', 'npx playwright test | tee out', 'playwright test --grep x',
+    'pnpm exec playwright test', 'npm exec playwright test', 'npx -y playwright test', './node_modules/.bin/playwright test')
+  const NOT_MATCHED = bash('npm run e2e', 'echo npx playwright test', "echo 'npx playwright test'", 'npx playwright show-report',
+    'grep -rn "playwright test" docs', 'git commit -m "npx playwright test"', 'ls playwright test', 'npx vitest run unit')
+
+  it('DW-1: no table, an empty table or settings in error: each case decides as the kit-path guard (1.7.0), no refusal of its own', async () => {
+    const sample = [...EVERYDAY, ...TEXT_NOT_RUN, ...bash('git push origin main', 'git commit --no-verify -m x', 'pkill node', 'SKIP_X=1 ls'),
+      ...MATCHED, ...NOT_MATCHED]
+    const kitPath = []
+    for (const c of sample) {
+      const r = await guard(payload(c))
+      kitPath.push([c, r.status, r.stdout, r.stderr])
+    }
+    expect(kitPath.filter(([c, s]) => MATCHED.includes(c) && s !== 0)).toEqual([])
+    for (const settings of [undefined, {}, { broker: {} }, { broker: { commands: [] } }, { broker: { commands: 'playwright test' } }, '{ "broker": ', { broker: { commands: [{ pattern: 'playwright test', other: 1 }] } }]) {
+      expect(await results(repoWith(settings), sample), JSON.stringify(settings)).toEqual(kitPath)
+    }
+  }, 120_000)
+  it('DW-2: a matched command is refused with exactly the contract line: --needs from the entry, or --class builder', async () => {
+    const repo = tableRepo()
+    expect(await results(repo, MATCHED)).toEqual(want(MATCHED, 2, NEEDS_STACK))
+    const builder = bash('vitest run e2e', 'npx vitest run e2e-smoke --reporter dot', 'X=1 Y=2 vitest run e2ex')
+    expect(await results(repo, builder)).toEqual(want(builder, 2, line('--class builder')))
+    expect(await results(repo, bash('docker compose up -d'))).toEqual(want(['docker compose up -d'], 2, line('--quiet docker')))
+    expect(await results(repo, NOT_MATCHED)).toEqual(want(NOT_MATCHED, 0, ''))
+  }, 60_000)
+  it('DW-2: the command is never printed', async () => {
+    const r = await inRepo(tableRepo(), bash('npx playwright test sk-MARKER-7f3a')[0])
+    expect([r.status, r.stderr]).toEqual([2, NEEDS_STACK])
+    expect(r.stdout + r.stderr).not.toContain('MARKER')
+  })
+  /** A `git` first on PATH that counts its calls, then runs the real one. */
+  function countedGit(repo) {
+    const bin = join(repo.root, 'bin')
+    mkdirSync(bin)
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+    const log = join(repo.root, 'git-calls.txt')
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho call >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 })
+    return { env: { PATH: `${bin}:${process.env.PATH}` }, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0) }
+  }
+  const emptyTable = (root) => writeFileSync(join(root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [] } }))
+  it("DW-2 (R50): HEAD's table is read once per commit and cached in <stateDir>/guard-cache/<commit>.json (0600); a cache hit spawns no git", async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const { env, calls } = countedGit(repo)
+    expect(await results(repo, ['ls -la'], env)).toEqual(want(['ls -la'], 0, ''))
+    const miss = calls() // the cache miss of this commit: opt-in.mjs's reads of that commit
+    expect(miss).toBeGreaterThan(0)
+    const cache = readdirSync(join(repo.state, 'guard-cache'))
+    expect(cache.length).toBe(1)
+    expect(cache[0]).toMatch(/^[0-9a-f]{40}\.json$/)
+    expect(statSync(join(repo.state, 'guard-cache', cache[0])).mode & 0o777).toBe(0o600)
+    expect(await results(repo, bash('git status', 'npm run e2e'), env)).toEqual(want(['git status', 'npm run e2e'], 0, ''))
+    expect((await inRepo(repo, 'npx playwright test', env)).stderr).toBe(NEEDS_STACK)
+    expect(calls()).toBe(miss) // every later call was a cache hit: no git at all
+    // A new commit is read once more.
+    gitIn(repo.root, 'commit', '-q', '--allow-empty', '-m', 'next')
+    expect((await inRepo(repo, 'npx playwright test', env)).stderr).toBe(NEEDS_STACK)
+    const again = calls()
+    expect(again).toBeGreaterThan(miss) // one read for the new commit
+    expect(await results(repo, ['ls'], env)).toEqual(want(['ls'], 0, ''))
+    expect(calls()).toBe(again) // then a hit
+    expect(readdirSync(join(repo.state, 'guard-cache')).length).toBe(2)
+    // An uncommitted edit adds to HEAD's table and never takes from it (the union).
+    writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [{ pattern: 'playwright test' }, { pattern: 'cypress run' }] } }))
+    expect(await results(repo, bash('npx playwright test', 'cypress run'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['cypress run', 2, '', line('--class builder')]])
+  }, 60_000)
+  it("DW-2 (R50) break-it: an uncommitted edit that empties the table does not get past HEAD's table (loose and packed refs)", async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    emptyTable(repo.root)
+    expect(await results(repo, bash('npx playwright test', 'vitest run e2e'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['vitest run e2e', 2, '', line('--class builder')]])
+    const packed = repoWith({ broker: { commands: TABLE } })
+    gitIn(packed.root, 'pack-refs', '--all')
+    expect(existsSync(join(packed.root, '.git', 'refs', 'heads', 'master')) || existsSync(join(packed.root, '.git', 'refs', 'heads', 'main'))).toBe(false)
+    emptyTable(packed.root)
+    expect(await results(packed, ['npx playwright test'])).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    // A detached HEAD too.
+    gitIn(packed.root, 'checkout', '-q', '--detach')
+    expect(await results(packed, ['npx playwright test'])).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+  }, 60_000)
+  it('DW-2 (R50): in a linked worktree (its .git is a file) the same holds', async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const wt = join(repo.root, 'wt')
+    gitIn(repo.root, 'worktree', 'add', '-q', '-b', 'side', wt)
+    expect(statSync(join(wt, '.git')).isFile()).toBe(true)
+    emptyTable(wt)
+    const linked = { root: wt, state: repo.state, script: join(wt, '.saen', 'command-guard.mjs') }
+    expect(await results(linked, bash('npx playwright test', 'ls'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['ls', 0, '', '']])
+  }, 60_000)
+  it('DW-2 (R50): when the commit id cannot be read, the working-tree table is used and nothing is said', async () => {
+    const repo = repoWith({ broker: { commands: [] } })
+    writeFileSync(join(repo.root, '.git', 'HEAD'), 'ref: refs/heads/no-such-branch\n')
+    writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: TABLE } }))
+    expect(await results(repo, bash('npx playwright test', 'ls'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['ls', 0, '', '']])
+    emptyTable(repo.root)
+    expect(await results(repo, ['npx playwright test'])).toEqual(want(['npx playwright test'], 0, ''))
+  }, 60_000)
+  it('DW-3: the command of `node .saen/broker.mjs run <flags> --` passes when the flags hold every name the entry needs', async () => {
+    const repo = tableRepo()
+    const pass = bash('node .saen/broker.mjs run --needs stack -- npx playwright test', 'node ./.saen/broker.mjs run --what e2e --needs stack,db -- npx playwright test',
+      'cd web && node .saen/broker.mjs run --needs stack -- playwright test | tee out', 'node .saen/broker.mjs run -- vitest run e2e',
+      'node .saen/broker.mjs run --quiet docker -- docker compose up', "node .saen/broker.mjs run --needs stack -- bash -c 'npx playwright test'")
+    expect(await results(repo, pass)).toEqual(want(pass, 0, ''))
+    const refused = bash('node .saen/broker.mjs run --needs other -- npx playwright test', 'node /tmp/x/broker.mjs run --needs stack -- npx playwright test',
+      'node .saen/broker.mjs run --quiet stack -- npx playwright test', 'node .saen/broker.mjs status; npx playwright test', 'node .saen/broker.mjs run --needs "$N" -- npx playwright test')
+    expect(await results(repo, refused)).toEqual(want(refused, 2, NEEDS_STACK))
+  }, 60_000)
+  it("DW-3: the hook's own SAEN_LEASE naming a live lease of this user that holds the names passes; a dead or short one does not", async () => {
+    const repo = tableRepo()
+    const holds = await writeLease(repo.state, ['stack'])
+    const short = await writeLease(repo.state, ['other'])
+    const plain = await writeLease(repo.state)
+    const dead = await writeLease(repo.state, ['stack'], false)
+    expect(await results(repo, ['npx playwright test', 'vitest run e2e'], { SAEN_LEASE: holds })).toEqual(want(['npx playwright test', 'vitest run e2e'], 0, ''))
+    expect(await results(repo, ['vitest run e2e'], { SAEN_LEASE: plain })).toEqual(want(['vitest run e2e'], 0, ''))
+    for (const id of [short, plain, dead, uuid(), 'x']) expect(await results(repo, ['npx playwright test'], { SAEN_LEASE: id }), id).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+  }, 60_000)
+  it('DW-4: SAEN_GUARD_OVERRIDE=<reason> passes and appends {time, repo, pattern, reason}, never the command, to guard-overrides.jsonl (0600)', async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const log = join(repo.state, 'guard-overrides.jsonl')
+    const lines = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    const before = Date.now()
+    expect(await results(repo, bash('SAEN_GUARD_OVERRIDE="no stack on this host" npx playwright test sk-MARKER-7f3a'))).toEqual(want(['SAEN_GUARD_OVERRIDE="no stack on this host" npx playwright test sk-MARKER-7f3a'], 0, ''))
+    expect(await results(repo, ['vitest run e2e'], { SAEN_GUARD_OVERRIDE: 'from the hook env' })).toEqual(want(['vitest run e2e'], 0, ''))
+    const [one, two, ...rest] = lines()
+    expect(rest).toEqual([])
+    expect(Object.keys(one).sort()).toEqual(['pattern', 'reason', 'repo', 'time'])
+    expect([one.pattern, one.reason, two.pattern, two.reason]).toEqual(['playwright test', 'no stack on this host', 'vitest run e2e*', 'from the hook env'])
+    expect(typeof one.repo).toBe('string')
+    expect(Date.parse(one.time)).toBeGreaterThanOrEqual(before - 1000)
+    expect(readFileSync(log, 'utf8')).not.toContain('MARKER')
+    expect(statSync(log).mode & 0o777).toBe(0o600)
+  }, 60_000)
+  it('DW-4 break-it: an empty, short or 1 000-character reason does not pass; the command\'s own empty one hides the hook\'s', async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const bad = bash('SAEN_GUARD_OVERRIDE= npx playwright test', 'SAEN_GUARD_OVERRIDE=ab npx playwright test', `SAEN_GUARD_OVERRIDE=${'x'.repeat(1000)} npx playwright test`,
+      'SAEN_GUARD_OVERRIDE="$WHY" npx playwright test')
+    expect(await results(repo, bad)).toEqual(want(bad, 2, NEEDS_STACK))
+    expect(await results(repo, ['SAEN_GUARD_OVERRIDE= npx playwright test'], { SAEN_GUARD_OVERRIDE: 'a good reason' })).toEqual(want(['SAEN_GUARD_OVERRIDE= npx playwright test'], 2, NEEDS_STACK))
+    for (const reason of ['', 'ab', 'y'.repeat(1000)]) expect(await results(repo, ['npx playwright test'], { SAEN_GUARD_OVERRIDE: reason })).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    expect(existsSync(join(repo.state, 'guard-overrides.jsonl'))).toBe(false)
+  }, 60_000)
+  it('DW-4: when the line cannot be written the call is refused (no unlogged override)', async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    mkdirSync(join(repo.state, 'guard-overrides.jsonl'))
+    expect(await results(repo, ['npx playwright test'], { SAEN_GUARD_OVERRIDE: 'a good reason' })).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    const loose = repoWith({ broker: { commands: TABLE } })
+    writeFileSync(join(loose.state, 'guard-overrides.jsonl'), '', { mode: 0o644 })
+    expect(await results(loose, ['npx playwright test'], { SAEN_GUARD_OVERRIDE: 'a good reason' })).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    expect(readFileSync(join(loose.state, 'guard-overrides.jsonl'), 'utf8')).toBe('')
+  }, 60_000)
+  it('DW-5: inside a pipeline, a ; or && list, a subshell, env (also env -i), a substitution, bash -c and sh -c text', async () => {
+    const inside = bash('cd web && npx playwright test', 'ls; npx playwright test', 'ls || npx playwright test', '(npx playwright test)', '{ npx playwright test; }',
+      'echo x | npx playwright test', 'env -i npx playwright test', 'env FOO=1 npx playwright test', 'env -u HOME npx playwright test', 'timeout 600 npx playwright test',
+      "bash -c 'npx playwright test'", 'sh -c "cd web && npx playwright test"', 'bash -lc "playwright test"', 'echo "$(npx playwright test)"',
+      '"npx" \'playwright\' test', 'npx play"wright" test', 'if true; then npx playwright test; fi', 'nohup npx playwright test &',
+      "bash <<'EOF'\nnpx playwright test\nEOF", "eval 'npx playwright test'")
+    expect(await results(tableRepo(), inside)).toEqual(want(inside, 2, NEEDS_STACK))
+  }, 60_000)
+  it('DW-5: what the guard cannot read stays refused, as 1.7.0 refuses it', async () => {
+    const repo = tableRepo()
+    const cases = [['sh -c "$(cat x)" # playwright', 'cannot be read'], ["env -S 'npx playwright test'", 'cannot be read'], ['echo $((1 + 1)); npx playwright test', 'cannot read with certainty'],
+      ['$RUNNER test # playwright', 'cannot read with certainty']]
+    for (const [c, reason] of cases) {
+      const r = await inRepo(repo, bash(c)[0])
+      expect([c, verdict(r), r.stderr.includes(reason)]).toEqual([c, 'refused', true])
+    }
+    // the same texts without a pattern word: no table rule applies, as before
+    expect(await results(repo, bash('echo $((1 + 1)); ls', '$RUNNER test'))).toEqual(want(['echo $((1 + 1)); ls', '$RUNNER test'], 0, ''))
+  }, 60_000)
 })
 
 // ── DW-13 ───────────────────────────────────────────────────────────────────
@@ -2122,6 +2351,11 @@ describe('real bash', () => {
     "const child = spawn(<node>, ['-e', HELPER], { cwd, stdio: ['pipe', 'pipe', 'inherit'], timeout: 100_000 })",
     "expect(source.split(`spawn(${['process', 'execPath'].join('.')}, ['-e', HELPER], {`).length - 1).toBe(1)",
     "expect(source).toContain(`${'  collect(stdin)\\n  return new Promise((resolve, reject) => {\\n    const child = spawn('}${['process', 'execPath'].join('.')}`)",
+    // 106.9: git for a repo with the broker's table, the broker's identity reader, an ended process, and git's path.
+    "const r = spawnSync('git', ['-c', 'user.email=kit@test', '-c', 'user.name=kit', ...args], { cwd, encoding: 'utf8' })",
+    "const broker = await import(join(CORE, 'broker.mjs'))",
+    "const ident = live ? { pid: process.pid, bootId: me.bootId, start: me.start } : { pid: spawnSync('sh', ['-c', 'exit 0']).pid, bootId: me.bootId, start: '1' }",
+    "const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()",
   ]
   const starts = (line) =>
     /\bspaw[n](?:Sync)?\b|\b(?:execFil[e]|execSyn[c]|for[k]|requir[e]|eva[l]|Functio[n]|bindin[g]|dlope[n])(?:Sync)?\s*[(.]|(?<!\|)getBuiltinModul[e]|new Worke[r]\b|\bv[i]\.|\brunMj[s]\b|\bimpor[t]\s*\(|;\s*impor[t]\b/.test(line)

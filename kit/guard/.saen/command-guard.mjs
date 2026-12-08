@@ -11,6 +11,16 @@
  *   2. Reader      turns the text into words and operators by Bash's quoting rules.
  *   3. checkList   cuts the words into simple commands and checks each one. No structure is kept: cutting too
  *                  often only adds commands to check.
+ *
+ * BROKER COMMANDS (kit 1.8.0). With broker.commands set in the settings at HEAD, a simple command whose first words
+ * match an entry's pattern (after leading assignments, wrappers such as env and timeout, and npx, pnpm exec or npm
+ * exec) is refused unless it is the command of `node .saen/broker.mjs run <flags> --` whose flags hold every name the
+ * entry names, the hook's SAEN_LEASE names a live lease of this user that holds them, or SAEN_GUARD_OVERRIDE=<reason>
+ * (the command's leading assignment, else the hook's) is good and logged. The refusal is one fixed line built from the
+ * entry, never from the command. The settings, the lease and the log are read by the kit's require-lease.mjs beside
+ * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
+ * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
+ * once per new commit, never per call.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -37,9 +47,10 @@ const REASONS = {
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
 }
 class Refusal extends Error {
-  constructor(key) {
+  constructor(key, text) {
     super(key)
     this.key = key
+    this.text = text // a fixed line of its own, for the broker's commands
   }
 }
 const refuse = (key) => {
@@ -1100,6 +1111,151 @@ function refuseHooksOffUnlessText(cmd) {
   if (cmd.words.some((w, i) => i < verb && !text.has(i) && w.value.toLowerCase().includes('hookspath'))) refuse('hooksOff')
 }
 
+// ── the broker's commands (kit 1.8.0) ───────────────────────────────────────
+
+/** require-lease.mjs, beside this file in a repo's .saen/, or null when it is not there (this layer alone, a copy). */
+async function brokerHelper() {
+  const url = new URL('require-lease.mjs', import.meta.url)
+  try {
+    return await import(new URL('require-lease.mjs', import.meta.url).href)
+  } catch (error) {
+    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
+    if (missing) return null
+    throw error
+  }
+}
+
+const LAUNCHERS = [['npx'], ['pnpm', 'exec'], ['npm', 'exec']]
+/** The flags of a wrapper or launcher that take the next word as their value. */
+const VALUE_FLAGS = {
+  env: /^(-u|-C|--unset|--chdir)$/, sudo: /^-[ugCDhprtU]$/, doas: /^-[uC]$/, timeout: /^(-s|-k|--signal|--kill-after)$/, nice: /^-n$/,
+  ionice: /^-[cnp]$/, xargs: /^-[nILPsdEa]$/, stdbuf: /^-[ioe]$/, npx: /^(-p|--package|-c|--call)$/,
+}
+const ENV_TEXT = /^(-[^-uCaPLU]*S|--s)/ // env -S: its text can't be read (as checkEnv)
+const BROKER_SCRIPTS = new Set(['.saen/broker.mjs', './.saen/broker.mjs'])
+
+/** Where a pattern may start: after assignments, each wrapper or launcher (and its flags), and at each of those. */
+function brokerStarts(words) {
+  const starts = []
+  let at = 0
+  for (;;) {
+    while (at < words.length && ASSIGNMENT.test(words[at].raw)) at++
+    if (at >= words.length) return starts
+    starts.push(at)
+    const name = programName(words[at])
+    const launcher = LAUNCHERS.find((l) => l.every((w, n) => words[at + n]?.value === w))
+    if (!WRAPPERS.has(name) && !launcher) return starts
+    at += launcher ? launcher.length : 1
+    for (; at < words.length && words[at].value.startsWith('-') && words[at].value !== '--'; at++) {
+      if (name === 'env' && ENV_TEXT.test(words[at].value)) refuse('shell')
+      if (VALUE_FLAGS[launcher ? 'npx' : name]?.test(words[at].value)) at++
+    }
+    if (words[at]?.value === '--') at++
+    if (name === 'timeout' && /^\d/.test(words[at]?.value ?? '')) at++ // its duration
+  }
+}
+
+/** True when the words from `at` begin with the pattern. A word that can't be known where it is compared is a refusal. */
+function startsWithPattern(words, at, pattern) {
+  for (let n = 0; n < pattern.length; n++) {
+    const w = words[at + n]
+    if (w === undefined) return false
+    if (!isLiteral(w)) refuse('unreadable')
+    const p = pattern[n]
+    // The program may be named by its path: ./node_modules/.bin/playwright.
+    const values = n === 0 ? [w.value, w.value.slice(w.value.lastIndexOf('/') + 1)] : [w.value]
+    if (!values.some((v) => (p.endsWith('*') ? v.startsWith(p.slice(0, -1)) : v === p))) return false
+  }
+  return true
+}
+
+/** `node <x>broker.mjs run <flags> -- <command>`: { inner, held }; held is null unless it is the repo's broker with literal flags. */
+function brokerRun(words, at) {
+  if (programName(words[at]) !== 'node' || !words[at + 1]?.value.endsWith('broker.mjs') || words[at + 2]?.value !== 'run') return null
+  const end = words.findIndex((w, n) => n > at + 2 && w.value === '--')
+  if (end < 0) return null
+  const flags = words.slice(at + 3, end)
+  let held = BROKER_SCRIPTS.has(words[at + 1].value) && isLiteral(words[at + 1]) && flags.length % 2 === 0 && flags.every(isLiteral) ? {} : null
+  for (let n = 0; held !== null && n < flags.length; n += 2) {
+    const kind = /^--(needs|quiet|changes)$/.exec(flags[n].value)?.[1]
+    if (kind) held[kind] = flags[n + 1].value.split(',')
+  }
+  return { inner: end + 1, held }
+}
+
+const holdsAll = (held, names) => held !== null && Object.entries(names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
+
+/** The value of the last SAEN_GUARD_OVERRIDE assignment before `at`: false when it can't be known, undefined when none. */
+function overrideBefore(words, at) {
+  let found
+  for (const w of words.slice(0, at)) if (/^SAEN_GUARD_OVERRIDE=/.test(w.raw)) found = isLiteral(w) ? w.value.slice(w.value.indexOf('=') + 1) : false
+  return found
+}
+
+/**
+ * Finds each simple command that matches an entry, in a list and every text in it that a shell runs: substitutions,
+ * `sh -c` and eval text, and a heredoc given to a shell. found gets { entry, held, override } for each.
+ */
+function brokerList(list, held, scan) {
+  const cmds = cutCommands(list)
+  scan.budget.work += cmds.length
+  if (scan.budget.work > MAX_WORK) refuse('unreadable')
+  for (const cmd of cmds) {
+    for (const w of [...cmd.words, ...cmd.redirects.map((r) => r.target)]) for (const n of w.nested) brokerList(n, null, scan)
+    brokerCommand(cmd.words, cmd.redirects, held, scan)
+  }
+}
+function brokerText(text, held, scan) {
+  if (text === VAR) return
+  if (text.includes(OUT)) refuse('shell') // as 1.7.0 beside a trigger: the command holds a pattern's first word
+  if (scan.holds(text)) brokerList(new Reader(text, 1, scan.budget).list(), held, scan)
+}
+function brokerCommand(words, redirects, held, scan, outer) {
+  let from = 0
+  for (const at of brokerStarts(words)) {
+    const override = overrideBefore(words, at) ?? outer
+    const run = brokerRun(words, at)
+    // The command of a run is checked as a command of its own, inside what the run holds.
+    if (run !== null) return brokerCommand(words.slice(run.inner), redirects, run.held, scan, override)
+    for (const entry of scan.table) if (startsWithPattern(words, at, entry.words)) scan.found.push({ entry, held, override })
+    from = at
+  }
+  const shellText = new Set()
+  const flags = { flag: -1, seen: new Set() }
+  words.forEach((w, i) => i >= from && SHELLS.has(programName(w)) && findShellText(words, i, shellText, flags))
+  for (const i of shellText) brokerText(words[i].value, held, scan)
+  const program = words[from] ? programName(words[from]) : ''
+  if (program === 'eval') brokerText(words.slice(from + 1).map((w) => w.value).join(' '), held, scan)
+  for (const { heredoc } of redirects) {
+    if (!heredoc) continue
+    for (const n of heredoc.nested) brokerList(n, null, scan)
+    if (HEREDOC_SHELLS.has(program)) brokerText(heredoc.body, held, scan)
+  }
+}
+
+/** The broker part of the check. See the top of this file. */
+async function checkBroker(command) {
+  const helper = await brokerHelper()
+  if (helper === null) return
+  const texts = [plain(command), plain(withoutSubstitutions(command))]
+  const holds = (word) => texts.some((t) => t.includes(word))
+  const table = await helper.brokerTable(holds)
+  if (table === null) return
+  const scan = { table, found: [], budget: { work: 0 }, holds: (text) => table.some((e) => plain(text).includes(e.words[0].replace(/\*$/, '').toLowerCase())) }
+  brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
+  const overrides = []
+  for (const { entry, held, override } of scan.found) {
+    if (holdsAll(held, entry.names) || (await helper.leaseHolds(entry.names))) continue
+    const reason = helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override) // false: none
+    if (reason === null) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
+    overrides.push({ entry, reason })
+  }
+  // Every override is logged before the call passes; one that can't be is a refusal.
+  for (const { entry, reason } of overrides) {
+    if (!(await helper.logOverride(entry.text, reason))) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
+  }
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1121,17 +1277,18 @@ function checkPayload(bytes) {
   const budget = { work: 0, settingsName: false, git: false }
   checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' })
   if (budget.settingsName && budget.git) refuse('hooks')
+  return command
 }
 
 // The exit code is 2 until a check finishes; a finished check sets it to 0.
 process.exitCode = 2
 let finished = false
-function finish(key) {
+function finish(key, text) {
   if (finished) return
   finished = true
   process.exitCode = key ? 2 : 0
   if (!key) process.exit()
-  process.stderr.write(`command-guard: ${REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
+  process.stderr.write(`command-guard: ${text ?? REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
 }
 process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 
@@ -1144,13 +1301,16 @@ process.stdin.on('data', (chunk) => {
   if (size > MAX_INPUT) finish('payload')
   else chunks.push(chunk)
 })
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   if (finished) return
   let reason = ''
+  let text
   try {
-    checkPayload(Buffer.concat(chunks))
+    const command = checkPayload(Buffer.concat(chunks))
+    if (command !== undefined) await checkBroker(command)
   } catch (error) {
     reason = error instanceof Refusal ? error.key : 'internal'
+    text = error instanceof Refusal ? error.text : undefined
   }
-  finish(reason)
+  finish(reason, text)
 })
