@@ -40,7 +40,7 @@
  *                     every 5th it prints one line when the handoff is stale, still holds a placeholder of the
  *                     handoff template, or the session log is large, or when a repo with an epic folder (a folder in
  *                     docs/epics/ not named `_…` or `.…`; the kit's templates there are files) has no handoff.
- *                     Nothing else.
+ *                     On every prompt also THE WATCHMAN LINES below. Nothing else.
  *   Stop              holds the stop once, with "Refresh the handoff with /sl-sync-it before ending this turn" on
  *                     stderr and exit 2, when all of these hold: stop_hook_active is exactly false, the handoff
  *                     exists and is stale, and files changed in the repo after the handoff was written (HEAD's
@@ -54,6 +54,20 @@
  *                     instructions; or one line when a repo with an epic folder has no handoff. Prints nothing for
  *                     any other source.
  *   Any other event, or a payload it cannot read: nothing, exit 0.
+ *
+ * THE WATCHMAN LINES (kit 1.8.0, story 106.18; R20, R23). On every UserPromptSubmit, from the state folder (`.saen-kit`
+ * in the home folder of the user record, or SAEN_STATE_DIR when it is a full path):
+ *   - when `incidents/<repo>.jsonl` (<repo> the id the broker writes in a lease, broker-log.mjs repoOf of this repo)
+ *     holds open incidents (the newest line per id has `state: open`, so not acked and not done), exactly one line:
+ *     `watchman: <n> open; newest <id>: rule <rule>, <level>, open <m> min; see node .saen/watchman.mjs status`.
+ *     Only ids, rule ids, levels and numbers: an id or rule outside [a-z0-9-]{1,64}, or a level not fixed, lead or
+ *     owner, is shown as `?`; `subject` and `action` are never printed here (only `watchman.mjs status` shows them).
+ *     Only the last 1 MiB (INCIDENTS_TAIL) of a plain file is read (not a link, a folder or a pipe), its first, cut,
+ *     line dropped;
+ *   - when the timer is installed (a `watchman/<kitVersion>/timer.json` that watchman-install.mjs wrote: its
+ *     `everyMin`) and `watchman/last-pass` (else the install time) is older than 2 × everyMin + 5 minutes:
+ *     `watchman: no pass for <m> min`.
+ * No state folder, no file, no broker-log.mjs, or any failure: nothing, exit 0, never a hold.
  *
  * THE STATUS PING (kit 1.7.0, story 104.12). On a Stop the handoff hold did not hold, with stop_hook_active exactly
  * false and transcript_path a text, the hook holds the stop once, with exit 2 and the one line
@@ -122,8 +136,9 @@
  */
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SAFE_GIT, findTop, gitEnv, matchesPath } from './opt-in.mjs'
 
@@ -144,6 +159,10 @@ const SCRIPT_MS = 20000
 const PING_MINUTES = 10
 const TAIL_BYTES = 256 * 1024
 const MAX_TREES = 200
+const INCIDENTS_TAIL = 1024 * 1024
+const WATCH_ID = /^[a-z0-9-]{1,64}$/
+const WATCH_LEVELS = ['fixed', 'lead', 'owner']
+const KIT_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/
 
 const HANDOFF_PATTERN = 'docs/epics/*/HANDOFF.md'
 const POINTER = 'docs/epics/SESSION-ACTIVE.md'
@@ -340,7 +359,14 @@ function changedSince(since) {
 
 // ── the events ──
 
-function promptSubmit(payload) {
+async function promptSubmit(payload) {
+  const said = reminder(payload)
+  const lines = await watchmanLines()
+  const out = [said.out, ...lines].filter(Boolean).join('\n')
+  return out === '' ? { code: 0 } : { code: 0, out }
+}
+
+function reminder(payload) {
   const count = bumpTurn(payload.session_id)
   if (count === null || count % EVERY_TURNS !== 0) return { code: 0 }
   const handoff = findHandoff()
@@ -360,6 +386,111 @@ function promptSubmit(payload) {
     code: 0,
     out: `session-guard: ${reasons.join('; ')}. Refresh the handoff with /sl-sync-it; at a clear point with nothing running it is safe to clear, otherwise compact.`,
   }
+}
+
+// ── the watchman lines ──
+
+/** The kit's state folder, or null when SAEN_STATE_DIR is not a full path. */
+function stateFolder() {
+  const given = process.env.SAEN_STATE_DIR
+  if (given === undefined) return join(userInfo().homedir, '.saen-kit')
+  return isAbsolute(given) ? resolve(given) : null
+}
+
+/** The last `max` bytes of a plain file (never through a link, never a pipe), its first, cut, line dropped; or null. */
+function readTail(path, max) {
+  if (plainFile(path) === null) return null
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = fstatSync(fd)
+    if (!info.isFile()) return null
+    const length = Math.min(info.size, max)
+    const buffer = Buffer.alloc(length)
+    const read = readSync(fd, buffer, 0, length, info.size - length)
+    const text = buffer.subarray(0, read).toString('utf8')
+    return info.size > max ? text.slice(text.indexOf('\n') + 1) : text
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** The incident line of the repo's open incidents, or null. Ids, rule ids, levels and numbers only (R23). */
+function incidentLine(path) {
+  const newest = new Map()
+  for (const line of (readTail(path, INCIDENTS_TAIL) ?? '').split('\n')) {
+    let value
+    try {
+      value = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof value?.id === 'string') newest.set(value.id, value)
+  }
+  const open = [...newest.values()].filter((incident) => incident.state === 'open')
+  if (open.length === 0) return null
+  const timeOf = (incident) => (Number.isFinite(Date.parse(incident.time)) ? Date.parse(incident.time) : -Infinity)
+  const last = open.reduce((a, b) => (timeOf(b) >= timeOf(a) ? b : a))
+  const shown = (text, allowed) => (typeof text === 'string' && allowed(text) ? text : '?')
+  const id = shown(last.id, (t) => WATCH_ID.test(t))
+  const rule = shown(last.rule, (t) => WATCH_ID.test(t))
+  const level = shown(last.level, (t) => WATCH_LEVELS.includes(t))
+  const age = timeOf(last) === -Infinity ? '?' : ageMinutes(timeOf(last))
+  return `watchman: ${open.length} open; newest ${id}: rule ${rule}, ${level}, open ${age} min; see node .saen/watchman.mjs status`
+}
+
+/** The late line when the timer is installed and its last pass is older than 2 × everyMin + 5 minutes, or null. */
+function lateLine(state) {
+  const folder = join(state, 'watchman')
+  let installed = null
+  for (const name of readdirSync(folder)) {
+    if (!KIT_VERSION.test(name)) continue
+    let record
+    try {
+      record = JSON.parse(readCapped(join(folder, name, 'timer.json'), 4096)?.text ?? '')
+    } catch {
+      continue
+    }
+    const at = Date.parse(record?.installedAt)
+    if (Number.isInteger(record?.everyMin) && record.everyMin >= 1 && Number.isFinite(at) && (installed === null || at > installed.at)) {
+      installed = { everyMin: record.everyMin, at }
+    }
+  }
+  if (installed === null) return null
+  const pass = Date.parse(readCapped(join(folder, 'last-pass'), 64)?.text.trim() ?? '')
+  const since = Number.isFinite(pass) ? pass : installed.at
+  const late = ageMinutes(since)
+  return late > 2 * installed.everyMin + 5 ? `watchman: no pass for ${late} min` : null
+}
+
+/** The watchman lines of THE WATCHMAN LINES above, each only when it applies; a failure of either is no line. */
+async function watchmanLines() {
+  let state = null
+  try {
+    state = stateFolder()
+  } catch {
+    return []
+  }
+  const isFolder = (path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+  const incidents = async () => {
+    if (plainFile(join(SAEN, 'broker-log.mjs')) === null || !isFolder(join(state, 'incidents'))) return null
+    const { repoOf } = await import('./broker-log.mjs')
+    const repo = repoOf(ROOT).repo
+    return typeof repo === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(repo) ? incidentLine(join(state, 'incidents', `${repo}.jsonl`)) : null
+  }
+  const late = async () => (isFolder(join(state, 'watchman')) ? lateLine(state) : null)
+  if (state === null || !isFolder(state)) return []
+  const lines = []
+  for (const part of [incidents, late]) {
+    try {
+      lines.push(await part())
+    } catch {
+      // the watchman lines never fail the hook
+    }
+  }
+  return lines.filter((line) => typeof line === 'string')
 }
 
 /** The handoff hold, or null when it does not hold. */
