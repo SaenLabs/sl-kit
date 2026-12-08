@@ -36,7 +36,11 @@
 //                                 wait (broker-status.mjs's wait line); note(stack) records it; the stack or null
 //   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
 //   tagOf(lease)                  { lease, class, what, repo? } for an event
-//   factsOf(what, who, system, settings)  { repo?, worktree?, pgid?, expectedS?, pool? } a new lease records; pool:
+//   runCommand(argv, cpus, env, started, system)  broker.mjs run's command: system.spawn (its own process group, M2)
+//                                 with `{cpus}` replaced; signals passed on to its group (system.killGroup, else the
+//                                 child); started({ pgid, pgidStart }) once it runs; its exit code (128 + a signal;
+//                                 127 not found, 126 cannot start)
+//   factsOf(what, who, system, settings)  { repo?, worktree?, expectedS?, pool? } a new lease records; pool:
 //                                 true when settings set commands.stackUp and broker-stacks.mjs is here (M1)
 //   tellWait(wait, me, got, hold, settings, system)  a look of a waiting run: the `wait` and `psi-hold` events and the
 //                                 wait line; returns the wait state for the next look (pass null at first)
@@ -44,6 +48,7 @@
 //   SYSTEM                        run-ledger.mjs's system and what this file needs besides
 import { spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
+import { constants as osConstants } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -260,11 +265,37 @@ export function givebacks(changes, system = SYSTEM) {
   }
 }
 
-/** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), pgid when its
- * process leads its group (who: { pid, group }), expectedS (expected). */
+/** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), expectedS
+ * (expected), pool (M1). `who` ({ pid, group }) is the broker's process. */
 export function factsOf(what, who, system = SYSTEM, settings = {}) {
   const place = attempt(() => system.repo(system.cwd()), {}) ?? {}
   const expectedS = attempt(() => expected(what, place.repo, system))
   const pool = typeof settings?.commands?.stackUp === 'string' && settings.commands.stackUp !== '' && attempt(() => system.exists(join(system.here(), 'broker-stacks.mjs')), false)
-  return { ...place, ...(who.group === who.pid ? { pgid: who.pid } : {}), ...(Number.isFinite(expectedS) ? { expectedS } : {}), ...(pool ? { pool: true } : {}) }
+  // never the group the broker was started in (M2): runCommand records the command's own group
+  return { ...place, ...(Number.isFinite(expectedS) ? { expectedS } : {}), ...(pool ? { pool: true } : {}) }
+}
+
+/** Runs broker.mjs run's command in a process group of its own, passing signals on. See the top of this file. */
+export async function runCommand([program, ...args], cpus, env, started, system = SYSTEM) {
+  let child = null
+  const live = () => Number.isSafeInteger(child?.pid) && child.pid > 1 && child.exitCode === null && child.signalCode === null
+  // to the command's group (as a terminal would), else the child alone; never PID 0 or -1 (a spawn that failed)
+  const pass = (name) => live() && (attempt(() => (system.killGroup(child.pid, name), true)) ?? attempt(() => child.kill(name)))
+  const off = system.onSignals(pass)
+  try {
+    const ended = await new Promise((done) => {
+      child = attempt(() => system.spawn(program, args.map((arg) => arg.replaceAll('{cpus}', String(cpus))), env))
+      if (child === null) return done({ error: {} })
+      child.on('error', (error) => done({ error })).on('exit', (code, signal) => done({ code, signal }))
+      const leader = live() ? attempt(() => system.identity(child.pid)) : null
+      // a detached child leads its own group from its first instruction (setsid before exec)
+      if (leader?.is === 'running') attempt(() => started?.({ pgid: child.pid, pgidStart: leader.start }))?.catch?.(() => {})
+    })
+    const missing = ended.error?.code === 'ENOENT'
+    const shown = safeText(String(ended.error?.code ?? 'an error')) // never the command's text
+    if (ended.error) return system.err(`${NAME}: the command could not be ${missing ? 'found' : 'started'} (${shown})\n`), missing ? 127 : 126
+    return ended.signal ? 128 + (osConstants.signals[ended.signal] ?? 0) : ended.code
+  } finally {
+    off()
+  }
 }

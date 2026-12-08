@@ -36,26 +36,27 @@
 //                                      file read again decides), a lease whose process is not the one it recorded
 //                                      (pid, boot, start), and any system but Linux. Writes idle/<lease>.stopped
 //                                      (0600; broker.mjs run prints the stop line and exits 75), sends SIGTERM to the
-//                                      processes of the lease's scope, else of the process group its process leads,
-//                                      else to its process alone (which passes it to its command); SIGKILL to what is
+//                                      processes of the lease's scope, else of its command's own group (`pgid`, as
+//                                      reap checks it), else to its process alone (which passes it on); SIGKILL to what is
 //                                      left after 30 s; removes the lease file; event `stop`.
 //   watchOwn(lease, settings, system) rule 6 for the caller's own lease (broker.mjs run, R47), as review and stop
 //                                      say: a pass at once (the idle count starts at the grant) and every EVERY_MS
 //                                      (system.every). It prints `broker: rule 6: <class> '<what>' <why>` on stderr
 //                                      once per mark (report, stop, wall; R38), again for a new idle spell after the
 //                                      lease was active; at `stop` it stops its own command as stop() does (SIGTERM
-//                                      to its scope, else to the group it leads, else to its child processes; never
+//                                      to its scope, else to its command's group, else to its child processes; never
 //                                      to itself), so the run prints the stop line and exits 75. A stop that is
 //                                      refused is reported once. Returns { stop() }, which ends the timer (repeatable).
 //   reap(lease, system)                a promise of { reaped }: at a lease's end (any class), SIGTERM to what is left in
-//                                      its scope, else in the group it recorded as `pgid` (only when that group is
-//                                      still the lease's: its leader is gone or is the lease's process, same boot),
+//                                      its scope, else in its command's own group, recorded as `pgid` with its
+//                                      leader's start `pgidStart` (never the lease's process's own group; only while
+//                                      the leader is the one recorded or gone, same boot),
 //                                      SIGKILL after 30 s to what is left; event `reap` with the count. A lease with
 //                                      neither reaps nothing. Linux only.
 //
 // WHO IS SIGNALLED. Only processes of this user, each checked by its identity (run-ledger.mjs) right before its signal,
 // one PID at a time through system.signal; never the caller or one of its parents; never a process chosen by its
-// name. A group is signalled member by member, and only one the lease's process leads (R11).
+// name. A group is signalled member by member, and only the one broker.mjs made for the lease's command (R11, M2).
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -359,6 +360,17 @@ async function end(list, check, system) {
   const killed = left === null || left.length === 0 ? 0 : (list() ?? []).filter((one) => send(one, 'SIGKILL')).length
   return { termed, killed }
 }
+/** Why the lease's `pgid` is not the group broker.mjs made for its command (M2), or null when it is: never the group
+ * of the lease's own process; its leader is the one recorded (pgidStart, same boot) or gone (a group id is not used
+ * again while the group has members). */
+function notOwnGroup(lease, system) {
+  if (!isPid(lease.pgid) || lease.pgid === lease.pid || typeof lease.pgidStart !== 'string') return 'the lease names no group of its command'
+  const mine = attempt(() => system.identity(system.pid))
+  if (mine?.is !== 'running' || mine.bootId !== lease.bootId) return 'the lease is from another boot'
+  const leader = attempt(() => system.identity(lease.pgid))
+  const same = leader?.is === 'running' && leader.bootId === lease.bootId && leader.start === lease.pgidStart && leader.group === lease.pgid
+  return same || leader?.is === 'gone' ? null : 'the group is not the lease\'s now'
+}
 /** Whether an identity is a running process of this user that the caller may signal. */
 const mayTouch = (system, keepOut) => (one) => one?.is === 'running' && one.uid === system.uid && isPid(one.pid) && !keepOut.has(one.pid)
 
@@ -394,9 +406,9 @@ async function stopLease(lease, given, self) {
     const folder = scopeDir(now)
     if (folder === null) return no('the lease names no scope that can be read')
     ;[list, how] = [() => scopeMembers(folder, touch, system), 'scope']
-  } else if (me.group === now.pid) {
-    check = (one) => touch(one) && one.group === now.pid
-    ;[list, how] = [() => groupOf(now.pid, touch, system), 'group']
+  } else if (now.pgid !== undefined && notOwnGroup(now, system) === null) { // the command's own group (M2)
+    check = (one) => touch(one) && one.group === now.pgid
+    ;[list, how] = [() => groupOf(now.pgid, touch, system), 'group']
   } else {
     // its process alone (self: its child processes), then for the SIGKILL its tree as it was at the SIGTERM
     const table = attempt(() => linuxTable(system))
@@ -437,13 +449,8 @@ export async function reap(lease, given = SYSTEM) {
     if (folder === null) return none('the lease names no scope that can be read')
     list = () => scopeMembers(folder, touch, system)
   } else if (lease.pgid !== undefined) {
-    if (lease.pgid !== lease.pid) return none('the lease did not lead its group')
-    const mine = attempt(() => system.identity(system.pid))
-    if (mine?.is !== 'running' || mine.bootId !== lease.bootId) return none('the lease is from another boot')
-    const leader = attempt(() => system.identity(lease.pgid))
-    // the group is still the lease's while its leader is the lease's process, or gone (a group id is not used again
-    // while the group has members)
-    if (leader?.is === 'running' ? !sameProcess(leader, lease) : leader?.is !== 'gone') return none('the group is not the lease\'s now')
+    const not = notOwnGroup(lease, system)
+    if (not !== null) return none(not)
     check = (one) => touch(one) && one.group === lease.pgid
     list = () => groupOf(lease.pgid, touch, system)
   } else {

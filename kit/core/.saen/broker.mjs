@@ -7,6 +7,9 @@
 // through broker-log.mjs, a quick watchman pass), each from a list of arguments and never through a shell.
 // A SIGKILL of `broker.mjs run` leaves its command running (in its scope when it has one): its lease is free once the
 // broker's process is gone, but nothing reaps the command (broker-idle.mjs reap runs only at a lease end it sees).
+// The command runs in a process group of its own (broker-log.mjs runCommand), recorded in the lease as `pgid`; a signal
+// to the broker is passed on to that group. It is not the terminal's foreground group: a command that reads the
+// terminal stops (SIGTTIN).
 //
 //   node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G]
 //                             [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]
@@ -32,7 +35,7 @@
 //
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
-// repo?, worktree?, pgid? (its process leads its group), expectedS?, stack?, pool? }; a waiting run has `leases/<id>.wait`
+// repo?, worktree?, expectedS?, pool?, stack?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant, give-back and end in `leases/events.jsonl`, which wakes nobody.
@@ -113,7 +116,8 @@ export const SYSTEM = Object.freeze({
   loadavg: () => loadavg(),
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
-  spawn: (program, args, env) => spawn(program, args, { env, stdio: 'inherit', shell: false }),
+  spawn: (program, args, env) => spawn(program, args, { env, stdio: 'inherit', shell: false, detached: true }), // its own group (M2)
+  killGroup: (pid, name) => process.kill(-pid, name),
   /** Calls onChange(name) when the folder changes; returns the function that stops it. */
   watch: (dir, onChange, watcher = attempt(() => watch(dir, (_, name) => onChange(name)).on('error', () => {}))) => () => watcher?.close(),
   timer: (ms, done) => clearTimeout.bind(null, setTimeout(done, ms)),
@@ -360,25 +364,7 @@ export function snapshot(system = SYSTEM) {
 }
 
 // ── the commands ─────────────────────────────────────────────────────────────
-/** Runs the command without a shell, passing signals on; returns its exit code. */
-async function command([program, ...args], cpus, env, system) {
-  let child = null
-  // its PID only: a child whose spawn failed has none yet, and kill() would then signal PID 0, the whole group
-  const off = system.onSignals((name) => Number.isSafeInteger(child?.pid) && child.pid > 0 && child.exitCode === null && child.signalCode === null && attempt(() => child.kill(name)))
-  try {
-    const ended = await new Promise((done) => {
-      child = attempt(() => system.spawn(program, args.map((arg) => arg.replaceAll('{cpus}', String(cpus))), env))
-      if (child === null) return done({ error: {} })
-      child.on('error', (error) => done({ error })).on('exit', (code, signal) => done({ code, signal }))
-    })
-    const missing = ended.error?.code === 'ENOENT'
-    const shown = safeText(String(ended.error?.code ?? 'an error')) // never the command's text
-    if (ended.error) return system.err(`${NAME}: the command could not be ${missing ? 'found' : 'started'} (${shown})\n`), missing ? 127 : 126
-    return ended.signal ? signalCode(ended.signal) : ended.code
-  } finally {
-    off()
-  }
-}
+const command = (argv, cpus, env, system, started) => LOG.runCommand(argv, cpus, env, started, system)
 /** A --cpu or --mem maximum as asked: its maximum, else 4, or the minimum when more (R1). */
 const maxOf = (range) => range?.max ?? Math.max(range?.min ?? 1, DEFAULT_MAX)
 async function run(asked, system) {
@@ -409,21 +395,21 @@ async function run(asked, system) {
   system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB\n`)
   LOG.kickWatchman(settings, system)
   const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
-  let [code, watch, pressure, stack, idleMin, own] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null]
-  const note = (value) => locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, stack: value }))
+  let [code, watch, pressure, stack, idleMin, own, facts] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}]
+  const note = (more) => locked(where, lease, system, () => (Object.assign(facts, more), existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
   try {
-    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, note, system)
+    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, (n) => note({ stack: n }), system)
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
     const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
     const leaseEnv = { ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }
     own = await on('idle', 'watchOwn', lease, settings) // rule 6 on its own lease (R47)
-    code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system)
+    code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system, (group) => note(group)) // the reap's group (M2)
   } catch (error) {
     code = report(error, system) // a stack that could not start
   } finally {
     attempt(() => pressure?.stop()); attempt(() => own?.stop()); watch.stop()
     const free = () => release(lease.id, system).catch((error) => system.err(`${NAME}: the lease ${lease.id} could not be freed (its process's end frees it): ${safeText(why(error))}\n`))
-    idleMin = await LOG.endRun(lease, { stack, settings, on, free }, system)
+    idleMin = await LOG.endRun({ ...lease, ...facts }, { stack, settings, on, free }, system)
   }
   if (idleMin !== null) return system.err(`${NAME}: stopped '${safeText(lease.what).slice(0, 200)}' after ${idleMin} min idle (rule 6); do not retry, report it\n`), 75
   system.err(`${NAME}: ${lease.class} '${lease.what}' finished with exit ${code}\n`)

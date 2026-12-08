@@ -105,7 +105,7 @@ function leaseFor(s, t, id, cls = 'builder', extra = {}) {
   const lease = {
     id: randomUUID(), pid: id.pid, bootId: id.bootId, start: id.start, class: cls, what: `idle test ${cls}`,
     cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: t.now, repo: 'test-repo',
-    ...(id.group === id.pid ? { pgid: id.pid } : {}), ...extra,
+    ...extra, // pgid and pgidStart: the command's own group, as broker.mjs run records it (M2)
   }
   writeFileSync(join(s.state, 'leases', `${lease.id}.json`), JSON.stringify(lease), { mode: 0o600 })
   return lease
@@ -569,8 +569,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { shell, kids } = await leftovers()
-    const lease = leaseFor(s, t, shell)
-    expect(lease.pgid).toBe(shell.pid)
+    const lease = leaseFor(s, t, identityOf(process.pid), 'builder', { pgid: shell.pid, pgidStart: shell.start })
     expect((await idle.reap(lease, t.system)).reaped).toBe(2)
     await until(() => kids.every((k) => !running(k.pid)), 'the leftovers to end')
     expect(t.signals.map(([pid, name]) => [pid, name]).sort()).toEqual(kids.map((k) => [k.pid, 'SIGTERM']).sort())
@@ -581,7 +580,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { shell, kids } = await leftovers()
-    expect((await idle.reap(leaseFor(s, t, shell, 'final'), t.system)).reaped).toBe(2)
+    expect((await idle.reap(leaseFor(s, t, identityOf(process.pid), 'final', { pgid: shell.pid, pgidStart: shell.start }), t.system)).reaped).toBe(2)
     await until(() => kids.every((k) => !running(k.pid)), 'the leftovers to end')
   })
 
@@ -589,7 +588,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { c, id } = await child(process.execPath, ['-e', "process.on('SIGTERM',()=>{});process.stdout.write('r');setInterval(()=>{},1000)"], { stdio: ['ignore', 'pipe', 'ignore'], ready: true })
-    const lease = leaseFor(s, t, id, 'release')
+    const lease = leaseFor(s, t, identityOf(process.pid), 'release', { pgid: id.pid, pgidStart: id.start })
     await idle.reap(lease, t.system)
     expect(await c.ended).toEqual({ code: null, signal: 'SIGKILL' })
     const [term, kill] = t.signals
@@ -611,9 +610,18 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { id } = await sleeper()
-    const lease = leaseFor(s, t, { ...id, start: String(Number(id.start) - 3) })
-    expect(lease.pgid).toBe(id.pid)
+    const lease = leaseFor(s, t, identityOf(process.pid), 'builder', { pgid: id.pid, pgidStart: String(Number(id.start) - 3) })
     expect((await idle.reap(lease, t.system)).reaped).toBe(0)
+    expect(t.signals).toEqual([])
+    expect(running(id.pid)).toBe(true)
+  })
+
+  it('PR review A M2 break-it: a pgid that is the lease\'s own process (the group the broker was started in) reaps nothing', async () => {
+    const s = newState()
+    const t = testSystem(s)
+    const { id } = await sleeper()
+    const lease = leaseFor(s, t, id, 'builder', { pgid: id.pid, pgidStart: id.start })
+    expect(await idle.reap(lease, t.system)).toEqual({ reaped: 0, why: 'the lease names no group of its command' })
     expect(t.signals).toEqual([])
     expect(running(id.pid)).toBe(true)
   })
