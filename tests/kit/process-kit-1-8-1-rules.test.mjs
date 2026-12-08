@@ -89,7 +89,7 @@ const S = {
   readme: [/^## README\.md/, /^## STATUS\.md/],
   rules: [/^## Rules$/, H2],
   refGate: [/^### The approvals gate$/, /^#{1,3} /],
-  log: [/^## 1\.8\.1 \(draft\)$/, H2],
+  log: [/^## 1\.8\.1$/, H2],
 }
 
 // ── the record lines, as `docs/epics/<folder>/README.md` holds them (the epic's BATCHES, "Record lines") ───────────────
@@ -150,7 +150,7 @@ const PINS = [
   ['R6', F.REFERENCE, 'refGate', '**When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after.'],
   ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, or `Write` or `Edit` when the hook sees them) is refused, so the words check cannot be faked by editing a log. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
   // DW-6: the changelog
-  ['C1', F.CHANGELOG, 'log', 'The gate is off until its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`.'],
+  ['C1', F.CHANGELOG, 'log', 'The gate is on from its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`, the day of the repo\'s first sync at 1.8.1 or later. It is not off until `approvals.since` is set'],
   ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.'],
   ['C3', F.CHANGELOG, 'log', '2. Add the two hook entries to the repo\'s `.claude/settings.json` (`docs/reference.md`, "The approvals gate"): `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task`, and `brief-warning.mjs` under `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.'],
   ['C4', F.CHANGELOG, 'log', '3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a builder or a commit.'],
@@ -323,12 +323,13 @@ function refusalProblems(reference) {
   return problems
 }
 
-/** DW-6: the changelog's `## 1.8.1 (draft)` once, above `## 1.8.0`, and the release story's heading is not there yet. */
+/** DW-6, made final by the release (107.6): the changelog's `## 1.8.1` once, directly above `## 1.8.0`, no draft heading left. */
 function changelogProblems(log) {
   const problems = []
   const heads = log.split('\n').filter((l) => /^## /.test(l))
-  if (heads.filter((h) => h === '## 1.8.1 (draft)').length !== 1) problems.push('CHANGELOG.md: no single "## 1.8.1 (draft)" heading')
-  if (heads.indexOf('## 1.8.1 (draft)') !== heads.indexOf('## 1.8.0') - 1) problems.push('CHANGELOG.md: "## 1.8.1 (draft)" is not directly above "## 1.8.0"')
+  if (heads.filter((h) => h === '## 1.8.1').length !== 1) problems.push('CHANGELOG.md: no single "## 1.8.1" heading')
+  if (heads.some((h) => h.startsWith('## 1.8.1 '))) problems.push('CHANGELOG.md: a "## 1.8.1 ..." draft heading is left')
+  if (heads.indexOf('## 1.8.1') !== heads.indexOf('## 1.8.0') - 1) problems.push('CHANGELOG.md: "## 1.8.1" is not directly above "## 1.8.0"')
   return problems
 }
 
@@ -551,16 +552,17 @@ describe('docs/reference.md: the hook entries and the refusal line are the epic\
   })
 })
 
-describe('the changelog draft (DW-6)', () => {
-  it('has "## 1.8.1 (draft)" once, directly above "## 1.8.0"', () => {
+describe('the changelog, 1.8.1 final (DW-6, release 107.6)', () => {
+  it('has "## 1.8.1" once, directly above "## 1.8.0"', () => {
     const problems = changelogProblems(read(F.CHANGELOG))
     expect(problems, problems.join('\n')).toEqual([])
   })
 
-  it('fails on a copy without the draft heading, or with it twice', () => {
+  it('fails on a copy still marked draft, without the heading, or with it twice', () => {
     const log = read(F.CHANGELOG)
-    expect(changelogProblems(log.replace('## 1.8.1 (draft)', '## 1.8.1'))).not.toEqual([])
-    expect(changelogProblems(log.replace('## 1.8.0\n', '## 1.8.1 (draft)\n\n## 1.8.0\n'))).not.toEqual([])
+    expect(changelogProblems(log.replace('## 1.8.1\n', '## 1.8.1 (draft)\n'))).not.toEqual([])
+    expect(changelogProblems(log.replace('## 1.8.1\n', '## 1.8.2\n'))).not.toEqual([])
+    expect(changelogProblems(log.replace('## 1.8.0\n', '## 1.8.1\n\n## 1.8.0\n'))).not.toEqual([])
   })
 })
 
