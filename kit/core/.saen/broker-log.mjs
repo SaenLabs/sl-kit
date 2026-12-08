@@ -21,8 +21,10 @@
 //   history(filter, system)       the events, oldest first, across events.jsonl.1 and events.jsonl; bad lines skipped.
 //                                 filter: { type?, lease?, what?, repo? }, each compared as is
 //   expected(what, repo, system)  the median `ranS` of the last 5 `end` events of that `what` and repo, or null
-//   repoOf(cwd)                   { repo, worktree } of the repo cwd is in (the repo id as run-ledger.mjs labels
-//                                 containers; the work tree's top folder), or {} outside a repo
+//   repoOf(cwd)                   { repo, worktree } of the repo cwd is in, or {} outside a repo: repo is the repo id,
+//                                 `<folder name>-<12 hex>` (the main checkout's folder name, then the sha256 of the
+//                                 real path of the shared git folder, so two repos with one name differ, M3); worktree
+//                                 the work tree's top folder
 //   progressFile(id, system)      the progress file's path (the folder made 0700), or null with one line
 //   stoppedAfter(id, system)      the idle minutes in the rule 6 marker of the lease, or null when it has none
 //   dropRun(id, system)           removes the run's progress file, rule 6 file and rule 6 marker
@@ -47,7 +49,8 @@
 //   givebacks(changes, system)    a `giveback` event for each give-back of broker-caps.mjs rebalance's changes
 //   SYSTEM                        run-ledger.mjs's system and what this file needs besides
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
@@ -140,7 +143,10 @@ export function repoOf(cwd) {
   if (!found?.ok || typeof found.top !== 'string') return {}
   const shared = attempt(() => repoPath(found.top), { is: 'cannot read' })
   const named = shared.is !== 'read' ? found.top : basename(shared.path) === '.git' ? dirname(shared.path) : shared.path
-  return { repo: basename(named).replace(/[^A-Za-z0-9._-]/g, '-') || '-', worktree: found.top }
+  // two repos with one folder name are two repos (M3): the hash of the shared git folder's real path tells them apart
+  const real = attempt(() => realpathSync(shared.is === 'read' ? shared.path : found.top), named)
+  const base = basename(named).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 40) || 'repo'
+  return { repo: `${base}-${createHash('sha256').update(real).digest('hex').slice(0, 12)}`, worktree: found.top }
 }
 
 /** The progress file of a lease, its folder made; null with one line when the folder is not this user's own. */
