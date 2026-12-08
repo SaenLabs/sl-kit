@@ -38,8 +38,9 @@
 //   size-check: ok (<k> files checked, limit <v>)     the last line when there is no finding
 // A file on the baseline passes while it has no more lines than its entry. --base <ref> compares the baseline file with
 // the copy at the merge base of <ref> and HEAD (a base that has no baseline file: the baseline is new, a repo turning
-// the check on, and nothing is compared). Without --base only the first rules apply. The limit and the include
-// patterns are in `.saen/process.json`, a rule file whose change is seen in the diff and by review-tier.mjs.
+// the check on, and nothing is compared). Without --base, `baseline grew` means only that a listed file has more lines
+// than its entry. The limit and the include patterns are in `.saen/process.json`, a rule file whose change is seen in
+// the diff and by review-tier.mjs.
 //
 // THE BASELINE is a JSON object `{"<path>": <lines>}`, each value a whole number from 1; a file that is not that
 // (or a base copy that is not) is exit 2. A missing file is an empty baseline. `baseline --write` replaces it with
