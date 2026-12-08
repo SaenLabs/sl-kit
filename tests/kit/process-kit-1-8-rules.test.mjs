@@ -201,6 +201,9 @@ const ROWS8 = {
   kitFeedback: ['`off` (when missing', '`draft-only`', '`form`'],
   watchman: ['`enabled` (`true` or `false`; `false` when missing)', '`everyMin` (1 to 1440; 10 when missing', '`fix` (`kit-owned` when missing, `off` or `all`'],
   tokenWeights: ['`{}` when missing', '`weights not set`', '`{ "in", "out", "cacheRead", "cacheWrite" }`'],
+  // review follow-up (1.7.0 gap): two keys the skills read that had no row
+  'commands.sqlCheck': ['`sl-pr-review`', 'the base branch\'s settings', '`sl-sync-it`', '`SQL Guard: N/A`'],
+  'commands.docCurrency': ['`sl-verify-story`', '`SAEN_BASE`', '`sl-sync-it`', '`arch-doc currency: skipped`'],
 }
 /** The rows the 1.8.0 words change (the reserve cap, the repo id, the group rule), each with a text its row must hold. */
 const CHANGED_ROWS = {
