@@ -32,6 +32,11 @@
  *
  * (one line). Anything else, and any failure: no output, exit 0.
  *
+ * INPUT LIMITS. The input is read for at most 5 seconds (INPUT_MS) and 4 MiB (MAX_INPUT). It must be a JSON object
+ * with a `hook_event_name` of PostToolUse and a `session_id` of 1 to 128 letters, digits, `-` or `_`, one that can name
+ * a file; with any other, a missing or a bad field, or text that is not JSON, the hook says nothing. A crash of any
+ * kind (a throw, a rejected promise, git that cannot start or takes over 3 seconds) is exit 0 with no output too.
+ *
  * TURNING IT ON. The kit never edits Claude settings. A repo's `.claude/settings.json` gets this entry in
  * `hooks.PostToolUse`, where GUARD is the text session-guard.mjs takes, with this script's name in place of its own:
  *
@@ -58,7 +63,10 @@ import { basename, dirname, isAbsolute, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const GIT_MS = 3000
+const INPUT_MS = 5000
+const MAX_INPUT = 4 * 1024 * 1024
 const TOOLS = ['Write', 'Edit', 'MultiEdit']
+const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY_FILE = /^STORY-[A-Za-z0-9._-]{1,100}\.md$/
 
@@ -118,6 +126,7 @@ function hasBrief(top, folder) {
 /** The line to say for the payload, or null. */
 function warning(payload) {
   if (payload.hook_event_name !== 'PostToolUse') return null
+  if (typeof payload.session_id !== 'string' || !SESSION.test(payload.session_id)) return null
   const story = storyOf(payload)
   if (story === null || hasBrief(story.top, story.folder)) return null
   return WARNING(story.folder)
@@ -128,14 +137,29 @@ function warning(payload) {
 function readPayload() {
   return new Promise((done) => {
     const chunks = []
-    process.stdin.on('data', (chunk) => chunks.push(chunk))
-    process.stdin.on('error', () => done(null))
+    let size = 0
+    let over = false
+    const end = (value) => {
+      clearTimeout(timer)
+      process.stdin.removeAllListeners()
+      process.stdin.on('error', () => {})
+      process.stdin.destroy()
+      done(value)
+    }
+    const timer = setTimeout(() => end(null), INPUT_MS)
+    process.stdin.on('error', () => end(null))
+    process.stdin.on('data', (chunk) => {
+      size += chunk.length
+      if (size > MAX_INPUT) over = true
+      else chunks.push(chunk)
+    })
     process.stdin.on('end', () => {
+      if (over) return end(null)
       try {
         const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        done(value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null)
+        end(value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null)
       } catch {
-        done(null)
+        end(null)
       }
     })
   })
@@ -174,4 +198,9 @@ function startedHere() {
   }
 }
 
-if (startedHere()) process.exitCode = await main(process.argv.slice(2))
+if (startedHere()) {
+  // a hook that crashes must not look like a failed tool call: whatever is thrown, it ends with exit 0 and no output
+  process.on('uncaughtException', () => process.exit(0))
+  process.on('unhandledRejection', () => process.exit(0))
+  process.exitCode = await main(process.argv.slice(2))
+}
