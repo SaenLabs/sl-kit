@@ -32,7 +32,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
-import { cpus as osCpus, tmpdir, totalmem } from 'node:os'
+import { cpus as osCpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import nodeProcess from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -1721,17 +1721,20 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(leasesOf(lab)).toEqual([])
   }, 60_000)
 
-  it('[real] break-it: a broker that refuses (the memory limit is more than it has beside the reserve): the check still runs, without a lease', async () => {
-    // R12: a reserve of all the memory is lowered to leave 1 GB, never refused; one that leaves 0.5 GB refuses a 1 GB minimum
-    const reserveMemGb = Math.floor((totalmem() / 1024 ** 3 - 0.5) * 10) / 10
-    const { lab, seen } = leaseLab({ fullCheck: { memoryMaxGb: 1 }, broker: { reserveMemGb } })
+  it('[real] break-it: a broker that refuses (its leases folder is not this user\'s own 0700 folder): the check still runs, without a lease', async () => {
+    // 1.7.0 made the broker refuse with a reserve that left 0.5 GB; from 1.8.0 (106.1 DW-7) a reserve is at most a
+    // quarter of the memory, so no reserve refuses the check's minimum. A leases folder of mode 0755 makes it refuse.
+    const { lab, seen } = leaseLab({ fullCheck: { memoryMaxGb: 1 } })
+    mkdirSync(join(lab.state, 'leases'), { recursive: true, mode: 0o700 })
+    chmodSync(lab.state, 0o700)
+    chmodSync(join(lab.state, 'leases'), 0o755)
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
     // F12: start says why there is no lease, and `started` keeps it
-    expect(started.stderr).toMatch(/^full-check: no broker lease \(the minimum \(\d+ CPUs, 1 GB\) is more than this computer has beside the reserve [^\n]*\): the check runs outside the broker\n$/)
+    expect(started.stderr).toMatch(/^full-check: no broker lease \([^\n]*\/leases must be this user's own folder \(mode 0700\)\): the check runs outside the broker\n$/)
     expect(word(lab.run(['wait']))).toBe('passed')
     expect(lab.one().files.started.lease).toBe(null)
-    expect(lab.one().files.started.noLease).toMatch(/^the minimum /)
+    expect(lab.one().files.started.noLease).toMatch(/^\/[^\n]*\/leases must be this user's own folder \(mode 0700\)$/)
     expect(seen()).toEqual(['', '', ''])
   }, 60_000)
 
