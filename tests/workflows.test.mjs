@@ -6,12 +6,12 @@
 // file must run in exactly one group, and ci.yml ends with `ci-ok`, the one check a branch rule requires.
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
-import { CATCH_ALL, GROUPS, groupNames, vitestArgs } from '../scripts/test-group.mjs';
+import { CATCH_ALL, GROUPS, groupNames, main as testGroupMain, vitestArgs } from '../scripts/test-group.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const workflowDir = join(repoRoot, '.github', 'workflows');
@@ -955,6 +955,145 @@ describe('every test file runs in exactly one test group', () => {
   it('a group the script does not have', () => {
     const text = brokenCi((w) => { w.jobs.test.strategy.matrix.group.push('everything'); });
     expect(coverageProblems(text, 'test')).toEqual(['everything: not a group']);
+  });
+});
+
+// scripts/test-group.mjs, run: main takes a system (the root, the groups, vitest's path, the output and the spawn),
+// so a test can run it on a throwaway root and see what it gives vitest (story 106.15, DW-4).
+describe('scripts/test-group.mjs, run', () => {
+  const made = [];
+  const temp = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'saenlabs-kit-test-group-'));
+    made.push(dir);
+    return dir;
+  };
+  afterAll(() => {
+    while (made.length) rmSync(made.pop(), { recursive: true, force: true });
+  });
+
+  // main with a system that records what it prints and what it would start; `spawn` is vitest's stand-in.
+  const runMain = (argv, system = {}, spawn = () => ({ status: 0 })) => {
+    const seen = { out: '', err: '', spawned: [] };
+    const code = testGroupMain(argv, {
+      root: repoRoot,
+      groups: GROUPS,
+      vitest: join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'),
+      out: (text) => { seen.out += text; },
+      err: (text) => { seen.err += text; },
+      spawn: (command, args, options) => { seen.spawned.push({ command, args, options }); return spawn(command, args, options); },
+      ...system,
+    });
+    return { code, ...seen };
+  };
+
+  // A root with the given test files and a vitest config that runs every tests/**/*.test.mjs.
+  const lab = (files) => {
+    const root = temp();
+    symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules')); // the test files import vitest
+    writeFileSync(join(root, 'vitest.config.mjs'), "export default { test: { include: ['tests/**/*.test.mjs'] } };\n");
+    for (const file of files) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), "import { it } from 'vitest';\nit('runs', () => {});\n");
+    }
+    return root;
+  };
+
+  it('DW-4: a named group that lists a file that does not exist exits 1, names the group and the file, and never starts vitest', () => {
+    const root = lab(['tests/a.test.mjs']);
+    const groups = { slow: ['tests/a.test.mjs', 'tests/gone.test.mjs'] };
+    const r = runMain(['slow'], { root, groups });
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('test-group: slow lists tests/gone.test.mjs, which does not exist\n');
+    expect(r.out).toBe('');
+    expect(r.spawned).toEqual([]);
+  });
+
+  it('DW-4: every missing file of the group is named, one line each, in the group\'s order', () => {
+    const root = lab(['tests/a.test.mjs']);
+    const groups = { slow: ['tests/z.test.mjs', 'tests/a.test.mjs', 'tests/y.test.mjs'] };
+    const r = runMain(['slow'], { root, groups });
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('test-group: slow lists tests/z.test.mjs, which does not exist\ntest-group: slow lists tests/y.test.mjs, which does not exist\n');
+    expect(r.spawned).toEqual([]);
+  });
+
+  it('DW-4: a group whose files all exist starts vitest with exactly those files and exits with its code', () => {
+    const root = lab(['tests/a.test.mjs', 'tests/b.test.mjs']);
+    const groups = { slow: ['tests/a.test.mjs', 'tests/b.test.mjs'] };
+    for (const status of [0, 1, 7]) {
+      const r = runMain(['slow'], { root, groups }, () => ({ status }));
+      expect(r.code).toBe(status);
+      expect(r.err).toBe('');
+      expect(r.spawned).toHaveLength(1);
+      expect(r.spawned[0].args.slice(1)).toEqual(['run', 'tests/a.test.mjs', 'tests/b.test.mjs']);
+      expect(r.spawned[0].options.cwd).toBe(root);
+    }
+  });
+
+  it('DW-4: every named group of this repo lists files that exist, so each starts vitest here', () => {
+    for (const name of Object.keys(GROUPS)) {
+      const r = runMain([name]);
+      expect(r.err, name).toBe('');
+      expect(r.code, name).toBe(0);
+      expect(r.spawned.map((s) => s.args.slice(1)), name).toEqual([['run', ...GROUPS[name]]]);
+    }
+  });
+
+  it('DW-4: the catch-all names no file as missing, whatever the named groups list', () => {
+    const root = lab(['tests/a.test.mjs']);
+    const groups = { slow: ['tests/gone.test.mjs'] };
+    const r = runMain([CATCH_ALL], { root, groups });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe('');
+    expect(r.spawned[0].args.slice(1)).toEqual(['run', '--exclude', 'tests/gone.test.mjs']);
+  });
+
+  it('DW-4: a run of rest that selects no file exits 1: vitest\'s own "no test files" exit', () => {
+    const root = lab(['tests/a.test.mjs', 'tests/b.test.mjs']);
+    const groups = { first: ['tests/a.test.mjs'], second: ['tests/b.test.mjs'] };
+    const outputs = [];
+    const real = (command, args, options) => {
+      const r = spawnSync(command, args, { ...options, stdio: 'pipe', encoding: 'utf8' });
+      outputs.push(`${r.stdout}${r.stderr}`);
+      return r;
+    };
+    const rest = runMain([CATCH_ALL], { root, groups }, real);
+    expect(rest.spawned[0].args.slice(1)).toEqual(['run', '--exclude', 'tests/a.test.mjs', '--exclude', 'tests/b.test.mjs']);
+    expect(outputs[0]).toMatch(/No test files found/);
+    expect(rest.code).toBe(1);
+    // and the same root with one file left over for rest runs it and exits 0
+    const groupsLeft = { first: ['tests/a.test.mjs'] };
+    const left = runMain([CATCH_ALL], { root, groups: groupsLeft }, real);
+    expect(outputs[1]).toMatch(/1 passed/);
+    expect(left.code).toBe(0);
+  }, 60000);
+
+  it('a missing or unknown group, or no vitest, exits 2 as before', () => {
+    expect(runMain([]).code).toBe(2);
+    const unknown = runMain(['nope']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err).toContain('usage: node scripts/test-group.mjs <group> | --list');
+    expect(runMain(['a', 'b']).code).toBe(2);
+    const noVitest = runMain(['run-ledger'], { vitest: join(temp(), 'vitest.mjs') });
+    expect(noVitest.code).toBe(2);
+    expect(noVitest.err).toBe('test-group: vitest is not installed; run npm ci first\n');
+    expect(noVitest.spawned).toEqual([]);
+  });
+
+  it('--list prints the group names, one per line, the catch-all last', () => {
+    const r = runMain(['--list']);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(`${groupNames().join('\n')}\n`);
+    expect(r.spawned).toEqual([]);
+  });
+
+  it('vitest that could not start, or was stopped by a signal, exits 1', () => {
+    const failed = runMain(['run-ledger'], {}, () => ({ status: null, error: new Error('spawn failed') }));
+    expect(failed.code).toBe(1);
+    expect(failed.err).toBe('test-group: vitest could not start: spawn failed\n');
+    const killed = runMain(['run-ledger'], {}, () => ({ status: null, signal: 'SIGKILL' }));
+    expect(killed.code).toBe(1);
+    expect(killed.err).toBe('test-group: vitest was stopped by SIGKILL\n');
   });
 });
 
