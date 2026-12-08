@@ -117,11 +117,12 @@ describe('DW-1 commands', () => {
   })
   it('a pass ends with escalate(incidents, system) when the file is there', async () => {
     const got = []
-    const w = world({ install: { escalate: (list, sys) => got.push([list, sys]) }, disk: { free: 1 * GIB, total: 100 * GIB } })
+    const w = world({ install: { SYSTEM: I.SYSTEM, escalate: (list, sys) => got.push([list, sys]) }, disk: { free: 1 * GIB, total: 100 * GIB } })
     expect(await w.run('pass')).toBe(0)
     expect(got).toHaveLength(1)
     expect(got[0][0].map((one) => one.rule)).toEqual(['disk-low'])
-    expect(got[0][1]).toBe(w.system)
+    for (const key of ['execPath', 'run', 'user', 'which', 'repo']) expect(typeof got[0][1][key], key).toBe('function') // R54 D1
+    expect(got[0][1].stateDir()).toBe(w.state)
   })
   it('bad arguments exit 2; another system exits 3', async () => {
     expect(await world().run('pass', '--now')).toBe(2)
@@ -495,4 +496,18 @@ describe('R54 D2: the timer pass reads the installed settings, never the working
     expect(refused.status).toBe(3)
     expect(refused.stderr.trim().split('\n')).toHaveLength(1)
   }, 90_000)
+})
+
+describe('R54 D3: a pass escalates by the wall clock', () => {
+  it('an incident open 31 minutes moves to the owner, though the system\'s now() is a process clock', async () => {
+    const w = world({ install: I })
+    w.system.now = () => 18 // what run-ledger.mjs SYSTEM.now (performance.now) gives early in a process
+    w.system.which = () => null
+    mkdirSync(join(w.state, 'incidents'), { recursive: true, mode: 0o700 })
+    const line = { id: 'hooks-missing-0123456789ab', time: new Date(NOW - 31 * MIN).toISOString(), level: 'lead', rule: 'hooks-missing', subject: 'hook entries', action: 'a', state: 'open' } // a daily check: this pass leaves it open
+    writeFileSync(join(w.state, 'incidents', 'app.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
+    expect(await w.run('pass')).toBe(0)
+    expect(w.err.join('')).toBe('')
+    expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open'], ['owner', 'open']])
+  })
 })

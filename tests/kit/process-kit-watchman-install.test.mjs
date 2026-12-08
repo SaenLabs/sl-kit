@@ -11,8 +11,8 @@
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { tmpdir, userInfo } from 'node:os'
+import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { cleanup, makeRepo, put, sync } from '../fixtures/cli/helpers.mjs'
 
@@ -560,4 +560,69 @@ describe('DW-9: a lease that ends starts a watchman pass (106.1 call point)', ()
     for (let i = 0; i < 100 && (!existsSync(kicks) || readFileSync(kicks, 'utf8').split('\n').filter(Boolean).length < 2); i += 1) await new Promise((r) => setTimeout(r, 100))
     expect(readFileSync(kicks, 'utf8')).toBe('pass --quick\npass --quick\n') // the lease's start and its end
   }, 90_000)
+})
+
+describe('R54 D1 and D3: node .saen/watchman.mjs install | status | ack | uninstall from a real shell', () => {
+  /** A committed repo with the kit synced and watchman on; a fake systemctl and loginctl first on PATH; a temporary HOME. */
+  function shell() {
+    const repo = makeRepo(['core'], (c) => { c.watchman = { enabled: true, everyMin: 5 } })
+    const synced = sync(repo, [], KIT)
+    if (synced.code !== 0) throw new Error(synced.text)
+    const [home, state, bin] = [temp('kit-watchman-cli-home-'), temp('kit-watchman-cli-state-'), temp('kit-watchman-cli-bin-')]
+    const log = join(bin, 'calls.log')
+    writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\necho "systemctl $*" >> "${log}"\ncase "$2" in is-active) echo active;; show-environment) echo PATH=/usr/bin;; esac\nexit 0\n`, { mode: 0o755 })
+    writeFileSync(join(bin, 'loginctl'), `#!/bin/sh\necho "loginctl $*" >> "${log}"\necho Linger=yes\n`, { mode: 0o755 })
+    // node reads the home of the user record, not $HOME (watchman-install.mjs SYSTEM.home): this preload, for the test
+    // only, makes it $HOME, so the units go to the temporary home and never to the real ~/.config/systemd
+    const preload = join(bin, 'home.mjs')
+    writeFileSync(preload, "import os from 'node:os'\nimport { syncBuiltinESMExports } from 'node:module'\nconst info = os.userInfo\nos.userInfo = (o) => ({ ...info(o), homedir: process.env.HOME })\nsyncBuiltinESMExports()\n")
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_') && !n.startsWith('SAEN_'))), HOME: home, SAEN_STATE_DIR: state, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` }
+    const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, env, encoding: 'utf8' })
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    if (git('commit', '-q', '-m', 'init').status !== 0) throw new Error('commit failed')
+    const node = (...args) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, ...args], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 })
+    const seen = node('--input-type=module', '-e', "import { userInfo } from 'node:os'; process.stdout.write(userInfo().homedir)").stdout
+    if (seen !== home) throw new Error(`refused: the preload did not move the home (${seen})`)
+    const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+    const kitVersion = JSON.parse(readFileSync(join(repo, '.saen', 'process-kit.lock.json'), 'utf8')).kitVersion
+    return { repo, home, state, kitVersion, calls, cli: (...args) => node('.saen/watchman.mjs', ...args) }
+  }
+  const realUnits = () => ['service', 'timer'].map((kind) => lstatSync(join(userInfo().homedir, '.config', 'systemd', 'user', `saen-watchman.${kind}`), { throwIfNoEntry: false })?.mtimeMs ?? null)
+
+  it('D1: install, status and uninstall work with the watchman SYSTEM; the real ~/.config/systemd is not touched', () => {
+    const before = realUnits()
+    const s = shell()
+    const install = s.cli('install')
+    expect([install.status, install.stderr]).toEqual([0, ''])
+    const copy = join(s.state, 'watchman', s.kitVersion)
+    expect(install.stdout).toBe(`watchman: installed: every 5 min, kit ${s.kitVersion} copy in ${copy}\n`)
+    const service = readFileSync(join(s.home, '.config', 'systemd', 'user', 'saen-watchman.service'), 'utf8')
+    expect(service).toContain(`Environment="PATH=${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin"`)
+    expect(service).toContain(`ExecStart=/usr/bin/env node "${copy}/watchman.mjs" pass --installed`)
+    expect(JSON.parse(readFileSync(join(copy, 'settings.json'), 'utf8')).watchman).toMatchObject({ enabled: true, everyMin: 5 })
+    expect(s.calls()).toEqual(['systemctl --user show-environment', 'systemctl --user daemon-reload', 'systemctl --user enable --now saen-watchman.timer', `loginctl show-user ${userInfo().username} --property=Linger`])
+    const status = s.cli('status')
+    expect([status.status, status.stderr]).toEqual([0, ''])
+    expect(status.stdout).toBe('watchman: timer installed, every 5 min, linger on, last run never\n')
+    const uninstall = s.cli('uninstall')
+    expect([uninstall.status, uninstall.stderr, uninstall.stdout]).toEqual([0, '', 'watchman: uninstalled: the timer is stopped, its unit files and copies removed\n'])
+    expect(s.calls().slice(-2)).toEqual(['systemctl --user disable --now saen-watchman.timer', 'systemctl --user daemon-reload'])
+    expect(readdirSync(join(s.home, '.config', 'systemd', 'user'))).toEqual([])
+    expect(realUnits()).toEqual(before)
+  }, 120_000)
+
+  it('D3: ack from the command line writes the wall-clock time, never 1970', () => {
+    const s = shell()
+    mkdirSync(join(s.state, 'incidents'), { mode: 0o700 })
+    const line = { id: 'disk-low-0123456789ab', time: new Date(Date.now() - 5 * MIN).toISOString(), level: 'owner', rule: 'disk-low', subject: 'state folder', action: 'a', state: 'open' }
+    writeFileSync(join(s.state, 'incidents', 'machine.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
+    const started = Date.now()
+    const ack = s.cli('ack', line.id)
+    expect([ack.status, ack.stderr, ack.stdout]).toEqual([0, '', `watchman: ${line.id} acknowledged\n`])
+    const last = JSON.parse(readFileSync(join(s.state, 'incidents', 'machine.jsonl'), 'utf8').trim().split('\n').pop())
+    expect(last.state).toBe('acked')
+    expect(last.ackedAt.slice(0, 4)).toBe(String(new Date().getUTCFullYear()))
+    expect(Date.parse(last.ackedAt)).toBeGreaterThanOrEqual(started - 1000)
+  }, 120_000)
 })

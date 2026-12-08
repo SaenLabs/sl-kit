@@ -53,8 +53,7 @@ import { behind, commandRefs, decide, HOOK_EVENTS, hookEntries, incidentId, ladd
 const [NAME, MIN, GIB, TAIL_BYTES, BROWSER_AGE_S] = ['watchman', 60_000, 1024 ** 3, 256 * 1024, 600]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
 const [READ_GIT, BROWSERS] = [['rev-parse', 'cat-file', 'ls-tree'], /^(chrome|chromium|headless_shell|firefox)/]
-const ENTRY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/
-const REPO_FILE = /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/
+const [ENTRY, REPO_FILE] = [/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/, /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/]
 const [ID, INSTALL, FLAGS] = [/^[a-z0-9-]{1,64}$/, 'watchman-install.mjs', { '--dry-run': 'dryRun', '--quick': 'quick', '--installed': 'installed' }]
 const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed] | status | ack <id> | install | uninstall | hooks --print'
 const [attempt, why] = [(fn, otherwise = null) => { try { return fn() } catch { return otherwise } }, (error) => (error instanceof Error ? error.message : String(error))]
@@ -87,7 +86,7 @@ function browsers(system) {
 export { hookEntries }
 export const SYSTEM = Object.freeze({
   ...LEDGER_SYSTEM,
-  wall: () => Date.now(),
+  wall: () => Date.now(), now: () => Date.now(), // the wall clock, never run-ledger.mjs's performance.now (R54 D3)
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
@@ -440,7 +439,7 @@ async function settle(ctx, known) {
 }
 
 async function pass(flags, system) {
-  const read = flags.installed ? await Promise.resolve().then(() => system.module(INSTALL)).then((m) => m.installedSettings(system)).catch(() => ({ error: `pass --installed needs .saen/${INSTALL}` })) : attempt(() => system.settings(system.cwd()))
+  const read = flags.installed ? await Promise.resolve().then(() => system.module(INSTALL)).then((m) => m.installedSettings(forInstall(m, system))).catch(() => ({ error: `pass --installed needs .saen/${INSTALL}` })) : attempt(() => system.settings(system.cwd()))
   if (flags.installed && read?.ok !== true) return say(system, 3, read?.error)
   if (read?.ok === false && read.settings?.watchman?.enabled !== true) return say(system, 3, `the settings at HEAD are in error: ${safeText(String(read.errors?.[0] ?? '')).slice(0, 200)}`)
   const settings = read?.settings ?? {}
@@ -455,7 +454,7 @@ async function pass(flags, system) {
     await settle(ctx, known)
     if (flags.dryRun) return 0
     const install = ctx.mods.install
-    if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), system)).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))
+    if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), forInstall(install, system))).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))
     if (!flags.quick) attempt(() => writeOwn(ownDir(system, 'watchman', true), 'last-pass', new Date(ctx.now).toISOString()))
     return 0
   } finally {
@@ -465,16 +464,17 @@ async function pass(flags, system) {
 
 // ── the other commands ───────────────────────────────────────────────────────
 const say = (system, code, text) => (system.err(`${NAME}: ${text}\n`), code)
+const forInstall = (install, system) => ({ ...install?.SYSTEM, ...system, now: () => system.wall(), out: (line) => system.out(`${line}\n`), err: (line) => system.err(`${line}\n`) }) // its SYSTEM under ours, the wall clock, its line out (R54 D1, D3)
 async function withInstall(system, command, use, install = attempt(() => system.module(INSTALL).catch(() => null))) {
   if (((install = await install) ?? null) === null) return say(system, 2, `${command} needs .saen/${INSTALL}`)
-  const code = await use(install)
+  const code = await use(install, forInstall(install, system))
   return Number.isSafeInteger(code) ? code : 0
 }
 
 async function status(system) {
   const cut = (text) => String(text ?? '').slice(0, 200)
   for (const one of openIncidents(system)) system.out(`${safeText(`${one.repo}  ${one.id}  ${one.level}  ${one.rule}  ${one.state}  ${one.time}  ${cut(one.subject)}: ${cut(one.action)}`)}\n`)
-  return withInstall(system, 'status', (install, timer = install.timerState?.(system) ?? {}) => {
+  return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
     system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, linger ${timer.linger ? 'on' : 'off'}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
   })
 }
@@ -487,9 +487,9 @@ export async function main(args, system = SYSTEM) {
     if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
     if (command === 'status' && rest.length === 0) return await status(system)
     if (command === 'hooks' && rest.length === 1 && rest[0] === '--print') return (system.out(`${JSON.stringify(hookEntries(), null, 2)}\n`), 0)
-    if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install) => install.ack(rest[0], system))
-    if (command === 'install' && rest.length === 0) return await withInstall(system, 'install', (install) => install.install(attempt(() => system.settings(system.cwd()).settings, {}), system))
-    if (command === 'uninstall' && rest.length === 0) return await withInstall(system, 'uninstall', (install) => install.uninstall(system))
+    if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install, sys) => install.ack(rest[0], sys))
+    if (command === 'install' && rest.length === 0) return await withInstall(system, 'install', (install, sys) => install.install(attempt(() => system.settings(system.cwd()).settings, {}), sys))
+    if (command === 'uninstall' && rest.length === 0) return await withInstall(system, 'uninstall', (install, sys) => install.uninstall(sys))
   } catch (error) {
     return say(system, 1, safeText(why(error)).slice(0, 200))
   }
