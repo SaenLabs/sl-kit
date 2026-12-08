@@ -174,6 +174,17 @@ describe('the files of a run', () => {
     expect(existsSync(join(l.state, 'idle', `${LEASE}.stopped`))).toBe(false)
     expect(existsSync(join(l.state, 'progress', `${LEASE}.txt`))).toBe(false)
   })
+
+  it('gate 1 D2: dropRun removes idle/<lease>.json (what rule 6 kept of the lease) too, and no other lease\'s', () => {
+    const l = lab()
+    const other = '0b9d2c4e-1f3a-4b5c-8d6e-7f8091a2b3c4'
+    mkdirSync(join(l.state, 'idle'), { mode: 0o700 })
+    for (const name of [`${LEASE}.json`, `${LEASE}.stopped`, `${other}.json`]) writeFileSync(join(l.state, 'idle', name), '{}', { mode: 0o600 })
+    LOG.dropRun(LEASE, l.system)
+    expect(existsSync(join(l.state, 'idle', `${LEASE}.json`))).toBe(false)
+    expect(existsSync(join(l.state, 'idle', `${LEASE}.stopped`))).toBe(false)
+    expect(existsSync(join(l.state, 'idle', `${other}.json`))).toBe(true)
+  })
 })
 
 describe('DW-8: optional modules', () => {

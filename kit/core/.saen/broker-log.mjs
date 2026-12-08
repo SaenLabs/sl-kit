@@ -11,8 +11,8 @@
 // disk, a link, another user's file, a looser mode) prints one line on stderr and never fails a run. broker.mjs's
 // waiting runs do not look again when this file changes (its waker leaves these names out).
 // THE FILES OF A RUN: `<state folder>/progress/<lease>.txt` (the folder 0700; the file is the command's to write,
-// SAEN_PROGRESS_FILE) and `<state folder>/idle/<lease>.stopped` (written by broker-idle.mjs when rule 6 stopped the
-// run); both are removed when the lease ends.
+// SAEN_PROGRESS_FILE), `<state folder>/idle/<lease>.json` (what rule 6 kept of the lease) and `idle/<lease>.stopped`
+// (written by broker-idle.mjs when rule 6 stopped the run); all are removed when the lease ends.
 // THE OPTIONAL MODULES: broker-psi.mjs, broker-idle.mjs and broker-stacks.mjs are called only when their file is
 // beside broker.mjs (system.here). One that cannot be loaded, or a call of it that throws, is said once a process,
 // and the run goes on as without it. Each gets its own SYSTEM with the state folder of the caller and `log`.
@@ -25,7 +25,7 @@
 //                                 containers; the work tree's top folder), or {} outside a repo
 //   progressFile(id, system)      the progress file's path (the folder made 0700), or null with one line
 //   stoppedAfter(id, system)      the idle minutes in the rule 6 marker of the lease, or null when it has none
-//   dropRun(id, system)           removes the run's progress file and rule 6 marker
+//   dropRun(id, system)           removes the run's progress file, rule 6 file and rule 6 marker
 //   optional(name, system)        a promise of the module beside broker.mjs, or null (missing, or failed to load)
 //   call(module, fn, args, system) module[fn](...args) awaited, or null when it is missing or throws (said once)
 //   moduleSystem(module, system)  the system a module is called with: its own SYSTEM, the caller's state folder, log
@@ -155,9 +155,9 @@ export function stoppedAfter(id, stopMin, system = SYSTEM) {
   return Math.floor(Number.isFinite(idleS) && idleS >= 0 ? idleS / 60 : stopMin)
 }
 
-/** Removes the progress file and the rule 6 marker of a lease; a folder that is not this user's own is left alone. */
+/** Removes the progress file and the rule 6 files of a lease; a folder that is not this user's own is left alone. */
 export function dropRun(id, system = SYSTEM) {
-  for (const [folder, name] of [['progress', `${id}.txt`], ['idle', `${id}.stopped`]]) {
+  for (const [folder, name] of [['progress', `${id}.txt`], ['idle', `${id}.json`], ['idle', `${id}.stopped`]]) {
     attempt(() => { const path = ownFolder(folder, system, false); if (path !== null) unlinkSync(join(path, name)) })
   }
 }
