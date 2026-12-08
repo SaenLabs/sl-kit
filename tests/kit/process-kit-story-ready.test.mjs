@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -361,5 +361,202 @@ describe('story-ready: script conventions', () => {
     expect(code).toBe(0)
     expect(out.join('')).toBe('story-ready: ready (1 items)\n')
     expect(err).toEqual([])
+  })
+})
+
+// ── story 106.21, R39: two fixes to the READY check ──────────────────────────
+
+describe('story 106.21, R39: a Done When with no boxes, and a package name in evidence', () => {
+  it('a ## Done When with no check box at all is exit 2, not `ready (0 items)`', () => {
+    const made = lab(FILES)
+    for (const lines of [[], ['Nothing to tick here.', '', '- a plain list item', '- another']]) {
+      const r = ready(made, lines)
+      expect(r.status, r.stdout).toBe(2)
+      expect(r.stdout).toBe('')
+      expect(r.stderr).toBe('story-ready: the ## Done When section has no check boxes\n')
+    }
+  })
+
+  it('a code span that starts with @ (a package name) is not an evidence path; a path that holds one is still read', () => {
+    const made = lab(FILES)
+    const r = ready(made, [
+      '- [x] **DW-1** a',
+      '  - → built `@acme/ui-kit` and `@acme/ui-kit/dist` and `@/src/a.mjs` with `docs/e.md`',
+      '  - → and `src/@acme/gone.mjs`',
+    ])
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['story-ready: missing: src/@acme/gone.mjs (DW-1)'])
+    const ok = ready(made, ['- [x] **DW-1** a', '  - → `@acme/ui-kit` 3 passed'])
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0)
+    expect(ok.lines).toEqual(['story-ready: ready (1 items)'])
+  })
+})
+
+// ── story 106.21, DW-3: open questions between stories ───────────────────────
+
+describe('story 106.21, DW-3: story-ready.mjs open-questions --epic <folder>', () => {
+  /** An epic folder: stories (id -> the text of its `## Issues` section), and BATCHES.md text (null: no file). */
+  function epic(stories, batches = null, name = '9-the-epic') {
+    const dir = join(temp(), name)
+    mkdirSync(join(dir, 'stories'), { recursive: true })
+    for (const [id, issues] of Object.entries(stories)) {
+      const text = `# Story ${id}: a story\n\n## Goal\n\nSomething.\n\n## Issues\n\n${issues}\n\n## What Didn't Work\n\nnone\n`
+      writeFileSync(join(dir, 'stories', `STORY-${id}-a-story.md`), text)
+    }
+    if (batches !== null) writeFileSync(join(dir, 'BATCHES.md'), batches)
+    return dir
+  }
+  const table = (...rows) => ['| Issue | Status | Fix |', '|-------|--------|-----|', ...rows.map(([a, b, c = 'Builder']) => `| ${a} | ${b} | ${c} |`)].join('\n')
+  const BATCHES = '# Batches\n\n| # | Ruling |\n|---|---|\n| R3 | the loader is 9.1\'s |\n| R12 | another |\n'
+  const asked = (dir, extra = []) => runScript(temp('kit-story-ready-cwd-'), ['open-questions', '--epic', dir, ...extra])
+  const NONE = ['story-ready: no open questions between stories']
+
+  it("the adopter's pair, unruled: each story's row names the other; both are listed, exit 1", () => {
+    const dir = epic({
+      '9.1': table(['9.2 draws the loader, this story calls it', 'Open']),
+      '9.2': table(['the loader belongs to STORY-9.1', 'Open']),
+    })
+    const r = asked(dir)
+    expect(r.status, r.stdout + r.stderr).toBe(1)
+    expect(r.lines).toEqual([
+      'story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws the loader, this story calls it',
+      'story-ready: open question between STORY-9.2 and STORY-9.1: the loader belongs to STORY-9.1',
+    ])
+    expect(r.stderr).toBe('')
+  })
+
+  it('ruled: a row with `Ruled: R<n>` whose `| R<n> |` row is in BATCHES.md passes; none: the fixed line, exit 0', () => {
+    const dir = epic({ '9.1': table(['9.2 draws the loader', 'Open. Ruled: R3']), '9.2': table(['the loader belongs to 9.1', 'Open', 'Ruled: R12 (lead)']) }, BATCHES)
+    const r = asked(dir)
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.lines).toEqual(NONE)
+  })
+
+  it.each([
+    ['BATCHES.md has no row for that ruling', BATCHES, 'Open. Ruled: R4'],
+    ['R1 is not the row of R12 or R13', BATCHES.replace('R3', 'R13'), 'Open. Ruled: R1'],
+    ['a row of the text but not of the table is no ruling', `${BATCHES}\nR4 is mentioned here\n- **R4.** a bullet\n`, 'Open. Ruled: R4'],
+    ['there is no BATCHES.md', null, 'Open. Ruled: R3'],
+    ['the ruling is named without `Ruled:`', BATCHES, 'Open, see R3'],
+  ])('unruled: %s', (_, batches, status) => {
+    const r = asked(epic({ '9.1': table(['9.2 draws it', status]), '9.2': 'none' }, batches))
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it'])
+  })
+
+  it('only a row whose status is Open counts: Closed, Fixed, Blocked and the template placeholder do not', () => {
+    const dir = epic({
+      '9.1': table(['9.2 draws it', 'Closed. Ruled: R3'], ['belongs to 9.2', 'Fixed'], ['belongs to 9.2', 'Blocked'], ['9.2 again', 'Open / Fixed / Blocked'], ['9.2 once more', 'open']),
+      '9.2': 'none',
+    })
+    const r = asked(dir)
+    expect(r.lines).toEqual(['story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 once more'])
+  })
+
+  it('a bullet row reads `Status: Open`, with the lines that continue it; a Closed one does not count', () => {
+    const dir = epic({
+      '9.1': [
+        '- The loader: 9.2 draws it and this story',
+        '  calls it. Status: Open. Fix: a ruling.',
+        '- Another one for 9.2. Status: Closed. Ruled: R3. Fix: done.',
+        '- No status at all, 9.2 is named.',
+        '- Third. Status: Open. Ruled: R3. Fix: ruled.',
+        '  Names STORY-9.2 too.',
+      ].join('\n'),
+      '9.2': 'none',
+    }, BATCHES)
+    const r = asked(dir)
+    expect(r.lines).toEqual(['story-ready: open question between STORY-9.1 and STORY-9.2: The loader: 9.2 draws it and this story calls it. Status: Open. Fix: a ruling.'])
+  })
+
+  it('a row that names two other stories is listed once for each; the text escapes a control character and ends at 200 characters', () => {
+    const esc = String.fromCharCode(27)
+    const long = `${esc}[31m 9.3 and 9.2 ${'x'.repeat(300)}`
+    const dir = epic({ '9.1': table([long, 'Open']), '9.2': 'none', '9.3': 'none' })
+    const r = asked(dir)
+    const text = long.slice(0, 200).replace(esc, '\\x1b').trim()
+    expect(r.stdout).not.toContain(esc)
+    expect(r.lines).toEqual([
+      `story-ready: open question between STORY-9.1 and STORY-9.2: ${text}…`,
+      `story-ready: open question between STORY-9.1 and STORY-9.3: ${text}…`,
+    ])
+  })
+
+  it('names: STORY-<x>.<y> or <x>.<y> of this epic and a story that is there; nothing else', () => {
+    const dir = epic({
+      '9.1': table(
+        ['STORY-8.2 and 8.2 are another epic', 'Open'],
+        ['9.7 has no story file', 'Open'],
+        ['this is 9.1 itself', 'Open'],
+        ['19.2 and 9.20 and 9.2.1 and v9.2 and x9.2', 'Open'],
+        ['no story is named here', 'Open'],
+        ['the end of a sentence: see 9.2.', 'Open'],
+      ),
+      '9.2': 'none',
+    })
+    const r = asked(dir)
+    expect(r.lines).toEqual(['story-ready: open question between STORY-9.1 and STORY-9.2: the end of a sentence: see 9.2.'])
+  })
+
+  it('## Open questions is read like ## Issues; an Open row in any other section is not', () => {
+    const dir = epic({ '9.1': 'none', '9.2': 'none' })
+    const path = join(dir, 'stories', 'STORY-9.1-a-story.md')
+    writeFileSync(path, `${readFileSync(path, 'utf8')}\n## Open questions\n\n${table(['belongs to 9.2', 'Open'])}\n`)
+    const other = join(dir, 'stories', 'STORY-9.2-a-story.md')
+    writeFileSync(other, `${readFileSync(other, 'utf8')}\n## Platform notes\n\n${table(['belongs to 9.1', 'Open'])}\n`)
+    expect(asked(dir).lines).toEqual(['story-ready: open question between STORY-9.1 and STORY-9.2: belongs to 9.2'])
+  })
+
+  it('a story whose x differs from the folder number still counts by its own file names; no Issues anywhere: none', () => {
+    const dir = epic({ '8.1': table(['8.2 draws it', 'Open']), '8.2': 'none' }, null, '08-live')
+    expect(asked(dir).lines).toEqual(['story-ready: open question between STORY-8.1 and STORY-8.2: 8.2 draws it'])
+    expect(asked(epic({ '9.1': 'none', '9.2': 'none' })).lines).toEqual(NONE)
+  })
+
+  it('needs no repo and no --story: a folder given relative to the working folder works too', () => {
+    const dir = epic({ '9.1': table(['9.2 draws it', 'Open']), '9.2': 'none' })
+    const r = runScript(dirname(dir), ['open-questions', '--epic', `./${dir.split('/').pop()}`])
+    expect(r.status).toBe(1)
+    expect(r.lines).toHaveLength(1)
+  })
+
+  it('cannot read: exit 2 with one stderr line and nothing on stdout', () => {
+    const none = temp('kit-story-ready-empty-')
+    const noStories = join(temp(), 'e')
+    mkdirSync(noStories)
+    const emptyStories = join(temp(), 'e')
+    mkdirSync(join(emptyStories, 'stories'), { recursive: true })
+    const badBatches = epic({ '9.1': 'none' })
+    mkdirSync(join(badBatches, 'BATCHES.md'))
+    const badStory = epic({ '9.1': 'none' })
+    writeFileSync(join(badStory, 'stories', 'STORY-9.1-a-story.md'), Buffer.from([0x23, 0xff, 0xfe]))
+    for (const dir of [join(none, 'nowhere'), noStories, emptyStories, badBatches, badStory]) {
+      const r = asked(dir)
+      expect(r.status, dir).toBe(2)
+      expect(r.stdout).toBe('')
+      expect(r.stderr.split('\n').filter(Boolean)).toHaveLength(1)
+      expect(r.stderr).toContain('story-ready: ')
+    }
+  })
+
+  it('arguments: no --epic, no value, a second --epic, --story with it, an extra word: exit 2 with the usage', () => {
+    const dir = epic({ '9.1': 'none' })
+    for (const args of [['open-questions'], ['open-questions', '--epic'], ['open-questions', '--epic', dir, '--epic', dir], ['open-questions', '--story', dir], ['open-questions', '--epic', dir, 'x'], ['open-questions', '--epic', '']]) {
+      const r = runScript(dir, args)
+      expect(r.status, JSON.stringify(args)).toBe(2)
+      expect(r.stdout).toBe('')
+      expect(r.stderr).toContain('usage: node .saen/story-ready.mjs --story <story file> [--base <ref>]')
+      expect(r.stderr).toContain('       node .saen/story-ready.mjs open-questions --epic <epic folder>')
+    }
+  })
+
+  it('main takes a system for open-questions too, and openQuestions is exported for local-gate.mjs', async () => {
+    const mod = await import(pathToFileURL(SCRIPT).href)
+    const dir = epic({ '9.1': table(['9.2 draws it', 'Open']), '9.2': 'none' })
+    const out = []
+    expect(await mod.main(['open-questions', '--epic', dir], { cwd: () => dir, out: (t) => out.push(t), err: () => {} })).toBe(1)
+    expect(out.join('')).toBe('story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it\n')
+    expect(mod.openQuestions(dir)).toEqual({ code: 1, lines: ['story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it'] })
+    expect(mod.openQuestions(epic({ '9.1': 'none' }))).toEqual({ code: 0, lines: NONE })
   })
 })
