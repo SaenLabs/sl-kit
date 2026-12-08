@@ -68,7 +68,11 @@
         ".saen/watchman-install.mjs",
         ".saen/watchman-rules.mjs",
         ".saen/watchman.mjs",
-        ".saen/watchman-checks.mjs"
+        ".saen/watchman-checks.mjs",
+        ".saen/approvals-transcript.mjs",
+        ".saen/approvals.mjs",
+        ".saen/brief-warning.mjs",
+        ".saen/plan-page.mjs"
       ]
     },
     "checkpoint": {
