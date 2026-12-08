@@ -386,7 +386,9 @@ if (asScript) {
 } else {
   const { describe, it, expect } = await import('vitest')
   const fixture = () => read(FIXTURE)
-  const stageNames = () => readdirSync(STAGE_DIR)
+  // 1.8.0: `recipes/` (story 106.8) is the one folder `docs/workflow/` may hold, so it is not a stage file; any other
+  // folder or file still counts, and the recipes themselves are checked by process-kit-recipes.test.mjs
+  const stageNames = () => readdirSync(STAGE_DIR, { withFileTypes: true }).filter((e) => e.isFile() || e.name !== 'recipes').map((e) => e.name)
   /** The raw text of one sentence in a file, whatever its line breaks. */
   const rawOf = (text, sentence) => {
     const m = new RegExp(sentence.split(' ').map(escape).join('\\s+')).exec(text)
