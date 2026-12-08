@@ -350,8 +350,10 @@ describe('DW-5: a real full check in a second repo holds a final lease (story 10
     try {
       const [lease] = leasesIn(state)
       expect(lease).toMatchObject({ class: 'final', what: runId })
-      // the broker here sees exactly the reserve and this lease's CPUs: none is left for a builder
-      const cpus = 4 + lease.cpu.grant
+      // the broker here sees exactly the reserve and this lease's CPUs: none is left for a builder. From 1.8.0 (106.1
+      // DW-7) the reserve of 4 is cut to a quarter of the CPUs (at least 1, at most all but 1), so 4 + grant is right
+      // only for a grant of 12 or more: take the smallest machine whose room beside its reserve is the grant
+      const cpus = Array.from({ length: 4 * lease.cpu.grant }, (_, i) => i + 2).find((c) => c - Math.min(4, Math.max(1, Math.floor(c / 4)), c - 1) === lease.cpu.grant)
       const no = await ask(dir, ['may-start', '--running', '4'], { state, cpus })
       expect(no.code).toBe(1)
       expect(no.lines[0]).toMatch(/^no: the broker cannot give builder 5 its minimum \(1 CPU, 1 GB\) now: 0 CPUs and [\d.]+ GB free$/)
