@@ -142,7 +142,8 @@
     ],
     "guard/.saen/command-guard.mjs": [
       { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" },
-      { "lines": 1316, "bytes": 63916, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
+      { "lines": 1316, "bytes": 63916, "reason": "kit 1.8.0 batch 2 (Epic 106)" },
+      { "lines": 1453, "bytes": 73120, "reason": "kit 1.8.0 PR review A fix: package-manager runners, broker variables, the epic PR head branch" }
     ],
     "core/docs/epics/_brief-template.md": [
       { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },

@@ -196,7 +196,7 @@ const ROWS8 = {
   'commands.stackDown': ['`{stack}`', '`broker.stacks.idleStopMin`'],
   'commands.stackReset': ['`{stack}`', '`commands.stackDown`'],
   'commands.stackDoctor': ['`node .saen/stack-doctor.mjs --stack <n>`', '`{stack}`'],
-  reviewTiers: ['`tierA` (at most 100 path patterns, none when missing', '`rules` (at most 100 path patterns; `["docs/WORKFLOW.md", "docs/process/**", ".saen/**"]` when missing'],
+  reviewTiers: ['`tierA` (at most 100 path patterns, none when missing', '`rules` (at most 100 path patterns; `["docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**", ".saen/**", "CLAUDE.md", ".claude/agents/**"]` when missing'],
   sizeLimit: ['`lines` (`null` or 1 to 100000; `null` when missing', '`warnAt` (above 0 and at most 1; 0.9 when missing)', '`include` (1 to 100 path patterns; `["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"]` when missing)', '`baseline` (a repo path; `.saen/size-baseline.json` when missing'],
   kitFeedback: ['`off` (when missing', '`draft-only`', '`form`'],
   watchman: ['`enabled` (`true` or `false`; `false` when missing)', '`everyMin` (1 to 1440; 10 when missing', '`fix` (`kit-owned` when missing, `off` or `all`'],
