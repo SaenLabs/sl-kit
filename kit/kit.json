@@ -45,7 +45,14 @@
         ".saen/broker-caps.mjs",
         ".saen/story-scope.mjs",
         ".saen/broker-names.mjs",
-        ".saen/broker-watch.mjs"
+        ".saen/broker-watch.mjs",
+        ".saen/broker-idle.mjs",
+        ".saen/broker-log.mjs",
+        ".saen/broker-psi.mjs",
+        ".saen/broker-stacks.mjs",
+        ".saen/broker-status.mjs",
+        ".saen/story-ready.mjs",
+        ".saen/watch-agent.mjs"
       ]
     },
     "checkpoint": {
@@ -69,7 +76,8 @@
       "files": [
         ".saen/command-guard.mjs",
         ".saen/agent-lock.mjs",
-        ".saen/session-guard.mjs"
+        ".saen/session-guard.mjs",
+        ".saen/agent-runs.mjs"
       ]
     }
   },
