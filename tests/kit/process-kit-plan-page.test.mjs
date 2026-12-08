@@ -304,6 +304,20 @@ describe('DW-3: a fixed markdown subset, everything else escaped', () => {
     expect(html).not.toContain('out.png')
     expect(html).toContain('<a href="mockups/in.png">in.png</a>')
   })
+
+  it('shows a link through a link inside the epic folder as text; a plain path inside it stays linked (PR review B, L4)', () => {
+    const dir = epic({ brief: '# Epic 8 brief\n\n[m](evil/passwd) [d](deep/x/passwd) [r](README.md)\n' })
+    const outside = temp()
+    put(join(outside, 'passwd'), 'secret')
+    symlinkSync(outside, join(dir, 'evil'))
+    mkdirSync(join(dir, 'deep'))
+    symlinkSync(outside, join(dir, 'deep', 'x'))
+    const html = page(dir)
+    expect(html).toContain('[m](evil/passwd)')
+    expect(html).toContain('[d](deep/x/passwd)')
+    expect(html).not.toContain('passwd"')
+    expect(html).toContain('<a href="../README.md">r</a>')
+  })
 })
 
 // ── DW-4: the footer ────────────────────────────────────────────────────────
@@ -454,6 +468,42 @@ describe('DW-5: refusals write nothing', () => {
     const r = spawnSync(process.execPath, ['-'], { cwd: REPO, encoding: 'utf8', env: ENV, input: readFileSync(SCRIPT, 'utf8') })
     expect(r.status).toBe(2)
     expect(r.stderr).toContain(USAGE)
+  })
+})
+
+describe('long runs of line breaks or spaces build in linear time (PR review B, M1)', () => {
+  // Each brief is about 250 KB, under the 256 KiB cap; before the fix each took 16 to 40 s (a regex over the end of
+  // a heading, a table rule row or the text backtracked once per character of the run).
+  const N = 250000
+  const shapes = {
+    'line breaks inside the text': `# T\n\na${'\n'.repeat(N)}b\n`,
+    'spaces inside a ## heading': `# T\n\n## a${' '.repeat(N)}b\n`,
+    'spaces inside a ### heading': `# T\n\n### a${' '.repeat(N)}b\n`,
+    'spaces inside the # title': `# a${' '.repeat(N)}b\n`,
+    'spaces inside a table rule row': `# T\n\n| a |\n| -${' '.repeat(N)}x\n`,
+    'code spans of 8,000 characters': `# T\n\n${`\` ${'a'.repeat(7990)}\`\n\n`.repeat(31)}`,
+  }
+  it.each(Object.entries(shapes))('%s: a 250 KB brief builds in under 2 s', (_, brief) => {
+    expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(262144)
+    const dir = epic({ brief })
+    const start = Date.now()
+    const r = run([dir])
+    const took = Date.now() - start
+    expect(r.stderr).toBe('')
+    expect(r.status).toBe(0)
+    expect(took).toBeLessThan(2000)
+  }, 120000)
+
+  it('still reads a heading\'s closing #s, a rule row\'s spaces and trailing line breaks as before', () => {
+    const html = briefPage('### Three ##   \n\n### ###\n\n### a # b #\n\n|  a  |  b |\n| :-- | --: |\n| 1 | 2 |\n\n\n\n')
+    expect(html).toContain('<h4>Three</h4>')
+    expect(html).toContain('<h4>###</h4>')
+    expect(html).toContain('<h4>a # b</h4>')
+    expect(html).toContain('<thead><tr><th>a</th><th>b</th></tr></thead>')
+    const page2 = page(epic({ brief: '# Title ##  \n\n## Part #\n\ntext\n\n\n' }))
+    expect(page2).toContain('Title')
+    expect(page2).not.toContain('Title #')
+    expect(page2).not.toContain('Part #')
   })
 })
 
