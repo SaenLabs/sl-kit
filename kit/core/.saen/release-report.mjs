@@ -124,9 +124,10 @@
 // `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
 //   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
 //     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
-//   - a row of a table with an `Answer` column, in the report or the epic's RETRO.md, has an Answer that is empty,
-//     spaces or a dash: `row <n> has no owner answer`, `row <n> of docs/epics/<epic>/RETRO.md has no owner answer`
-//     (<n> counts the rows of those tables in the file, from 1);
+//   - a row of a table with an `Answer` column in the report has an Answer that is empty, spaces or a dash: `row <n>
+//     has no owner answer` (<n> counts the rows of those tables in the file, from 1). The epic's RETRO.md is not
+//     read: its rows go in the report and the PR, and the owner answers them after; they do not block the PR (owner,
+//     2026-12-08);
 //   - the epic's token log has no line: `no token lines for <epic>`; a story file of the epic whose **Status** is Done
 //     has no `build` line naming it: `<x.y> has no build line`; no `agentType: main` line: `no main-session line for
 //     <epic>`; a 1.7.0 line has null tokens and a null note: `line <n> has no tokens and no note`;
@@ -1526,10 +1527,6 @@ function checkLines(system, top, asked) {
   const report = asked.version === null ? all.filter(named).pop() : all.find((one) => one.version === asked.version)
   if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
   else for (const row of answerRows(textOf(report.path, MAX_REPORT) ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
-  for (const epic of asked.epics) {
-    const where = `docs/epics/${epic}/RETRO.md`
-    for (const row of answerRows(textOf(join(top, where), MAX_REPORT) ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} of ${where} has no owner answer`)
-  }
   // the token lines
   for (const epic of asked.epics) {
     const entries = readLogs(top, [epic], [])

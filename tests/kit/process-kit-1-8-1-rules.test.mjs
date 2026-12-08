@@ -607,3 +607,77 @@ describe('no kit text holds a name from the private names file (DW-7)', () => {
     expect(nameProblems(textFiles(), names)).toEqual([])
   })
 })
+
+// ── PR review B, M2, and the owner's rule of 2026-12-08: no ask outside R1's three; after "Ready", rule and record ─────
+
+const FINISH = join(DOCS, 'workflow', 'finish-and-release.md')
+const RETRO = join(DOCS, 'epics', '_retro-template.md')
+const CONSTITUTION = join(DOCS, 'process', 'CONSTITUTION-CORE.md')
+/** Every .md file under `dir`, recursively. */
+const mdFiles = (dir) =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? mdFiles(join(dir, e.name)) : e.name.endsWith('.md') ? [join(dir, e.name)] : []))
+const KIT_MD = mdFiles(KIT)
+/** The places a kit text asks the owner outside R1, or keeps an old re-ask rule. `texts`: Map of path to text. */
+function askProblems(texts) {
+  const problems = []
+  const skill = texts.get(F.EPICNEW)
+  const body = skill.slice(skill.indexOf('\n---', 4))
+  const phase3 = body.indexOf('## Phase 3:')
+  if (body.slice(0, phase3).includes('AskUserQuestion')) problems.push('sl-epic-new: an AskUserQuestion before Phase 3')
+  for (const old of ['ask if unclear', 'follow-up `AskUserQuestion`', 'All 5 context questions answered', 'Do NOT proceed until all 5 answers'])
+    if (skill.includes(old)) problems.push(`sl-epic-new: still says "${old}"`)
+  if (!joined(section(skill, /^## Phase 1:/, /^## /)).includes('The owner is asked nothing here')) problems.push('sl-epic-new Phase 1: asks the owner')
+  if (!joined(section(skill, /^## Phase 2\.5:/, /^## /)).includes('This phase asks the owner nothing')) problems.push('sl-epic-new Phase 2.5: asks the owner')
+  if (!joined(section(skill, /^## Phase 3:/, /^## /)).includes('Open questions go inside the plan ask')) problems.push('sl-epic-new Phase 3: open questions are not folded into the plan ask')
+  for (const [path, text] of texts) {
+    if (path !== F.EPICNEW && text.includes('AskUserQuestion')) problems.push(`${relative(REPO, path)}: an AskUserQuestion outside /sl-epic-new`)
+    for (const old of [/two fix attempts goes to the owner/, /goes to the owner, as § 1 says/, /approves each row before the PR opens/, /ask the owner once and/, /It asks again only when:/])
+      if (old.test(joined(text))) problems.push(`${relative(REPO, path)}: still holds ${old}`)
+  }
+  const gate = joined(section(texts.get(F.PLAN), /^\*\*The approval gate\.\*\*/, /^### Approvals/))
+  for (const part of [
+    'once "Ready to implement?" is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything more.',
+    'Stop and ask only for something urgent or critical:',
+    '- a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);',
+    '- a security or privacy trade-off that lowers protection;',
+    '- a change that drops or shrinks what the approved brief promised (a Done When removed or weakened).',
+    '- Rule and record instead of asking:',
+    '- a story added to carry out an approved ruling;',
+    '- a Done When clarified or made stricter;',
+    '- design changes after a design attack;',
+    '- a failure that survives two fixes. Escalate the model, then try a different approach. Ask only if it still blocks the epic.',
+    'The retro\'s rows (§ 3) do not block the PR: they go in the report and the PR, for the owner to approve after.',
+  ])
+    if (!gate.includes(part)) problems.push(`plan.md "The approval gate": no "${part}"`)
+  if (!joined(texts.get(RETRO)).includes('The rows do not block the PR')) problems.push('_retro-template.md: the rows still block the PR')
+  if (joined(texts.get(FINISH)).includes('The owner approves the rows.')) problems.push('finish-and-release.md: the owner approves the rows before the PR')
+  return problems
+}
+const kitTexts = (changes = {}) => new Map(KIT_MD.map((p) => [p, changes[p] ?? read(p)]))
+
+describe('the owner is asked only R1\'s three asks, and after "Ready to implement?" only for urgent or critical cases (PR review B, M2)', () => {
+  it('the kit holds no other ask: /sl-epic-new asks nothing before Phase 3, and plan.md holds the stop-and-ask list', () => {
+    const problems = askProblems(kitTexts())
+    expect(problems, problems.join('\n')).toEqual([])
+  })
+
+  it('finds a Phase 1 question, a lock-now follow-up, an old re-ask line and a retro row that blocks the PR', () => {
+    const skill = read(F.EPICNEW)
+    const broken = {
+      [F.EPICNEW]: skill.replace('## Phase 2: Scaffold', 'Use `AskUserQuestion` to collect these.\n\n## Phase 2: Scaffold').replace('- Priority: `P0` or `P1`, your call', '- Priority: `P0` or `P1` (ask if unclear)'),
+      [F.PLAN]: read(F.PLAN).replace('- a security or privacy trade-off that lowers protection;', '- a security or privacy trade-off is needed;'),
+      [F.BUG]: `${read(F.BUG)}\nA failure that survives two fix attempts goes to the owner.\n`,
+      [RETRO]: read(RETRO).replace('The rows do not block the PR', 'The owner approves each row before the PR opens'),
+      [CONSTITUTION]: read(CONSTITUTION),
+    }
+    const problems = askProblems(kitTexts(broken))
+    expect(problems).toEqual(expect.arrayContaining([
+      'sl-epic-new: an AskUserQuestion before Phase 3',
+      'sl-epic-new: still says "ask if unclear"',
+      'plan.md "The approval gate": no "- a security or privacy trade-off that lowers protection;"',
+      'kit/core/docs/workflow/bug-path.md: still holds /two fix attempts goes to the owner/',
+      'kit/core/docs/epics/_retro-template.md: still holds /approves each row before the PR opens/',
+      '_retro-template.md: the rows still block the PR',
+    ]))
+  })
+})

@@ -7,7 +7,7 @@
 > deletes `## Spec`; work no user sees fills `## Spec` and deletes `## Mockups`. A bug needs no brief.
 >
 > Each story's `## Goal` names the brief items it covers (for example "Covers: In scope 2, Spec contract 1"). A change
-> to the goal or the scope after the plan answer goes back to the owner before any story changes.
+> after the plan answer that drops or shrinks what the brief promised goes back to the owner before any story changes.
 
 ## Summary
 

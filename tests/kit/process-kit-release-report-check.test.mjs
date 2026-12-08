@@ -168,7 +168,7 @@ describe('DW-1: check: the report and every Answer cell', () => {
     const r = lab.check()
     expect([r.status, lines(r)]).toEqual([1, [2, 3, 4, 5].map((n) => `release-report: row ${n} has no owner answer`)])
   })
-  it("a row of the epic's RETRO.md tables (those with an Answer column) with an empty Answer fails; a table without one is not read", () => {
+  it("a row of the epic's RETRO.md with an empty Answer does not block: the owner answers the retro after the PR (owner, 2026-12-08)", () => {
     const lab = readyLab()
     lab.write(
       `docs/epics/${EPIC}/RETRO.md`,
@@ -177,10 +177,7 @@ describe('DW-1: check: the report and every Answer cell', () => {
         '| Rule | Keep | Why |\n|---|---|---|\n| x | keep | y |\n',
     )
     const r = lab.check()
-    expect([r.status, lines(r)]).toEqual([
-      1,
-      [`release-report: row 2 of docs/epics/${EPIC}/RETRO.md has no owner answer`, `release-report: row 3 of docs/epics/${EPIC}/RETRO.md has no owner answer`],
-    ])
+    expect([r.status, r.stdout]).toEqual([0, READY])
   })
   it('without --version: the newest report naming the epic is the one checked; none: one line naming the epic', () => {
     const lab = readyLab()
