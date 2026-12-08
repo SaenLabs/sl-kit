@@ -24,10 +24,14 @@
 //                                      is kept in idle/<lease>.json (0600; broker-log.mjs dropRun removes it at the
 //                                      lease end). That file, when it is a link, not this user's alone, or holds a
 //                                      time in the future or before the lease, is ignored: the count starts now.
-//                                      Anything that cannot be read counts as activity. Read by the lease's own
-//                                      process (watchOwn), that process's own CPU and writes are not counted, nor the
-//                                      sizes of its stdout and stderr (its report lines go there): its tree's are.
-//   review(snapshot, settings, system) [{ lease (its id), act: report|stop|wall, why }]: `report` once idle for
+//                                      Anything that cannot be read counts as activity. A lease of `run` with its
+//                                      command's group (`pgid`, read from the lease file, M2): for every reader the
+//                                      work is that command's tree and group only, never the broker's process or its
+//                                      output sizes (H2). Otherwise, read by the lease's own process (watchOwn), that
+//                                      process's own CPU and writes and output sizes are not counted: its tree's are.
+//                                      keep false (third argument): nothing is written (status reads only).
+//   review(snapshot, settings, system) [{ lease (its id), act: report|stop|wall, why }] (snapshot.readOnly: idleOf
+//                                      keeps nothing, for status): `report` once idle for
 //                                      broker.idle.reportMin minutes (15), `stop` at stopMin (30) for `builder` and
 //                                      `nightly`, `report` for `final` and `release`; `wall` (a report) when a lease
 //                                      has run longer than broker.maxWall[<class>] minutes. On macOS a stop is a
@@ -227,18 +231,22 @@ function readKept(lease, now, system) {
   return kept !== null && typeof kept === 'object' && isTime(kept.activeAt) && isTime(kept.at) ? kept : null
 }
 
-/** How long a lease has been idle. See the top of this file. */
-export function idleOf(lease, given = SYSTEM) {
+/** How long a lease has been idle. See the top of this file. keep false (status): nothing is written. */
+export function idleOf(asked, given = SYSTEM, keep = true) {
   const system = full(given)
   const now = system.wall()
+  const lease = withFile(asked, system)
   const table = attempt(() => (system.platform === 'darwin' ? macTable(system) : system.platform === 'linux' ? linuxTable(system) : new Map()), new Map())
   const tree = treeIn(table, lease.pid)
+  // `run`'s command group (M2): its tree and its members are the work, whoever reads (H2); never the broker's process
+  const group = lease.pgid !== undefined && attempt(() => notOwnGroup(lease, system)) === null
   const self = lease.pid === system.pid // read by the lease's own broker (watchOwn): its own reads and writes are not work
-  const work = self ? tree.filter((pid) => pid !== lease.pid) : tree
+  const members = group ? [...table].filter(([, one]) => Number(one.fields?.[2]) === lease.pgid).map(([pid]) => pid) : []
+  const work = group ? [...new Set([...treeIn(table, lease.pgid), ...members])].filter((pid) => pid !== lease.pid) : self ? tree.filter((pid) => pid !== lease.pid) : tree
   const own = attempt(() => ownCpu(lease, table, tree, work, system))
   const cpuS = own === null ? null : own + (attempt(() => containerCpu(lease, given, system)) ?? 0)
   const progress = progressOf(lease, system)
-  const seen = { cpuS, progress, output: self ? null : attempt(() => outputOf(lease, system)), wchar: attempt(() => wcharOf(work, system)) }
+  const seen = { cpuS, progress, output: self || group ? null : attempt(() => outputOf(lease, system)), wchar: attempt(() => wcharOf(work, system)) }
   const kept = readKept(lease, now, system)
   let activeAt = kept?.activeAt ?? now
   if (kept !== null) {
@@ -246,7 +254,7 @@ export function idleOf(lease, given = SYSTEM) {
     const grew = cpuS === null || !Number.isFinite(kept.cpuS) || cpuS - kept.cpuS >= CPU_FLOOR_S
     if (grew || progress !== kept.progress || seen.output !== kept.output || (seen.wchar !== null && !(seen.wchar <= kept.wchar))) activeAt = now
   }
-  attempt(() => writeOwn(system, `${lease.id}.json`, { activeAt, at: now, ...seen }))
+  if (keep) attempt(() => writeOwn(system, `${lease.id}.json`, { activeAt, at: now, ...seen }))
   return {
     idleS: Math.max(0, Math.floor((now - activeAt) / 1000)),
     cpuS: cpuS === null ? null : Math.round(cpuS * 1000) / 1000,
@@ -254,15 +262,22 @@ export function idleOf(lease, given = SYSTEM) {
   }
 }
 
+/** The lease as given, with the command group and stack its file records now (written after the grant). */
+function withFile(lease, system) {
+  const now = attempt(() => leaseNow(lease.id, system))
+  if (now?.id !== lease.id || now.pid !== lease.pid || now.start !== lease.start) return lease
+  return { ...lease, ...Object.fromEntries(['pgid', 'pgidStart', 'stack'].filter((key) => now[key] !== undefined).map((key) => [key, now[key]])) }
+}
+
 // ── review ───────────────────────────────────────────────────────────────────
 const minutes = (value, otherwise) => (Number.isFinite(value) && value > 0 ? value : otherwise)
 /** What to report or stop. See the top of this file. */
 export function review(snapshot, settings, given = SYSTEM) {
   const leases = Array.isArray(snapshot?.leases) ? snapshot.leases : []
-  return leases.flatMap((lease) => marksOf(lease, settings, given).map(({ mark, ...action }) => action))
+  return leases.flatMap((lease) => marksOf(lease, settings, given, snapshot.readOnly !== true).map(({ mark, ...action }) => action))
 }
 /** The actions of one lease, each with its mark (report, stop or wall: the stop mark of a reported class too). */
-function marksOf(lease, settings, given) {
+function marksOf(lease, settings, given, keep = true) {
   const system = full(given)
   if (system.platform !== 'linux' && system.platform !== 'darwin') return []
   if (!isLease(lease) || !sameProcess(attempt(() => system.identity(lease.pid)), lease)) return []
@@ -271,7 +286,7 @@ function marksOf(lease, settings, given) {
   const stopMin = minutes(broker.idle?.stopMin, DEFAULT_IDLE.stopMin)
   const now = system.wall()
   const actions = []
-  const { idleS } = attempt(() => idleOf(lease, given), { idleS: 0 })
+  const { idleS } = attempt(() => idleOf(lease, given, keep), { idleS: 0 })
   const why = `idle ${Math.floor(idleS / 60)} min: no CPU, progress or output`
   if (idleS >= stopMin * 60) actions.push({ lease: lease.id, act: STOPPABLE.includes(lease.class) && system.platform === 'linux' ? 'stop' : 'report', why, mark: 'stop' })
   else if (idleS >= reportMin * 60) actions.push({ lease: lease.id, act: 'report', why, mark: 'report' })

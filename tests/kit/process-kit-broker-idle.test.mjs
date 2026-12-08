@@ -679,3 +679,50 @@ describe('story 106.3, DW-6: script conventions', () => {
     expect(buf.toString().split('\n').length - 1).toBeLessThanOrEqual(500)
   })
 })
+
+describe('PR review A H2: a reading by status or the watchman is never the run\'s activity', () => {
+  const [BROKER, CMD] = [999_999_101, 999_999_102]
+  /** A fake /proc: the broker (the lease's process, writing its lease and idle files) and its quiet command, which
+   * leads its own group (M2). Each reading of the broker's io shows more bytes written. */
+  function world() {
+    const s = newState()
+    let brokerWrote = 1_000
+    const stat = (pid, ppid, pgrp) => `${pid} (x) S ${ppid} ${pgrp} 0 0 0 0 0 0 0 0 50 50 0 0 20 0 1 0 100 0 0`
+    const files = new Map([
+      [`/proc/${BROKER}/stat`, stat(BROKER, 1, BROKER)], [`/proc/${CMD}/stat`, stat(CMD, BROKER, CMD)],
+      [`/proc/${BROKER}/io`, () => `wchar: ${(brokerWrote += 4_096)}\n`], [`/proc/${CMD}/io`, 'wchar: 10\n'],
+    ])
+    const ids = { [BROKER]: { start: '1', group: BROKER }, [CMD]: { start: '2', group: CMD }, 4242: { start: '3', group: 4242 } }
+    const identity = (pid) => (ids[pid] ? { is: 'running', pid, bootId: 'b', ...ids[pid], uid: process.getuid() } : { is: 'gone' })
+    const own = testSystem(s, { readFile: fakeFiles(files), identity, platform: 'linux' })
+    Object.assign(own.system, { pid: BROKER, readDir: (path) => (path === '/proc' ? [String(BROKER), String(CMD)] : []), readLink: () => { throw new Error('none') } })
+    const other = { ...own.system, pid: 4242, wall: () => own.now }
+    const lease = { id: randomUUID(), pid: BROKER, bootId: 'b', start: '1', class: 'builder', what: 'h2', since: own.now, cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, pgid: CMD, pgidStart: '2' }
+    writeFileSync(join(s.state, 'leases', `${lease.id}.json`), JSON.stringify(lease), { mode: 0o600 })
+    return { s, own, other, lease }
+  }
+  const settings = { broker: { idle: { reportMin: 15, stopMin: 30 } } }
+
+  it('the own watch and the watchman read in turn every minute: the quiet run is stopped at stopMin all the same', () => {
+    const { own, other, lease } = world()
+    idle.idleOf(lease, own.system)
+    let actions = []
+    for (let minute = 1; minute <= 31; minute += 1) {
+      own.tick(30_000)
+      idle.review({ leases: [lease] }, settings, other) // the watchman: a pass between two own readings
+      own.tick(30_000)
+      actions = idle.review({ leases: [lease] }, settings, own.system)
+    }
+    expect(actions).toEqual([{ lease: lease.id, act: 'stop', why: 'idle 31 min: no CPU, progress or output' }])
+  })
+
+  it('status reads without writing idle/<lease>.json', () => {
+    const { s, own, other, lease } = world()
+    idle.idleOf(lease, own.system)
+    const kept = join(s.state, 'idle', `${lease.id}.json`)
+    const before = readFileSync(kept, 'utf8')
+    own.tick(16 * MIN)
+    expect(idle.review({ leases: [lease], readOnly: true }, settings, other)).toEqual([{ lease: lease.id, act: 'report', why: 'idle 16 min: no CPU, progress or output' }])
+    expect(readFileSync(kept, 'utf8')).toBe(before)
+  })
+})
