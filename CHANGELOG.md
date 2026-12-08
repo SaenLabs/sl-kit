@@ -4,6 +4,83 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.0 (draft)
+
+Draft: the release story finalises this section. A repo that syncs 1.8.0 changes no setting by surprise: every new
+setting is off or harmless until it is set, and the new scripts do nothing until a repo calls them. One behaviour
+changes, rule 6 (below).
+
+New scripts in `core`: `.saen/broker-idle.mjs`, `.saen/broker-log.mjs`, `.saen/broker-psi.mjs`,
+`.saen/broker-stacks.mjs`, `.saen/broker-status.mjs`, `.saen/kit-feedback.mjs`, `.saen/model-check.mjs`,
+`.saen/require-lease.mjs`, `.saen/review-tier.mjs`, `.saen/stack-doctor.mjs`, `.saen/story-ready.mjs`,
+`.saen/watch-agent.mjs`, `.saen/watchman.mjs` and `.saen/size-check.mjs`. New in `guard`: `.saen/agent-runs.mjs`. New in
+`skills`: the agent roles `sl-builder`, `sl-reviewer`, `sl-walker` and `sl-merger` (`.claude/agents/`). Linux and macOS
+only, as before.
+
+Behaviour change:
+
+- Rule 6: a `builder` or `nightly` run that gains no CPU time and shows no change in its progress file or output for
+  `broker.idle.stopMin` minutes (30 when missing) is stopped, and `broker.mjs run` prints
+  `broker: stopped '<what>' after <m> min idle (rule 6); do not retry, report it` and exits 75. A run that is idle for
+  `broker.idle.reportMin` minutes (15 when missing) is reported first. A `final` or `release` run is only reported,
+  never stopped.
+
+The broker:
+
+- A run that waits says why: `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`, and `node .saen/broker.mjs
+  status [<lease>]` shows each lease's class, what it runs, its repo and age, its progress line and its expected end,
+  and each wait's age and reason. A run stopped with Ctrl-Z that still waits is freed with `node .saen/broker.mjs
+  release <id>`.
+- The reserve is capped: `broker.reserveCpu` and `broker.reserveMemGb` keep at most a quarter of the computer.
+- A stack pool, where a repo sets `commands.stackUp`: a run that names `--needs stack` takes a stack the broker
+  starts, resets and stops with the repo's own `commands.stackUp`, `commands.stackReset` and `commands.stackDown`,
+  within `broker.stacks`. `node .saen/stack-doctor.mjs` runs the repo's `commands.stackDoctor`.
+- Memory pressure (`broker.psi`), a wall-time report (`broker.maxWall`), the CPUs of a `final` or `release` run
+  (`broker.classCpu`), an event log of the broker, and a progress file a run writes through `SAEN_PROGRESS_FILE`.
+- `node .saen/require-lease.mjs [--needs <name>[,<name>]]` refuses a run that holds no lease, for a repo's browser setup
+  and `commands.stackUp`; `broker.commands` lists heavy commands the command guard then refuses outside the broker, with
+  `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`. A task runner with a
+  strict environment must pass `SAEN_*` through.
+- `node .saen/parallel-suite.mjs` run without a lease takes a `builder` lease for each group; the repo id of a container
+  label is the name of the shared git folder (the folder that holds it when that is named `.git`).
+
+Agents and reviews:
+
+- `node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]`: a watchdog the lead arms in the turn it starts a
+  background agent or a long run. It prints one line, `STALE`, `DONE` or `INCIDENT <id>`, and ends. WORKFLOW's "no watch
+  loops" now reads "no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are
+  allowed".
+- Review tiers: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `B` or `C` and why; the PR text carries
+  `Review tier: <A|B|C> — <reason>`, which `node .saen/local-gate.mjs pr-check` checks; setting `reviewTiers`. A tier-A
+  PR is read by a Fable agent with a security lens (risky stories and shared files) and an Opus agent (the rest).
+- `node .saen/story-ready.mjs`: the READY check of a story's Done When with no agent, and `open-questions` for the
+  final gate. The scope check reads `Sync` and `Changed test` items of `## Files`.
+- `node .saen/model-check.mjs --epic <folder>` checks each token line's model against the stage; the guard layer's
+  `.saen/agent-runs.mjs` adds a token-log line for each stopped agent (`SubagentStop`) and for the session
+  (`SessionEnd`; the repo's committed `.claude/settings.json` is the place for the entries, and the check also accepts
+  `.claude/settings.local.json` or the user's `~/.claude/settings.json`); setting `tokenWeights`. `node .saen/release-report.mjs check` must print `release-report: ready`
+  before the epic PR opens.
+- `node .saen/kit-feedback.mjs new <slug>` and `send`: a lesson about the kit as a draft a person reads and submits
+  through GitHub's issue form; setting `kitFeedback` (`off` when missing, `draft-only`, `form`).
+- `node .saen/size-check.mjs` and the setting `sizeLimit`: a file may not grow past a line limit; files already over
+  it may only shrink.
+- `node .saen/watchman.mjs`: one script for the whole computer that checks leases, waits, stacks, memory, disk and
+  silent agents with no tokens, and fixes what `watchman.fix` allows. It is off until a repo sets `watchman.enabled` and
+  runs `node .saen/watchman.mjs install`; `watchman.mjs hooks --print` prints the hook entries a repo needs.
+
+Texts:
+
+- The status ping fires at the end of a turn that held no message for 10 minutes. A `catch` that returns a default says
+  so on stderr; a selector that selects nothing fails; browser tests wait for a navigation with `toHaveURL`; a lead that
+  commits in a builder's worktree names the file; each brief carries a wall-clock budget and says that the commit-msg
+  hook rejects AI trailers.
+- `_batches-template.md` has a "Limits shared across stories" block, and EPIC-BLUEPRINT says a story that changes a limit
+  names the test that pins it.
+- Settings added to `docs/workflow/settings.md`: `broker.stacks`, `broker.idle`, `broker.maxWall`, `broker.psi`,
+  `broker.commands`, `broker.classCpu`, `commands.stackUp`, `commands.stackDown`, `commands.stackReset`,
+  `commands.stackDoctor`, `reviewTiers`, `sizeLimit`, `kitFeedback`, `watchman` and `tokenWeights`. The rows of
+  `commands.testGroup`, `commands.storyDbDown`, `workers`, `broker.reserveCpu` and `broker.reserveMemGb` changed.
+
 ## 1.7.0
 
 Runs on a shared computer now share its CPUs and memory through a broker instead of a load check. Nothing is switched on

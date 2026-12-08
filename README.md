@@ -66,6 +66,11 @@ flowchart LR
     class G,R run
 ```
 
+A run that waits says why (`node .saen/broker.mjs status`). An idle `builder` or `nightly` run is stopped after 30
+minutes (rule 6); a `final` or `release` run is only reported. The other 1.8.0 additions, a stack pool, a broker table
+for the command guard, review tiers, a watchdog and an opt-in watchman, do nothing until a repo sets them: see the
+[reference](docs/reference.md#after-the-sync).
+
 ## Install in 3 steps
 
 You need Node 22.12 or later and a git repo. The npm package and the command are called `saenlabs-kit`.
