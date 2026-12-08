@@ -24,8 +24,8 @@ Then a disprove pass by a second fresh agent keeps only the findings it cannot d
 The coordinator runs this skill and starts every reviewer as a subagent with a fresh context
 (`CONST-PHASE-ISOLATION`). Reviewers report; they never edit code. Start every Phase A and Phase B
 agent on **Opus**, or on **Fable** where sign-in, user data or money is in scope (`docs/WORKFLOW.md`
-§ 2 step 5). Phase B is not re-run after fixes; at the final gate one short review of only the fix diff runs
-(`## Find, then disprove`).
+§ 2 step 5). Phase B is not re-run after fixes; at the final gate the fixes get no review, only the tests they
+touch re-run (`## Find, then disprove`).
 
 ---
 
@@ -622,7 +622,7 @@ marker itself.
 
 **The fixes.** Each fix is built once. Then:
 
-- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
+- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
 - That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read
   (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Phase B is not re-run.
 
@@ -635,7 +635,7 @@ Use only the findings the disprove pass kept.
 3. **Reconciled confidence = Phase A claim − penalty.** This is the published number.
 4. Reconciled below 80%: not ready. For a plan, fix the stories (a Done When change after approval
    needs the owner, `docs/WORKFLOW.md` § 1); for a batch, fix it. Phase B is not re-run after fixes; at the final
-   gate one short review of only the fix diff runs (`## Find, then disprove`).
+   gate the fixes get no review, only the tests they touch re-run (`## Find, then disprove`).
 5. Zero new criticals: publish Phase A's claim and say "Phase B blind pass confirmed no new
    criticals."
 

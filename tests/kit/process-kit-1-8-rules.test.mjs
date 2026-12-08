@@ -147,7 +147,8 @@ const PINS = [
   ['W26', F.BUILD, 'step8', '`node .saen/watchman.mjs hooks --print` prints the hook entries a repo\'s `.claude/settings.json` needs.'],
   // the final gate, the retro, the PR, the release report
   ['W27', F.FINISH, 'gate', 'An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.'],
-  ['W28', F.FINISH, 'gate', 'On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage and the fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.'],
+  // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
+  ['W28', F.FINISH, 'gate', 'On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage runs on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.'],
   ['W29', F.FINISH, 'retro', 'A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`. `node .saen/kit-feedback.mjs send` scans it, prints it and, where `kitFeedback` is `form`, opens GitHub\'s issue form for a person to read and submit; nothing posts by itself, and `kitFeedback` is `off` by default.'],
   ['W30', F.FINISH, 'pr', 'A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file, and that file, not the screen, is the list a reviewer reads. A is the full final review (Fable over the risky files, Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only.'],
   ['W31', F.FINISH, 'pr', 'The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script\'s.'],
@@ -187,9 +188,11 @@ const PINS = [
 // rest, every changed line read once; tiers B and C as review-tier.mjs says.
 PINS.push(
   ['W57', F.FINISH, 'gate', 'On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.'],
-  ['W58', F.FINISH, 'gate', 'That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read.'],
+  // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
+  ['W58', F.FINISH, 'gate', '- The fix pass re-runs only the tests it touches, with no re-review:'],
   ['W59', F.WORKFLOW, 'risk', 'the final review its review tier sets (on tier A, every changed line read once);'],
-  ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],
+  // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
+  ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],
   ['W61', F.RULES, 'quality', 'Every line of code you write will be read at the epic\'s PR by the review its tier sets (on tier A the final review reads every changed line, on tier B one narrow review reads the paths `review-tier.mjs` lists, on tier C the READY check only),'],
 )
 /** R57 M6: the set-ups the tier rule replaced, which no kit Markdown may state any more. */

@@ -48,8 +48,8 @@ Stories are **specs written for AI agents to execute**. Humans approve scope and
 |-------|-------|----------|
 | Write the brief (`BRIEF.md`) | AI writes it first; the owner's plan answer approves it with the stories and the batch plan | Goal, scope, research conclusions, mockups or spec |
 | Plan epic + write story files | AI drafts the stories before asking; the owner's plan answer approves brief, stories and batch plan together; then the mockups where a story has screens; then "Ready to implement?" (at most three asks) | Scope, dependencies, Done-When criteria, each story's model |
-| Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, tests pass |
-| Automated checks | AI, locally: `commands.verifyCommit` before a commit, the lean checks before a PR, `commands.verifyPr` at a release (the release run, `docs/WORKFLOW.md` § 4) | The repo's own checks |
+| Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, a test for every Done When (written, not run) |
+| Automated checks | AI, locally: `commands.verifyCommit` before a commit, one light check per batch merge, the fail-before run and one full run on the final commit before the PR (`docs/WORKFLOW.md`, "Check order") | The repo's own checks |
 | Functional verification | AI (browser automation where the repo has it) | Feature works end to end, no console errors |
 | Experiential verification | Human | Polish, feel, real devices, copy that reads naturally |
 | PR review | Human + review agents | Security, scope discipline, regressions |
@@ -250,8 +250,8 @@ claim.
 A repo with an extra layer (one a distributor adds to this kit): the gates an epic must satisfy are in the rules file
 that layer adds.
 
-Every repo: a worker's commit passes `commands.verifyCommit`, a PR waits until the lean checks have passed on its
-head, and `commands.verifyPr` runs once per release (`docs/WORKFLOW.md` §§ 2 to 4). The repo's own hooks and CI, and
+Every repo: a worker's commit passes `commands.verifyCommit`, and a PR waits until the fail-before run and the one full
+run on the final commit have passed (`docs/WORKFLOW.md`, "Check order"). The repo's own hooks and CI, and
 any gate list of its own, are described in its product rules file.
 
 ---

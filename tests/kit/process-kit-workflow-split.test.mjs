@@ -1,17 +1,13 @@
 /**
  * process-kit-workflow-split.test.mjs — `docs/WORKFLOW.md` as a short core and five stage files (story 102.10).
  *
- * The core holds what every session reads; each stage's sections moved, word for word, into one file under
- * `docs/workflow/`. Outside the index markers, the six files hold exactly the base file's sentences (the fixture
- * `tests/fixtures/kit/workflow-split/sentences.txt`, DW-3); the normalizer loses no character (DW-4); the headings stand
+ * The core holds what every session reads; each stage's sections moved into one file under `docs/workflow/`. The key
+ * rule lines (the asks, the check order, the exact lines a gate prints) stand once each, in their file (DW-3, kit 1.8.1:
+ * key lines only, not every sentence word for word); the normalizer loses no character (DW-4); the headings stand
  * once, at their level (DW-5); the index text is exactly I1 to I10 (DW-6); every citation of `docs/WORKFLOW.md` in the
  * kit, README.md and docs/reference.md still leads to its text (DW-7); and the files keep to their size budgets (DW-1, DW-2).
  *
  * Each check is a function of the texts it reads, so it runs on the kit and on a broken copy of it.
- *
- * Run as a script, it prints a file's normalized sentences, sorted, one a line (how the fixture was written):
- *   git show <base>:kit/core/docs/WORKFLOW.md > /tmp/base.md
- *   node tests/kit/process-kit-workflow-split.test.mjs --sentences /tmp/base.md > tests/fixtures/kit/workflow-split/sentences.txt
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -24,7 +20,6 @@ const DOCS = join(KIT, 'core', 'docs')
 const WORKFLOW = join(DOCS, 'WORKFLOW.md')
 const STAGE_DIR = join(DOCS, 'workflow')
 const STAGES = ['settings.md', 'plan.md', 'build.md', 'finish-and-release.md', 'bug-path.md']
-const FIXTURE = join(REPO, 'tests', 'fixtures', 'kit', 'workflow-split', 'sentences.txt')
 const README = join(REPO, 'README.md')
 const REFERENCE_DOC = join(REPO, 'docs', 'reference.md')
 /** The story's start commit: the WORKFLOW.md the stage files were cut from. */
@@ -176,22 +171,51 @@ function indexProblems(texts) {
   return problems
 }
 
-// ── the sentences ───────────────────────────────────────────────────────────────────────────────────────────────────
+// ── the key lines ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** DW-3: the sentences outside the index text, as a multiset, equal the fixture's. */
-function sentenceProblems(texts, fixture) {
-  const want = new Map()
-  for (const s of fixture.split('\n').filter((l) => l !== '')) want.set(s, (want.get(s) || 0) + 1)
-  const got = new Map()
-  for (const text of texts.values()) for (const s of units(indexOf(text).outside)) got.set(s, (got.get(s) || 0) + 1)
+/**
+ * DW-3 (kit 1.8.1, R11): the rule lines a change must not lose, each [file, text], the text whitespace-collapsed. Other
+ * wording may change freely; these are the asks, the check order and its safeguards, and the lines a gate prints.
+ */
+export const KEY_LINES = [
+  // the asks
+  ['plan.md', 'The owner is asked at most three times before the build, never once per story or per step.'],
+  ['plan.md', '3. **"Ready to implement?"**, always the last ask.'],
+  ['plan.md', 'With no screens there is one question, "Approve the plan; ready to implement?"'],
+  ['plan.md', 'With no screens, the second line is exactly `- **UI approved**: not needed: no screens`.'],
+  // the check order
+  ['WORKFLOW.md', '**Check order:** builders write and commit their tests and run none (a seconds-long syntax or type check of the files they changed is allowed).'],
+  ['WORKFLOW.md', 'Each batch merge gets one light check, run once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch\'s new tests with the existing tests that run the files it changed; never the full suite, unless the batch changed a shared file.'],
+  ['WORKFLOW.md', 'At the end, one fail-before run of the epic\'s new test files against the base commit (only the tests checked out), and one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it'],
+  ['WORKFLOW.md', 'the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
+  ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
+  ['build.md', '- Write the tests and run none.'],
+  ['build.md', 'A seconds-long syntax or type check of only the files you changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.'],
+  ['build.md', 'Each batch merge gets one light check, run once by the coordinator or the merger, never by builders.'],
+  ['build.md', '3. Never the full suite at a batch merge, unless the batch changed a shared file'],
+  ['finish-and-release.md', '- the fail-before run, once: the epic\'s new test files, run against the base commit with only those tests checked out'],
+  ['finish-and-release.md', 'A new test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
+  ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
+  ['finish-and-release.md', '- The fix pass re-runs only the tests it touches, with no re-review:'],
+  // what still guards quality
+  ['finish-and-release.md', '**What still guards quality** when builders run no tests:'],
+  ['finish-and-release.md', '1. Every Done When item still has a test, written by the builder;'],
+  ['finish-and-release.md', '2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.'],
+  ['finish-and-release.md', '3. The full run is from a clean build, with no build output or cache.'],
+  ['finish-and-release.md', '4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard, a kit script other scripts load) re-runs the full suite, not only the touched tests.'],
+  ['finish-and-release.md', '5. The reviews are unchanged: the security review where its trigger holds or a guard changed, and the final review. Their findings are fixed with tests.'],
+  ['finish-and-release.md', '6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never skipped, and a test is never weakened.'],
+  // the exact lines a gate prints
+  ['finish-and-release.md', '`story-ready: open question between <a> and <b>: <text>`'],
+]
+
+/** DW-3: each key line stands exactly once in its file, outside the index text. */
+function keyLineProblems(texts, keys = KEY_LINES) {
   const problems = []
-  for (const [s, n] of want) {
-    const has = got.get(s) || 0
-    if (has < n) problems.push(`missing (${n - has}): ${s}`)
-  }
-  for (const [s, n] of got) {
-    const had = want.get(s) || 0
-    if (n > had) problems.push(`${had ? 'duplicated' : 'extra'} (${n - had}): ${s}`)
+  for (const [f, line] of keys) {
+    const text = squash(indexOf(texts.get(f) ?? '').outside)
+    const n = text.split(squash(line)).length - 1
+    if (n !== 1) problems.push(`${f}: ${n === 0 ? 'missing' : `${n} times`}: ${line}`)
   }
   return problems
 }
@@ -374,19 +398,10 @@ function citationProblems(texts, workflowFiles) {
   return { problems, resolved }
 }
 
-// ── as a script: print a file's sentences, for the fixture ─────────────────────────────────────────────────────────
+// ── the tests ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-const asScript = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
-if (asScript) {
-  const at = process.argv.indexOf('--sentences')
-  if (at === -1 || !process.argv[at + 1]) {
-    process.stderr.write('usage: node tests/kit/process-kit-workflow-split.test.mjs --sentences <file>\n')
-    process.exit(2)
-  }
-  process.stdout.write(`${sorted(units(read(process.argv[at + 1]))).join('\n')}\n`)
-} else {
+{
   const { describe, it, expect } = await import('vitest')
-  const fixture = () => read(FIXTURE)
   // 1.8.0: `recipes/` (story 106.8) is the one folder `docs/workflow/` may hold, so it is not a stage file; any other
   // folder or file still counts, and the recipes themselves are checked by process-kit-recipes.test.mjs
   const stageNames = () => readdirSync(STAGE_DIR, { withFileTypes: true }).filter((e) => e.isFile() || e.name !== 'recipes').map((e) => e.name)
@@ -414,28 +429,28 @@ if (asScript) {
     })
   })
 
-  describe('no sentence is lost, duplicated or changed (DW-3)', () => {
-    it('the six files, without their index text, hold exactly the fixture\'s sentences', () => {
-      const problems = sentenceProblems(files(), fixture())
+  describe('the key rule lines stand once each, in their file (DW-3)', () => {
+    it('the asks, the check order, what still guards quality and the printed lines', () => {
+      const problems = keyLineProblems(files())
       expect(problems, problems.join('\n')).toEqual([])
     })
 
-    const sentence = 'Nothing else is redone.'
-    it('a sentence deleted from build.md is named, missing', () => {
-      const build = read(join(STAGE_DIR, 'build.md'))
-      const broken = build.replace(rawOf(build, sentence), '')
-      expect(sentenceProblems(files({ 'build.md': broken }), fixture())).toEqual([`missing (1): ${sentence}`])
+    const [file, line] = KEY_LINES.find(([, l]) => l.startsWith('2. The fail-before run is a gate'))
+    it('a key line deleted is named, missing', () => {
+      const text = read(join(STAGE_DIR, file))
+      expect(keyLineProblems(files({ [file]: text.replace(rawOf(text, line), '') }))).toEqual([`${file}: missing: ${line}`])
     })
 
-    it('a sentence copied into the core, or into a second stage file, is named, duplicated', () => {
-      expect(sentenceProblems(files({ 'WORKFLOW.md': `${read(WORKFLOW)}\n${sentence}\n` }), fixture())).toEqual([`duplicated (1): ${sentence}`])
-      expect(sentenceProblems(files({ 'plan.md': `${read(join(STAGE_DIR, 'plan.md'))}\n${sentence}\n` }), fixture())).toEqual([`duplicated (1): ${sentence}`])
+    it('one word changed is named, missing; the line written twice is named', () => {
+      const text = read(join(STAGE_DIR, file))
+      expect(keyLineProblems(files({ [file]: text.replace(rawOf(text, line), line.replace('never accepted', 'sometimes accepted')) }))).toEqual([`${file}: missing: ${line}`])
+      expect(keyLineProblems(files({ [file]: `${text}\n${line}\n` }))).toEqual([`${file}: 2 times: ${line}`])
     })
 
-    it('one word changed: the old sentence missing, the new one extra', () => {
-      const build = read(join(STAGE_DIR, 'build.md'))
-      const broken = build.replace(rawOf(build, sentence), 'Nothing more is redone.')
-      expect(sentenceProblems(files({ 'build.md': broken }), fixture())).toEqual([`missing (1): ${sentence}`, 'extra (1): Nothing more is redone.'])
+    it('a builder told to run its tests again loses the check-order line', () => {
+      const core = read(WORKFLOW).replace('builders write and commit their tests and run none', 'builders write, commit and run their tests')
+      expect(core).not.toBe(read(WORKFLOW))
+      expect(keyLineProblems(files({ 'WORKFLOW.md': core })).some((p) => p.startsWith('WORKFLOW.md: missing: **Check order:**'))).toBe(true)
     })
   })
 

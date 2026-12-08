@@ -1,6 +1,6 @@
 ---
 name: sl-fast-checks
-description: Make a slow check chain fast without weakening it. Use it when the full chain (`commands.verifyPr`) takes over about 20 to 30 minutes, when planning how checks run in an epic (per story, per batch, at the PR, at a release), or when setting up test running in a new repo. Covers shards sized to the machine, change-based selection, waits, seeded state, and the proof that nothing was weakened. Also covers a red full run: the re-run, the register of known failures, an early final run and a fair turn for a shared test database.
+description: Make a slow check chain fast without weakening it. Use it when the full chain (`commands.verifyPr`) takes over about 20 to 30 minutes, when planning how checks run in an epic (per story, per batch, at the PR, at a release), or when setting up test running in a new repo. Covers shards sized to the machine, change-based selection, waits, seeded state, and the proof that nothing was weakened. Also covers a red full run: the re-run, the register of known failures, and a fair turn for a shared test database.
 ---
 
 # Fast checks, nothing weakened
@@ -19,19 +19,22 @@ write the numbers down so the next run can be compared.
 
 ## 1. When each level runs (the biggest saving; it costs nothing)
 
-- **Builder (per story):** only the checks for the files it touched: `commands.verifyChanged` where the repo sets it,
-  else the story's own new checks and the existing checks that run the files it changed, the unit tests for those
-  files among them (see 3). Never the full chain, and never another story's checks.
-- **Builders run side by side.** A lock or a turn is only for a shared service a check writes to, such as one local
-  test database. Checks that don't touch it run in parallel, each on its own port block. To remove even that wait,
-  give each builder its own seeded database or schema (see 2). Each builder starts its heavy runs as
-  `node .saen/broker.mjs run --class builder --what <label> -- <command>`, which holds a run in line until its minimum
+- **Builder (per story):** writes and commits its tests and runs none. Only a seconds-long syntax or type check of
+  the files it changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
+  of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
+  Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).
+- **End of the epic:** the fail-before run, once: the epic's new test files against the base commit, with only the
+  tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on the
+  final commit, from a clean build, with the reviews on the same frozen code beside it.
+- **Fix pass:** re-runs only the tests the fixes touch (`node .saen/rerun.mjs`), the full chain when a fix touches a
+  shared file; no re-review.
+- **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per
+  epic, only when a guard or a hook changed.
+- **Runs side by side.** A lock or a turn is only for a shared service a check writes to, such as one local test
+  database. Checks that don't touch it run in parallel, each on its own port block (see 2). Each heavy run starts as
+  `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, which holds it in line until its minimum
   fits (see 2).
-- **Batch merge:** the checks the batch's changes touch (see 3). The full chain only when a shared file changed.
-- **PR:** the lean checks, on the final commit: `commands.verifyCommit` and the checks the epic's change touches. The
-  full chain runs here only when the epic changed a shared file or the final commit is a release.
-- **Release:** the full chain and the long journeys **once**, on the release commit, from a clean build. A run
-  started before the last code change is void.
 
 ## 2. Use the machine: run the full chain in parallel shards
 
@@ -123,7 +126,7 @@ Start every heavy run (a test suite, a build, a browser run) as
 - **A task runner with a strict environment** (turbo's, for one) must pass `SAEN_*` through, or the run inside it loses
   `SAEN_LEASE`.
 
-## 3. Run only what a change touches (for builders and story merges)
+## 3. Run only what a change touches (for batch merges and fixes)
 
 - Keep a committed map: each check file, the app files it runs (browser JS and CSS coverage), and the content it
   reads. Refresh it at every batch close.
@@ -156,8 +159,8 @@ Start every heavy run (a test suite, a build, a browser run) as
 - A selector that selects nothing fails: a run that named no test, or fewer groups than it should have, exits non-zero,
   never 0.
 - Each changed check file passes 3 times in a row. The sharded chain passes 3 times in a row. This is the speed story's
-  own proof, run inside that story; for all other work the full chain still runs once per release.
-- The full chain still runs once per release: faster, never skipped.
+  own proof, run inside that story; for all other work the full chain still runs once per epic, on the final commit.
+- The full chain still runs once per epic: faster, never skipped.
 - Record per-file times (for example in a committed `chain-times.json`), so slow files are visible. Any file over 5
   minutes is split.
 
@@ -165,7 +168,7 @@ Start every heavy run (a test suite, a build, a browser run) as
 
 A red full run is not a reason to run the full chain again at once, and it is not a reason to wait. Handle it in this
 order. The scripts named here are the kit's, in `.saen/`: `rerun.mjs`, `known-failures.mjs` and `turn.mjs`. The
-re-run, the register and the early run are the coordinator's steps (`docs/WORKFLOW.md` § 3), not a builder's.
+re-run and the register are the coordinator's steps (`docs/WORKFLOW.md` § 3), not a builder's.
 
 ### Fix, then re-run what failed and what the fix touches
 
@@ -181,8 +184,8 @@ them without repeats, and runs them (`commands.runChecks`). It prints how many c
 - Re-running only what failed misses what the fix broke. That is why the checks the fix touches run too.
 - When `commands.checksForChange` prints `FULL`, the fix touches a shared file. The script runs nothing and exits 3. Run
   the full chain.
-- A re-run is never a pass. Only `commands.verifyPr` on the release commit is one. The full chain runs again only on
-  the release commit, or on `FULL`.
+- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again only on
+  `FULL`.
 
 ### Write down a failure that is not fixed the same day
 
@@ -220,15 +223,6 @@ a step the list does not read, or a stale run folder, cannot turn a red chain gr
 - `node .saen/known-failures.mjs show` lists the entries. `node .saen/known-failures.mjs release` exits 1 while any
   entry is not accepted, or has no story. It does not run by itself: add it to the repo's release checklist.
 - A line that changes between runs (a time, a port, a random id) never matches. Make the check print a steady line.
-
-### Start the final run early
-
-When most stories have merged, run the full chain on a detached worktree of that commit
-(`git worktree add --detach <folder> <commit>`). Merges into the integration branch then never disturb the run. The
-stories merged after it get a re-run on the final head, as above, with `--since` the early run's commit. When the
-early run was green, its failure list is empty, so that re-run needs `--allow-empty`. The early run is an extra run:
-the release still needs the full run on the release commit (the local gate), and that run is the one that counts, so
-the early run saves the waiting and nothing else. Remove the worktree when it is done.
 
 ### Never edit a script while a run of it is going
 
@@ -335,7 +329,7 @@ with `-` instead.
 
 ## Targets that worked as a guide
 
-A builder's changed-set run under 10 minutes. The full sharded chain under 30 minutes on a 16-CPU machine. Use them
+A batch's light check under 10 minutes. The full sharded chain under 30 minutes on a 16-CPU machine. Use them
 as a guide, not as a rule: measure your own chain, and write the result beside the setting that produced it.
 
 ## What this skill does not do

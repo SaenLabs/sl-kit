@@ -12,10 +12,10 @@ main ──► integration branch (the integrationBranch value, filled in)
             ├─► story/XX.1-slug  (worktree <worktreeRoot>/XX.1)   ┐
             ├─► story/XX.2-slug  (worktree <worktreeRoot>/XX.2)   ├ one batch, in parallel
             └─► story/XX.3-slug  (worktree <worktreeRoot>/XX.3)   ┘
-            ◄── READY check, merge --no-ff each story, then the fast batch checks
+            ◄── READY check, merge --no-ff each story, then one light check
         … next batch, from the merged result …
-        final gate (once: lean checks, walk, reviews) ──► retro ──► one PR to main
-        release (§ 4): commands.verifyPr once, on the release commit
+        final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
+        release (§ 4): re-runs only what changed since the final run
 ```
 
 Stories inside a batch run in parallel, each in its own worktree and on its own story branch. Batches run one after
@@ -134,14 +134,13 @@ review and the final review.
   `story.companions` setting. Report each one you changed, with the reason. After you commit,
   `node .saen/story-scope.mjs --story <story file> --base <integration branch>` prints each as `companion:` and any
   other file outside the list as `outside:`.
-- Each new test is shown failing on the code before the change and passing after; both runs are recorded beneath
-  its Done When item.
-- Run only the checks for the files you touched: `commands.verifyChanged` when the repo sets it, else the story's own
-  tests; and in both cases every test that `node .saen/affected-tests.mjs --base <integration branch>` lists (the
-  tests of every file that imports, runs or copies a file you changed); then `commands.verifyCommit`. Record its output
-  and the run of the tests it lists under the Done When item for the story's own tests. Never the full chain: it runs
-  once per release (§ 4).
-- Start each heavy run of your checks (a test suite, a build, a browser run) as
+- Write the tests and run none. Every Done When item has a test the worker writes and commits; the fail-before run
+  and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). A seconds-long syntax or type check of
+  only the files you changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- Record under the Done When item for the story's own tests the new test files and the output of
+  `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a
+  file you changed), so the end run knows what to run.
+- Start each heavy run (a build, a browser run) as
   `node .saen/broker.mjs run --class builder --what <label> -- <command>`, and give its workers `{cpus}`
   (`pytest -n {cpus}`). It waits for its grant by itself: never check the load, sleep or ask again.
 - Checks run in parallel. A lock or a turn is only for a shared service a check writes to, such as one local test
@@ -164,7 +163,7 @@ review and the final review.
   `--changes docker`, so it waits while a final-gate or release browser run keeps Docker still. The kit's own story
   database hooks and container cleanup already wait.
 - Before reporting, open every page you touched in a browser on your port: it renders and has no console errors.
-- A story that touches a page other stories share also runs, before reporting, every test that opens that page.
+- A story that touches a page other stories share lists every test that opens that page, for the end run.
 - Tests are durable specs beside the code or in the repo's test folders, never one-off check scripts. A test never
   accepts a "page not built yet" 404 as a pass: it checks the redirect or status at the HTTP level instead.
 - Fill in the story's Done When evidence. Never reword a requirement.
@@ -196,8 +195,8 @@ review and the final review.
 
 **The READY check comes first**, before each merge, by the coordinator without an agent:
 
-1. every ticked Done When item has its evidence, each new test with its failing and passing runs, and the output of
-   `node .saen/affected-tests.mjs --base <integration branch>` with the run of the tests it lists;
+1. every ticked Done When item has its evidence, each new test named and committed, and the output of
+   `node .saen/affected-tests.mjs --base <integration branch>`; no run is asked for (the runs come at the end);
 2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story's worktree, prints
    `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is
    outside the story's `## Files`; exit 1 means a file outside the list (the story file itself and generated files
@@ -245,20 +244,22 @@ of an integration branch goes onto a new branch name, or the owner runs it.
 
 ### Batch gate (step 5)
 
-The batch gate is fast and slim: it runs only the checks the batch's changes touch. It has five parts:
+Each batch merge gets one light check, run once by the coordinator or the merger, never by builders. It has four
+parts:
 
 1. Each story is READY (step 4).
-2. After the merges, `commands.verifyCommit` runs once on the integration branch. `commands.verifyChanged` runs too,
-   when the repo sets it; when it does not, the batch's stories' own tests and every existing test that reads a file
-   the batch changed run instead (the worker rule of step 3, for the whole batch).
-3. When the batch changed one of the five files that trigger the full chain (the router, the store, the app shell,
-   the database schema or a migration), `commands.verifyPr` runs once at that merge. § 1 rule 2's wider list still
-   governs the plan (one owner per batch); it does not trigger the full chain. The next batch does not wait for that
-   run: it branches once parts 1 and 2 pass (step 8). A red run stops new merges: its fix lands before any story of
-   the next batch merges.
-4. No reviewer, no security review, no walk and no verification agent run at a batch gate. A failing check goes back
-   to the story's worker.
-5. The coordinator writes the journal entries and `STATUS.md`, and checks that each document describing code the
+2. The light check, one run per batch after the merges, through the broker
+   (`node .saen/broker.mjs run --what <batch>-check -- <command>`):
+   - the sync check: the generated files are regenerated and `node .saen/process-kit-check.mjs` passes;
+   - a type or syntax check of the changed files;
+   - the batch's new tests and the existing tests that run the files the batch changed
+     (`node .saen/affected-tests.mjs --base <the integration tip before the batch>`).
+   A failure goes back to the story's worker.
+3. Never the full suite at a batch merge, unless the batch changed a shared file (the router, the store, the app
+   shell, the database schema or a migration): then `commands.verifyPr` runs once at that merge. No reviewer, no
+   security review, no walk and no verification agent run at a batch merge (`docs/WORKFLOW.md`, "Check order"). The
+   next batch branches once parts 1 and 2 pass.
+4. The coordinator writes the journal entries and `STATUS.md`, and checks that each document describing code the
    batch changed was updated.
 
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
@@ -295,9 +296,8 @@ the coordinator. Before it starts one, it writes in the handoff's "Running now" 
 steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then
 it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the
 retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that
-caused it, and only what the fix changes is redone: the final-gate fixes get the one fix-diff review (§ 3), and a
-later story merges the fix when it touches the same files. A red batch-gate run stops new merges until its fix has
-merged (step 5). Nothing else is redone.
+caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch, with no
+re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.
 
 The watchman is one script for the whole computer, `node .saen/watchman.mjs`. It is off until a repo sets
 `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer. It spends

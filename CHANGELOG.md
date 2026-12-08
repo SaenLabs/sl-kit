@@ -44,6 +44,29 @@ What is new:
   has the gate on from that day, once the sync's commit is on the default branch (the gate reads the settings and the
   lock committed there). With neither date the gate is off. An epic that started before the start date is exempt, so
   work in flight is not blocked.
+- The agent-start guard also reads `Workflow` and `EnterWorktree` calls (review A M9): every string in the input counts
+  as the prompt, `EnterWorktree` as a worktree start, and a workflow script that names `sl-builder` as a builder start.
+- The settings are read from every remote default ref (`origin/HEAD`'s target, `origin/main`, `origin/master`; local
+  `main` or `master` only when none resolves), and the gate is on when any says so (review A M5): moving `origin/HEAD`
+  no longer turns it off. No default ref while the work tree holds a date is a settings error, not "off".
+
+Checks run at the end:
+
+- Builders write and commit their tests and run none; a seconds-long syntax or type check of the files they changed
+  is allowed. Every Done When item still has a test.
+- Batches are as big as file independence allows, usually 2 or 3 per epic. Each batch merge gets one light check, run
+  once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch's
+  new tests with the existing tests that run the files it changed. Never the full suite, unless a shared file changed.
+- At the end: one fail-before run of the epic's new test files against the base commit, with only the tests checked
+  out, and one full run on the final commit from a clean build, with the reviews on the frozen code beside it.
+- The fix pass re-runs only the tests it touches, with no re-review; a later re-vendor or release re-runs only what
+  changed; the live-session gate runs once per epic, only for guard or hook changes.
+- Text tests pin key lines (the asks, the check order, exact refusal lines), not whole paragraphs.
+- What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): the fail-before run is a gate (a
+  new test that passes on the base commit is fixed or replaced, never accepted); the full run is from a clean build; a
+  fix that touches a shared file re-runs the full suite; the security review and the final review are unchanged, and
+  their findings are fixed with tests; a failure that survives two fixes is escalated, never skipped, and no test is
+  weakened.
 
 Adopting:
 
@@ -51,7 +74,8 @@ Adopting:
    `.saen/process.json` to the adoption date, or to another one, to choose the start yourself. Either way the gate is
    on from that date; an epic already in flight started before it and stays exempt.
 2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
-   `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task`, and `brief-warning.mjs` under
+   `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and
+   `brief-warning.mjs` under
    `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file. Widen the command
    guard's `hooks.PreToolUse` matcher from `Bash` to `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`
    (`docs/reference.md`, "Using the guard"), so a write to the session logs through a file tool is refused too.
