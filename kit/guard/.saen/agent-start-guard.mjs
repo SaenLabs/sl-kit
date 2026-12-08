@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// agent-start-guard.mjs: a Claude Code PreToolUse hook (matcher `Agent|Task`) that refuses a builder start for an epic
-// the owner has not approved (kit 1.8.1).
+// agent-start-guard.mjs: a Claude Code PreToolUse hook (matcher `Agent|Task|Workflow|EnterWorktree`) that refuses a
+// builder start for an epic the owner has not approved (kit 1.8.1).
 //
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and the kit's approvals-guard.mjs beside it, which uses the core layer's approvals.mjs.
@@ -16,14 +16,17 @@
 // `prompt` or `description` (a path is tested with each folder above it); `isolation: "worktree"`, or a prompt that
 // says implement, with `STORY-<id>`. M9: a story is named as `STORY-<id>`, `Story-<id>` or `story <id>`. Each story's epic must pass approvals.mjs `gate()` against the session log (`transcript_path`; a
 // subagent's log maps to its main session's). Other starts, research or a story drafter, pass.
+// WORKFLOW AND ENTERWORKTREE (review A M9): every string in the tool's input (its script, its arguments, a worktree
+// name), at most 6 levels deep, is read as the prompt; `EnterWorktree` counts as `isolation: "worktree"`, and a
+// workflow script that names `sl-builder` counts as a builder start.
 // SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 200 printable characters) passes and is logged by
 // require-lease.mjs with the pattern `approvals <folder>`; an override that cannot be logged is a refusal.
 //
 // The hook entry, in `.claude/settings.json` `hooks.PreToolUse`, beside the command guard's:
-//   { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "node",
+//   { "matcher": "Agent|Task|Workflow|EnterWorktree", "hooks": [{ "type": "command", "command": "node",
 //     "args": ["${CLAUDE_PROJECT_DIR}/.saen/agent-start-guard.mjs"], "timeout": 10, "onFailure": "block" }] }
 //
-// Exports SYSTEM and main(args, system), which returns the exit code. Importing this file runs nothing.
+// Exports SYSTEM, asStart and main(args, system), which returns the exit code. Importing this file runs nothing.
 import { realpathSync } from 'node:fs'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -31,7 +34,8 @@ import { fileURLToPath } from 'node:url'
 const NAME = 'agent-start-guard'
 const MAX_INPUT = 1024 * 1024
 const INPUT_MS = 5000
-const TOOLS = new Set(['Agent', 'Task'])
+const TOOLS = new Set(['Agent', 'Task', 'Workflow', 'EnterWorktree'])
+const MAX_DEPTH = 6
 const REASONS = {
   payload: `${NAME}: the hook input is not one this guard can check, so the start is refused.`,
   internal: `${NAME}: the check failed, so the start is refused.`,
@@ -85,7 +89,22 @@ function readPayload(bytes, system) {
   if (!TOOLS.has(tool)) return null
   const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : system.cwd()
   const transcriptPath = typeof input.transcript_path === 'string' ? input.transcript_path : null
-  return { cwd, transcriptPath, toolInput }
+  return { cwd, transcriptPath, toolInput: tool === 'Agent' || tool === 'Task' ? toolInput : asStart(tool, toolInput) }
+}
+
+/** A Workflow or EnterWorktree input read as an Agent start (M9): its strings as the prompt. */
+export function asStart(tool, toolInput) {
+  const texts = []
+  const walk = (value, depth) => {
+    if (typeof value === 'string') texts.push(value)
+    else if (depth < MAX_DEPTH && (Array.isArray(value) || isObject(value))) for (const v of Object.values(value)) walk(v, depth + 1)
+  }
+  walk(toolInput, 0)
+  const prompt = texts.join('\n')
+  const start = { prompt, description: '' }
+  if (tool === 'EnterWorktree') start.isolation = 'worktree'
+  if (tool === 'Workflow' && /(^|[^\w-])([\w-]+:)?sl-builder(?![\w-])/i.test(prompt)) start.subagent_type = 'sl-builder'
+  return start
 }
 
 /** A promise of the value, or { slow: true } after ms. */

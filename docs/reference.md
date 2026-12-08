@@ -465,6 +465,9 @@ lead's rulings and are not re-approved.
 **When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date
 in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after. A
 repo with neither has the gate off. Both are read from the default branch's committed files, never the work tree.
+Every remote default ref is read (`origin/HEAD`'s target, `origin/main` and `origin/master`; local `main` or `master`
+only when none resolves), and the gate is on when any of them says so, from the earliest date. With no default ref
+while the work tree's settings or lock hold a date, the settings are in error, not off.
 `approvals.storyBranch` is the branch pattern of a story (`story/{story}-*` when missing).
 
 **Gate points.** With the gate on and the epic not approved, `command-guard.mjs` refuses creating a story branch or
@@ -474,7 +477,9 @@ and `pull`. A code commit on the epic's integration branch is refused too. `agen
 or `Task` start of a builder (`subagent_type` `sl-builder`) that names `STORY-<id>`, of any start whose prompt names a
 story branch or story worktree path, and of `isolation: "worktree"` with `STORY-<id>`; a builder start that names no
 story is refused with `agent-start-guard: a builder start must name its story (STORY-<id>)`. Research and story-drafting
-starts, review, fix and release branches, and worktrees that are not a story's pass.
+starts, review, fix and release branches, and worktrees that are not a story's pass. A `Workflow` or `EnterWorktree`
+call is read the same way: every string in its input counts as the prompt, `EnterWorktree` as `isolation:
+"worktree"`, and a workflow script that names `sl-builder` as a builder start.
 
 **The refusal.** One line for each record not satisfied, `approvals: <record>: <state>` (`missing`, `bad line`,
 `twice`, `words not found in an owner message of session <id>` and the others `approvals.mjs` prints), then this last
@@ -516,7 +521,7 @@ beside the command guard's, keeping what is there. The sync never edits that fil
 warning of `brief-warning.mjs` (`core` layer), which needs no guard:
 
 ```json
-"PreToolUse": [{ "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "node",
+"PreToolUse": [{ "matcher": "Agent|Task|Workflow|EnterWorktree", "hooks": [{ "type": "command", "command": "node",
   "args": ["${CLAUDE_PROJECT_DIR}/.saen/agent-start-guard.mjs"], "timeout": 10, "onFailure": "block" }] }],
 "PostToolUse": [{ "matcher": "Write|Edit|MultiEdit", "hooks": [{ "type": "command", "timeout": 10,
   "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/brief-warning.mjs\" || exit 0; exec node \"$d/.saen/brief-warning.mjs\"" }] }]

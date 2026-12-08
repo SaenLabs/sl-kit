@@ -12,9 +12,11 @@
 // records are checked but not the words, and one line says so. `brief` prints `brief <hex>` for the work tree's
 // BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
 //
-// SETTINGS, from the default ref's committed `.saen/process.json` only (refs/remotes/origin/HEAD, else origin/main,
-// else local main or master), never the work tree: approvals.since, else the kit lock's `approvalsSince` (the date
-// the repo first synced 1.8.1), else the gate is off. approvals.storyBranch, `story/{story}-*` by default.
+// SETTINGS, from the committed `.saen/process.json` of every remote default ref (origin/HEAD's target, origin/main,
+// origin/master; local main or master only when none resolves), never the work tree: approvals.since, else the kit
+// lock's `approvalsSince` (the date the repo first synced 1.8.1), else off. On when any ref says on, from the earliest
+// date (M5). No default ref while the work tree holds a date is a settings error. approvals.storyBranch, from the
+// first ref, `story/{story}-*` by default.
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
 // carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
@@ -85,16 +87,31 @@ function git(top, args, max = 8 * 1024 * 1024) {
   return { ok: r.status === 0 && !r.error, out: r.stdout ? r.stdout.toString('utf8') : '', big: r.error?.code === 'ENOBUFS' }
 }
 
-/** The default ref: { ref, branch, commit } or null. */
-function defaultRef(top) {
+/** The default refs: [{ ref, branch, commit }], the first the main one. Every remote one is read (origin/HEAD's
+ * target, origin/main, origin/master), so moving origin/HEAD cannot turn the gate off (M5); local main or master
+ * only when no remote one resolves. */
+function defaultRefs(top) {
   const named = git(top, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])
-  const refs = [...(named.ok ? [named.out.trim()] : []), 'refs/remotes/origin/main', 'refs/heads/main', 'refs/heads/master']
-  for (const ref of refs) {
+  const remote = [...(named.ok ? [named.out.trim()] : []), 'refs/remotes/origin/main', 'refs/remotes/origin/master']
+  const resolved = (refs) => [...new Set(refs)].flatMap((ref) => {
     const branch = /^refs\/(?:remotes\/origin|heads)\/([^\s:]+)$/.exec(ref)?.[1]
     const id = branch ? git(top, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]) : { ok: false }
-    if (id.ok) return { ref, branch, commit: id.out.trim() }
+    return id.ok ? [{ ref, branch, commit: id.out.trim() }] : []
+  })
+  const found = resolved(remote)
+  return found.length > 0 ? found : resolved(['refs/heads/main', 'refs/heads/master'])
+}
+
+/** A date in the work tree's own settings or lock (read only to tell "no default ref" from "off"). */
+function workTreeDated(top) {
+  const read = (path) => {
+    try {
+      return JSON.parse(readFileSync(join(top, path), 'utf8'))
+    } catch {
+      return null
+    }
   }
-  return null
+  return Boolean(read(LOCK)?.approvalsSince || read(SETTINGS)?.approvals?.since)
 }
 
 /** The entries under `path` in a commit: [{ mode, id, name }] (names relative to `path`). */
@@ -129,28 +146,40 @@ function utf8(bytes, path) {
 
 // ── settings ─────────────────────────────────────────────────────────────────
 
-/** The gate's settings from the default ref's committed copy: { since, storyBranch, ... } or { error }. */
+/** The gate's settings from the default refs' committed copies: { since, storyBranch, ... } or { error }. The branch
+ * names come from the main ref; the gate is on when any ref says so, from the earliest date; an error in any is one. */
 export function readSettings(repo, system = SYSTEM) {
   const opened = openRepo(repo ?? system.cwd())
   if (!opened.ok) return { error: opened.error }
   const top = opened.top
-  const ref = defaultRef(top)
+  const refs = defaultRefs(top)
+  const ref = refs[0] ?? null
   const settings = { since: null, sinceFrom: null, storyBranch: 'story/{story}-*', integrationBranch: INTEGRATION, ref, top }
-  if (ref === null) return settings
+  if (ref === null) return workTreeDated(top) ? { error: 'no default ref to read the settings from', noRef: true, ref, top } : settings
+  for (const [i, at] of refs.entries()) {
+    const one = settingsAt(top, at)
+    if (one.error) return { error: one.error }
+    if (i === 0) Object.assign(settings, { storyBranch: one.storyBranch, ...(one.integrationBranch ? { integrationBranch: one.integrationBranch } : {}) })
+    if (one.since !== null && (settings.since === null || one.since < settings.since)) Object.assign(settings, { since: one.since, sinceFrom: one.sinceFrom })
+  }
+  return settings
+}
+
+/** One ref's committed settings: { since, sinceFrom, storyBranch, integrationBranch } or { error }. */
+function settingsAt(top, ref) {
   try {
     const text = treeText(top, ref.commit, SETTINGS)
     const file = text === null ? {} : JSON.parse(text)
     if (!isObject(file)) return { error: `${SETTINGS} on ${ref.branch} is not a JSON object` }
     const approvals = approvalSettings(file.approvals)
     if (approvals.errors.length > 0) return { error: approvals.errors.map(show).join('; ') }
-    if (typeof file.integrationBranch === 'string' && file.integrationBranch !== '') settings.integrationBranch = file.integrationBranch
-    settings.storyBranch = approvals.storyBranch
+    const integrationBranch = typeof file.integrationBranch === 'string' && file.integrationBranch !== '' ? file.integrationBranch : null
     const lock = treeText(top, ref.commit, LOCK)
     const lockSince = lock === null ? undefined : JSON.parse(lock)?.approvalsSince
     if (lockSince !== undefined && !isDate(lockSince)) return { error: `${LOCK}: approvalsSince must be a real date` }
-    if (approvals.since !== null) Object.assign(settings, { since: approvals.since, sinceFrom: 'approvals.since' })
-    else if (lockSince !== undefined) Object.assign(settings, { since: lockSince, sinceFrom: 'the kit lock' })
-    return settings
+    const dated = approvals.since !== null ? { since: approvals.since, sinceFrom: 'approvals.since' }
+      : lockSince !== undefined ? { since: lockSince, sinceFrom: 'the kit lock' } : { since: null, sinceFrom: null }
+    return { ...dated, storyBranch: approvals.storyBranch, integrationBranch }
   } catch (error) {
     return { error: error instanceof Refusal ? error.message : `${SETTINGS} or ${LOCK} on ${ref.branch} is not valid JSON` }
   }
