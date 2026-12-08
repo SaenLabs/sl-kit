@@ -35,8 +35,8 @@
 //   C  any other Markdown file (`.md`)                   because: <path> (docs only)
 //   B  any other path                                    because: <path> (code)
 // The PR's tier is the highest of its paths' tiers; the because lines are the paths of that tier. So rule files (the
-// `rules` patterns, by default `docs/WORKFLOW.md`, `docs/process/**` and `.saen/**`) are at least tier B, and C needs
-// every path to be docs only or a version change.
+// `rules` patterns, by default `docs/WORKFLOW.md`, `docs/workflow/**`, `docs/process/**`, `.saen/**`, `CLAUDE.md` and
+// `.claude/agents/**`) are at least tier B, and C needs every path to be docs only or a version change.
 //
 // THE SETTINGS. `reviewTiers` is read from the merge base's committed `.saen/process.json` (opt-in.mjs
 // readCommitSettings), as story-scope.mjs reads `story.companions`: a branch that empties `tierA` or `rules` in its own

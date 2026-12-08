@@ -89,8 +89,11 @@ The broker:
   and `commands.stackUp`; `broker.commands` lists heavy commands the command guard then refuses outside the broker, with
   `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`. A task runner with a
   strict environment must pass `SAEN_*` through.
-- `node .saen/parallel-suite.mjs` run without a lease takes a `builder` lease for each group; the repo id of a container
-  label is the name of the shared git folder (the folder that holds it when that is named `.git`).
+- `node .saen/parallel-suite.mjs` run without a lease takes a `builder` lease for each group; the repo id of a lease, a
+  container label and the broker's files is `<folder name>-<12 hex>`, the hex from the real path of the shared git
+  folder, so two repos with one folder name differ and a linked worktree gets its repo's id.
+- A command run by `broker.mjs run` has its own process group, so a command that reads the terminal stops; run
+  interactive commands outside the broker.
 
 Agents and reviews:
 
@@ -118,6 +121,27 @@ Agents and reviews:
   keeps a copy of the watchman scripts and the installing repo's settings in the state folder, so the timer depends on
   no checkout.
   `watchman.mjs hooks --print` prints the hook entries a repo needs.
+
+Hardened after the PR review:
+
+- The broker's idle watch, `status` and the watchman count only the command's own process group and its stack's
+  containers; `status` only reads. A sweep never resets or frees a stack a live lease holds, and the pool uses the
+  broker's capped reserve.
+- The reap and the rule 6 stop signal only the command's process group, never the broker's.
+- `require-lease.mjs` accepts only a lease of this repo held by the caller or a parent, and a waiting run only with the
+  pool's start record; `SAEN_BROKER=off` is an override and is logged.
+- The command guard's broker check also catches package-manager runners (`pnpm`, `npm`, `yarn`, `bun`, `exec`, `dlx`,
+  `run <script>` through `package.json`) and a command that sets `SAEN_BROKER`, `SAEN_STATE_DIR` or `SAEN_LEASE`.
+- The epic PR gate reads the branch the command names (`--head`, a leading `cd`) and the repo's `integrationBranch`.
+- The watchman runs only its own installed copies, never a repo's script; it installs the scripts as committed at HEAD,
+  reads rule 6 and `watchman.fix` from each lease's own repo, reports an installed copy that is out of date, re-enables
+  a disabled or failed timer, and flags only browsers of a lease that is gone.
+- `model-check.mjs` fails a Fable line with no stage. `review-tier.mjs --paths <file>` writes every path that set the
+  tier, and the default `reviewTiers.rules` also hold `docs/workflow/**`, `CLAUDE.md` and `.claude/agents/**`.
+- The pre-push size check measures the pushed commits; `story-ready.mjs` leaves the story's `**Final gate:**` box to the
+  final gate; a split file's new sibling must hold the text moved out of the listed file. New helpers in `core`:
+  `.saen/story-scope-split.mjs`, `.saen/watchman-checks.mjs`.
+- `docs/workflow/settings.md` has rows for `commands.sqlCheck` and `commands.docCurrency`.
 
 Texts:
 
