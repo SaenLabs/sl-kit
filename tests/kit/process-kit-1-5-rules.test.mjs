@@ -574,26 +574,22 @@ describe('F1: an exception is read from disk, the floor check names it, the owne
   })
 })
 
-/** W23: the small-epic exception, word for word, in the four places that state the brief's rule. */
-const SMALL_EPIC =
-  "In an epic of three stories or fewer the stories may be drafted before the brief is approved; the owner's one answer approves the brief and the plan together."
+/**
+ * W23 (changed by story 107.5, ruling R1 of kit 1.8.1): the small-epic exception is gone. The brief is written first and
+ * approved with the plan in every epic, so no kit text says the stories may be drafted before the brief is approved.
+ */
+const SMALL_EPIC = 'the stories may be drafted before the brief is approved'
 function smallEpicProblems(texts) {
-  const places = [
-    [PLAN, section(texts.get(PLAN), /^## The brief /, H2)],
-    [RULES, section(texts.get(RULES), /^## Story-first gate$/, H2)],
-    [BRIEF_TEMPLATE, texts.get(BRIEF_TEMPLATE)],
-    [EPIC_NEW, section(texts.get(EPIC_NEW), /^## Phase 2\.2: /, /^## Phase/)],
-  ]
-  return places.filter(([, text]) => !joined(text).includes(SMALL_EPIC)).map(([file]) => `${name(file)}: no small-epic sentence`)
+  return [...texts].filter(([, text]) => joined(text).includes(SMALL_EPIC)).map(([file]) => `${name(file)}: still has the small-epic sentence`)
 }
 
-/** W22: the owner gives two answers; no text says one approval or "once" for the whole plan. */
+/** W22 (changed by story 107.5): the owner gives at most three answers; no text says one approval or "once" for the whole plan. */
 const ONE_APPROVAL = ['Approves the epic plan once', '(one owner approval', 'then one owner approval)', "the owner's one approval", 'one owner approval of the epic plan', 'and asks once']
 function twoAnswerProblems(texts) {
   const problems = []
   for (const [file, text] of texts) for (const phrase of ONE_APPROVAL) if (joined(text).includes(phrase)) problems.push(`${name(file)}: still says "${phrase}"`)
   const owner = texts.get(WORKFLOW).split('\n').find((l) => l.startsWith('| **Owner** |')) || ''
-  if (!owner.includes('Gives two answers before the build: the brief, then the epic plan')) problems.push('WORKFLOW.md: the Owner row does not give the two answers')
+  if (!owner.includes('Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together)')) problems.push('WORKFLOW.md: the Owner row does not give the three answers')
   return problems
 }
 
@@ -612,18 +608,17 @@ function tierProblems(texts) {
 }
 
 describe('the walk\'s planning findings (W22, W23, W26)', () => {
-  it('W23: the small-epic sentence is in WORKFLOW, RULES, the brief template and sl-epic-new', () => {
+  it('W23: no kit text has the small-epic sentence any more', () => {
     const problems = smallEpicProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
-    const broken = read(BRIEF_TEMPLATE).replace('the stories may be drafted', 'the stories may be written')
-    expect(broken).not.toBe(read(BRIEF_TEMPLATE))
+    const broken = `${read(BRIEF_TEMPLATE)}\nIn an epic of three stories or fewer the stories may be drafted before the brief is approved.\n`
     expect(smallEpicProblems(corpus({ [BRIEF_TEMPLATE]: broken }))).not.toEqual([])
   })
 
-  it('W22: the owner gives two answers, and no kit text claims one approval', () => {
+  it('W22: the owner gives at most three answers, and no kit text claims one approval', () => {
     const problems = twoAnswerProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
-    const broken = read(WORKFLOW).replace("## 1. Plan (coordinator, then the owner's second answer)", '## 1. Plan (coordinator, then one owner approval)')
+    const broken = read(WORKFLOW).replace("## 1. Plan (coordinator, then the owner's answers)", '## 1. Plan (coordinator, then one owner approval)')
     expect(broken).not.toBe(read(WORKFLOW))
     expect(twoAnswerProblems(corpus({ [WORKFLOW]: broken }))).not.toEqual([])
   })
