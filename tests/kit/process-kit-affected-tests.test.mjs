@@ -142,7 +142,7 @@ describe('affected-tests: byte copies', () => {
     })
     writeFileSync(join(other.dir, 'kit/core/.saen/c.mjs'), 'export const c = 2\n')
     const o = run(other.dir, ['kit/core/.saen/c.mjs'])
-    expect(o.status, o.stderr).toBe(0)
+    expect(o.status, o.stderr).toBe(1) // nothing selected and a code file changed (DW-3 of story 106.15)
     expect(o.tests).toEqual([])
     expect(o.stderr).toContain('affected-tests: no test reaches kit/core/.saen/c.mjs')
   })
@@ -431,9 +431,11 @@ describe('affected-tests: tsconfig.json paths', () => {
     expect(x.status, x.stderr).toBe(0)
     expect(x.tests).toEqual(['app/tests/x.test.ts'])
     const y = run(dir, ['app/src/lib/y.ts'])
-    expect(y.status, y.stderr).toBe(0)
+    expect(y.status, y.stderr).toBe(1) // nothing selected and a code file changed (DW-3 of story 106.15)
     expect(y.tests).toEqual([])
-    expect(y.stderr).toBe('affected-tests: no test reaches app/src/lib/y.ts\n')
+    expect(y.stderr).toBe(
+      'affected-tests: no test reaches app/src/lib/y.ts\naffected-tests: 0 tests for 1 changed files, 1 of them code; nothing would run\n',
+    )
   }
 
   it('DW-14: baseUrl and paths with a comment and a trailing comma; through extends; and with no baseUrl', () => {
@@ -452,9 +454,11 @@ describe('affected-tests: tsconfig.json paths', () => {
     const { dir, root } = repo(app('{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["../../outside/*"] } } }\n'), { inside: true })
     write(root, { 'outside/lib/x.ts': 'export const x = 1\n' })
     const r = run(dir, ['app/src/lib/x.ts'])
-    expect(r.status, r.stderr).toBe(0)
+    expect(r.status, r.stderr).toBe(1) // nothing selected and a code file changed (DW-3 of story 106.15)
     expect(r.tests).toEqual([])
-    expect(r.stderr).toBe('affected-tests: no test reaches app/src/lib/x.ts\n')
+    expect(r.stderr).toBe(
+      'affected-tests: no test reaches app/src/lib/x.ts\naffected-tests: 0 tests for 1 changed files, 1 of them code; nothing would run\n',
+    )
   })
 
   it('DW-14: a tsconfig.json that is not JSON places unreached changed files under its folder by their group', () => {
@@ -473,7 +477,7 @@ describe('affected-tests: tsconfig.json paths', () => {
       'app/src/lib/x.ts': 'export const x = 1\n',
     })
     const r = run(dir, ['app/src/lib/x.ts'])
-    expect(r.status, r.stderr).toBe(0)
+    expect(r.status, r.stderr).toBe(1) // nothing selected and a code file changed (DW-3 of story 106.15)
     expect(r.tests).toEqual([])
     expect(existsSync(join(dir, 'app/vite.config.ts'))).toBe(true)
   })
@@ -544,8 +548,94 @@ describe('affected-tests: the import pattern is linear (F7)', () => {
     const r = spawnSync(process.execPath, [SCRIPT, 'a.mjs'], { cwd: dir, encoding: 'utf8', env: ENV, timeout: 10_000 })
     const seconds = (Date.now() - started) / 1000
     expect(r.signal, 'killed at 10 s').toBe(null)
-    expect(r.status, r.stderr).toBe(0)
+    expect(r.status, r.stderr).toBe(1) // nothing selected and a code file changed (DW-3 of story 106.15)
     expect(r.stdout).toBe('affected-tests: 0 tests for 1 changed files (0 placed by their group, 1 reached by no test)\n')
     expect(seconds).toBeLessThan(5)
   }, 30_000)
+})
+
+// ── 106.15 DW-3: an empty list where something must run ──────────────────────
+
+describe('affected-tests: an empty list for a changed code file exits 1 (story 106.15 DW-3)', () => {
+  const NOTHING = (m, k) => `affected-tests: 0 tests for ${m} changed files, ${k} of them code; nothing would run`
+  const CODE = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'py', 'go', 'rb', 'rs', 'java', 'kt', 'swift', 'php', 'sql', 'sh', 'bash']
+
+  it('DW-3: a changed code file that no test reaches: exit 1, the list and its summary still on stdout, the new line on stderr', () => {
+    const { dir } = repo({ 'a.test.mjs': 'export const t = 1\n', 'lib/x.mjs': 'export const x = 1\n' })
+    const r = run(dir, ['lib/x.mjs'])
+    expect(r.status, r.stderr).toBe(1)
+    expect(r.stdout).toBe('affected-tests: 0 tests for 1 changed files (0 placed by their group, 1 reached by no test)\n')
+    expect(r.stderr.split('\n')).toContain(NOTHING(1, 1))
+  })
+
+  it('DW-3: Markdown, JSON, YAML, CSS and text files only: an empty list stays exit 0', () => {
+    const files = { 'a.test.mjs': 'export const t = 1\n', 'README.md': 'x\n', 'data.json': '{}\n', 'ci.yml': 'a: 1\n', 'site.css': 'a {}\n', 'notes.txt': 'x\n', 'LICENSE': 'x\n' }
+    const { dir } = repo(files)
+    for (const changed of Object.keys(files).filter((f) => f !== 'a.test.mjs')) {
+      const r = run(dir, [changed])
+      expect(r.status, `${changed}: ${r.stderr}`).toBe(0)
+      expect(r.tests).toEqual([])
+      expect(r.stderr).not.toContain('nothing would run')
+    }
+    const all = run(dir, ['README.md', 'data.json', 'ci.yml', 'site.css', 'notes.txt', 'LICENSE'])
+    expect(all.status, all.stderr).toBe(0)
+    expect(all.lines.at(-1)).toBe('affected-tests: 0 tests for 6 changed files (0 placed by their group, 6 reached by no test)')
+  })
+
+  it('DW-3: data files beside one code file: the line counts both (m changed files, k of them code)', () => {
+    const { dir } = repo({ 'a.test.mjs': 'export {}\n', 'README.md': 'x\n', 'data.json': '{}\n', 'lib/x.mjs': 'export const x = 1\n', 'lib/y.ts': 'export const y = 1\n' })
+    const one = run(dir, ['README.md', 'data.json', 'lib/x.mjs'])
+    expect(one.status, one.stderr).toBe(1)
+    expect(one.stderr.split('\n')).toContain(NOTHING(3, 1))
+    const two = run(dir, ['README.md', 'lib/x.mjs', 'lib/y.ts'])
+    expect(two.status, two.stderr).toBe(1)
+    expect(two.stderr.split('\n')).toContain(NOTHING(3, 2))
+  })
+
+  it('DW-3: every extension the header lists as code counts, with no test in the repo to place it by', () => {
+    for (const ext of CODE) {
+      const { dir } = repo({ 'README.md': 'x\n', [`src/f.${ext}`]: 'x\n' })
+      const r = run(dir, [`src/f.${ext}`])
+      expect(r.status, `${ext}: ${r.stderr}`).toBe(1)
+      expect(r.tests).toEqual([])
+      expect(r.stderr.split('\n'), ext).toContain(NOTHING(1, 1))
+    }
+  })
+
+  it('DW-3: a code file the list can place by its group lists those tests, so the list is not empty: exit 0', () => {
+    const { dir } = repo({ 'svc/test_a.py': 'def test_a(): pass\n', 'svc/m.py': 'x = 1\n' })
+    const r = run(dir, ['svc/m.py'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.tests).toEqual(['svc/test_a.py'])
+    expect(r.stderr).not.toContain('nothing would run')
+  })
+
+  it('DW-3: a changed code file that a test reaches: exit 0, as before', () => {
+    const { dir } = repo({ 'a.test.mjs': "import './lib/x.mjs'\n", 'lib/x.mjs': 'export const x = 1\n', 'lib/other.mjs': 'export const o = 1\n' })
+    const r = run(dir, ['lib/x.mjs', 'lib/other.mjs'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.tests).toEqual(['a.test.mjs'])
+  })
+
+  it('DW-3: --base with a code file changed and no test reaching it: exit 1; with only a Markdown change: exit 0', () => {
+    const { dir } = repo({ 'a.test.mjs': 'export const t = 1\n', 'lib/x.mjs': 'export const x = 0\n', 'README.md': 'x\n' })
+    git(dir, 'checkout', '-q', '-b', 'story')
+    write(dir, { 'README.md': 'changed\n' })
+    git(dir, 'commit', '-q', '-am', 'docs')
+    const docs = run(dir, ['--base', 'main'])
+    expect(docs.status, docs.stderr).toBe(0)
+    write(dir, { 'lib/x.mjs': 'export const x = 1\n' })
+    git(dir, 'commit', '-q', '-am', 'code')
+    const code = run(dir, ['--base', 'main'])
+    expect(code.status, code.stderr).toBe(1)
+    expect(code.stderr.split('\n')).toContain(NOTHING(2, 1))
+  })
+
+  it('DW-3: the header says so, with the extensions it lists as code', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    expect(header).toContain('nothing would run')
+    expect(header).toMatch(/Exit codes:[^]*?1[^]*?nothing would run/)
+    expect(header).toContain('CODE FILES')
+    for (const ext of CODE) expect(header, ext).toMatch(new RegExp(`\\b${ext}\\b`))
+  })
 })
