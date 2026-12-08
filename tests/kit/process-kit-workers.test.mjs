@@ -333,6 +333,48 @@ describe('104.4 DW-1: may-start asks the broker whether one more builder\'s mini
   })
 })
 
+// ── story 106.6 DW-6: may-start sees the queue ──────────────────────────────
+
+describe('106.6 DW-6: may-start says no while a more important run waits in the broker\'s queue', () => {
+  it.runIf(LINUX)('a waiting release, final or builder run: no, naming how many wait ahead, with room free', async () => {
+    const dir = repo({ workers: { max: 8 } })
+    for (const cls of ['release', 'final', 'builder']) {
+      const state = newState()
+      writeLease(state, { what: 'first', cls, wait: true })
+      expect(await ask(dir, ['may-start', '--running', '0'], { state })).toMatchObject({ code: 1, lines: ['no: 1 runs wait ahead'] })
+      writeLease(state, { what: 'second', cls: 'builder', wait: true })
+      expect(await ask(dir, ['may-start', '--running', '3'], { state })).toMatchObject({ code: 1, lines: ['no: 2 runs wait ahead'] })
+    }
+  })
+
+  it.runIf(LINUX)('nightly waits do not count: yes, as before', async () => {
+    const state = newState()
+    const dir = repo()
+    writeLease(state, { what: 'later', cls: 'nightly', wait: true })
+    writeLease(state, { what: 'later too', cls: 'nightly', wait: true })
+    const r = await ask(dir, ['may-start', '--running', '0'], { state })
+    expect(r).toMatchObject({ code: 0, lines: [expect.stringMatching(/^yes: builder 1 of 4; the broker has 28 CPUs and /)] })
+  })
+
+  it.runIf(LINUX)('break-it: only the coordinator\'s own run waits (--own <its lease id> or <its full check run id>): yes, as 1.7.0', async () => {
+    const state = newState()
+    const dir = repo()
+    const RUN = 'w0123456789ab-20261205T120000000-0123abcd'
+    const own = writeLease(state, { what: RUN, cls: 'final', wait: true })
+    expect((await ask(dir, ['may-start', '--running', '0'], { state })).lines).toEqual(['no: 1 runs wait ahead'])
+    for (const id of [own.id, RUN]) {
+      const r = await ask(dir, ['may-start', '--running', '0', '--own', id], { state })
+      expect(r).toMatchObject({ code: 0, lines: [expect.stringMatching(/^yes: builder 1 of 4; the broker has 28 CPUs and /)] })
+    }
+  })
+
+  it.runIf(LINUX)('SAEN_BROKER=off: the queue is not read; the rule without the broker decides', async () => {
+    const state = newState()
+    writeLease(state, { what: 'first', cls: 'final', wait: true })
+    expect(await ask(repo(), ['may-start', '--running', '0'], { state, env: OFF })).toMatchObject({ code: 0, err: '', lines: ['yes: within four'] })
+  })
+})
+
 // ── DW-5: a full check in another repo ──────────────────────────────────────
 
 describe('DW-5: a real full check in a second repo holds a final lease (story 104.4)', () => {
