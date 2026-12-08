@@ -1243,8 +1243,9 @@ describe('story 102.4, DW-15: the local gate holds the machine while commands.ve
       cwd: () => asker.repo,
       stateDir: () => state,
       loadavg: () => [0, 0, 0],
-      // story 104.4: may-start asks the broker; 5 CPUs beside its reserve of 4 leave one, which a hold fills
-      cpus: () => 5,
+      // story 104.4: may-start asks the broker; 2 CPUs beside its reserve leave one, which a hold fills (from 1.8.0,
+      // 106.1 DW-7, the reserve of 4 is cut to a quarter of the CPUs, at least 1 and at most all but 1)
+      cpus: () => 2,
       memory: () => ({ total: 64 * 2 ** 30, available: 48 * 2 ** 30 }),
       env: () => ({}),
       out: (text) => (out += text),

@@ -145,8 +145,9 @@ function holdFor(pid, what = 'suite', extra = {}) {
 const writeHolds = (state, lines) => writeFileSync(holdsFile(state), lines.map((line) => (typeof line === 'string' ? line : JSON.stringify(line))).join('\n') + '\n', { mode: 0o600 })
 
 const LINUX = process.platform === 'linux'
-/** CPUs for a test system that leaves the broker one CPU beside its reserve of 4: one hold or lease fills it. */
-const ONE_FREE = 5
+/** CPUs for a test system that leaves the broker one CPU beside its reserve: one hold or lease fills it. From 1.8.0
+ * (106.1 DW-7) the reserve of 4 is cut to a quarter of the CPUs, at least 1 and at most all but 1: 2 CPUs keep 1. */
+const ONE_FREE = 2
 /** The leases in a state folder (broker.mjs's files), as their JSON. */
 const leasesIn = (state) =>
   existsSync(join(state, 'leases')) ? readdirSync(join(state, 'leases')).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(state, 'leases', name), 'utf8'))) : []
@@ -325,8 +326,9 @@ describe('104.4 DW-1: may-start asks the broker whether one more builder\'s mini
     expect(thrown).toMatchObject({ code: 0, err: 'workers: the broker cannot answer (a bug); the rule without it decides\n', lines: ['yes: within four'] })
     const unread = await ask(dir, ['may-start', '--running', '0'], { system: { memory: () => null } })
     expect(unread).toMatchObject({ code: 0, err: 'workers: the broker cannot answer (its settings or this computer cannot be read); the rule without it decides\n', lines: ['yes: within four'] })
-    // R12: a reserve of more than the computer has is lowered to leave 1 GB, so the broker still answers
-    const lowered = await ask(repo({ broker: { reserveMemGb: 1000 } }), ['may-start', '--running', '0'])
+    // R12: a reserve of more than the computer has is lowered, so the broker still answers. From 1.8.0 (106.1 DW-7)
+    // it is lowered to a quarter of the memory (16 of 64 GB): 16 GB available leaves 0 GB free
+    const lowered = await ask(repo({ broker: { reserveMemGb: 1000 } }), ['may-start', '--running', '0'], { system: { memory: () => ({ total: 64 * GIB, available: 16 * GIB }) } })
     expect(lowered).toMatchObject({ code: 1, err: '', lines: [expect.stringMatching(/^no: .* now: \d+ CPUs and 0 GB free$/)] })
   })
 })
