@@ -23,8 +23,12 @@
 //       `git branch <name>` (also -c, -C, -m, -M: the new name), `git switch -c|-C|--create|--force-create|--orphan`,
 //       `git checkout -b|-B|--orphan`;
 //   (b) on a story branch, in a story worktree, or on the epic's integration branch (R-Q1): `git commit` unless every
-//       path it commits (staged, -a, pathspecs, --amend's commit) is under docs/epics/<NN>-*/ of that epic; merge,
+//       path it commits (staged, pathspecs, --amend's commit) is under docs/epics/<NN>-*/ of that epic; merge,
 //       cherry-pick, revert, am, rebase and pull, except --abort and --quit.
+//       R5: the index is read before the command runs, so a staging step earlier in the same text (`git add`, `rm`,
+//       `mv`, `checkout <paths>`, `restore --staged`) adds the paths it names; one whose paths can't be known (`.` and
+//       other folders outside the epic's, globs, `-A`, `-u`, no path, a variable; `reset`, `stash pop|apply`, `apply
+//       --cached|--index`, `update-index`, `read-tree`; `commit -a|--all`) makes the commit count as code.
 // The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`.
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
@@ -39,6 +43,7 @@ const STORY_REF = /STORY-(\d{1,4}\.\d{1,3})(?!\d|\.\d)/g
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}(?![\d.])/
 const GLOBAL_VALUE = new Set(['-c', '--config-env', '--namespace', '--super-prefix', '--attr-source', '--shallow-file', '--exec-path'])
 const OTHER_REPO = /^--(git-dir|work-tree|namespace)(=|$)/
+const STAGES = new Set(['add', 'rm', 'mv', 'restore'])
 const MAKES_COMMITS = new Set(['merge', 'cherry-pick', 'revert', 'am', 'rebase', 'pull'])
 const STOPS = new Set(['--abort', '--quit'])
 const NOT_CREATE = /^(-d|-D|--delete|-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--contains|--no-contains|--merged|--no-merged|--points-at|--format|--sort|--edit-description|--set-upstream-to|-u|--unset-upstream|--column|--no-column|-i|--ignore-case)(=|$)/
@@ -127,10 +132,36 @@ export function classify(args) {
 function pointOf(verb, rest) {
   if (verb === 'worktree') return rest[0]?.literal === false ? { unreadable: true } : rest[0]?.value === 'add' ? worktreeAdd(rest.slice(1)) : null
   if (verb === 'branch') return branchCreate(rest)
-  if (verb === 'switch' || verb === 'checkout') return switchCreate(rest, verb === 'switch' ? /^(-c|-C|--create|--force-create|--orphan)$/ : /^(-b|-B|--orphan)$/)
+  if (verb === 'switch') return switchCreate(rest, /^(-c|-C|--create|--force-create|--orphan)$/)
+  if (verb === 'checkout') return switchCreate(rest, /^(-b|-B|--orphan)$/) ?? staging(verb, rest)
   if (verb === 'commit') return commitPaths(rest)
+  if (STAGES.has(verb)) return staging(verb, rest)
+  if (verb === 'reset' || verb === 'update-index' || verb === 'read-tree') return { stage: null }
+  if (verb === 'stash') return rest[0]?.literal === false || /^(pop|apply)$/.test(rest[0]?.value) ? { stage: null } : null
+  if (verb === 'apply') return rest.some((a) => !a.literal || /^--(cached|index)$/.test(a.value)) ? { stage: null } : null
   if (MAKES_COMMITS.has(verb)) return rest.some((a) => a.literal && STOPS.has(a.value)) ? null : { branch: { verb } }
   return null
+}
+
+/** A staging step (R5): { stage: [paths as written] }, { stage: null } (paths not known), or null (stages nothing). */
+function staging(verb, args) {
+  const before = []
+  const specs = []
+  let dashes = false
+  let staged = verb !== 'restore'
+  for (const a of args) {
+    if (!a.literal) return { stage: null }
+    const v = a.value
+    if (dashes || !v.startsWith('-')) (dashes ? specs : before).push(v)
+    else if (v === '--') dashes = true
+    else if (/^--(all|update|interactive|pathspec-from-file|no-ignore-removal)(=|$)/.test(v) || /^-[^-]*[Aui]/.test(v)) return { stage: null }
+    else if (v === '--staged' || /^-[^-]*S/.test(v)) staged = true
+  }
+  if (!staged) return null
+  if (verb !== 'checkout') specs.unshift(...before)
+  else if (dashes ? before.length === 0 : before.length < 2) return null // from the index, or a branch switch
+  else if (!dashes) specs.push(...before.slice(1))
+  return specs.length === 0 ? { stage: null } : { stage: specs }
 }
 
 function worktreeAdd(args) {
@@ -223,45 +254,60 @@ function integrationEpic(s, branch) {
 }
 
 /** (b): the story or epic whose branch or worktree `top` is on, when the command makes a commit that counts. */
-function onBranch(ctx, s, dir, point) {
+function onBranch(ctx, s, dir, point, stages) {
   const { A } = ctx
   const head = gitIn(s.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
   const branch = head.ok ? head.out.trim() : ''
   const target = (branch && A.storyOf(branch, s.top, s)) || A.storyOf(s.top, s.top, s) || (branch && integrationEpic(s, branch))
   if (!target) return []
-  if (point.verb === 'commit' && docsOnly(ctx, s.top, dir, point, target.epic)) return []
+  if (point.verb === 'commit' && docsOnly(ctx, s.top, dir, point, target.epic, stages)) return []
   return [target]
 }
 
-/** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic`. */
-function docsOnly(ctx, top, dir, point, epic) {
+/** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic` (stages: R5, earlier steps). */
+function docsOnly(ctx, top, dir, point, epic, stages) {
   const run = (args) => {
     const r = gitIn(top, args, ctx.O.gitEnv, ctx.O.SAFE_GIT)
     return r.ok ? r.out.split('\0').filter(Boolean) : null
   }
   const paths = []
   const staged = () => run(['diff', '--cached', '--name-only', '-z', '--no-renames'])
-  let here
-  try {
-    here = realpathSync(dir)
-  } catch {
-    return false
-  }
-  if (point.pathspecs.length > 0) {
-    for (const spec of point.pathspecs) {
+  const named = (here, specs) => {
+    for (const spec of specs) {
       if (/^:|[*?[\]]/.test(spec)) return false
       paths.push(relative(top, resolve(here, spec)))
     }
-    if (point.include) paths.push(...(staged() ?? ['?']))
-  } else {
-    paths.push(...(staged() ?? ['?']))
-    if (point.all) paths.push(...(run(['diff', '--name-only', '-z', '--no-renames']) ?? ['?']))
+    return true
   }
+  const here = realOf(dir)
+  if (point.all || here === null) return false
+  for (const step of stages) if (step.top === null || (step.top === top && (step.specs === null || !named(step.here, step.specs)))) return false
+  if (point.pathspecs.length > 0) {
+    if (!named(here, point.pathspecs)) return false
+    if (point.include) paths.push(...(staged() ?? ['?']))
+  } else paths.push(...(staged() ?? ['?']))
   if (point.amend) paths.push(...(run(['diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '-z', '--no-renames', 'HEAD']) ?? ['?']))
   return paths.every((p) => {
     const m = /^docs\/epics\/(\d{1,4})-[^/]+(\/|$)/.exec(p)
     return m !== null && Number(m[1]) === epic && !p.split('/').includes('..')
   })
+}
+
+function realOf(dir) {
+  try {
+    return realpathSync(dir)
+  } catch {
+    return null
+  }
+}
+
+/** A staging step's repo and paths: { top: null } when its repo can't be known (it then counts for every commit). */
+function stageOf(ctx, g, point) {
+  const dir = g.cwd === null ? null : point.dirs.reduce((at, d) => resolve(at, d), g.cwd)
+  const s = dir !== null && existsSync(dir) ? settingsOf(ctx, dir) : { error: true }
+  if (s.noRepo) return null
+  const here = s.error ? null : realOf(dir)
+  return here === null ? { top: null } : { top: s.top, here, specs: point.stage }
 }
 
 /** (a): the stories a branch or worktree made by the command belongs to. */
@@ -283,9 +329,14 @@ function decideCommand(ctx, home) {
   if (homeOn && r.logs.some((cmd) => writesLogs(cmd, r.logs))) return { line: `command-guard: ${LINES.logs}` }
   if (homeOn && r.unreadable) return { key: 'unreadable' }
   const refusals = []
+  const stages = []
   for (const g of r.gits) {
     const point = classify(g.args)
     if (point === null) continue
+    if (point.stage !== undefined) {
+      stages.push({ g, point }) // read only when a commit follows
+      continue
+    }
     if (g.cwd === null || point.unreadable) {
       if (homeOn) return { key: 'unreadable' }
       continue
@@ -298,7 +349,7 @@ function decideCommand(ctx, home) {
     const s = settingsOf(ctx, dir)
     if (!isOn(s)) continue
     if (r.gitEnv) return { key: 'unreadable' }
-    const targets = s.error ? [{}] : unique(point.create ? created(ctx, s, dir, point.create) : onBranch(ctx, s, dir, point.branch))
+    const targets = s.error ? [{}] : unique(point.create ? created(ctx, s, dir, point.create) : onBranch(ctx, s, dir, point.branch, stages.map((e) => stageOf(ctx, e.g, e.point)).filter(Boolean)))
     for (const target of targets) {
       const refusal = refusalOf(ctx, s, target, 'command-guard', g.override)
       if (refusal) refusals.push(refusal)
