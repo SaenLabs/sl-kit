@@ -429,11 +429,13 @@ describe('DW-6: the pool stacks section of story-database-supabase.md', () => {
     expect(stackUp(values[0], 0)).toEqual({ status: 0, ran: ['lease-check', 'up 3'] })
   })
 
-  it('the variant for a stack the broker starts ahead of a lease skips the check only then', () => {
-    expect(values.length).toBeGreaterThanOrEqual(2)
-    expect(stackUp(values[1], 2, { SAEN_STACK_ID: '3' })).toEqual({ status: 0, ran: ['up 3'] })
-    expect(stackUp(values[1], 2, { SAEN_STACK_ID: '3', SAEN_LEASE: 'lease-1' })).toEqual({ status: 2, ran: ['lease-check'] })
-    expect(stackUp(values[1], 2)).toEqual({ status: 2, ran: ['lease-check'] })
-    expect(stackUp(values[1], 0)).toEqual({ status: 0, ran: ['lease-check', 'up 3'] })
+  it('holds one stackUp value that always checks the lease: the broker sets SAEN_LEASE on a stack it starts ahead of a run (R49)', () => {
+    expect(values).toHaveLength(1)
+    expect(pool).toContain('the lease of the waiting run when it starts a stack ahead of one')
+    expect(stackUp(values[0], 2, { SAEN_STACK_ID: '3' })).toEqual({ status: 2, ran: ['lease-check'] })
+    expect(stackUp(values[0], 2, { SAEN_STACK_ID: '3', SAEN_LEASE: 'lease-1' })).toEqual({ status: 2, ran: ['lease-check'] })
+    expect(stackUp(values[0], 2)).toEqual({ status: 2, ran: ['lease-check'] })
+    expect(stackUp(values[0], 0, { SAEN_STACK_ID: '3', SAEN_LEASE: 'lease-1' })).toEqual({ status: 0, ran: ['lease-check', 'up 3'] })
+    expect(stackUp(values[0], 0)).toEqual({ status: 0, ran: ['lease-check', 'up 3'] })
   })
 })

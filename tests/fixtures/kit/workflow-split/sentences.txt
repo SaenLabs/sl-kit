@@ -79,6 +79,7 @@
 - Batch merge: **Opus** when it conflicts, else **Sonnet** or a script; no reviewer.
 - Before reporting, open every page you touched in a browser on your port: it renders and has no console errors.
 - Before writing the plan, the coordinator lists what it needs to know: the code the epic changes, the documents and rules that apply, and the outside documentation of any library or service involved.
+- Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side navigation.
 - Build: **Sonnet**; **Opus** for a risky story.
 - Build: **Sonnet**; risky **Opus**.
 - Checks run in parallel.
@@ -89,11 +90,12 @@
 - Each worker and reviewer runs in **its own context window**.
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix, re-reproduce, add a regression test, adjacent grep.
+- Exit 75 from `broker.mjs run` means rule 6 stopped the run for being idle: report it and do not retry.
 - Fill in the story's Done When evidence.
 - If the owner has opened other sessions, the coordinator hands work to them in the same roles (`ListAgents`, `SendMessage`) instead of waiting for them.
 - Never add an entry to `.saen/known-failures.json`: only the owner or the coordinator adds one (§ 3).
-- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full run at each release; the final review of every changed line; the security review where triggered; no loosened check.
-- Nothing runs in the background except builds, the one final check, and, where agent limits are on, `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full run at each release; the final review of every changed line; the security review where triggered; no loosened check; a selector that selects nothing fails.
+- Nothing runs in the background except builds, the one final check, and, where agent limits are on, `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.
 - One coordinator per repo, on **Opus** at medium effort, in one main session.
 - Planning can happen elsewhere.
 - Read `docs/process/CONSTITUTION-CORE.md`, the repo's other constitution files (any other `docs/process/CONSTITUTION-*.md`, such as one an extra layer adds, and the file `productConstitution` names, when set), the story, and at most two architecture docs.
@@ -115,10 +117,12 @@
 - The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the **Fable** final review ("The bug path").
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting carries a written reason beside it.
 - The owner opens another session only for an interactive login the coordinator cannot do, or to watch a worker live.
+- The scope check reads two kinds of `## Files` item.
 - The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").
 - The walk at the PR, personas included: **Sonnet**; it reads screens and settles no risky design.
 - Touch only the story's `## Files`, the story file itself and companion files.
 - Unless the fix lane below applies, a bug found outside an epic gets a bug-fix story before any code changes (`CONST-STORY-FIRST`), written from the story template (its title or Goal says fix, bug or regression).
+- When you end a turn to wait for a run, leave one line: `Waiting: <lease> for <Done When n>, <progress>, ends ~HH:MM UTC; then <next>`, with the end time from `node .saen/broker.mjs status <lease>`.
 - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night, inside `nightly.window`, and only while the computer's load per CPU is under `nightly.maxLoad`.
 - Where `optIn.runLedger` is on: Before it reports, the worker runs `node .saen/run-ledger.mjs finish --story XX.N`.
 - Worker reports stay under about 250 words: status, commits, each Done When with its evidence, files changed, open questions.
@@ -154,7 +158,7 @@
 2. Use a fresh agent per job; never message one with a long history.
 2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story's worktree, prints `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is outside the story's `## Files`; exit 1 means a file outside the list (the story file itself and generated files excepted), and the coordinator rules on each: the story goes back to the worker, or the ruling is recorded in the story; exit 2 means the check could not run;
 3. **One migration story per batch.**
-3. Do not poll; check a silent agent once at 40 minutes, or at a long review's expected time.
+3. Do not poll: arm the watchdog (`docs/workflow/build.md`, step 2) in the turn an agent or a long run starts.
 3. When the batch changed one of the five files that trigger the full chain (the router, the store, the app shell, the database schema or a migration), `commands.verifyPr` runs once at that merge. § 1 rule 2's wider list still governs the plan (one owner per batch); it does not trigger the full chain.
 3. the coordinator reads the one key test behind the story's riskiest item and checks it asserts what the item says.
 4. **Workers never edit `DECISIONS.md` or `STATUS.md`.**
@@ -164,7 +168,7 @@
 5. At each batch boundary, write `STATUS.md` and its Next Session Notes, then go on; if the session has grown long, tell the owner, who opens the next one.
 5. The coordinator writes the journal entries and `STATUS.md`, and checks that each document describing code the batch changed was updated.
 6. **Dependencies point backwards only.**
-6. Nothing runs in the background except builds, the one final check, and, where agent limits are on, `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+6. Nothing runs in the background except builds, the one final check, and, where agent limits are on, `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.
 7. **Agent limits (opt-in, a trial).**
 7. **Shared tests and data are owned.**
 8. **Personas are walked once, at the PR.**
@@ -190,6 +194,7 @@ A failing check goes back to the story's worker.
 A failure found here goes back to the story that caused it.
 A failure that a recorded network or container event caused is labelled with that event, not counted as new.
 A failure that survives two fix attempts goes to the owner, as § 1 says.
+A file added to split a listed file that got too long is a companion.
 A finding stands only with an input, the path it takes through the code, and the result it produces.
 A fix after it re-runs only what failed or changed (`node .saen/rerun.mjs`); the full chain runs again when a fix touches a shared file.
 A fix found later (at a later batch gate or at the final gate) recreates the story branch from the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is merged as step 4 says.
@@ -201,6 +206,9 @@ A full run passes only when every failure in it is on the register: `commands.ve
 A gap goes back to the test writer once.
 A heavy run that goes through none of `full-check.mjs`, `turn.mjs` and the local gate (a suite, a build or a stress run started by hand) is started as `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, so other sessions see it and it waits its turn.
 A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.
+A is the final review on the strongest model, B is one narrow review, and C is the READY check only.
+A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what the builder staged is not swept in.
+A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`.
 A lock or a turn is only for a shared service a check writes to, such as one local test database; checks that don't touch it run side by side, each on its own port.
 A merge: **Opus** when it conflicts, else **Sonnet** or a script.
 A mid-story change to such a design without one is a violation; a changed Done When returns to the owner.
@@ -211,13 +219,19 @@ A red batch-gate run stops new merges until its fix has merged (step 5).
 A red nightly run gets a story or a register entry the next day.
 A red run stops new merges: its fix lands before any story of the next batch merges.
 A release is the commit a repo ships from: a published version, or a deploy to users.
+A repo may list its heavy commands in `broker.commands`; the command guard then refuses one that runs outside the broker, with exit 2 and `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`.
 A repo that ships every merge to `main` treats each epic's final gate as its release.
+A repo's browser setup and `commands.stackUp` call `node .saen/require-lease.mjs [--needs <name>[,<name>]]`, which refuses a run that holds no lease with the same words after `require-lease:`.
 A repo's own pre-push story check, where it has one, greps that heading only, so the READY report satisfies it.
+A run stopped with Ctrl-Z that still waits holds the line: `status` shows its id, and `node .saen/broker.mjs release <id>` frees it.
 A run that cannot get its minimum waits in line, by class and then by arrival, and starts the moment enough is free: nobody polls the load, sleeps or asks again, and a run in line holds nobody back (step 8).
+A run that waits says why: `node .saen/broker.mjs status [<lease>]` shows each lease's class, what it runs, its repo and age, its progress line and its expected end, and each wait's age and reason.
+A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it.
 A session handles one repo: its epic work, its workflow and its worktrees.
 A shared thing a run needs alone (a shared test stack, a port range, one test database) is named with `--needs <name>[,<name>]` on `node .saen/broker.mjs run`: one run holds a name at a time, the next in line, by class and then arrival, starts when it is free, and a run that does not name it never waits for it.
 A skill's own check block runs exactly as that skill says; this rule never replaces it.
 A spec or fixture that asserts another story's output (an end-to-end test that walks the whole flow, a catalogue test that pins facts, a route smoke table) is listed in the cell of the one story allowed to change it in that batch.
+A stopped run's `broker.mjs run` prints `broker: stopped '<what>' after <m> min idle (rule 6); do not retry, report it` and exits 75.
 A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is built on **Opus** when the story was built on Sonnet.
 A story is one concern a worker can finish and verify in one run (roughly up to ten files).
 A story may depend on stories in earlier batches, never on one in the same batch.
@@ -236,6 +250,9 @@ An epic with no screens says so and names what stands in for the walk;
 An epic with no screens says so in its plan and skips the walk.
 An epic with none of these says so in one line of the report;
 An existing design system is used as it is.
+An item starting `Changed test` names a test file and quotes its `old:` and `new:` lines: those are then the only lines of it that may change.
+An item starting `Sync` lists the kit paths a sync changed, which must match `.saen/process-kit.lock.json`.
+An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.
 Any PR not pushed from this computer is run locally only after its diff is read, including `.saen/`, the package manifest and the lockfile; a PR that changes `.saen/process.json`, `.saen/known-failures.json` or a kit script is not verified with its own copy.
 Any file the repo's product rules say is generated (a test catalogue, for example; where the repo keeps them, its synced copies of the process kit with their locks and any record of the kit's hashes) is then regenerated and committed by the coordinator, at each merge.
 Anything but exit 0 with both result lines means: stop and write the story.
@@ -243,6 +260,7 @@ Anything else goes back to the worker with the conflict attached.
 Approval of the epic plan covers both.
 At each batch boundary the coordinator writes `STATUS.md` and its Next Session Notes, so a fresh session could resume, and goes on ("Sessions").
 At each one it first writes the epic's `HANDOFF.md` with `/sl-sync-it`, where the repo takes the checkpoint layer; without it, the coordinator writes `HANDOFF.md` by hand from `docs/epics/_handoff-template.md`.
+At the start of a turn the session guard prints `watchman: <n> open; newest <id>: rule <rule>, <level>, open <m> min; see node .saen/watchman.mjs status`.
 Batches run one after another: the next batch starts from the merged result of the one before.
 Before a PR, the lean checks have passed on the PR head with a clean tree.
 Before a check that uses a shared local service (a local database, for example), tell the other sessions.
@@ -250,6 +268,8 @@ Before any code, write `docs/fixes/YYYY-MM-DD-<slug>.md`, at most one page: the 
 Before any story file is drafted, the coordinator writes the epic's brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`, and shows it to the owner.
 Before it starts one, it writes in the handoff's "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks.
 Before the PR, the coordinator also fills the retro's `## Cost` table: one row per stage, with the model, the number of agents, their tokens and minutes, taken from `_evidence/agent-runs.jsonl`, with one row for the main session; and its `## Stop, revert or simplify?` table, one line per kit rule, script or step the epic used.
+Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or `stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output.
+Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row has the owner's answer and every agent run has a token line, and the command guard refuses `gh pr create` from an epic branch meanwhile.
 Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same session unless it has grown long ("Sessions"); it never stops and waits idle for the owner.
 Bigger means split it.
 Both passes read the whole epic diff, the design and goal, the security review's findings and the Parked list.
@@ -260,7 +280,9 @@ Copy the script and edit the copy.
 During an epic the coordinator writes the entries at each batch gate; workers never edit the file.
 Each READY story is merged into the integration branch with `git merge --no-ff`, in story order.
 Each approved row becomes a story in the next epic: in the kit's repo when it changes a kit file, else in this repo.
+Each brief carries a wall-clock budget: past N minutes the agent writes what it has and stops.
 Each brief contains: the worktree path, the story path, the constitution files, the port, and the worker rules below.
+Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder says.
 Each line is one JSON object with eight keys: `date` (`YYYY-MM-DD`), `story` (`XX.N`, or `-` for the whole epic), `stage`, `model`, `tokens`, `minutes`, `kind` and `note`.
 Each returns what it found, with file paths and line numbers or links, and draws no conclusions.
 Each story is a tight spec written from `docs/epics/_story-template.md`: `## Goal`, `## Done When` (each item provable with one command or one browser check), `## Files` (Create/Modify), a `**Model**:` line, a `**Risk**:` line and, for a risky story, its `## Break-it list` ("The model follows the risk").
@@ -285,6 +307,7 @@ In an epic of three stories or fewer the stories may be drafted before the brief
 In an epic, these mockups are the brief's mockups, so the owner approves them before the stories are drafted.
 In order of preference: a new automatic check, a skill change, a template or workflow change, one line in the product rules file; or accepted with a reason.
 In the same run, each risky story's changed code gets mutation tests and property tests, where the repo has the tools (`sl-quality`).
+In the same turn it starts a background agent or a long run, the lead arms `node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]`.
 It also carries the plan's `**Threat model:**` line: what the epic trusts and what it does not, each list filled in for this epic.
 It asks again only when:
 It carries no load or CPU numbers: the broker sizes each run.
@@ -297,11 +320,14 @@ It has five parts:
 It is a file that always comes along with a change: `tests/fixtures/**`, `**/__snapshots__/**`, `**/size-budget.json`, `**/*.lock.json`, `**/kit-hashes.json`, `package-lock.json`, `pnpm-lock.yaml`, an added `files` entry in `kit/kit.json`, and the patterns of the repo's `story.companions` setting.
 It is an extra run: the run on the final commit is still the one that counts (the local gate's pass record needs it).
 It is identical in every repo and is not edited in a repo.
+It is off until a repo sets `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer.
 It lists the batches in order, with each story's model.
 It needs no brief, and the owner gives one answer, on the plan (the table below).
 It opens the log only when the result is not `passed`.
+It prints one line and ends: `STALE <file> <m> min` when the output file has been silent that long, `DONE <file>` when the done file exists, or `INCIDENT <id>` when the repo opens an incident for the lead or the owner; the lead wakes on those and on nothing else.
 It reads the source of at least one high-weight claim per report itself before relying on it (`CONST-CITE-OR-SPOT-CHECK`).
 It runs on Linux and macOS only, and a long `verify` inside the pre-push hook can outlive an idle SSH connection: its record is saved, so the next push passes.
+It spends no tokens while all is well: it checks leases, waits, stacks, memory, disk and silent agents, and fixes only what `watchman.fix` allows (`kit-owned` by default, `off` only reports, `all` fixes every safe row).
 It starts as `node .saen/broker.mjs run --class release --what <label> --quiet docker -- <command>`, so a run marked `--changes docker` and the kit's own container steps wait until it ends, and the Docker events of the run are recorded.
 It suggests a clear point early when its context is large, or when it notices itself repeating or contradicting an earlier fact.
 It suits a repo where only the owner merges.
@@ -329,6 +355,7 @@ Nothing else from the plan.
 Nothing else is re-reviewed or re-walked.
 Nothing else is redone.
 On Linux with user systemd, a lower class gives CPU and memory back while it runs when a higher class waits, never below its own minimum, and is never stopped.
+On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once.
 On the final commit, run `node .saen/fix-lane-check.mjs` and put its result in the PR.
 One change is never split across several notes to fit the limit.
 One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts with that batch and works against the integration branch's latest commit; once the story it follows has merged, it re-vendors once from that tip, reaches READY, and is merged after it.
@@ -348,9 +375,12 @@ Record its output and the run of the tests it lists under the Done When item for
 Remove the batch's worktrees and story branches.
 Report each one you changed, with the reason.
 Research, check runs, the walk, mock-ups: **Sonnet** or a script.
+Rule 6: a lease that gains no CPU time and shows no change in its progress file or output for `broker.idle.reportMin` minutes is reported, and at `broker.idle.stopMin` minutes a `builder` or `nightly` run is stopped; a `final` or `release` run is only reported.
 Rules for this repo alone go in the product rules file (`productRules`).
 Run `commands.verifyPr` once on that commit.
+Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked: <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready: ready (<n> items)`, and a story with a finding is not READY.
 Shards and workers are sized from the grant (`{cpus}`, `SAEN_CPUS`).
+Start an agent of the kit's type for its stage: `sl-builder` builds, `sl-reviewer` reviews, `sl-walker` walks and `sl-merger` merges; each pins its model and tools.
 Start the workers in parallel, one per story, in a single message, each on its story's `Model:`.
 Stop processes by your own PID or port, never by name.
 Stories inside a batch run in parallel, each in its own worktree and on its own story branch.
@@ -359,6 +389,7 @@ That approval covers every batch in that plan, including each story's model, com
 That review is one fresh **Fable** agent.
 That session starts every worker and reviewer itself, as parallel subagents in their own worktrees.
 The PR does not open until every row has its action.
+The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script's.
 The PR's security review, final review and walk run once, on the final commit (§ 3); the fix-diff review runs once after their fixes.
 The READY check (§ 2 step 4) is not the Verify phase of `CONST-PHASE-ISOLATION`: it checks the worker's evidence and paths in the coordinator's context; the Verify phase is the PR's final review, by agents with a fresh context (§ 3).
 The agent lock refuses an agent's push of a story branch.
@@ -367,6 +398,7 @@ The batch gate checks that each document describing code the batch changed was u
 The batch gate is fast and slim: it runs only the checks the batch's changes touch.
 The batch plan, `BATCHES.md`, is written from `docs/epics/_batches-template.md`.
 The brief carries the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines, which join the Parked list.
+The brief says which stack a builder uses: after a migration story merges, the lead applies the pending migrations to the shared stack, or builders use the epic's own stack.
 The builder never changes a frozen test.
 The check itself, and when it runs, do not change.
 The check stays strict: the coordinator rules on each such case at the READY check and records the ruling in the story.
@@ -394,6 +426,7 @@ The coordinator session starts inside the repo, so the repo's hooks apply.
 The coordinator shows the owner the epic README, the batch plan and the stories, and asks for the owner's second answer, on the plan (in an epic of three stories or fewer, the one answer that also approves the brief).
 The default macOS shell (zsh) does not split unquoted variables, so `for s in "a b c"` and `set -- $s` loops break there.
 The disprove pass ends with the line [DISPROVE-PASS] <head sha>.
+The disprove stage and the fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.
 The epics folder is `docs/epics` in every repo.
 The evidence itself lives in the story file, not in the report.
 The final gate runs once, on the final commit of the finished integration branch, before anything is pushed and before the one PR:
@@ -411,7 +444,9 @@ The full chain runs here too when the epic changed a shared file (§ 2 step 5) o
 The full check takes its own `final` lease: start it with `node .saen/full-check.mjs start`, never through `broker.mjs run`.
 The gate branch (the branch a gate's checks run on: the integration branch, or a local branch the coordinator cuts from it for one gate run) is always a named local branch, so another session can take it over.
 The kit's own story database hooks and container cleanup already wait.
+The lead may raise the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A once.
 The lead merges each story locally into the epic branch; only the epic branch is pushed, once, when the PR opens.
+The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`; an incident open 30 minutes and not acknowledged goes to the owner.
 The local gate fills in neither, so it refuses a `commands.verifyCommit` or `commands.verifyPr` that holds one.
 The local gate is a mistake gate, not a security boundary: a person can skip a hook and can write a pass record by hand, and the `local-verify` status is only as trustworthy as the people who can push and send statuses.
 The merge keeps git's default message, which names the story branch (`Merge branch 'story/XX.N-slug' into …`), or uses a message that names `STORY-XX.N`: the final review finds each story's changes through it.
@@ -430,6 +465,7 @@ The plan names the product's user personas and the screens each one uses.
 The pre-push hook refuses a push of a commit without a pass record, except a delete, a branch that fits `localGate.lightBranches` (it runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set, on the work tree), HEAD on a clean work tree (the hook runs `verify` itself), a switch that is off in HEAD's committed settings (an uncommitted change to the switch or to `lightBranches` does not count), and a checkout without `.saen/local-gate.mjs` (an older branch: the push goes through with one line).
 The register's `batch` is the current batch: the coordinator raises it by one at every batch close, and it never restarts, also across epics.
 The release run starts as `node .saen/broker.mjs run --class release --what <label> -- <command>`: class `release` is served before every other class, and lower classes give back CPU and memory while it waits.
+The repo's committed `.claude/settings.json` is the place for them; `release-report.mjs check` also accepts `.claude/settings.local.json` or the user's `~/.claude/settings.json`.
 The repo's hooks and CI run as usual; a failing check is fixed, never bypassed.
 The retro's `## Cost` table and the release report are made from this file.
 The rules:
@@ -441,6 +477,7 @@ The story is not READY without its `0 left running` line, or when that line says
 The story's `## Test Evidence`, or the fix note, holds the regression test with its failing and passing runs.
 The summary comes first, two pages at most so it is read in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator's recommendation) and the rough story list (titles only).
 The two may share no file.
+The watchman is one script for the whole computer, `node .saen/watchman.mjs`.
 Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo.
 Then it tells the owner it is safe to run `/clear`, and that the new session starts by reading `HANDOFF.md`, `STATUS.md` and `BATCHES.md`, never from memory.
 Then one fresh **Opus** agent reviews the whole diff once, as the final review.
@@ -472,8 +509,10 @@ Where `optIn.frozenTests` is on: before a story's builder starts, a separate **S
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not the same text as a command that already ran, and the first that fails stops the push, so a lint or type error does not wait for the full check.
 Where `optIn.localGate` is on: `node .saen/local-gate.mjs verify` runs on the release commit (§ 4), and a repo that keeps lean checks per epic lists its epic branches in `localGate.lightBranches`, so an epic branch's push runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set.
 Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node .saen/run-ledger.mjs report`.
+Where a repo sets `commands.stackUp`, a run that names `--needs stack` takes a stack from a pool: the broker starts one with `commands.stackUp` when none is free and there is room, resets it with `commands.stackReset` when the run ends, and stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `commands.stackDown`.
 Where a step needs a value that differs between repos, it names a key of `.saen/process.json`.
-Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next) before waiting again`, when work still runs and the last message to the owner is more than 10 minutes old; the status line answers it.
+Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.
+Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when it ends, and never fails the agent.
 Where two stories in a batch meet at a contract (one produces a request, another accepts it), plan a contract test in an earlier batch and an integration story at the end of the batch.
 Wherever §§ 2 to 4 and the fix lane call for `commands.verifyPr` on this repo's own branch, never on a PR under review, and no skill is running the check, the coordinator starts it with `node .saen/full-check.mjs start`, filling in `--story` and `--port` where the command needs them.
 While `commands.verifyPr` runs on the release commit, the coordinator starts the reviews, the walk, the release notes and the adoption work that do not need its result (§ 2 step 8).
@@ -495,10 +534,14 @@ Workers and reviewers start with a fresh context by construction, which is how t
 `model` is the agent's model, or `script` for a check run.
 `model` is written as 1 to 64 lower-case letters, digits, `.` and `-` (`sonnet`, `opus`, `fable`, `script`): the release report names and skips a line whose `model` has any other character, such as `Sonnet 4`.
 `node .saen/broker.mjs status` shows what runs, what waits and what is free; a give-back is printed by the run that waited.
+`node .saen/kit-feedback.mjs send` scans it, prints it and, where `kitFeedback` is `form`, opens GitHub's issue form for a person to read and submit; nothing posts by itself, and `kitFeedback` is `off` by default.
 `node .saen/known-failures.mjs release` exits 1 until every entry is accepted with its story; the repo adds it to its own release checklist.
+`node .saen/model-check.mjs --epic <folder>` checks each token line's model against the stage table and the story's `**Model**:` line, and exits 1 only for Fable outside the design attack, the security review and the final review.
 `node .saen/process-kit-check.mjs` fails when one's bytes differ from the lock; one edited together with its lock hash is caught by the CLI's `saenlabs-kit check`, which compares it with the kit (and fails when the lock's kit version is not the CLI's, unless `--allow-version-mismatch`), and by review.
 `node .saen/turn.mjs run <name> -- <command>` stays for repos that already use it: first come first served, with a gap between holds, until each shard and builder has its own database (`sl-fast-checks`).
+`node .saen/watchman.mjs hooks --print` prints the hook entries a repo's `.claude/settings.json` needs.
 `post-status` sends the `local-verify` status that the owner can make a required check on GitHub, so the full check of a PR pushed from this computer uses no GitHub minutes.
+`sl-reviewer` and `sl-walker` keep Bash to run checks, so their tool list stops the edit tools and not a shell write; the release report's model check and the READY check of the diff against `## Files` are the backstop.
 `stage` is one of `research`, `stories`, `tests`, `build`, `merge`, `checks`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` and `other`.
 `tokens` and `minutes` are the agent's own completion figures; a figure nobody reported is `null`, never estimated.
 final gate (once: lean checks, walk, reviews) ──► retro ──► one PR to main
@@ -521,8 +564,14 @@ release (§ 4): commands.verifyPr once, on the release commit
 | Role | Who | Does | Never does |
 | The bug | What is written | The owner's answer |
 | `broker.caps` | optional: `auto` (when missing) gives each run a CPU limit, and a memory limit to a run that states `--mem`, and changes them while the run goes, on Linux with user systemd; `off` queues and sizes runs only |
-| `broker.reserveCpu` | optional: the CPUs the broker keeps for the owner's own work, a whole number, 0 or more (4 when missing); one that leaves no CPU of the computer is lowered while the broker runs, to leave 1 |
-| `broker.reserveMemGb` | optional: the memory in GB the broker keeps for the owner's own work, a number, 0 or more (8 when missing); one that leaves no memory of the computer is lowered while the broker runs, to leave 1 GB |
+| `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: harmless until set |
+| `broker.commands` | optional: a list of at most 64 `{ "pattern", "needs", "quiet", "changes" }`, only `pattern` required (`[]` when missing): a heavy command, as 1 to 8 words with an optional `*` at the end, that the command guard refuses outside the broker with `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`; the other three are the names the run must hold: off until set |
+| `broker.idle` | optional: `reportMin` (1 to 1440; 15 when missing) and `stopMin` (1 to 1440, above `reportMin`; 30 when missing): the minutes a run may gain no CPU time and show no progress or output change before the broker reports it, and before it stops a `builder` or `nightly` run (rule 6); a `final` or `release` run is only reported, and a run that works is never stopped: harmless until set |
+| `broker.maxWall` | optional: minutes by class, with the keys `release`, `final`, `builder` and `nightly` only, each a whole number from 1 to 10080 (`{}` when missing: no limit); a run that outlasts its class's limit is reported and never stopped: off until set |
+| `broker.psi` | optional: `holdAvg10` (above 0 and at most 100; 10 when missing) and `disturbAvg10` (above 0 and at most 100; 25 when missing): the memory pressure percent (Linux `some avg10`) above which a new run waits, and above which a `final` or `release` run is logged as disturbed; a computer with no pressure file is not touched: harmless until set |
+| `broker.reserveCpu` | optional: the CPUs the broker keeps for the owner's own work, a whole number, 0 or more (4 when missing); at most a quarter of the computer's CPUs (never fewer than 1, never all of them), so a small computer keeps its CPUs for the runs |
+| `broker.reserveMemGb` | optional: the memory in GB the broker keeps for the owner's own work, a number, 0 or more (8 when missing); at most a quarter of the computer's memory |
+| `broker.stacks` | optional: `min` (0 to 64; 0 when missing: the stacks the broker keeps running), `max` (`"auto"` when missing, or 1 to 64, not under `min`), `idleStopMin` (1 to 1440; 20 when missing: the minutes a stack the broker started may sit idle before it stops) and `lean` (`true` or `false`; `true` when missing: `commands.stackUp` gets `SAEN_STACK_LEAN=1`); no stack starts until `commands.stackUp` is set: off until set |
 | `ci` | `expectedChecks`: 1 to 100 checks, as GitHub shows them: a check run's name, `{ "name", "appId" }` for one app's check run, or `{ "context" }` for a commit status; required when `optIn.checksRan` is on |
 | `commands.checksForChange` | optional: prints the checks that the change from the commit `$SAEN_BASE` to the work tree touches, one name a line, or the single line `FULL` when a shared file changed (read by `node .saen/rerun.mjs`) |
 | `commands.deps` | the quality floor's dependency scan |
@@ -530,9 +579,13 @@ release (§ 4): commands.verifyPr once, on the release commit
 | `commands.lint` | the quality floor's lint check |
 | `commands.runChecks` | optional: runs the checks named in the file `$SAEN_FILES`, one name a line, and exits with their result (run by `node .saen/rerun.mjs`) |
 | `commands.secrets` | the quality floor's secret scan |
-| `commands.storyDbDown` | optional: the repo's own command that drops what `commands.storyDbUp` made, with `{story}` and `{port}` replaced (run by `node .saen/run-ledger.mjs finish --story XX.N`, which also removes the containers labelled both `saen.repo=<id>`, the name of the repo's main checkout folder, and `saen.story=XX.N`) |
+| `commands.stackDoctor` | optional: the repo's own check of one stack, run by `node .saen/stack-doctor.mjs --stack <n>` with `{stack}` replaced and `SAEN_STACK_ID` set; a non-zero exit is a finding: off until set |
+| `commands.stackDown` | optional: the repo's own command that stops stack `{stack}`, run when a stack has sat idle for `broker.stacks.idleStopMin` minutes or its reset fails: off until set |
+| `commands.stackReset` | optional: the repo's own command that returns stack `{stack}` to a clean state when the run that held it ends; a reset that fails stops the stack with `commands.stackDown`: off until set |
+| `commands.stackUp` | optional: the repo's own command that starts one stack of the pool, 1 to 4000 characters, with `{stack}` (the stack's number) replaced and `SAEN_STACK_ID` in its environment (`{story}` and `{port}` are errors); run in the worktree of the run that takes the stack: off until set |
+| `commands.storyDbDown` | optional: the repo's own command that drops what `commands.storyDbUp` made, with `{story}` and `{port}` replaced (run by `node .saen/run-ledger.mjs finish --story XX.N`, which also removes the containers labelled both `saen.repo=<id>`, the name of the shared git folder (`git rev-parse --git-common-dir`), or of the folder that holds it when that is named `.git`, and `saen.story=XX.N`) |
 | `commands.storyDbUp` | optional: the repo's own command that creates a throwaway database or container for one story, with `{story}` (the story id, `XX.N`) and `{port}` replaced (run once by `node .saen/run-ledger.mjs db-up --story XX.N`; the kit ships the hook, not a database) |
-| `commands.testGroup` | optional: runs the test group named in `$SAEN_GROUP` and exits with its result (run by `node .saen/parallel-suite.mjs`: under a broker lease, as many groups side by side as its grant allows; without one, side by side when the load per CPU is under `workers.maxLoad`; `SAEN_SERIAL=1` makes the run serial) |
+| `commands.testGroup` | optional: runs the test group named in `$SAEN_GROUP` and exits with its result (run by `node .saen/parallel-suite.mjs`: under a broker lease, one group for each 4 CPUs of the grant at a time, never fewer than one, each with its share as `SAEN_CPUS` and `SAEN_MEM_GB`; without a lease, each group takes its own `builder` lease; with `SAEN_BROKER=off`, side by side when the load per CPU is under `workers.maxLoad`; `SAEN_SERIAL=1` makes the run serial) |
 | `commands.testGroups` | optional: prints the names of the repo's test groups, one a line (read by `node .saen/parallel-suite.mjs`) |
 | `commands.typecheck` | the quality floor's type-check |
 | `commands.verifyChanged` | optional: the checks a change touches, picked as the repo chooses (a `test:changed`-style script; everything when a shared file changed) |
@@ -544,15 +597,20 @@ release (§ 4): commands.verifyPr once, on the release commit
 | `fullCheck` | optional: the background full check's limits: `timeoutMinutes` (1 to 720; 240 when missing) and `memoryMaxGb` (1 to 1024; when missing, half of the memory the check can use) |
 | `integrationBranch` | the name of an epic's integration branch, with `{NN}` and `{slug}` taken from the epic folder |
 | `judgeFiles` | 1 to 100 path patterns of the repo's own judge files; required when `optIn.judgeFromMain` is on |
+| `kitFeedback` | optional: `off` (when missing: nothing is scanned or sent), `draft-only` (`node .saen/kit-feedback.mjs send` scans and prints) or `form` (it also opens GitHub's issue form, which a person reads and submits): off until set |
 | `localGate` | optional, for `optIn.localGate` (`node .saen/local-gate.mjs`: the repo's checks run on this computer before each commit and push): `lightBranches` (1 to 100 branch patterns, each with at most 3 `*`, whose push runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set; a pattern that fits the default branch makes it light too) and `warnMinutes` (1 to 720; a longer `commands.verifyPr` run prints a warning) |
 | `nightly` | `window`, `"HH:MM-HH:MM"` on this computer's clock, which may cross midnight, required when `optIn.nightly` is on; `maxLoad`, the highest one-minute load average per CPU at which a run starts, above 0 and at most 1024 (0.5 when missing); `turn`, the `turn.mjs` turn it waits for (`full-run` when missing); `branch`, the branch it runs on (the remote's HEAD when missing) |
 | `optIn` | optional: turns on `runLedger`, `agentLimits`, `fixLane`, `localGate`, `checksRan`, `judgeFromMain`, `frozenTests`, `depsGate` or `nightly`, each `true` or `false`; missing means off |
 | `productConstitution` | optional: the repo's own constitution file |
 | `productRules` | the repo's own rules file |
 | `qualityFloor` | `exceptions`: for a floor check the repo cannot run, `{ "reason", "approvedBy", "date", "reviewBy" }`, read from the settings on disk; the floor check prints "exception <key> added on this branch: it counts once the owner merges" for each one a branch adds or changes, when `origin/HEAD` or `origin/main` is known locally (with neither, it prints no line: run `git fetch` first), and the owner's merge is the approval. `baselines`: the shrink-only baseline files, each `{ "file", "kind" }`, read as `main` has them |
+| `reviewTiers` | optional: `tierA` (at most 100 path patterns, none when missing: a changed path that fits one makes the PR tier A) and `rules` (at most 100 path patterns; `["docs/WORKFLOW.md", "docs/process/**", ".saen/**"]` when missing: a changed path that fits one makes the PR at least tier B); read from the merge base by `node .saen/review-tier.mjs`: harmless until set |
+| `sizeLimit` | optional: `lines` (`null` or 1 to 100000; `null` when missing: no limit), `warnAt` (above 0 and at most 1; 0.9 when missing), `include` (1 to 100 path patterns; `["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"]` when missing) and `baseline` (a repo path; `.saen/size-baseline.json` when missing: the files already over the limit, which may only shrink); read by `node .saen/size-check.mjs`: off until set |
 | `standingServices` | optional: the ports, names and stack ids of services that no run may stop |
 | `story.companions` | optional: 1 to 64 path patterns (`*` and `**`) for the repo's own companion files, the files that always come along with a change; `node .saen/story-scope.mjs` prints a changed file that fits one as `companion:`, not `outside:`; it is read from the merge base's committed `.saen/process.json`, so a branch cannot widen its own scope |
-| `workers` | optional: `max`, the most builders at once, 1 to 8 (4 when missing); `maxLoad`, the one-minute load per CPU above which the broker grants less to new runs (a running grant is not lowered), and above which `node .saen/parallel-suite.mjs` run without a lease does not run groups side by side, above 0 and at most 1 (0.5 when missing) |
+| `tokenWeights` | optional: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`; at most 16) with `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 (`{}` when missing); the release report's cost column shows `weights not set` for a model with none: harmless until set |
+| `watchman` | optional: `enabled` (`true` or `false`; `false` when missing), `everyMin` (1 to 1440; 10 when missing: the minutes between two passes) and `fix` (`kit-owned` when missing, `off` or `all`: what the watchman may fix); nothing is installed or run until `enabled` is `true` and `node .saen/watchman.mjs install` has run: off until set |
+| `workers` | optional: `max`, the most builders at once, 1 to 8 (4 when missing); `maxLoad`, the one-minute load per CPU above which the broker grants less to new runs (a running grant is not lowered), and, with `SAEN_BROKER=off`, above which `node .saen/parallel-suite.mjs` does not run groups side by side, above 0 and at most 1 (0.5 when missing) |
 | `worktreeRoot` | the folder that holds the story worktrees |
 |------|-----|------|------------|
 |---|---|
