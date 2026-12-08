@@ -19,7 +19,7 @@ const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_REVIEW_TIER_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'review-tier.mjs')
 const TEMPLATE = join(REPO, 'kit', 'core', 'docs', 'epics', '_pr-template.md')
 const GITHUB_TEMPLATE = join(REPO, '.github', 'pull_request_template.md')
-const DEFAULTS = { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] }
+const DEFAULTS = { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] } // review C M5 (R57)
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -185,6 +185,9 @@ describe('story 106.13, DW-2: the rules, highest first (a table)', () => {
     ['docs/process/RULES.md', 'B', 'reviewTiers.rules: docs/process/**'],
     ['.saen/process.json', 'B', 'reviewTiers.rules: .saen/**'],
     ['.saen/CHANGELOG.md', 'B', 'reviewTiers.rules: .saen/**'], // a rule file before a version file
+    ['docs/workflow/build.md', 'B', 'reviewTiers.rules: docs/workflow/**'], // review C M5: the kit's own rule files
+    ['CLAUDE.md', 'B', 'reviewTiers.rules: CLAUDE.md'],
+    ['.claude/agents/sl-reviewer.md', 'B', 'reviewTiers.rules: .claude/agents/**'],
     ['src/a.mjs', 'B', 'code'],
     ['README.txt', 'B', 'code'],
     ['docs/epics/12-x/BATCHES.md', 'C', 'docs only'],
@@ -275,6 +278,13 @@ describe('story 106.13, DW-3: with the default settings', () => {
   it('a docs/WORKFLOW.md-only diff is B (rule files are at least B)', () => {
     const r = new Lab({ base: { 'docs/WORKFLOW.md': 'w\n' } }).change({ 'docs/WORKFLOW.md': 'changed\n' }).run()
     expect(r.lines).toEqual(['tier: B', 'because: docs/WORKFLOW.md (reviewTiers.rules: docs/WORKFLOW.md)'])
+  })
+
+  it('review C M5: a change to only docs/workflow/*.md, CLAUDE.md or an agent file is B (the kit\'s own rule files)', () => {
+    for (const [path, rule] of [['docs/workflow/build.md', 'docs/workflow/**'], ['CLAUDE.md', 'CLAUDE.md'], ['.claude/agents/sl-reviewer.md', '.claude/agents/**']]) {
+      const r = new Lab({ base: { [path]: 'w\n' } }).change({ [path]: 'changed\n' }).run()
+      expect(r.lines, path).toEqual(['tier: B', `because: ${path} (reviewTiers.rules: ${rule})`])
+    }
   })
 
   it('a .saen/process.json change is B', () => {

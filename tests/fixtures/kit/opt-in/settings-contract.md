@@ -84,7 +84,7 @@ exceptions and the baselines with no switch, so a bad value in this file makes t
 | `commands.stackReset` | as `commands.stackUp` | not set |
 | `commands.stackDoctor` | as `commands.stackUp` | not set |
 | `reviewTiers.tierA` | at most 100 path patterns: a changed path that fits one gives a PR tier A | none (`[]`) |
-| `reviewTiers.rules` | at most 100 path patterns: a changed path that fits one (rule files) gives a PR at least tier B | `["docs/WORKFLOW.md", "docs/process/**", ".saen/**"]` |
+| `reviewTiers.rules` | at most 100 path patterns: a changed path that fits one (rule files) gives a PR at least tier B | `["docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**", ".saen/**", "CLAUDE.md", ".claude/agents/**"]` |
 | `sizeLimit.lines` | `null` or a whole number from 1 to 100000: the most lines a checked file may have | not set (`null`: no limit) |
 | `sizeLimit.warnAt` | a number above 0 and at most 1: the share of `lines` at which a file is warned about | `0.9` |
 | `sizeLimit.include` | 1 to 100 path patterns of the files checked; a `{a,b}` group of 2 or more names, none empty and none holding `/`, stands for each of them (64 forms at most in one pattern) | `["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"]` |
