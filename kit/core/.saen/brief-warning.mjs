@@ -6,8 +6,8 @@
  *
  * Part of the process kit (core layer): identical in every repo, not edited in a repo. It is a warning only: it
  * decides nothing, refuses nothing and always exits 0. It uses Node built-ins only (no other script of the kit), and
- * starts git from a list of arguments, never through a shell. It changes nothing in the repo. It runs as the hook only
- * when node starts it from its file; importing it runs nothing (a test imports main).
+ * starts git from a list of arguments, never through a shell. It writes only its mark, in the repo's git folder. It
+ * runs as the hook only when node starts it from its file; importing it runs nothing (a test imports main).
  *
  *   node .saen/brief-warning.mjs      the hook: reads the hook JSON on stdin (see THE EVENT)
  *
@@ -25,17 +25,34 @@
  * work tree is the file's own (git rev-parse --show-toplevel from the file's folder); outside any git repo the hook
  * says nothing.
  *
- * WHAT IT SAYS. When all of the above hold, exactly one line, as the extra context of the event:
+ * A BUG-FIX STORY gets no warning: the story's title (its first `# ` line) or its `## Goal` section holds one of the
+ * words fix, fixes, fixed, fixing, hotfix, bug, bugs, bugfix, regression, regressions (whole words, any case: `fixture`
+ * and `prefix` do not count). Nothing else of the story is read (at most its first 64 KiB), and a story that cannot be
+ * read gets no warning. A bug-fix write does not use up the once-only warning below: a later story of the folder
+ * that is not a fix still gets it.
+ *
+ * ONCE PER SESSION AND FOLDER. The mark is the file `<git common folder>/saen-brief-warning/<session id>` (the common
+ * folder is the one every worktree of the repo shares, so a session that moves between worktrees is told once). The
+ * folder is mode 0700 and the file 0600; neither is followed when it is a link. It holds
+ * one `<folder><TAB><token>` line for each epic folder already warned about, at most 64 KiB of it is read. A run
+ * whose folder is not in the file appends its own line, reads the file again, and warns only when its own token is on
+ * the first line of that folder, so of several writes at the same moment only one warns. When the mark cannot be kept
+ * (the folder cannot be made, the file is a link, the disk is full), the hook says nothing: it never repeats itself.
+ * A run that creates a mark file removes the marks last written more than 7 days ago (at most 1000 are looked at).
+ *
+ * WHAT IT SAYS. When all of the above hold and this is the first time, exactly one line, as the extra context of
+ * the event:
  *
  *   brief-warning: docs/epics/<folder>/ has no BRIEF.md; start an epic with /sl-epic-new (the brief, then the stories,
  *   then the plan approval)
  *
- * (one line). Anything else, and any failure: no output, exit 0.
+ * It is one line, with `<folder>` the folder's real name. Anything else, and any failure: no output, exit 0.
  *
  * INPUT LIMITS. The input is read for at most 5 seconds (INPUT_MS) and 4 MiB (MAX_INPUT). It must be a JSON object
- * with a `hook_event_name` of PostToolUse and a `session_id` of 1 to 128 letters, digits, `-` or `_`, one that can name
- * a file; with any other, a missing or a bad field, or text that is not JSON, the hook says nothing. A crash of any
- * kind (a throw, a rejected promise, git that cannot start or takes over 3 seconds) is exit 0 with no output too.
+ * with a `hook_event_name` of PostToolUse and a `session_id` of 1 to 128 letters, digits, `-` or `_`, so that it can
+ * name the mark file and never leave its folder; with any other, a missing or a bad field, or text that is not JSON,
+ * the hook says nothing and writes no mark. A crash of any kind (a throw, a rejected promise, git that cannot start
+ * or takes over 3 seconds) is exit 0 with no output too.
  *
  * TURNING IT ON. The kit never edits Claude settings. A repo's `.claude/settings.json` gets this entry in
  * `hooks.PostToolUse`, where GUARD is the text session-guard.mjs takes, with this script's name in place of its own:
@@ -58,17 +75,25 @@
  *     matches those three tools. timeout: in seconds.
  */
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from 'node:fs'
+import { readdirSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const GIT_MS = 3000
 const INPUT_MS = 5000
 const MAX_INPUT = 4 * 1024 * 1024
+const MAX_STORY = 64 * 1024
+const MAX_MARK = 64 * 1024
+const MAX_MARKS = 1000
+const STATE_DAYS = 7
+const STATE = 'saen-brief-warning'
 const TOOLS = ['Write', 'Edit', 'MultiEdit']
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY_FILE = /^STORY-[A-Za-z0-9._-]{1,100}\.md$/
+const FIX = /\b(?:fix(?:es|ed|ing)?|hotfix(?:es)?|bugs?|bugfix(?:es)?|regressions?)\b/i
 
 const WARNING = (folder) =>
   `brief-warning: docs/epics/${folder}/ has no BRIEF.md; start an epic with /sl-epic-new ` +
@@ -90,7 +115,7 @@ function git(cwd, args) {
   return result.status === 0 && !result.error ? result.stdout : null
 }
 
-/** { top, folder, file } of the story file the payload wrote, from the real path; null when it is not one. */
+/** { top, common, folder, file } of the story file the payload wrote, from the real path; null when it is not one. */
 function storyOf(payload) {
   const input = payload.tool_input
   if (!TOOLS.includes(payload.tool_name) || input === null || typeof input !== 'object') return null
@@ -107,11 +132,16 @@ function storyOf(payload) {
   if (!STORY_FILE.test(basename(real))) return null
   if (parts[0] !== 'docs' || parts[1] !== 'epics' || parts[3] !== 'stories') return null
   if (!FOLDER.test(parts[2]) || !lstatSync(real).isFile()) return null
-  const answer = git(dirname(real), ['rev-parse', '--show-toplevel'])?.split('\n')
-  if (answer === undefined || answer.length !== 2 || answer[1] !== '' || answer[0] === '') return null
+  const dir = dirname(real)
+  const answer = git(dir, ['rev-parse', '--show-toplevel', '--git-common-dir'])?.split('\n')
+  if (answer === undefined || answer.length !== 3 || answer[2] !== '') return null
+  if (answer[0] === '' || answer[1] === '') return null
   const top = realpathSync.native(answer[0])
   if (relative(top, real).split(sep).join('/') !== `docs/epics/${parts[2]}/stories/${basename(real)}`) return null
-  return { top, folder: parts[2], file: real }
+  // the common folder is relative to the folder git ran in, unless it is absolute
+  const common = realpathSync.native(isAbsolute(answer[1]) ? answer[1] : `${dir}${sep}${answer[1]}`)
+  if (!statSync(common).isDirectory()) return null
+  return { top, common, folder: parts[2], file: real }
 }
 
 /** true when the epic folder holds a BRIEF.md (a file, or a link to one); an error other than "absent" counts too. */
@@ -123,13 +153,96 @@ function hasBrief(top, folder) {
   }
 }
 
+/** The first `max` bytes of a plain file as text; '' when it is not there; null when it is unreadable or not plain. */
+function readPlain(path, max) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    if (!fstatSync(fd).isFile()) return null
+    const buffer = Buffer.alloc(max)
+    return buffer.subarray(0, readSync(fd, buffer, 0, max, 0)).toString('utf8')
+  } catch (error) {
+    return error.code === 'ENOENT' ? '' : null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** The title and the `## Goal` section of a story, as one text. */
+function titleAndGoal(text) {
+  const found = []
+  let titled = false
+  let inGoal = false
+  for (const line of text.split(/\r?\n/)) {
+    if (!titled && /^# /.test(line)) {
+      found.push(line)
+      titled = true
+    } else if (/^##[ \t]/.test(line)) {
+      inGoal = /^##[ \t]+Goal[ \t]*$/i.test(line)
+    } else if (inGoal) {
+      found.push(line)
+    }
+  }
+  return found.join('\n')
+}
+
+/** true when the title or Goal of the story holds fix, bug or regression, or the story cannot be read. */
+function isBugFix(file) {
+  const text = readPlain(file, MAX_STORY)
+  return text === null || FIX.test(titleAndGoal(text))
+}
+
+/** Removes the marks that were last written more than STATE_DAYS days ago. A failure is ignored. */
+function prune(state) {
+  try {
+    const limit = Date.now() - STATE_DAYS * 24 * 60 * 60 * 1000
+    for (const entry of readdirSync(state, { withFileTypes: true }).slice(0, MAX_MARKS)) {
+      const path = `${state}${sep}${entry.name}`
+      if (entry.isFile() && lstatSync(path).mtimeMs < limit) rmSync(path, { force: true })
+    }
+  } catch {
+    // the old marks stay
+  }
+}
+
+/** The first folder of each line of a mark, with the token that line carries. */
+const marked = (text, folder) => text.split('\n').map((line) => line.split('\t')).find((fields) => fields[0] === folder)
+
+/**
+ * true when this run is the first of the session for the folder. The mark is <common>/saen-brief-warning/<session>
+ * (folder 0700, file 0600, never a link), one `<folder><TAB><token>` line for each folder. A run whose folder is not
+ * in it yet appends its own line and then reads the mark again: it is first when its own token is on the first line
+ * of the folder, so of runs at the same moment only one is. When the mark cannot be kept it is false: the hook then
+ * says nothing, rather than say it again at every write.
+ */
+function firstOfSession(common, session, folder) {
+  const state = `${common}${sep}${STATE}`
+  const file = `${state}${sep}${session}`
+  let fd
+  try {
+    mkdirSync(state, { recursive: true, mode: 0o700 })
+    if (!lstatSync(state).isDirectory()) return false // a link to a folder is not the mark folder
+    const before = readPlain(file, MAX_MARK)
+    if (before === null || marked(before, folder) !== undefined) return false
+    const token = randomBytes(8).toString('hex')
+    fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+    writeSync(fd, `${folder}\t${token}\n`)
+    if (before === '') prune(state)
+    return marked(readPlain(file, MAX_MARK) ?? '', folder)?.[1] === token
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 /** The line to say for the payload, or null. */
 function warning(payload) {
   if (payload.hook_event_name !== 'PostToolUse') return null
   if (typeof payload.session_id !== 'string' || !SESSION.test(payload.session_id)) return null
   const story = storyOf(payload)
-  if (story === null || hasBrief(story.top, story.folder)) return null
-  return WARNING(story.folder)
+  if (story === null || hasBrief(story.top, story.folder) || isBugFix(story.file)) return null
+  return firstOfSession(story.common, payload.session_id, story.folder) ? WARNING(story.folder) : null
 }
 
 // ── the hook's input and output ──

@@ -7,7 +7,7 @@
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
@@ -259,7 +259,9 @@ describe('brief-warning: bad input and failures (DW-3)', () => {
     expect(await main([], { readPayload: () => Promise.resolve({ tool_name: 'Write', get tool_input() { throw new Error('crash') } }), write })).toBe(0)
     expect(await main([], { readPayload: good, write: () => { throw new Error('stdout closed') } })).toBe(0)
     expect(written).toEqual([])
-    expect(await main(['--unknown', 'argument'], { readPayload: good, write })).toBe(0)
+    // the mark of session s1 is used up by now: another session shows that the hook still works, with an argument it ignores
+    const again = () => Promise.resolve(post(t, t.file, { session_id: 'again' }))
+    expect(await main(['--unknown', 'argument'], { readPayload: again, write })).toBe(0)
     expect(written).toHaveLength(1)
   })
 
@@ -273,6 +275,148 @@ describe('brief-warning: bad input and failures (DW-3)', () => {
       timeout: 4000,
     })
     expect({ status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ status: 0, stdout: '', stderr: '' })
+  })
+})
+
+/** A story in the template's shape, with the given title and Goal. */
+const storyWith = (title, goal, done = '- [ ] DW-1 It shows.') =>
+  [`# ${title}`, '', '**Status**: Pending', '', '## Goal', '', goal, '', '## Done When', '', done, ''].join('\n')
+
+describe('brief-warning: a bug-fix story gets no warning (DW-2)', () => {
+  it.each([
+    ['fix in the title', 'Story 42.2: Fix the date picker', 'Show the new screen.'],
+    ['fixes in the title', 'Story 42.2: Fixes for the date picker', 'Show the new screen.'],
+    ['bug in the title', 'Story 42.2: Bug in the date picker', 'Show the new screen.'],
+    ['regression in the title', 'Story 42.2: Sorting regression', 'Show the new screen.'],
+    ['fix in the Goal', 'Story 42.2: The date picker', 'Fix the date that shows one day early.'],
+    ['bug in the Goal', 'Story 42.2: The date picker', 'A bug drops the last row of the list.'],
+    ['regression in the Goal', 'Story 42.2: The date picker', 'Undo a regression of release 4.'],
+    ['a hyphenated bug-fix in the Goal', 'Story 42.2: The date picker', 'This is a bug-fix.'],
+    ['capitals', 'Story 42.2: The date picker', 'REGRESSION: the list is empty.'],
+  ])('says nothing for %s', async (_what, title, goal) => {
+    const t = epicRepo({ story: storyWith(title, goal) })
+    expectSilent(await hook(t, post(t, t.file)))
+  })
+
+  it('warns when the words are in another section, or are parts of other words', async () => {
+    const t = epicRepo({
+      story: storyWith('Story 42.2: The date picker', 'Show a prefix and a fixture in the new screen.', '- [ ] DW-1 It fixes the bug and the regression.'),
+    })
+    expectWarned(await hook(t, post(t, t.file)), '42-demo')
+  })
+
+  it('does not use up the warning: the next story of the folder gets it, once', async () => {
+    const t = epicRepo({ story: storyWith('Story 42.2: Fix the picker', 'Fix it.') })
+    const other = join(t.dir, 'stories', 'STORY-42.3-next.md')
+    put(other, STORY)
+    expectSilent(await hook(t, post(t, t.file)))
+    expectWarned(await hook(t, post(t, other)), '42-demo')
+    expectSilent(await hook(t, post(t, other)))
+  })
+})
+
+describe('brief-warning: once per session and folder (DW-2)', () => {
+  const MARKS = (t) => join(t.repo, '.git', 'saen-brief-warning')
+
+  it('warns once; a second write in the same session and folder says nothing', async () => {
+    const t = epicRepo()
+    const other = join(t.dir, 'stories', 'STORY-42.2-second.md')
+    put(other, STORY)
+    expectWarned(await hook(t, post(t, t.file)), '42-demo')
+    expectSilent(await hook(t, post(t, t.file)))
+    expectSilent(await hook(t, post(t, other, { tool_name: 'Edit' })))
+  })
+
+  it('keeps the mark under the git common folder, one file for the session, 0600 in a 0700 folder', async () => {
+    const t = epicRepo()
+    await hook(t, post(t, t.file, { session_id: 'sess-1' }))
+    expect(readdirSync(MARKS(t))).toEqual(['sess-1'])
+    expect(statSync(join(MARKS(t), 'sess-1')).mode & 0o777).toBe(0o600)
+    expect(statSync(MARKS(t)).mode & 0o777).toBe(0o700)
+    expect(readFileSync(join(MARKS(t), 'sess-1'), 'utf8')).toMatch(/^42-demo\t[0-9a-f]{16}\n$/)
+  })
+
+  it('warns again for another session, and for another folder of the same session', async () => {
+    const t = epicRepo()
+    const second = join(t.repo, 'docs', 'epics', '43-next', 'stories', 'STORY-43.1-first.md')
+    put(second, STORY)
+    expectWarned(await hook(t, post(t, t.file, { session_id: 'one' })), '42-demo')
+    expectWarned(await hook(t, post(t, t.file, { session_id: 'two' })), '42-demo')
+    expectWarned(await hook(t, post(t, second, { session_id: 'one' })), '43-next')
+    expectSilent(await hook(t, post(t, second, { session_id: 'one' })))
+  })
+
+  it('shares the mark between the worktrees of a repo: it is in the common folder', async () => {
+    const t = epicRepo()
+    git(t.repo, 'add', '-A')
+    git(t.repo, 'commit', '-q', '-m', 'init')
+    const tree = join(realpathSync(scratch('brief-warning-tree-')), 'wt')
+    git(t.repo, 'worktree', 'add', '-q', tree, '-b', 'story/x')
+    const inTree = join(tree, 'docs', 'epics', '42-demo', 'stories', 'STORY-42.1-first.md')
+    expectWarned(await hook(t, post(t, inTree, { cwd: tree }), { cwd: tree }), '42-demo')
+    expect(readdirSync(MARKS(t))).toEqual(['s1'])
+    expectSilent(await hook(t, post(t, t.file)))
+  })
+
+  it('warns once when several writes of one session arrive at the same moment', async () => {
+    const t = epicRepo()
+    const files = [1, 2, 3, 4, 5, 6].map((n) => {
+      const file = join(t.dir, 'stories', `STORY-42.${n + 1}-parallel.md`)
+      put(file, STORY)
+      return file
+    })
+    const results = await Promise.all(files.map((file) => hook(t, post(t, file))))
+    expect(results.map((r) => r.status)).toEqual([0, 0, 0, 0, 0, 0])
+    expect(results.filter((r) => r.stdout !== '')).toHaveLength(1)
+    expect(results.map((r) => r.stderr)).toEqual(['', '', '', '', '', ''])
+  })
+
+  it('writes no mark when it says nothing: a folder with a BRIEF.md, a bad session id', async () => {
+    const withBrief = epicRepo({ brief: true })
+    expectSilent(await hook(withBrief, post(withBrief, withBrief.file)))
+    expect(existsSync(MARKS(withBrief))).toBe(false)
+    const t = epicRepo()
+    for (const id of ['../escape', 'a/b', '..', '', 5]) expectSilent(await hook(t, post(t, t.file, { session_id: id })))
+    expect(existsSync(MARKS(t))).toBe(false)
+    expect(readdirSync(join(t.repo, '.git')).filter((name) => /escape|brief/.test(name))).toEqual([])
+  })
+
+  it('says nothing when the mark cannot be kept, so it never repeats itself', async () => {
+    const t = epicRepo()
+    writeFileSync(MARKS(t), 'a file where the folder should be')
+    expectSilent(await hook(t, post(t, t.file)))
+    expectSilent(await hook(t, post(t, t.file)))
+  })
+
+  it('does not follow a link planted as the mark', async () => {
+    const t = epicRepo()
+    const victim = join(t.repo, 'victim.txt')
+    writeFileSync(victim, 'untouched\n')
+    mkdirSync(MARKS(t), { mode: 0o700 })
+    symlinkSync(victim, join(MARKS(t), 's1'))
+    expectSilent(await hook(t, post(t, t.file)))
+    expect(readFileSync(victim, 'utf8')).toBe('untouched\n')
+  })
+
+  it('does not write through a link planted as the mark folder', async () => {
+    const t = epicRepo()
+    const elsewhere = realpathSync(scratch('brief-warning-elsewhere-'))
+    symlinkSync(elsewhere, MARKS(t))
+    expectSilent(await hook(t, post(t, t.file)))
+    expect(readdirSync(elsewhere)).toEqual([])
+  })
+
+  it('removes marks older than a week when a session keeps its first one', async () => {
+    const t = epicRepo()
+    mkdirSync(MARKS(t), { mode: 0o700 })
+    const old = join(MARKS(t), 'old-session')
+    const recent = join(MARKS(t), 'recent-session')
+    writeFileSync(old, '42-demo\tabc\n')
+    writeFileSync(recent, '42-demo\tabc\n')
+    const eightDays = new Date(Date.now() - 8 * 24 * 3600 * 1000)
+    utimesSync(old, eightDays, eightDays)
+    expectWarned(await hook(t, post(t, t.file, { session_id: 'new-session' })), '42-demo')
+    expect(readdirSync(MARKS(t)).sort()).toEqual(['new-session', 'recent-session'])
   })
 })
 
