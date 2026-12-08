@@ -226,7 +226,7 @@ A repo's own pre-push story check, where it has one, greps that heading only, so
 A run stopped with Ctrl-Z that still waits holds the line: `status` shows its id, and `node .saen/broker.mjs release <id>` frees it.
 A run that cannot get its minimum waits in line, by class and then by arrival, and starts the moment enough is free: nobody polls the load, sleeps or asks again, and a run in line holds nobody back (step 8).
 A run that waits says why: `node .saen/broker.mjs status [<lease>]` shows each lease's class, what it runs, its repo and age, its progress line and its expected end, and each wait's age and reason.
-A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it.
+A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file, and that file, not the screen, is the list a reviewer reads.
 A session handles one repo: its epic work, its workflow and its worktrees.
 A shared thing a run needs alone (a shared test stack, a port range, one test database) is named with `--needs <name>[,<name>]` on `node .saen/broker.mjs run`: one run holds a name at a time, the next in line, by class and then arrival, starts when it is free, and a run that does not name it never waits for it.
 A skill's own check block runs exactly as that skill says; this rule never replaces it.
