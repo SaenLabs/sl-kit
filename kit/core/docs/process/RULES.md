@@ -76,6 +76,7 @@ by a human reviewer before merge. Write code as if it will be audited, because i
 - **No shortcuts**: every branch, every error path, every edge case handled correctly the first time.
 - **No "good enough"**: if a pattern exists in the codebase, follow it exactly.
 - **No silent assumptions**: check the data and the call sites; do not assume.
+- **No silent catch**: a `catch` that returns a default says so on stderr.
 - **Test what you build**: a rule you add gets a test that fails without it.
 - **Prove a test safely**: to prove a test catches a bug, switch the fix off only against `mktemp -d` folders or
   git-ignored scratch folders; never point code at a real folder of the repo.

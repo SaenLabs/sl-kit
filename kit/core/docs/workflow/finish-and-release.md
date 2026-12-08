@@ -33,6 +33,14 @@ before the one PR:
   per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
+On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the
+shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage and the
+fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.
+
+An open question that one story leaves to another fails the gate until it is ruled:
+`node .saen/story-ready.mjs open-questions --epic <folder>` prints
+`story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.
+
 The final gate's heavy runs (the full chain where it runs here, the early run) start as
 `node .saen/broker.mjs run --class final --what <label> -- <command>`, and `full-check.mjs` takes its own `final` lease.
 Shards and workers are sized from the grant (`{cpus}`, `SAEN_CPUS`).
@@ -100,10 +108,21 @@ found." Before the PR, the coordinator also fills the retro's `## Cost` table: o
 the number of agents, their tokens and minutes, taken from `_evidence/agent-runs.jsonl`, with one row for the main
 session; and its `## Stop, revert or simplify?` table, one line per kit rule, script or step the epic used.
 
+A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`.
+`node .saen/kit-feedback.mjs send` scans it, prints it and, where `kitFeedback` is `form`, opens GitHub's issue form for
+a person to read and submit; nothing posts by itself, and `kitFeedback` is `off` by default.
+
 ### The PR
 
 Push the integration branch and open **one PR per epic** to `main`, linking the epic's story files. If an epic would
 be too big to review as one PR, split the epic when planning it; do not split the PR.
+
+A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C`
+and a `because:` line for each path that set it. A is the final review on the strongest model, B is one narrow review,
+and C is the READY check only. The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and
+`node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script's. The lead may raise
+the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A
+once.
 
 Before a PR, the lean checks have passed on the PR head with a clean tree. The repo's hooks and CI run as usual; a
 failing check is fixed, never bypassed.
@@ -179,3 +198,11 @@ where the tokens went, per stage and model, the main session included; how often
 minutes; the open known failures and the floor's exceptions; and proposed changes. The coordinator adds its own
 proposals. The owner approves or refuses each row. Each approved row becomes a story in the next epic: in the kit's
 repo when it changes a kit file, else in this repo.
+
+Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node
+.saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when
+it ends, and never fails the agent. The repo's committed `.claude/settings.json` is the place for them;
+`release-report.mjs check` also accepts `.claude/settings.local.json` or the user's `~/.claude/settings.json`. Before
+the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report:
+ready`: it fails until the report exists, every row has the owner's answer and every agent run has a token line, and the
+command guard refuses `gh pr create` from an epic branch meanwhile.

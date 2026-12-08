@@ -187,7 +187,7 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   The full check takes its own `final` lease: start it with `node .saen/full-check.mjs start`, never through
   `broker.mjs run`.
 - The broker keeps `broker.reserveCpu` CPUs (4 when missing) and `broker.reserveMemGb` GB (8 when missing) for your own
-  work. On Linux with user systemd, each run starts in its own scope with a CPU limit, and with a memory limit only when
+  work, at most a quarter of the computer. On Linux with user systemd, each run starts in its own scope with a CPU limit, and with a memory limit only when
   it states `--mem` (never below 1.25 times what it uses), and a lower class gives CPU and memory back while it runs when
   a higher class waits, never below its minimum and never stopped; `broker.caps` set to `off` turns the limits off, and
   without user systemd (macOS, containers) the broker queues and sizes only. A container labelled
@@ -195,10 +195,11 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   status` shows what runs, what waits and what is free, and `SAEN_BROKER=off` runs the command directly. Linux and macOS
   only.
 - `node .saen/parallel-suite.mjs` runs the repo's test groups (`commands.testGroups` and `commands.testGroup`) side by
-  side while the load per CPU is under `workers.maxLoad`, and one after another when it is not or when `SAEN_SERIAL=1`
-  is set; the output, the exit code and the local gate's pass record are the same either way. Run under a broker lease,
-  it reads its grant before each group and runs at most one group for each 4 CPUs of it (never fewer than one), so a
-  run shrinks or grows between groups. Put it in `commands.verifyPr` in place of the single test command.
+  side or one after another; the output, the exit code and the local gate's pass record are the same either way. Run
+  under a broker lease, it reads its grant before each group and runs at most one group for each 4 CPUs of it (never
+  fewer than one), so a run shrinks or grows between groups; run without a lease, each group takes its own `builder`
+  lease. With `SAEN_BROKER=off` it runs them side by side while the load per CPU is under `workers.maxLoad`, and
+  `SAEN_SERIAL=1` always makes it serial. Put it in `commands.verifyPr` in place of the single test command.
 - `workers.max` (1 to 8, 4 when missing) sets how many builders the coordinator runs at once, and `workers.maxLoad`
   (above 0 and at most 1, 0.5 when missing) is the load per CPU above which the broker grants less to new runs (a
   running grant is not lowered).
@@ -208,8 +209,8 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   <command>` takes its share off what the broker can grant.
 - A repo that sets `commands.storyDbUp` and `commands.storyDbDown` gets a throwaway database for each story:
   `node .saen/run-ledger.mjs db-up --story XX.N` runs the first once, and `node .saen/run-ledger.mjs finish --story XX.N`
-  runs the second and removes the containers labelled both `saen.repo=<id>` (the name of the repo's main checkout
-  folder) and `saen.story=XX.N`. Both take `{story}` and `{port}`. The kit ships the hooks, not a database.
+  runs the second and removes the containers labelled both `saen.repo=<id>` (the name of the shared git folder, or of the
+  folder that holds it when that is named `.git`) and `saen.story=XX.N`. Both take `{story}` and `{port}`. The kit ships the hooks, not a database.
 - Name a shared thing a run needs alone (a shared test stack, a port range, one test database) with `node
   .saen/broker.mjs run [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command>` instead of a lock
   folder or a sleep loop: one run holds a name at a time, the next in line, by class and then arrival, starts when it is
@@ -231,11 +232,19 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   the push and does not wait for the full check.
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
   while agents or runs go. The guard holds a stop once, and never twice within 10 minutes, with `session-guard: post a
-  one-line status (what runs, what is next) before waiting again`, when work still runs and the last message to the
-  owner is more than 10 minutes old.
+  one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no
+  message for 10 minutes.
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
+- Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman's
+  adoption step, once per computer, after `watchman.enabled` is set), `node .saen/stack-doctor.mjs`,
+  `node .saen/review-tier.mjs --base <ref>`, `node .saen/story-ready.mjs`, `node .saen/size-check.mjs`,
+  `node .saen/kit-feedback.mjs` and `node .saen/watch-agent.mjs`. Each setting is a row in `docs/workflow/settings.md`.
+- Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
+  command guard, the session guard, and the `SubagentStop` and `SessionEnd` entries that run `node .saen/agent-runs.mjs`.
+  The repo's committed `.claude/settings.json` is the place for them; `node .saen/release-report.mjs check` also accepts
+  `.claude/settings.local.json` or the user's `~/.claude/settings.json`.
 
 Some kit text names an extra layer and a "Platform concerns touched" section in the story template, which asks for
 an organization's own concern ids. An extra layer is one that `.saen/process.json` names and this package does not

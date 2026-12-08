@@ -83,9 +83,10 @@ The model names in the kit are tiers. Use the closest model you have:
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full
   run at each release; the final review of every changed line; the security review where triggered; no loosened
-  check.
+  check; a selector that selects nothing fails.
 - Nothing runs in the background except builds, the one final check, and, where agent limits are on,
-  `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+  `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
+  watchman, both scripts, are allowed; idle local stacks are stopped.
 
 A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is
 built on **Opus** when the story was built on Sonnet.
@@ -202,12 +203,13 @@ release report names and skips a line whose `model` has any other character, suc
 1. Brief each agent with the goal, file paths and any break-it list; ask for 200 words, Highs and Mediums
    one line each, details in a file.
 2. Use a fresh agent per job; never message one with a long history.
-3. Do not poll; check a silent agent once at 40 minutes, or at a long review's expected time.
+3. Do not poll: arm the watchdog (`docs/workflow/build.md`, step 2) in the turn an agent or a long run starts.
 4. Run one-command checks as scripts; read the exit code and tail.
 5. At each batch boundary, write `STATUS.md` and its Next Session Notes, then go on; if the session has grown
    long, tell the owner, who opens the next one.
 6. Nothing runs in the background except builds, the one final check, and, where agent limits are on,
-   `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+   `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
+   watchman, both scripts, are allowed; idle local stacks are stopped.
 7. **Agent limits (opt-in, a trial).** Where `optIn.agentLimits` is on, an agent writes a short handoff at about 150k
    tokens. This is a trial: the token saving is modelled on one run, not measured, and its effect on quality is
    untested. For a worker or reviewer, the coordinator starts a fresh agent that continues the same job. This is not a
@@ -221,10 +223,10 @@ release report names and skips a line whose `model` has any other character, suc
    own check block runs exactly as that skill says; this rule never replaces it. The check itself, and when it runs,
    do not change.
 8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what
-   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it
-   holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what
-   is next) before waiting again`, when work still runs and the last message to the owner is more than 10 minutes old;
-   the status line answers it.
+   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds
+   a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next)
+   before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line
+   answers it.
 
 ## Sessions
 
