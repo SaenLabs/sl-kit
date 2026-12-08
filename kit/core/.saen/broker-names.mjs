@@ -22,7 +22,8 @@
 //                             else { needs, quiet, changes }. Throws an Error whose message may be printed
 //   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
 //                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
-//                             `waits for <name>[ to be quiet] (held by <class> '<what>')`
+//                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
+//                             of broker.mjs's wait line (`broker: builder 'B' waits 0 min: stack held by builder 'A'`)
 //   waitQuiet(name, system)   a promise that resolves once no live lease is quiet on name: at once when none is,
 //                             otherwise within POLL_MS of the last one's end. For the kit's own container steps
 //                             (a system.ledger of { SYSTEM, openState, identity } is used in place of ./run-ledger.mjs)
@@ -35,7 +36,11 @@
 //                             O_NOFOLLOW, 0600, naming me { pid, bootId, start }) and returns what it returns. A lock
 //                             whose holder is gone (alive(holder) false) is taken over at once; one that cannot be
 //                             read once it is older than LOCK_STALE_MS (10 s); one of a live holder once older than
-//                             LIVE_STALE_MS (60 s), with one line (a stopped holder never blocks every run for good)
+//                             LIVE_STALE_MS (60 s), with one line (a stopped holder never blocks every run for good).
+//                             One robber at a time takes a stale lock over, holding <dir>/.lock.steal (O_EXCL; one
+//                             older than LOCK_STALE_MS is a killed robber's and is taken over); it reads the lock
+//                             again and moves it aside only when its text is the one it judged stale. When the lock's
+//                             text cannot be written, the lock is removed at once and the error is thrown
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,10 +52,11 @@ const POLL_MS = 500
 const LOCK_POLL_MS = 25
 const LOCK_STALE_MS = 10_000 // a lock that cannot be read (empty, half written): by the file's age
 const LIVE_STALE_MS = 60_000 // a live holder: broker-caps.mjs makes at most one 10 s systemctl call under the lock
+const STEAL = '.lock.steal'
 const LEASE_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
 const WATCH = new URL('./broker-watch.mjs', import.meta.url)
-// what blocks a run's name: [its list, the list of another live lease that blocks it, the words after the name]
-const BLOCKS = [['needs', 'needs', ''], ['changes', 'quiet', ' to be quiet'], ['quiet', 'changes', '']]
+// what blocks a run's name: [its list, the list of another live lease that blocks it]
+const BLOCKS = [['needs', 'needs'], ['changes', 'quiet'], ['quiet', 'changes']]
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)
 
@@ -88,10 +94,10 @@ export function parseNames(args) {
 /** Whether a run may take its names now. See the top of this file. */
 export function canTake(lease, snapshot) {
   const others = (snapshot?.leases ?? []).filter((other) => other?.id !== lease?.id).sort((a, b) => (a.since ?? 0) - (b.since ?? 0))
-  for (const [mine, theirs, words] of BLOCKS) {
+  for (const [mine, theirs] of BLOCKS) {
     for (const name of listOf(lease, mine)) {
       const holder = others.find((other) => listOf(other, theirs).includes(name))
-      if (holder !== undefined) return { ok: false, name, holder, text: `waits for ${name}${words} (held by ${holder.class} '${holder.what}')` }
+      if (holder !== undefined) return { ok: false, name, holder, text: `${name} held by ${holder.class} '${holder.what}'` }
     }
   }
   return { ok: true }
@@ -178,7 +184,15 @@ export async function withLock(dir, me, system, alive, work) {
     try { fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600) } catch (error) { if (error.code !== 'EEXIST') throw error }
     if (fd === undefined && !takeOver(path, dir, system, alive)) await system.sleep(LOCK_POLL_MS)
     if (fd === undefined) continue
-    try { writeSync(fd, JSON.stringify({ pid: me.pid, bootId: me.bootId, start: me.start, at: system.wall(), token })) } finally { closeSync(fd) }
+    try {
+      writeSync(fd, JSON.stringify({ pid: me.pid, bootId: me.bootId, start: me.start, at: system.wall(), token }))
+    } catch (error) {
+      // an empty lock would hold every run for LOCK_STALE_MS: it is ours (just made, O_EXCL), so it goes now
+      attempt(() => closeSync(fd))
+      attempt(() => unlinkSync(path))
+      throw error
+    }
+    closeSync(fd)
     try {
       return work()
     } finally {
@@ -196,11 +210,49 @@ function takeOver(path, dir, system, alive) {
   const named = Number.isSafeInteger(holder?.pid) && holder.pid > 0
   const dead = named && !alive(holder)
   if (!dead && system.wall() - at < (named ? LIVE_STALE_MS : LOCK_STALE_MS)) return false
-  const aside = `.lock-${randomUUID()}`
-  if (attempt(() => renameSync(path, join(dir, aside)), false) === false) return true // another run took it over first
-  if (named && !dead) attempt(() => system.err(`broker: the lock's holder (pid ${holder.pid}) is alive but held it for ${LIVE_STALE_MS / 1000} s; taken over\n`))
-  // a new run's lock, made since it was read: given back, unless a newer one is there already
-  attempt(() => readFileSync(join(dir, aside), 'utf8') !== text && linkSync(join(dir, aside), path))
-  attempt(() => unlinkSync(join(dir, aside)))
-  return true
+  const steal = stealLock(dir, system)
+  if (steal === null) return false // another robber is at it: wait for it
+  try {
+    // judged on what was read: a lock made or taken over since then is never moved
+    if (attempt(() => readFileSync(path, 'utf8')) !== text) return true
+    const aside = `.lock-${randomUUID()}`
+    if (attempt(() => renameSync(path, join(dir, aside)), false) === false) return true
+    if (named && !dead) attempt(() => system.err(`broker: the lock's holder (pid ${holder.pid}) is alive but held it for ${LIVE_STALE_MS / 1000} s; taken over\n`))
+    // not what was judged after all (changed between the read and the move): given back, unless a newer one is there
+    attempt(() => readFileSync(join(dir, aside), 'utf8') !== text && linkSync(join(dir, aside), path))
+    attempt(() => unlinkSync(join(dir, aside)))
+    return true
+  } finally {
+    attempt(() => readFileSync(join(dir, STEAL), 'utf8') === steal && unlinkSync(join(dir, STEAL)))
+  }
+}
+/** Takes <dir>/.lock.steal: its token, or null while another robber holds it. A killed robber's is taken over. */
+function stealLock(dir, system) {
+  const path = join(dir, STEAL)
+  const token = randomUUID()
+  let fd
+  try {
+    fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600)
+  } catch (error) {
+    if (error.code !== 'EEXIST') return null
+    const stat = attempt(() => lstatSync(path))
+    if (stat === null || system.wall() - stat.mtimeMs < LOCK_STALE_MS) return null
+    // a killed robber's: moved aside, and removed only when it is still the file judged stale
+    const aside = join(dir, `.lock.steal-${randomUUID()}`)
+    if (attempt(() => renameSync(path, aside), false) === false) return null
+    const moved = attempt(() => lstatSync(aside))
+    // a robber's steal made since the look: given back (unless a newer one is there)
+    if (moved?.ino !== stat.ino || moved?.mtimeMs !== stat.mtimeMs) attempt(() => linkSync(aside, path))
+    attempt(() => unlinkSync(aside))
+    return null // tried again after LOCK_POLL_MS
+  }
+  try {
+    writeSync(fd, token)
+  } catch {
+    attempt(() => unlinkSync(path))
+    return null
+  } finally {
+    closeSync(fd)
+  }
+  return token
 }
