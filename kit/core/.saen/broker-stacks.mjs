@@ -10,14 +10,15 @@
 //
 // THE POOL of a repo is <stateDir>/stacks/<name>-<hash>.json (mode 0600; the name is the repo id with every other
 // character than A-Za-z0-9 . _ - made `-`, the hash its sha256): { repo, commands, limits, sizes, stacks: [{ n, state,
-// lease?, worktree, since, freeSince?, by? }] }. Each change is made holding stacks/.lock (broker-names.mjs withLock);
+// lease?, for?, worktree, since, freeSince?, by? }] }. Each change is made holding stacks/.lock (broker-names.mjs withLock);
 // the commands run after the lock is given back. A state is busy (a lease holds it), free, starting (its stackUp
 // runs), resetting (its stackReset runs), stopping (its stackDown runs) or `stop failed`; `by` names the process of a
 // starting, resetting or stopping stack. A pool file that is a link, another user's, looser than 0600 or not a pool:
 // not used and not written, one line, and take answers {stack: null}.
 // A STACK'S SIZE is the drop in MemAvailable across its stackUp (at least 0.1 GB), the median of the repo's last 3;
 // 1.5 GB before the first. ROOM FOR ONE MORE: fewer stacks than broker.stacks.max (a whole number; "auto": no count
-// limit), and free memory (MemAvailable less broker.reserveMemGb, less the size of each stack still starting) at
+// limit), and free memory (MemAvailable less broker.reserveMemGb as broker.mjs caps it: at most a quarter of the
+// memory, broker-caps.mjs reserveOf; less the size of each stack still starting) at
 // least the size.
 //
 // FOR broker.mjs AND THE WATCHMAN. settings: the settings as opt-in.mjs reads them ({ commands, broker }). lease: the
@@ -32,7 +33,7 @@
 //   give(lease, system)  a promise: the lease's stack runs stackReset (when set) and is free; a reset that fails runs
 //                       stackDown instead (`stack-stop`). {stack, act: free|stop|stop failed}, or null when it held none
 //   sweep(settings, system)  a promise of [{stack, repo, act: stop|free|start, why}] over every pool, in this order: a
-//                       busy stack whose lease is not live is freed as give does (stopped when git no longer lists its
+//                       busy stack whose lease is not live (read under the pool lock) is freed as give does (stopped when git no longer lists its
 //                       worktree); a starting, resetting or stopping stack whose process is gone, and a `stop failed`
 //                       one, gets stackDown once; a free stack whose worktree git no longer lists is stopped, from a
 //                       listed worktree of the repo; a free stack idle for broker.stacks.idleStopMin (20) minutes is
@@ -44,12 +45,14 @@
 //                       fills what a pool lacks. A stackDown that fails leaves the stack `stop failed`: tried once at
 //                       each later sweep, never in a loop
 //   list(system)        [{stack, repo, state, lease?, idleMin}] of every pool, for `status`
+//   startOf(repo, n, system)  { for, by } of the repo's stack n while a sweep starts it for a waiting run (`for` its
+//                       lease id, `by` the sweeping process), else null: require-lease.mjs's proof for R49 (M6)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
-import { SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
+import { reserveOf, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import { withLock } from './broker-names.mjs'
 import { identity, openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -60,7 +63,6 @@ const SIZES_KEPT = 3
 const START_LIMIT_MS = 10 * 60_000
 const KILL_AFTER_MS = 5_000
 const GIT_MS = 10_000
-const RESERVE_MEM_GB = 8 // broker.mjs's default
 const LIMITS = Object.freeze({ min: 0, max: 'auto', idleStopMin: 20, lean: true })
 const COMMANDS = ['stackUp', 'stackDown', 'stackReset']
 const STATES = ['busy', 'free', 'starting', 'resetting', 'stopping', 'stop failed']
@@ -197,7 +199,7 @@ function limitsOf(settings) {
   if (Number.isFinite(given.idleStopMin) && given.idleStopMin > 0) limits.idleStopMin = given.idleStopMin
   if (typeof given.lean === 'boolean') limits.lean = given.lean
   const reserve = settings?.broker?.reserveMemGb
-  limits.reserveMemGb = Number.isFinite(reserve) && reserve >= 0 ? reserve : RESERVE_MEM_GB
+  if (Number.isFinite(reserve) && reserve >= 0) limits.reserveMemGb = reserve // else broker.mjs's default (reserveOf)
   return limits
 }
 /** The size of the next stack: the median of the last sizes, at least 0.1 GB; 1.5 GB before the first. */
@@ -212,11 +214,17 @@ const availableGb = (system) => {
   const memory = attempt(() => system.memory())
   return Number.isFinite(memory?.available) ? memory.available / GIB : 0
 }
+/** The broker's reserve as broker.mjs applies it: at most a quarter of the memory (M5). */
+const reserveGb = (limits, system) => {
+  const total = attempt(() => system.memory()?.total) / GIB
+  const set = { broker: limits.reserveMemGb === undefined ? {} : { reserveMemGb: limits.reserveMemGb } }
+  return Number.isFinite(total) && total > 0 ? reserveOf(set, 1, total).reserveMemGb : set.broker.reserveMemGb ?? 8
+}
 /** { ok, n, size, reason }: whether one more stack fits now (under the lock). */
 function roomOf(pool, limits, system) {
   const size = sizeOf(pool)
   const starting = pool.stacks.filter((stack) => stack.state === 'starting').length
-  const free = Math.max(0, tenth(availableGb(system) - limits.reserveMemGb - starting * size))
+  const free = Math.max(0, tenth(availableGb(system) - reserveGb(limits, system) - starting * size))
   const busy = pool.stacks.filter((stack) => ['busy', 'starting', 'resetting'].includes(stack.state)).length
   const counted = limits.max === 'auto' || pool.stacks.length < limits.max
   let n = 1
@@ -369,7 +377,7 @@ function listedOf(pool, waiting, system) {
 }
 
 /** One pool's sweep: its actions; `started` says whether this sweep has started a stack already. */
-async function sweepPool(where, file, settings, live, started, system) {
+async function sweepPool(where, file, settings, started, system) {
   let pool
   try {
     pool = readPool(where, file, undefined)
@@ -380,15 +388,15 @@ async function sweepPool(where, file, settings, live, started, system) {
   const repo = pool.repo
   pool.commands = Object.keys(pool.commands).length > 0 ? pool.commands : commandsOf(settings)
   const limits = { ...limitsOf(settings), ...pool.limits }
-  const waiting = live.filter((entry) => entry.kind === 'wait' && entry.value.repo === repo && Array.isArray(entry.value.needs) && entry.value.needs.includes('stack'))
-  const listed = listedOf(pool, waiting, system)
+  const waitersOf = (live) => live.filter((entry) => entry.kind === 'wait' && entry.value.repo === repo && Array.isArray(entry.value.needs) && entry.value.needs.includes('stack'))
+  const listed = listedOf(pool, waitersOf(entries(where, system)), system)
   const gone = (stack) => listed !== null && !listed.has(stack.worktree)
   const now = system.wall()
   const actions = []
   const act = (stack, kind, reason) => actions.push({ stack: stack.n, repo, act: kind, why: reason })
   // what to do, chosen under the lock; the commands run after it
   const plan = await locked(where, file, repo, system, (pool_) => {
-    const steps = []
+    const [steps, live] = [[], entries(where, system)] // read under the pool's lock, as take marks a stack busy (H1)
     const stopping = (stack, reason) => (Object.assign(stack, { state: 'stopping', lease: undefined, by: mine(system) }), steps.push({ stack, stop: reason }))
     for (const stack of pool_.stacks) {
       if (stack.state === 'busy' && !leaseLive(stack.lease, live)) {
@@ -408,7 +416,7 @@ async function sweepPool(where, file, settings, live, started, system) {
       stopping(stack, `idle ${Math.floor((now - stack.freeSince) / 60_000)} min`)
       keep -= 1
     }
-    return { steps }
+    return { steps, waiting: waitersOf(live) }
   })
   for (const step of plan.steps) {
     const cwd = isDir(step.stack.worktree) && !gone(step.stack) ? step.stack.worktree : listed?.from ?? step.stack.worktree
@@ -417,13 +425,13 @@ async function sweepPool(where, file, settings, live, started, system) {
       if (done.act !== null) act(step.stack, done.act === 'free' ? 'free' : 'stop', done.why ?? step.reset)
     } else act(step.stack, 'stop', await stopOne(where, file, repo, step.stack.n, cwd, step.stop, system))
   }
-  if (started.done || waiting.length === 0 || !isText(pool.commands.stackUp)) return actions
-  const first = [...waiting].sort((a, b) => (a.value.arrival ?? 0) - (b.value.arrival ?? 0) || (a.value.id < b.value.id ? -1 : 1))[0].value
+  if (started.done || plan.waiting.length === 0 || !isText(pool.commands.stackUp)) return actions
+  const first = [...plan.waiting].sort((a, b) => (a.value.arrival ?? 0) - (b.value.arrival ?? 0) || (a.value.id < b.value.id ? -1 : 1))[0].value
   const got = await locked(where, file, repo, system, (pool_) => {
     if (pool_.stacks.some((stack) => stack.state === 'free' || stack.state === 'starting')) return { write: false }
     const room = roomOf(pool_, { ...limits, ...pool_.limits }, system)
     if (!room.ok) return { write: false }
-    pool_.stacks.push({ n: room.n, state: 'starting', worktree: first.worktree, since: system.wall(), by: mine(system) })
+    pool_.stacks.push({ n: room.n, state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system) })
     return { start: room.n }
   })
   if (got.start === undefined) return actions
@@ -446,10 +454,9 @@ export async function sweep(settings, system = SYSTEM) {
     return []
   }
   if (where === null) return []
-  const live = entries(where, sys)
   const started = { done: false }
   const actions = []
-  for (const file of poolFiles(where)) actions.push(...(await sweepPool(where, file, settings, live, started, sys)))
+  for (const file of poolFiles(where)) actions.push(...(await sweepPool(where, file, settings, started, sys)))
   return actions
 }
 
@@ -467,4 +474,12 @@ export function list(system = SYSTEM) {
       idleMin: stack.state === 'free' ? Math.max(0, Math.floor((now - (stack.freeSince ?? now)) / 60_000)) : 0,
     }))
   })
+}
+
+/** The start record of a stack a sweep starts for a waiting run. See the top of this file. */
+export function startOf(repo, n, system = SYSTEM) {
+  const sys = { ...SYSTEM, ...system }
+  const where = isText(repo) ? attempt(() => folder(sys, false)) : null
+  const stack = where ? attempt(() => readPool(where, fileOf(repo), repo))?.stacks.find((one) => one.n === n) : undefined
+  return stack?.state === 'starting' && isText(stack.for) && Number.isSafeInteger(stack.by?.pid) ? { for: stack.for, by: stack.by } : null
 }

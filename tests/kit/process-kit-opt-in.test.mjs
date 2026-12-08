@@ -185,7 +185,7 @@ const KIT18_DEFAULT_LINES = [
   'commands.stackReset: not set',
   'commands.stackDoctor: not set',
   'reviewTiers.tierA: none',
-  'reviewTiers.rules: ["docs/WORKFLOW.md","docs/process/**",".saen/**"]',
+  'reviewTiers.rules: ["docs/WORKFLOW.md","docs/workflow/**","docs/process/**",".saen/**","CLAUDE.md",".claude/agents/**"]',
   'sizeLimit.lines: not set',
   'kitFeedback: off',
   'watchman.enabled: off',
@@ -204,7 +204,7 @@ const KIT18_DEFAULTS = {
     classCpu: { final: 'half-3/4', release: 'half-3/4' },
   },
   commands: { stackUp: null, stackDown: null, stackReset: null, stackDoctor: null },
-  reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] },
+  reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] }, // review C M5 (R57)
   sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
   kitFeedback: 'off',
   watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
@@ -3174,7 +3174,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
       expect(settings.broker.commands).toEqual([])
       expect(settings.broker.classCpu).toEqual({ final: 'half-3/4', release: 'half-3/4' })
       for (const key of STACK_HOOKS) expect(settings.commands[key], key).toBeNull()
-      expect(settings.reviewTiers).toEqual({ tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] })
+      expect(settings.reviewTiers).toEqual({ tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] })
       expect(settings.sizeLimit).toEqual({
         lines: null,
         warnAt: 0.9,
@@ -3472,7 +3472,7 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
       KIT18_DEFAULT_LINES.map((line) => ({
         'broker.maxWall: none': 'broker.maxWall: {"builder":90}',
         'reviewTiers.tierA: none': 'reviewTiers.tierA: ["kit/**"]',
-        'reviewTiers.rules: ["docs/WORKFLOW.md","docs/process/**",".saen/**"]': 'reviewTiers.rules: none',
+        'reviewTiers.rules: ["docs/WORKFLOW.md","docs/workflow/**","docs/process/**",".saen/**","CLAUDE.md",".claude/agents/**"]': 'reviewTiers.rules: none',
         'kitFeedback: off': 'kitFeedback: draft-only',
         'tokenWeights: none': `tokenWeights: ${JSON.stringify({ sonnet: WEIGHT })}`,
       })[line] ?? line),
@@ -3502,7 +3502,7 @@ describe('story 106.5, DW-6: the settings contract and the near-miss names', () 
     ['broker.idle.reportMin', '15'], ['broker.idle.stopMin', '30'], ['broker.maxWall', '`{}`'], ['broker.psi.holdAvg10', '10'],
     ['broker.psi.disturbAvg10', '25'], ['broker.commands', 'none'], ['broker.classCpu', '"final": "half-3/4", "release": "half-3/4"'],
     ['commands.stackUp', 'not set'], ['commands.stackDown', 'not set'], ['commands.stackReset', 'not set'], ['commands.stackDoctor', 'not set'],
-    ['reviewTiers.tierA', 'none'], ['reviewTiers.rules', '"docs/WORKFLOW.md", "docs/process/**", ".saen/**"'],
+    ['reviewTiers.tierA', 'none'], ['reviewTiers.rules', '"docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**", ".saen/**", "CLAUDE.md", ".claude/agents/**"'],
     ['sizeLimit.lines', 'not set'], ['sizeLimit.warnAt', '0.9'], ['sizeLimit.include', '"**/*.{js,mjs,cjs,ts,tsx,jsx,py}"'],
     ['sizeLimit.baseline', '`.saen/size-baseline.json`'], ['kitFeedback', '`off`'], ['watchman.enabled', '`false`'], ['watchman.everyMin', '10'],
     ['watchman.fix', '`kit-owned`'], ['tokenWeights', '`{}`'],

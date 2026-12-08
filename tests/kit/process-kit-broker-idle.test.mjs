@@ -105,7 +105,7 @@ function leaseFor(s, t, id, cls = 'builder', extra = {}) {
   const lease = {
     id: randomUUID(), pid: id.pid, bootId: id.bootId, start: id.start, class: cls, what: `idle test ${cls}`,
     cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: t.now, repo: 'test-repo',
-    ...(id.group === id.pid ? { pgid: id.pid } : {}), ...extra,
+    ...extra, // pgid and pgidStart: the command's own group, as broker.mjs run records it (M2)
   }
   writeFileSync(join(s.state, 'leases', `${lease.id}.json`), JSON.stringify(lease), { mode: 0o600 })
   return lease
@@ -569,8 +569,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { shell, kids } = await leftovers()
-    const lease = leaseFor(s, t, shell)
-    expect(lease.pgid).toBe(shell.pid)
+    const lease = leaseFor(s, t, identityOf(process.pid), 'builder', { pgid: shell.pid, pgidStart: shell.start })
     expect((await idle.reap(lease, t.system)).reaped).toBe(2)
     await until(() => kids.every((k) => !running(k.pid)), 'the leftovers to end')
     expect(t.signals.map(([pid, name]) => [pid, name]).sort()).toEqual(kids.map((k) => [k.pid, 'SIGTERM']).sort())
@@ -581,7 +580,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { shell, kids } = await leftovers()
-    expect((await idle.reap(leaseFor(s, t, shell, 'final'), t.system)).reaped).toBe(2)
+    expect((await idle.reap(leaseFor(s, t, identityOf(process.pid), 'final', { pgid: shell.pid, pgidStart: shell.start }), t.system)).reaped).toBe(2)
     await until(() => kids.every((k) => !running(k.pid)), 'the leftovers to end')
   })
 
@@ -589,7 +588,7 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { c, id } = await child(process.execPath, ['-e', "process.on('SIGTERM',()=>{});process.stdout.write('r');setInterval(()=>{},1000)"], { stdio: ['ignore', 'pipe', 'ignore'], ready: true })
-    const lease = leaseFor(s, t, id, 'release')
+    const lease = leaseFor(s, t, identityOf(process.pid), 'release', { pgid: id.pid, pgidStart: id.start })
     await idle.reap(lease, t.system)
     expect(await c.ended).toEqual({ code: null, signal: 'SIGKILL' })
     const [term, kill] = t.signals
@@ -611,9 +610,18 @@ describe('story 106.3, DW-5: reap at lease end', () => {
     const s = newState()
     const t = testSystem(s)
     const { id } = await sleeper()
-    const lease = leaseFor(s, t, { ...id, start: String(Number(id.start) - 3) })
-    expect(lease.pgid).toBe(id.pid)
+    const lease = leaseFor(s, t, identityOf(process.pid), 'builder', { pgid: id.pid, pgidStart: String(Number(id.start) - 3) })
     expect((await idle.reap(lease, t.system)).reaped).toBe(0)
+    expect(t.signals).toEqual([])
+    expect(running(id.pid)).toBe(true)
+  })
+
+  it('PR review A M2 break-it: a pgid that is the lease\'s own process (the group the broker was started in) reaps nothing', async () => {
+    const s = newState()
+    const t = testSystem(s)
+    const { id } = await sleeper()
+    const lease = leaseFor(s, t, id, 'builder', { pgid: id.pid, pgidStart: id.start })
+    expect(await idle.reap(lease, t.system)).toEqual({ reaped: 0, why: 'the lease names no group of its command' })
     expect(t.signals).toEqual([])
     expect(running(id.pid)).toBe(true)
   })
@@ -669,5 +677,65 @@ describe('story 106.3, DW-6: script conventions', () => {
     const buf = readFileSync(SCRIPT)
     expect(buf.length).toBeLessThanOrEqual(40_960)
     expect(buf.toString().split('\n').length - 1).toBeLessThanOrEqual(500)
+  })
+})
+
+describe('PR review A H2: a reading by status or the watchman is never the run\'s activity', () => {
+  const [BROKER, CMD] = [999_999_101, 999_999_102]
+  /** A fake /proc: the broker (the lease's process, writing its lease and idle files) and its quiet command, which
+   * leads its own group (M2). Each reading of the broker's io shows more bytes written. */
+  function world() {
+    const s = newState()
+    let brokerWrote = 1_000
+    const stat = (pid, ppid, pgrp) => `${pid} (x) S ${ppid} ${pgrp} 0 0 0 0 0 0 0 0 50 50 0 0 20 0 1 0 100 0 0`
+    const files = new Map([
+      [`/proc/${BROKER}/stat`, stat(BROKER, 1, BROKER)], [`/proc/${CMD}/stat`, stat(CMD, BROKER, CMD)],
+      [`/proc/${BROKER}/io`, () => `wchar: ${(brokerWrote += 4_096)}\n`], [`/proc/${CMD}/io`, 'wchar: 10\n'],
+    ])
+    const ids = { [BROKER]: { start: '1', group: BROKER }, [CMD]: { start: '2', group: CMD }, 4242: { start: '3', group: 4242 } }
+    const identity = (pid) => (ids[pid] ? { is: 'running', pid, bootId: 'b', ...ids[pid], uid: process.getuid() } : { is: 'gone' })
+    const own = testSystem(s, { readFile: fakeFiles(files), identity, platform: 'linux' })
+    Object.assign(own.system, { pid: BROKER, readDir: (path) => (path === '/proc' ? [String(BROKER), String(CMD)] : []), readLink: () => { throw new Error('none') } })
+    const other = { ...own.system, pid: 4242, wall: () => own.now }
+    const lease = { id: randomUUID(), pid: BROKER, bootId: 'b', start: '1', class: 'builder', what: 'h2', since: own.now, cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, pgid: CMD, pgidStart: '2' }
+    writeFileSync(join(s.state, 'leases', `${lease.id}.json`), JSON.stringify(lease), { mode: 0o600 })
+    return { s, own, other, lease }
+  }
+  const settings = { broker: { idle: { reportMin: 15, stopMin: 30 } } }
+
+  it('the own watch and the watchman read in turn every minute: the quiet run is stopped at stopMin all the same', () => {
+    const { own, other, lease } = world()
+    idle.idleOf(lease, own.system)
+    let actions = []
+    for (let minute = 1; minute <= 31; minute += 1) {
+      own.tick(30_000)
+      idle.review({ leases: [lease] }, settings, other) // the watchman: a pass between two own readings
+      own.tick(30_000)
+      actions = idle.review({ leases: [lease] }, settings, own.system)
+    }
+    expect(actions).toEqual([{ lease: lease.id, act: 'stop', why: 'idle 31 min: no CPU, progress or output' }])
+  })
+
+  it('status reads without writing idle/<lease>.json', () => {
+    const { s, own, other, lease } = world()
+    idle.idleOf(lease, own.system)
+    const kept = join(s.state, 'idle', `${lease.id}.json`)
+    const before = readFileSync(kept, 'utf8')
+    own.tick(16 * MIN)
+    expect(idle.review({ leases: [lease], readOnly: true }, settings, other)).toEqual([{ lease: lease.id, act: 'report', why: 'idle 16 min: no CPU, progress or output' }])
+    expect(readFileSync(kept, 'utf8')).toBe(before)
+  })
+})
+
+describe('PR review A M4: the own watch counts the held stack\'s containers (R21)', () => {
+  it('a lease taken without a stack, whose file now records stack 3: docker is asked for saen.stack=3 too', () => {
+    const s = newState()
+    const asked = []
+    const exec = (program, args) => (asked.push(args.find((one) => one.startsWith('label='))), { status: 0, text: '' })
+    const t = testSystem(s, { readFile: fakeFiles(new Map([[SCOPE_STAT, cpuStat(1)]])), identity: fakeIdentity, exec })
+    const lease = fakeLease('builder')
+    writeFileSync(leaseFile(s, lease), JSON.stringify({ ...lease, stack: 3 }), { mode: 0o600 })
+    idle.idleOf(lease, t.system)
+    expect(asked).toEqual([`label=saen.lease=${lease.id}`, 'label=saen.stack=3'])
   })
 })

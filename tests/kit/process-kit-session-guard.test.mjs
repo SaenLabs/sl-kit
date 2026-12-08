@@ -750,8 +750,10 @@ describe('session guard: the status ping (story 104.12)', () => {
 
 describe('session guard: the watchman lines (story 106.18 DW-8)', () => {
   const LINE = /^watchman: \d+ open; newest [a-z0-9?-]+: rule [a-z0-9?-]+, (fixed|lead|owner|\?), open (\d+|\?) min; see node \.saen\/watchman\.mjs status$/
-  /** The repo id the broker writes in a lease: the main checkout's folder name, as broker-log.mjs repoOf gives it. */
-  const repoId = (t) => t.repo.split('/').pop().replace(/[^A-Za-z0-9._-]/g, '-')
+  /** The repo id the broker writes in a lease, as broker-log.mjs repoOf gives it (`<folder name>-<12 hex>`, M3). */
+  let LOG
+  beforeAll(async () => { LOG = await import(pathToFileURL(join(fileURLToPath(new URL('../..', import.meta.url)), 'kit', 'core', '.saen', 'broker-log.mjs')).href) })
+  const repoId = (t) => LOG.repoOf(t.repo).repo
   const incidentsFile = (t) => join(t.env.SAEN_STATE_DIR, 'incidents', `${repoId(t)}.jsonl`)
   function incident(t, fields) {
     mkdirSync(join(t.env.SAEN_STATE_DIR, 'incidents'), { recursive: true, mode: 0o700 })

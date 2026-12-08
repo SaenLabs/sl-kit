@@ -113,3 +113,22 @@ describe('DW-8: the epic PR waits for the release report', () => {
     expect(await results(repo, CREATE.slice(0, 2))).toEqual(want(CREATE.slice(0, 2), 0, ''))
   }, 60_000)
 })
+
+describe('PR review B M8: the gate checks the head branch the command names, with the repo\'s own prefix', () => {
+  it('from main: `--head <epic branch>`, `-H`, and `cd <the epic worktree> &&` are refused while the check fails', async () => {
+    const repo = epicRepo(false)
+    gitIn(repo.root, 'checkout', '-q', '-b', 'main') // the session's folder is on main
+    const wt = `${repo.root}-wt`
+    gitIn(repo.root, 'worktree', 'add', '-q', wt, `feature/epic-${EPIC}`) // the epic branch's worktree
+    scratch.push(wt)
+    const cases = [`gh pr create --head feature/epic-${EPIC} --fill`, `gh pr create -H feature/epic-${EPIC}`, `gh pr create --head=owner:feature/epic-${EPIC}`, `cd ${wt} && gh pr create --fill`]
+    expect(await results(repo, cases)).toEqual(want(cases, 2, `${NO_REPORT}${WAITS}`))
+    expect(await results(repo, ['gh pr create --fill', 'gh pr create --head story/1'])).toEqual(want(['gh pr create --fill', 'gh pr create --head story/1'], 0, ''))
+  }, 120_000)
+  it('integrationBranch epic/{NN}-{slug}: that prefix is the epic branch', async () => {
+    const repo = epicRepo(false, `epic/${EPIC}`)
+    writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ integrationBranch: 'epic/{NN}-{slug}' }))
+    gitIn(repo.root, 'commit', '-qam', 'settings')
+    expect(await results(repo, ['gh pr create --fill'])).toEqual(want(['gh pr create --fill'], 2, `${NO_REPORT}${WAITS}`))
+  }, 120_000)
+})

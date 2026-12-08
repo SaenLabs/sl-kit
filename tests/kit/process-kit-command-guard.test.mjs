@@ -2025,7 +2025,8 @@ describe('broker commands (106.9)', () => {
     mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
     const id = uuid()
     const names = needs ? { needs, quiet: [], changes: [] } : {}
-    const value = { id, ...ident, class: 'builder', what: 'e2e', cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...names }
+    const { repo } = (await import(join(CORE, 'broker-log.mjs'))).repoOf(join(state, '..')) // the repo the lease was taken in (review A M8)
+    const value = { id, ...ident, class: 'builder', what: 'e2e', cpu: { min: 1, max: 1, grant: 1 }, mem: { min: 1, max: 1, grant: 1 }, since: Date.now(), ...names, repo }
     writeFileSync(join(state, 'leases', `${id}.json`), JSON.stringify(value), { mode: 0o600 })
     return id
   }
@@ -2144,6 +2145,30 @@ describe('broker commands (106.9)', () => {
     expect(await results(repo, ['npx playwright test', 'vitest run e2e'], { SAEN_LEASE: holds })).toEqual(want(['npx playwright test', 'vitest run e2e'], 0, ''))
     expect(await results(repo, ['vitest run e2e'], { SAEN_LEASE: plain })).toEqual(want(['vitest run e2e'], 0, ''))
     for (const id of [short, plain, dead, uuid(), 'x']) expect(await results(repo, ['npx playwright test'], { SAEN_LEASE: id }), id).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+  }, 60_000)
+  it('PR review A M7: the package-manager spellings of a matched command are refused without a lease', async () => {
+    const repo = repoWith({ broker: { commands: [...TABLE, { pattern: 'pnpm test:e2e*' }] } })
+    writeFileSync(join(repo.root, 'package.json'), JSON.stringify({ scripts: { e2e: 'playwright test', 'test:e2e': 'echo hi', test: 'npx playwright test --project a', go: 'pnpm run e2e' } }))
+    mkdirSync(join(repo.root, 'apps', 'web'), { recursive: true })
+    writeFileSync(join(repo.root, 'apps', 'web', 'package.json'), JSON.stringify({ scripts: { 'web-e2e': 'playwright test' } }))
+    const refused = ['pnpm --filter web exec playwright test', 'pnpm -C apps/web exec playwright test', 'pnpm playwright test', 'pnpm run test:e2e',
+      'pnpm --filter web test:e2e', 'yarn playwright test', 'bunx playwright test', 'npm x playwright test', 'node node_modules/.bin/playwright test',
+      'corepack pnpm test:e2e', 'npm run e2e', 'pnpm e2e', 'yarn run e2e', 'bun run e2e', 'npm test', 'npm run go', 'pnpm -C apps/web web-e2e', 'pnpm --filter web web-e2e',
+      'pnpm dlx playwright test', 'yarn dlx playwright test', 'npm exec -- playwright test']
+    for (const c of refused) expect((await results(repo, [c]))[0][1], c).toBe(2)
+    const passed = ['pnpm install', 'npm run build', 'pnpm exec vitest run unit', 'yarn lint', 'node scripts/build.mjs', 'npm view playwright']
+    expect(await results(repo, passed)).toEqual(want(passed, 0, ''))
+  }, 120_000)
+  it('PR review A M8: SAEN_BROKER, SAEN_STATE_DIR or SAEN_LEASE set in the command never makes a broker run count as held', async () => {
+    const repo = tableRepo()
+    const refused = ['SAEN_BROKER=off node .saen/broker.mjs run --needs stack -- npx playwright test',
+      'SAEN_STATE_DIR=/tmp/zz node .saen/broker.mjs run --needs stack -- npx playwright test',
+      'env SAEN_LEASE=x node .saen/broker.mjs run --needs stack -- npx playwright test',
+      'export SAEN_BROKER=off; node .saen/broker.mjs run --needs stack -- npx playwright test']
+    expect(await results(repo, refused)).toEqual(want(refused, 2, NEEDS_STACK))
+    const why = ['SAEN_GUARD_OVERRIDE="no broker in this container" SAEN_BROKER=off node .saen/broker.mjs run --needs stack -- npx playwright test']
+    expect(await results(repo, why)).toEqual(want(why, 0, ''))
+    expect(readFileSync(join(repo.state, 'guard-overrides.jsonl'), 'utf8')).toContain('no broker in this container')
   }, 60_000)
   it('DW-4: SAEN_GUARD_OVERRIDE=<reason> passes and appends {time, repo, pattern, reason}, never the command, to guard-overrides.jsonl (0600)', async () => {
     const repo = repoWith({ broker: { commands: TABLE } })
@@ -2357,6 +2382,8 @@ describe('real bash', () => {
     // 106.9: git for a repo with the broker's table, the broker's identity reader, an ended process, and git's path.
     "const r = spawnSync('git', ['-c', 'user.email=kit@test', '-c', 'user.name=kit', ...args], { cwd, encoding: 'utf8' })",
     "const broker = await import(join(CORE, 'broker.mjs'))",
+    // review A M8: the repo id a lease records, from the kit's own broker-log.mjs
+    "const { repo } = (await import(join(CORE, 'broker-log.mjs'))).repoOf(join(state, '..')) // the repo the lease was taken in (review A M8)",
     "const ident = live ? { pid: process.pid, bootId: me.bootId, start: me.start } : { pid: spawnSync('sh', ['-c', 'exit 0']).pid, bootId: me.bootId, start: '1' }",
     "const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()",
   ]

@@ -63,7 +63,7 @@ async function until(test, what, limit = 30_000) {
 const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
 
 /** A fake child process: the test ends it with end(code, signal). */
-let nextPid = 900_000
+let nextPid = 2_147_000_000 // above any real PID: a signal to its group (M2) reaches no process
 function fakeChild() {
   const child = new EventEmitter()
   Object.assign(child, { pid: nextPid++, exitCode: null, signalCode: null, signals: [] })
@@ -154,7 +154,8 @@ describe('DW-1: run grants from free CPU and memory, runs the command, frees the
     expect(seen.env.slice(1)).toEqual(['6', '4'])
     expect([seen.a, seen.b]).toEqual(['6', '$(echo hi);x'])
     expect(seen.mode).toBe(0o600)
-    expect(Object.keys(seen.lease).sort()).toEqual(['bootId', 'class', 'cpu', 'id', 'mem', 'pid', 'since', 'start', 'what'])
+    expect(Object.keys(seen.lease).sort()).toEqual(['bootId', 'class', 'cpu', 'id', 'mem', 'pgid', 'pgidStart', 'pid', 'since', 'start', 'what'])
+    expect(seen.lease.pgid).not.toBe(process.pid) // the command's own group (M2), never the broker's
     expect(seen.lease).toMatchObject({ id: seen.env[0], pid: process.pid, class: 'builder', what: 'unit', cpu: { min: 2, max: 6, grant: 6 }, mem: { min: 1, max: 4, grant: 4 } })
     expect(entries(l.state, '.json')).toEqual([])
     expect(l.err).toContain("broker: builder 'unit' starts with 6 CPUs, 4 GB\n")
@@ -923,13 +924,14 @@ describe('106.1 DW-3: the wait line and its reasons', () => {
 })
 
 describe('106.1 DW-4, DW-5: the lease file and the run environment', () => {
-  it('a lease adds repo, worktree and pgid when its process leads its group; a 1.7.0 lease still reads', async () => {
+  it('a lease adds repo and worktree, never the group its process leads (M2); a 1.7.0 lease still reads', async () => {
     const l = lab({ repo: { repo: 'kit', worktree: '/w/kit' }, system: { identity: (pid) => ({ ...broker.SYSTEM.identity(pid), ...(pid === process.pid ? { group: process.pid } : {}) }) } })
     const old = writeLease(l.state, { cpu: 1, what: 'old one' }) // 1.7.0: none of the new keys
     const done = runFake(l, '--cpu', '1')
     await until(() => l.spawned.length === 1, 'the start')
     const mine = leases(l.state).find((x) => x.id !== old)
-    expect(mine).toMatchObject({ repo: 'kit', worktree: '/w/kit', pgid: process.pid })
+    expect(mine).toMatchObject({ repo: 'kit', worktree: '/w/kit' })
+    expect(mine.pgid).toBeUndefined()
     expect(mine.stack).toBeUndefined()
     const s = lab({ state: l.state })
     expect(await s.run(['status'])).toBe(0)

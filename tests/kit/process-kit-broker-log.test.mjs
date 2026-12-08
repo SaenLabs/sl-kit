@@ -260,3 +260,31 @@ describe('DW-10: the shape of broker-log.mjs', () => {
     expect(lstatSync(state).isDirectory() && !existsSync(join(state, 'leases'))).toBe(true)
   })
 })
+
+describe('PR review A M1: a lease records `pool` when its repo sets commands.stackUp and broker-stacks.mjs is there', () => {
+  it('pool: true only with both', () => {
+    const l = lab({ system: { repo: () => ({ repo: 'r', worktree: '/w' }) } })
+    const pooled = { commands: { stackUp: 'scripts/up.sh {stack}' } }
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, pooled).pool).toBeUndefined() // no broker-stacks.mjs beside
+    writeFileSync(join(l.here, 'broker-stacks.mjs'), '')
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, pooled)).toMatchObject({ repo: 'r', pool: true })
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, { commands: {} }).pool).toBeUndefined()
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system).pool).toBeUndefined()
+  })
+})
+
+describe('PR review A M3: the repo id is the base name plus a hash of the git common folder\'s real path', () => {
+  const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1' } })
+  it('two repos both named api get two ids; a linked worktree of one gets that repo\'s id', () => {
+    const [x, y] = [join(temp(), 'api'), join(temp(), 'api')]
+    for (const dir of [x, y]) { mkdirSync(dir); git(dir, 'init', '-q'); git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x') }
+    const [a, b] = [LOG.repoOf(x), LOG.repoOf(y)]
+    expect(a.repo).toMatch(/^api-[0-9a-f]{12}$/)
+    expect(b.repo).toMatch(/^api-[0-9a-f]{12}$/)
+    expect(a.repo).not.toBe(b.repo)
+    const linked = join(temp(), 'api-wt')
+    git(x, 'worktree', 'add', '-q', linked)
+    expect(LOG.repoOf(linked)).toEqual({ repo: a.repo, worktree: linked })
+    expect(LOG.repoOf(temp())).toEqual({})
+  })
+})

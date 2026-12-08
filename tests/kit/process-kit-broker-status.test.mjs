@@ -179,3 +179,14 @@ describe('DW-10: the shape of broker-status.mjs', () => {
     expect(r.stderr).toBe('')
   })
 })
+
+describe('PR review A H2: status asks rule 6 to read only', () => {
+  it('statusOf passes readOnly: true in the snapshot it gives review', async () => {
+    const calls = []
+    const on = async (name, fn, ...args) => (calls.push([name, fn, args]), null)
+    const system = { repo: () => ({}), here: () => '/nowhere', exists: () => false, wall: () => 0, cwd: () => '/' }
+    await S.statusOf({ leases: [], queue: [], free: null, caps: { on: false } }, null, on, undefined, system).catch(() => null)
+    const review = calls.find(([name, fn]) => name === 'idle' && fn === 'review')
+    expect(review?.[2][0]).toMatchObject({ readOnly: true })
+  })
+})

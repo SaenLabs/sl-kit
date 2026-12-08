@@ -13,9 +13,14 @@
  *                  often only adds commands to check.
  *
  * BROKER COMMANDS (kit 1.8.0). With broker.commands set in the settings at HEAD, a simple command whose first words
- * match an entry's pattern (after leading assignments, wrappers such as env and timeout, and npx, pnpm exec or npm
- * exec) is refused unless it is the command of `node .saen/broker.mjs run <flags> --` whose flags hold every name the
- * entry names, the hook's SAEN_LEASE names a live lease of this user that holds them, or SAEN_GUARD_OVERRIDE=<reason>
+ * match an entry's pattern (after leading assignments, wrappers such as env and timeout, corepack, npx, bunx, pnpx,
+ * `node <x>/.bin/<program>`, and a package manager: pnpm, npm, yarn or bun with their flags and exec, x or dlx; the
+ * words `<pm> <script> ...` of `<pm> run <script>`, of npm's test and start, and of pnpm, yarn or bun `<script>`;
+ * and each such script's text in package.json, read by require-lease.mjs scriptTexts from the folder a `cd`, -C or
+ * --dir names, and the workspace's packages with a workspace flag) is refused unless it is the command of
+ * `node .saen/broker.mjs run <flags> --` whose flags hold every name the entry names (never when the command sets
+ * SAEN_BROKER, SAEN_STATE_DIR or SAEN_LEASE anywhere: then only an override passes), the hook's SAEN_LEASE names a
+ * live lease of this user that holds them (require-lease.mjs leaseHolds), or SAEN_GUARD_OVERRIDE=<reason>
  * (the command's leading assignment, else the hook's) is good and logged. The refusal is one fixed line built from the
  * entry, never from the command. The settings, the lease and the log are read by the kit's require-lease.mjs beside
  * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
@@ -24,7 +29,9 @@
  *
  * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` (matched as a broker pattern is,
  * after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is refused, exit 2,
- * when the current branch is an epic integration branch (`feature/epic-*`) and `release-report.mjs check` for that
+ * when the branch it is for (its --head or -H, else the branch of the folder a `cd` before it names, else the current
+ * one) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by default) and
+ * `release-report.mjs check` for that
  * epic fails: the check's lines, then `command-guard: the epic PR waits for the release report and the owner's
  * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
  * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
@@ -1134,7 +1141,16 @@ async function brokerHelper() {
   }
 }
 
-const LAUNCHERS = [['npx'], ['pnpm', 'exec'], ['npm', 'exec']]
+const LAUNCHERS = [['npx'], ['bunx'], ['pnpx']] // a program follows (after npx's flags); package managers: packageManager
+const PMS = new Set(['pnpm', 'npm', 'yarn', 'bun'])
+const PM_BIN = new Set(['exec', 'x', 'dlx']) // a program follows
+const PM_RUN = new Set(['run', 'run-script']) // a package.json script follows
+const NPM_SCRIPTS = { test: 'test', t: 'test', start: 'start', stop: 'stop', restart: 'restart' } // npm's own script verbs
+const PM_VALUE = /^(-C|--dir|--prefix|--cwd|-F|--filter|--filter-prod|-w|--workspace)$/ // a flag whose value is the next word
+const PM_DIR = /^(-C|--dir|--prefix|--cwd)(=|$)/
+const PM_WIDE = /^(-F|--filter|--filter-prod|-w|--workspace|-r|--recursive|--workspaces|-ws)(=|$)/ // other packages' scripts
+const SCRIPT_DEPTH = 4 // a script that runs a script ...
+const BROKER_ENV = /(?:^|[^a-z0-9_])(saen_broker|saen_state_dir|saen_lease)\+?=/ // on plain() text, lower case // set in the command: no run counts as held (M8)
 /** The flags of a wrapper or launcher that take the next word as their value. */
 const VALUE_FLAGS = {
   env: /^(-u|-C|--unset|--chdir)$/, sudo: /^-[ugCDhprtU]$/, doas: /^-[uC]$/, timeout: /^(-s|-k|--signal|--kill-after)$/, nice: /^-n$/,
@@ -1143,8 +1159,38 @@ const VALUE_FLAGS = {
 const ENV_TEXT = /^(-[^-uCaPLU]*S|--s)/ // env -S: its text can't be read (as checkEnv)
 const BROKER_SCRIPTS = new Set(['.saen/broker.mjs', './.saen/broker.mjs'])
 
-/** Where a pattern may start: after assignments, each wrapper or launcher (and its flags), and at each of those. */
-function brokerStarts(words) {
+/**
+ * A package manager at `at` (M7): skips its flags (noting -C/--dir and the workspace flags); `exec`, `x` and `dlx`
+ * give the program after them; `run <script>` (and npm's test, start, stop, restart; pnpm, yarn and bun's `<script or
+ * program>`) adds the script to found.scripts and the words `<pm> <script> ...` to found.views. Returns where a program
+ * starts, or -1.
+ */
+function packageManager(words, at, name, found) {
+  const pm = at
+  const where = { dir: null, wide: false }
+  for (at += 1; at < words.length && words[at].value.startsWith('-') && words[at].value !== '--'; at++) {
+    const flag = words[at].value
+    if (PM_DIR.test(flag)) where.dir = flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : isLiteral(words[at + 1]) ? words[at + 1].value : null
+    if (PM_WIDE.test(flag)) where.wide = true
+    if (PM_VALUE.test(flag)) at++
+  }
+  if (words[at]?.value === '--') at++
+  const verb = words[at]
+  if (!isLiteral(verb)) return -1
+  const script = (k, scriptName) => {
+    if (isLiteral(words[k]) || scriptName) found.scripts.push({ name: scriptName ?? words[k].value, ...where })
+    found.views.push([words[pm], ...words.slice(k)])
+  }
+  if (PM_BIN.has(verb.value)) return at + 1
+  if (PM_RUN.has(verb.value)) return script(at + 1), -1
+  if (name === 'npm') return Object.hasOwn(NPM_SCRIPTS, verb.value) && script(at, NPM_SCRIPTS[verb.value]), -1
+  script(at)
+  return at // pnpm, yarn and bun run a script or, without one, the program of that name
+}
+
+/** Where a pattern may start: after assignments, each wrapper or launcher (and its flags), and at each of those;
+ * found.views and found.scripts get what a package manager runs (packageManager). */
+function brokerStarts(words, found = { views: [], scripts: [] }) {
   const starts = []
   let at = 0
   for (;;) {
@@ -1152,6 +1198,14 @@ function brokerStarts(words) {
     if (at >= words.length) return starts
     starts.push(at)
     const name = programName(words[at])
+    if (PMS.has(name)) {
+      at = packageManager(words, at, name, found)
+      if (at < 0 || at >= words.length) return starts
+      if (words[at].value.startsWith('-')) for (; at < words.length && words[at].value.startsWith('-') && words[at].value !== '--'; at++) if (VALUE_FLAGS.npx.test(words[at].value)) at++
+      if (words[at]?.value === '--') at++
+      continue
+    }
+    if ((name === 'node' && /\/\.bin\/[^/]+$/.test(words[at + 1]?.value ?? '')) || name === 'corepack') { at++; continue } // node_modules/.bin/<x>; corepack pnpm
     const launcher = LAUNCHERS.find((l) => l.every((w, n) => words[at + n]?.value === w))
     if (!WRAPPERS.has(name) && !launcher) return starts
     at += launcher ? launcher.length : 1
@@ -1211,6 +1265,8 @@ function brokerList(list, held, scan) {
   if (scan.budget.work > MAX_WORK) refuse('unreadable')
   for (const cmd of cmds) {
     for (const w of [...cmd.words, ...cmd.redirects.map((r) => r.target)]) for (const n of w.nested) brokerList(n, null, scan)
+    // `cd <folder>` moves where the next commands run (B-M8: the epic PR's branch; M7: package.json)
+    if (cmd.words[0]?.value === 'cd' && isLiteral(cmd.words[1]) && cmd.words.length === 2) scan.cwd = cmd.words[1].value.startsWith('/') ? cmd.words[1].value : `${scan.cwd}/${cmd.words[1].value}`
     brokerCommand(cmd.words, cmd.redirects, held, scan)
   }
 }
@@ -1219,14 +1275,22 @@ function brokerText(text, held, scan) {
   if (text.includes(OUT)) refuse('shell') // as 1.7.0 beside a trigger: the command holds a pattern's first word
   if (scan.holds(text)) brokerList(new Reader(text, 1, scan.budget).list(), held, scan)
 }
-function brokerCommand(words, redirects, held, scan, outer) {
+function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   let from = 0
-  for (const at of brokerStarts(words)) {
+  const pm = { views: [], scripts: [] }
+  const seen = new Set()
+  const match = (list, at, override) => {
+    for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd })
+  }
+  for (const at of brokerStarts(words, pm)) {
     const override = overrideBefore(words, at) ?? outer
     const run = brokerRun(words, at)
-    // The command of a run is checked as a command of its own, inside what the run holds.
-    if (run !== null) return brokerCommand(words.slice(run.inner), redirects, run.held, scan, override)
-    for (const entry of scan.table) if (startsWithPattern(words, at, entry.words)) scan.found.push({ entry, held, override })
+    // The command of a run is checked as a command of its own, inside what the run holds (never when the command sets
+    // the broker's own variables: M8).
+    if (run !== null) return brokerCommand(words.slice(run.inner), redirects, scan.brokerEnv ? null : run.held, scan, override)
+    match(words, at, override)
+    for (const view of pm.views.splice(0)) match(view, 0, override)
+    for (const one of pm.scripts.splice(0)) scan.scripts.push({ ...one, cwd: scan.cwd, held, override })
     from = at
   }
   const shellText = new Set()
@@ -1242,16 +1306,32 @@ function brokerCommand(words, redirects, held, scan, outer) {
   }
 }
 
+const PM_WORDS = /(?:^|[^a-z0-9_.-])(pnpm|npm|yarn|bunx?|pnpx|npx|corepack|node)(?:$|[^a-z0-9_.-])/ // may run a script or a .bin (M7)
+/** The package.json scripts a scan found, read through require-lease.mjs and checked as shell text, SCRIPT_DEPTH deep. */
+async function brokerScripts(scan, helper) {
+  for (let depth = 0; depth < SCRIPT_DEPTH && scan.scripts.length > 0; depth++) {
+    for (const one of scan.scripts.splice(0)) {
+      for (const body of await helper.scriptTexts(one.name, one.dir === null ? one.cwd : one.dir.startsWith('/') ? one.dir : `${one.cwd}/${one.dir}`, one.wide)) {
+        ;[scan.cwd, scan.outer] = [one.cwd, one.override]
+        brokerText(body, one.held, scan)
+      }
+    }
+  }
+  scan.outer = undefined
+}
+
 /** The broker part of the check. See the top of this file. */
 async function checkBroker(command) {
   const helper = await brokerHelper()
   if (helper === null) return
   const texts = [plain(command), plain(withoutSubstitutions(command))]
-  const holds = (word) => texts.some((t) => t.includes(word))
+  const viaPm = texts.some((t) => PM_WORDS.test(t)) && typeof helper.scriptTexts === 'function'
+  const holds = (word) => viaPm || texts.some((t) => t.includes(word))
   const table = await helper.brokerTable(holds)
   if (table === null) return
-  const scan = { table, found: [], budget: { work: 0 }, holds: (text) => table.some((e) => plain(text).includes(e.words[0].replace(/\*$/, '').toLowerCase())) }
+  const scan = { table, found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, brokerEnv: texts.some((t) => BROKER_ENV.test(t)), holds: (text) => PM_WORDS.test(plain(text)) || table.some((e) => plain(text).includes(e.words[0].replace(/\*$/, '').toLowerCase())) }
   brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
+  if (viaPm) await brokerScripts(scan, helper)
   const overrides = []
   for (const { entry, held, override } of scan.found) {
     if (holdsAll(held, entry.names) || (await helper.leaseHolds(entry.names))) continue
@@ -1286,12 +1366,20 @@ const EPIC_PR_WAITS = "the epic PR waits for the release report and the owner's 
 async function checkEpicPr(command) {
   const holds = (text) => [plain(text), plain(withoutSubstitutions(text))].some((t) => EPIC_PR.every((word) => t.includes(word)))
   if (!holds(command)) return
-  const scan = { table: [{ words: EPIC_PR }], found: [], budget: { work: 0 }, holds }
+  const scan = { table: [{ words: EPIC_PR }], found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, holds }
   brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
   if (scan.found.length === 0) return
   const report = await releaseHelper()
   if (report === null || typeof report.prGate !== 'function') return
-  const gate = await report.prGate()
+  // the branch the PR is for (review B M8): its --head (-H), else that of the folder it runs in (a `cd` before it)
+  const headOf = (words) => {
+    const at = words.findIndex((w) => /^(--head|-H)(=|$)/.test(w.value))
+    if (at < 0) return undefined
+    const word = words[at].value.includes('=') ? { ...words[at], value: words[at].value.slice(words[at].value.indexOf('=') + 1) } : words[at + 1]
+    return isLiteral(word) ? word.value : ''
+  }
+  let gate = { refused: false }
+  for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: headOf(one.words) })
   if (!gate.refused) return
   const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
   const helper = await brokerHelper()
