@@ -7,10 +7,16 @@
 //
 //   node .saen/affected-tests.mjs [--base <commit>] [<path> ...]
 //
-// Exit codes: 0 the list was printed (also when it is empty); 1 git could not list the files or the diff (nothing on
-// stdout); 2 bad arguments, neither paths nor --base, a path outside the repo (after following links), a path that is
-// neither on disk nor known to git, a bad --base, a path with a control character, a test path that cannot be printed
-// on one line, or the script was not started from its file but as a folder, through stdin or with -e.
+// Exit codes: 0 the list was printed (also when it is empty, if no changed file is a code file); 1 git could not list
+// the files or the diff (nothing on stdout), or the list is empty although a changed file is a code file (the empty
+// list and its summary are printed; stderr adds `affected-tests: 0 tests for <m> changed files, <k> of them code;
+// nothing would run`); 2 bad arguments, neither paths nor --base, a path outside the repo (after following links), a
+// path that is neither on disk nor known to git, a bad --base, a path with a control character, a test path that
+// cannot be printed on one line, or the script was not started from its file but as a folder, through stdin or with -e.
+//
+// CODE FILES. A changed file is a code file when its extension (letter case ignored) is one of js mjs cjs jsx ts tsx
+// mts cts py go rb rs java kt swift php sql sh bash; a deleted one counts. Markdown, JSON, YAML, CSS, text and any
+// other data file is not code: an empty list for those alone stays exit 0.
 //
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; git runs in its top folder with SAFE_GIT,
 // gitEnv, GIT_ALLOW_PROTOCOL=none and no shell (spawnSync with an argument list).
@@ -94,6 +100,8 @@ const NAMES_ONLY = ['sh', 'bash', 'py']
 // The TypeScript source an emitted-file specifier names when the emitted file is not there (`./x.js` is `./x.ts`).
 const TS_SOURCE = { js: ['ts', 'tsx'], jsx: ['tsx'], mjs: ['mts'], cjs: ['cts'] }
 const NOT_FOLLOWED = new Set(['py', 'go', 'rb', 'rs', 'java', 'kt', 'swift', 'php', 'sql', 'sh', 'bash'])
+// CODE FILES in the header: the extensions above, followed or not
+const CODE = new Set([...JS, ...NOT_FOLLOWED])
 const TEST_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.(?:test|spec)\\.(?:${JS.join('|')})|test_[^/]*\\.py|[^/]+_test\\.py)$`)
 // import … from '…', export … from '…', import '…', import('…'), require('…')
 const IMPORT = /\b(?:from|import|require)\s*(?:\(\s*)?(['"`])([^'"`\n]{1,1024})\1/g
@@ -746,6 +754,11 @@ function run(system, asked) {
   if (bad !== undefined) throw new BadArguments(`a test path holds a control character, so it cannot be listed: ${escapeText(bad)}`)
   system.out(list.map((p) => `${p}\n`).join(''))
   system.out(`${NAME}: ${list.length} tests for ${changed.size} changed files (${placed} placed by their group, ${unreached} reached by no test)\n`)
+  const code = [...changed].filter((c) => CODE.has(ext(c))).length
+  if (list.length === 0 && code > 0) {
+    err(`${NAME}: 0 tests for ${changed.size} changed files, ${code} of them code; nothing would run\n`)
+    return 1
+  }
   return 0
 }
 
