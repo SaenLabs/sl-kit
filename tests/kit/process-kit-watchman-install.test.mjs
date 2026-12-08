@@ -59,13 +59,14 @@ function nodeFolder(parent = temp('kit-watchman-node-')) {
 }
 
 /** A test system. `answers` maps a program to (args) => { code, text }; every call is kept in `calls`. */
-function lab({ platform = 'linux', systemd = true, linger = 'yes', active = 'active', notifier = true, notifyCode = 0, here = saenFolder(), state = temp('kit-watchman-state-'), node = null, repo = 'repo-a' } = {}) {
+function lab({ platform = 'linux', systemd = true, linger = 'yes', active = 'active', enabled = 'enabled', notifier = true, notifyCode = 0, here = saenFolder(), state = temp('kit-watchman-state-'), node = null, repo = 'repo-a' } = {}) {
   const l = { home: temp('kit-watchman-home-'), state, here, out: [], err: [], calls: [], now: T0 }
   l.node = node ?? nodeFolder()
   const answer = (file, args) => {
     if (file === 'systemctl') {
       if (args[1] === 'show-environment') return { code: systemd ? 0 : 1, text: systemd ? 'PATH=/usr/bin\n' : 'Failed to connect to bus' }
       if (args[1] === 'is-active') return { code: active === 'active' ? 0 : 3, text: `${active}\n` }
+      if (args[1] === 'is-enabled') return { code: enabled === 'enabled' ? 0 : 1, text: `${enabled}\n` }
       return { code: 0, text: '' }
     }
     if (file === 'loginctl') return linger === null ? { code: 1, text: '' } : { code: 0, text: `Linger=${linger}\n` }
@@ -80,6 +81,8 @@ function lab({ platform = 'linux', systemd = true, linger = 'yes', active = 'act
     home: () => l.home,
     stateDir: () => l.state,
     here: () => l.here,
+    headFile: (dir, name) => { try { return readFileSync(join(dir, name)) } catch { return null } }, // HEAD is the folder here
+    top: () => '/work/repo-a',
     execPath: () => join(l.node, 'node'),
     repo: () => repo,
     now: () => l.now,
@@ -140,7 +143,7 @@ describe('DW-3: install on Linux', () => {
     expect(JSON.parse(readFileSync(join(copy, 'settings.json'), 'utf8'))).toEqual(ON)
     for (const file of readdirSync(copy)) expect(statSync(join(copy, file)).mode & 0o777, file).toBe(0o600)
     for (const file of W.COPIES) expect(readFileSync(join(copy, file)).equals(readFileSync(join(l.here, file))), file).toBe(true)
-    expect(JSON.parse(readFileSync(join(copy, 'timer.json'), 'utf8'))).toEqual({ kitVersion: '1.8.0', everyMin: 10, nodeDir: l.node, installedAt: new Date(T0).toISOString() })
+    expect(JSON.parse(readFileSync(join(copy, 'timer.json'), 'utf8'))).toEqual({ kitVersion: '1.8.0', everyMin: 10, nodeDir: l.node, installedAt: new Date(T0).toISOString(), repo: '/work/repo-a' })
     expect(unitText(l, 'service')).toBe(
       [
         MARK,
@@ -149,6 +152,7 @@ describe('DW-3: install on Linux', () => {
         '',
         '[Service]',
         'Type=oneshot',
+        'KillMode=process',
         `Environment="PATH=${l.node}:/usr/local/bin:/usr/bin:/bin"`,
         `Environment="SAEN_STATE_DIR=${l.state}"`,
         `WorkingDirectory=${copy}`,
@@ -188,7 +192,7 @@ describe('DW-3: install on Linux', () => {
     l.out.length = 0
     expect(W.install(ON, l.system)).toBe(0)
     expect(l.out).toEqual(['watchman: the timer is installed already (kit 1.8.0, every 10 min); nothing to do'])
-    expect(l.calls).toEqual(['systemctl --user show-environment', 'loginctl show-user tester --property=Linger'])
+    expect(l.calls).toEqual(['systemctl --user show-environment', 'systemctl --user is-enabled saen-watchman.timer', 'systemctl --user is-active saen-watchman.timer', 'loginctl show-user tester --property=Linger'])
     expect(unitText(l, 'service')).toBe(before)
   })
 
@@ -284,7 +288,7 @@ describe('DW-3: install on Linux', () => {
     const l = lab()
     rmSync(join(l.here, 'broker-log.mjs'))
     expect(W.install(ON, l.system)).toBe(1)
-    expect(l.err).toEqual(['watchman: .saen/broker-log.mjs is missing; nothing installed'])
+    expect(l.err).toEqual(['watchman: .saen/broker-log.mjs is missing at HEAD; nothing installed'])
     const m = lab()
     writeFileSync(join(m.here, 'process-kit.lock.json'), '{"kitVersion":"../x"}')
     expect(W.install(ON, m.system)).toBe(3)
@@ -313,6 +317,8 @@ describe('DW-3: install on Linux', () => {
       if (modules) for (const name of modules.match(/[a-z]+/g)) walk(`broker-${name}.mjs`)
       // watchman.mjs loads its broker modules by name from a [key, 'file.mjs'] table (system.module(file))
       for (const m of text.matchAll(/\['[a-z]+', '([\w.-]+\.mjs)'\]/g)) walk(m[1])
+      // process-kit-check.mjs starts the quality-floor.mjs beside itself (OWN_FLOOR)
+      for (const m of text.matchAll(/^const OWN_FLOOR = join\(dirname\(fileURLToPath\(import\.meta\.url\)\), '([\w.-]+\.mjs)'\)/gm)) walk(m[1])
     }
     for (const root of roots) walk(root)
     expect(seen.has('broker-psi.mjs') && seen.has('broker-watch.mjs') && seen.has('run-ledger.mjs')).toBe(true)
@@ -625,4 +631,86 @@ describe('R54 D1 and D3: node .saen/watchman.mjs install | status | ack | uninst
     expect(last.ackedAt.slice(0, 4)).toBe(String(new Date().getUTCFullYear()))
     expect(Date.parse(last.ackedAt)).toBeGreaterThanOrEqual(started - 1000)
   }, 120_000)
+})
+
+describe('PR review B: install, escalate and the unit', () => {
+  const notifications = (l) => l.calls.filter((c) => c.startsWith('/fake/bin/notify-send'))
+
+  it('PR-B M3: install copies each file as HEAD has it, never the work tree; a file not at HEAD is refused', () => {
+    const repo = temp('kit-watchman-head-')
+    const here = join(repo, '.saen')
+    mkdirSync(here)
+    for (const file of W.COPIES) copyFileSync(join(CORE, file), join(here, file))
+    writeFileSync(join(here, 'process-kit.lock.json'), JSON.stringify({ kitVersion: '1.8.0' }))
+    const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_'))) })
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    expect(git('commit', '-q', '-m', 'init').status).toBe(0)
+    writeFileSync(join(here, 'broker-idle.mjs'), '// a branch edit, not committed\n')
+    const l = lab({ here })
+    l.system.headFile = W.SYSTEM.headFile
+    expect(W.install(ON, l.system)).toBe(0)
+    const copy = join(l.state, 'watchman', '1.8.0')
+    expect(readFileSync(join(copy, 'broker-idle.mjs')).equals(readFileSync(join(CORE, 'broker-idle.mjs')))).toBe(true)
+    git('rm', '-q', '--cached', '.saen/broker-psi.mjs')
+    expect(git('commit', '-q', '-m', 'drop').status).toBe(0)
+    const m = lab({ here })
+    m.system.headFile = W.SYSTEM.headFile
+    expect(W.install(ON, m.system)).toBe(1)
+    expect(m.err).toEqual(['watchman: .saen/broker-psi.mjs is missing at HEAD; nothing installed'])
+  })
+
+  it.each([['disabled', { enabled: 'disabled' }], ['failed', { active: 'failed' }]])('PR-B M7: the same install again with the timer %s: enabled again, exit 0', (_, options) => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    const off = lab({ ...options, here: l.here, state: l.state, node: l.node })
+    off.home = l.home
+    off.system.home = () => l.home
+    expect(W.install(ON, off.system)).toBe(0)
+    expect(off.calls).toContain('systemctl --user enable --now saen-watchman.timer')
+    expect(off.out[0]).toBe('watchman: the timer was installed but not on; enabled it again')
+  })
+
+  it('PR-B M7: the same install with the timer on: nothing to do, only the state is read', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    l.calls.length = 0
+    l.out.length = 0
+    expect(W.install(ON, l.system)).toBe(0)
+    expect(l.out).toEqual(['watchman: the timer is installed already (kit 1.8.0, every 10 min); nothing to do'])
+    expect(l.calls.filter((c) => /daemon-reload|enable --now/.test(c))).toEqual([])
+  })
+
+  it('PR-B M5: an incident that closes and opens again is notified again', () => {
+    const l = lab()
+    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 40) }, 'machine')
+    W.escalate(undefined, l.system)
+    expect(notifications(l)).toHaveLength(1)
+    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 5), state: 'done' }, 'machine')
+    W.escalate(undefined, l.system)
+    expect(JSON.parse(readFileSync(join(l.state, 'watchman', 'notified.json'), 'utf8'))).toEqual({ sent: [] })
+    l.now += 24 * 60 * MIN
+    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 40) }, 'machine')
+    W.escalate(undefined, l.system)
+    expect(notifications(l)).toHaveLength(2)
+  })
+
+  it('PR-B M10: the service has KillMode=process, so a stack a pass starts outlives the pass', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    expect(unitText(l, 'service').split('\n')).toContain('KillMode=process')
+  })
+
+  it('PR-B M2: timer.json records the installing repo', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    const record = join(l.state, 'watchman', '1.8.0', 'timer.json')
+    expect(JSON.parse(readFileSync(record, 'utf8')).repo).toBe('/work/repo-a')
+    const { repo, ...older } = JSON.parse(readFileSync(record, 'utf8')) // a copy installed before timer.json named its repo
+    writeFileSync(record, JSON.stringify(older))
+    l.out.length = 0
+    expect(W.install(ON, l.system)).toBe(0)
+    expect(l.out[0]).toMatch(/^watchman: installed: /)
+    expect(JSON.parse(readFileSync(record, 'utf8')).repo).toBe(repo)
+  })
 })

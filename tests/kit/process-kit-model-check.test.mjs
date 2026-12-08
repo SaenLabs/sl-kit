@@ -173,11 +173,15 @@ describe('DW-5: exit 1 only for fable outside its stages, or no log', () => {
     expect(r.findings).toEqual([`model-check: line-3 ran build on fable: ${FABLE_LINE}`])
   })
 
-  it('a line on fable with stage null is stage unknown, counted, exit 0', async () => {
+  it('PR-B M9: a line on fable with stage null is stage unknown, counted, and fails (exit 1); on another tier it passes', async () => {
     const r = await check(`${hook({ agentId: 'n1', stage: null, model: 'claude-fable-x' })}\n${hook({ agentId: 'n2', stage: null })}\n`)
-    expect(r.code).toBe(0)
-    expect(r.lines[0]).toContain('2 stage unknown, 0 on fable outside its stages')
+    expect(r.code).toBe(1)
+    expect(r.lines[0]).toContain('2 stage unknown, 1 on fable outside its stages')
     expect(r.findings).toEqual(['model-check: n1 - on fable: stage unknown', 'model-check: n2 - on sonnet: stage unknown'])
+    const main = await check(`${hook({ agentId: 'm1', agentType: 'main', stage: null, model: 'claude-fable-x' })}\n`)
+    expect(main.code).toBe(1)
+    const other = await check(`${hook({ agentId: 'n2', stage: null })}\n`)
+    expect([other.code, other.lines[0]]).toEqual([0, 'model-check: 1 lines read, 0 skipped, 1 findings, 1 stage unknown, 0 on fable outside its stages'])
   })
 
   it('the failing lines come first, before the other findings', async () => {

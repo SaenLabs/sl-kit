@@ -7,16 +7,18 @@
  * transcript fixtures. No container, no real timer, no real signal. KIT_WATCHMAN_SCRIPT can name another copy.
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { cleanup, makeRepo, sync } from '../fixtures/cli/helpers.mjs'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_WATCHMAN_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'watchman.mjs')
 const RULES = join(REPO, 'kit', 'core', '.saen', 'watchman-rules.mjs')
 const INSTALL = join(REPO, 'kit', 'core', '.saen', 'watchman-install.mjs')
+const CHECKS = join(REPO, 'kit', 'core', '.saen', 'watchman-checks.mjs')
 const CORE = join(REPO, 'kit', 'core', '.saen')
 const FIX = join(REPO, 'tests', 'fixtures', 'kit', 'watchman')
 const NOW = Date.parse('2026-12-08T10:00:00Z')
@@ -28,7 +30,7 @@ const L2 = '22222222-2222-4222-8222-222222222222'
 const W1 = '33333333-3333-4333-8333-333333333333'
 
 const scratch = []
-afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
+afterAll(() => { cleanup(); for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
 function temp(prefix) {
   const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   if (!d.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('refused: not a temporary folder')
@@ -45,13 +47,13 @@ const lease = (id, extra = {}) => ({ id, pid: 900, bootId: 'boot', start: 's900'
 function world(o = {}) {
   const state = temp('kit-watchman-state-')
   const home = temp('kit-watchman-home-')
-  const w = { state, home, out: [], err: [], calls: [], unlinks: [], git: [], node: [], tails: [], live: new Set([ME, 900, ...(o.live ?? [])]), now: o.now ?? NOW }
+  const w = { state, home, out: [], err: [], calls: [], unlinks: [], git: [], node: [], nodeAt: [], tails: [], live: new Set([ME, 900, ...(o.live ?? [])]), now: o.now ?? NOW }
   const settings = { watchman: { enabled: true, fix: o.fix ?? 'kit-owned' }, broker: {}, commands: {}, ...(o.settings ?? {}) }
   const snap = { leases: o.leases ?? [], queue: o.queue ?? [], free: { cpu: 0, mem: 0 }, caps: { on: o.capsOn === true } }
   const mods = {
     'broker.mjs': { snapshot: () => snap },
     'broker-log.mjs': { log: () => {}, history: () => o.events ?? [], expected: (what) => o.expected?.[what] ?? null, givebacks: () => {} },
-    'broker-idle.mjs': { review: () => o.review ?? [], stop: async (l) => (w.calls.push(['stop', l.id]), o.stopResult ?? { stopped: true }) },
+    'broker-idle.mjs': { review: (snap, s) => (o.reviewOf ? o.reviewOf(snap, s) : o.review ?? []), stop: async (l) => (w.calls.push(['stop', l.id]), o.stopResult ?? { stopped: true }) },
     'broker-stacks.mjs': { sweep: async () => (w.calls.push(['sweep']), o.sweep ?? []), list: () => o.pool ?? [] },
     'broker-psi.mjs': { pressure: () => o.psi ?? { avg10: 0, ok: true } },
     'broker-caps.mjs': { rebalance: () => (w.calls.push(['rebalance']), o.rebalance ?? []), settle: () => {} },
@@ -74,7 +76,7 @@ function world(o = {}) {
       const text = o.files?.[top]?.[args[2].slice('HEAD:'.length)]
       return text === undefined ? { ok: false, text: '' } : { ok: true, text }
     },
-    node: (script, args, cwd) => (w.node.push([script, ...args]), { status: o.nodeStatus?.[script.split('/').pop()] ?? 0 }),
+    node: (script, args, cwd) => (w.node.push([script, ...args]), w.nodeAt.push(cwd), { status: o.nodeStatus?.[script.split('/').pop()] ?? 0 }),
     module: (name) => (w.calls.push(['module', name]), Promise.resolve(mods[name] ?? null)),
     memory: () => ({ total: 64 * GIB, available: (o.availableGb ?? 4) * GIB }),
     disk: () => o.disk ?? { free: 500 * GIB, total: 1000 * GIB },
@@ -209,17 +211,26 @@ describe('DW-3 the checks', () => {
     await w.run('pass')
     expect(w.rules('machine')).toEqual([['memory-pressure', 'owner', 'open'], ['disk-low', 'owner', 'open']])
   })
-  it('a leftover browser older than 10 minutes in no lease: a report only, never a signal (break-it: a desktop browser)', async () => {
+  it('PR-B M6: leftover-browser flags only this user\'s browsers whose SAEN_LEASE names no live lease, as one machine incident with a count', async () => {
+    const uid = process.getuid()
     const processes = [
-      { pid: 5001, name: 'firefox', ageS: 7200, pgid: 5001, cgroup: '0::/user.slice/app.slice/app-firefox.scope', ancestors: [1200] },
-      { pid: 5002, name: 'chrome', ageS: 7200, pgid: 900, cgroup: '', ancestors: [] }, // in L1's group
-      { pid: 5003, name: 'headless_shell', ageS: 120, pgid: 5003, cgroup: '', ancestors: [] }, // young
-      { pid: 5004, name: 'chromium', ageS: 900, pgid: 5004, cgroup: `0::/x/saen-${L1}.scope`, ancestors: [] }, // in L1's scope
+      { pid: 5001, name: 'firefox', ageS: 7200, uid, lease: null }, // the owner's desktop browser
+      { pid: 5005, name: 'chrome_crashpad', ageS: 60_000, uid, lease: null }, // a desktop app's helper
+      { pid: 5002, name: 'chrome', ageS: 7200, uid, lease: L1 }, // in a live lease
+      { pid: 5003, name: 'headless_shell', ageS: 120, uid, lease: L2 }, // young
+      { pid: 5006, name: 'chrome', ageS: 7200, uid: uid + 1, lease: L2 }, // another user's
+      { pid: 5007, name: 'chromium', ageS: 900, uid, lease: L2 }, // its lease ended
+      { pid: 5008, name: 'headless_shell', ageS: 900, uid, lease: L2 },
     ]
     const w = world({ leases: [lease(L1, { pgid: 900 })], processes })
     await w.run('pass')
-    expect(w.incidents('machine').map((l) => [l.rule, l.subject])).toEqual([['leftover-browser', 'pid 5001']])
+    const lines = w.incidents('machine')
+    expect(lines.map((l) => [l.rule, l.level, l.state])).toEqual([['leftover-browser', 'lead', 'open']])
+    expect(lines[0].action).toBe('2 browser processes of ended leases, over 10 min old')
     expect(w.calls.some((c) => c[0] === 'stop')).toBe(false)
+    const desktop = world({ processes: processes.slice(0, 2) })
+    await desktop.run('pass')
+    expect(desktop.incidents('machine')).toEqual([])
   })
   it('a silent agent transcript of a known repo is found; a repo outside the lease history is never opened (R24)', async () => {
     const w = world({ leases: [lease(L1, { worktree: '/work/app' })] })
@@ -274,7 +285,7 @@ describe('DW-4 the daily drift', () => {
       ['drift-kit-check', 'lead', 'process-kit-check'], ['drift-commands-empty', 'lead', 'broker.commands'],
       ['drift-command-missing', 'lead', 'commands.verifyCommit'], ['drift-command-missing', 'lead', 'commands.lint'], ['doctor-failed', 'lead', 'stack 4'],
     ])
-    expect(w.node.find((n) => n[0].endsWith('stack-doctor.mjs'))).toEqual([`${TOP}/.saen/stack-doctor.mjs`, '--stack', '4'])
+    expect(w.node.find((n) => n[0].endsWith('stack-doctor.mjs'))).toEqual(['/nowhere/copy/stack-doctor.mjs', '--stack', '4'])
   })
   it('a kit version behind the newest seen on this machine is a lead incident', async () => {
     const w = world({ leases: [lease(L1, { worktree: TOP }), lease(L2, { repo: 'b', worktree: '/work/b' })], folders: [TOP, '/work/b'],
@@ -403,7 +414,7 @@ describe('DW-8 the never list', () => {
     expect(() => W.SYSTEM.git(REPO, ['push'])).toThrow()
   })
   it('the source starts no claude process and chooses no process by its name for a signal', () => {
-    for (const file of [SCRIPT, RULES]) {
+    for (const file of [SCRIPT, RULES, CHECKS]) {
       const text = readFileSync(file, 'utf8')
       expect(text).not.toMatch(/\b(pkill|killall)\b/)
       expect(text).not.toMatch(/(spawn|spawnSync|exec|execFile|execSync|fork|start)\(\s*['"`]claude/)
@@ -414,7 +425,7 @@ describe('DW-8 the never list', () => {
 })
 
 describe('DW-9 size', () => {
-  for (const file of [SCRIPT, RULES]) {
+  for (const file of [SCRIPT, RULES, CHECKS, INSTALL]) {
     it(`${file.split(sep).pop()} is at most 500 lines and 40,960 bytes`, () => {
       const text = readFileSync(file)
       expect(text.length).toBeLessThanOrEqual(40_960)
@@ -509,5 +520,107 @@ describe('R54 D3: a pass escalates by the wall clock', () => {
     expect(await w.run('pass')).toBe(0)
     expect(w.err.join('')).toBe('')
     expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open'], ['owner', 'open']])
+  })
+})
+
+describe('PR review B: the watchman', () => {
+  const TOP = '/work/app'
+  const head = (extra = {}) => ({ '.saen/process.json': JSON.stringify({ layers: ['core', 'guard'] }), '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.8.0' }), '.saen/process-kit-check.mjs': '//', ...extra })
+  const on = (over = {}) => ({ watchman: { enabled: true }, broker: { commands: [{ pattern: 'x' }] }, commands: { stackDoctor: 'x' }, ...over })
+  const env = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_') && !n.startsWith('SAEN_'))), SAEN_STATE_DIR: temp('kit-watchman-prb-state-') })
+
+  it('PR-B H1: the drift check runs the watchman\'s own copies, in the repo\'s folder, never a script of the repo', async () => {
+    const w = world({ here: '/copy/1.8.0', leases: [lease(L1, { worktree: TOP })], folders: [TOP], files: { [TOP]: head() }, repoSettings: { [TOP]: on() }, pool: [{ stack: 4, repo: 'app', state: 'free', idleMin: 3 }] })
+    await w.run('pass')
+    expect(w.node).toEqual([['/copy/1.8.0/process-kit-check.mjs'], ['/copy/1.8.0/stack-doctor.mjs', '--stack', '4']])
+    expect(w.nodeAt).toEqual([TOP, TOP])
+    expect(['process-kit-check.mjs', 'quality-floor.mjs', 'stack-doctor.mjs'].filter((f) => !I.COPIES.includes(f))).toEqual([])
+  })
+
+  it('PR-B H1: --dry-run executes nothing', async () => {
+    const w = world({ leases: [lease(L1, { worktree: TOP })], folders: [TOP], files: { [TOP]: head() }, repoSettings: { [TOP]: on() }, pool: [{ stack: 4, repo: 'app', state: 'free', idleMin: 3 }] })
+    expect(await w.run('pass', '--dry-run')).toBe(0)
+    expect(w.node).toEqual([])
+  })
+
+  it('PR-B H1: the installed copy run as the timer runs it never runs an edited work-tree script of a known repo (--dry-run)', () => {
+    const repo = makeRepo(['core'], (c) => { c.watchman = { enabled: true } })
+    const synced = sync(repo, [], join(REPO, 'kit'))
+    if (synced.code !== 0) throw new Error(synced.text)
+    const e = env()
+    const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, env: e, encoding: 'utf8' })
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    expect(git('commit', '-q', '-m', 'init').status).toBe(0)
+    const marker = join(repo, 'ran.txt')
+    writeFileSync(join(repo, '.saen', 'process-kit-check.mjs'), `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'ran')\n`)
+    const here = temp('kit-watchman-prb-copy-')
+    for (const file of I.COPIES) copyFileSync(join(CORE, file), join(here, file))
+    writeFileSync(join(here, 'settings.json'), JSON.stringify({ watchman: { enabled: true } }), { mode: 0o600 })
+    mkdirSync(join(e.SAEN_STATE_DIR, 'watchman'), { mode: 0o700 })
+    writeFileSync(join(e.SAEN_STATE_DIR, 'watchman', 'repos.json'), JSON.stringify({ app: [repo] }), { mode: 0o600 })
+    const ran = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed', '--dry-run'], { cwd: here, env: e, encoding: 'utf8', timeout: 60_000 })
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(existsSync(marker)).toBe(false)
+  }, 90_000)
+
+  it('PR-B M1: started through a folder that is a symbolic link, the script runs', () => {
+    const link = join(temp('kit-watchman-link-'), 'saen')
+    symlinkSync(CORE, link)
+    const ran = spawnSync(process.execPath, [join(link, 'watchman.mjs'), 'hooks', '--print'], { env: env(), encoding: 'utf8', timeout: 30_000 })
+    expect(ran.status).toBe(0)
+    expect(Object.keys(JSON.parse(ran.stdout))).toHaveLength(6)
+    const bad = spawnSync(process.execPath, [join(link, 'watchman.mjs'), 'nonsense'], { env: env(), encoding: 'utf8', timeout: 30_000 })
+    expect(bad.status).toBe(2)
+  })
+
+  describe('PR-B M2: the installed snapshot against the installing repo\'s HEAD', () => {
+    const installed = (w, record, settings) => {
+      const dir = join(w.state, 'watchman', '1.8.0')
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(dir, 'timer.json'), JSON.stringify(record), { mode: 0o600 })
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings), { mode: 0o600 })
+    }
+    const SNAP = { watchman: { enabled: true, fix: 'kit-owned' } }
+    const stale = (w) => w.incidents('machine').filter((l) => l.rule === 'watchman-install-stale').map((l) => [l.level, l.state])
+    it('the same settings and kit version: no incident', async () => {
+      const w = world({ folders: [TOP], files: { [TOP]: head() }, repoSettings: { [TOP]: SNAP } })
+      installed(w, { kitVersion: '1.8.0', everyMin: 10, repo: TOP }, SNAP)
+      await w.run('pass', '--quick')
+      expect(stale(w)).toEqual([])
+    })
+    it('settings changed at HEAD (fix off): one owner incident; a second pass adds none; done once it matches', async () => {
+      const w = world({ folders: [TOP], files: { [TOP]: head() }, repoSettings: { [TOP]: { watchman: { enabled: true, fix: 'off' } } } })
+      installed(w, { kitVersion: '1.8.0', everyMin: 10, repo: TOP }, SNAP)
+      await w.run('pass')
+      await w.run('pass')
+      expect(stale(w)).toEqual([['owner', 'open']])
+      w.system.settings = () => ({ ok: true, settings: SNAP })
+      await w.run('pass')
+      expect(stale(w)).toEqual([['owner', 'open'], ['owner', 'done']])
+    })
+    it('a newer kit at HEAD: one owner incident', async () => {
+      const w = world({ folders: [TOP], files: { [TOP]: head({ '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.8.1' }) }) }, repoSettings: { [TOP]: SNAP } })
+      installed(w, { kitVersion: '1.8.0', everyMin: 10, repo: TOP }, SNAP)
+      await w.run('pass')
+      expect(stale(w)).toEqual([['owner', 'open']])
+    })
+  })
+
+  describe('PR-B M4: rule 6 and watchman.fix come from each lease\'s own repo', () => {
+    const B = '/work/b'
+    const idle35 = (snap, s) => snap.leases.filter((l) => 35 >= (s?.broker?.idle?.stopMin ?? 30)).map((l) => ({ lease: l.id, act: 'stop', why: 'idle 35 min' }))
+    it('repo b says stopMin 120: its builder is not stopped; repo app\'s is', async () => {
+      const w = world({ leases: [lease(L1), lease(L2, { repo: 'b', worktree: B })], reviewOf: idle35, repoSettings: { [B]: { watchman: { enabled: true }, broker: { idle: { stopMin: 120 } } } } })
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([['stop', L1]])
+      expect(w.rules('b')).toEqual([])
+    })
+    it.each([['fix off', { watchman: { enabled: true, fix: 'off' } }], ['the watchman off', { watchman: { enabled: false } }]])('repo b with %s: its stop is a report only', async (_, settings) => {
+      const w = world({ leases: [lease(L2, { repo: 'b', worktree: B })], reviewOf: idle35, repoSettings: { [B]: settings } })
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([])
+      expect(w.rules('b')).toEqual([['rule6-stop', 'lead', 'open']])
+    })
   })
 })
