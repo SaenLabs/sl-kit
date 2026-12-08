@@ -1496,3 +1496,109 @@ describe('story 104.11, DW-3: a light push runs commands.lint and commands.typec
     expect(header).toContain('then commands.lint, then commands.typecheck')
   })
 })
+
+// ── story 106.13, DW-5: pr-check holds the PR text's Review tier line to review-tier.mjs's tier ──
+
+describe("story 106.13, DW-5: pr-check fails when the PR text's Review tier is below the script's", () => {
+  /** A lab on a `story` branch that changed `changes` (path -> text) since main, and a PR text file holding `text`. */
+  function prLab(changes, text) {
+    const lab = new Lab()
+    git(lab.repo, 'checkout', '-q', '-b', 'story')
+    for (const [path, body] of Object.entries(changes)) {
+      mkdirSync(dirname(join(lab.repo, path)), { recursive: true })
+      writeFileSync(join(lab.repo, path), body)
+    }
+    lab.commit('story')
+    const file = join(lab.dir, 'pr.md')
+    writeFileSync(file, text)
+    return { lab, file, check: (args = ['pr-check', file, '--base', 'main']) => lab.run(args) }
+  }
+  const pr = (line) => `## What changed\n\nA change.\n\n## Review\n\n${line}\n`
+  const CODE = { 'src/a.mjs': 'a\n' } // tier B (code)
+
+  it.each([
+    ['A on a B diff', 'Review tier: A — the lead raised it', 'A', 'B'],
+    ['B on a B diff', 'Review tier: B — code', 'B', 'B'],
+  ])('%s: exit 0, `review tier <X> (script <Y>)`', (_, line, mine, script) => {
+    const r = prLab(CODE, pr(line)).check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe(`local-gate: review tier ${mine} (script ${script})\n`)
+  })
+
+  it('a line tier below the script\'s: exit 1, with the first because line', () => {
+    const r = prLab(CODE, pr('Review tier: C — docs')).check()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toBe("local-gate: Review tier C is below the script's B: because: src/a.mjs (code)\n")
+  })
+
+  it('B below a story file\'s A: exit 1', () => {
+    const r = prLab({ 'docs/epics/1-x/stories/STORY-1.1-a.md': 's\n' }, pr('Review tier: B — narrow')).check()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toBe("local-gate: Review tier B is below the script's A: because: docs/epics/1-x/stories/STORY-1.1-a.md (epic story)\n")
+  })
+
+  it('a C line on a docs-only diff: exit 0', () => {
+    const r = prLab({ 'README.md': 'more\n' }, pr('Review tier: C — docs only')).check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe('local-gate: review tier C (script C)\n')
+  })
+
+  it.each([
+    ['no line', pr('No tier here.'), 'the PR text has no Review tier line'],
+    ['the line twice', pr('Review tier: A — x\nReview tier: A — y'), 'the PR text has 2 Review tier lines'],
+    ['a lower-case tier', pr('Review tier: a — x'), 'the Review tier line is not of the form "Review tier: <A|B|C> — <reason>": Review tier: a — x'],
+    ['no reason', pr('Review tier: A'), 'is not of the form'],
+    ['an empty reason', pr('Review tier: A —   '), 'is not of the form'],
+    ['a hyphen for the dash', pr('Review tier: A - x'), 'is not of the form'],
+    ['the template placeholder left in', pr('Review tier: <A|B|C> — <reason>'), 'is not of the form'],
+    ['a near miss as a list item', pr('- review tier A — x'), 'is not of the form'],
+  ])('%s: exit 1, named', (_, text, why) => {
+    const r = prLab(CODE, text).check()
+    expect(r.status).toBe(1)
+    expect(r.stdout).toBe('')
+    expect(r.stderr).toContain(why)
+  })
+
+  it('a line with a control character is named escaped', () => {
+    const r = prLab(CODE, pr('Review tier: X \u001b[31m— x')).check()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('Review tier: X \\x1b[31m— x')
+  })
+
+  it("the kit's PR template, its line filled in, passes", () => {
+    const template = readFileSync(join(REPO, 'kit', 'core', 'docs', 'epics', '_pr-template.md'), 'utf8')
+    expect(template).toContain('\nReview tier: <A|B|C> — <reason>\n')
+    const r = prLab(CODE, template.replace('\nReview tier: <A|B|C> — <reason>\n', '\nReview tier: B — code\n')).check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe('local-gate: review tier B (script B)\n')
+  })
+
+  it('a PR text file that is missing or a folder: exit 1, named', () => {
+    const { lab, check } = prLab(CODE, pr('Review tier: B — x'))
+    expect(check(['pr-check', join(lab.dir, 'none.md'), '--base', 'main']).stderr).toContain('is not a regular UTF-8 file of at most 1 MiB')
+    expect(check(['pr-check', lab.dir, '--base', 'main']).status).toBe(1)
+  })
+
+  it.each([
+    ['no --base', (f) => ['pr-check', f]],
+    ['a base that is an option', (f) => ['pr-check', f, '--base', '--output=x']],
+    ['an extra argument', (f) => ['pr-check', f, '--base', 'main', 'x']],
+    ['no file', () => ['pr-check', '--base', 'main']],
+  ])('bad arguments (%s): exit 2', (_, args) => {
+    const { file, check } = prLab(CODE, pr('Review tier: B — x'))
+    const r = check(args(file))
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('local-gate: the arguments are missing, unknown or badly shaped')
+  })
+
+  it("a base that is no commit: exit 2 (review-tier.mjs's code), named", () => {
+    const { file, check } = prLab(CODE, pr('Review tier: B — x'))
+    const r = check(['pr-check', file, '--base', 'no-such-branch'])
+    expect(r.status).toBe(2)
+    expect(r.stderr).toBe('local-gate: no-such-branch is not a commit in this repo\n')
+  })
+
+  it('the usage names pr-check', () => {
+    expect(new Lab().run(['nonsense']).stderr).toContain('node .saen/local-gate.mjs pr-check <PR text file> --base <ref>')
+  })
+})
