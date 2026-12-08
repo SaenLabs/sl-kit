@@ -1,0 +1,353 @@
+// approvals-transcript.mjs: reads the owner's own messages from a Claude Code session log, for approvals.mjs.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins only. It reads the log in place and never copies its text anywhere.
+//
+// OWNER MESSAGES. A line of the log counts only when it parses as an object with `type: "user"`, `isSidechain` not
+// true, no `agentId`, `isMeta` not true, `isCompactSummary` not true, an `origin` that is absent or of kind `human`,
+// and either:
+//   typed    `origin.kind === "human"`; its text is `message.content` when that is text, else its `text` parts
+//            joined by line breaks;
+//   answer   `toolUseResult.answers` is an object and a `tool_result` part of the line answers an `AskUserQuestion`
+//            `tool_use` of an earlier `type: "assistant"` line that is not a sidechain. Each answer that is text is
+//            one message, and its key is the question.
+// Nothing else is the owner's: assistant text, other tool results, a peer message or a task notification
+// (`origin.kind` `peer`, `task-notification`), a line with no origin that is no answer, a sidechain line. This shape
+// was read from Claude Code's logs (2.1.331 and 2.1.332); it is not a documented contract.
+//
+// THE FILE. Only a regular file of this user (never a link, a folder or another user's file), which ends with a line
+// break (a file cut mid-line is not read). At most 256 MiB is read at a time; a line over 4 MiB is skipped.
+//
+// THE CACHE (`system.cacheDir`, null for none): `<cacheDir>/<session>.json`, folder 0700 and file 0600, holds
+// `{ dev, ino, size, offsets }`: the byte offsets of the candidate lines (owner messages and AskUserQuestion lines)
+// and the size read to, never any text. A changed dev or ino, a smaller size, or a cache that is not this shape
+// reads the log from 0. Every line at a cached offset is read and tested again when it is used, so a forged offset
+// that points at any other line counts for nothing.
+//
+// Exports: SYSTEM, ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question? }] } or
+// { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); mainTranscript(path)
+// -> the main session's log for a subagent's; sessionOf(path); sessionPath(main, id); normalise(text); wordsFit(words,
+// message, record); dateFits(date, time); checkWords (the order of the records' messages, for approvals.mjs); TITLE;
+// show. Importing this file runs nothing.
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import process from 'node:process'
+
+export const MAX_READ = 256 * 1024 * 1024
+export const MAX_LINE = 4 * 1024 * 1024
+const CHUNK = 1024 * 1024
+const MAX_CACHE = 16 * 1024 * 1024
+const DAY = 86_400_000
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const NEWLINE = 0x0a
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g // eslint-disable-line no-control-regex
+/** The records' names, and what a record that comes too early says. */
+export const TITLE = Object.freeze({ plan: 'Plan approved', ui: 'UI approved', ready: 'Ready to implement' })
+const PRIOR = { plan: 'before the plan approval', ui: 'before the UI approval' }
+const NO_OWNER = 'no owner message found; if Claude Code changed its log format, use the override'
+
+/** A text as it may be printed: a control or direction character as \uNNNN. */
+export const show = (text) => String(text).replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+/** Everything this file asks of the system besides the log. A test passes its own. */
+export const SYSTEM = Object.freeze({
+  uid: () => (typeof process.getuid === 'function' ? process.getuid() : null),
+  cacheDir: null,
+  maxRead: MAX_READ,
+})
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+
+/** The main session's log: `<dir>/<session>/subagents/agent-<x>.jsonl` gives `<dir>/<session>.jsonl`. */
+export function mainTranscript(path) {
+  if (typeof path !== 'string' || path === '') return null
+  const sub = /^(.*)\/([^/]+)\/subagents\/agent-[^/]+\.jsonl$/.exec(path)
+  return sub ? join(sub[1], `${sub[2]}.jsonl`) : path
+}
+
+/** The session id of a log path: its name without `.jsonl`. */
+export const sessionOf = (path) => basename(path).replace(/\.jsonl$/, '')
+
+/** The log of session `id` beside the main log `main`, or null when `id` is not a UUID. */
+export const sessionPath = (main, id) => (UUID.test(id) ? join(dirname(main), `${id}.jsonl`) : null)
+
+// ── matching ─────────────────────────────────────────────────────────────────
+
+/** NFC, curly quotes made straight, white space runs to one space, trimmed, lower case. */
+export function normalise(text) {
+  return String(text)
+    .normalize('NFC')
+    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+/** What an answer's question must hold for each record. */
+const QUESTION_KEYS = {
+  plan: (q) => q.includes('plan'),
+  ui: (q) => q.includes('screen') || q.includes('mockup') || /(?<![\p{L}\p{N}])ui(?![\p{L}\p{N}])/u.test(q),
+  ready: (q) => q.includes('ready to implement'),
+}
+
+/** The length limits of the words: 3 to 500 characters; under 12 they must be a whole message. */
+export const WORDS = Object.freeze({ min: 3, whole: 12, max: 500 })
+
+/** True when the record's `words` are in `message` ("Words match"), and an answer's question holds the record's key. */
+export function wordsFit(words, message, record) {
+  const want = normalise(words)
+  const text = normalise(message.text)
+  const length = [...want].length
+  if (length < WORDS.min || length > WORDS.max) return false
+  if (length < WORDS.whole ? text !== want : !text.includes(want)) return false
+  return message.kind !== 'answer' || QUESTION_KEYS[record](normalise(message.question ?? ''))
+}
+
+/** True when the date `YYYY-MM-DD` is within one day of the UTC day of `time` (ms). */
+export function dateFits(date, time) {
+  const day = Date.parse(`${date}T00:00:00Z`)
+  return Number.isFinite(day) && Number.isFinite(time) && Math.abs(Math.floor(time / DAY) * DAY - day) <= DAY
+}
+
+// ── the log ──────────────────────────────────────────────────────────────────
+
+/** Opens the log for reading: { fd, stat } or { why }. */
+function openLog(path, system) {
+  let before
+  try {
+    before = lstatSync(path)
+  } catch (error) {
+    return { why: error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 'no such file' : 'it cannot be opened' }
+  }
+  if (before.isSymbolicLink()) return { why: 'a link' }
+  if (!before.isFile()) return { why: 'not a regular file' }
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch {
+    return { why: 'it cannot be opened' }
+  }
+  const stat = fstatSync(fd)
+  const uid = system.uid()
+  let why = null
+  if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino) why = 'it changed while it was opened'
+  else if (uid !== null && stat.uid !== uid) why = "another user's file"
+  if (why === null) return { fd, stat }
+  closeSync(fd)
+  return { why }
+}
+
+/** Calls `each(offset, bytes)` for every line from `from` to `to` (each ends with a line break); skips long lines. */
+function eachLine(fd, from, to, each) {
+  const buffer = Buffer.alloc(CHUNK)
+  let parts = []
+  let length = 0
+  let start = from
+  let skip = false
+  for (let at = from; at < to; ) {
+    const got = readSync(fd, buffer, 0, Math.min(CHUNK, to - at), at)
+    if (got <= 0) break
+    let cut = 0
+    for (let i = buffer.indexOf(NEWLINE, 0); i !== -1 && i < got; i = buffer.indexOf(NEWLINE, i + 1)) {
+      if (!skip && length + i - cut <= MAX_LINE) each(start, Buffer.concat([...parts, buffer.subarray(cut, i)]))
+      parts = []
+      length = 0
+      skip = false
+      cut = i + 1
+      start = at + i + 1
+    }
+    if (!skip && got > cut) {
+      length += got - cut
+      if (length > MAX_LINE) {
+        skip = true
+        parts = []
+      } else parts.push(Buffer.from(buffer.subarray(cut, got)))
+    }
+    at += got
+  }
+}
+
+/** The one line that starts at `offset` (a line start), or null. */
+function lineAt(fd, offset, size) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) return null
+  if (offset > 0) {
+    const before = Buffer.alloc(1)
+    if (readSync(fd, before, 0, 1, offset - 1) !== 1 || before[0] !== NEWLINE) return null
+  }
+  const buffer = Buffer.alloc(Math.min(MAX_LINE + 1, size - offset))
+  const got = readSync(fd, buffer, 0, buffer.length, offset)
+  const end = buffer.subarray(0, got).indexOf(NEWLINE)
+  return end === -1 ? null : buffer.subarray(0, end)
+}
+
+function parse(bytes) {
+  try {
+    const value = JSON.parse(bytes.toString('utf8'))
+    return isObject(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** The ids of the AskUserQuestion tool uses of a main-thread assistant line; empty for any other line. */
+function asksOf(line) {
+  if (line.type !== 'assistant' || line.isSidechain === true || !Array.isArray(line.message?.content)) return []
+  return line.message.content
+    .filter((part) => isObject(part) && part.type === 'tool_use' && part.name === 'AskUserQuestion')
+    .map((part) => part.id)
+    .filter((id) => typeof id === 'string' && id !== '')
+}
+
+/** A user line the owner may have written: the shape both kinds share. */
+function ownerShape(line) {
+  if (line.type !== 'user' || line.isSidechain === true || own(line, 'agentId')) return false
+  if (line.isMeta === true || line.isCompactSummary === true) return false
+  return line.origin === undefined || (isObject(line.origin) && line.origin.kind === 'human')
+}
+
+/** The owner's messages in one line, given the AskUserQuestion ids seen before it. */
+function messagesOf(line, n, asks) {
+  if (!ownerShape(line)) return []
+  const time = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN
+  if (!Number.isFinite(time)) return []
+  const content = line.message?.content
+  if (line.origin !== undefined) {
+    const parts = Array.isArray(content) ? content.filter((p) => isObject(p) && p.type === 'text' && typeof p.text === 'string') : []
+    const text = typeof content === 'string' ? content : parts.map((p) => p.text).join('\n')
+    return text.trim() === '' ? [] : [{ n, time, text, kind: 'typed' }]
+  }
+  const answers = line.toolUseResult?.answers
+  if (!isObject(answers) || !Array.isArray(content)) return []
+  const answered = content.some((p) => isObject(p) && p.type === 'tool_result' && asks.has(p.tool_use_id))
+  if (!answered) return []
+  return Object.entries(answers)
+    .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
+    .map(([question, text]) => ({ n, time, text, kind: 'answer', question }))
+}
+
+/** True when the line is worth an offset in the cache: a main-thread question, or an owner-shaped user line. */
+const candidate = (line) => asksOf(line).length > 0 || (ownerShape(line) && (line.origin !== undefined || isObject(line.toolUseResult?.answers)))
+
+// ── the cache ────────────────────────────────────────────────────────────────
+
+function cacheFile(system, path) {
+  const id = sessionOf(path)
+  return typeof system.cacheDir === 'string' && UUID.test(id) ? join(system.cacheDir, `${id}.json`) : null
+}
+
+/** The cached offsets and size for this file, or a read from 0. */
+function loadCache(file, stat) {
+  const fresh = { from: 0, offsets: [] }
+  if (file === null) return fresh
+  try {
+    const link = lstatSync(file)
+    if (!link.isFile() || link.size > MAX_CACHE) return fresh
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    const { dev, ino, size, offsets } = isObject(data) ? data : {}
+    if (dev !== stat.dev || ino !== stat.ino || !Number.isSafeInteger(size) || size < 0 || size > stat.size) return fresh
+    if (!Array.isArray(offsets) || !offsets.every((o) => Number.isSafeInteger(o) && o >= 0 && o < size)) return fresh
+    return { from: size, offsets }
+  } catch {
+    return fresh
+  }
+}
+
+/** Writes the offsets, never text. A cache that cannot be written is left out. */
+function saveCache(file, stat, size, offsets) {
+  if (file === null) return
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const folder = lstatSync(dirname(file))
+    if (!folder.isDirectory()) return
+    const temp = `${file}.${process.pid}.tmp`
+    writeFileSync(temp, JSON.stringify({ dev: stat.dev, ino: stat.ino, size, offsets }), { mode: 0o600, flag: 'wx' })
+    renameSync(temp, file)
+  } catch {
+    // the cache only saves time
+  }
+}
+
+// ── reading ──────────────────────────────────────────────────────────────────
+
+/** The owner's messages of the log at `path` (OWNER MESSAGES above). */
+export function ownerMessages(path, system = SYSTEM) {
+  if (typeof path !== 'string' || path === '') return { ok: false, why: 'no transcript path' }
+  const opened = openLog(path, system)
+  if (opened.why) return { ok: false, why: opened.why }
+  const { fd, stat } = opened
+  try {
+    const size = stat.size
+    if (size > 0) {
+      const last = Buffer.alloc(1)
+      if (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== NEWLINE) return { ok: false, why: 'cut mid-line' }
+    }
+    const file = cacheFile(system, path)
+    const cached = loadCache(file, stat)
+    if (size - cached.from > system.maxRead) return { ok: false, why: `over ${system.maxRead} bytes to read` }
+    const offsets = new Set(cached.offsets)
+    eachLine(fd, cached.from, size, (offset, bytes) => {
+      const line = parse(bytes)
+      if (line !== null && candidate(line)) offsets.add(offset)
+    })
+    const sorted = [...offsets].sort((a, b) => a - b)
+    const asks = new Set()
+    const messages = []
+    for (const offset of sorted) {
+      const bytes = lineAt(fd, offset, size)
+      const line = bytes === null ? null : parse(bytes)
+      if (line === null) continue
+      messages.push(...messagesOf(line, offset, asks))
+      for (const id of asksOf(line)) asks.add(id)
+    }
+    saveCache(file, stat, size, sorted)
+    return { ok: true, messages }
+  } catch {
+    return { ok: false, why: 'a read failed' }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// ── the records' words (approvals.mjs) ────────────────────────────────────
+
+/** Sets `states[key]` for each dated record whose words are not in an owner message, in order (Words match). */
+export function checkWords(records, keys, r1, transcriptPath, tsys, states) {
+  const main = mainTranscript(transcriptPath)
+  const logs = new Map()
+  const chosen = []
+  for (const key of keys) {
+    const record = records[key]
+    if (states[key] || !record || record.notNeeded) continue
+    if (main === null) {
+      states[key] = 'session log cannot be read (no transcript path)'
+      continue
+    }
+    const session = record.session ?? sessionOf(main)
+    const path = record.session ? sessionPath(main, record.session) : main
+    if (!logs.has(path)) logs.set(path, ownerMessages(path, tsys))
+    const read = logs.get(path)
+    if (!read.ok) states[key] = `session log cannot be read (${show(read.why)})`
+    else if (read.messages.length === 0) states[key] = NO_OWNER
+    const fits = read.ok ? read.messages.filter((m) => wordsFit(record.words, m, key) && dateFits(record.date, m.time)) : []
+    if (states[key]) continue
+    if (fits.length === 0) {
+      states[key] = `words not found in an owner message of session ${show(session)}`
+      continue
+    }
+    const prior = chosen[chosen.length - 1]
+    let pick = fits[0]
+    if (prior && prior.session !== session) {
+      if (record.date < prior.date) states[key] = PRIOR[prior.key]
+    } else if (prior) {
+      const same = r1 && key === 'ready' && prior.key === 'plan'
+      pick = fits.find((m) => m.n > prior.message.n || (same && m.n === prior.message.n))
+      if (!pick) {
+        const earlier = chosen.find((c) => c.session === session && fits.some((m) => m.n === c.message.n))
+        states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
+      }
+    }
+    if (!states[key]) chosen.push({ key, session, date: record.date, message: pick })
+  }
+}
