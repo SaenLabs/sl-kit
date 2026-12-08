@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "kitVersion": "0.0.0",
+  "layers": {
+    "core": {
+      "files": [
+        "docs/over.md",
+        "docs/under.md",
+        "docs/within.md",
+        "docs/history.md",
+        "docs/gone.md",
+        "docs/moved.md",
+        "docs/plain.md",
+        ".saen/turn.mjs"
+      ]
+    },
+    "extra": {
+      "files": [
+        "docs/x.md"
+      ]
+    }
+  },
+  "retired": [
+    "docs/old.md"
+  ]
+}
