@@ -1,0 +1,439 @@
+/**
+ * process-kit-command-guard-approvals.test.mjs: story 107.2, the approvals gate of the command guard
+ * (`kit/guard/.saen/command-guard.mjs` with `approvals-guard.mjs`, over 107.1's `approvals.mjs`).
+ *
+ * Each case makes a real git repo in a temporary folder with the kit's core files and the guard in `.saen/`, an epic
+ * `docs/epics/12-demo/` and `.saen/process.json` committed on `main`, and a session log of JSONL lines. The guard gets
+ * hook JSON on stdin; no command it is given is run.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import * as A from '../../kit/core/.saen/approvals.mjs'
+
+const KIT = join(__dirname, '..', '..', 'kit')
+const CORE = join(KIT, 'core', '.saen')
+const GUARD_DIR = join(KIT, 'guard', '.saen')
+const FOLDER = '12-demo'
+const S1 = 'aaaaaaaa-0000-4000-8000-000000000001'
+const S2 = 'aaaaaaaa-0000-4000-8000-000000000002'
+const UNREADABLE = 'command-guard: this command holds something the guard cannot read with certainty. Write it more simply, or split it.\n'
+const DATES = "command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.\n"
+const HOOKS = 'command-guard: git hooks stay on: no --no-verify or -n, HUSKY, hooks path, or git setting that loads settings, defines an alias or moves a push. Fix what the hook reports.\n'
+const LOGS = 'command-guard: the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.\n'
+
+const scratch = []
+afterAll(() => {
+  for (const d of scratch) {
+    spawnSync('chmod', ['-R', 'u+rwx', d])
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+function temp() {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), 'kit-guard-approvals-')))
+  scratch.push(d)
+  return d
+}
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+function git(dir, args, env = {}) {
+  const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: dir, encoding: 'utf8', env: { ...ENV, GIT_CONFIG_NOSYSTEM: '1', ...env },
+  })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.trim()
+}
+function put(root, files) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+}
+
+// ── epics and logs ───────────────────────────────────────────────────────────
+
+const story = (title, screens = 'No UI') => `# Story ${title}\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\n${screens}\n\n## Done When\n`
+const record = (key, words, tail = '') => `- **${key}**: 2026-12-08, the owner: "${words}"${tail}`
+const NO_SCREENS = '- **UI approved**: not needed: no screens'
+const ONE = 'approve the demo plan now'
+const R1 = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE), NO_SCREENS, record('Ready to implement', ONE), ''].join('\n')
+const OPEN = '# Epic 12\n\n## Approvals\n\n'
+const TWO_BATCHES = '# Batches\n\n## Batch 1\n\n## Batch 2\n'
+
+/**
+ * A repo whose `main` holds the kit, the settings and epic 12 (committed at `date`); `readme` is the work tree's README.
+ * Returns { root, state, home, script }.
+ */
+function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md': story('12.1: a') }, brief = true, batches = TWO_BATCHES, date = '2026-12-05T12:00:00Z', core = true } = {}) {
+  const base = temp()
+  const root = join(base, 'repo')
+  mkdirSync(join(root, '.saen'), { recursive: true })
+  if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  git(root, ['init', '-q', '-b', 'main'])
+  put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}), 'src/a.js': 'one\n' })
+  git(root, ['add', '-A'])
+  git(root, ['commit', '-q', '-m', 'kit'], { GIT_COMMITTER_DATE: '2026-11-01T12:00:00Z', GIT_AUTHOR_DATE: '2026-11-01T12:00:00Z' })
+  const epic = { [`docs/epics/${FOLDER}/README.md`]: OPEN, [`docs/epics/${FOLDER}/BATCHES.md`]: batches, ...(brief ? { [`docs/epics/${FOLDER}/BRIEF.md`]: '# Brief\n' } : {}) }
+  for (const [name, text] of Object.entries(stories)) epic[`docs/epics/${FOLDER}/stories/${name}`] = text
+  put(root, epic)
+  git(root, ['add', '-A'])
+  git(root, ['commit', '-q', '-m', 'epic'], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date })
+  writeFileSync(join(root, `docs/epics/${FOLDER}/README.md`), readme)
+  const state = join(base, 'state')
+  mkdirSync(state, { mode: 0o700 })
+  return { root, base, state, home: base, script: join(root, '.saen', 'command-guard.mjs') }
+}
+
+const at = (m) => `2026-12-08T10:${String(m).padStart(2, '0')}:00.000Z`
+const typed = (text, m = 1) => ({ type: 'user', isSidechain: false, origin: { kind: 'human' }, timestamp: at(m), message: { role: 'user', content: text } })
+const said = (text, m = 1) => ({ type: 'assistant', isSidechain: false, timestamp: at(m), message: { content: [{ type: 'text', text }] } })
+const toolResult = (text, m = 1) => ({ type: 'user', isSidechain: false, timestamp: at(m), message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: text }] } })
+/** A session log in `<home>/.claude/projects/p/<id>.jsonl`; returns its path. */
+function session(repo, lines, id = S1, folder = join(repo.home, '.claude', 'projects', 'p')) {
+  mkdirSync(folder, { recursive: true })
+  const path = join(folder, `${id}.jsonl`)
+  writeFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''))
+  return path
+}
+const approved = (repo) => session(repo, [typed('Approve the demo plan now.')])
+
+/** The hook input of a Bash call (or `tool`), with the hook's cwd and session log. */
+const payload = (command, { cwd, transcript, tool = 'Bash', input } = {}) =>
+  JSON.stringify({ hook_event_name: 'PreToolUse', session_id: S1, tool_name: tool, tool_input: input ?? { command }, ...(cwd ? { cwd } : {}), ...(transcript ? { transcript_path: transcript } : {}) })
+
+/** Runs the repo's guard in `cwd` (the repo by default) with only these variables. */
+function guard(repo, command, { cwd = repo.root, transcript, env = {}, tool, input, processCwd } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [repo.script], {
+      cwd: processCwd ?? cwd,
+      env: { PATH: process.env.PATH, HOME: repo.home, SAEN_STATE_DIR: repo.state, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (c) => (stdout += c))
+    child.stderr.on('data', (c) => (stderr += c))
+    child.on('error', reject)
+    child.on('close', (status) => resolve({ status, stdout, stderr }))
+    child.stdin.end(payload(command, { cwd, transcript, tool, input }))
+  })
+}
+/** [command, exit code, stderr] of each command. */
+async function results(repo, commands, options) {
+  const got = []
+  for (let i = 0; i < commands.length; i += 4) {
+    const part = await Promise.all(commands.slice(i, i + 4).map((c) => guard(repo, c, options)))
+    got.push(...part.map((r, n) => [commands[i + n], r.status, r.stdout + r.stderr]))
+  }
+  return got
+}
+const want = (commands, status, text) => commands.map((c) => [c, status, text])
+/** 107.1's own lines for this repo and log, as the guard must print them. */
+const gateText = (repo, transcriptPath, story = '12.1') => `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n')}\n`
+
+// The gate points (a) of the contract, from the repo's top folder.
+const CREATE = ['git worktree add ../wt/12.1 -b story/12.1-a', 'git worktree add -b story/12.1-a ../x main', 'git worktree add ../x story/12.1-a',
+  'git worktree add ../wt/12.1 --detach', 'git branch story/12.1-a', 'git branch -m old story/12.1-a', 'git switch -c story/12.1-a',
+  'git switch --create=story/12.1-a', 'git checkout -b story/12.1-a main', 'git checkout -Bstory/12.1-a']
+// The gate points (b), in a worktree on story/12.1-a with a staged code change.
+const ON_BRANCH = ['git commit -m x', 'git merge main', 'git cherry-pick main', 'git revert HEAD', 'git am x.patch', 'git rebase main', 'git pull']
+const NOT_POINTS = ['git status', 'git log --oneline', 'git checkout main', 'git branch -d story/12.1-a', 'git branch --list', 'git merge --abort',
+  'git rebase --abort', 'git worktree list', 'git switch main', 'ls', 'git diff']
+
+/** A worktree of the repo on `branch` with `src/a.js` changed and staged. */
+function worktree(repo, branch, name = '12.1') {
+  const dir = join(repo.base, 'wt', name)
+  git(repo.root, ['worktree', 'add', '-q', dir, '-b', branch])
+  writeFileSync(join(dir, 'src', 'a.js'), 'two\n')
+  git(dir, ['add', 'src/a.js'])
+  return dir
+}
+
+// ── DW-1 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-1: off, or without approvals.mjs, the guard decides as 1.8.0; no gate word, no git', () => {
+  it('approvals.since unset, or approvals.mjs absent: every gate point passes', async () => {
+    const off = lab({ since: null })
+    expect(await results(off, CREATE)).toEqual(want(CREATE, 0, ''))
+    const bare = lab({ core: false })
+    expect(await results(bare, CREATE)).toEqual(want(CREATE, 0, ''))
+    const dir = worktree(off, 'story/12.1-a')
+    expect(await results(off, ON_BRANCH, { cwd: dir })).toEqual(want(ON_BRANCH, 0, ''))
+  }, 120_000)
+  it('with the gate on, a command with no gate-point word runs no more git than 1.8.0 did; one with a gate point does', async () => {
+    /** A `git` first on PATH that counts its calls, then runs the real one. */
+    const counted = (repo) => {
+      const bin = join(repo.base, 'bin')
+      mkdirSync(bin)
+      const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+      const log = join(repo.base, 'git-calls.txt')
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho call >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 })
+      return { env: { PATH: `${bin}:${process.env.PATH}` }, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0) }
+    }
+    const quiet = ['ls', 'git status', 'git log --oneline', 'npm test', 'echo hi', 'git diff --stat', 'cat README.md', 'git push origin feature/x']
+    const before = lab()
+    rmSync(join(before.root, '.saen', 'approvals-guard.mjs')) // the guard as 1.8.0 runs it: no approvals gate
+    const now = lab()
+    const [b, n] = [counted(before), counted(now)]
+    for (const c of quiet) {
+      const [x, y] = [await guard(before, c, { env: b.env }), await guard(now, c, { env: n.env })]
+      expect([c, y.status, y.stderr]).toEqual([c, x.status, x.stderr])
+      expect([c, n.calls()]).toEqual([c, b.calls()])
+    }
+    const seen = n.calls()
+    expect((await guard(now, CREATE[0], { env: n.env })).status).toBe(2)
+    expect(n.calls()).toBeGreaterThan(seen)
+  }, 120_000)
+})
+
+// ── DW-2 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-2: each gate point of an epic not approved is refused with 107.1 lines; approved, it passes', () => {
+  it('(a) making a story branch or worktree', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    expect(text).toBe([
+      'approvals: Plan approved: missing',
+      'approvals: UI approved: missing',
+      'approvals: Ready to implement: missing',
+      'command-guard: epic 12-demo is not approved for building. Show the owner the plan page with the one question ' +
+        '"Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/12-demo/README.md ' +
+        '(docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged.',
+      '',
+    ].join('\n'))
+    expect(await results(repo, CREATE, { transcript: log })).toEqual(want(CREATE, 2, text))
+    expect(await results(repo, NOT_POINTS, { transcript: log })).toEqual(want(NOT_POINTS, 0, ''))
+    writeFileSync(join(repo.root, `docs/epics/${FOLDER}/README.md`), R1)
+    expect(await results(repo, CREATE, { transcript: log })).toEqual(want(CREATE, 0, ''))
+  }, 120_000)
+  it('(b) a commit-making command on a story branch, in a story worktree, or on the integration branch (R-Q1)', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    const dirs = [worktree(repo, 'story/12.1-a'), worktree(repo, 'feature/epic-12-demo', 'epic'), worktree(repo, 'odd-name', '12.1-b')]
+    git(dirs[2], ['checkout', '-q', '--detach'])
+    for (const dir of dirs) expect(await results(repo, ON_BRANCH, { cwd: dir, transcript: log }), dir).toEqual(want(ON_BRANCH, 2, text))
+    expect(await results(repo, ['git merge --abort', 'git status'], { cwd: dirs[0], transcript: log })).toEqual(want(['git merge --abort', 'git status'], 0, ''))
+    expect(await results(repo, ON_BRANCH, { transcript: log })).toEqual(want(ON_BRANCH, 0, '')) // main is no story branch
+    writeFileSync(join(repo.root, `docs/epics/${FOLDER}/README.md`), R1)
+    for (const dir of dirs) expect(await results(repo, ON_BRANCH, { cwd: dir, transcript: log }), dir).toEqual(want(ON_BRANCH, 0, ''))
+  }, 180_000)
+})
+
+// ── DW-3 ─────────────────────────────────────────────────────────────────────
+
+describe("DW-3: a commit of the epic's docs only passes on a story branch; one path outside is refused", () => {
+  it('staged, -a and pathspecs', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    const dir = join(repo.base, 'wt', '12.1')
+    git(repo.root, ['worktree', 'add', '-q', dir, '-b', 'story/12.1-a'])
+    put(dir, { [`docs/epics/${FOLDER}/stories/notes.md`]: 'x\n' })
+    git(dir, ['add', '-A'])
+    const docs = ['git commit -m x', `git commit -m x -- docs/epics/${FOLDER}/stories/notes.md`, `git commit -m "src/a.js" docs/epics/${FOLDER}`]
+    expect(await results(repo, docs, { cwd: dir, transcript: log })).toEqual(want(docs, 0, ''))
+    writeFileSync(join(dir, 'src', 'a.js'), 'changed, not staged\n')
+    const outside = ['git commit -a -m x', 'git commit -am x', 'git commit --all -m x', 'git commit -m x -- src/a.js', 'git commit -m x src',
+      `git commit -m x 'docs/epics/${FOLDER}/*'`, `git commit -m x docs/epics/${FOLDER}/../../../src/a.js`, 'git commit -m x docs/epics/13-other/x.md',
+      'git commit -i -m x src/a.js', 'git commit --amend -m x']
+    git(dir, ['commit', '-q', '-m', 'code'], {})
+    git(dir, ['reset', '-q', '--soft', 'HEAD~1'])
+    expect(await results(repo, outside.slice(0, -1), { cwd: dir, transcript: log })).toEqual(want(outside.slice(0, -1), 2, text))
+    // --amend counts the commit it replaces: a code commit at HEAD
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-q', '-m', 'code'])
+    put(dir, { [`docs/epics/${FOLDER}/stories/more.md`]: 'x\n' })
+    git(dir, ['add', '-A'])
+    expect(await results(repo, ['git commit --amend -m x', 'git commit -m x'], { cwd: dir, transcript: log })).toEqual([['git commit --amend -m x', 2, text], ['git commit -m x', 0, '']])
+    writeFileSync(join(dir, 'src', 'b.js'), 'new\n')
+    git(dir, ['add', 'src/b.js'])
+    expect(await results(repo, ['git commit -m x'], { cwd: dir, transcript: log })).toEqual(want(['git commit -m x'], 2, text))
+  }, 180_000)
+})
+
+// ── DW-4 ─────────────────────────────────────────────────────────────────────
+
+describe("DW-4: the repo and branch come from the hook's cwd, then cd, then git -C", () => {
+  it('cd <dir> and git -C <dir> name the repo; a cd it cannot read is a refusal', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    const dir = worktree(repo, 'story/12.1-a')
+    const other = lab({ since: null }) // a repo with the gate off: the session's folder
+    const moved = [`cd ${dir} && git commit -m x`, `git -C ${dir} commit -m x`, `git -C ${repo.base} -C wt/12.1 commit -m x`,
+      `cd ${repo.root} && git worktree add ../x/12.1 -b story/12.1-b feature/epic-12-x`, `git -C ${repo.root} worktree add ../wt/12.1-c -b story/12.1-c`,
+      `cd ${repo.base} && cd wt/12.1 && git merge main`]
+    expect(await results(repo, moved, { cwd: other.root, transcript: log })).toEqual(want(moved, 2, text))
+    expect(await results(repo, ['git commit -m x', 'git worktree add ../x -b story/12.1-b'], { cwd: other.root, transcript: log }))
+      .toEqual(want(['git commit -m x', 'git worktree add ../x -b story/12.1-b'], 0, ''))
+    // the hook's cwd, not the folder the guard was started in
+    expect(await results(repo, ['git commit -m x'], { cwd: dir, processCwd: repo.root, transcript: log })).toEqual(want(['git commit -m x'], 2, text))
+    expect(await results(repo, ['git commit -m x'], { cwd: repo.root, processCwd: dir, transcript: log })).toEqual(want(['git commit -m x'], 0, ''))
+    const unknown = ['cd $WT && git commit -m x', 'cd ~/wt && git commit -m x', `cd ${repo.base}/nowhere && git commit -m x`, 'cd "$(pwd)" && git branch story/12.1-a',
+      'git -C "$WT" commit -m x', 'git --git-dir=x worktree add ../y -b story/12.1-a', 'git --work-tree x commit -m x']
+    expect(await results(repo, unknown, { transcript: log })).toEqual(want(unknown, 2, UNREADABLE))
+  }, 180_000)
+  it('env prefixes: assignments, env and timeout are read through; GIT_DIR, GIT_WORK_TREE and GIT_COMMON_DIR are refused as unreadable', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const through = ['FOO=1 git worktree add ../wt/12.1 -b story/12.1-a', 'env git worktree add ../wt/12.1 -b story/12.1-a',
+      'timeout 5 git worktree add ../wt/12.1 -b story/12.1-a', 'env -u X FOO=1 timeout 5 git switch -c story/12.1-a', "bash -c 'git branch story/12.1-a'",
+      'echo "$(git checkout -b story/12.1-a)"']
+    expect(await results(repo, through, { transcript: log })).toEqual(want(through, 2, gateText(repo, log)))
+    const other = ['GIT_DIR=x git worktree add ../y -b story/12.1-a', 'GIT_WORK_TREE=x git branch story/12.1-a', 'env GIT_WORK_TREE=x git switch -c story/12.1-a',
+      'export GIT_WORK_TREE=x; git checkout -b story/12.1-a']
+    expect(await results(repo, other, { transcript: log })).toEqual(want(other, 2, UNREADABLE))
+    // 1.8.0 already refuses GIT_COMMON_DIR (and GIT_DIR after env) beside git, as a settings name: still refused
+    const settingsName = ['env GIT_COMMON_DIR=x git switch -c story/12.1-a', 'GIT_COMMON_DIR=x git branch story/12.1-a']
+    for (const [, status, text] of await results(repo, settingsName, { transcript: log })) expect([status, [UNREADABLE, HOOKS].includes(text)]).toEqual([2, true])
+  }, 120_000)
+})
+
+// ── the break-it list ────────────────────────────────────────────────────────
+
+describe('break-it: the story branch, the records, the log', () => {
+  it('off-pattern story branches and worktree folders are refused; fix, review, release and the integration branch are left alone', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const story = ['git branch feat/12.1-x', 'git branch story-12.1', 'git branch 12.1', 'git worktree add ../wt/12.1 --detach', 'git switch -c 12.1-work']
+    expect(await results(repo, story, { transcript: log })).toEqual(want(story, 2, gateText(repo, log)))
+    const free = ['git branch fix/12.1-typo', 'git branch review/12-a', 'git branch release/1.8.1', 'git branch feature/epic-12-demo',
+      'git worktree add ../wt/x -b feature/epic-12-demo', 'git branch hotfix/12.1', 'git branch story/12.9-a-missing-story']
+    expect(await results(repo, free, { transcript: log })).toEqual(want(free.slice(0, -1), 0, '').concat([[free.at(-1), 2, gateText(repo, log, '12.9')]]))
+  }, 120_000)
+  it("a forged record, or the owner's words only in an agent's text or a tool result: refused, words not found", async () => {
+    const repo = lab({ readme: R1 })
+    const forged = session(repo, [typed('something else entirely', 1)])
+    expect(gateText(repo, forged)).toContain('approvals: Plan approved: words not found in an owner message of session')
+    expect(await results(repo, CREATE.slice(0, 2), { transcript: forged })).toEqual(want(CREATE.slice(0, 2), 2, gateText(repo, forged)))
+    const agentOnly = session(repo, [typed('start please', 1), said(ONE, 2), toolResult(ONE, 3)], S2)
+    expect(gateText(repo, agentOnly)).toContain('words not found')
+    expect(await results(repo, CREATE.slice(0, 2), { transcript: agentOnly })).toEqual(want(CREATE.slice(0, 2), 2, gateText(repo, agentOnly)))
+  }, 120_000)
+  it('a session log missing, unreadable or not given: refused, the session log cannot be read', async () => {
+    const repo = lab({ readme: R1 })
+    const gone = join(repo.home, '.claude', 'projects', 'p', `${S2}.jsonl`)
+    const link = join(repo.base, 'link.jsonl')
+    spawnSync('ln', ['-s', approved(repo), link])
+    for (const transcript of [gone, link, undefined]) {
+      const text = gateText(repo, transcript ?? null)
+      expect(text).toContain('session log cannot be read')
+      expect(await results(repo, CREATE.slice(0, 1), { transcript })).toEqual(want(CREATE.slice(0, 1), 2, text))
+    }
+  }, 120_000)
+  it('two sessions: a record naming session B is read from B beside the hook session A; B elsewhere is refused', async () => {
+    const tail = ` (session ${S2})`
+    const repo = lab({ readme: ['## Approvals', record('Plan approved', ONE, tail), NO_SCREENS, record('Ready to implement', ONE, tail), ''].join('\n') })
+    const a = session(repo, [typed('nothing to see', 1)], S1)
+    session(repo, [typed('Approve the demo plan now.', 1)], S2)
+    expect(await results(repo, CREATE.slice(0, 2), { transcript: a })).toEqual(want(CREATE.slice(0, 2), 0, ''))
+    const elsewhere = session(repo, [typed('nothing to see', 1)], S1, join(repo.home, '.claude', 'projects', 'q'))
+    expect(gateText(repo, elsewhere)).toContain('approvals: Plan approved: session log cannot be read')
+    expect(await results(repo, CREATE.slice(0, 2), { transcript: elsewhere })).toEqual(want(CREATE.slice(0, 2), 2, gateText(repo, elsewhere)))
+  }, 120_000)
+  it('an epic started before approvals.since: every gate point passes', async () => {
+    const repo = lab({ since: '2026-12-06' })
+    const log = approved(repo)
+    const dir = worktree(repo, 'story/12.1-a')
+    expect(await results(repo, CREATE, { transcript: log })).toEqual(want(CREATE, 0, ''))
+    expect(await results(repo, ON_BRANCH, { cwd: dir, transcript: log })).toEqual(want(ON_BRANCH, 0, ''))
+  }, 120_000)
+  it('R1: one answer to "Approve the plan; ready to implement?" with no screens passes; with a story that has screens it is refused', async () => {
+    const answer = [
+      { type: 'assistant', isSidechain: false, timestamp: at(1), message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: {} }] } },
+      { type: 'user', isSidechain: false, timestamp: at(2), message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'answered' }] },
+        toolUseResult: { answers: { 'Approve the plan; ready to implement?': 'Approve the demo plan now' } } },
+    ]
+    const plain = lab({ readme: R1 })
+    expect(await results(plain, CREATE.slice(0, 2), { transcript: session(plain, answer) })).toEqual(want(CREATE.slice(0, 2), 0, ''))
+    const screens = lab({ readme: R1, stories: { 'STORY-12.1-a.md': story('12.1: a'), 'STORY-12.2-b.md': story('12.2: b', '- the list screen, empty and full') } })
+    const log = session(screens, answer)
+    expect(gateText(screens, log)).toContain('approvals: UI approved: not needed, but story 12.2 has screens')
+    expect(await results(screens, CREATE.slice(0, 2), { transcript: log })).toEqual(want(CREATE.slice(0, 2), 2, gateText(screens, log)))
+  }, 120_000)
+  it('the bug lane: a one-batch fix epic with Plan approved only: a worktree add passes', async () => {
+    const readme = ['## Approvals', record('Plan approved', ONE), ''].join('\n')
+    const repo = lab({ readme, brief: false, batches: '# Batches\n\n## Batch 1\n', stories: { 'STORY-12.1-a.md': story('12.1: fix the login bug') } })
+    expect(await results(repo, CREATE.slice(0, 3), { transcript: approved(repo) })).toEqual(want(CREATE.slice(0, 3), 0, ''))
+  }, 60_000)
+})
+
+// ── DW-6 ─────────────────────────────────────────────────────────────────────
+
+describe("DW-6: a subagent's transcript_path reads the main session's log", () => {
+  it('<dir>/<session>/subagents/agent-x.jsonl is read as <dir>/<session>.jsonl', async () => {
+    const repo = lab({ readme: R1 })
+    const main = approved(repo)
+    const sub = join(dirname(main), S1, 'subagents', 'agent-x.jsonl')
+    mkdirSync(dirname(sub), { recursive: true })
+    writeFileSync(sub, `${JSON.stringify(typed('nothing from the owner here'))}\n`)
+    expect(await results(repo, CREATE.slice(0, 2), { transcript: sub })).toEqual(want(CREATE.slice(0, 2), 0, ''))
+    rmSync(main)
+    expect(await results(repo, CREATE.slice(0, 1), { transcript: sub })).toEqual(want(CREATE.slice(0, 1), 2, gateText(repo, main)))
+  }, 60_000)
+})
+
+// ── DW-7 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-7: SAEN_GUARD_OVERRIDE=<reason> passes and is logged; a bad reason or an unwritable log is refused', () => {
+  it('the command or the hook environment; the pattern is approvals <folder>', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    const ok = `SAEN_GUARD_OVERRIDE="the owner said go" ${CREATE[0]}`
+    expect(await results(repo, [ok], { transcript: log })).toEqual(want([ok], 0, ''))
+    expect(await results(repo, [CREATE[4]], { transcript: log, env: { SAEN_GUARD_OVERRIDE: 'x'.repeat(200) } })).toEqual(want([CREATE[4]], 0, ''))
+    const file = join(repo.state, 'guard-overrides.jsonl')
+    const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    expect(lines.map((l) => [l.pattern, l.reason])).toEqual([[`approvals ${FOLDER}`, 'the owner said go'], [`approvals ${FOLDER}`, 'x'.repeat(200)]])
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    const bad = [`SAEN_GUARD_OVERRIDE= ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE=${'x'.repeat(201)} ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE="$WHY" ${CREATE[0]}`]
+    expect(await results(repo, bad, { transcript: log })).toEqual(want(bad, 2, text))
+    expect(await results(repo, [CREATE[0]], { transcript: log, env: { SAEN_GUARD_OVERRIDE: '' } })).toEqual(want([CREATE[0]], 2, text))
+    chmodSync(file, 0o400) // the log cannot be written
+    try {
+      expect(await results(repo, [ok], { transcript: log })).toEqual(want([ok], 2, text))
+    } finally {
+      chmodSync(file, 0o600)
+    }
+  }, 120_000)
+})
+
+// ── DW-8 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-8: a commit date set before git is refused with one fixed line while the gate is on', () => {
+  it('as an assignment, after env, or exported in the same text', async () => {
+    const repo = lab({ readme: R1 })
+    const log = approved(repo)
+    const dated = ['GIT_COMMITTER_DATE=2020-01-01 git commit -m x', 'GIT_AUTHOR_DATE=2020-01-01 git commit -m x', 'env GIT_COMMITTER_DATE=2020-01-01 git commit -m x',
+      'export GIT_AUTHOR_DATE=2020-01-01; git commit -m x', 'FOO=1 GIT_COMMITTER_DATE="2020-01-01" git log']
+    expect(await results(repo, dated, { transcript: log })).toEqual(want(dated, 2, DATES))
+    expect(await results(lab({ since: null }), dated)).toEqual(want(dated, 0, ''))
+  }, 120_000)
+})
+
+// ── R-Q2 ─────────────────────────────────────────────────────────────────────
+
+describe("R-Q2: the session logs' folder is not written while the gate is on", () => {
+  it('through Bash, and through Write or Edit when the guard sees them; reads and the memory folder pass', async () => {
+    const repo = lab({ readme: R1 })
+    const log = approved(repo)
+    const writes = [`echo x >> ~/.claude/projects/p/${S1}.jsonl`, `rm $HOME/.claude/projects/p/${S1}.jsonl`, `sed -i s/a/b/ ${log}`,
+      `cp /tmp/x ${dirname(log)}/`, 'cd ~/.claude/projects/p && rm x.jsonl', 'python3 -c "open(1)" ~/.claude/projects/p/x.jsonl',
+      `find ~/.claude/projects -name '*.jsonl' -delete`]
+    expect(await results(repo, writes, { transcript: log })).toEqual(want(writes, 2, LOGS))
+    const reads = [`cat ${log} | grep x`, 'ls ~/.claude/projects/p', 'echo x > ~/.claude/projects/p/memory/MEMORY.md', `wc -l ${log}`]
+    expect(await results(repo, reads, { transcript: log })).toEqual(want(reads, 0, ''))
+    for (const tool of ['Write', 'Edit']) {
+      expect(await results(repo, ['-'], { transcript: log, tool, input: { file_path: log, content: 'x' } })).toEqual(want(['-'], 2, LOGS))
+      expect(await results(repo, ['-'], { transcript: log, tool, input: { file_path: join(dirname(log), 'memory', 'MEMORY.md') } })).toEqual(want(['-'], 0, ''))
+    }
+    const off = lab({ since: null })
+    expect(await results(off, writes.slice(0, 2))).toEqual(want(writes.slice(0, 2), 0, ''))
+    expect(await results(off, ['-'], { tool: 'Write', input: { file_path: log } })).toEqual(want(['-'], 0, ''))
+  }, 120_000)
+})
