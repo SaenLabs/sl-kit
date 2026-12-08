@@ -17,6 +17,7 @@ const FIXTURES = fileURLToPath(new URL('../fixtures/kit/agent-runs/', import.met
 const SOURCE = join(KIT, 'guard', '.saen', 'agent-runs.mjs')
 const THREE = join(FIXTURES, 'subagent-three.jsonl')
 const REPEATED = join(FIXTURES, 'repeated-ids.jsonl')
+const SHRINKING = join(FIXTURES, 'shrinking-usage.jsonl')
 const NO_ASSISTANT = join(FIXTURES, 'no-assistant.jsonl')
 const MAIN_SESSION = join(FIXTURES, 'main-session.jsonl')
 const NOW = '2026-12-08T12:00:00.000Z'
@@ -139,6 +140,15 @@ describe('106.12 DW-1: the sums, the model and the minutes', () => {
     const [line] = lines(logIn(root))
     // msg_a is on three lines (5, 50, 500, 5000 each): once, plus msg_b (7, 70, 700, 7000)
     expect(line).toMatchObject({ inTokens: 12, outTokens: 120, cacheRead: 1200, cacheWrite: 12000, minutes: 1.3 })
+  })
+
+  it('counts one message once with the largest figure of each kind among its lines, as release-report does', () => {
+    const root = repo()
+    hook(root, subagent(SHRINKING))
+    const [line] = lines(logIn(root))
+    // msg_s on three lines, (2, 90, 200, 3000), (5, 40, 100, 1000), (1, 60, 900, 2000): the largest of each kind is
+    // (5, 90, 900, 3000), where the last line alone would give (1, 60, 900, 2000); plus msg_t (7, 70, 700, 7000)
+    expect(line).toMatchObject({ inTokens: 12, outTokens: 160, cacheRead: 1600, cacheWrite: 10000, minutes: 0.5 })
   })
 
   it('counts every line that has no message id', async () => {

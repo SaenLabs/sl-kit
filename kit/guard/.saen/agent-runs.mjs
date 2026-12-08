@@ -31,7 +31,8 @@
  *             turn, is not a model), or null. branch: the last `gitBranch` of the transcript; left out when none.
  *   inTokens, outTokens, cacheRead, cacheWrite   the sums of the assistant messages' usage: input_tokens,
  *             output_tokens, cache_read_input_tokens, cache_creation_input_tokens. A message that Claude Code wrote on
- *             several lines (one per content block, the same id and usage) counts once; a line with no id counts as is.
+ *             several lines (one per content block, the same id) counts once, with the largest figure of each kind
+ *             among its lines, as release-report.mjs counts a session; a line with no id counts as is.
  *   minutes   the last minus the first `timestamp` of the transcript, one decimal, never below 0.
  *   story     the first <digits>.<digits> that follows `story` or `STORY` (any case, then `-`, `/` or nothing, and not
  *             inside a longer word) in the branch, else in the last `cwd`; else a path part of the cwd that is
@@ -180,7 +181,10 @@ function take(facts, value) {
   if (typeof message.model === 'string' && message.model !== '' && message.model !== '<synthetic>') facts.model = message.model
   const usage = isObject(message.usage) ? message.usage : {}
   const tokens = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count)
-  if (typeof message.id === 'string' && message.id !== '') facts.byId.set(message.id, tokens)
+  if (typeof message.id === 'string' && message.id !== '') {
+    const seen = facts.byId.get(message.id) // the largest figure of each kind among the lines of one message
+    facts.byId.set(message.id, seen === undefined ? tokens : tokens.map((n, i) => Math.max(n, seen[i])))
+  }
   else tokens.forEach((n, i) => (facts.loose[i] += n))
 }
 
