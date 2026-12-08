@@ -70,7 +70,7 @@ function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'approvals-guard.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}), 'src/a.js': 'one\n' })
   git(root, ['add', '-A'])
@@ -472,5 +472,156 @@ describe("R-Q2: the session logs' folder is not written while the gate is on", (
     const off = lab({ since: null })
     expect(await results(off, writes.slice(0, 2))).toEqual(want(writes.slice(0, 2), 0, ''))
     expect(await results(off, ['-'], { tool: 'Write', input: { file_path: log } })).toEqual(want(['-'], 0, ''))
+  }, 120_000)
+})
+
+// ── PR review A (R8, R7): the guard fails closed ────────────────────────────
+
+const INTERNAL = 'command-guard: the check failed, so the call is refused.\n'
+const SLOW_CALL = 'command-guard: the approvals check took over 8 s, so the call is refused.\n'
+const DEFAULT_REF = "command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.\n"
+const KEYS = "command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.\n"
+const NOT_APPROVED = /command-guard: epic 12-demo is not approved for building\./
+
+/** A worktree on story/12.1-a with only epic docs staged and src/a.js changed, not staged. */
+function docsStaged(repo, name = '12.1') {
+  const dir = join(repo.base, 'wt', name)
+  git(repo.root, ['worktree', 'add', '-q', dir, '-b', 'story/12.1-a'])
+  put(dir, { [`docs/epics/${FOLDER}/notes.md`]: 'x\n', 'src/a.js': 'changed, not staged\n' })
+  git(dir, ['add', `docs/epics/${FOLDER}/notes.md`])
+  return dir
+}
+
+describe('review A H1: a branch made or switched to in the same command is the branch the commit is judged on', () => {
+  it('from main: switch -c, checkout -b, checkout or switch to an existing story or integration branch, then a commit', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    writeFileSync(join(repo.root, 'src', 'a.js'), 'two\n')
+    const moved = ['git switch -c feature/epic-12-demo && git add src/a.js && git commit -m code-on-integration', 'git checkout story/12.1-a && git commit -am x',
+      'git checkout feature/epic-12-demo && git commit -am x', 'git switch story/12.1-a && git add -A && git commit -m x',
+      'git checkout -b feature/epic-12-demo && git commit -am x', 'git switch -C feature/epic-12-demo; git commit -am x']
+    for (const [c, status, text] of await results(repo, moved, { transcript: log })) expect([c, status, NOT_APPROVED.test(text)]).toEqual([c, 2, true])
+    const unknown = ['git switch - && git commit -am x', 'git checkout "$B" && git commit -am x', 'git checkout @{-1} && git commit -am x']
+    expect(await results(repo, unknown, { transcript: log })).toEqual(want(unknown, 2, UNREADABLE))
+    const free = ['git switch -c chore/x && git commit -am x', 'git switch main && git status', 'git commit -am x']
+    expect(await results(repo, free, { transcript: log })).toEqual(want(free, 0, ''))
+  }, 120_000)
+})
+
+describe('review A H2: in git commit, any word that cannot be read counts as code', () => {
+  it('globs, variables, substitutions and braces as paths or flags; a value glued to its flag stays a message', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const dir = docsStaged(repo)
+    const text = gateText(repo, log)
+    const code = ['git commit -m x src/*.js', 'F=src/a.js; git commit -m x $F', 'ALL=-a; git commit $ALL -m x', 'git commit -m x "$(git ls-files -m)"',
+      'git commit -m x src/{a,b}.js', 'git commit -m x -- $F']
+    expect(await results(repo, code, { cwd: dir, transcript: log })).toEqual(want(code, 2, text))
+    const message = ['git commit -m "$MSG"', 'git commit -m"$MSG"', 'git commit --message="$MSG"', 'git commit -F "$FILE"']
+    expect(await results(repo, message, { cwd: dir, transcript: log })).toEqual(want(message, 0, ''))
+  }, 120_000)
+})
+
+describe('review A M2: git stage, apply -3, a staging step after a function, and folder changes the check cannot follow', () => {
+  it('staging forms in the story worktree; pushd, builtin and command cd, ( ), ||, & and | from elsewhere', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const dir = docsStaged(repo)
+    const text = gateText(repo, log)
+    const staged = ['git stage src/a.js && git commit -m x', 'git apply -3 p.patch && git commit -m x', 'git apply --3way p.patch && git commit -m x',
+      'c() { git commit -m x; }; git add src/a.js; c', `(cd ${repo.root}); git add src/a.js && git commit -m x`]
+    expect(await results(repo, staged, { cwd: dir, transcript: log })).toEqual(want(staged, 2, text))
+    const lost = [`pushd ${dir} >/dev/null && git add -A && git commit -m x`, `builtin cd ${dir} && git commit -am x`, `command cd ${dir} && git commit -am x`]
+    expect(await results(repo, lost, { transcript: log })).toEqual(want(lost, 2, UNREADABLE))
+    const maybe = [`true || cd ${repo.root}; git commit -am x`, `cd ${repo.root} & git commit -am x`, `cd ${repo.root} | git commit -am x`]
+    expect(await results(repo, maybe, { cwd: dir, transcript: log })).toEqual(want(maybe, 2, UNREADABLE))
+    // a ( cd ) inside the gated worktree still judges the git inside it there, and a docs commit with no staging passes
+    expect(await results(repo, [`( cd ${dir} && git merge main )`, 'git commit -m x'], { cwd: dir, transcript: log }))
+      .toEqual([[`( cd ${dir} && git merge main )`, 2, text], ['git commit -m x', 0, '']])
+  }, 120_000)
+})
+
+describe('review A M3: spellings of branch creation that git accepts', () => {
+  it('flag groups, long-option prefixes, and git branch flags that still create', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const make = ['git checkout -qb story/12.1-b', 'git switch -qc story/12.1-c', 'git switch --cr story/12.1-d', 'git branch -v story/12.1-v',
+      'git branch --no-column story/12.1-w', 'git branch -i story/12.1-x', 'git branch --sort=refname story/12.1-y', 'git branch --column=never story/12.1-z',
+      'git checkout --orph story/12.1-b', 'git worktree add -fb story/12.1-f ../wt/f', 'git worktree add --orph story/12.1-g ../wt/g']
+    expect(await results(repo, make, { transcript: log })).toEqual(want(make, 2, gateText(repo, log)))
+    const list = ['git branch --list', 'git branch -d story/12.1-a', 'git branch --show-current', 'git branch -vv', 'git branch --contains main']
+    expect(await results(repo, list, { transcript: log })).toEqual(want(list, 0, ''))
+  }, 120_000)
+})
+
+describe('review A M4: a git that is not the first word of a command', () => {
+  it('after xargs, find -exec or flock, in a shell fed by a pipe or a here-string, and in an inline program', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const dir = docsStaged(repo)
+    const hidden = ['echo story/12.1-e | xargs git branch', 'echo ../wt/12.1b | xargs git worktree add --detach',
+      'echo "worktree add ../wt/12.1b -b story/12.1-b" | xargs git', 'find . -maxdepth 0 -exec git worktree add ../wt/12.1b -b story/12.1-b \;',
+      'flock /tmp/l git worktree add ../wt/12.1b -b story/12.1-b', `python3 -c "import os; os.system('git worktree add ../wt/12.1b -b story/12.1-b')"`,
+      `node -e "require('child_process').execSync('git worktree add ../wt/12.1b -b story/12.1-b')"`]
+    expect(await results(repo, hidden, { transcript: log })).toEqual(want(hidden, 2, UNREADABLE))
+    const fed = [`echo 'git commit -am x' | bash`, `bash <<< 'git commit -am x'`]
+    expect(await results(repo, fed, { cwd: dir, transcript: log })).toEqual(want(fed, 2, UNREADABLE))
+    const free = ['git branch --show-current | xargs echo', 'echo "git commit and git branch"']
+    expect(await results(repo, free, { transcript: log })).toEqual(want(free, 0, ''))
+  }, 120_000)
+})
+
+describe('review A M5: the default ref is not moved, and no default ref with a date is a settings error', () => {
+  it('remote set-head, symbolic-ref and update-ref under refs/remotes/ are refused with one fixed line; reads pass', async () => {
+    const repo = lab()
+    const moves = ['git remote set-head origin old/before-181', 'git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/old',
+      'git update-ref refs/remotes/origin/main HEAD', 'git update-ref -d refs/remotes/origin/HEAD']
+    expect(await results(repo, moves, { transcript: approved(repo) })).toEqual(want(moves, 2, DEFAULT_REF))
+    const reads = ['git symbolic-ref --short HEAD', 'git symbolic-ref refs/remotes/origin/HEAD', 'git update-ref refs/heads/scratch HEAD']
+    expect(await results(repo, reads, { transcript: approved(repo) })).toEqual(want(reads, 0, ''))
+    expect(await results(lab({ since: null }), moves)).toEqual(want(moves, 0, ''))
+  }, 120_000)
+  it('a repo whose default branch is develop, with no origin/HEAD, main or master, and a date in its settings: refused, not off', async () => {
+    const repo = lab()
+    git(repo.root, ['branch', '-m', 'main', 'develop'])
+    expect(await results(repo, [CREATE[0]], { transcript: approved(repo) })).toEqual(want([CREATE[0]], 2, INTERNAL))
+  }, 60_000)
+})
+
+describe('review A M6: a kit file the lock lists is missing: refused, not off', () => {
+  it('approvals.mjs removed while the kit lock lists it', async () => {
+    const repo = lab()
+    put(repo.root, { '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.8.1', files: { '.saen/approvals.mjs': 'x' } }) })
+    rmSync(join(repo.root, '.saen', 'approvals.mjs'))
+    expect(await results(repo, [CREATE[0], 'git commit -m x'], { transcript: approved(repo) })).toEqual(want([CREATE[0], 'git commit -m x'], 2, INTERNAL))
+    const unlisted = lab({ core: false })
+    expect(await results(unlisted, [CREATE[0]])).toEqual(want([CREATE[0]], 0, ''))
+  }, 60_000)
+})
+
+describe('review A M7: a slow check is refused at 8 s with its own line, not the stdin line at 5 s', () => {
+  it('a git that waits 0.7 s a call', async () => {
+    const repo = lab()
+    const bin = join(repo.base, 'bin')
+    mkdirSync(bin)
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nsleep 0.7\nexec '${real}' "$@"\n`, { mode: 0o755 })
+    const started = Date.now()
+    const r = await guard(repo, CREATE[0], { transcript: approved(repo), env: { PATH: `${bin}:${process.env.PATH}` } })
+    expect([r.status, r.stderr]).toEqual([2, SLOW_CALL])
+    expect(Date.now() - started).toBeGreaterThanOrEqual(7900)
+  }, 30_000)
+})
+
+describe('review A H3 and R7: file tools reach the logs rule; keys to another terminal are refused', () => {
+  it('MultiEdit and NotebookEdit on a session log are refused; tmux send-keys and screen -X stuff are refused while the gate is on', async () => {
+    const repo = lab({ readme: R1 })
+    const log = approved(repo)
+    expect(await results(repo, ['-'], { transcript: log, tool: 'MultiEdit', input: { file_path: log, edits: [] } })).toEqual(want(['-'], 2, LOGS))
+    expect(await results(repo, ['-'], { transcript: log, tool: 'NotebookEdit', input: { notebook_path: log, new_source: 'x' } })).toEqual(want(['-'], 2, LOGS))
+    const keys = ['tmux send-keys -t 0 "Approve the plan; ready to implement." Enter', 'tmux send -t owner yes Enter', 'screen -S s -X stuff "yes\\n"']
+    expect(await results(repo, keys, { transcript: log })).toEqual(want(keys, 2, KEYS))
+    expect(await results(repo, ['tmux ls', 'screen -ls'], { transcript: log })).toEqual(want(['tmux ls', 'screen -ls'], 0, ''))
+    expect(await results(lab({ since: null }), keys)).toEqual(want(keys, 0, ''))
   }, 120_000)
 })

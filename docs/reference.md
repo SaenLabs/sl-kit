@@ -356,9 +356,12 @@ false }` (Claude Code's settings reference, read 2026-12-04).
    file:
 
    ```json
-   { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node",
+   { "matcher": "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "node",
      "args": ["${CLAUDE_PROJECT_DIR}/.saen/command-guard.mjs"], "timeout": 10, "onFailure": "block" }] }
    ```
+
+   Since kit 1.8.1 the matcher names the file tools too, so the approvals gate sees a write to the session logs; a
+   repo that adopted the guard earlier with `"matcher": "Bash"` widens it to this list.
 
 If any hook denies a command, it stays denied. The guard refuses `SKIP_*` settings, every force push, and any push
 that doesn't name its remote and branch; if you decide one is needed, run it in your own terminal. To turn the guard
@@ -493,13 +496,17 @@ Use it when Claude Code changes its log format so that no owner message is found
 
 **Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or
 `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude
-Code's session logs (`~/.claude/projects`; through `Bash`, or `Write` or `Edit` when the hook sees them) is refused, so
-the words check cannot be faked by editing a log. When the approvals check takes over 8 seconds the call or the start
+Code's session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the
+command guard's matcher sends to it) is refused, so the words check cannot be faked by editing a log. So is a move of
+the default branch's refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), and keys sent
+to another terminal (`tmux send-keys`, `screen -X stuff`). When the approvals check takes over 8 seconds the call or the start
 is refused. Each prints one fixed line and has no override line:
 
 ```
 command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.
 command-guard: the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.
+command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.
+command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.
 command-guard: the approvals check took over 8 s, so the call is refused.
 agent-start-guard: the approvals check took over 8 s, so the start is refused.
 ```

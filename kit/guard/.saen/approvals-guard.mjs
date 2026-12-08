@@ -2,17 +2,20 @@
 // approvals-guard.mjs: the approval gate of the command guard and of the agent-start guard (kit 1.8.1).
 //
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins, git, and the core layer's approvals.mjs, approvals-transcript.mjs and opt-in.mjs beside it.
-// Without approvals.mjs nothing of this applies. Importing this file runs nothing, except in the worker it starts.
+// It uses Node built-ins, git, approvals-git.mjs (how the words after `git` are read) and the core layer's
+// approvals.mjs, approvals-transcript.mjs and opt-in.mjs beside it. Without approvals.mjs nothing of this applies,
+// unless the repo's kit lock lists it (M6: then every check fails closed). Importing this file runs nothing, except in
+// the worker it starts.
 //
 // decide(request) gives the verdict; runWorker(request) gives it from a worker thread, so withLimit(promise, ms) can
 // give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read.
 //
 // A request is { kind, cwd, transcriptPath, ... }:
-//   command  gits: [{ cwd, args: [{ value, literal }], override }] (the words after `git`; cwd null when a `cd`
-//            before it cannot be read), dates (GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= in the text), gitEnv
-//            (GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text), unreadable (the text could not be read),
-//            logs: [{ program, values, writes }] (the commands that name the session logs' folder).
+//   command  gits: [{ cwd, args: [{ value, literal }], override, xargs }] (the words after `git`; cwd null when a
+//            `cd` before it cannot be read; xargs: run by xargs), dates (GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= in the
+//            text), gitEnv (GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text), unreadable (the text could not
+//            be read, or runs git where it can't be followed), keys (tmux send-keys or screen -X stuff: R7), anyOrder
+//            (a function or a loop: M2), logs: [{ program, values, writes }] (the commands that name the logs' folder).
 //   agent    toolInput: the Agent or Task tool's input.
 // The verdict is {} (nothing to refuse), { key } (a fixed reason of the guard), { line } (a fixed line), { refusals:
 // [{ lines, pattern, override }] } (each epic not approved: 107.1's lines; the caller takes a logged override), or
@@ -21,7 +24,7 @@
 // GATE POINTS, with the gate on (approvals.since, else the kit lock's date) in the repo the git command runs in:
 //   (a) a story branch or story worktree made: `git worktree add` (-b, -B, --orphan, the commit-ish, the path),
 //       `git branch <name>` (also -c, -C, -m, -M: the new name), `git switch -c|-C|--create|--force-create|--orphan`,
-//       `git checkout -b|-B|--orphan`;
+//       `git checkout -b|-B|--orphan`; short flags in a group and long ones by a unique prefix (M3);
 //   (b) on a story branch, in a story worktree, or on the epic's integration branch (R-Q1): `git commit` unless every
 //       path it commits (staged, pathspecs, --amend's commit) is under docs/epics/<NN>-*/ of that epic; merge,
 //       cherry-pick, revert, am, rebase and pull, except --abort and --quit.
@@ -29,26 +32,29 @@
 //       `mv`, `checkout <paths>`, `restore --staged`) adds the paths it names; one whose paths can't be known (`.` and
 //       other folders outside the epic's, globs, `-A`, `-u`, no path, a variable; `reset`, `stash pop|apply`, `apply
 //       --cached|--index`, `update-index`, `read-tree`; `commit -a|--all`) makes the commit count as code.
+//       H1: a `git switch` or `git checkout <branch>` earlier in the text is the branch the commit is judged on (an
+//       ambiguous `checkout <name>` keeps the branch before too); one that can't be known (`-`, a variable) refuses.
+//       H2: a commit word that can't be known (a glob, a variable) is code unless it is a value glued to its flag.
+//   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
+//       no default ref while the work tree's lock or settings hold a date is a settings error (the internal line).
 // The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`.
 import { spawnSync } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, relative, resolve } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
+import { classify } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
-const STORY_REF = /STORY-(\d{1,4}\.\d{1,3})(?!\d|\.\d)/g
+/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case). */
+const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3})(?!\d|\.\d)/gi
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}(?![\d.])/
-const GLOBAL_VALUE = new Set(['-c', '--config-env', '--namespace', '--super-prefix', '--attr-source', '--shallow-file', '--exec-path'])
-const OTHER_REPO = /^--(git-dir|work-tree|namespace)(=|$)/
-const STAGES = new Set(['add', 'rm', 'mv', 'restore'])
-const MAKES_COMMITS = new Set(['merge', 'cherry-pick', 'revert', 'am', 'rebase', 'pull'])
-const STOPS = new Set(['--abort', '--quit'])
-const NOT_CREATE = /^(-d|-D|--delete|-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--contains|--no-contains|--merged|--no-merged|--points-at|--format|--sort|--edit-description|--set-upstream-to|-u|--unset-upstream|--column|--no-column|-i|--ignore-case)(=|$)/
-const RENAME = /^(-m|-M|--move|-c|-C|--copy)$/
-const COMMIT_LONG_VALUE = /^--(message|file|author|date|template|reuse-message|reedit-message|fixup|squash|cleanup|trailer)$/
+const BUILDER = /(^|:)sl-builder$/i
+const LOCK = '.saen/process-kit.lock.json'
+const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 const READ_ONLY = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'jq', 'stat', 'file', 'du', 'diff', 'cmp',
   'uniq', 'cut', 'tr', 'nl', 'readlink', 'realpath', 'test', '[', 'echo', 'printf', 'cd', 'pwd', 'less', 'more', 'find', 'sort', 'basename', 'dirname'])
 const WRITES_FROM_READ = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint.*|-fls|-o|--output(=.*)?)$/
@@ -56,6 +62,8 @@ const WRITES_FROM_READ = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint.*|-fls|-o|
 export const LINES = Object.freeze({
   dates: 'GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.',
   logs: 'the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.',
+  defaultRef: "the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
+  keys: "keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
   builder: 'agent-start-guard: a builder start must name its story (STORY-<id>)',
 })
 
@@ -94,150 +102,38 @@ function settingsOf(ctx, dir) {
   else {
     const opened = ctx.O.openRepo(dir)
     found = opened.ok ? { ...ctx.A.readSettings(opened.top), top: opened.top } : { error: opened.error, top: dir }
+    // M5: no default ref to read, while the work tree's lock or settings hold a date: a settings error, not "off".
+    if (!found.error && found.ref === null && dated(found.top)) found = { error: 'no default ref', noRef: true, top: found.top }
   }
   ctx.settings.set(dir, found)
   return found
 }
 const isOn = (s) => !s.noRepo && (Boolean(s.error) || s.since !== null)
 
-// ── the git command ──────────────────────────────────────────────────────────
-
-const valueOf = (args, j) => (args[j]?.literal ? args[j].value : null)
-
-/** What a git command is, for the gate: null (not a gate point), { unreadable }, { dirs, create } or { dirs, branch }. */
-export function classify(args) {
-  const dirs = []
-  let otherRepo = false
-  let i = 0
-  for (; i < args.length; i++) {
-    if (!args[i].literal) return { unreadable: true }
-    const v = args[i].value
-    if (!v.startsWith('-')) break
-    if (v === '-C') {
-      if (valueOf(args, i + 1) === null) return { unreadable: true }
-      dirs.push(args[++i].value)
-    } else if (OTHER_REPO.test(v)) {
-      otherRepo = true
-      if (!v.includes('=')) i++
-    } else if (GLOBAL_VALUE.has(v)) i++
+function jsonAt(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
   }
-  if (i >= args.length) return null
-  const verb = args[i].value
-  const rest = args.slice(i + 1)
-  const point = pointOf(verb, rest)
-  if (point === null) return null
-  return otherRepo || point.unreadable ? { unreadable: true } : { dirs, ...point }
 }
+const dated = (top) => Boolean(jsonAt(resolve(top, LOCK))?.approvalsSince || jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
 
-function pointOf(verb, rest) {
-  if (verb === 'worktree') return rest[0]?.literal === false ? { unreadable: true } : rest[0]?.value === 'add' ? worktreeAdd(rest.slice(1)) : null
-  if (verb === 'branch') return branchCreate(rest)
-  if (verb === 'switch') return switchCreate(rest, /^(-c|-C|--create|--force-create|--orphan)$/)
-  if (verb === 'checkout') return switchCreate(rest, /^(-b|-B|--orphan)$/) ?? staging(verb, rest)
-  if (verb === 'commit') return commitPaths(rest)
-  if (STAGES.has(verb)) return staging(verb, rest)
-  if (verb === 'reset' || verb === 'update-index' || verb === 'read-tree') return { stage: null }
-  if (verb === 'stash') return rest[0]?.literal === false || /^(pop|apply)$/.test(rest[0]?.value) ? { stage: null } : null
-  if (verb === 'apply') return rest.some((a) => !a.literal || /^--(cached|index)$/.test(a.value)) ? { stage: null } : null
-  if (MAKES_COMMITS.has(verb)) return rest.some((a) => a.literal && STOPS.has(a.value)) ? null : { branch: { verb } }
-  return null
-}
-
-/** A staging step (R5): { stage: [paths as written] }, { stage: null } (paths not known), or null (stages nothing). */
-function staging(verb, args) {
-  const before = []
-  const specs = []
-  let dashes = false
-  let staged = verb !== 'restore'
-  for (const a of args) {
-    if (!a.literal) return { stage: null }
-    const v = a.value
-    if (dashes || !v.startsWith('-')) (dashes ? specs : before).push(v)
-    else if (v === '--') dashes = true
-    else if (/^--(all|update|interactive|pathspec-from-file|no-ignore-removal)(=|$)/.test(v) || /^-[^-]*[Aui]/.test(v)) return { stage: null }
-    else if (v === '--staged' || /^-[^-]*S/.test(v)) staged = true
-  }
-  if (!staged) return null
-  if (verb !== 'checkout') specs.unshift(...before)
-  else if (dashes ? before.length === 0 : before.length < 2) return null // from the index, or a branch switch
-  else if (!dashes) specs.push(...before.slice(1))
-  return specs.length === 0 ? { stage: null } : { stage: specs }
-}
-
-function worktreeAdd(args) {
-  const names = []
-  const positionals = []
-  let after = false
-  for (let j = 0; j < args.length; j++) {
-    if (!args[j].literal) return { unreadable: true }
-    const v = args[j].value
-    if (after || !v.startsWith('-')) positionals.push(v)
-    else if (v === '--') after = true
-    else if (/^(-b|-B|--orphan)$/.test(v)) {
-      if (valueOf(args, j + 1) === null) return { unreadable: true }
-      names.push(args[++j].value)
-    } else if (/^-[bB]./.test(v)) names.push(v.slice(2))
-    else if (v === '--reason') j++
-  }
-  return { create: { names: [...names, ...positionals.slice(1, 2)], paths: positionals.slice(0, 1) } }
-}
-
-function branchCreate(args) {
-  if (args.some((a) => !a.literal)) return { unreadable: true }
-  const values = args.map((a) => a.value)
-  if (values.some((v) => NOT_CREATE.test(v))) return null
-  const positionals = values.filter((v) => !v.startsWith('-'))
-  const name = values.some((v) => RENAME.test(v)) ? positionals.at(-1) : positionals[0]
-  return name === undefined ? null : { create: { names: [name], paths: [] } }
-}
-
-function switchCreate(args, flag) {
-  for (let j = 0; j < args.length; j++) {
-    const v = args[j].literal ? args[j].value : ''
-    const long = /^(--create|--force-create|--orphan)=(.+)$/.exec(v)
-    const short = /^-([cCbB])(.+)$/.exec(v)
-    let name
-    if (flag.test(v)) name = valueOf(args, j + 1) ?? false
-    else if (long && flag.test(long[1])) name = long[2]
-    else if (short && flag.test(`-${short[1]}`)) name = short[2]
-    if (name === false) return { unreadable: true }
-    if (name !== undefined) return { create: { names: [name], paths: [] } }
-  }
-  return null
-}
-
-/** `git commit`: { branch: { verb, all, include, amend, pathspecs } } (the paths it may commit). */
-function commitPaths(args) {
-  const c = { verb: 'commit', all: false, include: false, amend: false, pathspecs: [] }
-  let after = false
-  for (let j = 0; j < args.length; j++) {
-    const a = args[j]
-    if (after || !(a.literal ? a.value : '-').startsWith('-')) {
-      if (!a.literal) return { unreadable: true }
-      c.pathspecs.push(a.value)
-      continue
-    }
-    if (!a.literal) continue // a value-less flag cannot be unknown; a message's value is skipped below
-    const v = a.value
-    if (v === '--') after = true
-    else if (/^--pathspec-from-file/.test(v)) return { unreadable: true }
-    else if (v === '--all' || v === '--interactive' || v === '--patch') c.all = true
-    else if (v === '--include') c.include = true
-    else if (v === '--amend') c.amend = true
-    else if (COMMIT_LONG_VALUE.test(v)) j++
-    else if (/^-[^-]/.test(v)) {
-      for (let k = 1; k < v.length; k++) {
-        const f = v[k]
-        if (f === 'a' || f === 'p') c.all = true
-        else if (f === 'i') c.include = true
-        else if ('mFCct'.includes(f)) {
-          if (k === v.length - 1) j++
-          break
-        } else if (f === 'S' || f === 'u') break
-      }
+/** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
+ * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". */
+export function kitListed(dir) {
+  const run = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_MS })
+  const top = existsSync(dir) ? run(['rev-parse', '--show-toplevel']) : { status: 1 }
+  if (top.status !== 0 || realOf(resolve(top.stdout.trim(), '.saen')) !== realOf(fileURLToPath(new URL('.', import.meta.url)))) return false
+  const locks = [jsonAt(resolve(top.stdout.trim(), LOCK))]
+  for (const ref of DEFAULT_REFS) {
+    try {
+      locks.push(JSON.parse(run(['show', `${ref}:${LOCK}`]).stdout || 'null'))
+    } catch {
+      // not JSON: not a lock that lists it
     }
   }
-  return { branch: c }
+  return locks.some((l) => Boolean(l?.approvalsSince) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
 }
 
 // ── the gate points ──────────────────────────────────────────────────────────
@@ -253,15 +149,20 @@ function integrationEpic(s, branch) {
   return m ? { epic: Number(m[1]) } : null
 }
 
-/** (b): the story or epic whose branch or worktree `top` is on, when the command makes a commit that counts. */
-function onBranch(ctx, s, dir, point, stages) {
+/** (b): the stories or epics whose branch or worktree `top` is on, when the command makes a commit that counts. moved
+ * (H1): where an earlier switch or checkout in the text left HEAD: { names, head } (head: the branch now stays possible). */
+function onBranch(ctx, s, dir, point, stages, moved) {
   const { A } = ctx
-  const head = gitIn(s.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
-  const branch = head.ok ? head.out.trim() : ''
-  const target = (branch && A.storyOf(branch, s.top, s)) || A.storyOf(s.top, s.top, s) || (branch && integrationEpic(s, branch))
-  if (!target) return []
-  if (point.verb === 'commit' && docsOnly(ctx, s.top, dir, point, target.epic, stages)) return []
-  return [target]
+  const head = moved && !moved.head ? null : gitIn(s.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
+  const branches = [head?.ok ? head.out.trim() : '', ...(moved?.names ?? [])].filter(Boolean)
+  const targets = unique([A.storyOf(s.top, s.top, s), ...branches.flatMap((b) => [A.storyOf(b, s.top, s), integrationEpic(s, b)])])
+  return point.verb === 'commit' ? targets.filter((t) => !docsOnly(ctx, s.top, dir, point, t.epic, stages)) : targets
+}
+
+/** Where HEAD may be after a move (H1), from where it may have been before. */
+function moveTo(before = { head: true, names: [] }, move) {
+  if (move.unknown || before.unknown) return { unknown: true }
+  return move.head ? { head: before.head, names: [...before.names, ...move.names] } : { head: false, names: move.names }
 }
 
 /** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic` (stages: R5, earlier steps). */
@@ -280,7 +181,7 @@ function docsOnly(ctx, top, dir, point, epic, stages) {
     return true
   }
   const here = realOf(dir)
-  if (point.all || here === null) return false
+  if (point.all || point.unknown || here === null) return false
   for (const step of stages) if (step.top === null || (step.top === top && (step.specs === null || !named(step.here, step.specs)))) return false
   if (point.pathspecs.length > 0) {
     if (!named(here, point.pathspecs)) return false
@@ -327,18 +228,21 @@ function decideCommand(ctx, home) {
   const homeOn = isOn(home)
   if (homeOn && r.dates && r.gits.length > 0) return { line: `command-guard: ${LINES.dates}` }
   if (homeOn && r.logs.some((cmd) => writesLogs(cmd, r.logs))) return { line: `command-guard: ${LINES.logs}` }
+  if (homeOn && r.keys) return { line: `command-guard: ${LINES.keys}` }
   if (homeOn && r.unreadable) return { key: 'unreadable' }
   const refusals = []
-  const stages = []
-  for (const g of r.gits) {
-    const point = classify(g.args)
+  const points = r.gits.map((g) => ({ g, point: classify(g.args, g.xargs) }))
+  // M2: in a text that defines a function or loops, a staging step anywhere counts; else only those before the commit.
+  const stages = r.anyOrder ? points.filter((e) => e.point?.stage !== undefined) : []
+  const moves = new Map()
+  let lost = false // a move in a folder that can't be known
+  for (const { g, point } of points) {
     if (point === null) continue
-    if (point.stage !== undefined) {
-      stages.push({ g, point }) // read only when a commit follows
-      continue
-    }
+    if (point.stage !== undefined && !r.anyOrder) stages.push({ g, point })
+    if (point.stage !== undefined && !point.move) continue
     if (g.cwd === null || point.unreadable) {
       if (homeOn) return { key: 'unreadable' }
+      lost ||= Boolean(point.move)
       continue
     }
     const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
@@ -348,9 +252,20 @@ function decideCommand(ctx, home) {
     }
     const s = settingsOf(ctx, dir)
     if (!isOn(s)) continue
+    if (s.noRef) return { key: 'internal' }
     if (r.gitEnv) return { key: 'unreadable' }
-    const targets = s.error ? [{}] : unique(point.create ? created(ctx, s, dir, point.create) : onBranch(ctx, s, dir, point.branch, stages.map((e) => stageOf(ctx, e.g, e.point)).filter(Boolean)))
-    for (const target of targets) {
+    if (point.defaultRef) return { line: `command-guard: ${LINES.defaultRef}` }
+    let targets = []
+    if (point.create) targets = created(ctx, s, dir, point.create)
+    else if (point.branch) {
+      if (lost || moves.get(s.top)?.unknown) return { key: 'unreadable' }
+      targets = onBranch(ctx, s, dir, point.branch, stages.map((e) => stageOf(ctx, e.g, e.point)).filter(Boolean), moves.get(s.top))
+    } else {
+      if (!s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move)) // a switch only: nothing to refuse
+      continue
+    }
+    if (point.move && !s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move))
+    for (const target of s.error ? [{}] : unique(targets)) {
       const refusal = refusalOf(ctx, s, target, 'command-guard', g.override)
       if (refusal) refusals.push(refusal)
     }
@@ -372,29 +287,31 @@ function writesLogs(cmd, all) {
 function startTargets(ctx, s, input) {
   const { A } = ctx
   const texts = [input.prompt, input.description].filter((t) => typeof t === 'string')
-  const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_REF)].map((m) => m[1])))]
+  const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_WORD)].map((m) => m[1])))]
   const byName = named.map((story) => ({ story, epic: Number(story.split('.')[0]) }))
   const targets = []
-  if (input.subagent_type === 'sl-builder') {
+  if (BUILDER.test(typeof input.subagent_type === 'string' ? input.subagent_type : '')) {
     if (byName.length === 0) return { line: LINES.builder }
     targets.push(...byName)
   }
-  if (input.isolation === 'worktree') targets.push(...byName)
-  const prompt = typeof input.prompt === 'string' ? input.prompt : ''
-  for (const raw of prompt.split(/[\s`"'()<>[\]{},;|*]+/)) {
-    const token = raw.replace(/[.:!?]+$/, '')
+  if (input.isolation === 'worktree' || texts.some((t) => /\bimplement/i.test(t))) targets.push(...byName)
+  // M9: branches and paths in the description too; a path is tested with each folder above it (a file in a worktree).
+  for (const raw of texts.join('\n').split(/[\s`"'()<>[\]{},;|*]+/)) {
+    const token = raw.replace(/[.:!?]+$/, '').replace(/\/+$/, '')
     if (!token || token.includes('://')) continue
-    const last = basename(token.replace(/\/+$/, ''))
-    if (/^STORY-/i.test(last) || /\.[A-Za-z]\w*$/.test(last)) continue
     if (!token.includes('/')) {
       if (fitsPattern(s, token)) targets.push(A.storyOf(token, s.top, s))
       continue
     }
-    if (!HAS_ID.test(token)) continue
-    if (/^(\.{0,2}\/|~\/)/.test(token)) {
-      const abs = token.startsWith('~/') ? resolve(homedir(), token.slice(2)) : resolve(ctx.request.cwd, token)
-      targets.push(A.storyOf(abs, s.top, s))
-    } else targets.push(A.storyOf(token, s.top, s))
+    const parts = token.split('/')
+    for (let n = parts.length; n > 0; n--) {
+      const path = parts.slice(0, n).join('/')
+      const last = parts[n - 1]
+      if (!path || !HAS_ID.test(path) || /^STORY-/i.test(last) || /\.[A-Za-z]\w*$/.test(last)) continue
+      if (/^(\.{0,2}\/|~\/|\/)/.test(path)) {
+        targets.push(A.storyOf(path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(ctx.request.cwd, path), s.top, s))
+      } else targets.push(A.storyOf(path, s.top, s))
+    }
   }
   return unique(targets)
 }
@@ -419,11 +336,12 @@ function decideAgent(ctx, home) {
 /** The verdict for a request (see the top of this file). */
 export async function decide(request) {
   const A = await kitModule('./approvals.mjs')
-  if (A === null) return {}
+  if (A === null) return kitListed(request.cwd) ? { failed: true } : {} // M6: a kit file the lock lists is missing
   const O = await kitModule('./opt-in.mjs')
   const T = await kitModule('./approvals-transcript.mjs')
   const ctx = { A, O, request, settings: new Map(), transcript: T.mainTranscript(request.transcriptPath) }
   const home = settingsOf(ctx, request.cwd)
+  if (request.kind === 'agent' && home.noRef) return { key: 'internal' }
   return request.kind === 'agent' ? decideAgent(ctx, home) : decideCommand(ctx, home)
 }
 

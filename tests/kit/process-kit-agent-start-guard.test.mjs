@@ -76,7 +76,7 @@ function lab({ readme = OPEN, since = '2026-12-01', brief = true, batches = '## 
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['agent-start-guard.mjs', 'approvals-guard.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}) })
   git(root, ['add', '-A'])
@@ -272,4 +272,36 @@ describe('DW-9: the file, and the 8 s limit', () => {
     expect(r.ms).toBeGreaterThanOrEqual(7900)
     expect(r.ms).toBeLessThan(10_000)
   }, 30_000)
+})
+
+// ── PR review A (R8): builder starts the guard did not see, and a missing kit file ──
+
+describe('review A M9: builder starts named another way are refused for an epic not approved', () => {
+  it('story <id> in any case with isolation or a builder type, a branch in the description, a file in a story worktree, an implement prompt', async () => {
+    const repo = lab()
+    const log = approvedLog(repo)
+    const hidden = {
+      'isolation, Build story 12.1': { subagent_type: 'general-purpose', isolation: 'worktree', description: 'x', prompt: 'Build story 12.1 of epic 12: write the code and its tests, then commit.' },
+      'isolation, Story-12.1': { subagent_type: 'general-purpose', isolation: 'worktree', description: 'x', prompt: 'Implement Story-12.1.' },
+      'branch in description': { subagent_type: 'general-purpose', description: 'build on story/12.1-a', prompt: 'Do the work and commit.' },
+      'file in a story worktree': { subagent_type: 'general-purpose', description: 'x', prompt: 'Edit ../wt/12.1/src/a.js and commit.' },
+      'SL-Builder': { subagent_type: 'SL-Builder', description: 'x', prompt: 'Build STORY-12.1.' },
+      'plugin builder': { subagent_type: 'kit:sl-builder', description: 'x', prompt: 'Build STORY-12.1.' },
+      'implement prompt': { subagent_type: 'general-purpose', description: 'x', prompt: 'Implement docs/epics/12-demo/stories/STORY-12.1-a.md in this checkout, on a new branch build/twelve.' },
+    }
+    expect(await results(repo, hidden, { transcript: log })).toEqual(want(hidden, 2, gateText(repo, log)))
+    const none = { 'SL-Builder, no story': { subagent_type: 'SL-Builder', description: 'x', prompt: 'Build the next one.' } }
+    expect(await results(repo, none, { transcript: log })).toEqual(want(none, 2, BUILDER))
+    expect(await results(repo, OTHERS, { transcript: log })).toEqual(want(OTHERS, 0, ''))
+  }, 120_000)
+})
+
+describe('review A M6: approvals.mjs missing while the kit lock lists it: the start is refused, not let through', () => {
+  it('a builder start that names STORY-12.1', async () => {
+    const repo = lab()
+    put(repo.root, { '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.8.1', files: { '.saen/approvals.mjs': 'x' } }) })
+    rmSync(join(repo.root, '.saen', 'approvals.mjs'))
+    const one = { builder: starts(repo).builder }
+    expect(await results(repo, one, { transcript: approvedLog(repo) })).toEqual(want(one, 2, 'agent-start-guard: the check failed, so the start is refused.\n'))
+  }, 60_000)
 })

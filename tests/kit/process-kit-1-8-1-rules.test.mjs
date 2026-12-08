@@ -148,7 +148,7 @@ const PINS = [
   ['R4', F.REFERENCE, 'refGate', '**The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 200 printable characters, as a leading assignment of the command or in the hook\'s environment (for an agent start, the environment only). It passes and logs a line with the pattern `approvals <folder>` to `guard-overrides.jsonl` in the kit\'s state folder; an override that cannot be logged is refused.'],
   ['R5', F.REFERENCE, 'refGate', '**Without the guard layer** a repo gets only that warning and the `story-ready` check, which prints the approvals verdict and exits 1 when the epic is not approved. Nothing blocks a worktree, a builder or a commit.'],
   ['R6', F.REFERENCE, 'refGate', '**When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after.'],
-  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, or `Write` or `Edit` when the hook sees them) is refused, so the words check cannot be faked by editing a log. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
+  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the command guard\'s matcher sends to it) is refused, so the words check cannot be faked by editing a log. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
   // DW-6: the changelog
   ['C1', F.CHANGELOG, 'log', 'The gate is off until its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`.'],
   ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.'],
@@ -293,10 +293,26 @@ function hookProblems(reference) {
   return problems
 }
 
+/** H3 (review A): the command guard's documented hook entry sends the file tools to it, so the logs rule sees them. */
+const COMMAND_GUARD_MATCHER = 'Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit'
+function matcherProblems(reference) {
+  const block = fences(reference).find((b) => b.lang === 'json' && b.body.includes('/.saen/command-guard.mjs'))?.body ?? ''
+  let entry = null
+  try {
+    entry = JSON.parse(block)
+  } catch {
+    entry = null
+  }
+  const ok = entry?.matcher === COMMAND_GUARD_MATCHER && entry?.hooks?.[0]?.args?.[0] === '${CLAUDE_PROJECT_DIR}/.saen/command-guard.mjs'
+  return ok ? [] : [`docs/reference.md: the command guard's hook entry does not have the matcher ${COMMAND_GUARD_MATCHER}`]
+}
+
 /** The fixed refusal lines of 107.2's `approvals-guard.mjs` (`LINES`) and the two guards' `REASONS.slow`, as printed. */
 const FIXED_LINES = [
   'command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.',
   'command-guard: the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.',
+  "command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
+  "command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
   'command-guard: the approvals check took over 8 s, so the call is refused.',
   'agent-start-guard: the approvals check took over 8 s, so the start is refused.',
 ]
@@ -526,6 +542,14 @@ describe('docs/reference.md: the hook entries and the refusal line are the epic\
     expect(hookProblems(reference.replace('"timeout": 10, "onFailure": "block" }] }],\n"PostToolUse"', '"timeout": 10 }] }],\n"PostToolUse"'))).not.toEqual([])
     expect(refusalProblems(reference.replace('is not approved for building', 'is not approved for work'))).not.toEqual([])
     expect(refusalProblems(reference.replace('SAEN_GUARD_OVERRIDE=<reason>, logged.\n```', 'SAEN_GUARD_OVERRIDE=<reason>.\n```'))).not.toEqual([])
+  })
+
+  it('H3: the command guard\'s hook entry sends Write, Edit, MultiEdit and NotebookEdit to it; a Bash-only entry fails', () => {
+    const reference = read(F.REFERENCE)
+    expect(matcherProblems(reference)).toEqual([])
+    expect(matcherProblems(reference.replace(`"matcher": "${COMMAND_GUARD_MATCHER}"`, '"matcher": "Bash"'))).not.toEqual([])
+    const lines = read(join(KIT, 'guard', '.saen', 'approvals-guard.mjs'))
+    for (const line of FIXED_LINES.filter((l) => /refs|keys are/.test(l))) expect(lines).toContain(line.replace('command-guard: ', ''))
   })
 
   it('the fixed refusals (date variables, the session logs, a slow check) are the guards\' lines, word for word', () => {

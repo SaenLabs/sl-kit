@@ -4,16 +4,17 @@
 //
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and the kit's approvals-guard.mjs beside it, which uses the core layer's approvals.mjs.
-// Without approvals.mjs, or with the gate off (approvals.since unset and no date in the kit lock), it decides nothing.
+// Without approvals.mjs (when the kit lock does not list it), or with the gate off, it decides nothing.
 //
 // It reads the hook JSON on stdin. Exit 0 with no output: no decision. Exit 2 with lines on stderr: refused; the last
 // line starts `agent-start-guard: `. It never prints the prompt. Any doubt is a refusal: a payload that is not
 // PreToolUse or not JSON, stdin not ended within 5 s, a check that fails or takes over 8 s.
 //
 // WHAT IT CHECKS, with the gate on in the repo of the hook's `cwd`: an `Agent` or `Task` start whose input names a
-// story: `subagent_type` `sl-builder` with `STORY-<id>` in `prompt` or `description` (a builder that names none is
-// refused with one fixed line); a story branch or story worktree path in `prompt`; `isolation: "worktree"` with
-// `STORY-<id>`. Each story's epic must pass approvals.mjs `gate()` against the session log (`transcript_path`; a
+// story: `subagent_type` `sl-builder` (any letter case, or `<plugin>:sl-builder`) with `STORY-<id>` in `prompt` or
+// `description` (a builder that names none is refused with one fixed line); a story branch or story worktree path in
+// `prompt` or `description` (a path is tested with each folder above it); `isolation: "worktree"`, or a prompt that
+// says implement, with `STORY-<id>`. M9: a story is named as `STORY-<id>`, `Story-<id>` or `story <id>`. Each story's epic must pass approvals.mjs `gate()` against the session log (`transcript_path`; a
 // subagent's log maps to its main session's). Other starts, research or a story drafter, pass.
 // SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 200 printable characters) passes and is logged by
 // require-lease.mjs with the pattern `approvals <folder>`; an override that cannot be logged is a refusal.
