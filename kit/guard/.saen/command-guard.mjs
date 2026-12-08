@@ -36,6 +36,18 @@
  * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
  * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
  * override that cannot be logged is a refusal. Any other branch is never refused.
+ *
+ * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (approvals.since, else the kit lock's date), a git command
+ * that makes a story branch or worktree, or makes a commit on a story branch, in a story worktree or on the epic's
+ * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says
+ * the epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The
+ * repo and branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read, and
+ * GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text, are refusals. GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with
+ * a git command, and a write to the session logs' folder (~/.claude/projects; through Bash, or Write or Edit when
+ * this hook sees them), are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
+ * epic and is logged with the pattern `approvals <folder>`. The check is the kit's approvals-guard.mjs beside this
+ * file (its third import), run in a worker and given up after 8 s; without it, or without approvals.mjs, nothing of
+ * this applies. Only a text that holds `git` and a gate-point word, a date variable or the logs' folder reads git.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -60,6 +72,7 @@ const REASONS = {
   redefine: 'a program this guard checks must not be redefined as a function or an alias.',
   shell: 'the text given to a shell cannot be read. Run the command directly.',
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
+  slow: 'the approvals check took over 8 s, so the call is refused.',
 }
 class Refusal extends Error {
   constructor(key, text, before) {
@@ -1266,7 +1279,8 @@ function brokerList(list, held, scan) {
   for (const cmd of cmds) {
     for (const w of [...cmd.words, ...cmd.redirects.map((r) => r.target)]) for (const n of w.nested) brokerList(n, null, scan)
     // `cd <folder>` moves where the next commands run (B-M8: the epic PR's branch; M7: package.json)
-    if (cmd.words[0]?.value === 'cd' && isLiteral(cmd.words[1]) && cmd.words.length === 2) scan.cwd = cmd.words[1].value.startsWith('/') ? cmd.words[1].value : `${scan.cwd}/${cmd.words[1].value}`
+    if (cmd.words[0]?.value === 'cd' && isLiteral(cmd.words[1]) && cmd.words.length === 2) scan.cwd = cmd.words[1].value.startsWith('/') ? cmd.words[1].value : scan.cwd === null ? null : `${scan.cwd}/${cmd.words[1].value}`
+    else if (cmd.words[0]?.value === 'cd' && scan.strictCd) scan.cwd = null // 107.2: a folder it cannot read
     brokerCommand(cmd.words, cmd.redirects, held, scan)
   }
 }
@@ -1390,6 +1404,86 @@ async function checkEpicPr(command) {
   for (const reason of reasons) if (!(await helper.logOverride(EPIC_PR.join(' '), reason))) throw refusal
 }
 
+// ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
+
+/** approvals-guard.mjs, beside this file in a repo's .saen/, or null when it is not there. */
+async function approvalsHelper() {
+  const url = new URL('approvals-guard.mjs', import.meta.url)
+  try {
+    return await import(new URL('approvals-guard.mjs', import.meta.url).href)
+  } catch (error) {
+    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
+    if (missing) return null
+    throw error
+  }
+}
+
+const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull)(?:$|[^a-z0-9_-])/
+const DATE_SET = /git_(committer|author)_date\+?=/
+const OTHER_REPO_SET = /(?:^|[^a-z0-9_])git_(dir|work_tree|common_dir)\+?=/
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const MEMORY = /\/projects\/[^/]+\/memory(\/|$)/ // the auto-memory folder beside the logs is not a log
+let hookInput = {}
+
+/** The session logs' folders: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects, and the one the transcript is in. */
+function logFolders(input) {
+  const env = process.env
+  const main = typeof input.transcript_path === 'string' ? input.transcript_path.replace(/\/([^/]+)\/subagents\/[^/]+$/, '/$1.jsonl') : ''
+  const fromLog = /^(\/.+)\/[^/]+\/[^/]+$/.exec(main)?.[1]
+  return [env.HOME && `${env.HOME}/.claude/projects`, env.CLAUDE_CONFIG_DIR && `${env.CLAUDE_CONFIG_DIR}/projects`, fromLog].filter((f) => f && f.length > 1)
+}
+const namesLogs = (raw, folders) => (/\.claude\/projects|CLAUDE_CONFIG_DIR/.test(raw) || folders.some((f) => raw.includes(f))) && (!MEMORY.test(raw) || raw.includes('..'))
+
+/** Each simple command of a list (and of the texts inside it), as approvals-guard.mjs reads it for the logs' folder. */
+function logCommands(list, folders, out) {
+  for (const cmd of cutCommands(list)) {
+    for (const n of allNested(cmd)) logCommands(n, folders, out)
+    if (!cmd.words.length && !cmd.redirects.length) continue
+    const named = (r) => namesLogs(r.target.raw, folders) || Boolean(r.heredoc && namesLogs(r.heredoc.body, folders))
+    const { at } = findProgram(cmd.words)
+    out.push({
+      program: cmd.words[at] ? programName(cmd.words[at]) : '',
+      values: cmd.words.slice(at + 1).map((w) => w.value),
+      names: cmd.words.some((w) => namesLogs(w.raw, folders)) || cmd.redirects.some(named),
+      writes: cmd.redirects.some((r) => r.op.includes('>') && named(r)),
+    })
+  }
+}
+
+/** The approvals part of the check. See the top of this file. */
+async function checkApprovals(command, input) {
+  const folders = logFolders(input)
+  const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
+  const request = { kind: 'command', cwd, transcriptPath: input.transcript_path ?? null, gits: [], logs: [], dates: false, gitEnv: false, unreadable: false }
+  const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
+  const logs = command !== undefined && (folders.some((f) => command.includes(f)) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t)))
+  if (command === undefined) {
+    const args = input.tool_input
+    const path = WRITE_TOOLS.has(input.tool_name) ? (args?.file_path ?? args?.notebook_path) : undefined
+    if (typeof path !== 'string' || !namesLogs(path.startsWith('/') ? path : `${cwd}/${path}`, folders)) return
+    request.logs.push({ program: '', values: [], names: true, writes: true })
+  } else if (!logs && !texts.some((t) => (t.includes('git') && GATE_WORD.test(t)) || DATE_SET.test(t))) return
+  const helper = await approvalsHelper()
+  if (helper === null || !(await helper.available())) return
+  if (command !== undefined) {
+    Object.assign(request, { dates: texts.some((t) => DATE_SET.test(t)), gitEnv: texts.some((t) => OTHER_REPO_SET.test(t)) })
+    const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, holds: (text) => /git/i.test(text), strictCd: true }
+    try {
+      const list = new Reader(command, 0, scan.budget).list()
+      brokerList(list, null, scan)
+      if (logs) logCommands(list, folders, request.logs)
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error
+      request.unreadable = true
+    }
+    request.gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) })) }))
+  }
+  const verdict = await helper.withLimit(helper.runWorker(request))
+  if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
+  const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
+  if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1404,6 +1498,7 @@ function checkPayload(bytes) {
   if (!isObject(input) || input.hook_event_name !== 'PreToolUse') refuse('payload')
   const { tool_name: tool, tool_input: args } = input
   if (typeof tool !== 'string' || !tool || !isObject(args)) refuse('payload')
+  hookInput = input
   if (tool !== 'Bash' && !(tool === 'Monitor' && Object.hasOwn(args, 'command'))) return
   const { command } = args
   if (typeof command !== 'string' || !command.trim() || Buffer.byteLength(command) > MAX_COMMAND) refuse('payload')
@@ -1444,6 +1539,7 @@ process.stdin.on('end', async () => {
     const command = checkPayload(Buffer.concat(chunks))
     if (command !== undefined) await checkBroker(command)
     if (command !== undefined) await checkEpicPr(command)
+    await checkApprovals(command, hookInput)
   } catch (error) {
     reason = error instanceof Refusal ? error.key : 'internal'
     text = error instanceof Refusal ? error.text : undefined
