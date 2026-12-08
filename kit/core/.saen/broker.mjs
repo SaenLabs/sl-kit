@@ -72,7 +72,7 @@ import { loadavg, constants as osConstants } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { capsAvailable, machineCpus, rebalance, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
+import { capsAvailable, machineCpus, rebalance, reserveOf as capped, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import { statusOf } from './broker-status.mjs'
@@ -137,12 +137,9 @@ const CAPS = Object.freeze({
 })
 
 // ── settings and what the computer has ───────────────────────────────────────
-/** The reserve: the set one, at most a quarter of the computer (CPUs: at least 1, at most all but 1). */
-export function reserveOf(settings, cpus, totalGb) {
-  if (typeof cpus !== 'number') [cpus, totalGb] = [(cpus ?? SYSTEM).cpus(), ((cpus ?? SYSTEM).memory()?.total ?? 0) / GIB]
-  const { reserveCpu, reserveMemGb } = { ...DEFAULTS, ...(settings?.broker ?? {}) }
-  return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
-}
+/** The reserve: broker-caps.mjs reserveOf (one rule with the stack pool, M5); (settings, system) reads the computer. */
+export const reserveOf = (settings, cpus, totalGb) =>
+  typeof cpus === 'number' ? capped(settings, cpus, totalGb) : capped(settings, (cpus ?? SYSTEM).cpus(), ((cpus ?? SYSTEM).memory()?.total ?? 0) / GIB)
 function limitsOf(system) {
   const read = system.settings(system.cwd())
   if (!read.ok) throw new Refused(3, `the settings at HEAD are in error:\n${read.errors.map((e) => `  ${safeText(String(e))}`).join('\n')}`)

@@ -17,7 +17,8 @@
 // not used and not written, one line, and take answers {stack: null}.
 // A STACK'S SIZE is the drop in MemAvailable across its stackUp (at least 0.1 GB), the median of the repo's last 3;
 // 1.5 GB before the first. ROOM FOR ONE MORE: fewer stacks than broker.stacks.max (a whole number; "auto": no count
-// limit), and free memory (MemAvailable less broker.reserveMemGb, less the size of each stack still starting) at
+// limit), and free memory (MemAvailable less broker.reserveMemGb as broker.mjs caps it: at most a quarter of the
+// memory, broker-caps.mjs reserveOf; less the size of each stack still starting) at
 // least the size.
 //
 // FOR broker.mjs AND THE WATCHMAN. settings: the settings as opt-in.mjs reads them ({ commands, broker }). lease: the
@@ -49,7 +50,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
-import { SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
+import { reserveOf, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import { withLock } from './broker-names.mjs'
 import { identity, openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -60,7 +61,6 @@ const SIZES_KEPT = 3
 const START_LIMIT_MS = 10 * 60_000
 const KILL_AFTER_MS = 5_000
 const GIT_MS = 10_000
-const RESERVE_MEM_GB = 8 // broker.mjs's default
 const LIMITS = Object.freeze({ min: 0, max: 'auto', idleStopMin: 20, lean: true })
 const COMMANDS = ['stackUp', 'stackDown', 'stackReset']
 const STATES = ['busy', 'free', 'starting', 'resetting', 'stopping', 'stop failed']
@@ -197,7 +197,7 @@ function limitsOf(settings) {
   if (Number.isFinite(given.idleStopMin) && given.idleStopMin > 0) limits.idleStopMin = given.idleStopMin
   if (typeof given.lean === 'boolean') limits.lean = given.lean
   const reserve = settings?.broker?.reserveMemGb
-  limits.reserveMemGb = Number.isFinite(reserve) && reserve >= 0 ? reserve : RESERVE_MEM_GB
+  if (Number.isFinite(reserve) && reserve >= 0) limits.reserveMemGb = reserve // else broker.mjs's default (reserveOf)
   return limits
 }
 /** The size of the next stack: the median of the last sizes, at least 0.1 GB; 1.5 GB before the first. */
@@ -212,11 +212,17 @@ const availableGb = (system) => {
   const memory = attempt(() => system.memory())
   return Number.isFinite(memory?.available) ? memory.available / GIB : 0
 }
+/** The broker's reserve as broker.mjs applies it: at most a quarter of the memory (M5). */
+const reserveGb = (limits, system) => {
+  const total = attempt(() => system.memory()?.total) / GIB
+  const set = { broker: limits.reserveMemGb === undefined ? {} : { reserveMemGb: limits.reserveMemGb } }
+  return Number.isFinite(total) && total > 0 ? reserveOf(set, 1, total).reserveMemGb : set.broker.reserveMemGb ?? 8
+}
 /** { ok, n, size, reason }: whether one more stack fits now (under the lock). */
 function roomOf(pool, limits, system) {
   const size = sizeOf(pool)
   const starting = pool.stacks.filter((stack) => stack.state === 'starting').length
-  const free = Math.max(0, tenth(availableGb(system) - limits.reserveMemGb - starting * size))
+  const free = Math.max(0, tenth(availableGb(system) - reserveGb(limits, system) - starting * size))
   const busy = pool.stacks.filter((stack) => ['busy', 'starting', 'resetting'].includes(stack.state)).length
   const counted = limits.max === 'auto' || pool.stacks.length < limits.max
   let n = 1

@@ -504,6 +504,21 @@ describe('PR review A H1: a sweep never resets or frees a stack a live lease hol
   })
 })
 
+describe('PR review A M5: the pool uses the broker\'s capped reserve (at most a quarter of the memory)', () => {
+  it('16 GB machine, 9 GB available, reserveMemGb 8 (and unset): the reserve is 4, so a stack starts', async () => {
+    for (const broker of [{ reserveMemGb: 8 }, {}]) {
+      const w = world({ available: 9 })
+      w.system.memory = () => ({ total: 16 * GIB, available: w.available * GIB })
+      expect(await stacks.take(lease(w), { commands: COMMANDS, broker }, w.system)).toEqual({ stack: 1 })
+    }
+  })
+  it('a reserve below the quarter stays as set', async () => {
+    const w = world({ available: 3 })
+    w.system.memory = () => ({ total: 16 * GIB, available: w.available * GIB })
+    expect(await stacks.take(lease(w), { commands: COMMANDS, broker: { reserveMemGb: 2 } }, w.system)).toEqual({ wait: 'stack: 0 of 0 busy; one more needs 1.5 GB, 1 GB free' })
+  })
+})
+
 describe('DW-5 and DW-7: only the repo\'s commands; the conventions', () => {
   it('every command any test started is a stack command text with {stack} replaced by digits only', () => {
     expect(allCalls.length).toBeGreaterThan(20)
