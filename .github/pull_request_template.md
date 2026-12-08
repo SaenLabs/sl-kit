@@ -10,6 +10,13 @@
 
 <!-- The test you added or changed, and the end of the `npm test` output. -->
 
+## Review tier
+
+Review tier: <A|B|C> — <reason>
+
+<!-- `node .saen/review-tier.mjs --base main` prints the tier; write it or a higher one. The lead may raise the tier,
+     never lower it. Rule files are at least tier B. -->
+
 ## Checklist
 
 - [ ] `npm test` passes
