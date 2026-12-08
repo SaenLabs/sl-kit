@@ -50,7 +50,8 @@
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
 // leaves rebalance the grants of the runs in scopes for the head (give-back and raise-back).
 // MODULES (broker-log.mjs, each when its file is here): broker-psi.mjs, broker-stacks.mjs (take, give and sweep around
-// a `--needs stack` run), broker-idle.mjs (reap at each lease end); a quick watchman pass at each start, wait and end.
+// a `--needs stack` run), broker-idle.mjs (watchOwn: rule 6 on the run's own lease; reap at each lease end); a quick
+// watchman pass at each start, wait and end.
 //
 // FOR THE OTHER KIT SCRIPTS. Importing this file runs nothing. The system argument of each function is for tests.
 //   acquire(spec)   a promise of the lease. spec: { class, what, cpu: { min, max }, mem: { min, max }, abort (an
@@ -408,18 +409,19 @@ async function run(asked, system) {
   system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB\n`)
   LOG.kickWatchman(settings, system)
   const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
-  let [code, watch, pressure, stack, idleMin] = [1, await NAMES.watchQuiet(lease, system), null, null, null]
+  let [code, watch, pressure, stack, idleMin, own] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null]
   const note = (value) => locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, stack: value }))
   try {
     if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, note, system)
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
     const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
     const leaseEnv = { ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }
+    own = await on('idle', 'watchOwn', lease, settings) // rule 6 on its own lease (R47)
     code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system)
   } catch (error) {
     code = report(error, system) // a stack that could not start
   } finally {
-    attempt(() => pressure?.stop()); watch.stop()
+    attempt(() => pressure?.stop()); attempt(() => own?.stop()); watch.stop()
     const free = () => release(lease.id, system).catch((error) => system.err(`${NAME}: the lease ${lease.id} could not be freed (its process's end frees it): ${safeText(why(error))}\n`))
     idleMin = await LOG.endRun(lease, { stack, settings, on, free }, system)
   }

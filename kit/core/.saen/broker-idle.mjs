@@ -2,7 +2,8 @@
 // run, and the reap of what a lease leaves behind when it ends.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs (the
-// reap at each lease end) and by the watchman (review and stop on a timer); it has no command line. It uses Node
+// reap at each lease end, and watchOwn for its own lease) and by the watchman (review and stop on a timer); it has no
+// command line. It uses Node
 // built-ins and starts only docker (`docker ps`) and, on macOS, /bin/ps, each from a list of arguments and never
 // through a shell. Importing it runs nothing; the system argument of each function is for tests. Events go through
 // system.log (broker-log.mjs when that file is there): `stop` and `reap`.
@@ -20,9 +21,12 @@
 //                                      lease process's stdout or stderr when it is a regular file, and growth of the
 //                                      bytes the lease's processes wrote (/proc/<pid>/io wchar, which covers output to
 //                                      a pipe). What was seen last
-//                                      is kept in idle/<lease>.json (0600). That file, when it is a link, not this
-//                                      user's alone, or holds a time in the future or before the lease, is ignored:
-//                                      the count starts now. Anything that cannot be read counts as activity.
+//                                      is kept in idle/<lease>.json (0600; broker-log.mjs dropRun removes it at the
+//                                      lease end). That file, when it is a link, not this user's alone, or holds a
+//                                      time in the future or before the lease, is ignored: the count starts now.
+//                                      Anything that cannot be read counts as activity. Read by the lease's own
+//                                      process (watchOwn), that process's own CPU and writes are not counted, nor the
+//                                      sizes of its stdout and stderr (its report lines go there): its tree's are.
 //   review(snapshot, settings, system) [{ lease (its id), act: report|stop|wall, why }]: `report` once idle for
 //                                      broker.idle.reportMin minutes (15), `stop` at stopMin (30) for `builder` and
 //                                      `nightly`, `report` for `final` and `release`; `wall` (a report) when a lease
@@ -35,6 +39,14 @@
 //                                      processes of the lease's scope, else of the process group its process leads,
 //                                      else to its process alone (which passes it to its command); SIGKILL to what is
 //                                      left after 30 s; removes the lease file; event `stop`.
+//   watchOwn(lease, settings, system) rule 6 for the caller's own lease (broker.mjs run, R47), as review and stop
+//                                      say: a pass at once (the idle count starts at the grant) and every EVERY_MS
+//                                      (system.every). It prints `broker: rule 6: <class> '<what>' <why>` on stderr
+//                                      once per mark (report, stop, wall; R38), again for a new idle spell after the
+//                                      lease was active; at `stop` it stops its own command as stop() does (SIGTERM
+//                                      to its scope, else to the group it leads, else to its child processes; never
+//                                      to itself), so the run prints the stop line and exits 75. A stop that is
+//                                      refused is reported once. Returns { stop() }, which ends the timer (repeatable).
 //   reap(lease, system)                a promise of { reaped }: at a lease's end (any class), SIGTERM to what is left in
 //                                      its scope, else in the group it recorded as `pgid` (only when that group is
 //                                      still the lease's: its leader is gone or is the lease's process, same boot),
@@ -56,6 +68,7 @@ const STOPPABLE = ['builder', 'nightly']
 const DEFAULT_IDLE = Object.freeze({ reportMin: 15, stopMin: 30 })
 const KILL_AFTER_MS = 30_000
 const POLL_MS = 1_000
+const EVERY_MS = 60_000 // between two passes of watchOwn
 const CPU_FLOOR_S = 1 // CPU growth below this between readings is clock ticks, not work (R31)
 const USER_HZ = 100 // the unit of /proc/<pid>/stat times on Linux
 const EARLIEST = Date.UTC(2020, 0, 1) // a kept time before this (or before the lease) is not believed
@@ -77,6 +90,8 @@ export const SYSTEM = Object.freeze({
   lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
   stat: (path) => statSync(path, { throwIfNoEntry: false }),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
+  /** A repeating timer that keeps nothing alive; returns the function that ends it. */
+  every: (ms, fn) => { const timer = setInterval(fn, ms); timer.unref?.(); return () => clearInterval(timer) },
   /** One event, to broker-log.mjs when that file is there; never fails the caller. */
   log: (event) => void import(new URL('./broker-log.mjs', import.meta.url).href).then((m) => m.log?.(event)).catch(() => {}),
 })
@@ -138,15 +153,15 @@ const usage = (system, folder) => {
 
 // ── what idleOf reads ────────────────────────────────────────────────────────
 /** The CPU-seconds of the lease's own work: its scope, else its tree; null when it cannot be read. */
-function ownCpu(lease, table, tree, system) {
+function ownCpu(lease, table, tree, work, system) {
   if (lease.scope !== undefined) {
     const folder = scopeDir(lease)
     return folder === null ? null : attempt(() => usage(system, folder))
   }
   if (!tree.includes(lease.pid)) return null
-  if (system.platform === 'darwin') return tree.reduce((total, pid) => total + table.get(pid).cpuS, 0)
+  if (system.platform === 'darwin') return work.reduce((total, pid) => total + table.get(pid).cpuS, 0)
   // utime, stime, cutime, cstime: a child that ended and was waited for stays counted in its parent
-  return tree.reduce((total, pid) => total + table.get(pid).fields.slice(11, 15).reduce((a, b) => a + Number(b), 0), 0) / USER_HZ
+  return work.reduce((total, pid) => total + table.get(pid).fields.slice(11, 15).reduce((a, b) => a + Number(b), 0), 0) / USER_HZ
 }
 /** The CPU-seconds of the containers of the lease and of its held stack; 0 when docker or a cgroup file is missing. */
 function containerCpu(lease, given, system) {
@@ -217,10 +232,12 @@ export function idleOf(lease, given = SYSTEM) {
   const now = system.wall()
   const table = attempt(() => (system.platform === 'darwin' ? macTable(system) : system.platform === 'linux' ? linuxTable(system) : new Map()), new Map())
   const tree = treeIn(table, lease.pid)
-  const own = attempt(() => ownCpu(lease, table, tree, system))
+  const self = lease.pid === system.pid // read by the lease's own broker (watchOwn): its own reads and writes are not work
+  const work = self ? tree.filter((pid) => pid !== lease.pid) : tree
+  const own = attempt(() => ownCpu(lease, table, tree, work, system))
   const cpuS = own === null ? null : own + (attempt(() => containerCpu(lease, given, system)) ?? 0)
   const progress = progressOf(lease, system)
-  const seen = { cpuS, progress, output: attempt(() => outputOf(lease, system)), wchar: attempt(() => wcharOf(tree, system)) }
+  const seen = { cpuS, progress, output: self ? null : attempt(() => outputOf(lease, system)), wchar: attempt(() => wcharOf(work, system)) }
   const kept = readKept(lease, now, system)
   let activeAt = kept?.activeAt ?? now
   if (kept !== null) {
@@ -240,26 +257,60 @@ export function idleOf(lease, given = SYSTEM) {
 const minutes = (value, otherwise) => (Number.isFinite(value) && value > 0 ? value : otherwise)
 /** What to report or stop. See the top of this file. */
 export function review(snapshot, settings, given = SYSTEM) {
+  const leases = Array.isArray(snapshot?.leases) ? snapshot.leases : []
+  return leases.flatMap((lease) => marksOf(lease, settings, given).map(({ mark, ...action }) => action))
+}
+/** The actions of one lease, each with its mark (report, stop or wall: the stop mark of a reported class too). */
+function marksOf(lease, settings, given) {
   const system = full(given)
   if (system.platform !== 'linux' && system.platform !== 'darwin') return []
+  if (!isLease(lease) || !sameProcess(attempt(() => system.identity(lease.pid)), lease)) return []
   const broker = settings?.broker ?? {}
   const reportMin = minutes(broker.idle?.reportMin, DEFAULT_IDLE.reportMin)
   const stopMin = minutes(broker.idle?.stopMin, DEFAULT_IDLE.stopMin)
   const now = system.wall()
   const actions = []
-  for (const lease of Array.isArray(snapshot?.leases) ? snapshot.leases : []) {
-    if (!isLease(lease) || !sameProcess(attempt(() => system.identity(lease.pid)), lease)) continue
-    const { idleS } = attempt(() => idleOf(lease, given), { idleS: 0 })
-    const why = `idle ${Math.floor(idleS / 60)} min: no CPU, progress or output`
-    if (idleS >= stopMin * 60) actions.push({ lease: lease.id, act: STOPPABLE.includes(lease.class) && system.platform === 'linux' ? 'stop' : 'report', why })
-    else if (idleS >= reportMin * 60) actions.push({ lease: lease.id, act: 'report', why })
-    const wall = minutes(broker.maxWall?.[lease.class], null)
-    const ageMin = Number.isFinite(lease.since) ? (now - lease.since) / 60_000 : null
-    if (wall !== null && ageMin !== null && ageMin > wall) {
-      actions.push({ lease: lease.id, act: 'wall', why: `running ${Math.floor(ageMin)} min: past broker.maxWall.${lease.class} (${wall} min)` })
-    }
+  const { idleS } = attempt(() => idleOf(lease, given), { idleS: 0 })
+  const why = `idle ${Math.floor(idleS / 60)} min: no CPU, progress or output`
+  if (idleS >= stopMin * 60) actions.push({ lease: lease.id, act: STOPPABLE.includes(lease.class) && system.platform === 'linux' ? 'stop' : 'report', why, mark: 'stop' })
+  else if (idleS >= reportMin * 60) actions.push({ lease: lease.id, act: 'report', why, mark: 'report' })
+  const wall = minutes(broker.maxWall?.[lease.class], null)
+  const ageMin = Number.isFinite(lease.since) ? (now - lease.since) / 60_000 : null
+  if (wall !== null && ageMin !== null && ageMin > wall) {
+    actions.push({ lease: lease.id, act: 'wall', why: `running ${Math.floor(ageMin)} min: past broker.maxWall.${lease.class} (${wall} min)`, mark: 'wall' })
   }
   return actions
+}
+
+// ── watchOwn ─────────────────────────────────────────────────────────────────
+/** Rule 6 for the caller's own lease, on a timer. See the top of this file. */
+export function watchOwn(lease, settings, given = SYSTEM) {
+  const system = full(given)
+  if (!isLease(lease) || lease.pid !== system.pid) return { stop: () => {} }
+  const said = new Set()
+  const tell = (mark, why) => { if (!said.has(mark)) (said.add(mark), attempt(() => system.err(`${NAME}: rule 6: ${lease.class} '${safeText(lease.what)}' ${why}\n`))) }
+  let [busy, over] = [false, false]
+  const pass = async () => {
+    if (busy || over) return
+    busy = true
+    try {
+      const actions = marksOf(lease, settings, given)
+      if (!actions.some((one) => one.mark !== 'wall')) (said.delete('report'), said.delete('stop')) // active again
+      for (const one of actions) {
+        if (one.act !== 'stop') { tell(one.mark, one.why); continue }
+        if (said.has('stop')) continue
+        const done = await stopLease(lease, given, true)
+        if (done.stopped) return void (over = true)
+        tell('stop', `${one.why}; not stopped: ${done.why}`)
+      }
+    } finally {
+      busy = false
+    }
+  }
+  const go = () => void pass().catch(() => {})
+  const end = attempt(() => system.every(EVERY_MS, go), () => {})
+  go()
+  return { stop: () => ((over = true), attempt(() => end())) }
 }
 
 // ── signals ──────────────────────────────────────────────────────────────────
@@ -316,7 +367,9 @@ const mayTouch = (system, keepOut) => (one) => one?.is === 'running' && one.uid 
 const leaseNow = (id, system) => attempt(() => JSON.parse(openState(system).read(`leases/${id}.json`)?.toString() ?? 'null'))
 
 /** Stops an idle builder or nightly run. See the top of this file. */
-export async function stop(lease, given = SYSTEM) {
+export const stop = (lease, given = SYSTEM) => stopLease(lease, given, false)
+/** stop(); self: the caller is the lease's own process (watchOwn), which signals its command and never itself. */
+async function stopLease(lease, given, self) {
   const system = full(given)
   const no = (why) => ({ stopped: false, why })
   if (system.platform === 'darwin') return no('on macOS rule 6 only reports, until one recorded Mac run')
@@ -331,7 +384,7 @@ export async function stop(lease, given = SYSTEM) {
   if (!sameProcess(me, now) || me.uid !== system.uid) return no("the lease's process is not the one it recorded")
   const keepOut = protectedPids(system)
   if (keepOut === null) return no('the parents of this process cannot be read')
-  if (keepOut.has(now.pid)) return no('the lease is this process or one of its parents')
+  if (self ? now.pid !== system.pid : keepOut.has(now.pid)) return no(self ? 'the lease is not this process\'s' : 'the lease is this process or one of its parents')
   const touch = mayTouch(system, keepOut)
 
   let list
@@ -345,11 +398,12 @@ export async function stop(lease, given = SYSTEM) {
     check = (one) => touch(one) && one.group === now.pid
     ;[list, how] = [() => groupOf(now.pid, touch, system), 'group']
   } else {
-    // its process alone, then for the SIGKILL its tree as it was at the SIGTERM
-    const tree = attempt(() => treeIn(linuxTable(system), now.pid), [now.pid])
-    const known = tree.map((pid) => attempt(() => system.identity(pid))).filter(touch)
+    // its process alone (self: its child processes), then for the SIGKILL its tree as it was at the SIGTERM
+    const table = attempt(() => linuxTable(system))
+    const known = (table === null ? [now.pid] : treeIn(table, now.pid)).map((pid) => attempt(() => system.identity(pid))).filter(touch)
+    const firstOnes = known.filter((one) => (self ? table?.get(one.pid)?.parent === now.pid : one.pid === now.pid))
     let first = true
-    list = () => (first ? ((first = false), known.filter((one) => one.pid === now.pid)) : known.filter((one) => sameProcess(attempt(() => system.identity(one.pid)), one)))
+    list = () => (first ? ((first = false), firstOnes) : known.filter((one) => sameProcess(attempt(() => system.identity(one.pid)), one)))
     how = 'process'
   }
   const kept = readKept(now, system.wall(), system)

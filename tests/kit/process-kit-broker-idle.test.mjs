@@ -481,6 +481,72 @@ describe('story 106.3, DW-4: real processes under a test clock (reportMin 1, sto
   }, 30_000)
 })
 
+// ── gate 1, R47: watchOwn ───────────────────────────────────────────────────
+
+describe('gate 1 R47: watchOwn, rule 6 on the caller\'s own lease', () => {
+  const settings = { broker: { idle: { reportMin: 1, stopMin: 2 } } }
+  /** A stand-in for `broker.mjs run`: a shell that waits for its `sleep` child; the test system's pid is the shell's. */
+  async function ownRun(s, cls) {
+    const t = testSystem(s, { start: Date.now() })
+    const own = await child('sh', ['-c', 'sleep 600; echo done'], { detached: false })
+    await until(() => spawnSync('pgrep', ['-P', String(own.id.pid)]).status === 0, 'its sleep')
+    const sleepPid = Number(spawnSync('pgrep', ['-P', String(own.id.pid)], { encoding: 'utf8' }).stdout.trim())
+    started.push(identityOf(sleepPid))
+    t.system.pid = own.id.pid
+    t.timers = []
+    t.system.every = (ms, fn) => (t.timers.push({ ms, fn }), () => t.timers.push('ended'))
+    const lease = leaseFor(s, t, own.id, cls)
+    return { t, own, sleepPid, lease }
+  }
+  /** Moves the test clock 30 s and runs one pass of the timer. */
+  const step = async (t) => { t.tick(30_000); t.timers[0].fn(); await sleep(100) }
+  const said = (t) => t.err.filter((one) => one.startsWith('broker: rule 6: ')) // beside the one docker line
+  const line = (cls, m) => `broker: rule 6: ${cls} 'idle test ${cls}' idle ${m} min: no CPU, progress or output`
+
+  it('a sleeping builder: one report at reportMin, then at stopMin its command gets SIGTERM, never the caller', async () => {
+    const s = newState()
+    const { t, own, sleepPid, lease } = await ownRun(s, 'builder')
+    const w = idle.watchOwn(lease, settings, t.system)
+    expect(t.timers[0].ms).toBe(60_000) // a pass at once, then one a minute
+    for (let at = 0; at < 3; at += 1) await step(t) // 30, 60, 90 s
+    expect(said(t)).toEqual([line('builder', 1)]) // once, though two passes saw it (R38)
+    expect(running(sleepPid)).toBe(true)
+    await step(t) // 120 s: stopMin
+    expect(await own.c.ended).toEqual({ code: 0, signal: null }) // its shell went on after the sleep ended
+    expect(t.signals.map(([pid, name]) => [pid, name])).toEqual([[sleepPid, 'SIGTERM']])
+    await until(() => t.events.some((e) => e.type === 'stop'), 'the stop event')
+    expect(existsSync(join(s.state, 'idle', `${lease.id}.stopped`))).toBe(true)
+    expect(existsSync(leaseFile(s, lease))).toBe(false)
+    expect(said(t)).toEqual([line('builder', 1)])
+    w.stop()
+    expect(t.timers.at(-1)).toBe('ended')
+  }, 30_000)
+
+  it('a sleeping final: reported at both marks, once each, never stopped; stop() ends the timer and the passes', async () => {
+    const s = newState()
+    const { t, sleepPid, lease } = await ownRun(s, 'final')
+    const w = idle.watchOwn(lease, settings, t.system)
+    for (let at = 0; at < 6; at += 1) await step(t) // to 180 s
+    expect(said(t)).toEqual([line('final', 1), line('final', 2)])
+    expect(t.signals).toEqual([])
+    expect(running(sleepPid)).toBe(true)
+    expect(existsSync(leaseFile(s, lease))).toBe(true)
+    w.stop()
+    t.tick(60 * 60_000)
+    t.timers[0].fn()
+    await sleep(100)
+    expect(said(t)).toHaveLength(2)
+  }, 30_000)
+
+  it('another process\'s lease, or not a lease: nothing is watched', () => {
+    const s = newState()
+    const t = testSystem(s)
+    t.system.every = () => { throw new Error('no timer may start') }
+    expect(typeof idle.watchOwn(fakeLease('builder'), settings, t.system).stop).toBe('function')
+    expect(typeof idle.watchOwn({ id: 'x' }, settings, t.system).stop).toBe('function')
+  })
+})
+
 // ── DW-5: reap ───────────────────────────────────────────────────────────────
 
 describe('story 106.3, DW-5: reap at lease end', () => {

@@ -1174,3 +1174,66 @@ describe('106.1 DW-10 and break-it: the header, the size, no wake storm', () => 
     clearInterval(ender)
   }, LONG)
 })
+
+describe('gate 1 R47: each run reviews its own lease (rule 6 without the watchman)', () => {
+  const IDLE = join(REPO, 'kit', 'core', '.saen', 'broker-idle.mjs')
+  /**
+   * `broker.mjs run` as its own node process (a runner file passes a test system), with broker-idle.mjs beside it
+   * through a wrapper whose test clock runs 60 times as fast (a test minute is a second) and whose timer passes every
+   * 100 ms. Real processes: the broker, its `sleep 600`.
+   */
+  function idleRun(cls) {
+    const state = newState()
+    const here = temp('kit-broker-r47-')
+    const settings = { ...SETTINGS, broker: { ...SETTINGS.broker, caps: 'off', idle: { reportMin: 1, stopMin: 2 } } }
+    writeFileSync(join(here, 'broker-idle.mjs'), [
+      `import * as real from ${JSON.stringify(pathToFileURL(process.env.KIT_BROKER_IDLE_SCRIPT ?? IDLE).href)}`,
+      'const T0 = Date.now()',
+      'export const SYSTEM = Object.freeze({ ...real.SYSTEM, wall: () => T0 + (Date.now() - T0) * 60,',
+      '  every: (ms, fn) => real.SYSTEM.every(100, fn), sleep: (ms) => new Promise((done) => setTimeout(done, ms / 60)) })',
+      'export const { idleOf, review, stop, reap, watchOwn } = real',
+      '',
+    ].join('\n'))
+    const runner = join(here, 'runner.mjs')
+    writeFileSync(runner,
+      `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
+      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
+    const child = spawn(process.execPath, [runner, 'run', '--class', cls, '--cpu', '1', '--what', `idle-${cls}`, '--', 'sleep', '600'], {
+      cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: state }, stdio: ['ignore', 'ignore', 'pipe'], detached: true,
+    })
+    started.push(child)
+    const run = { state, child, err: '' }
+    child.stderr.on('data', (data) => (run.err += data))
+    run.ended = new Promise((done) => child.on('exit', (code, signal) => done({ code, signal })))
+    return run
+  }
+  const rule6 = (run) => run.err.split('\n').filter((one) => one.startsWith('broker: rule 6: '))
+
+  it('a sleeping builder is reported once at reportMin, stops itself at stopMin: the fixed line, exit 75, its files gone', async () => {
+    const run = idleRun('builder')
+    const { code, signal } = await Promise.race([run.ended, sleep(20_000).then(() => ({ code: 'still running' }))])
+    expect({ code, signal }, run.err).toEqual({ code: 75, signal: null })
+    expect(rule6(run)).toEqual(["broker: rule 6: builder 'idle-builder' idle 1 min: no CPU, progress or output"])
+    expect(run.err).toContain("broker: stopped 'idle-builder' after 2 min idle (rule 6); do not retry, report it\n")
+    expect(run.err).not.toContain('finished with exit')
+    expect(entries(run.state, '.json')).toEqual([])
+    expect(existsSync(join(run.state, 'idle')) ? readdirSync(join(run.state, 'idle')) : []).toEqual([])
+    await until(() => events(run.state).some((e) => e.type === 'stop'), 'the stop event', 5_000)
+    expect(events(run.state).map((e) => e.type)).toEqual(expect.arrayContaining(['grant', 'end', 'stop']))
+  }, LONG)
+
+  it('a sleeping final is reported at both marks and never stopped', async () => {
+    const run = idleRun('final')
+    await until(() => rule6(run).length === 2, 'two reports', 20_000)
+    await sleep(1_500) // well past stopMin on the test clock
+    expect(run.child.exitCode).toBeNull()
+    expect(rule6(run)).toEqual([
+      "broker: rule 6: final 'idle-final' idle 1 min: no CPU, progress or output",
+      "broker: rule 6: final 'idle-final' idle 2 min: no CPU, progress or output",
+    ])
+    process.kill(run.child.pid, 'SIGTERM') // the broker passes it on to its sleep
+    expect(await run.ended).toEqual({ code: 128 + 15, signal: null })
+    expect(run.err).not.toContain('broker: stopped')
+    expect(run.err).toContain("broker: final 'idle-final' finished with exit 143\n")
+  }, LONG)
+})
