@@ -17,7 +17,7 @@ that stage starts:
 
 | When this starts | Read |
 |---|---|
-| Research, the brief and the plan (the owner's two answers) | `docs/workflow/plan.md` |
+| Research, the brief, the plan and the owner's approvals (at most three asks) | `docs/workflow/plan.md` |
 | A batch: prepare, the workers, the merge, the batch gate, clean-up | `docs/workflow/build.md` |
 | The final gate, the retro, the PR, the report and the release | `docs/workflow/finish-and-release.md` |
 | A bug, or a fix in the fix lane | `docs/workflow/bug-path.md` |
@@ -36,7 +36,7 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 
 | Role | Who | Does | Never does |
 |------|-----|------|------------|
-| **Owner** | Human | Gives two answers before the build: the brief, then the epic plan; one answer for both in an epic of three stories or fewer. Tries the result. Says "merge". Runs logins and credential commands. | — |
+| **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
 | **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, runs its checks, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
@@ -126,14 +126,14 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 
 In `docs/workflow/plan.md`, under the same heading.
 
-## The brief (the owner's first answer, before the stories)
+## The brief (written first, approved with the plan)
 
 In `docs/workflow/plan.md`, under the same heading.
 
-## 1. Plan (coordinator, then the owner's second answer)
+## 1. Plan (coordinator, then the owner's answers)
 
-In `docs/workflow/plan.md`, under the same heading: "UI and flow first", the batch rules 1 to 8 and "The approval
-gate".
+In `docs/workflow/plan.md`, under the same heading: "UI and flow first", the batch rules 1 to 8, "The approval
+gate" and "Approvals".
 
 ## 2. Run a batch
 

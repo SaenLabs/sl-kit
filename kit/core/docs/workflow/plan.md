@@ -18,31 +18,29 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
   the file. A conclusion the plan relies on never lives only in a session transcript.
 - A measurement in the plan says the date it was taken.
 
-## The brief (the owner's first answer, before the stories)
+## The brief (written first, approved with the plan)
 
 Before any story file is drafted, the coordinator writes the epic's brief, `docs/epics/XX-epic-name/BRIEF.md`, from
-`docs/epics/_brief-template.md`, and shows it to the owner. The summary comes first, two pages at most so it is read
-in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/`
-file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator's
-recommendation) and the rough story list (titles only). When the work adds or changes a screen, the mockups follow:
-each new or changed screen in each state (empty, loading, error, success, no access) and the flow between them, drawn
-with the product's existing theme and components, kept under `_evidence/mockups/` and linked from the brief. When no
-user sees the work, a short spec takes the mockups' place: what goes in, what comes out, what it refuses, and the
-contracts other code relies on. The owner approves the summary with its mockups or its spec, or changes them; the
-brief records the date and the owner's words on its `**Approved**:` line. No story file is written before that line
-is filled.
+`docs/epics/_brief-template.md`. The summary comes first, two pages at most so it is read in full: the goal, the users,
+what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the
+alternative not taken, the risks, the open questions (each with the coordinator's recommendation) and the rough story
+list (titles only). When the work adds or changes a screen, the brief lists each new or changed screen and its states,
+and the mockups follow once the plan is approved: each screen in each state (empty, loading, error, success, no access)
+and the flow between them, drawn with the product's existing theme and components, kept under `_evidence/mockups/` and
+linked from the brief. When no user sees the work, a short spec takes the mockups' place: what goes in, what comes out,
+what it refuses, and the contracts other code relies on. The brief has no approval of its own and is not shown alone:
+the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").
 
-After the approval, the coordinator drafts the stories and the batch plan from the brief; each story names the brief
-items it covers, and the stories carry the detailed behaviour. The plan approval (§ 1, "The approval gate") is then a
-short check that the stories match the approved brief. A change to the brief's goal, scope, mockups or spec after its
-approval comes back to the owner before any story changes.
+The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each
+story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
+approval gate") covers the brief, the stories and the batch plan together. A change to the brief's goal, scope or spec
+after that answer comes back to the owner before any story changes.
 
 A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and
 what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before
-it is built. In an epic of three stories or fewer the stories may be drafted before the brief is approved; the
-owner's one answer approves the brief and the plan together.
+it is built. A bug-fix story's one answer, on its plan, is recorded as `Plan approved` (`docs/workflow/bug-path.md`).
 
-## 1. Plan (coordinator, then the owner's second answer)
+## 1. Plan (coordinator, then the owner's answers)
 
 An epic folder holds the files `docs/epics/EPIC-BLUEPRINT.md` lists: the README, the status file, the batch plan, the
 stories and, at the end, the retro. The epics folder is `docs/epics` in every repo.
@@ -61,8 +59,8 @@ message, a flow), the plan shows it before any backend, API, data or middle-laye
 
 The owner approves it, and the story records the approved version (a link or file). Only then does building start. An
 existing design system is used as it is. Work that changes nothing a user sees says "No UI" in the story. A fix-lane
-fix that changes a screen shows the planned change before it is built, and before/after in the PR. In an epic, these
-mockups are the brief's mockups, so the owner approves them before the stories are drafted.
+fix that changes a screen shows the planned change before it is built, and before/after in the PR. In an epic, the
+mockups are the second ask, after the plan answer and before "Ready to implement?" (§ 1, "Approvals").
 
 The batch plan, `BATCHES.md`, is written from `docs/epics/_batches-template.md`. It lists the batches in order, with
 each story's model. It also carries the plan's `**Threat model:**` line: what the epic trusts and what it does not,
@@ -100,14 +98,14 @@ each list filled in for this epic. A batch is a set of stories that can be built
 No plan review is a step of § 1: the collision check (rule 1) and the design attack where it applies ("The model
 follows the risk") run before the plan is shown.
 
-**The approval gate.** The coordinator shows the owner the epic README, the batch plan and the stories, and asks
-for the owner's second answer, on the plan (in an epic of three stories or fewer, the one answer that also approves
-the brief). That approval covers every batch in that plan, including each story's model, commits on story and
-integration branches, pushing the integration branch and opening the PR. Between batches the coordinator writes
-progress and its Next Session Notes in `STATUS.md` and goes on, in the same session unless it has grown long
-("Sessions"); it never stops and waits idle for the owner. It asks again only when:
+**The approval gate.** The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the
+page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once.
+The other asks follow in the order of "Approvals" below. The plan approval covers every batch in that plan, including
+each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
+Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same
+session unless it has grown long ("Sessions"); it never stops and waits idle for the owner. It asks again only when:
 
-- the approved brief's goal, scope, mockups or spec has to change;
+- the approved brief's goal or scope has to change, or a change to its mockups or spec changes a Done When;
 - a story's Goal or Done When has to change;
 - a new external service, paid dependency or owner step appears;
 - a security or privacy trade-off is needed;
@@ -115,3 +113,38 @@ progress and its Next Session Notes in `STATUS.md` and goes on, in the same sess
 - a story is added to the plan. After a design attack, a change to a Done When or the Goal comes back to the owner
   (the first item); any other design change is the coordinator's ruling, recorded in the story;
 - the retro's rows are ready (§ 3): the owner approves each row before the PR opens.
+
+### Approvals
+
+The owner is asked at most three times before the build, never once per story or per step. The order:
+
+1. **The plan.** One answer covers the brief, the stories and the batch plan together, shown as the plan page. The
+   coordinator drafts the brief and the stories first, so there is no separate brief approval.
+2. **The mockups,** only when a story has screens (its `## Screens and flow` is not `No UI`): every new or changed
+   screen in each state, with the flow between them.
+3. **"Ready to implement?"**, always the last ask.
+
+With no screens there is one question, "Approve the plan; ready to implement?", and its one answer fills both `Plan
+approved` and `Ready to implement`. Each answer is recorded under `## Approvals` in the epic's `README.md`, one line
+each, exactly:
+
+```
+- **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+- **UI approved**: YYYY-MM-DD, the owner: "<words>"
+- **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
+```
+
+With no screens, the second line is exactly `- **UI approved**: not needed: no screens`. The coordinator writes a record
+only after the answer, never for an answer the owner did not give. The words are the owner's own, copied from the
+answer (the option chosen, or the text typed), and the line ends with ` (session <id>)`: the id of the session the
+answer was given in, which is the name of that session's log file without `.jsonl`. Each key is written once.
+
+Where the repo takes the `guard` layer, a script checks these lines: a record counts only when its words are in a real
+message of the owner in that session's log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words
+are not found counts as missing. Until all the records the epic needs hold, the guard refuses a story worktree or
+branch, a builder's start, and a code commit on a story branch or the epic's integration branch (`docs/reference.md`,
+"The approvals gate"). An epic that started before the gate's start date (`approvals.since`) is exempt. A bug-fix epic
+needs `Plan approved` only (`docs/workflow/bug-path.md`).
+
+A UI change after the plan approval re-opens it only when it changes a Done When. After the last answer, only the
+re-ask triggers of "The approval gate" ask again.

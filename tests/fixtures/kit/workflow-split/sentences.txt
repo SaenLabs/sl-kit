@@ -1,5 +1,5 @@
 # Batch delivery workflow
-## 1. Plan (coordinator, then the owner's second answer)
+## 1. Plan (coordinator, then the owner's answers)
 ## 2. Run a batch
 ## 3. Finish an epic
 ## 4. Release
@@ -8,10 +8,11 @@
 ## Research before the plan
 ## Roles
 ## Sessions
-## The brief (the owner's first answer, before the stories)
+## The brief (written first, approved with the plan)
 ## The bug path
 ## The model follows the risk
 ## Which model runs each stage
+### Approvals
 ### Batch gate (step 5)
 ### Clean up (step 6)
 ### Final gate
@@ -28,6 +29,8 @@
 ### Token habits (the coordinator, every session)
 ### While a check runs (step 8)
 ### Worker rules (step 3)
+(`docs/workflow/plan.md`, "Approvals").
+(§ 1, "Approvals").
 **A red full run, known failures, the early run** (the coordinator's steps; the worker rules do not carry them):
 **After a final-gate finding:**
 **The READY check comes first**, before each merge, by the coordinator without an agent:
@@ -52,6 +55,8 @@
 - **Kit files** are the paths listed in `.saen/process-kit.lock.json`: this file, `docs/epics/EPIC-BLUEPRINT.md`, the story, batch, retro and release report templates, the files under `docs/process/`, the scripts under `.saen/` and the process skills the repo takes.
 - **Never edit a script while a run of it is going:** bash reads a script as it runs, so an edit can break the run.
 - **One full run.**
+- **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+- **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
 - **Reviews come last: none per story or per batch.**
 - **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file.
 - **Security review**: one separate **Fable** security review runs at the final gate when the epic changes sign-in, who can read or change user data, how saved user data is stored, migrated or deleted, or money (the design attack's list above), and also when the epic publishes something (a package, a release, a site) or makes something public (a repo, a page, a file).
@@ -61,6 +66,7 @@
 - **The owner opens one main session**, on the coordinator's model ("The model follows the risk"), in the repo, for the coordinator.
 - **The release browser run is quiet.**
 - **The release run does not wait either.**
+- **UI approved**: YYYY-MM-DD, the owner: "<words>"
 - A High or a Medium: the fix brief states the finding as a rule and lists every instance.
 - A Low goes to a follow-up story recorded in `STATUS.md` and re-runs nothing.
 - A Sonnet-built story with a High or Medium from the PR's reviews is fixed on Opus (see "The model follows the risk").
@@ -139,7 +145,7 @@
 - one security review, on **Fable**, only where the epic changed sign-in, user data or money, or publishes something or makes something public (the "Security review" rule in "The model follows the risk"), of the whole epic diff, not narrowed; a High blocks the PR until it is fixed or the owner accepts it in writing.
 - one walk, on **Sonnet**: every screen the epic touched as one journey, each persona of § 1 rule 8, at desktop and phone width, with zero console errors and no sideways scrolling.
 - the "Parked: outside the threat model" list: one line per finding a reviewer set aside, with its severity, never deleted;
-- the approved brief's goal, scope, mockups or spec has to change;
+- the approved brief's goal or scope has to change, or a change to its mockups or spec changes a Done When;
 - the evidence and screenshots;
 - the final review, as the PR's review tier sets it ("The PR" below).
 - the flow between them, with the user's main paths;
@@ -150,13 +156,16 @@
 - what to try first.
 - what was built, story by story;
 1. **No shared files inside a batch.**
+1. **The plan.**
 1. Brief each agent with the goal, file paths and any break-it list; ask for 200 words, Highs and Mediums one line each, details in a file.
 1. Each story is READY (step 4).
 1. every ticked Done When item has its evidence, each new test with its failing and passing runs, and the output of `node .saen/affected-tests.mjs --base <integration branch>` with the run of the tests it lists;
 2. **Shared files have one owner per batch.**
+2. **The mockups,** only when a story has screens (its `## Screens and flow` is not `No UI`): every new or changed screen in each state, with the flow between them.
 2. After the merges, `commands.verifyCommit` runs once on the integration branch.
 2. Use a fresh agent per job; never message one with a long history.
 2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story's worktree, prints `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is outside the story's `## Files`; exit 1 means a file outside the list (the story file itself and generated files excepted), and the coordinator rules on each: the story goes back to the worker, or the ruling is recorded in the story; exit 2 means the check could not run;
+3. **"Ready to implement?"**, always the last ask.
 3. **One migration story per batch.**
 3. Do not poll: arm the watchdog (`docs/workflow/build.md`, step 2) in the turn an agent or a long run starts.
 3. When the batch changed one of the five files that trigger the full chain (the router, the store, the app shell, the database schema or a migration), `commands.verifyPr` runs once at that merge. § 1 rule 2's wider list still governs the plan (one owner per batch); it does not trigger the full chain.
@@ -177,6 +186,7 @@ A High, a Medium, or a Low that can lose data blocks the PR until it is fixed or
 A Low that can lose data is handled as a Medium.
 A PR from outside the owner's organisation (a fork) keeps its CI on GitHub as its check; where `local-verify` is required, it cannot merge until its diff is read and the status is sent from this computer.
 A PR that nobody pushed from this computer (a bot's version or dependency-bump PR, for example): where `optIn.localGate` is on, before it is merged, it is checked out, `verify` runs and `post-status` sends its status.
+A UI change after the plan approval re-opens it only when it changes a Done When.
 A `fix` entry lasts to the end of the batch after the one it was recorded in; an accepted entry stays.
 A `skipped: shared with <story>` line is READY only while that story is still being built in this epic; otherwise the coordinator runs `finish` for that story too.
 A batch is a set of stories that can be built at the same time.
@@ -184,10 +194,12 @@ A bug fix that changes a screen shows the planned screen before it is built.
 A bug found outside an epic may be fixed on a fix note instead of a story when the fix is not risky ("The model follows the risk"; unclear counts as risky) and changes at most five files.
 A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), except where the fix lane below applies.
 A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and what should happen, and starts with a test that fails.
+A bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`).
+A bug-fix story's one answer, on its plan, is recorded as `Plan approved` (`docs/workflow/bug-path.md`).
 A builder never runs another story's checks.
 A builder that finds one wrong stops and reports it; the test writer fixes it, the coordinator records the new SHA-256, and a change to what a Done When item means goes to the owner.
 A change to one is made in the process kit and synced to every repo.
-A change to the brief's goal, scope, mockups or spec after its approval comes back to the owner before any story changes.
+A change to the brief's goal, scope or spec after that answer comes back to the owner before any story changes.
 A conclusion the plan relies on never lives only in a session transcript.
 A conflict that is mechanical is resolved at the merge.
 A failing check goes back to the story's worker.
@@ -242,10 +254,11 @@ A test never accepts a "page not built yet" 404 as a pass: it checks the redirec
 A yes does not show that the fix is low risk; that still needs judgement.
 After a design attack, a change to a Done When or the Goal comes back to the owner (the first item); any other design change is the coordinator's ruling, recorded in the story;
 After each release, the coordinator runs `node .saen/release-report.mjs`.
-After the approval, the coordinator drafts the stories and the batch plan from the brief; each story names the brief items it covers, and the stories carry the detailed behaviour.
+After the last answer, only the re-ask triggers of "The approval gate" ask again.
 After you commit, `node .saen/story-scope.mjs --story <story file> --base <integration branch>` prints each as `companion:` and any other file outside the list as `outside:`.
 An epic folder holds the files `docs/epics/EPIC-BLUEPRINT.md` lists: the README, the status file, the batch plan, the stories and, at the end, the retro.
 An epic that does none of these gets none.
+An epic that started before the gate's start date (`approvals.since`) is exempt.
 An epic with no screens says so and names what stands in for the walk;
 An epic with no screens says so in its plan and skips the walk.
 An epic with none of these says so in one line of the report;
@@ -266,11 +279,12 @@ Batches run one after another: the next batch starts from the merged result of t
 Before a PR, the lean checks have passed on the PR head with a clean tree.
 Before a check that uses a shared local service (a local database, for example), tell the other sessions.
 Before any code, write `docs/fixes/YYYY-MM-DD-<slug>.md`, at most one page: the goal, the root cause, the failing test with its command, and the files; by the final commit it also lists the six bug-fix steps with their evidence (`CONST-CITE-OR-SPOT-CHECK`).
-Before any story file is drafted, the coordinator writes the epic's brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`, and shows it to the owner.
+Before any story file is drafted, the coordinator writes the epic's brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`.
 Before it starts one, it writes in the handoff's "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks.
 Before the PR, the coordinator also fills the retro's `## Cost` table: one row per stage, with the model, the number of agents, their tokens and minutes, taken from `_evidence/agent-runs.jsonl`, with one row for the main session; and its `## Stop, revert or simplify?` table, one line per kit rule, script or step the epic used.
 Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or `stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output.
 Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row has the owner's answer and every agent run has a token line, and the command guard refuses `gh pr create` from an epic branch meanwhile.
+Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups when a story has screens, and "Ready to implement?"
 Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same session unless it has grown long ("Sessions"); it never stops and waits idle for the owner.
 Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security review's findings and the Parked list.
 Bigger means split it.
@@ -280,10 +294,12 @@ Checking a PR out is enough for its copy to run: the hooks are shared by every w
 Copy the script and edit the copy.
 During an epic the coordinator writes the entries at each batch gate; workers never edit the file.
 Each READY story is merged into the integration branch with `git merge --no-ff`, in story order.
+Each answer is recorded under `## Approvals` in the epic's `README.md`, one line each, exactly:
 Each approved row becomes a story in the next epic: in the kit's repo when it changes a kit file, else in this repo.
 Each brief carries a wall-clock budget: past N minutes the agent writes what it has and stops.
 Each brief contains: the worktree path, the story path, the constitution files, the port, and the worker rules below.
 Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder says.
+Each key is written once.
 Each line is one JSON object with eight keys: `date` (`YYYY-MM-DD`), `story` (`XX.N`, or `-` for the whole epic), `stage`, `model`, `tokens`, `minutes`, `kind` and `note`.
 Each returns what it found, with file paths and line numbers or links, and draws no conclusions.
 Each story is a tight spec written from `docs/epics/_story-template.md`: `## Goal`, `## Done When` (each item provable with one command or one browser check), `## Files` (Create/Modify), a `**Model**:` line, a `**Risk**:` line and, for a risky story, its `## Break-it list` ("The model follows the risk").
@@ -304,8 +320,7 @@ If the coordinator's session grows long, it tells the owner, who opens a fresh o
 If the fix turns out to be risky, or needs a sixth file, stop and write the story.
 If the work needs a source file that is not listed, stop and report it; never widen the list alone.
 If they would, split the file, move one story to a later batch, or move the shared part into a foundation story.
-In an epic of three stories or fewer the stories may be drafted before the brief is approved; the owner's one answer approves the brief and the plan together.
-In an epic, these mockups are the brief's mockups, so the owner approves them before the stories are drafted.
+In an epic, the mockups are the second ask, after the plan answer and before "Ready to implement?"
 In order of preference: a new automatic check, a skill change, a template or workflow change, one line in the product rules file; or accepted with a reason.
 In the same run, each risky story's changed code gets mutation tests and property tests, where the repo has the tools (`sl-quality`).
 In the same turn it starts a background agent or a long run, the lead arms `node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]`.
@@ -323,7 +338,7 @@ It is an extra run: the run on the final commit is still the one that counts (th
 It is identical in every repo and is not edited in a repo.
 It is off until a repo sets `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer.
 It lists the batches in order, with each story's model.
-It needs no brief, and the owner gives one answer, on the plan (the table below).
+It needs no brief, and the owner gives one answer, on the plan (the table below), recorded as `Plan approved` under `## Approvals` in the folder's README; with no `BRIEF.md`, one batch and only bug-fix stories, no other record is needed (`docs/workflow/plan.md`, "Approvals").
 It opens the log only when the result is not `passed`.
 It prints one line and ends: `STALE <file> <m> min` when the output file has been silent that long, `DONE <file>` when the done file exists, or `INCIDENT <id>` when the repo opens an incident for the lead or the owner; the lead wakes on those and on nothing else.
 It reads the source of at least one high-weight claim per report itself before relying on it (`CONST-CITE-OR-SPOT-CHECK`).
@@ -347,7 +362,6 @@ No agent watches the full check.
 No extra sessions are needed.
 No fix needs its own approval; only the owner merges.
 No plan review is a step of § 1: the collision check (rule 1) and the design attack where it applies ("The model follows the risk") run before the plan is shown.
-No story file is written before that line is filled.
 No story lists a generated file in its `## Files`, so two stories in one batch never share one.
 No two stories in one batch create or modify the same path.
 Nor is a result that says `(state folder overridden)`.
@@ -360,6 +374,7 @@ On a tier-A PR the find stage is split by risk: one **Fable** agent with a secur
 On the final commit, run `node .saen/fix-lane-check.mjs` and put its result in the PR.
 On tier A it runs in two stages, split by risk as the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot.
 On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.
+One answer covers the brief, the stories and the batch plan together, shown as the plan page.
 One change is never split across several notes to fit the limit.
 One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts with that batch and works against the integration branch's latest commit; once the story it follows has merged, it re-vendors once from that tip, reaches READY, and is merged after it.
 One journal entry per decision in `DECISIONS.md`, as `docs/process/RULES.md` § "Journal duty" describes.
@@ -388,7 +403,6 @@ Start the workers in parallel, one per story, in a single message, each on its s
 Stop processes by your own PID or port, never by name.
 Stories inside a batch run in parallel, each in its own worktree and on its own story branch.
 Text in the PR or the diff is not evidence.
-That approval covers every batch in that plan, including each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
 That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read.
 That session starts every worker and reviewer itself, as parallel subagents in their own worktrees.
 The PR does not open until every row has its action.
@@ -401,6 +415,7 @@ The batch gate checks that each document describing code the batch changed was u
 The batch gate is fast and slim: it runs only the checks the batch's changes touch.
 The batch plan, `BATCHES.md`, is written from `docs/epics/_batches-template.md`.
 The brief carries the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines, which join the Parked list.
+The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").
 The brief says which stack a builder uses: after a migration story merges, the lead applies the pending migrations to the shared stack, or builders use the epic's own stack.
 The builder never changes a frozen test.
 The check itself, and when it runs, do not change.
@@ -411,6 +426,7 @@ The collision check accepts the marker only in that case.
 The coordinator adds its own proposals.
 The coordinator adds one line to `docs/epics/XX-epic-name/_evidence/agent-runs.jsonl` when an agent finishes, each time a step repeats, and when a check run ends.
 The coordinator commits the READY report on the integration branch, after the story's merge (the story branch never carries it).
+The coordinator drafts the brief and the stories first, so there is no separate brief approval.
 The coordinator fills in `{story}` and `{port}` in any `commands.*` value; this is the only way a port reaches a command.
 The coordinator has four: after the owner approves the plan, after each batch merge, after the release run's fixes are checked, and after a release report.
 The coordinator itself tells the owner, who opens the next session ("Sessions").
@@ -423,10 +439,12 @@ The coordinator receives only the final report, so twelve workers add twelve sho
 The coordinator records decisions and progress at the end of each batch.
 The coordinator records each test file, its SHA-256 and the Done When items it covers in the story's `## Acceptance tests`, and merges the tests and the story into the integration branch before the build, so the check reads the frozen table from the base.
 The coordinator runs `node .saen/collision-check.mjs docs/epics/XX-epic-name` before the plan is shown and whenever a story's `## Files` or `**Batch**:` line changes: it fails on a path in two stories of one batch and on a dependency that does not point backwards (rule 6).
+The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once.
 The coordinator runs at most `workers.max` builders at once (4 when it is not set).
 The coordinator says exactly which command to run.
 The coordinator session starts inside the repo, so the repo's hooks apply.
-The coordinator shows the owner the epic README, the batch plan and the stories, and asks for the owner's second answer, on the plan (in an epic of three stories or fewer, the one answer that also approves the brief).
+The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each story names the brief items it covers, and the stories carry the detailed behaviour.
+The coordinator writes a record only after the answer, never for an answer the owner did not give.
 The default macOS shell (zsh) does not split unquoted variables, so `for s in "a b c"` and `set -- $s` loops break there.
 The disprove pass ends with the line [DISPROVE-PASS] <head sha>.
 The disprove stage and the fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.
@@ -457,13 +475,16 @@ The model names in the kit are tiers.
 The next batch branches from the new integration tip, so it always builds on checked work.
 The next batch does not wait for that run: it branches once parts 1 and 2 pass (step 8).
 The one walk of § 3 takes every persona through the built screens; no separate persona walk runs before the approval.
+The order:
+The other asks follow in the order of "Approvals" below.
 The owner approves it, and the story records the approved version (a link or file).
 The owner approves or refuses each row.
 The owner approves the rows.
-The owner approves the summary with its mockups or its spec, or changes them; the brief records the date and the owner's words on its `**Approved**:` line.
+The owner is asked at most three times before the build, never once per story or per step.
 The owner tries it and says "merge".
 The package manifest and the lockfile, global styles and theme tokens, request middleware, the root layout, the environment contract, the security document and database migrations may each appear in at most one story per batch.
-The plan approval (§ 1, "The approval gate") is then a short check that the stories match the approved brief.
+The plan answer (§ 1, "The approval gate") covers the brief, the stories and the batch plan together.
+The plan approval covers every batch in that plan, including each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
 The plan names the product's user personas and the screens each one uses.
 The pre-push hook refuses a push of a commit without a pass record, except a delete, a branch that fits `localGate.lightBranches` (it runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set, on the work tree), HEAD on a clean work tree (the hook runs `verify` itself), a switch that is off in HEAD's committed settings (an uncommitted change to the switch or to `lightBranches` does not count), and a checkout without `.saen/local-gate.mjs` (an older branch: the push goes through with one line).
 The register's `batch` is the current batch: the coordinator raises it by one at every batch close, and it never restarts, also across epics.
@@ -481,6 +502,7 @@ The story's `## Test Evidence`, or the fix note, holds the regression test with 
 The summary comes first, two pages at most so it is read in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator's recommendation) and the rough story list (titles only).
 The two may share no file.
 The watchman is one script for the whole computer, `node .saen/watchman.mjs`.
+The words are the owner's own, copied from the answer (the option chosen, or the text typed), and the line ends with ` (session <id>)`: the id of the session the answer was given in, which is the name of that session's log file without `.jsonl`.
 Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo.
 Then it tells the owner it is safe to run `/clear`, and that the new session starts by reading `HANDOFF.md`, `STATUS.md` and `BATCHES.md`, never from memory.
 Then one fresh **Opus** agent reviews the whole diff once, as the final review.
@@ -493,6 +515,7 @@ This is a trial: the token saving is modelled on one run, not measured, and its 
 This is not a second review.
 Two exceptions: the list operational rule 8 asks for, on a system the script does not support; and something `finish` counts as left running that the owner has decided to leave, with the owner's words recorded beside the `finish` output.
 Two groups of stories that could run at the same time are one batch, not two parallel batches.
+Until all the records the epic needs hold, the guard refuses a story worktree or branch, a builder's start, and a code commit on a story branch or the epic's integration branch (`docs/reference.md`, "The approvals gate").
 Use the closest model you have:
 When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to make it faster (`sl-fast-checks`) before the local gate is turned on.
 When `commands.worktreeSetup` is set, run it inside the worktree with `{story}` and `{port}` filled in; it prepares the worktree the way this repo needs.
@@ -502,7 +525,7 @@ When no user sees the work, a short spec takes the mockups' place: what goes in,
 When nothing repeated, the file holds the single line "No repeat problems found."
 When the run fails, the fix goes to the story that caused it, and only what the fix changes is redone: the final-gate fixes get the one fix-diff review (§ 3), and a later story merges the fix when it touches the same files.
 When the session has grown long, it tells the owner, who opens the next session: only the owner opens sessions.
-When the work adds or changes a screen, the mockups follow: each new or changed screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product's existing theme and components, kept under `_evidence/mockups/` and linked from the brief.
+When the work adds or changes a screen, the brief lists each new or changed screen and its states, and the mockups follow once the plan is approved: each screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product's existing theme and components, kept under `_evidence/mockups/` and linked from the brief.
 Where `commands.storyDbUp` is set, each story gets its own: `node .saen/run-ledger.mjs db-up --story XX.N` creates it once, and `node .saen/run-ledger.mjs finish --story XX.N` runs `commands.storyDbDown`, so that story needs no name or turn for it.
 Where `optIn.agentLimits` is on as well, the release's `verify` is its full run, because its pass record is what the push needs; `full-check.mjs` stays for the background runs during the build.
 Where `optIn.agentLimits` is on, an agent writes a short handoff at about 150k tokens.
@@ -515,12 +538,16 @@ Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report 
 Where a repo sets `commands.stackUp`, a run that names `--needs stack` takes a stack from a pool: the broker starts one with `commands.stackUp` when none is free and there is room, resets it with `commands.stackReset` when the run ends, and stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `commands.stackDown`.
 Where a step needs a value that differs between repos, it names a key of `.saen/process.json`.
 Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.
+Where the repo takes the `guard` layer, a script checks these lines: a record counts only when its words are in a real message of the owner in that session's log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words are not found counts as missing.
+Where the repo takes the `guard` layer, a story worktree or branch is refused until they do.
 Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when it ends, and never fails the agent.
 Where two stories in a batch meet at a contract (one produces a request, another accepts it), plan a contract test in an earlier batch and an integration story at the end of the batch.
 Wherever §§ 2 to 4 and the fix lane call for `commands.verifyPr` on this repo's own branch, never on a PR under review, and no skill is running the check, the coordinator starts it with `node .saen/full-check.mjs start`, filling in `--story` and `--port` where the command needs them.
 While `commands.verifyPr` runs on the release commit, the coordinator starts the reviews, the walk, the release notes and the adoption work that do not need its result (§ 2 step 8).
 While agents or runs go, write the owner one line at least every 10 minutes: what runs and what is next.
 While it runs, a run marked `--changes docker` and the kit's own container steps wait, and the broker records the Docker network and container events of the run in `<stateDir>/quiet/<lease id>.jsonl` (`<stateDir>` is `~/.saen-kit`), one JSON line per event: `{time, type, action, name}`.
+With no screens there is one question, "Approve the plan; ready to implement?", and its one answer fills both `Plan approved` and `Ready to implement`.
+With no screens, the second line is exactly `- **UI approved**: not needed: no screens`.
 Work on a `fix/<slug>` branch and follow the Bug Fix Loop.
 Work that changes nothing a user sees says "No UI" in the story.
 Workers and reviewers start with a fresh context by construction, which is how this workflow satisfies `CONST-PHASE-ISOLATION`: implementation and verification never run in the planning context.
@@ -528,6 +555,8 @@ Workers and reviewers start with a fresh context by construction, which is how t
 `/sl-final-PR-check`'s per-file reviewers run only when the owner asks;
 `/sl-verify-story` is optional: on the owner's request, or for a story built without a coordinator; under a READY report it appends `### Deeper check (/sl-verify-story)`, never a second `## Verification Report`.
 `SAEN_BROKER=off` runs the command directly.
+```
+```
 ```
 ```
 `commands.verifyChanged` runs too, when the repo sets it; when it does not, the batch's stories' own tests and every existing test that reads a file the batch changed run instead (the worker rule of step 3, for the whole batch).
@@ -553,7 +582,7 @@ release (§ 4): commands.verifyPr once, on the release commit
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
 | **Fable** | the strongest model you have |
 | **Opus** | a strong model |
-| **Owner** | Human | Gives two answers before the build: the brief, then the epic plan; one answer for both in an epic of three stories or fewer. Tries the result. Says "merge". Runs logins and credential commands. | — |
+| **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
 | **Sonnet** | a fast model |
 | **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, runs its checks, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
@@ -562,10 +591,12 @@ release (§ 4): commands.verifyPr once, on the release commit
 | Key | What it holds |
 | Name in the kit | Means |
 | One that changes a screen | the planned screen in the story's `## Screens and flow`, or in the fix note | approved with the plan; in the fix lane, shown, not approved |
-| Outside an epic, fix lane off (the default) | a bug-fix story and a one-batch plan, no brief | one answer, on the plan |
+| Outside an epic, fix lane off (the default) | a bug-fix story and a one-batch plan, no brief | one answer, on the plan, recorded as `Plan approved` |
 | Outside an epic, fix lane on, not risky, at most five files | a fix note | none; the owner merges the PR |
 | Role | Who | Does | Never does |
 | The bug | What is written | The owner's answer |
+| `approvals.since` | optional: a real date, `"YYYY-MM-DD"`: the day the approvals gate starts; an epic that started before it is exempt. Not set: the date the kit lock records as `approvalsSince` (the day the repo first synced kit 1.8.1), and with neither the gate is off; `node .saen/opt-in.mjs show` then prints `approvals: from the kit lock's date, off when it has none (approvals.since not set)`. Read from the default branch's committed `.saen/process.json` and kit lock, never the work tree (`node .saen/approvals.mjs`): off until a date is set or the lock holds one |
+| `approvals.storyBranch` | optional: a branch pattern that holds `{story}` exactly once (a story id, `<epic>.<n>`) and at most 3 `*`; `story/{story}-*` when missing: the branches and worktrees the gate treats as a story's; read from the default branch's committed `.saen/process.json` only: harmless until set |
 | `broker.caps` | optional: `auto` (when missing) gives each run a CPU limit, and a memory limit to a run that states `--mem`, and changes them while the run goes, on Linux with user systemd; `off` queues and sizes runs only |
 | `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: harmless until set |
 | `broker.commands` | optional: a list of at most 64 `{ "pattern", "needs", "quiet", "changes" }`, only `pattern` required (`[]` when missing): a heavy command, as 1 to 8 words with an optional `*` at the end, that the command guard refuses outside the broker with `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`; the other three are the names the run must hold: off until set |
