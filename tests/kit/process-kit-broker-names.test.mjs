@@ -160,7 +160,7 @@ describe('DW-1: --needs holds a name alone; the queue goes by class, then arriva
     childOf(l, 'C').end(0)
     expect(await Promise.all([a, b, f, c])).toEqual([0, 0, 0, 0])
     expect(startsOf(l)).toEqual(['A', 'C', 'F', 'B'])
-    expect(entries(l.state, '')).toEqual([])
+    expect(entries(l.state, '')).toEqual(['events.jsonl']) // only the event log stays (106.1 DW-1)
   }, LONG)
 })
 
@@ -168,7 +168,9 @@ describe('DW-1: --needs holds a name alone; the queue goes by class, then arriva
 
 describe('DW-2: quiet runs share a name; --changes waits for them, and a running --changes holds new quiet runs', () => {
   it('two final --quiet docker runs run at once; a --changes docker run waits until both end, and says so', async () => {
-    const l = lab()
+    // from 1.8.0 a final run given no --cpu asks for half to three quarters of the room (106.1 DW-11), so two never
+    // fit at once; broker.classCpu gives final runs 1.7.0's 1-4 here, as this test is about the names
+    const l = lab({ system: { settings: () => ({ ok: true, errors: [], settings: { ...SETTINGS, broker: { ...SETTINGS.broker, classCpu: { final: '1-4' } } } }) } })
     const q1 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q1')
     const q2 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q2')
     await until(() => l.spawned.length === 2, 'both quiet runs start')
