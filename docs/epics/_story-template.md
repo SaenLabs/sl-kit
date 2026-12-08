@@ -61,9 +61,10 @@ indented `- → …` line. **Never reword a requirement to match what was built.
       branch>` lists (its output recorded beneath this item); only the checks for the files the story touched run
       (`commands.verifyChanged` when the repo sets it), never the full chain
 - [ ] No new console errors on any page this story touches
-- [ ] The epic's lean checks pass on the integration branch at the final gate, and `commands.verifyPr` at the release
-      run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, and the PR report and the release report record
-      the results)
+- [ ] **Final gate:** The epic's lean checks pass on the integration branch at the final gate, and
+      `commands.verifyPr` at the release run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, ticks this
+      box at the final gate, and the PR report and the release report record the results; `story-ready.mjs --story`
+      skips it at READY)
 - [ ] **Test catalogue updated**: if this story created or deleted a test file, record it in
       whatever test catalogue this repo declares. If it declares none, say so here rather than
       inventing one.

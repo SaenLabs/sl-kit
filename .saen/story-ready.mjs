@@ -17,6 +17,11 @@
 // <ID> is the item's ID (`DW-1`, bold or plain, at the start of its text), or the first 60 characters of its text
 // (its lines joined by single spaces) when it has none.
 //
+// A FINAL-GATE ITEM is one whose text starts `**Final gate:**` (the story template's box for the epic's lean checks and
+// the release run, which only the final gate can tick). It is not checked at READY: it prints
+// `story-ready: final gate, not checked at READY: <the first 60 characters after the mark>`, first, is never a
+// finding, and is not counted in `ready (<n> items)`. The coordinator ticks it, with its evidence, at the final gate.
+//
 // Exit codes: 0 ready; 1 at least one finding (every one is listed); 2 bad arguments, a story file that cannot be
 // read (a regular file of at most 1 MiB, UTF-8) or has no `## Done When` section or no check box in it, a folder that
 // is no repo, or the script was not started from its file but as a folder, through stdin or with -e.
@@ -67,6 +72,8 @@ const QUESTION_LENGTH = 200
 const BASE = /^[A-Za-z0-9._/~^@-]{1,256}$/
 // an item's ID: `**DW-1**` (bold, any prefix of 1 to 6 capitals) or a plain `DW-1`, at the start of its text
 const ID = /^(?:\*\*([A-Z]{1,6}-\d+[a-z]?(?:\.\d+)*)[:.)]?\*\*|(DW-\d+[a-z]?(?:\.\d+)*)(?![\w-]))/
+// the mark of a final-gate item, at the start of its text
+const FINAL_GATE = /^\*\*Final gate:\*\*\s*/
 // control characters, and the Unicode marks that reorder the text around them or break a line
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g // eslint-disable-line no-control-regex
 
@@ -136,7 +143,9 @@ function split(item) {
   }
   const joined = text.join(' ').replace(/\s+/g, ' ').trim()
   const id = ID.exec(joined)
-  return { ticked: item.ticked, label: id ? (id[1] ?? id[2]) : [...joined].slice(0, LABEL_LENGTH).join(''), evidence }
+  const gate = FINAL_GATE.exec(joined)
+  if (gate !== null) return { ticked: item.ticked, label: [...joined.slice(gate[0].length)].slice(0, LABEL_LENGTH).join(''), evidence, finalGate: true }
+  return { ticked: item.ticked, label: id ? (id[1] ?? id[2]) : [...joined].slice(0, LABEL_LENGTH).join(''), evidence, finalGate: false }
 }
 
 /** The paths the code spans of `lines` name, once each (THE PATHS at the top of this file). */
@@ -308,8 +317,14 @@ function check(system, asked) {
   if (items.length === 0) cannot('the ## Done When section has no check boxes')
   const root = realpathSync(top)
   const findings = []
+  let counted = 0
   for (const item of items) {
     const label = show(item.label)
+    if (item.finalGate) {
+      system.out(`${NAME}: final gate, not checked at READY: ${label}\n`)
+      continue
+    }
+    counted += 1
     if (!item.ticked) findings.push(`${NAME}: unticked: ${label}`)
     else if (item.evidence.length === 0) findings.push(`${NAME}: no evidence: ${label}`)
     for (const path of pathsOf(item.evidence.flat())) {
@@ -317,7 +332,7 @@ function check(system, asked) {
     }
   }
   if (findings.length === 0) {
-    system.out(`${NAME}: ready (${items.length} items)\n`)
+    system.out(`${NAME}: ready (${counted} items)\n`)
     return 0
   }
   for (const line of findings) system.out(`${line}\n`)

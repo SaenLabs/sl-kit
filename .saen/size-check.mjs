@@ -52,6 +52,10 @@
 // SAFE_GIT and gitEnv, with no replace refs, hooks or external diff. Every printed path has its control characters and
 // direction marks escaped.
 //
+// THE PUSH. local-gate.mjs runs sizeCheck once for each commit a push sends, with `commit` set: the files and the
+// baseline are then that commit's blobs (regular files only), never the work tree, so an edit that is not committed
+// cannot pass a push, and a pushed ref that is not HEAD is the one measured.
+//
 // Importing this file runs nothing. It exports SYSTEM, main, expandGroups and sizeCheck (which local-gate.mjs runs on
 // a push, with HEAD's settings), for its tests; a test passes its own system to main, nothing else can swap it.
 import { spawnSync } from 'node:child_process'
@@ -117,14 +121,15 @@ function countLines(bytes) {
 
 // ── git ──────────────────────────────────────────────────────────────────────
 
-/** Runs git in `top` with SAFE_GIT and gitEnv: { ok, stdout }. */
-function git(top, args) {
+/** Runs git in `top` with SAFE_GIT and gitEnv: { ok, stdout }. `input` is its stdin; `maxBuffer` its output's cap. */
+function git(top, args, { input, maxBuffer = MAX_GIT_BYTES } = {}) {
   const ran = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd: top,
     env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    input,
     timeout: GIT_TIMEOUT_MS,
-    maxBuffer: MAX_GIT_BYTES,
+    maxBuffer,
     shell: false,
   })
   return { ok: !ran.error && ran.status === 0, stdout: ran.stdout ?? Buffer.alloc(0) }
@@ -137,12 +142,12 @@ function commitOf(top, name) {
   return COMMIT.test(id) ? id : null
 }
 
-/** The merge base of `base` and HEAD, as a commit id. */
-function mergeBaseOf(top, base) {
+/** The merge base of `base` and `tip` (HEAD), as a commit id. */
+function mergeBaseOf(top, base, tip = 'HEAD') {
   const baseId = commitOf(top, base)
   if (baseId === null) cannot(`${base} is not a commit in this repo`)
-  const head = commitOf(top, 'HEAD')
-  if (head === null) cannot('git cannot read HEAD')
+  const head = commitOf(top, tip)
+  if (head === null) cannot(`git cannot read ${tip}`)
   const merged = git(top, ['merge-base', baseId, head])
   const id = merged.ok ? merged.stdout.toString('latin1').trim() : ''
   if (!COMMIT.test(id)) cannot(`HEAD and ${base} have no merge base`)
@@ -165,6 +170,46 @@ function measured(top, sizeLimit) {
       found.push({ path, lines: countLines(readFileSync(full)) })
     } catch {
       // gone from the work tree, or not readable: not counted
+    }
+  }
+  return new Map(found.sort(byPath).map(({ path, lines }) => [path, lines]))
+}
+
+/**
+ * The files of `commit` that fit sizeLimit.include, with their lines, in path order: a Map. Only regular files
+ * (modes 100644 and 100755) count; a link or a submodule is skipped. The blobs are read with `cat-file --batch`, in
+ * parts of at most MAX_GIT_BYTES (a larger blob is read alone).
+ */
+function measuredAt(top, sizeLimit, commit) {
+  const listed = git(top, ['ls-tree', '-r', '-l', '-z', '--full-tree', commit])
+  if (!listed.ok) cannot(`git cannot list the files of ${commit}`)
+  const forms = sizeLimit.include.flatMap(expandGroups)
+  const blobs = []
+  for (const entry of listed.stdout.toString('utf8').split('\0')) {
+    const match = entry.match(/^(100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+)\t(.+)$/s)
+    if (match === null || !forms.some((form) => matchesPath(form, match[4]))) continue
+    blobs.push({ path: match[4], oid: match[2], size: Number(match[3]) })
+  }
+  const parts = []
+  for (const blob of blobs) {
+    const last = parts.at(-1)
+    if (last !== undefined && last.size + blob.size <= MAX_GIT_BYTES) {
+      last.blobs.push(blob)
+      last.size += blob.size
+    } else parts.push({ blobs: [blob], size: blob.size })
+  }
+  const found = []
+  for (const part of parts) {
+    const input = part.blobs.map((blob) => `${blob.oid}\n`).join('')
+    const ran = git(top, ['cat-file', '--batch'], { input, maxBuffer: part.size + part.blobs.length * 160 + 1024 })
+    if (!ran.ok) cannot(`git cannot read the files of ${commit}`)
+    let at = 0
+    for (const blob of part.blobs) {
+      const header = ran.stdout.indexOf(10, at)
+      if (header === -1) cannot(`git cannot read the files of ${commit}`)
+      const start = header + 1
+      found.push({ path: blob.path, lines: countLines(ran.stdout.subarray(start, start + blob.size)) })
+      at = start + blob.size + 1
     }
   }
   return new Map(found.sort(byPath).map(({ path, lines }) => [path, lines]))
@@ -202,24 +247,27 @@ function readBaseline(top, path) {
   }
 }
 
-/** The baseline at `commit`: a Map, or null when the commit has no such file. */
-function readBaselineAt(top, commit, path) {
+/** The baseline at `commit`: a Map, or null when the commit has no such file. `where` names it in a refusal. */
+function readBaselineAt(top, commit, path, where = `${path} at the base`) {
   const blob = git(top, ['cat-file', 'blob', `${commit}:${path}`])
-  return blob.ok ? parseBaseline(blob.stdout, `${path} at the base`) : null
+  return blob.ok ? parseBaseline(blob.stdout, where) : null
 }
 
 // ── the check ────────────────────────────────────────────────────────────────
 
 /**
  * Checks the repo whose top folder is `top`. `sizeLimit` is the settings' sizeLimit and `base` a ref or null.
+ * `commit`, a full commit id or null, is the commit to measure: its files and its baseline are read from git, not
+ * from the work tree, and --base's merge base is taken with it, not with HEAD (local-gate.mjs passes each pushed commit).
  * Returns { code, findings, notes } (printed lines, the findings first), or { code, error } for 2 and 3.
  */
-export function sizeCheck(top, { sizeLimit, base = null }) {
+export function sizeCheck(top, { sizeLimit, base = null, commit = null }) {
   try {
     const limit = sizeLimit.lines
     if (limit === null) return { code: 0, findings: [], notes: [`${NAME}: off`] }
-    const files = measured(top, sizeLimit)
-    const listed = readBaseline(top, sizeLimit.baseline)
+    if (commit !== null && !COMMIT.test(commit)) cannot(`${safeText(String(commit))} is not a full commit id`)
+    const files = commit === null ? measured(top, sizeLimit) : measuredAt(top, sizeLimit, commit)
+    const listed = commit === null ? readBaseline(top, sizeLimit.baseline) : (readBaselineAt(top, commit, sizeLimit.baseline, sizeLimit.baseline) ?? new Map())
     const findings = []
     const notes = []
     const warnings = []
@@ -240,7 +288,7 @@ export function sizeCheck(top, { sizeLimit, base = null }) {
       if (!files.has(path)) notes.push({ path, line: `${NAME}: note: ${safeText(path)} is in the baseline but is not a checked file; it is dropped` })
     }
     if (base !== null) {
-      const before = readBaselineAt(top, mergeBaseOf(top, base), sizeLimit.baseline)
+      const before = readBaselineAt(top, mergeBaseOf(top, base, commit ?? 'HEAD'), sizeLimit.baseline)
       if (before !== null) for (const [path, lines] of listed) if (!before.has(path) || lines > before.get(path)) grew.add(path)
     }
     for (const path of grew) findings.push({ path, line: `${NAME}: baseline grew: ${safeText(path)}` })

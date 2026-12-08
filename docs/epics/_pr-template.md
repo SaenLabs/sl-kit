@@ -12,7 +12,8 @@
 
 Review tier: <A|B|C> — <reason>
 
-<!-- The tiers: A is the final review on the strongest model; B is one narrow review; C is the READY check only.
+<!-- The tiers: A is the full final review (Fable over the risky files, Opus over the rest); B is one narrow review;
+     C is the READY check only.
      Write the tier the script printed, or a higher one, and its first because line or your own reason. -->
 
 The lead may raise the tier, never lower it.

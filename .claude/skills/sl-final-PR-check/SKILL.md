@@ -7,8 +7,9 @@ allowed-tools: [Bash, Read, Grep, Glob, Agent, Task]
 Final review of the epic's integration branch (`$ARGUMENTS`: the branch, default the current one;
 or `PR#<n>` once the PR exists). `PR#<n>` mode is for the coordinator's own epic PR, never an
 outside PR, which goes to `/sl-pr-review` or `/sl-epic-review PR#<n>` (both check who wrote it).
-It runs only when the owner asks for it; the final gate's final review is otherwise two fresh **Fable** agents over
-the whole diff, the first finding and the second trying to disprove (`docs/WORKFLOW.md` § 3). Their brief carries
+It runs only when the owner asks for it; the final gate's final review is otherwise the one the PR's review tier
+sets: on tier A, a find stage split between one **Fable** agent with a security lens over the risky files and one
+**Opus** agent over the rest of the diff, then a disprove stage on **Opus** (`docs/WORKFLOW.md` § 3). Their brief carries
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. When it runs, it
 runs **last**, in that final gate, on the exact commit that will be pushed. Its job is to find what the automated PR
@@ -270,7 +271,8 @@ marker itself.
 **The fixes.** Each fix is built once. Then:
 
 - After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
-- That review is one fresh **Fable** agent (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Then only the checks
+- That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read
+  (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Then only the checks
   re-run; Phases 1 to 3 do not run again.
 
 ## Phase 4: Reconcile and report (report-only; never edit)

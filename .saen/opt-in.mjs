@@ -102,7 +102,8 @@
 //                               as the two database hooks (1 to 4000 characters, not blank, no control character), but
 //                               {stack} is the only placeholder: {story} and {port} are errors; "not set". A key that
 //                               is nearly one of the four (`stackup`, `stack_down`) is an error
-//   reviewTiers                 { tierA, rules }; { [], ["docs/WORKFLOW.md", "docs/process/**", ".saen/**"] }. Each is
+//   reviewTiers                 { tierA, rules }; { [], ["docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**",
+//                               ".saen/**", "CLAUDE.md", ".claude/agents/**"] }. Each is
 //                               0 to 100 path patterns (see pathPatternProblem)
 //   sizeLimit                   { lines, warnAt, include, baseline }; { null, 0.9, ["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"],
 //                               ".saen/size-baseline.json" }. lines is null or a whole number from 1 to 100000; warnAt
@@ -409,7 +410,7 @@ function defaults() {
       classCpu: { final: CPU_SHARE, release: CPU_SHARE },
     },
     story: { companions: [] },
-    reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] },
+    reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
     watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
