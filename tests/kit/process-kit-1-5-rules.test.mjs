@@ -96,7 +96,7 @@ const W = {
   W15b: '| Test file | SHA-256 | Covers |',
   W15c: '| `path/to/acceptance.test.ts` | `sha256-<64 lower-case hex digits>` | DW-1, DW-2 |',
   W15d: 'A story-specific Done When item that no test can cover gets a line under the table: `- DW-N: no test, because <reason>`.',
-  W16: '- [ ] The epic\'s lean checks pass on the integration branch at the final gate, and `commands.verifyPr` at the release run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, and the PR report and the release report record the results)',
+  W16: '- [ ] **Final gate:** The epic\'s lean checks pass on the integration branch at the final gate, and `commands.verifyPr` at the release run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, ticks this box at the final gate, and the PR report and the release report record the results; `story-ready.mjs --story` skips it at READY)',
   W17a: 'For each kit rule, script or step this epic used or paid for: keep, simplify, revert or stop, with one line why. A kit that only grows gets slower. The owner approves each line with the rows above.',
   W17b: '| Rule, script or step | Keep, simplify, revert or stop | Why | Answer |',
   W17c: 'Filled by the coordinator before the PR (`docs/WORKFLOW.md` § 3) from `_evidence/agent-runs.jsonl`: one row per stage, and one row for the main session. A figure nobody reported is written `not reported`, never estimated.',

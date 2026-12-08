@@ -201,8 +201,9 @@ review and the final review.
 
 Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked:
 <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready:
-ready (<n> items)`, and a story with a finding is not READY. A lead that commits in a builder's worktree names the file,
-`git commit -- <file>`, so what the builder staged is not swept in.
+ready (<n> items)`, and a story with a finding is not READY. An item marked `**Final gate:**` is skipped at READY and
+ticked at the final gate. A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what
+the builder staged is not swept in.
 
 Where `optIn.frozenTests` is on, the READY check also runs
 `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge

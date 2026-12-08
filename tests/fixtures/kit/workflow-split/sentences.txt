@@ -250,6 +250,7 @@ An epic with no screens says so and names what stands in for the walk;
 An epic with no screens says so in its plan and skips the walk.
 An epic with none of these says so in one line of the report;
 An existing design system is used as it is.
+An item marked `**Final gate:**` is skipped at READY and ticked at the final gate.
 An item starting `Changed test` names a test file and quotes its `old:` and `new:` lines: those are then the only lines of it that may change.
 An item starting `Sync` lists the kit paths a sync changed, which must match `.saen/process-kit.lock.json`.
 An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.

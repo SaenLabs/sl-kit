@@ -136,7 +136,7 @@ const PINS = [
   ['W18', F.BUILD, 'rules', '- The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too long is a companion.'],
   ['W19', F.BUILD, 'rules', '- Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side navigation.'],
   // the READY check
-  ['W20', F.BUILD, 'merge', 'Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked: <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready: ready (<n> items)`, and a story with a finding is not READY.'],
+  ['W20', F.BUILD, 'merge', 'Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked: <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready: ready (<n> items)`, and a story with a finding is not READY. An item marked `**Final gate:**` is skipped at READY and ticked at the final gate.'],
   ['W21', F.BUILD, 'merge', 'A lead that commits in a builder\'s worktree names the file, `git commit -- <file>`, so what the builder staged is not swept in.'],
   // the watchman
   ['W22', F.BUILD, 'step8', 'The watchman is one script for the whole computer, `node .saen/watchman.mjs`. It is off until a repo sets `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer.'],
