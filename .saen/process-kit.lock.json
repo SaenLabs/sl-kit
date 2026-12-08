@@ -1,11 +1,12 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.0",
+  "kitVersion": "1.8.1",
   "layers": [
     "core",
     "checkpoint",
     "skills"
   ],
+  "approvalsSince": "2026-12-08",
   "files": {
     ".claude/agents/sl-builder.md": "sha256-bb1801ead139934c8273d2e5ee230db9faefef22716b798f1cdf55942df0ac31",
     ".claude/agents/sl-merger.md": "sha256-a6ba612fa7d00b534f697809de1e40a769b5d1dee445c0c7b9e9607c3068c4db",

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.0",
+  "kitVersion": "1.8.1",
   "layers": {
     "core": {
       "files": [
