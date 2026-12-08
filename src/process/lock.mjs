@@ -6,6 +6,25 @@ import { readSaenFile } from './paths.mjs'
 
 export const LOCK_PATH = '.saen/process-kit.lock.json'
 
+// `approvalsSince` (kit 1.8.1): the local date, YYYY-MM-DD, of the repo's first sync at kit 1.8.1 or later. The
+// approvals gate (`.saen/approvals.mjs`) is on from that date. It is kit-owned like the rest of the lock: sync writes
+// it once and keeps it. A value that is not a real date reads as not set, and the lock stays valid.
+
+/** True for a real calendar date written YYYY-MM-DD (what `.saen/approvals.mjs` accepts from the lock). */
+export function isLockDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d))
+  t.setUTCFullYear(y) // Date.UTC reads a year below 100 as 1900 and more; the same rule as .saen/opt-in.mjs
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d
+}
+
+/** Today's local date, YYYY-MM-DD. */
+export function localDate(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
 // A path is a key of `files`, and a kit may ship or retire a file named
 // `constructor`, `valueOf` or `__proto__`. On a plain object those names hit
 // `Object.prototype` (an entry the lock does not have looks present, and a
@@ -61,13 +80,18 @@ export function readLock(root) {
       kitVersion: d.kitVersion,
       layers: d.layers,
       files: own,
+      ...(isLockDate(d.approvalsSince) ? { approvalsSince: d.approvalsSince } : {}),
     },
   }
 }
 
-/** Keys sorted, two-space indent, one trailing newline: the same input always gives the same bytes. */
+/**
+ * Keys in a fixed order (`approvalsSince` only when set), file paths sorted, two-space indent, one trailing newline:
+ * the same input always gives the same bytes.
+ */
 export function serializeLock(lock) {
   const files = lockFiles()
   for (const p of Object.keys(lock.files).sort()) files[p] = lock.files[p]
-  return `${JSON.stringify({ schemaVersion: 1, kitVersion: lock.kitVersion, layers: lock.layers, files }, null, 2)}\n`
+  const dated = lock.approvalsSince === undefined ? {} : { approvalsSince: lock.approvalsSince }
+  return `${JSON.stringify({ schemaVersion: 1, kitVersion: lock.kitVersion, layers: lock.layers, ...dated, files }, null, 2)}\n`
 }
