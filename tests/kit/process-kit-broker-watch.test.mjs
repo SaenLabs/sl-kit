@@ -15,7 +15,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -368,4 +368,70 @@ describe('story 104.8, DW-2: a real quiet run records a throwaway container star
     expect(f.lines).toEqual(expect.arrayContaining([changed('dw-2 real', `container start ${name}`), changed('dw-2 real', `container die ${name}`)]))
     expect(spawnSync('docker', ['ps', '-aq', '--filter', `label=${LABEL}`], { encoding: 'utf8' }).stdout.trim(), 'the container is removed').toBe('')
   }, 120_000)
+})
+
+// ── story 106.2, DW-7: old quiet files are removed when a docker watch starts ──
+
+describe('story 106.2, DW-7: a docker watch removes old quiet files of leases that are not live', () => {
+  const DAY = 24 * 3600 * 1000
+  /** A quiet folder with files of the given ages (days, against the fake wall); a live lease file per name in live. */
+  function quietFolder(f, files, live = []) {
+    const quiet = join(f.stateDirPath, 'quiet')
+    mkdirSync(quiet, { recursive: true, mode: 0o700 })
+    mkdirSync(join(f.stateDirPath, 'leases'), { recursive: true, mode: 0o700 })
+    for (const [name, days] of Object.entries(files)) {
+      const path = join(quiet, name)
+      writeFileSync(path, `${JSON.stringify({ time: 'x', type: 'container', action: 'start', name: 'db' })}\n`, { mode: 0o600 })
+      const at = (f.system.wall() - days * DAY) / 1000
+      utimesSync(path, at, at)
+    }
+    for (const id of live) {
+      writeFileSync(join(f.stateDirPath, 'leases', `${id}.json`), JSON.stringify({ id, pid: 4242, bootId: 'b', start: 's' }), { mode: 0o600 })
+    }
+    return quiet
+  }
+  const liveIdentity = (pid) => (pid === 4242 ? { is: 'running', pid, bootId: 'b', start: 's' } : { is: 'gone' })
+
+  it('older than 7 days and its lease not live: removed; a live lease keeps its file at any age; a newer file stays', () => {
+    const f = fakeSystem()
+    f.system.identity = liveIdentity
+    const [old, live, young, edge, ownLease, deadLease] = Array.from({ length: 6 }, () => randomUUID())
+    const quiet = quietFolder(f, { [`${old}.jsonl`]: 8, [`${live}.jsonl`]: 400, [`${young}.jsonl`]: 6, [`${edge}.jsonl`]: 7.01, [`${deadLease}.jsonl`]: 30 }, [live])
+    // a lease file whose process is gone is not live
+    writeFileSync(join(f.stateDirPath, 'leases', `${deadLease}.json`), JSON.stringify({ id: deadLease, pid: 777, bootId: 'b', start: 's' }), { mode: 0o600 })
+    const w = watch.watchDocker({ id: ownLease, what: 'q', quiet: ['docker'] }, f.system)
+    w.stop()
+    expect(readdirSync(quiet).sort()).toEqual([`${live}.jsonl`, `${young}.jsonl`].sort())
+  })
+
+  it('a link, another user\'s file, or a name that is not <uuid>.jsonl is left alone; a link is not followed', () => {
+    const f = fakeSystem()
+    f.system.identity = liveIdentity
+    const [linked, theirs, mine] = Array.from({ length: 3 }, () => randomUUID())
+    const quiet = quietFolder(f, { [`${theirs}.jsonl`]: 30, 'notes.jsonl': 30, [`${mine}.jsonl.bak`]: 30, [`${mine.toUpperCase()}.jsonl`]: 30 })
+    const outside = join(f.stateDirPath, '..', 'outside.jsonl')
+    writeFileSync(outside, 'keep\n')
+    const at = (f.system.wall() - 30 * DAY) / 1000
+    utimesSync(outside, at, at)
+    symlinkSync(outside, join(quiet, `${linked}.jsonl`))
+    const own = f.system.uid
+    f.system.lstat = (path) => {
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      return stat && path.endsWith(`${theirs}.jsonl`) ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: own + 1 }) : stat
+    }
+    const w = watch.watchDocker(lease(), f.system)
+    w.stop()
+    expect(readdirSync(quiet).sort()).toEqual([`${linked}.jsonl`, `${theirs}.jsonl`, 'notes.jsonl', `${mine}.jsonl.bak`, `${mine.toUpperCase()}.jsonl`].sort())
+    expect(lstatSync(join(quiet, `${linked}.jsonl`)).isSymbolicLink()).toBe(true)
+    expect(readFileSync(outside, 'utf8')).toBe('keep\n')
+  })
+
+  it('no quiet folder, no state folder, or a folder it cannot read: the watch starts as before', () => {
+    const f = fakeSystem()
+    const w = watch.watchDocker(lease(), f.system)
+    expect(f.events().args).toEqual(EVENTS)
+    w.stop()
+    expect(existsSync(join(f.stateDirPath, 'quiet'))).toBe(false)
+    expect(f.lines).toEqual([])
+  })
 })
