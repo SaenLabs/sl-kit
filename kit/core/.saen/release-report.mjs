@@ -121,7 +121,7 @@
 // and every process of this user; the folders can change between the checks and the write.
 //
 // CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
-// `release-report: ready` and exits 0 (2: bad arguments). It fails when:
+// `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
 //   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
 //     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
 //   - a row of a table with an `Answer` column, in the report or the epic's RETRO.md, has an Answer that is empty,
@@ -130,8 +130,10 @@
 //   - the epic's token log has no line: `no token lines for <epic>`; a story file of the epic whose **Status** is Done
 //     has no `build` line naming it: `<x.y> has no build line`; no `agentType: main` line: `no main-session line for
 //     <epic>`; a 1.7.0 line has null tokens and a null note: `line <n> has no tokens and no note`;
-//   - HEAD's committed .claude/settings.json has no SubagentStop or no SessionEnd entry whose command runs
-//     .saen/agent-runs.mjs: `hook entry missing: <event>; see node .saen/watchman.mjs hooks --print`;
+//   - no SubagentStop or no SessionEnd entry whose command runs .saen/agent-runs.mjs is in any of HEAD's committed
+//     .claude/settings.json, the repo's .claude/settings.local.json or the user's ~/.claude/settings.json (R53):
+//     `hook entry missing: <event> (not in <the three>); see node .saen/watchman.mjs hooks --print`. The ready line
+//     names the file that held them: `ready (hook entries in <file>)`, or `<event> in <file>` each;
 //   - `node .saen/model-check.mjs --epic <epic>`, run in the top folder when that file is there, exits other than 0:
 //     its own lines;
 //   - a row of the previous report (the newest below the version) whose Answer starts with approve names no story
@@ -1479,27 +1481,39 @@ function parseCheck(argv) {
   return asked
 }
 
-/** Does HEAD's committed .claude/settings.json run .saen/agent-runs.mjs on `event`? */
-function hookEntryMissing(top, head) {
-  const read = committedFile(top, head, '.claude/settings.json', MAX_REGISTER)
-  let hooks = null
-  try {
-    hooks = read.bytes === undefined ? null : JSON.parse(utf8(read.bytes))?.hooks
-  } catch {
-    hooks = null
-  }
-  const runs = (group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((hook) => isObject(hook) && typeof hook.command === 'string' && hook.command.includes('.saen/agent-runs.mjs'))
-  return HOOK_EVENTS.filter((event) => !(isObject(hooks) && Array.isArray(hooks[event]) && hooks[event].some(runs)))
+/** The settings texts that may hold the token hook entries (R53), in order: HEAD's, the local file, the user's. */
+function hookSources(system, top, head) {
+  const committed = committedFile(top, head, '.claude/settings.json', MAX_REGISTER)
+  const local = readRegular(join(top, '.claude', 'settings.local.json'), MAX_REGISTER)
+  const user = readRegular(join(system.home(), '.claude', 'settings.json'), MAX_REGISTER)
+  return [
+    ['.claude/settings.json at HEAD', committed.bytes],
+    ['.claude/settings.local.json', local.bytes],
+    ['~/.claude/settings.json', user.bytes],
+  ]
 }
 
-/** The lines of the check, each `release-report: …` (or model-check's own); [] when ready. */
+/** For each event, the first source whose hooks run .saen/agent-runs.mjs on it, or null. */
+function hookEntries(system, top, head) {
+  const runs = (group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((hook) => isObject(hook) && typeof hook.command === 'string' && hook.command.includes('.saen/agent-runs.mjs'))
+  const sources = hookSources(system, top, head).map(([name, bytes]) => {
+    try {
+      return [name, bytes === undefined ? null : JSON.parse(utf8(bytes))?.hooks]
+    } catch {
+      return [name, null]
+    }
+  })
+  return HOOK_EVENTS.map((event) => [event, sources.find(([, hooks]) => isObject(hooks) && Array.isArray(hooks[event]) && hooks[event].some(runs))?.[0] ?? null])
+}
+
+/** { lines, ready }: the lines of the check, each `release-report: …` (or model-check's own), [] when ready; the ready line. */
 function checkLines(system, top, asked) {
   const lines = []
   const fail = (text) => lines.push(`${NAME}: ${text}`)
   const head = commitId(top, 'HEAD')
-  if (head === null) return [`${NAME}: git cannot read HEAD`]
-  for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return [`${NAME}: ${parts.join('/')} is not a real folder`]
-  for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return [`${NAME}: docs/epics/${epic} is not a real folder`]
+  if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
+  for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return { lines: [`${NAME}: ${parts.join('/')} is not a real folder`] }
+  for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return { lines: [`${NAME}: docs/epics/${epic} is not a real folder`] }
   // the report, and every Answer of its tables
   const all = reports(top)
   const named = (one) => {
@@ -1527,7 +1541,10 @@ function checkLines(system, top, asked) {
     if (!entries.some((entry) => entry.main)) fail(`no main-session line for ${epic}`)
     for (const entry of entries) if (!entry.hook && entry.tokens === null && !entry.noteSet) fail(`line ${entry.line} has no tokens and no note`)
   }
-  for (const event of hookEntryMissing(top, head)) fail(`hook entry missing: ${event}; see node .saen/watchman.mjs hooks --print`)
+  const found = hookEntries(system, top, head)
+  const names = hookSources(system, top, head).map(([name]) => name)
+  const where = `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
+  for (const [event, source] of found) if (source === null) fail(`hook entry missing: ${event} (not in ${where}); see node .saen/watchman.mjs hooks --print`)
   // the model check (106.23)
   const modelCheck = join(top, '.saen', 'model-check.mjs')
   if (readRegular(modelCheck, MAX_REPORT).bytes !== undefined) {
@@ -1548,7 +1565,10 @@ function checkLines(system, top, asked) {
       if (!stories.some((id) => ids.has(id))) fail(`row ${row.n} of ${previous.version} approved with no story`)
     }
   }
-  return lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
+  const cut = lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
+  const sources = new Set(found.map(([, source]) => source))
+  const held = sources.size === 1 ? `hook entries in ${found[0][1]}` : found.map(([event, source]) => `${event} in ${source}`).join('; ')
+  return { lines: cut, ready: `${NAME}: ready (${held})` }
 }
 
 /** `check`: prints its lines, or `release-report: ready`; the exit code. */
@@ -1562,8 +1582,8 @@ function runCheck(argv, system) {
   }
   try {
     const { top } = openTop(system)
-    const lines = checkLines(system, top, asked)
-    system.out(lines.length === 0 ? `${NAME}: ready\n` : `${lines.join('\n')}\n`)
+    const { lines, ready } = checkLines(system, top, asked)
+    system.out(lines.length === 0 ? `${ready}\n` : `${lines.join('\n')}\n`)
     return lines.length === 0 ? 0 : 1
   } catch (error) {
     system.out(`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}\n`)
@@ -1598,7 +1618,7 @@ export function prGate(system = SYSTEM) {
   try {
     const epic = epicOfBranch(top, branch)
     if (epic === null) return { refused: true, lines: [`${NAME}: no epic folder under docs/epics for ${cell(branch)}`] }
-    const lines = checkLines(system, top, { version: null, epics: [epic] })
+    const { lines } = checkLines(system, top, { version: null, epics: [epic] })
     return { refused: lines.length > 0, lines }
   } catch (error) {
     return { refused: true, lines: [`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}`] }

@@ -63,6 +63,8 @@ class Lab {
     this.dir = temp()
     this.repo = join(this.dir, 'repo')
     this.state = join(this.dir, 'state')
+    this.home = join(this.dir, 'home')
+    mkdirSync(this.home)
     mkdirSync(join(this.state, 'leases'), { recursive: true, mode: 0o700 })
     mkdirSync(join(this.repo, 'docs', 'epics', EPIC, 'stories'), { recursive: true })
     git(this.repo, 'init', '-q', '-b', 'main')
@@ -98,7 +100,7 @@ class Lab {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], {
       cwd: this.repo,
       encoding: 'utf8',
-      env: { PATH: GIT_BIN, ...BASE_ENV, SAEN_STATE_DIR: this.state, ...env },
+      env: { PATH: GIT_BIN, ...BASE_ENV, HOME: this.home, XDG_CONFIG_HOME: this.home, SAEN_STATE_DIR: this.state, ...env },
       timeout: 60_000,
     })
     expect(r.error).toBeUndefined()
@@ -121,6 +123,9 @@ function readyLab(options) {
   return lab
 }
 const lines = (r) => r.stdout.split('\n').filter(Boolean)
+// R53: the ready line names the file that held the hook entries
+const READY = 'release-report: ready (hook entries in .claude/settings.json at HEAD)\n'
+const WHERE = '.claude/settings.json at HEAD, .claude/settings.local.json or ~/.claude/settings.json'
 function section(report, heading) {
   const all = report.split('\n')
   const from = all.findIndex((l) => l === `## ${heading}` || l === `### ${heading}` || l === `#### ${heading}`)
@@ -142,7 +147,7 @@ const rows = (text, ...first) =>
 describe('DW-1: check: the report and every Answer cell', () => {
   it('a ready repo: `release-report: ready`, exit 0', () => {
     const r = readyLab().check()
-    expect([r.status, r.stdout, r.stderr]).toEqual([0, 'release-report: ready\n', ''])
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, READY, ''])
   })
   it('no report for the version: exit 1, one line', () => {
     const lab = readyLab()
@@ -179,7 +184,7 @@ describe('DW-1: check: the report and every Answer cell', () => {
   })
   it('without --version: the newest report naming the epic is the one checked; none: one line naming the epic', () => {
     const lab = readyLab()
-    expect(lab.check(null).stdout).toBe('release-report: ready\n')
+    expect(lab.check(null).stdout).toBe(READY)
     rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
     const r = lab.check(null)
     expect([r.status, lines(r)]).toEqual([1, [`release-report: no report for ${EPIC}: run release-report.mjs first`]])
@@ -280,14 +285,30 @@ describe('DW-3: check: the token lines and the hook entries', () => {
     lab.log([hookLine(), mainLine(), oldLine({ tokens: null, note: null }), oldLine({ tokens: null, note: 'not reported by the tool' })])
     expect(lines(lab.check())).toEqual(['release-report: line 3 has no tokens and no note'])
   })
-  it("HEAD's .claude/settings.json without the SubagentStop or SessionEnd entry fails, one line each; the work tree is not read", () => {
-    const see = '; see node .saen/watchman.mjs hooks --print'
+  const missing = (event) => `release-report: hook entry missing: ${event} (not in ${WHERE}); see node .saen/watchman.mjs hooks --print`
+  it("in none of the three files: one line per event naming all three; HEAD's settings.json uncommitted does not count", () => {
     const lab = readyLab({ claude: { hooks: { SubagentStop: HOOKS.hooks.SubagentStop, SessionEnd: [{ hooks: [{ type: 'command', command: 'node other.mjs' }] }] } } })
-    expect(lines(lab.check())).toEqual([`release-report: hook entry missing: SessionEnd${see}`])
+    expect(lines(lab.check())).toEqual([missing('SessionEnd')])
     lab.write('.claude/settings.json', JSON.stringify(HOOKS)) // uncommitted
-    expect(lines(lab.check())).toEqual([`release-report: hook entry missing: SessionEnd${see}`])
+    expect(lines(lab.check())).toEqual([missing('SessionEnd')])
     const none = readyLab({ claude: null })
-    expect(lines(none.check())).toEqual([`release-report: hook entry missing: SubagentStop${see}`, `release-report: hook entry missing: SessionEnd${see}`])
+    expect(lines(none.check())).toEqual([missing('SubagentStop'), missing('SessionEnd')])
+  })
+  it('R53: the repo\'s .claude/settings.local.json holds them: ready, naming it', () => {
+    const lab = readyLab({ claude: null })
+    lab.write('.claude/settings.local.json', JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (hook entries in .claude/settings.local.json)\n')
+  })
+  it("R53: the user's ~/.claude/settings.json holds them: ready, naming it", () => {
+    const lab = readyLab({ claude: null })
+    mkdirSync(join(lab.home, '.claude'))
+    writeFileSync(join(lab.home, '.claude', 'settings.json'), JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (hook entries in ~/.claude/settings.json)\n')
+  })
+  it('R53: each event in a different file: ready, naming each; HEAD comes first', () => {
+    const lab = readyLab({ claude: { hooks: { SubagentStop: HOOKS.hooks.SubagentStop } } })
+    lab.write('.claude/settings.local.json', JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (SubagentStop in .claude/settings.json at HEAD; SessionEnd in .claude/settings.local.json)\n')
   })
 })
 
@@ -302,8 +323,8 @@ describe('DW-4: check runs model-check.mjs', () => {
       'model-check: 1 lines read, 0 skipped, 1 findings, 0 stage unknown, 1 on fable outside its stages',
       'model-check: a9 ran build on fable: fable runs only the design attack, the security review and the final review',
     ])
-    expect(readyLab({ stub: STUB_PASS }).check().stdout).toBe('release-report: ready\n')
-    expect(readyLab({ stub: null }).check().stdout).toBe('release-report: ready\n')
+    expect(readyLab({ stub: STUB_PASS }).check().stdout).toBe(READY)
+    expect(readyLab({ stub: null }).check().stdout).toBe(READY)
   })
   it('it is given --epic <folder>, in the top folder', () => {
     const lab = readyLab({ stub: "process.stdout.write(JSON.stringify([process.argv.slice(2), process.cwd()]) + '\\n'); process.exitCode = 1\n" })
@@ -330,7 +351,7 @@ describe('DW-5: approved rows of the previous report name a story file', () => {
     expect(lines(lab.check())).toEqual(['release-report: row 1 of 1.8.0-rc.1 approved with no story'])
   })
   it('no previous report: nothing to check', () => {
-    expect(readyLab().check().stdout).toBe('release-report: ready\n')
+    expect(readyLab().check().stdout).toBe(READY)
   })
 })
 
