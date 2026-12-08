@@ -676,3 +676,17 @@ describe('gate 1 D1: the readers of the leases folder skip what is not a lease',
     expect(existsSync(join(dir, 'events.jsonl'))).toBe(true)
   }, LONG)
 })
+
+describe('PR review A M1: with a pool, `stack` is not an exclusive name (R31)', () => {
+  const run = (id, pool, extra = {}) => ({ id, class: 'builder', what: id, since: 1, needs: ['stack'], ...(pool ? { pool: true } : {}), ...extra })
+  it('two runs that take pool stacks never block each other on `stack`; either one with a pool does not block', () => {
+    expect(names.canTake(run('B', true), { leases: [run('A', true)] })).toEqual({ ok: true })
+    expect(names.canTake(run('B', false), { leases: [run('A', true)] })).toEqual({ ok: true })
+    expect(names.canTake(run('B', true), { leases: [run('A', false)] })).toEqual({ ok: true })
+  })
+  it('without a pool `stack` stays exclusive, and every other name stays as it was', () => {
+    expect(names.canTake(run('B', false), { leases: [run('A', false)] })).toMatchObject({ ok: false, name: 'stack' })
+    expect(names.canTake(run('B', true, { needs: ['port', 'stack'] }), { leases: [run('A', true, { needs: ['port'] })] })).toMatchObject({ ok: false, name: 'port' })
+    expect(names.canTake(run('B', true, { needs: [], quiet: ['stack'] }), { leases: [run('A', true, { needs: [], changes: ['stack'] })] })).toMatchObject({ ok: false, name: 'stack' })
+  })
+})

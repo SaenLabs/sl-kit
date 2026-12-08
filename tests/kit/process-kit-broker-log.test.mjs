@@ -260,3 +260,15 @@ describe('DW-10: the shape of broker-log.mjs', () => {
     expect(lstatSync(state).isDirectory() && !existsSync(join(state, 'leases'))).toBe(true)
   })
 })
+
+describe('PR review A M1: a lease records `pool` when its repo sets commands.stackUp and broker-stacks.mjs is there', () => {
+  it('pool: true only with both', () => {
+    const l = lab({ system: { repo: () => ({ repo: 'r', worktree: '/w' }) } })
+    const pooled = { commands: { stackUp: 'scripts/up.sh {stack}' } }
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, pooled).pool).toBeUndefined() // no broker-stacks.mjs beside
+    writeFileSync(join(l.here, 'broker-stacks.mjs'), '')
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, pooled)).toMatchObject({ repo: 'r', pool: true })
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, { commands: {} }).pool).toBeUndefined()
+    expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system).pool).toBeUndefined()
+  })
+})

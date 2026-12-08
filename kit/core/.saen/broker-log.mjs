@@ -36,7 +36,8 @@
 //                                 wait (broker-status.mjs's wait line); note(stack) records it; the stack or null
 //   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
 //   tagOf(lease)                  { lease, class, what, repo? } for an event
-//   factsOf(what, who, system)    { repo?, worktree?, pgid?, expectedS? } a new lease records
+//   factsOf(what, who, system, settings)  { repo?, worktree?, pgid?, expectedS?, pool? } a new lease records; pool:
+//                                 true when settings set commands.stackUp and broker-stacks.mjs is here (M1)
 //   tellWait(wait, me, got, hold, settings, system)  a look of a waiting run: the `wait` and `psi-hold` events and the
 //                                 wait line; returns the wait state for the next look (pass null at first)
 //   givebacks(changes, system)    a `giveback` event for each give-back of broker-caps.mjs rebalance's changes
@@ -261,8 +262,9 @@ export function givebacks(changes, system = SYSTEM) {
 
 /** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), pgid when its
  * process leads its group (who: { pid, group }), expectedS (expected). */
-export function factsOf(what, who, system = SYSTEM) {
+export function factsOf(what, who, system = SYSTEM, settings = {}) {
   const place = attempt(() => system.repo(system.cwd()), {}) ?? {}
   const expectedS = attempt(() => expected(what, place.repo, system))
-  return { ...place, ...(who.group === who.pid ? { pgid: who.pid } : {}), ...(Number.isFinite(expectedS) ? { expectedS } : {}) }
+  const pool = typeof settings?.commands?.stackUp === 'string' && settings.commands.stackUp !== '' && attempt(() => system.exists(join(system.here(), 'broker-stacks.mjs')), false)
+  return { ...place, ...(who.group === who.pid ? { pgid: who.pid } : {}), ...(Number.isFinite(expectedS) ? { expectedS } : {}), ...(pool ? { pool: true } : {}) }
 }

@@ -32,7 +32,7 @@
 //
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
-// repo?, worktree?, pgid? (its process leads its group), expectedS?, stack? }; a waiting run has `leases/<id>.wait`
+// repo?, worktree?, pgid? (its process leads its group), expectedS?, stack?, pool? }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant, give-back and end in `leases/events.jsonl`, which wakes nobody.
@@ -299,7 +299,7 @@ export async function acquire(spec, system = SYSTEM) {
   const limits = limitsOf(system)
   const caps = CAPS.state(limits, system)
   const { pid, bootId, start, group } = self(system)
-  const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...named(spec.names, (m) => new Refused(2, m)), ...LOG.factsOf(what, { pid, group }, system), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}) }
+  const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...named(spec.names, (m) => new Refused(2, m)), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}) }
   const where = folder(system, true)
   const wake = waker(where.dir, system)
   const { on } = await LOG.modules(system)
