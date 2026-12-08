@@ -275,12 +275,14 @@ describe('DW-3: install on Linux', () => {
       // broker-log.mjs loads its optional modules by name: broker-<name>.mjs for each of MODULES
       const modules = /^const MODULES = \[([^\]]*)\]/m.exec(text)?.[1]
       if (modules) for (const name of modules.match(/[a-z]+/g)) walk(`broker-${name}.mjs`)
+      // watchman.mjs loads its broker modules by name from a [key, 'file.mjs'] table (system.module(file))
+      for (const m of text.matchAll(/\['[a-z]+', '([\w.-]+\.mjs)'\]/g)) walk(m[1])
     }
     for (const root of roots) walk(root)
     expect(seen.has('broker-psi.mjs') && seen.has('broker-watch.mjs') && seen.has('run-ledger.mjs')).toBe(true)
     for (const file of seen) expect(W.COPIES, file).toContain(file)
     for (const file of W.COPIES) expect(roots.includes(file) || existsSync(join(CORE, file)), file).toBe(true)
-    // once 106.17's two files are merged the list is exactly the graph (broker.mjs is a guess until then)
+    // with 106.17's two files merged the list is exactly the graph, its by-name loads included
     if (roots.every((root) => existsSync(join(CORE, root)))) expect([...W.COPIES].sort()).toEqual([...seen].sort())
   })
 })
