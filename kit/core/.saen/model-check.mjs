@@ -38,7 +38,8 @@
 //   model-check: <agentId> <stage> on <tier>: <why>
 // with <why> one of: `off the stage table (wants <tiers>)`, `escalated` (a build on opus for a story whose line says
 // sonnet: the escalation rule), `story model unknown` (a build or fix whose story has no readable model), `model
-// unknown` (the tier is unknown), `stage unknown` (the line's stage is null; <stage> is shown as `-`). A skipped line
+// unknown` (the tier is unknown), `stage unknown` (the line's stage is null; <stage> is shown as `-`; on fable it
+// fails). A skipped line
 // is `model-check: line <n>: <reason>: skipped`. Every printed value is cut and has anything but a-z A-Z 0-9 . _ : -
 // replaced by `?`.
 //
@@ -46,7 +47,9 @@
 // fable has a stage other than design-attack, security-review and final-review, or there is no token log for the
 // epic (`model-check: no token log for <folder>`), or the log cannot be read (a link, not a regular file, over 5 MiB:
 // named, not read); 2 bad arguments, or the script was not started from its file but as a folder, through stdin or
-// with -e; 3 a system that is neither Linux nor macOS. A line on fable whose stage is null is `stage unknown`: exit 0.
+// with -e; 3 a system that is neither Linux nor macOS. A line on fable whose stage is null is `stage unknown` and fails
+// too (exit 1, R56 M9; counted in both <u> and <x>), so release-report.mjs check, which prints model-check's lines
+// when it exits non-zero, shows the count; on another tier a null stage is printed, never a failure.
 //
 // Importing this file runs nothing. It exports SYSTEM, main, tierOf and STAGE_TABLE, for its tests; a test passes its
 // own system to main.
@@ -226,7 +229,7 @@ function linesOf(bytes) {
 function judge(entry, storyTierOf) {
   const tier = tierOf(entry.model)
   const id = shown(entry.agentId)
-  if (entry.stage === null) return { fails: false, stageUnknown: true, text: `${NAME}: ${id} - on ${tier}: stage unknown` }
+  if (entry.stage === null) return { fails: tier === 'fable', stageUnknown: true, text: `${NAME}: ${id} - on ${tier}: stage unknown` } // Fable unseen by stage fails (R56 M9)
   const stage = entry.stage
   if (tier === 'fable' && !FABLE_STAGES.includes(stage)) return { fails: true, text: `${NAME}: ${id} ran ${stage} on fable: ${FABLE_WHY}` }
   const line = (why) => ({ fails: false, text: `${NAME}: ${id} ${stage} on ${tier}: ${why}` })
