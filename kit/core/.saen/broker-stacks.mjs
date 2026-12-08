@@ -32,7 +32,7 @@
 //   give(lease, system)  a promise: the lease's stack runs stackReset (when set) and is free; a reset that fails runs
 //                       stackDown instead (`stack-stop`). {stack, act: free|stop|stop failed}, or null when it held none
 //   sweep(settings, system)  a promise of [{stack, repo, act: stop|free|start, why}] over every pool, in this order: a
-//                       busy stack whose lease is not live is freed as give does (stopped when git no longer lists its
+//                       busy stack whose lease is not live (read under the pool lock) is freed as give does (stopped when git no longer lists its
 //                       worktree); a starting, resetting or stopping stack whose process is gone, and a `stop failed`
 //                       one, gets stackDown once; a free stack whose worktree git no longer lists is stopped, from a
 //                       listed worktree of the repo; a free stack idle for broker.stacks.idleStopMin (20) minutes is
@@ -369,7 +369,7 @@ function listedOf(pool, waiting, system) {
 }
 
 /** One pool's sweep: its actions; `started` says whether this sweep has started a stack already. */
-async function sweepPool(where, file, settings, live, started, system) {
+async function sweepPool(where, file, settings, started, system) {
   let pool
   try {
     pool = readPool(where, file, undefined)
@@ -380,15 +380,15 @@ async function sweepPool(where, file, settings, live, started, system) {
   const repo = pool.repo
   pool.commands = Object.keys(pool.commands).length > 0 ? pool.commands : commandsOf(settings)
   const limits = { ...limitsOf(settings), ...pool.limits }
-  const waiting = live.filter((entry) => entry.kind === 'wait' && entry.value.repo === repo && Array.isArray(entry.value.needs) && entry.value.needs.includes('stack'))
-  const listed = listedOf(pool, waiting, system)
+  const waitersOf = (live) => live.filter((entry) => entry.kind === 'wait' && entry.value.repo === repo && Array.isArray(entry.value.needs) && entry.value.needs.includes('stack'))
+  const listed = listedOf(pool, waitersOf(entries(where, system)), system)
   const gone = (stack) => listed !== null && !listed.has(stack.worktree)
   const now = system.wall()
   const actions = []
   const act = (stack, kind, reason) => actions.push({ stack: stack.n, repo, act: kind, why: reason })
   // what to do, chosen under the lock; the commands run after it
   const plan = await locked(where, file, repo, system, (pool_) => {
-    const steps = []
+    const [steps, live] = [[], entries(where, system)] // read under the pool's lock, as take marks a stack busy (H1)
     const stopping = (stack, reason) => (Object.assign(stack, { state: 'stopping', lease: undefined, by: mine(system) }), steps.push({ stack, stop: reason }))
     for (const stack of pool_.stacks) {
       if (stack.state === 'busy' && !leaseLive(stack.lease, live)) {
@@ -408,7 +408,7 @@ async function sweepPool(where, file, settings, live, started, system) {
       stopping(stack, `idle ${Math.floor((now - stack.freeSince) / 60_000)} min`)
       keep -= 1
     }
-    return { steps }
+    return { steps, waiting: waitersOf(live) }
   })
   for (const step of plan.steps) {
     const cwd = isDir(step.stack.worktree) && !gone(step.stack) ? step.stack.worktree : listed?.from ?? step.stack.worktree
@@ -417,8 +417,8 @@ async function sweepPool(where, file, settings, live, started, system) {
       if (done.act !== null) act(step.stack, done.act === 'free' ? 'free' : 'stop', done.why ?? step.reset)
     } else act(step.stack, 'stop', await stopOne(where, file, repo, step.stack.n, cwd, step.stop, system))
   }
-  if (started.done || waiting.length === 0 || !isText(pool.commands.stackUp)) return actions
-  const first = [...waiting].sort((a, b) => (a.value.arrival ?? 0) - (b.value.arrival ?? 0) || (a.value.id < b.value.id ? -1 : 1))[0].value
+  if (started.done || plan.waiting.length === 0 || !isText(pool.commands.stackUp)) return actions
+  const first = [...plan.waiting].sort((a, b) => (a.value.arrival ?? 0) - (b.value.arrival ?? 0) || (a.value.id < b.value.id ? -1 : 1))[0].value
   const got = await locked(where, file, repo, system, (pool_) => {
     if (pool_.stacks.some((stack) => stack.state === 'free' || stack.state === 'starting')) return { write: false }
     const room = roomOf(pool_, { ...limits, ...pool_.limits }, system)
@@ -446,10 +446,9 @@ export async function sweep(settings, system = SYSTEM) {
     return []
   }
   if (where === null) return []
-  const live = entries(where, sys)
   const started = { done: false }
   const actions = []
-  for (const file of poolFiles(where)) actions.push(...(await sweepPool(where, file, settings, live, started, sys)))
+  for (const file of poolFiles(where)) actions.push(...(await sweepPool(where, file, settings, started, sys)))
   return actions
 }
 

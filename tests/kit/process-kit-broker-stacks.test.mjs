@@ -477,6 +477,33 @@ describe('list', () => {
   })
 })
 
+describe('PR review A H1: a sweep never resets or frees a stack a live lease holds', () => {
+  it('a run of repo bbb takes its free stack while the sweep works on pool aaa: the sweep leaves that stack busy', async () => {
+    const w = world()
+    const b0 = lease(w, { repo: 'bbb' })
+    await stacks.take(b0, w.settings(), w.system)
+    await stacks.give(b0, w.system) // bbb: stack 1 free
+    const a0 = lease(w, { repo: 'aaa', worktree: w.other })
+    await stacks.take(a0, w.settings(), w.system)
+    end(w, a0) // aaa: stack 1 busy for a lease that ended, so the sweep resets it first
+    let x = null
+    const run = w.system.run
+    w.system.run = async (text, options) => {
+      if (x === null && / reset /.test(`${text} `) && options.cwd === w.other) {
+        x = lease(w, { repo: 'bbb' }) // granted at once: it never waited, so the sweep's first look did not see it
+        expect(await stacks.take(x, w.settings(), w.system)).toEqual({ stack: 1 })
+      }
+      return run(text, options)
+    }
+    const done = await stacks.sweep(w.settings(), w.system)
+    expect(x).not.toBeNull()
+    expect(done.filter((one) => one.repo === 'bbb')).toEqual([])
+    const bbb = JSON.parse(readFileSync(join(w.state, 'stacks', poolFiles(w).find((name) => name.startsWith('bbb'))), 'utf8'))
+    expect(bbb.stacks).toEqual([expect.objectContaining({ n: 1, state: 'busy', lease: x.id })])
+    expect(await stacks.take(lease(w, { repo: 'bbb' }), w.settings({ max: 1 }), w.system)).not.toEqual({ stack: 1 })
+  })
+})
+
 describe('DW-5 and DW-7: only the repo\'s commands; the conventions', () => {
   it('every command any test started is a stack command text with {stack} replaced by digits only', () => {
     expect(allCalls.length).toBeGreaterThan(20)
