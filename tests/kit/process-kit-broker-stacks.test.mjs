@@ -421,6 +421,35 @@ describe('break-it: names and state files', () => {
   }
 })
 
+describe('gate 1 D1: the leases folder holds more than leases', () => {
+  /** What 106.1 and 106.3 leave beside the leases: the event log, its older copy, an idle/ folder and a lock. */
+  const clutter = (w) => {
+    const dir = join(w.state, 'leases')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(dir, 'events.jsonl'), '{"time":"2026-12-08T10:00:00.000Z","type":"grant"}\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'events.jsonl.1'), 'null\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'notes.json'), 'null', { mode: 0o600 })
+    mkdirSync(join(dir, 'idle'), { mode: 0o700 })
+    writeFileSync(join(dir, 'idle', 'x.json'), '{}', { mode: 0o600 })
+  }
+  it('sweep frees the stack of an ended lease, stops an idle one and starts for a waiter, with events.jsonl and idle/ there', async () => {
+    const w = world({ available: 100 })
+    clutter(w)
+    const [a, b] = [lease(w), lease(w)]
+    const settings = w.settings({ idleStopMin: 1 })
+    await stacks.take(a, settings, w.system)
+    await stacks.take(b, settings, w.system)
+    end(w, a)
+    expect(await stacks.sweep(settings, w.system)).toEqual([{ stack: 1, repo: 'acme/site', act: 'free', why: expect.stringContaining('ended') }])
+    w.now += 2 * 60_000
+    expect(await stacks.sweep(settings, w.system)).toEqual([{ stack: 1, repo: 'acme/site', act: 'stop', why: 'idle 2 min' }])
+    expect(stacks.list(w.system)).toEqual([{ stack: 2, repo: 'acme/site', state: 'busy', lease: b.id, idleMin: 0 }])
+    lease(w, { kind: 'wait' })
+    expect(await stacks.sweep(settings, w.system)).toEqual([expect.objectContaining({ act: 'start' })])
+    expect(w.errs).toEqual([])
+  })
+})
+
 describe('list', () => {
   it('lists every pool stack with its state, lease and idle minutes', async () => {
     const w = world({ available: 100 })

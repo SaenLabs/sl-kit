@@ -648,3 +648,31 @@ describe("106.2 DW-6: canTake's text is `<name> held by <class> '<what>'`", () =
     expect(header).not.toContain('to be quiet]')
   })
 })
+
+describe('gate 1 D1: the readers of the leases folder skip what is not a lease', () => {
+  it('with events.jsonl, events.jsonl.1, a stray .json and an idle/ folder there: snapshot, status, waitQuiet and a run work', async () => {
+    const l = lab()
+    const held = writeLease(l.state, { quiet: ['docker'], what: 'held' })
+    const dir = leasesDir(l.state)
+    writeFileSync(join(dir, 'events.jsonl'), '{"time":"2026-12-08T10:00:00.000Z","type":"grant"}\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'events.jsonl.1'), 'null\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'notes.json'), 'null', { mode: 0o600 })
+    mkdirSync(join(dir, 'idle'), { mode: 0o700 })
+    writeFileSync(join(dir, 'idle', `${held}.json`), '{}', { mode: 0o600 })
+    expect(broker.snapshot(l.system).leases.map((x) => x.id)).toEqual([held])
+    expect(await l.run(['status'])).toBe(0)
+    expect(l.out).toContain('leases: 1\n')
+    let quiet = false
+    const waiting = names.waitQuiet('docker', l.system).then(() => (quiet = true))
+    await sleep(300)
+    expect(quiet).toBe(false) // the live quiet lease is still seen beside the clutter
+    dropLease(l.state, held)
+    await waiting
+    const done = runFake(l, '--what', 'after')
+    await until(() => l.spawned.length === 1, 'the run')
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    expect(l.err).not.toMatch(/failed|Cannot read/)
+    expect(existsSync(join(dir, 'events.jsonl'))).toBe(true)
+  }, LONG)
+})

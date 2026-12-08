@@ -119,9 +119,10 @@ function liveLeases({ ledger, system }) {
   const alive = (entry, now = system.identity ? system.identity(entry.pid) : ledger.identity(entry.pid, system)) =>
     now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
   return attempt(() => readdirSync(join(state.path, 'leases')), []).flatMap((file) => {
-    const match = LEASE_FILE.exec(file)
-    const value = match === null ? null : attempt(() => JSON.parse(state.read(`leases/${file}`)?.toString() ?? 'null'))
-    const shaped = value?.id === match?.[1] && Number.isSafeInteger(value?.pid) && value.pid > 0
+    const match = LEASE_FILE.exec(file) // events.jsonl, idle/, a lock or a draft beside the leases is not one
+    if (match === null) return []
+    const value = attempt(() => JSON.parse(state.read(`leases/${file}`)?.toString() ?? 'null'))
+    const shaped = value?.id === match[1] && Number.isSafeInteger(value?.pid) && value.pid > 0
     return shaped && attempt(() => alive(value), true) ? [value] : []
   })
 }

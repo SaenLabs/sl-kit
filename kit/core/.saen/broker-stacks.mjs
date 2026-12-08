@@ -174,9 +174,10 @@ async function locked(where, file, repo, system, work) {
 function entries(where, system) {
   const dir = join(where.state.path, 'leases')
   return attempt(() => readdirSync(dir), []).flatMap((name) => {
-    const match = ENTRY.exec(name)
-    const value = match === null ? null : attempt(() => JSON.parse(where.state.read(`leases/${name}`)?.toString() ?? 'null'))
-    const ok = value?.id === match?.[1] && Number.isSafeInteger(value.pid) && value.pid > 0 && alive(value, system)
+    const match = ENTRY.exec(name) // events.jsonl, idle/, a lock or a draft beside the leases is not one (gate 1 D1)
+    if (match === null) return []
+    const value = attempt(() => JSON.parse(where.state.read(`leases/${name}`)?.toString() ?? 'null'))
+    const ok = value?.id === match[1] && Number.isSafeInteger(value.pid) && value.pid > 0 && alive(value, system)
     return ok ? [{ value, kind: match[2] }] : []
   })
 }
