@@ -62,7 +62,11 @@
         "docs/workflow/recipes/playwright-progress.md",
         "docs/workflow/recipes/progress-reporter.mjs",
         "docs/workflow/recipes/stack-port-check.md",
-        "docs/workflow/recipes/story-database-supabase.md"
+        "docs/workflow/recipes/story-database-supabase.md",
+        ".saen/size-check.mjs",
+        ".saen/watchman-install.mjs",
+        ".saen/watchman-rules.mjs",
+        ".saen/watchman.mjs"
       ]
     },
     "checkpoint": {
