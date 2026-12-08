@@ -244,7 +244,8 @@ const LAST_ROW = 'story.companions'
 const CLASSES = ['release', 'final', 'builder', 'nightly']
 const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes']
 const SUBCOMMANDS = ['run', 'status', 'release']
-const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps']
+// 1.8.0 (Epic 106, settings story 106.5) adds stacks, idle, maxWall, psi, commands and classCpu to the contract
+const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const ENV_NAMES = ['SAEN_BROKER', 'SAEN_CPUS', 'SAEN_MEM_GB', 'SAEN_LEASE', 'SAEN_SERIAL']
 const MESSAGES = [
   "broker: <class> '<what>' waits for <n> CPUs and <m> GB (queue <k>)",
