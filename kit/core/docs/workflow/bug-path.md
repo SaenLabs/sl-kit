@@ -18,7 +18,8 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
   story goes in the epic the code belongs to when that epic is still open; otherwise in a new epic folder, which
   may hold that one story and a one-batch plan. It needs no brief, and the owner gives one answer, on the plan
   (the table below), recorded as `Plan approved` under `## Approvals` in the folder's README; with no `BRIEF.md`, one
-  batch and only bug-fix stories, no other record is needed (`docs/workflow/plan.md`, "Approvals").
+  batch and only bug-fix stories, no other record is needed (`docs/workflow/plan.md`, "Approvals"). A bug-fix story
+  with screens also needs the `UI approved` record.
 - Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix,
   re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
   regression test with its failing and passing runs.

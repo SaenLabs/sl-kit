@@ -6,27 +6,28 @@
 // It uses Node built-ins, git and opt-in.mjs, and it changes nothing but its cache of byte offsets.
 //
 //   node .saen/approvals.mjs check <epic folder> [--transcript <file>]
+//   node .saen/approvals.mjs brief <epic folder>
 //
-// prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error. Without --transcript the records
-// are checked but not the words, and one line says so.
+// `check` prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error. Without --transcript the
+// records are checked but not the words, and one line says so. `brief` prints `brief <hex>` for the work tree's
+// BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
 //
 // SETTINGS, from the default ref's committed `.saen/process.json` only (refs/remotes/origin/HEAD, else origin/main,
 // else local main or master), never the work tree: approvals.since, else the kit lock's `approvalsSince` (the date
 // the repo first synced 1.8.1), else the gate is off. approvals.storyBranch, `story/{story}-*` by default.
-// RECORDS, under `## Approvals` of the epic's README.md only, each key once:
-//   - **Plan approved**: YYYY-MM-DD, the owner: "<words>"
-//   - **UI approved**: YYYY-MM-DD, the owner: "<words>"   or exactly   - **UI approved**: not needed: no screens
-//   - **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
-// each may end ` (session <uuid>)`. The words run from the first `"` after `the owner: ` to the last `"` before the
-// line's end or ` (session`.
+// RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
+// carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
 // the default branch (never a story worktree), then the integration branch's committed tip: the first copy whose
 // README has `## Approvals`. The epic folder is the one `docs/epics/<NN>-*` with <NN> the story's epic number; none
 // or two is a refusal. An epic that started (the oldest committer day of a commit adding a file in its folder, over
 // the default ref and every local branch) before the since date is exempt. The bug lane (no BRIEF.md, one batch,
-// every story a fix) needs `Plan approved` only.
+// every story a fix) needs `Plan approved`, and `UI approved` too when a story has screens.
+// OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
+// story's, at the default ref and at each local integration branch: an owner message one of them quotes fits no record.
 //
-// Exports: SYSTEM, main, readSettings, storyOf, parseRecords, hasScreens, gate, refusalLines. Importing runs nothing.
+// Exports: SYSTEM, main, readSettings, storyOf, parseRecords, hasScreens, briefHash, gate, refusalLines. Importing runs
+// nothing.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
@@ -34,9 +35,12 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { approvalSettings, gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import * as log from './approvals-transcript.mjs'
+import { briefHash, commitReadmes, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
+
+export { briefHash, hasScreens, parseRecords }
 
 const NAME = 'approvals'
-const USAGE = 'usage: node .saen/approvals.mjs check <epic folder> [--transcript <file>]'
+const USAGE = 'usage: node .saen/approvals.mjs check <epic folder> [--transcript <file>] | brief <epic folder>'
 const MAX_FILE = 256 * 1024
 const MAX_STORIES = 200
 const GIT_MS = 5000
@@ -46,7 +50,6 @@ const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3})(?![\d.])/g
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
 const NOT_STORY = /^(?:fix|hotfix|review|release)\//
-const RECORDS = [['plan', 'Plan approved'], ['ui', 'UI approved'], ['ready', 'Ready to implement']]
 const TITLE = log.TITLE
 
 /** Everything this script asks of the system besides its files and git. A test passes its own. */
@@ -196,10 +199,8 @@ function integrationRegex(template, epic, slug) {
   return new RegExp(`^${body}$`)
 }
 
-/** Each copy that may hold the epic's README, in order (EPIC COPIES above). */
-function* copies(settings, epic) {
-  const { top, integrationBranch, ref } = settings
-  const fits = integrationRegex(integrationBranch, epic)
+/** The work trees on a branch that are not a story's: [{ path, branch }]. */
+function workTrees(top) {
   const listed = git(top, ['worktree', 'list', '--porcelain', '-z'])
   const trees = []
   let current = null
@@ -207,15 +208,54 @@ function* copies(settings, epic) {
     if (field.startsWith('worktree ')) trees.push((current = { path: field.slice(9), branch: null }))
     else if (field.startsWith('branch refs/heads/') && current) current.branch = field.slice(18)
   }
-  for (const tree of trees) {
-    if (tree.branch === null || [...basename(tree.path).matchAll(STORY_ID)].length > 0) continue
-    if (tree.branch === ref?.branch || fits.test(tree.branch)) yield workTreeCopy(tree.path)
+  return trees.filter((t) => t.branch !== null && [...basename(t.path).matchAll(STORY_ID)].length === 0)
+}
+
+/** The local branches that fit `fits`, sorted, with their commits: [{ branch, commit }]. */
+function branchesFitting(top, fits) {
+  const heads = git(top, ['for-each-ref', '--format=%(refname:strip=2) %(objectname)', 'refs/heads/'])
+  return (heads.ok ? heads.out.split('\n') : []).map((row) => /^(\S+) ([0-9a-f]{40,64})$/.exec(row))
+    .filter((m) => m && fits.test(m[1])).map((m) => ({ branch: m[1], commit: m[2] })).sort((a, b) => (a.branch < b.branch ? -1 : 1))
+}
+
+/** Each copy that may hold the epic's README, in order (EPIC COPIES above). */
+function* copies(settings, epic) {
+  const { top, integrationBranch, ref } = settings
+  const fits = integrationRegex(integrationBranch, epic)
+  for (const tree of workTrees(top)) if (tree.branch === ref?.branch || fits.test(tree.branch)) yield workTreeCopy(tree.path)
+  for (const { commit } of branchesFitting(top, fits)) yield commitCopy(top, commit)
+}
+
+const epicOf = (name) => Number(/^(\d+)-/.exec(name)?.[1] ?? NaN)
+
+/** The records of every other epic's README (OTHER EPICS above): [{ folder, epic, words, date, session }]. */
+function otherRecords(settings, found, epic) {
+  const texts = new Map()
+  const add = (folder, text) => {
+    if (Number.isInteger(epicOf(folder)) && epicOf(folder) !== epic && text) texts.set(`${folder}\0${text}`, { folder, text })
   }
-  const heads = git(top, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/'])
-  for (const branch of (heads.ok ? heads.out.split('\n') : []).filter((b) => fits.test(b)).sort()) {
-    const id = git(top, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`])
-    if (id.ok) yield commitCopy(top, id.out.trim())
+  const fromTree = (copy) => {
+    for (const e of copy.list('docs/epics') ?? []) {
+      if (!e.dir || epicOf(e.name) === epic) continue
+      try {
+        add(e.name, copy.read(`docs/epics/${e.name}/README.md`))
+      } catch {
+        // a README that cannot be read quotes nothing
+      }
+    }
   }
+  fromTree(found.copy)
+  for (const tree of workTrees(settings.top)) fromTree(workTreeCopy(tree.path))
+  const commits = branchesFitting(settings.top, integrationRegex(settings.integrationBranch, '\\d+')).map((b) => b.commit)
+  for (const commit of new Set([...(settings.ref ? [settings.ref.commit] : []), ...commits])) {
+    for (const { folder, text } of commitReadmes(settings.top, commit)) add(folder, text)
+  }
+  const out = []
+  for (const { folder, text } of texts.values()) {
+    const records = parseRecords(text)
+    for (const [key] of RECORDS) if (records[key]?.words) out.push({ folder, epic: epicOf(folder), ...records[key] })
+  }
+  return out
 }
 
 /** The epic folder in a copy: its name, null for none; refuses two. */
@@ -275,79 +315,6 @@ export function storyOf(nameOrPath, repo, settings, system = SYSTEM) {
   return null
 }
 
-// ── records and stories ──────────────────────────────────────────────────────
-
-/** The `## Approvals` records of a README: { plan, ui, ready, problems } (Record lines, in BATCHES). */
-export function parseRecords(readme) {
-  const out = { plan: null, ui: null, ready: null, problems: {} }
-  const seen = new Set()
-  let inside = false
-  for (const raw of String(readme).split('\n')) {
-    const line = raw.replace(/\r$/, '')
-    if (/^#{1,2} /.test(line)) inside = /^## Approvals[ \t]*$/.test(line)
-    const m = inside ? /^- \*\*(Plan approved|UI approved|Ready to implement)\*\*:(.*)$/.exec(line) : null
-    if (!m) continue
-    const key = RECORDS.find(([, title]) => title === m[1])[0]
-    if (seen.has(key)) {
-      out[key] = null
-      out.problems[key] = 'twice'
-      continue
-    }
-    seen.add(key)
-    const value = recordValue(key, m[2])
-    if (value === null) out.problems[key] = 'bad line'
-    else out[key] = value
-  }
-  for (const [key] of RECORDS) if (!seen.has(key)) out.problems[key] = 'missing'
-  return out
-}
-
-/** One record's value: { date, words, session }, { notNeeded: true }, or null for a bad line. */
-function recordValue(key, rest) {
-  if (key === 'ui' && rest === ' not needed: no screens') return { notNeeded: true }
-  const head = /^ (\d{4}-\d{2}-\d{2}), the owner: (".*)$/.exec(rest)
-  if (!head || !isDate(head[1])) return null
-  let body = head[2]
-  let session = null
-  const at = body.lastIndexOf(' (session ')
-  if (at !== -1) {
-    const tail = /^ \(session ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$/.exec(body.slice(at))
-    if (!tail) return null
-    session = tail[1]
-    body = body.slice(0, at)
-  }
-  const last = body.lastIndexOf('"')
-  if (last < 1) return null
-  const words = body.slice(1, last)
-  const length = [...log.normalise(words)].length
-  return length < log.WORDS.min || length > log.WORDS.max ? null : { date: head[1], words, session }
-}
-
-/** true when a story has screens, false for `No UI` with no list item, null with no `## Screens and flow`. */
-export function hasScreens(text) {
-  const lines = String(text).split('\n').map((l) => l.replace(/\r$/, ''))
-  const start = lines.findIndex((l) => /^## Screens and flow[ \t]*$/.test(l))
-  if (start === -1) return null
-  const end = lines.findIndex((l, i) => i > start && /^#{1,2} /.test(l))
-  const body = lines.slice(start + 1, end === -1 ? undefined : end)
-  if (body.some((l) => /^\s*(?:[-*+]|\d+[.)])\s/.test(l))) return true
-  return !body.includes('No UI')
-}
-
-/** The bug lane: no BRIEF.md, one batch in BATCHES.md, and every story a fix. */
-function isBugLane(found, stories) {
-  const { copy, folder } = found
-  if (copy.read(`docs/epics/${folder}/BRIEF.md`) !== null || stories.length === 0) return false
-  const batches = copy.read(`docs/epics/${folder}/BATCHES.md`) ?? ''
-  if ((batches.match(/^## Batch \d+\b/gm) ?? []).length !== 1) return false
-  const fix = /(?<![\p{L}\p{N}])(?:fix|bug|regression)/iu
-  return stories.every(({ text }) => {
-    const title = /^# .*$/m.exec(text)?.[0] ?? ''
-    const goal = /^## Goal[ \t]*\r?\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(text)?.[1] ?? ''
-    return fix.test(title) || fix.test(goal)
-  })
-}
-
 // ── the verdict ──────────────────────────────────────────────────────────────
 
 /** The cache folder: `<git common dir>/saen-approvals`, or null. */
@@ -356,12 +323,13 @@ function cacheDirOf(top) {
   return r.ok ? join(resolve(top, r.out.replace(/\n$/, '')), 'saen-approvals') : null
 }
 
-/** The UTC day an epic started (Exempt epics, in BATCHES). */
+/** When an epic started (Exempt epics, in BATCHES): { day, first } with `first` the ms of its first commit or null. */
 function epicStart(settings, folder, system) {
   const refs = ['--branches', ...(settings.ref ? [settings.ref.commit] : [])]
   const r = git(settings.top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
   const times = r.ok ? r.out.split('\n').filter((t) => /^\d+$/.test(t)).map(Number) : []
-  return dayOf(times.length > 0 ? Math.min(...times) * 1000 : system.now())
+  const first = times.length > 0 ? Math.min(...times) * 1000 : null
+  return { day: dayOf(first ?? system.now()), first }
 }
 
 /**
@@ -380,29 +348,42 @@ export function gate({ repo, story, epic: asked, folder: named, transcriptPath, 
     const found = findEpic(settings, epic)
     if (named && named !== found.folder) refuse(`approvals: the epic folder is docs/epics/${show(found.folder)}, not ${show(named)}`)
     const start = epicStart(settings, found.folder, system)
-    if (start < settings.since) return { allowed: true, why: `exempt ${start}` }
-    return verdict(found, settings, transcriptPath, words, system)
+    if (start.day < settings.since) return { allowed: true, why: `exempt ${start.day}` }
+    let others = null
+    const scope = { epic, start: start.first, others: () => (others ??= otherRecords(settings, found, epic)) }
+    return verdict(found, settings, transcriptPath, words, system, scope)
   } catch (error) {
     if (!(error instanceof Refusal)) throw error
     return { allowed: false, epic: null, lines: [error.message] }
   }
 }
 
-function verdict(found, settings, transcriptPath, words, system) {
+/** The Plan record's state for the brief part, or null when it fits. */
+function briefState(found, plan) {
+  const text = found.copy.read(`docs/epics/${found.folder}/BRIEF.md`)
+  const command = `node .saen/approvals.mjs brief docs/epics/${show(found.folder)}`
+  if (text === null) return plan.brief ? `names brief ${plan.brief}, but the epic has no BRIEF.md` : null
+  if (!plan.brief) return `no " (brief <hex>)" after the words; ${command} prints it for the plan the owner approved`
+  return briefHash(text) === plan.brief ? null : `BRIEF.md changed since the plan approval (brief ${plan.brief}); show the owner the plan page again`
+}
+
+function verdict(found, settings, transcriptPath, words, system, scope) {
   const records = parseRecords(found.readme)
   const stories = storiesOf(found)
   const states = {}
   for (const [key] of RECORDS) if (records.problems[key]) states[key] = records.problems[key]
-  const bugLane = isBugLane(found, stories)
-  const keys = bugLane ? ['plan'] : RECORDS.map(([key]) => key)
+  const brief = records.plan ? briefState(found, records.plan) : null
+  if (brief) states.plan = brief
+  const bugLane = isBugLane(found.copy, found.folder, stories)
   const screens = stories.map((s) => ({ id: s.id, has: hasScreens(s.text) }))
   const noSection = screens.find((s) => s.has === null)
   const withScreens = screens.find((s) => s.has === true)
+  const keys = bugLane ? (withScreens ? ['plan', 'ui'] : ['plan']) : RECORDS.map(([key]) => key)
   if (!bugLane && noSection) states.ui = `story ${show(noSection.id)} has no "Screens and flow" section`
-  else if (!bugLane && records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
+  else if (records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
   const tsys = { uid: system.uid, cacheDir: cacheDirOf(settings.top), maxRead: system.maxRead }
-  if (words) log.checkWords(records, keys, r1, transcriptPath, tsys, states)
+  if (words) log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope)
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {
@@ -447,6 +428,17 @@ export function verdictLines(result, prefix, words) {
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, given = SYSTEM) {
   const system = { ...SYSTEM, ...given }
+  if (args[0] === 'brief' && args.length === 2 && typeof args[1] === 'string' && !args[1].includes('\0')) {
+    let text = null
+    try {
+      text = workTreeCopy(resolve(system.cwd(), args[1])).read('BRIEF.md')
+    } catch {
+      // over 256 KiB or not UTF-8: no brief to print
+    }
+    if (text !== null) system.out(`brief ${briefHash(text)}\n`)
+    else system.err(`${NAME}: no BRIEF.md in ${show(args[1])}\n`)
+    return text === null ? 1 : 0
+  }
   const ok = args[0] === 'check' && (args.length === 2 || (args.length === 4 && args[2] === '--transcript'))
   const folder = ok ? basename(resolve(system.cwd(), args[1])) : ''
   const epic = /^(\d{1,4})-/.exec(folder)
