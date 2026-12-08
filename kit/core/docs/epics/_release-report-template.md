@@ -36,6 +36,14 @@ The `kind: loop` lines of each log: a story sent back by the READY check, a fix 
 
 {{ci}}
 
+## Per story
+
+For each story: the minutes its runs waited for the broker (the `waitedS` of its `grant` events), its builder runs
+stopped (`stop` events), and its tokens from the logs; beside them, the same figures from the previous report, or
+`not recorded`. Made by the script, so the next release can show whether an approved change helped.
+
+{{per-story}}
+
 ## Open known failures
 
 From HEAD's committed `.saen/known-failures.json`.

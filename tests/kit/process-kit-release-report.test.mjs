@@ -858,7 +858,8 @@ describe('DW-10: nothing is sent', () => {
 
 // ── DW-11: the template ──────────────────────────────────────────────────────
 
-const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'known-failures', 'exceptions', 'unread', 'proposals']
+// 106.22 DW-6 adds per-story
+const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures', 'exceptions', 'unread', 'proposals']
 
 describe('DW-11: the template', () => {
   it('holds each placeholder exactly once and names the seven rules and their default limits', () => {
@@ -912,7 +913,7 @@ describe('DW-12: the script conventions', () => {
     expect(spawns).toHaveLength(1)
     expect(spawns[0][1]).toContain('...SAFE_GIT')
     expect(spawns[0][2]).toBe('gitEnv')
-    expect(text.match(/spawnSync\(/g)).toHaveLength(2) // git, and gh
+    expect(text.match(/spawnSync\(/g)).toHaveLength(3) // git, gh, and node for model-check.mjs (106.22 DW-4)
     expect(text).not.toMatch(/\bexecSync|\bexecFile|\bspawn\(|shell: true/)
   })
 
