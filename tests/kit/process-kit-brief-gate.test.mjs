@@ -70,10 +70,12 @@ const B = {
   // Story 107.5 (ruling R1, kit 1.8.1): the brief has no approval of its own; it is approved with the plan. B1 to B6 are
   // the new words; the 1.5.0 words are gone from the kit.
   B1: 'Before any story file is drafted, the coordinator writes the epic\'s brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`. The summary comes first, two pages at most so it is read in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator\'s recommendation) and the rough story list (titles only). When the work adds or changes a screen, the brief lists each new or changed screen and its states, and the mockups follow once the plan is approved: each screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product\'s existing theme and components, kept under `_evidence/mockups/` and linked from the brief. When no user sees the work, a short spec takes the mockups\' place: what goes in, what comes out, what it refuses, and the contracts other code relies on. The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").',
-  B2: 'The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The approval gate") covers the brief, the stories and the batch plan together. A change to the brief\'s goal, scope or spec after that answer comes back to the owner before any story changes.',
+  B2: 'The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The approval gate") covers the brief, the stories and the batch plan together. A change after that answer that drops or shrinks what the brief promised comes back to the owner before any story changes; any other change is the coordinator\'s recorded ruling.',
   B3: 'A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before it is built. A bug-fix story\'s one answer, on its plan, is recorded as `Plan approved` (`docs/workflow/bug-path.md`).',
   B4: 'In an epic, the mockups are the second ask, after the plan answer and before "Ready to implement?" (§ 1, "Approvals").',
-  B5: 'the approved brief\'s goal or scope has to change, or a change to its mockups or spec changes a Done When;',
+  // B2 and B5 changed by the owner's rule of 2026-12-08 (PR review B M2): after the answer, only a change that drops or
+  // shrinks a promise goes back to the owner; B5 is now an item of the stop-and-ask list.
+  B5: 'a change that drops or shrinks what the approved brief promised (a Done When removed or weakened).',
   B6: '**Brief first**: the epic\'s brief is written before its story files, and the owner approves it with the plan, not before it (`docs/WORKFLOW.md`, "The brief"), except where that section exempts the work.',
 }
 
@@ -108,7 +110,7 @@ function placedProblems(texts) {
   return problems
 }
 
-/** DW-2: the section's place, B4 at the end of "UI and flow first", B5 first in the re-ask list, B6 before item 2. */
+/** DW-2: the section's place, B4 at the end of "UI and flow first", B5 in the stop-and-ask list, B6 before item 2. */
 function orderProblems(workflow, rules) {
   const problems = []
   const h2 = headings(workflow)
@@ -120,8 +122,11 @@ function orderProblems(workflow, rules) {
   const plan = joined(section(workflow, /^## 1\. Plan/, H2))
   const b4 = plan.indexOf(B.B4)
   if (b4 === -1 || !(plan.indexOf('**The approval gate.**') > b4)) problems.push('WORKFLOW.md § 1: B4 is not before the approval gate')
-  const items = section(workflow, GATE, H2).split('\n').filter((l) => l.startsWith('- '))
-  if (items[0] !== `- ${B.B5}`) problems.push(`WORKFLOW.md: the first item of the re-ask list is not B5: ${items[0]}`)
+  const gate = section(workflow, GATE, H2).split('\n')
+  const stop = gate.indexOf('- Stop and ask only for something urgent or critical:')
+  const rule = gate.indexOf('- Rule and record instead of asking:')
+  const b5 = gate.indexOf(`  - ${B.B5}`)
+  if (stop === -1 || rule === -1 || !(stop < b5 && b5 < rule)) problems.push('WORKFLOW.md: B5 is not an item of the stop-and-ask list, before "Rule and record instead of asking:"')
   const story = joined(section(rules, /^## Story-first gate$/, H2))
   const b6 = story.indexOf(B.B6)
   if (b6 === -1 || !(story.indexOf('**Show the epic plan and wait**') > b6)) problems.push('RULES.md: B6 is not before "Show the epic plan and wait"')
@@ -214,20 +219,20 @@ describe('each approved text is in its file and section, once in all kit Markdow
 })
 
 describe('the brief section, B4, B5 and B6 stand where the story puts them (DW-2)', () => {
-  it('"## The brief" is between "Research before the plan" and "1. Plan"; B4 ends "UI and flow first"; B5 leads the re-ask list', () => {
+  it('"## The brief" is between "Research before the plan" and "1. Plan"; B4 ends "UI and flow first"; B5 is in the stop-and-ask list', () => {
     const problems = orderProblems(read(PLAN), read(RULES))
     expect(problems, problems.join('\n')).toEqual([])
   })
 
-  it('fails on a copy with the section after "## 1. Plan", B5 second in the list, or B6 after item 2', () => {
+  it('fails on a copy with the section after "## 1. Plan", B5 moved to the rule-and-record list, or B6 after item 2', () => {
     const w = `${read(PLAN)}\n${read(BUILD)}`
     const body = section(w, BRIEF_HEADING, H2)
     const heading = '## The brief (written first, approved with the plan)'
     const without = w.replace(`${heading}\n${body}\n`, '')
     expect(without).not.toBe(w)
     expect(orderProblems(without.replace('## 2. Run a batch\n', `${heading}\n${body}\n## 2. Run a batch\n`), read(RULES))).not.toEqual([])
-    const b5 = `- ${B.B5}\n`
-    const second = w.replace(b5, '').replace('- a new external service', `${b5}- a new external service`)
+    const b5 = `  - ${B.B5}\n`
+    const second = w.replace(b5, '').replace('  - a story added to carry out an approved ruling;\n', `  - a story added to carry out an approved ruling;\n${b5}`)
     expect(second).not.toBe(w)
     expect(orderProblems(second, read(RULES))).not.toEqual([])
     const r = read(RULES)

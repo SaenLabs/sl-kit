@@ -56,8 +56,12 @@ function put(root, files) {
 const story = (title, screens = 'No UI') => `# Story ${title}\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\n${screens}\n\n## Done When\n`
 const record = (key, words, tail = '') => `- **${key}**: 2026-12-08, the owner: "${words}"${tail}`
 const NO_SCREENS = '- **UI approved**: not needed: no screens'
-const ONE = 'approve the demo plan now'
-const R1 = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE), NO_SCREENS, record('Ready to implement', ONE), ''].join('\n')
+// R7: a record's message (or the question it answers) holds the record's key, and the Plan record carries the brief's hash.
+const ONE = 'approve the demo plan; ready to implement'
+const BRIEF = '# Brief\n'
+const PLAN_TAIL = ` (brief ${A.briefHash(BRIEF)})`
+const approvals = (words, tail = '') => ['## Approvals', '', record('Plan approved', words, `${PLAN_TAIL}${tail}`), NO_SCREENS, record('Ready to implement', words, tail), ''].join('\n')
+const R1 = `# Epic 12\n\n${approvals(ONE)}`
 const OPEN = '# Epic 12\n\n## Approvals\n\n'
 const TWO_BATCHES = '# Batches\n\n## Batch 1\n\n## Batch 2\n'
 
@@ -75,7 +79,7 @@ function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}), 'src/a.js': 'one\n' })
   git(root, ['add', '-A'])
   git(root, ['commit', '-q', '-m', 'kit'], { GIT_COMMITTER_DATE: '2026-11-01T12:00:00Z', GIT_AUTHOR_DATE: '2026-11-01T12:00:00Z' })
-  const epic = { [`docs/epics/${FOLDER}/README.md`]: OPEN, [`docs/epics/${FOLDER}/BATCHES.md`]: batches, ...(brief ? { [`docs/epics/${FOLDER}/BRIEF.md`]: '# Brief\n' } : {}) }
+  const epic = { [`docs/epics/${FOLDER}/README.md`]: OPEN, [`docs/epics/${FOLDER}/BATCHES.md`]: batches, ...(brief ? { [`docs/epics/${FOLDER}/BRIEF.md`]: BRIEF } : {}) }
   for (const [name, text] of Object.entries(stories)) epic[`docs/epics/${FOLDER}/stories/${name}`] = text
   put(root, epic)
   git(root, ['add', '-A'])
@@ -97,7 +101,7 @@ function session(repo, lines, id = S1, folder = join(repo.home, '.claude', 'proj
   writeFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''))
   return path
 }
-const approved = (repo) => session(repo, [typed('Approve the demo plan now.')])
+const approved = (repo) => session(repo, [typed('Approve the demo plan; ready to implement.')])
 
 /** The hook input of a Bash call (or `tool`), with the hook's cwd and session log. */
 const payload = (command, { cwd, transcript, tool = 'Bash', input } = {}) =>
@@ -364,9 +368,9 @@ describe('break-it: the story branch, the records, the log', () => {
   }, 120_000)
   it('two sessions: a record naming session B is read from B beside the hook session A; B elsewhere is refused', async () => {
     const tail = ` (session ${S2})`
-    const repo = lab({ readme: ['## Approvals', record('Plan approved', ONE, tail), NO_SCREENS, record('Ready to implement', ONE, tail), ''].join('\n') })
+    const repo = lab({ readme: approvals(ONE, tail) })
     const a = session(repo, [typed('nothing to see', 1)], S1)
-    session(repo, [typed('Approve the demo plan now.', 1)], S2)
+    session(repo, [typed('Approve the demo plan; ready to implement.', 1)], S2)
     expect(await results(repo, CREATE.slice(0, 2), { transcript: a })).toEqual(want(CREATE.slice(0, 2), 0, ''))
     const elsewhere = session(repo, [typed('nothing to see', 1)], S1, join(repo.home, '.claude', 'projects', 'q'))
     expect(gateText(repo, elsewhere)).toContain('approvals: Plan approved: session log cannot be read')
@@ -385,9 +389,10 @@ describe('break-it: the story branch, the records, the log', () => {
       { type: 'user', isSidechain: false, timestamp: at(2), message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'answered' }] },
         toolUseResult: { answers: { 'Approve the plan; ready to implement?': 'Approve the demo plan now' } } },
     ]
-    const plain = lab({ readme: R1 })
+    const asked = approvals('approve the demo plan now') // the key "ready to implement" is in the question only (R7)
+    const plain = lab({ readme: asked })
     expect(await results(plain, CREATE.slice(0, 2), { transcript: session(plain, answer) })).toEqual(want(CREATE.slice(0, 2), 0, ''))
-    const screens = lab({ readme: R1, stories: { 'STORY-12.1-a.md': story('12.1: a'), 'STORY-12.2-b.md': story('12.2: b', '- the list screen, empty and full') } })
+    const screens = lab({ readme: asked, stories: { 'STORY-12.1-a.md': story('12.1: a'), 'STORY-12.2-b.md': story('12.2: b', '- the list screen, empty and full') } })
     const log = session(screens, answer)
     expect(gateText(screens, log)).toContain('approvals: UI approved: not needed, but story 12.2 has screens')
     expect(await results(screens, CREATE.slice(0, 2), { transcript: log })).toEqual(want(CREATE.slice(0, 2), 2, gateText(screens, log)))

@@ -81,16 +81,16 @@ or syntax check of the changed files, the batch's new tests and the tests that r
 no reviewer (no shared file changed, so no full suite).
 
 **Final gate (once, before the PR; `docs/WORKFLOW.md` § 3):** the fail-before run of the epic's new test files against
-the base commit; one full run (`commands.verifyPr`) on the final commit, from a clean build; one walk of every screen the epic touched, each persona, as one
-journey; one security review on **Fable** where the epic changes sign-in, user data or money, or publishes something
-or makes it public [or: none, and why]; the final review the PR's review tier sets (tier A: two stages, the first
-finds, split between one **Fable** agent with a security lens over the risky stories and shared files and one **Opus**
-agent over the rest, so every changed line is read once, the second tries to disprove each finding on **Opus**; tier
-B: one narrow review on **Sonnet**; tier C: none), its brief carrying the plan's `**Threat model:**` line, the fixed
-untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not
-analysed)" lines, which join the Parked list; each fix built once, with no re-review, and only the tests it touches
-re-run (the full suite when it touches a shared file); then the retro and one PR. A later release re-runs only what
-changed (`docs/WORKFLOW.md` § 4).
+the base commit; one full run (`commands.verifyPr`) on the final commit, from a clean build; one walk of every screen
+the epic touched, each persona, as one journey; one security review on **Fable** where the epic changes sign-in, user
+data or money, or publishes something or makes it public [or: none, and why]; the final review the PR's review tier
+sets (tier A: two stages, the first finds, split between one **Fable** agent with a security lens over the risky
+stories and shared files and one **Opus** agent over the rest, so every changed line is read once, the second tries to
+disprove each finding on **Opus**; tier B: one narrow review on **Sonnet**; tier C: none), its brief carrying the
+plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security
+review, and "Outside the threat model (not analysed)" lines, which join the Parked list; each fix built once, with no
+re-review, and only the tests it touches re-run (the full suite when it touches a shared file); then the retro and one
+PR. A later release re-runs only what changed (`docs/WORKFLOW.md` § 4).
 
 ## Checked mechanically
 

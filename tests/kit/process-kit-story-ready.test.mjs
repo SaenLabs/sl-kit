@@ -604,7 +604,7 @@ describe('story 106.21, DW-3: story-ready.mjs open-questions --epic <folder>', (
 describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
   const S1 = 'aaaaaaaa-0000-4000-8000-000000000001'
   const STORY = ['# Story 9.1: a story', '', '## Screens and flow', '', 'No UI', '', '## Done When', '', '- [x] **DW-1** a thing', '      - → `docs/e.md`', ''].join('\n')
-  const README = ['# Epic 9', '', '## Approvals', '', '- **Plan approved**: 2026-12-08, the owner: "approve the nine plan"', '- **UI approved**: not needed: no screens', '- **Ready to implement**: 2026-12-08, the owner: "approve the nine plan"', ''].join('\n')
+  const README = ['# Epic 9', '', '## Approvals', '', '- **Plan approved**: 2026-12-08, the owner: "approve the nine plan; ready to implement"', '- **UI approved**: not needed: no screens', '- **Ready to implement**: 2026-12-08, the owner: "approve the nine plan; ready to implement"', ''].join('\n')
   /** A repo whose epic 9 folder and settings are committed on main, the epic's first commit on `date`. */
   function epicLab(readme, settings = { approvals: { since: '2026-12-01' } }, date = '2026-12-05T12:00:00Z') {
     const made = lab({ ...FILES, '.saen/process.json': JSON.stringify(settings), 'docs/epics/9-nine/README.md': readme, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md': STORY })
@@ -635,7 +635,7 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     const made = epicLab(README)
     const log = join(made.dir, `${S1}.jsonl`)
     const line = (text) => `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-12-08T10:00:00Z', message: { content: text } })}\n`
-    writeFileSync(log, line('approve the nine plan'))
+    writeFileSync(log, line('approve the nine plan; ready to implement'))
     expect(run(made, ['--transcript', log])).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', 'approvals: approved'] })
     writeFileSync(log, line('something else'))
     const r = run(made, ['--transcript', log])

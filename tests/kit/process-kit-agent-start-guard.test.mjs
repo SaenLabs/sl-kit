@@ -66,8 +66,11 @@ function put(root, files) {
 
 const story = (title, screens = 'No UI') => `# Story ${title}\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\n${screens}\n\n## Done When\n`
 const record = (key, words, tail = '') => `- **${key}**: 2026-12-08, the owner: "${words}"${tail}`
-const ONE = 'approve the demo plan now'
-const R1 = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE), '- **UI approved**: not needed: no screens', record('Ready to implement', ONE), ''].join('\n')
+// R7: a record's message holds the record's key, and the Plan record carries the brief's hash.
+const ONE = 'approve the demo plan; ready to implement'
+const BRIEF = '# Brief\n'
+const BRIEF_HASH = A.briefHash(BRIEF)
+const R1 = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE, ` (brief ${BRIEF_HASH})`), '- **UI approved**: not needed: no screens', record('Ready to implement', ONE), ''].join('\n')
 const OPEN = '# Epic 12\n\n## Approvals\n\n'
 
 /** A repo whose `main` holds the kit, the settings and epic 12; `readme` is the work tree's README. */
@@ -81,7 +84,7 @@ function lab({ readme = OPEN, since = '2026-12-01', brief = true, batches = '## 
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}) })
   git(root, ['add', '-A'])
   git(root, ['commit', '-q', '-m', 'kit'], { GIT_COMMITTER_DATE: '2026-11-01T12:00:00Z', GIT_AUTHOR_DATE: '2026-11-01T12:00:00Z' })
-  const epic = { [`docs/epics/${FOLDER}/README.md`]: OPEN, [`docs/epics/${FOLDER}/BATCHES.md`]: batches, ...(brief ? { [`docs/epics/${FOLDER}/BRIEF.md`]: '# Brief\n' } : {}) }
+  const epic = { [`docs/epics/${FOLDER}/README.md`]: OPEN, [`docs/epics/${FOLDER}/BATCHES.md`]: batches, ...(brief ? { [`docs/epics/${FOLDER}/BRIEF.md`]: BRIEF } : {}) }
   for (const [name, text] of Object.entries(stories)) epic[`docs/epics/${FOLDER}/stories/${name}`] = text
   put(root, epic)
   git(root, ['add', '-A'])
@@ -103,7 +106,7 @@ function session(repo, lines, id = S1) {
   writeFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''))
   return path
 }
-const approvedLog = (repo) => session(repo, [typed('Approve the demo plan now.')])
+const approvedLog = (repo) => session(repo, [typed('Approve the demo plan; ready to implement.')])
 
 const hook = (toolInput, { cwd, transcript, tool = 'Agent', event = 'PreToolUse' } = {}) =>
   JSON.stringify({ hook_event_name: event, session_id: S1, tool_name: tool, tool_input: toolInput, cwd, ...(transcript ? { transcript_path: transcript } : {}) })

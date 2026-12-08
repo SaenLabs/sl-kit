@@ -154,9 +154,11 @@ const PINS = [
   ['W31', F.FINISH, 'pr', 'The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script\'s.'],
   ['W32', F.FINISH, 'pr', 'The lead may raise the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A once.'],
   ['W33', F.FINISH, 'report', 'Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when it ends, and never fails the agent. The repo\'s committed `.claude/settings.json` is the place for them; `release-report.mjs check` also accepts `.claude/settings.local.json` or the user\'s `~/.claude/settings.json`.'],
-  ['W34', F.FINISH, 'report', 'Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row has the owner\'s answer and every agent run has a token line, and the command guard refuses `gh pr create` from an epic branch meanwhile.'],
+  // Changed by kit 1.8.1 R9: the retro's rows no longer block the PR.
+  ['W34', F.FINISH, 'report', 'Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row of the report has the owner\'s answer and every agent run has a token line (the retro\'s rows are answered after the PR), and the command guard refuses `gh pr create` from an epic branch meanwhile.'],
   // the core: the watchdog and the watchman are the allowed loops; F15; AB2
-  ['W35', F.WORKFLOW, 'risk', '`full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.'],
+  // Changed by kit 1.8.1 R11: the risk section's copy of the background line gave way to the check order's key line.
+  ['W35', F.WORKFLOW, 'risk', '- **Check order:** builders write and commit their tests and run none'],
   ['W36', F.WORKFLOW, 'habits', '`full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.'],
   ['W37', F.WORKFLOW, 'habits', 'when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.'],
   ['W38', F.WORKFLOW, 'risk', 'no loosened check; a selector that selects nothing fails.'],
@@ -307,8 +309,7 @@ function placedProblems(texts, pins = PINS) {
   const kit = [...texts.entries()].filter(([p]) => p !== F.README && p !== F.REFERENCE).map(([, t]) => joined(t))
   for (const [id, file, where, text] of pins) {
     const total = IN_REFERENCE.has(id) ? count(joined(texts.get(F.REFERENCE)), text) + count(joined(texts.get(F.README)), text) : kit.reduce((n, t) => n + count(t, text), 0)
-    // the two workflow lines of W35 and W36 are the same words in two sections of one file
-    const expected = id === 'W35' || id === 'W36' ? 2 : 1
+    const expected = 1
     if (total !== expected) problems.push(`${id}: found ${total} times in ${IN_REFERENCE.has(id) ? 'docs/reference.md and README.md' : "the kit's Markdown"}, expected ${expected}`)
     const [start, end] = S[where]
     if (count(joined(section(texts.get(file), start, end)), text) !== 1) problems.push(`${id}: not once in ${name(file)}, section ${where}`)
@@ -386,7 +387,8 @@ function retroProblems(retro) {
   const rows = lines.filter((l, i) => l.startsWith('|') && !heads.includes(l) && !/^\|[-| ]+\|$/.test(l) && lines.slice(0, i).some((x) => heads.includes(x)))
   for (const r of rows) if (!/\| *\|$/.test(r)) problems.push(`a row of the retro template has no empty Answer cell: ${r.slice(0, 60)}`)
   const text = joined(retro)
-  if (count(text, 'the owner writes `approve` or `refuse` in its Answer cell, and `node .saen/release-report.mjs check` fails on an empty Answer cell') !== 1) problems.push('the lesson table: the Answer text is not there exactly once')
+  // Changed by kit 1.8.1 R9: the rows do not block the PR; the owner answers them after it.
+  if (count(text, 'The rows do not block the PR: they go in the report and the PR, and the owner approves each row after it, writing `approve` or `refuse` in its Answer cell.') !== 1) problems.push('the lesson table: the Answer text is not there exactly once')
   if (count(text, "The owner writes `approve` or `refuse` in each row's Answer cell.") !== 1) problems.push('the cost table: the Answer text is not there exactly once')
   return problems
 }

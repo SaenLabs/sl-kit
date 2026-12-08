@@ -504,8 +504,8 @@ Use it when Claude Code changes its log format so that no owner message is found
 Code's session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the
 command guard's matcher sends to it) is refused, so the words check cannot be faked by editing a log. So is a move of
 the default branch's refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), and keys sent
-to another terminal (`tmux send-keys`, `screen -X stuff`). When the approvals check takes over 8 seconds the call or the start
-is refused. Each prints one fixed line and has no override line:
+to another terminal (`tmux send-keys`, `screen -X stuff`). When the approvals check takes over 8 seconds the call or
+the start is refused. Each prints one fixed line and has no override line:
 
 ```
 command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.

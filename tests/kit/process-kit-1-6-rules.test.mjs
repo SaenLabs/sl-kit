@@ -123,7 +123,7 @@ const PLACED = [
   // part 3 of the batch gate
   { id: 'W8', file: BUILD, start: /^3\. Never the full suite at a batch merge/, end: /^4\. / },
   { id: 'W10', file: BUILD, start: /^### While a check runs \(step 8\)$/, end: NEXT },
-  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- After the final-gate fixes/ },
+  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- The fix pass re-runs only/ },
   { id: 'W13', file: RULES, start: /^1\. \*\*No AI authorship in commits\*\*/, end: /^2\. / },
   { id: 'W14', file: STORY_TEMPLATE, start: /^\*\*Must pass \(all stories\):\*\*$/, end: /^\*\*Story-specific\*\*/ },
   { id: 'W15', file: STORY_TEMPLATE, start: /^\*\*Batch\*\*:/, end: /^\*\*Model\*\*:/ },
@@ -186,7 +186,7 @@ function orderProblems(texts) {
   const merge = joined(section(texts.get(BUILD), /^### Merge \(step 4\)$/, NEXT))
   if (!merge.includes(`the conflict attached. ${W.W6} ${W.W7}`)) problems.push('WORKFLOW.md: W6 and W7 do not follow the conflict paragraph, in that order')
   const part3 = joined(section(texts.get(BUILD), /^### Batch gate \(step 5\)$/, NEXT))
-  if (!part3.includes(`it does not trigger the full chain. ${W.W8}`)) problems.push('WORKFLOW.md: W8 does not follow "it does not trigger the full chain."')
+  if (!part3.includes(`"Check order"). ${W.W8}`)) problems.push('WORKFLOW.md: W8 does not follow the batch merge\'s "Check order" sentence')
   const rule1 = joined(section(texts.get(RULES), /^## Commit rules$/, /^2\. /)).trim()
   if (!rule1.endsWith(`2026-12-04. ${W.W13}`)) problems.push('RULES.md: W13 does not follow "as Claude Code\'s settings reference said on 2026-12-04."')
   const sync = joined(section(texts.get(SYNC_IT), /^- \*\*Running now\.\*\*/, /^- \*\*/))
@@ -353,7 +353,7 @@ describe('each placement check fails on a broken copy (DW-5)', () => {
   })
 
   it('a text one character off', () => {
-    const broken = read(BUILD).replace('Never the full chain: it runs', 'Never the full chain, it runs')
+    const broken = read(BUILD).replace('so the end run knows what to run.', 'so the end run knows what to run;')
     expect(broken).not.toBe(read(BUILD))
     expect(placedProblems(corpus({ [BUILD]: broken })).some((p) => p.startsWith('W3:'))).toBe(true)
   })

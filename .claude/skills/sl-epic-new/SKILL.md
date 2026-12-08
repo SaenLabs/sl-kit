@@ -221,8 +221,9 @@ Decide yourself whether the epic changes a contract, RBAC, a schema, a data mode
 - **`lock-now`** (it does, and you can settle it from the research): for each decision, write the title, Why (one
   line) and How to apply (one line) as a lead ruling in `BATCHES.md` (a `## Rulings` section above the contracts)
   and under `## Key Decisions` in the epic README using the blueprint's shape, and append one matching entry per
-  decision to the repo-root `DECISIONS.md` (`### YYYY-MM-DD — <title>` / `**Decision**:` / `**Why**:` / `**Rejected**:`). A decision only the
-  owner can make goes in the brief's open questions with your recommendation; the plan ask lists it (Phase 3).
+  decision to the repo-root `DECISIONS.md` (`### YYYY-MM-DD — <title>` / `**Decision**:` / `**Why**:` /
+  `**Rejected**:`). A decision only the owner can make goes in the brief's open questions with your recommendation;
+  the plan ask lists it (Phase 3).
 - **`additive`** (it does not): write this exact marker under `## Key Decisions`:
   ```markdown
   **Additive — no architectural decisions needed.** This epic adds new capability without

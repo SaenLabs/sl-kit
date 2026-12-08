@@ -115,7 +115,8 @@ const PINS = [
   ['A6', F.PLAN, 'approvals', 'Each answer is recorded under `## Approvals` in the epic\'s `README.md`, one line each, exactly: ``` - **Plan approved**: YYYY-MM-DD, the owner: "<words>" - **UI approved**: YYYY-MM-DD, the owner: "<words>" - **Ready to implement**: YYYY-MM-DD, the owner: "<words>" ```'],
   ['A7', F.PLAN, 'approvals', 'With no screens, the second line is exactly `- **UI approved**: not needed: no screens`.'],
   ['A8', F.PLAN, 'approvals', 'The coordinator writes a record only after the answer, never for an answer the owner did not give. The words are the owner\'s own, copied from the answer (the option chosen, or the text typed), and the line ends with ` (session <id>)`: the id of the session the answer was given in, which is the name of that session\'s log file without `.jsonl`.'],
-  ['A9', F.PLAN, 'approvals', 'A UI change after the plan approval re-opens it only when it changes a Done When. After the last answer, only the re-ask triggers of "The approval gate" ask again.'],
+  // Changed by the owner's rule of 2026-12-08 (PR review B M2): after the last answer, only the stop-and-ask cases.
+  ['A9', F.PLAN, 'approvals', 'A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer, only the stop-and-ask cases of "The approval gate" ask again.'],
   ['A10', F.PLAN, 'approvals', 'A bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`).'],
   ['A11', F.PLAN, 'approvals', 'a record counts only when its words are in a real message of the owner in that session\'s log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words are not found counts as missing.'],
   ['A12', F.PLAN, 'gate', 'The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once. The other asks follow in the order of "Approvals" below.'],
@@ -148,7 +149,8 @@ const PINS = [
   ['R4', F.REFERENCE, 'refGate', '**The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 200 printable characters, as a leading assignment of the command or in the hook\'s environment (for an agent start, the environment only). It passes and logs a line with the pattern `approvals <folder>` to `guard-overrides.jsonl` in the kit\'s state folder; an override that cannot be logged is refused.'],
   ['R5', F.REFERENCE, 'refGate', '**Without the guard layer** a repo gets only that warning and the `story-ready` check, which prints the approvals verdict and exits 1 when the epic is not approved. Nothing blocks a worktree, a builder or a commit.'],
   ['R6', F.REFERENCE, 'refGate', '**When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after.'],
-  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the command guard\'s matcher sends to it) is refused, so the words check cannot be faked by editing a log. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
+  // Changed by R7 and R8 (review A M5, M10): default-ref moves and keys sent to another terminal are refused too.
+  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the command guard\'s matcher sends to it) is refused, so the words check cannot be faked by editing a log. So is a move of the default branch\'s refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), and keys sent to another terminal (`tmux send-keys`, `screen -X stuff`). When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
   // DW-6: the changelog
   ['C1', F.CHANGELOG, 'log', 'The gate is on from its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`, the day of the repo\'s first sync at 1.8.1 or later. It is not off until `approvals.since` is set'],
   ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.'],
@@ -662,7 +664,7 @@ function askProblems(texts) {
   }
   const gate = joined(section(texts.get(F.PLAN), /^\*\*The approval gate\.\*\*/, /^### Approvals/))
   for (const part of [
-    'once "Ready to implement?" is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything more.',
+    'Once "Ready to implement?" is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything more.',
     'Stop and ask only for something urgent or critical:',
     '- a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);',
     '- a security or privacy trade-off that lowers protection;',
