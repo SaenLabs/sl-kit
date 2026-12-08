@@ -44,7 +44,9 @@ Adopting:
    `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.
 2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
    `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task`, and `brief-warning.mjs` under
-   `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.
+   `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file. Widen the command
+   guard's `hooks.PreToolUse` matcher from `Bash` to `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`
+   (`docs/reference.md`, "Using the guard"), so a write to the session logs through a file tool is refused too.
 3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a
    builder or a commit.
 

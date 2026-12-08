@@ -103,7 +103,8 @@
         ".saen/session-guard.mjs",
         ".saen/agent-runs.mjs",
         ".saen/agent-start-guard.mjs",
-        ".saen/approvals-guard.mjs"
+        ".saen/approvals-guard.mjs",
+        ".saen/approvals-git.mjs"
       ]
     }
   },

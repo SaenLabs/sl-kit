@@ -41,13 +41,18 @@
  * that makes a story branch or worktree, or makes a commit on a story branch, in a story worktree or on the epic's
  * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says
  * the epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The
- * repo and branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read, and
- * GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text, are refusals. GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with
- * a git command, and a write to the session logs' folder (~/.claude/projects; through Bash, or Write or Edit when
- * this hook sees them), are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
+ * repo and branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read (also
+ * pushd, popd, `builtin cd`, and a cd after `||` or before `&` or `|`), and GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR=
+ * in the text, are refusals; a cd inside `( )` ends at the `)`. A git the scan cannot follow (after find -exec or
+ * flock, after xargs with a gate verb, in an inline program, in text a shell reads from a pipe or a here-string) is
+ * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write to the session logs' folder
+ * (~/.claude/projects; through Bash, or the Write, Edit, MultiEdit and NotebookEdit tools: the hook entry's matcher is
+ * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`), `tmux send-keys` or `screen -X stuff` (R7), and a move of the
+ * default branch's refs (M5) are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
  * epic and is logged with the pattern `approvals <folder>`. The check is the kit's approvals-guard.mjs beside this
- * file (its third import), run in a worker and given up after 8 s; without it, or without approvals.mjs, nothing of
- * this applies. Only a text that holds `git` and a gate-point word, a date variable or the logs' folder reads git.
+ * file (its third import), run in a worker and given up after 8 s with its own line; without it nothing of this
+ * applies. Only a text that holds `git` and a gate-point word, a date variable, tmux or screen keys, or the logs'
+ * folder reads git.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -491,8 +496,10 @@ function cutCommands({ tokens }) {
       if (t.op === '\n' && piped && !cmd.words.length && !cmd.redirects.length) continue // a | at the end of a line
       piped = t.op === '|' || t.op === '|&'
       cmd.pipedTo = piped
+      cmd.after = t.op
       start()
       cmd.pipedFrom = piped
+      cmd.before = t.op
       continue
     }
     if (t.redirect) {
@@ -1276,14 +1283,21 @@ function brokerList(list, held, scan) {
   const cmds = cutCommands(list)
   scan.budget.work += cmds.length
   if (scan.budget.work > MAX_WORK) refuse('unreadable')
+  const saved = []
   for (const cmd of cmds) {
     for (const w of [...cmd.words, ...cmd.redirects.map((r) => r.target)]) for (const n of w.nested) brokerList(n, null, scan)
     // `cd <folder>` moves where the next commands run (B-M8: the epic PR's branch; M7: package.json)
     if (cmd.words[0]?.value === 'cd' && isLiteral(cmd.words[1]) && cmd.words.length === 2) scan.cwd = cmd.words[1].value.startsWith('/') ? cmd.words[1].value : scan.cwd === null ? null : `${scan.cwd}/${cmd.words[1].value}`
-    else if (cmd.words[0]?.value === 'cd' && scan.strictCd) scan.cwd = null // 107.2: a folder it cannot read
+    else if (scan.strictCd && movesFolder(cmd)) scan.cwd = null // 107.2, M2: a folder it cannot read
+    // 107.2, M2: a cd that may not run (after ||, or before & or |) leaves the folder unknown; ( ) gives it back after
+    if (scan.strictCd && movesFolder(cmd) && (cmd.before === '||' || cmd.pipedFrom || cmd.pipedTo || cmd.after === '&')) scan.cwd = null
     brokerCommand(cmd.words, cmd.redirects, held, scan)
+    if (scan.strictCd && cmd.after === '(') saved.push(scan.cwd)
+    if (scan.strictCd && cmd.after === ')' && saved.length) scan.cwd = saved.pop()
   }
 }
+/** cd, pushd, popd, or `builtin`/`command` before one: it may move the folder (M2). */
+const movesFolder = (cmd) => /^(cd|pushd|popd)$/.test(cmd.words[/^(builtin|command)$/.test(cmd.words[0]?.value) ? 1 : 0]?.value ?? '')
 function brokerText(text, held, scan) {
   if (text === VAR) return
   if (text.includes(OUT)) refuse('shell') // as 1.7.0 beside a trigger: the command holds a pattern's first word
@@ -1294,7 +1308,7 @@ function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   const pm = { views: [], scripts: [] }
   const seen = new Set()
   const match = (list, at, override) => {
-    for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd })
+    for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
   }
   for (const at of brokerStarts(words, pm)) {
     const override = overrideBefore(words, at) ?? outer
@@ -1418,10 +1432,12 @@ async function approvalsHelper() {
   }
 }
 
-const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull)(?:$|[^a-z0-9_-])/
+const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull|set-head|symbolic-ref|update-ref)(?:$|[^a-z0-9_-])/
 const DATE_SET = /git_(committer|author)_date\+?=/
 const OTHER_REPO_SET = /(?:^|[^a-z0-9_])git_(dir|work_tree|common_dir)\+?=/
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const KEYS = /\btmux\b[^]*\b(send-keys|send|paste-buffer|pasteb)\b|\bscreen\b[^]*-x\s*(stuff|paste)\b/ // R7, on plain() text
+const ANY_ORDER = /\(\s*\)|(?:^|[^a-z0-9_-])(function|while|until|for|select)(?:$|[^a-z0-9_-])/ // M2: a function or a loop
 const MEMORY = /\/projects\/[^/]+\/memory(\/|$)/ // the auto-memory folder beside the logs is not a log
 let hookInput = {}
 
@@ -1450,6 +1466,29 @@ function logCommands(list, folders, out) {
   }
 }
 
+/** M4: a git the scan cannot follow: run by a program that is not a wrapper (find -exec, flock), named by an inline
+ * program with a gate word, or in text a shell reads from a pipe or a here-string. */
+function gateBlind(list) {
+  for (const cmd of cutCommands(list)) {
+    for (const n of allNested(cmd)) if (gateBlind(n)) return true
+    Object.assign(cmd, findProgram(cmd.words), { shown: true })
+    cmd.textProgram = cmd.trusted && cmd.words[cmd.at] ? textProgramName(cmd.words[cmd.at]) : ''
+    const text = textNotRun(cmd)
+    if (text.all) continue
+    const starts = brokerStarts(cmd.words)
+    const [inline, shellText, scan] = [new Set(), new Set(), { flag: -1, seen: new Set() }]
+    for (const [i, w] of cmd.words.entries()) {
+      if (text.words.has(i)) continue
+      const name = programName(w)
+      if (/^git(-|$)/.test(name) && !starts.includes(i)) return true
+      if (!SHELLS.has(name)) findInline(name, cmd.words, i, inline, scan)
+      else if ((findShellText(cmd.words, i, shellText, scan), shellText.size === 0) && (cmd.pipedFrom || cmd.redirects.some((r) => /^\d*<(<<)?$/.test(r.op)))) return true
+    }
+    for (const i of inline) if (/\bgit\b/i.test(cmd.words[i]?.value ?? '') && GATE_WORD.test(plain(cmd.words[i].value))) return true
+  }
+  return false
+}
+
 /** The approvals part of the check. See the top of this file. */
 async function checkApprovals(command, input) {
   const folders = logFolders(input)
@@ -1457,26 +1496,29 @@ async function checkApprovals(command, input) {
   const request = { kind: 'command', cwd, transcriptPath: input.transcript_path ?? null, gits: [], logs: [], dates: false, gitEnv: false, unreadable: false }
   const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
   const logs = command !== undefined && (folders.some((f) => command.includes(f)) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t)))
+  const gated = texts.some((t) => t.includes('git') && GATE_WORD.test(t))
   if (command === undefined) {
     const args = input.tool_input
     const path = WRITE_TOOLS.has(input.tool_name) ? (args?.file_path ?? args?.notebook_path) : undefined
     if (typeof path !== 'string' || !namesLogs(path.startsWith('/') ? path : `${cwd}/${path}`, folders)) return
     request.logs.push({ program: '', values: [], names: true, writes: true })
-  } else if (!logs && !texts.some((t) => (t.includes('git') && GATE_WORD.test(t)) || DATE_SET.test(t))) return
+  } else if (!logs && !gated && !texts.some((t) => DATE_SET.test(t) || KEYS.test(t))) return
   const helper = await approvalsHelper()
-  if (helper === null || !(await helper.available())) return
+  if (helper === null) return // M6: a missing approvals.mjs is checked in approvals-guard.mjs (decide)
   if (command !== undefined) {
-    Object.assign(request, { dates: texts.some((t) => DATE_SET.test(t)), gitEnv: texts.some((t) => OTHER_REPO_SET.test(t)) })
+    const has = (re) => texts.some((t) => re.test(t))
+    Object.assign(request, { dates: has(DATE_SET), gitEnv: has(OTHER_REPO_SET), keys: has(KEYS), anyOrder: has(ANY_ORDER) })
     const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, holds: (text) => /git/i.test(text), strictCd: true }
     try {
       const list = new Reader(command, 0, scan.budget).list()
       brokerList(list, null, scan)
       if (logs) logCommands(list, folders, request.logs)
+      if (gated && gateBlind(list)) request.unreadable = true
     } catch (error) {
       if (!(error instanceof Refusal)) throw error
       request.unreadable = true
     }
-    request.gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) })) }))
+    request.gits = scan.found.map(({ words, cwd: at, override, xargs }) => ({ cwd: at, override, xargs, args: words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) })) }))
   }
   const verdict = await helper.withLimit(helper.runWorker(request))
   if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
@@ -1523,7 +1565,7 @@ process.on('uncaughtException', () => (finished ? process.exit(2) : finish('inte
 
 const chunks = []
 let size = 0
-setTimeout(() => finish('payload'), INPUT_MS)
+const inputTimer = setTimeout(() => finish('payload'), INPUT_MS) // M7: cleared when stdin ends, so a slow check gets its own line
 process.stdin.on('error', () => finish('payload'))
 process.stdin.on('data', (chunk) => {
   size += chunk.length
@@ -1531,6 +1573,7 @@ process.stdin.on('data', (chunk) => {
   else chunks.push(chunk)
 })
 process.stdin.on('end', async () => {
+  clearTimeout(inputTimer)
   if (finished) return
   let reason = ''
   let text
