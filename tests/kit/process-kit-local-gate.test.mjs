@@ -1602,3 +1602,185 @@ describe("story 106.13, DW-5: pr-check fails when the PR text's Review tier is b
     expect(new Lab().run(['nonsense']).stderr).toContain('node .saen/local-gate.mjs pr-check <PR text file> --base <ref>')
   })
 })
+
+// ── story 106.21, DW-4: the push runs size-check; pr-check runs the open-questions check ──
+
+describe('story 106.21, DW-4: the pre-push hook runs size-check.mjs when sizeLimit.lines is set', () => {
+  const rows = (n) => 'x\n'.repeat(n)
+  const BASELINE = '.saen/size-baseline.json'
+  /** A lab whose light branches are docs/*, with sizeLimit as given (undefined: not set), then `files` committed. */
+  function sizeLab(sizeLimit, files = {}) {
+    const lab = new Lab({ settings: { localGate: { lightBranches: ['docs/*'] }, ...(sizeLimit === undefined ? {} : { sizeLimit }) } })
+    put(lab, files)
+    lab.clearLog()
+    return lab
+  }
+  function put(lab, files) {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(lab.repo, path)), { recursive: true })
+      writeFileSync(join(lab.repo, path), text)
+    }
+    lab.commit('files')
+  }
+  const light = (lab) => lab.prePush(lab.line('refs/heads/docs/x'))
+
+  it('a file over the limit refuses the push with its line, before any of the repo\'s commands run', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/big.mjs': rows(6) })
+    const r = light(lab)
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/big.mjs has 6 lines (limit 5)\n')
+    expect(r.stderr).toContain('local-gate: the push is refused\n')
+    expect(lab.ran()).toEqual([])
+  })
+
+  it('a heavy branch is refused the same way, and verifyPr does not run', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/big.mjs': rows(6) })
+    const r = lab.prePush(lab.line('refs/heads/main'))
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/big.mjs has 6 lines (limit 5)\n')
+    expect(lab.ran()).toEqual([])
+  })
+
+  it('at the limit it passes, shows the check\'s own lines, and the repo\'s commands run', () => {
+    const lab = sizeLab({ lines: 6 }, { 'src/big.mjs': rows(6) })
+    const r = light(lab)
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toContain('size-check: warning: src/big.mjs has 6 lines\n')
+    expect(r.stdout).toContain('size-check: ok (1 files checked, limit 6)\n')
+    expect(lab.ran()).toEqual(['verifyCommit'])
+  })
+
+  it('a file the baseline lists passes; one that grew past its entry is refused', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/old.mjs': rows(8), [BASELINE]: '{"src/old.mjs": 8}\n' })
+    expect(light(lab).status).toBe(0)
+    put(lab, { 'src/old.mjs': rows(9) })
+    const r = light(lab)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('size-check: baseline grew: src/old.mjs\n')
+  })
+
+  it('sizeLimit.lines not set: nothing is said, whatever the files hold', () => {
+    const lab = sizeLab(undefined, { 'src/big.mjs': rows(900) })
+    const r = light(lab)
+    expect(r.status, r.all).toBe(0)
+    expect(r.all).not.toContain('size-check')
+    const off = sizeLab({ lines: null }, { 'src/big.mjs': rows(900) })
+    expect(light(off).all).not.toContain('size-check')
+  })
+
+  it('a push that only deletes refs is not checked', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/big.mjs': rows(6) })
+    const r = lab.prePush(`(delete) ${ZERO} refs/heads/old ${lab.head()}\n`)
+    expect(r.status, r.all).toBe(0)
+    expect(r.all).not.toContain('size-check')
+  })
+
+  it("HEAD's committed settings decide: an edit on disk that turns the limit off does not", () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/big.mjs': rows(6) })
+    lab.writeSettings({ localGate: { lightBranches: ['docs/*'] }, sizeLimit: { lines: null } })
+    const r = light(lab)
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: src/big.mjs has 6 lines (limit 5)\n')
+  })
+
+  it('the baseline is held to the merge base with the default ref: a number raised on the branch refuses the push', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/old.mjs': rows(8), [BASELINE]: '{"src/old.mjs": 8}\n' })
+    git(lab.repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    git(lab.repo, 'checkout', '-q', '-b', 'docs/x')
+    put(lab, { 'src/other.mjs': rows(2) })
+    expect(light(lab).status, 'nothing raised').toBe(0)
+    put(lab, { 'src/old.mjs': rows(9), [BASELINE]: '{"src/old.mjs": 9}\n' })
+    const r = light(lab)
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('size-check: baseline grew: src/old.mjs\n')
+    expect(r.stderr).toContain('local-gate: the push is refused\n')
+  })
+
+  it('a baseline that cannot be read refuses the push, naming it', () => {
+    const lab = sizeLab({ lines: 5 }, { 'src/a.mjs': rows(2), [BASELINE]: 'not json' })
+    const r = light(lab)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(`size-check: ${BASELINE} is not a JSON object`)
+    expect(lab.ran()).toEqual([])
+  })
+})
+
+describe('story 106.21, DW-4: pr-check runs the open-questions check for the epics the PR changed', () => {
+  const story = (issues) => `# Story\n\n## Goal\n\nSomething.\n\n## Issues\n\n| Issue | Status | Fix |\n|---|---|---|\n${issues}\n`
+  const OPEN = '| 9.2 draws it | Open | Builder |'
+  const RULED = '| 9.2 draws it | Open. Ruled: R3 | Lead |'
+  const BATCHES = '| # | Ruling |\n|---|---|\n| R3 | ruled |\n'
+
+  /** A lab with `main` holding `onMain`, then a `story` branch that adds `changes`; the PR text holds `tier`. */
+  function epicLab(changes, { onMain = {}, tier = 'Review tier: A — story files' } = {}) {
+    const lab = new Lab()
+    const write = (files) => {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(lab.repo, path)), { recursive: true })
+        writeFileSync(join(lab.repo, path), text)
+      }
+    }
+    write(onMain)
+    lab.commit('main files')
+    git(lab.repo, 'checkout', '-q', '-b', 'story')
+    write(changes)
+    lab.commit('story')
+    const file = join(lab.dir, 'pr.md')
+    writeFileSync(file, `## Review\n\n${tier}\n`)
+    return { lab, check: () => lab.run(['pr-check', file, '--base', 'main']) }
+  }
+  const epicFiles = (rowA, batches = BATCHES, name = '9-e') => ({
+    [`docs/epics/${name}/stories/STORY-9.1-a.md`]: story(rowA),
+    [`docs/epics/${name}/stories/STORY-9.2-b.md`]: story(''),
+    [`docs/epics/${name}/BATCHES.md`]: batches,
+  })
+
+  it('an Open question that names another story, unruled: exit 1 with the story-ready line', () => {
+    const r = epicLab(epicFiles(OPEN)).check()
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toBe('story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it\n')
+    expect(r.stdout).toBe('local-gate: review tier A (script A)\n')
+  })
+
+  it('ruled in BATCHES.md: exit 0, and the check says there are none', () => {
+    const r = epicLab(epicFiles(RULED)).check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe('local-gate: review tier A (script A)\nstory-ready: no open questions between stories\n')
+    expect(epicLab(epicFiles(RULED, '| R4 | not it |\n')).check().status).toBe(1)
+  })
+
+  it('a failing tier line and an open question are both reported, whichever comes first', () => {
+    const r = epicLab(epicFiles(OPEN), { tier: 'Review tier: B — narrow' }).check()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain("local-gate: Review tier B is below the script's A: because: docs/epics/9-e/stories/STORY-9.1-a.md (epic story)\n")
+    expect(r.stderr).toContain('story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it\n')
+    const none = epicLab(epicFiles(OPEN), { tier: 'No tier line here' }).check()
+    expect(none.status).toBe(1)
+    expect(none.stderr).toContain('the PR text has no Review tier line')
+    expect(none.stderr).toContain('story-ready: open question between STORY-9.1 and STORY-9.2')
+  })
+
+  it('an epic whose stories the PR did not change is not checked, however its rows read', () => {
+    const files = epicFiles(OPEN)
+    const r = epicLab({ 'src/a.mjs': 'a\n', 'docs/epics/9-e/BATCHES.md': `${BATCHES}\nmore\n` }, { onMain: files, tier: 'Review tier: B — code' }).check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe('local-gate: review tier B (script B)\n')
+  })
+
+  it('two epics changed: each is read, and only the one with the question fails', () => {
+    const r = epicLab({ ...epicFiles(RULED, BATCHES, '9-e'), ...epicFiles(OPEN, '', '10-f') }).check()
+    expect(r.status).toBe(1)
+    expect(r.stdout).toContain('story-ready: no open questions between stories\n')
+    expect(r.stderr).toBe('story-ready: open question between STORY-9.1 and STORY-9.2: 9.2 draws it\n')
+  })
+
+  it('a template folder and a deleted story folder are skipped; nothing is said about the epic', () => {
+    const { lab, check } = epicLab({ 'docs/epics/_x/stories/STORY-9.1-a.md': story(OPEN) }, { onMain: epicFiles(OPEN), tier: 'Review tier: A — x' })
+    git(lab.repo, 'rm', '-q', '-r', 'docs/epics/9-e')
+    lab.commit('the epic is deleted')
+    const r = check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stderr).toBe('')
+    expect(r.stdout).not.toContain('story-ready')
+  })
+})
