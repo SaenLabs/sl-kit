@@ -23,7 +23,8 @@
 //   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
 //                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
 //                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
-//                             of broker.mjs's wait line (`broker: builder 'B' waits 0 min: stack held by builder 'A'`)
+//                             of broker.mjs's wait line (`broker: builder 'B' waits 0 min: stack held by builder 'A'`).
+//                             `--needs stack` is never blocked when either lease takes pool stacks (`pool: true`)
 //   waitQuiet(name, system)   a promise that resolves once no live lease is quiet on name: at once when none is,
 //                             otherwise within POLL_MS of the last one's end. For the kit's own container steps
 //                             (a system.ledger of { SYSTEM, openState, identity } is used in place of ./run-ledger.mjs)
@@ -96,7 +97,9 @@ export function canTake(lease, snapshot) {
   const others = (snapshot?.leases ?? []).filter((other) => other?.id !== lease?.id).sort((a, b) => (a.since ?? 0) - (b.since ?? 0))
   for (const [mine, theirs] of BLOCKS) {
     for (const name of listOf(lease, mine)) {
-      const holder = others.find((other) => listOf(other, theirs).includes(name))
+      // a pool stack (lease `pool`: its repo sets commands.stackUp) is the pool's to share out, not a name (R31, M1)
+      const shared = (other) => name === 'stack' && mine === 'needs' && (lease?.pool === true || other?.pool === true)
+      const holder = others.find((other) => listOf(other, theirs).includes(name) && !shared(other))
       if (holder !== undefined) return { ok: false, name, holder, text: `${name} held by ${holder.class} '${holder.what}'` }
     }
   }

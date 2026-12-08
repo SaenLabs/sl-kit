@@ -45,9 +45,10 @@
 // on. The pre-commit hook keeps the settings on disk: it is fast feedback, not the judge.
 //
 // THE SIZE LIMIT (size-check.mjs). When HEAD's committed settings (the merge base's under JUDGE FROM MAIN) set
-// sizeLimit.lines, the pre-push hook runs the check once, before anything else it runs, for any push that does not
-// only delete refs: `size-check.mjs check --base <merge base of HEAD and the default ref>` (no --base when there is no
-// default ref or no merge base), with those settings. Each finding line is printed on stderr, then the push is refused
+// sizeLimit.lines, the pre-push hook runs the check before anything else it runs, once for each commit the push sends
+// (each ref's local id; deletes are skipped), with those settings: the files and the baseline are that commit's blobs,
+// never the work tree, and the base is the merge base of that commit and the default ref (none when there is no
+// default ref or no merge base). Each finding line is printed on stderr, then the push is refused
 // (`local-gate: the push is refused`); a baseline or base that cannot be read refuses it too. Notes and warnings go to
 // stdout. sizeLimit.lines null (the default): nothing is run or said.
 //
@@ -864,21 +865,26 @@ function hookPreCommit(context) {
 }
 
 /**
- * THE SIZE LIMIT: runs size-check.mjs's check for a push, with `settings`' sizeLimit and the merge base of HEAD and the
- * default ref as its base. True when it passes (or the limit is off); false after printing why it does not.
+ * THE SIZE LIMIT: runs size-check.mjs's check for each commit in `commits` (the pushed local ids), with `settings'`
+ * sizeLimit, that commit's own files and baseline (never the work tree), and the merge base of that commit and the
+ * default ref as its base. True when every one passes (or the limit is off); false after printing why one does not.
  */
-function sizeGate(context, settings) {
+function sizeGate(context, settings, commits) {
   const { system, top } = context
   if (settings.sizeLimit.lines === null) return true
   if (typeof context.sizeCheck !== 'function') refuse('size-check.mjs cannot be loaded, so the size limit cannot be checked')
   const ref = defaultRef(top)
-  const merged = ref === null ? null : git(top, ['merge-base', 'HEAD', ref])
-  const id = merged?.ok ? merged.stdout.toString('latin1').trim() : ''
-  const found = context.sizeCheck(top, { sizeLimit: settings.sizeLimit, base: COMMIT.test(id) ? id : null })
-  if (found.error !== undefined) system.err(`size-check: ${safeText(found.error)}\n`)
-  for (const line of found.findings ?? []) system.err(`${line}\n`)
-  for (const line of found.notes ?? []) system.out(`${line}\n`)
-  return found.code === 0
+  let passed = true
+  for (const commit of new Set(commits)) {
+    const merged = ref === null ? null : git(top, ['merge-base', commit, ref])
+    const id = merged?.ok ? merged.stdout.toString('latin1').trim() : ''
+    const found = context.sizeCheck(top, { sizeLimit: settings.sizeLimit, base: COMMIT.test(id) ? id : null, commit })
+    if (found.error !== undefined) system.err(`size-check: ${safeText(found.error)}\n`)
+    for (const line of found.findings ?? []) system.err(`${line}\n`)
+    for (const line of found.notes ?? []) system.out(`${line}\n`)
+    if (found.code !== 0) passed = false
+  }
+  return passed
 }
 
 function hookPrePush(context) {
@@ -887,7 +893,8 @@ function hookPrePush(context) {
   const settings = pushSettings(context)
   if (settings === null) return 0
   const lines = parsePushLines(bytes)
-  if (lines.some((line) => !ZEROS.test(line.localOid)) && !sizeGate(context, settings)) {
+  const pushed = lines.filter((line) => !ZEROS.test(line.localOid)).map((line) => line.localOid)
+  if (pushed.length > 0 && !sizeGate(context, settings, pushed)) {
     system.err(`${NAME}: the push is refused\n`)
     return 1
   }

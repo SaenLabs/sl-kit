@@ -1,9 +1,21 @@
 # Epic XX: batches
 
 > Copy to `docs/epics/XX-epic-name/BATCHES.md` while planning (`docs/WORKFLOW.md` § 1). The owner approves it with
-> the README and the stories, in the second answer after the brief's (one answer for both in an epic of three
-> stories or fewer). Keep one `## Batch N` block per batch, each with its table and its
+> the brief and the stories, in the one plan answer. Keep one `## Batch N` block per batch, each with its table and its
 > `**Batch gate:**` line, and fill in the `**Threat model:**` and `**Design attack:**` lines below.
+>
+> The owner is asked at most three times (`docs/workflow/plan.md`, "Approvals"). Each answer is recorded under
+> `## Approvals` in the epic's `README.md`, never here, after the answer and with the owner's own words:
+>
+> ```
+> ## Approvals
+> - **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+> - **UI approved**: YYYY-MM-DD, the owner: "<words>"
+> - **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
+> ```
+>
+> With no screens the UI line is exactly `- **UI approved**: not needed: no screens`, and one answer fills the plan and
+> ready lines.
 
 Rules: `docs/WORKFLOW.md` § 1. No path appears twice in one batch; dependencies point only to earlier batches, except a
 `(follows the tip)` dependency on a story of the same batch that shares no path with it; workers never edit this epic's `README.md`, `BATCHES.md`, `STATUS.md` or `RETRO.md`, nor `DECISIONS.md`. The integration
@@ -70,12 +82,14 @@ schema or migration changed, so no `commands.verifyPr`).
 (`commands.verifyCommit`, then `commands.verifyChanged` over the epic's whole change; the full chain too when the epic
 changed a shared file or the commit is a release); one walk of every screen the epic touched, each persona, as one
 journey; one security review on **Fable** where the epic changes sign-in, user data or money, or publishes something
-or makes it public [or: none, and why]; one final review in two stages, each a fresh **Fable** agent (the first
-finds, the second tries to disprove each finding), its brief carrying the plan's `**Threat model:**` line, the fixed
-untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model
-(not analysed)" lines, which join the Parked list; each fix built once, then one review of only the fix diff by one
-fresh **Fable** agent, and only the checks re-run; then the retro and one PR. `commands.verifyPr` runs once per
-release (`docs/WORKFLOW.md` § 4).
+or makes it public [or: none, and why]; the final review the PR's review tier sets (tier A: two stages, the first
+finds, split between one **Fable** agent with a security lens over the risky stories and shared files and one **Opus**
+agent over the rest, so every changed line is read once, the second tries to disprove each finding on **Opus**; tier
+B: one narrow review on **Sonnet**; tier C: none), its brief carrying the plan's `**Threat model:**` line, the fixed
+untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not
+analysed)" lines, which join the Parked list; each fix built once, then one review of only the fix diff by one fresh
+agent on **Opus** (**Fable** for a High finding or a file the Fable agent read), and only the checks re-run; then the
+retro and one PR. `commands.verifyPr` runs once per release (`docs/WORKFLOW.md` § 4).
 
 ## Checked mechanically
 

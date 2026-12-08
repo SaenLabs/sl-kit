@@ -6,7 +6,7 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and opt-in.mjs's openRepo only, and it changes nothing.
 //
-//   node .saen/story-ready.mjs --story <story file> [--base <ref>]
+//   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]
 //   node .saen/story-ready.mjs open-questions --epic <epic folder>
 //
 // The first prints one line per finding, in the order of the items, then nothing else; or, when there is none,
@@ -16,6 +16,11 @@
 //   story-ready: missing: <path> (<ID>)    a path in an evidence line that is no file or folder under the top folder
 // <ID> is the item's ID (`DW-1`, bold or plain, at the start of its text), or the first 60 characters of its text
 // (its lines joined by single spaces) when it has none.
+//
+// A FINAL-GATE ITEM is one whose text starts `**Final gate:**` (the story template's box for the epic's lean checks and
+// the release run, which only the final gate can tick). It is not checked at READY: it prints
+// `story-ready: final gate, not checked at READY: <the first 60 characters after the mark>`, first, is never a
+// finding, and is not counted in `ready (<n> items)`. The coordinator ticks it, with its evidence, at the final gate.
 //
 // Exit codes: 0 ready; 1 at least one finding (every one is listed); 2 bad arguments, a story file that cannot be
 // read (a regular file of at most 1 MiB, UTF-8) or has no `## Done When` section or no check box in it, a folder that
@@ -35,6 +40,12 @@
 // missing, whatever is there. A path named twice by one item is listed once.
 //
 // --base <ref> is read and checked for its shape (a branch, tag or commit name); this check does not use it.
+//
+// APPROVALS (kit 1.8.1), for repos without the guard layer. After the lines above it prints approvals.mjs's verdict
+// for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
+// off; `approvals: approved` (or `exempt <date>`, `bug lane`); or the `approvals: <record>: <state>`
+// lines and the `story-ready: epic <folder> is not approved for building. ...` line, and the exit code is 1. Without
+// --transcript the owner's words are not checked, and one line says so.
 //
 // OPEN QUESTIONS. `open-questions --epic <folder>` reads the story files `<folder>/stories/STORY-<x>.<y>*.md` and the
 // epic's `<folder>/BATCHES.md`; it needs no repo, and the folder may be anywhere. In each story, the sections
@@ -57,9 +68,10 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
+import { gate, verdictLines } from './approvals.mjs'
 
 const NAME = 'story-ready'
-const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
+const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
 const MAX_STORY = 1024 * 1024
 const LABEL_LENGTH = 60
 const QUESTION_LENGTH = 200
@@ -67,6 +79,8 @@ const QUESTION_LENGTH = 200
 const BASE = /^[A-Za-z0-9._/~^@-]{1,256}$/
 // an item's ID: `**DW-1**` (bold, any prefix of 1 to 6 capitals) or a plain `DW-1`, at the start of its text
 const ID = /^(?:\*\*([A-Z]{1,6}-\d+[a-z]?(?:\.\d+)*)[:.)]?\*\*|(DW-\d+[a-z]?(?:\.\d+)*)(?![\w-]))/
+// the mark of a final-gate item, at the start of its text
+const FINAL_GATE = /^\*\*Final gate:\*\*\s*/
 // control characters, and the Unicode marks that reorder the text around them or break a line
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g // eslint-disable-line no-control-regex
 
@@ -136,7 +150,9 @@ function split(item) {
   }
   const joined = text.join(' ').replace(/\s+/g, ' ').trim()
   const id = ID.exec(joined)
-  return { ticked: item.ticked, label: id ? (id[1] ?? id[2]) : [...joined].slice(0, LABEL_LENGTH).join(''), evidence }
+  const gate = FINAL_GATE.exec(joined)
+  if (gate !== null) return { ticked: item.ticked, label: [...joined.slice(gate[0].length)].slice(0, LABEL_LENGTH).join(''), evidence, finalGate: true }
+  return { ticked: item.ticked, label: id ? (id[1] ?? id[2]) : [...joined].slice(0, LABEL_LENGTH).join(''), evidence, finalGate: false }
 }
 
 /** The paths the code spans of `lines` name, once each (THE PATHS at the top of this file). */
@@ -288,13 +304,13 @@ export function openQuestions(folder) {
  */
 function parse(args) {
   if (args[0] === 'open-questions') return args.length === 3 && args[1] === '--epic' && args[2] !== '' && !args[2].includes('\0') ? { epic: args[2] } : null
-  const found = { story: null, base: null }
+  const found = { story: null, base: null, transcript: null }
   for (let i = 0; i < args.length; i += 2) {
-    const key = { '--story': 'story', '--base': 'base' }[args[i]]
+    const key = { '--story': 'story', '--base': 'base', '--transcript': 'transcript' }[args[i]]
     if (key === undefined || found[key] !== null || i + 1 >= args.length || typeof args[i + 1] !== 'string') return null
     found[key] = args[i + 1]
   }
-  if (found.story === null || found.story === '') return null
+  if (found.story === null || found.story === '' || found.transcript === '' || found.transcript?.includes('\0')) return null
   if (found.base !== null && (!BASE.test(found.base) || found.base.startsWith('-'))) return null
   return found
 }
@@ -308,20 +324,35 @@ function check(system, asked) {
   if (items.length === 0) cannot('the ## Done When section has no check boxes')
   const root = realpathSync(top)
   const findings = []
+  let counted = 0
   for (const item of items) {
     const label = show(item.label)
+    if (item.finalGate) {
+      system.out(`${NAME}: final gate, not checked at READY: ${label}\n`)
+      continue
+    }
+    counted += 1
     if (!item.ticked) findings.push(`${NAME}: unticked: ${label}`)
     else if (item.evidence.length === 0) findings.push(`${NAME}: no evidence: ${label}`)
     for (const path of pathsOf(item.evidence.flat())) {
       if (!isUnder(root, path)) findings.push(`${NAME}: missing: ${show(path)} (${label})`)
     }
   }
-  if (findings.length === 0) {
-    system.out(`${NAME}: ready (${items.length} items)\n`)
-    return 0
-  }
+  const approved = approvals(system, asked, root)
+  if (findings.length === 0) system.out(`${NAME}: ready (${counted} items)\n`)
   for (const line of findings) system.out(`${line}\n`)
-  return 1
+  for (const line of approved.lines) system.out(`${line}\n`)
+  return findings.length === 0 && approved.allowed ? 0 : 1
+}
+
+/** approvals.mjs's verdict for the story's epic, as lines (APPROVALS above); none when the gate is off. */
+function approvals(system, asked, root) {
+  const id = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/.exec(basename(asked.story))?.[1] ?? null
+  const words = asked.transcript !== null
+  const transcriptPath = words ? resolve(system.cwd(), asked.transcript) : null
+  const result = gate({ repo: root, story: id, transcriptPath, words })
+  if (result.allowed && result.why === 'off') return { allowed: true, lines: [] }
+  return { allowed: result.allowed, lines: verdictLines(result, NAME, words) }
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */

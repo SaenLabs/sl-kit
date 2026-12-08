@@ -73,6 +73,10 @@ The steps below keep their numbers, because other files cite them ("§ 2 step 5"
 
 ### Prepare (step 1)
 
+Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups
+when a story has screens, and "Ready to implement?" (`docs/workflow/plan.md`, "Approvals"). Where the repo takes the
+`guard` layer, a story worktree or branch is refused until they do.
+
 For each story in the batch, branch from the current integration tip and add a worktree under `worktreeRoot`:
 `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`. Give each worker its own dev port, the
 `{port}` the coordinator fills in, so local checks never collide. When `commands.worktreeSetup` is set, run it inside
@@ -180,7 +184,8 @@ review and the final review.
 - The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which
   must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and
   `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too
-  long is a companion.
+  long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of
+  its own).
 - Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side
   navigation.
 - Report: status (done or blocked), the commits, each Done When with its evidence, the files changed, anything you
@@ -201,8 +206,9 @@ review and the final review.
 
 Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked:
 <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready:
-ready (<n> items)`, and a story with a finding is not READY. A lead that commits in a builder's worktree names the file,
-`git commit -- <file>`, so what the builder staged is not swept in.
+ready (<n> items)`, and a story with a finding is not READY. An item marked `**Final gate:**` is skipped at READY and
+ticked at the final gate. A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what
+the builder staged is not swept in.
 
 Where `optIn.frozenTests` is on, the READY check also runs
 `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge

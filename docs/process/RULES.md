@@ -13,15 +13,15 @@ Where a repo keeps a generated `docs/PLAYBOOK.md` of its own (the kit ships none
 
 When working on any epic story you must:
 
-1. **Brief first**: no story file before the owner has approved the epic's brief (`docs/WORKFLOW.md`, "The brief"),
-   except where that section exempts the work. In an epic of three stories or fewer the stories may be drafted before
-   the brief is approved; the owner's one answer approves the brief and the plan together.
+1. **Brief first**: the epic's brief is written before its story files, and the owner approves it with the plan, not
+   before it (`docs/WORKFLOW.md`, "The brief"), except where that section exempts the work.
 2. **Write the story file first** at `docs/epics/<epic>/stories/STORY-XX.N-name.md`, from
    `docs/epics/_story-template.md`, with `## Goal`, `## Done When` (test criteria), `## Files` (Create/Modify) and a
    `**Model**:` line.
-3. **Show the epic plan and wait**: the stories plus `BATCHES.md`. This is the owner's second answer, after the
-   brief's (the only one in an epic of three stories or fewer); ask for it once. That approval covers every batch in
-   the plan (`docs/WORKFLOW.md` § 1 lists when to ask again).
+3. **Show the epic plan and wait**: the brief, the stories and `BATCHES.md`, as one plan page. The owner is asked at
+   most three times, never once per story: the plan, the mockups where a story has screens, then "Ready to
+   implement?"; each answer is recorded under `## Approvals` (`docs/workflow/plan.md`, "Approvals"). That approval
+   covers every batch in the plan (`docs/WORKFLOW.md` § 1 lists when to ask again).
 4. **Only then implement**, batch by batch: parallel workers in their own worktrees, merged into the epic's
    integration branch, then the slim batch gate; the lean final gate runs once, before the PR, and the full run once
    per release. See `docs/WORKFLOW.md` §§ 2 to 4.
@@ -69,9 +69,11 @@ Never rewrite or delete an existing entry. Superseding a decision means adding a
 
 ## Code quality standard
 
-Every line of code you write will be read at the epic's PR by the final review, by a security review where the
-change touches sign-in, user data or money, or publishes something or makes it public (`docs/WORKFLOW.md` § 3), and
-by a human reviewer before merge. Write code as if it will be audited, because it will be.
+Every line of code you write will be read at the epic's PR by the review its tier sets (on tier A the final review
+reads every changed line, on tier B one narrow review reads the paths `review-tier.mjs` lists, on tier C the READY
+check only), by a security review where the change touches sign-in, user data or money, or publishes something or
+makes it public (`docs/WORKFLOW.md` § 3), and by a human reviewer before merge. Write code as if it will be audited,
+because it will be.
 
 - **No shortcuts**: every branch, every error path, every edge case handled correctly the first time.
 - **No "good enough"**: if a pattern exists in the codebase, follow it exactly.

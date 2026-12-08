@@ -102,7 +102,8 @@
 //                               as the two database hooks (1 to 4000 characters, not blank, no control character), but
 //                               {stack} is the only placeholder: {story} and {port} are errors; "not set". A key that
 //                               is nearly one of the four (`stackup`, `stack_down`) is an error
-//   reviewTiers                 { tierA, rules }; { [], ["docs/WORKFLOW.md", "docs/process/**", ".saen/**"] }. Each is
+//   reviewTiers                 { tierA, rules }; { [], ["docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**",
+//                               ".saen/**", "CLAUDE.md", ".claude/agents/**"] }. Each is
 //                               0 to 100 path patterns (see pathPatternProblem)
 //   sizeLimit                   { lines, warnAt, include, baseline }; { null, 0.9, ["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"],
 //                               ".saen/size-baseline.json" }. lines is null or a whole number from 1 to 100000; warnAt
@@ -115,6 +116,12 @@
 //   tokenWeights                an object of at most 16 entries; {}. Each key is a model name part (1 to 32 of a-z,
 //                               0-9, . and -), each value exactly { in, out, cacheRead, cacheWrite }, numbers from
 //                               0 to 1000
+// The keys of kit 1.8.1. Both are optional (approvals.mjs reads them from the default ref's committed copy only):
+//   approvals.since             a real date, "YYYY-MM-DD"; "not set". An epic that started before it is exempt from
+//                               the approvals gate. Not set: the date the kit lock records (approvalsSince), and
+//                               with none the gate is off
+//   approvals.storyBranch       a branch pattern (see branchPatternProblem) holding {story} exactly once, which
+//                               stands for a story id <epic>.<n>; "story/{story}-*"
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -304,6 +311,7 @@ const GROUPS = {
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
   watchman: ['enabled', 'everyMin', 'fix'],
+  approvals: ['since', 'storyBranch'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -409,11 +417,12 @@ function defaults() {
       classCpu: { final: CPU_SHARE, release: CPU_SHARE },
     },
     story: { companions: [] },
-    reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] },
+    reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
     watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
     tokenWeights: {},
+    approvals: { since: null, storyBranch: STORY_BRANCH },
   }
 }
 
@@ -639,6 +648,9 @@ function readKeys(file, errors) {
 
   readNewKeys(file, groups, settings, wrong)
   readKeys18(file, groups, settings, wrong)
+  const approvals = approvalSettings(groups.approvals)
+  for (const error of approvals.errors) errors.push(error)
+  settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
   return settings
 }
 
@@ -1140,6 +1152,31 @@ function readKeys18(file, groups, settings, wrong) {
   if (has(file, 'tokenWeights')) readTokenWeights(file.tokenWeights, settings, wrong)
 }
 
+// ── the keys of kit 1.8.1 (story 107.1) ──────────────────────────────────────
+
+const STORY_BRANCH = 'story/{story}-*'
+
+/**
+ * The approvals group (an object; anything else reads as empty): { since, storyBranch, errors }, each value its
+ * default when it is bad. approvals.mjs reads the default ref's copy through this, so both agree on a good value.
+ */
+export function approvalSettings(group) {
+  const out = { since: null, storyBranch: STORY_BRANCH, errors: [] }
+  if (!isObject(group)) return out
+  if (has(group, 'since')) {
+    if (isRealDate(group.since)) out.since = group.since
+    else out.errors.push(`approvals.since: must be a real date, YYYY-MM-DD, ${found(group.since)}`)
+  }
+  if (has(group, 'storyBranch')) {
+    const value = group.storyBranch
+    const once = typeof value === 'string' && value.split('{story}').length === 2
+    const problem = once ? branchPatternProblem(value.replace('{story}', '1.1')) : 'must hold {story} exactly once'
+    if (problem) out.errors.push(`approvals.storyBranch: ${problem}, ${found(value)}`)
+    else out.storyBranch = value
+  }
+  return out
+}
+
 /** Checks one exception to the quality floor: exactly { reason, approvedBy, date, reviewBy }. */
 function checkException(exception, at, wrong) {
   if (!isObject(exception)) {
@@ -1485,7 +1522,13 @@ function show(settings) {
     `watchman.everyMin: ${watchman.everyMin}`,
     `watchman.fix: ${watchman.fix}`,
     `tokenWeights: ${object(tokenWeights)}`,
+    approvalsLine(settings.approvals),
   ]
+}
+
+function approvalsLine({ since, storyBranch }) {
+  const from = since === null ? "from the kit lock's date, off when it has none (approvals.since not set)" : `on from ${since}`
+  return `approvals: ${from}; story branches ${safeText(storyBranch)}`
 }
 
 function usage(message) {
