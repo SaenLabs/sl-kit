@@ -2057,22 +2057,70 @@ describe('broker commands (106.9)', () => {
     expect([r.status, r.stderr]).toEqual([2, NEEDS_STACK])
     expect(r.stdout + r.stderr).not.toContain('MARKER')
   })
-  it("DW-2: HEAD's table is read, and only when the text holds a pattern's first word (git is counted)", async () => {
-    const repo = repoWith({ broker: { commands: TABLE } })
+  /** A `git` first on PATH that counts its calls, then runs the real one. */
+  function countedGit(repo) {
     const bin = join(repo.root, 'bin')
     mkdirSync(bin)
     const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
     const log = join(repo.root, 'git-calls.txt')
     writeFileSync(join(bin, 'git'), `#!/bin/sh\necho call >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 })
-    const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0)
-    const env = { PATH: `${bin}:${process.env.PATH}` }
-    expect(await results(repo, bash('ls -la', 'git status', 'npm run e2e'), env)).toEqual(want(['ls -la', 'git status', 'npm run e2e'], 0, ''))
-    expect(calls()).toBe(0)
+    return { env: { PATH: `${bin}:${process.env.PATH}` }, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0) }
+  }
+  const emptyTable = (root) => writeFileSync(join(root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [] } }))
+  it("DW-2 (R50): HEAD's table is read once per commit and cached in <stateDir>/guard-cache/<commit>.json (0600); a cache hit spawns no git", async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const { env, calls } = countedGit(repo)
+    expect(await results(repo, ['ls -la'], env)).toEqual(want(['ls -la'], 0, ''))
+    const miss = calls() // the cache miss of this commit: opt-in.mjs's reads of that commit
+    expect(miss).toBeGreaterThan(0)
+    const cache = readdirSync(join(repo.state, 'guard-cache'))
+    expect(cache.length).toBe(1)
+    expect(cache[0]).toMatch(/^[0-9a-f]{40}\.json$/)
+    expect(statSync(join(repo.state, 'guard-cache', cache[0])).mode & 0o777).toBe(0o600)
+    expect(await results(repo, bash('git status', 'npm run e2e'), env)).toEqual(want(['git status', 'npm run e2e'], 0, ''))
     expect((await inRepo(repo, 'npx playwright test', env)).stderr).toBe(NEEDS_STACK)
-    expect(calls()).toBeGreaterThan(0)
-    // An uncommitted edit is not read: one that drops the needs, and one that adds a pattern.
+    expect(calls()).toBe(miss) // every later call was a cache hit: no git at all
+    // A new commit is read once more.
+    gitIn(repo.root, 'commit', '-q', '--allow-empty', '-m', 'next')
+    expect((await inRepo(repo, 'npx playwright test', env)).stderr).toBe(NEEDS_STACK)
+    const again = calls()
+    expect(again).toBeGreaterThan(miss) // one read for the new commit
+    expect(await results(repo, ['ls'], env)).toEqual(want(['ls'], 0, ''))
+    expect(calls()).toBe(again) // then a hit
+    expect(readdirSync(join(repo.state, 'guard-cache')).length).toBe(2)
+    // An uncommitted edit adds to HEAD's table and never takes from it (the union).
     writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [{ pattern: 'playwright test' }, { pattern: 'cypress run' }] } }))
-    expect(await results(repo, bash('npx playwright test', 'cypress run'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['cypress run', 0, '', '']])
+    expect(await results(repo, bash('npx playwright test', 'cypress run'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['cypress run', 2, '', line('--class builder')]])
+  }, 60_000)
+  it("DW-2 (R50) break-it: an uncommitted edit that empties the table does not get past HEAD's table (loose and packed refs)", async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    emptyTable(repo.root)
+    expect(await results(repo, bash('npx playwright test', 'vitest run e2e'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['vitest run e2e', 2, '', line('--class builder')]])
+    const packed = repoWith({ broker: { commands: TABLE } })
+    gitIn(packed.root, 'pack-refs', '--all')
+    expect(existsSync(join(packed.root, '.git', 'refs', 'heads', 'master')) || existsSync(join(packed.root, '.git', 'refs', 'heads', 'main'))).toBe(false)
+    emptyTable(packed.root)
+    expect(await results(packed, ['npx playwright test'])).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    // A detached HEAD too.
+    gitIn(packed.root, 'checkout', '-q', '--detach')
+    expect(await results(packed, ['npx playwright test'])).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+  }, 60_000)
+  it('DW-2 (R50): in a linked worktree (its .git is a file) the same holds', async () => {
+    const repo = repoWith({ broker: { commands: TABLE } })
+    const wt = join(repo.root, 'wt')
+    gitIn(repo.root, 'worktree', 'add', '-q', '-b', 'side', wt)
+    expect(statSync(join(wt, '.git')).isFile()).toBe(true)
+    emptyTable(wt)
+    const linked = { root: wt, state: repo.state, script: join(wt, '.saen', 'command-guard.mjs') }
+    expect(await results(linked, bash('npx playwright test', 'ls'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['ls', 0, '', '']])
+  }, 60_000)
+  it('DW-2 (R50): when the commit id cannot be read, the working-tree table is used and nothing is said', async () => {
+    const repo = repoWith({ broker: { commands: [] } })
+    writeFileSync(join(repo.root, '.git', 'HEAD'), 'ref: refs/heads/no-such-branch\n')
+    writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: TABLE } }))
+    expect(await results(repo, bash('npx playwright test', 'ls'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['ls', 0, '', '']])
+    emptyTable(repo.root)
+    expect(await results(repo, ['npx playwright test'])).toEqual(want(['npx playwright test'], 0, ''))
   }, 60_000)
   it('DW-3: the command of `node .saen/broker.mjs run <flags> --` passes when the flags hold every name the entry needs', async () => {
     const repo = tableRepo()
