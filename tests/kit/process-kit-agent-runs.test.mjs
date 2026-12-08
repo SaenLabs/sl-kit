@@ -285,6 +285,12 @@ describe('106.12 DW-2: branch, story and stage', () => {
     expect(await stageOf('sl-reviewer', 'Stage: walk')).toBe('final-review')
     expect(await stageOf('sl-builder', 'Stage: security-review')).toBe('build')
   })
+
+  it('R46: `design-attack` is a known stage: from a brief line, and as a refinement of a reviewer', async () => {
+    expect(await stageOf('general-purpose', 'Attack the design.\nStage: design-attack\n')).toBe('design-attack')
+    expect(await stageOf('sl-reviewer', 'Stage: design-attack')).toBe('design-attack')
+    expect(await stageOf('sl-builder', 'Stage: design-attack')).toBe('build')
+  })
 })
 
 describe('106.12 DW-3: where the line goes, and how it is written', () => {

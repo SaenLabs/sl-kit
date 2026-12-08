@@ -25,8 +25,8 @@
  *   agentType agent_type, or `main` for the main session.
  *   stage     SubagentStop: from the agent type: sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger
  *             merge; for another type from a `Stage: <stage>` line of the agent's first user message, when it is one
- *             of the release report's stages; for sl-reviewer such a line also gives security-review (R26). Otherwise
- *             null. SessionEnd: null.
+ *             of the release report's stages or design-attack (R46); for sl-reviewer such a line also gives
+ *             security-review (R26) or design-attack (R46). Otherwise null. SessionEnd: null.
  *   model     the last assistant message's `model` (a `<synthetic>` one, which Claude Code writes for an interrupted
  *             turn, is not a model), or null. branch: the last `gitBranch` of the transcript; left out when none.
  *   inTokens, outTokens, cacheRead, cacheWrite   the sums of the assistant messages' usage: input_tokens,
@@ -83,7 +83,7 @@ import { fileURLToPath } from 'node:url'
 const MIB = 1024 * 1024
 const LIMITS = Object.freeze({ input: MIB, inputMs: 5000, transcript: 512 * MIB, line: 64 * MIB })
 const MAX_TEXT = 200
-const STAGES = ['research', 'stories', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
+const STAGES = ['research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
 const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
 const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
@@ -264,7 +264,7 @@ function stageOf(agentType, brief) {
       break
     }
   }
-  if (agentType === 'sl-reviewer' && fromBrief === 'security-review') return fromBrief
+  if (agentType === 'sl-reviewer' && (fromBrief === 'security-review' || fromBrief === 'design-attack')) return fromBrief
   return TYPE_STAGE.get(agentType) ?? fromBrief
 }
 
