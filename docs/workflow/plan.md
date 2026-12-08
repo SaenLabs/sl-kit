@@ -33,8 +33,9 @@ the owner sees it with the stories and the batch plan, as the one plan answer (�
 
 The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each
 story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
-approval gate") covers the brief, the stories and the batch plan together. A change to the brief's goal, scope or spec
-after that answer comes back to the owner before any story changes.
+approval gate") covers the brief, the stories and the batch plan together. A change after that answer that drops or
+shrinks what the brief promised comes back to the owner before any story changes; any other change is the
+coordinator's recorded ruling.
 
 A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and
 what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before
@@ -103,16 +104,22 @@ page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories
 The other asks follow in the order of "Approvals" below. The plan approval covers every batch in that plan, including
 each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
 Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same
-session unless it has grown long ("Sessions"); it never stops and waits idle for the owner. It asks again only when:
+session unless it has grown long ("Sessions"); it never stops and waits idle for the owner. Once "Ready to implement?"
+is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything
+more. Every other decision is its own researched, recommended ruling, recorded in `BATCHES.md` or `STATUS.md` and
+listed in the report.
 
-- the approved brief's goal or scope has to change, or a change to its mockups or spec changes a Done When;
-- a story's Goal or Done When has to change;
-- a new external service, paid dependency or owner step appears;
-- a security or privacy trade-off is needed;
-- a failure survives two fix attempts;
-- a story is added to the plan. After a design attack, a change to a Done When or the Goal comes back to the owner
-  (the first item); any other design change is the coordinator's ruling, recorded in the story;
-- the retro's rows are ready (§ 3): the owner approves each row before the PR opens.
+- Stop and ask only for something urgent or critical:
+  - a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);
+  - a security or privacy trade-off that lowers protection;
+  - a change that drops or shrinks what the approved brief promised (a Done When removed or weakened).
+- Rule and record instead of asking:
+  - a story added to carry out an approved ruling;
+  - a Done When clarified or made stricter;
+  - design changes after a design attack;
+  - a failure that survives two fixes. Escalate the model, then try a different approach. Ask only if it still
+    blocks the epic.
+- The retro's rows (§ 3) do not block the PR: they go in the report and the PR, for the owner to approve after.
 
 ### Approvals
 
@@ -157,5 +164,5 @@ branch, a builder's start, and a code commit on a story branch or the epic's int
 needs `Plan approved` only (`docs/workflow/bug-path.md`). When one of its stories has screens, it needs `UI approved`
 too.
 
-A UI change after the plan approval re-opens it only when it changes a Done When. After the last answer, only the
-re-ask triggers of "The approval gate" ask again.
+A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
+only the stop-and-ask cases of "The approval gate" ask again.

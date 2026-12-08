@@ -97,7 +97,8 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   file the Fable find agent read. Then only the checks re-run:
   `node .saen/rerun.mjs` runs what failed and what the fixes touch, and the full chain runs when a fix touches a
   shared file or the commit is a release. Nothing else is re-reviewed or re-walked.
-- A check still failing after two fix attempts goes to the owner.
+- A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
+  if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 
 ### The retro
 
@@ -105,7 +106,8 @@ The coordinator reads every story's Issues and What Didn't Work, the review find
 where it keeps one, and any check that failed more than once. It writes `docs/epics/XX-epic-name/RETRO.md` from
 `docs/epics/_retro-template.md`: one row per repeat problem, each turned into the strongest fix available. In order of
 preference: a new automatic check, a skill change, a template or workflow change, one line in the product rules file;
-or accepted with a reason. The owner approves the rows. A fix that is not a kit file lands in the same PR; a fix to
+or accepted with a reason. The rows go in the report and the PR, and the owner approves them after; they do not
+block the PR. A fix that is not a kit file lands in the same PR; a fix to
 a kit file becomes a follow-up story in the kit's repo, because kit files are not edited in a repo. The PR does not
 open until every row has its action. When nothing repeated, the file holds the single line "No repeat problems
 found." Before the PR, the coordinator also fills the retro's `## Cost` table: one row per stage, with the model,
@@ -209,5 +211,6 @@ Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `Se
 it ends, and never fails the agent. The repo's committed `.claude/settings.json` is the place for them;
 `release-report.mjs check` also accepts `.claude/settings.local.json` or the user's `~/.claude/settings.json`. Before
 the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report:
-ready`: it fails until the report exists, every row has the owner's answer and every agent run has a token line, and the
-command guard refuses `gh pr create` from an epic branch meanwhile.
+ready`: it fails until the report exists, every row of the report has the owner's answer and every agent run has a
+token line (the retro's rows are answered after the PR), and the command guard refuses `gh pr create` from an epic
+branch meanwhile.

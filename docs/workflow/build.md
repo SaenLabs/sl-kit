@@ -98,7 +98,8 @@ tests and the story into the integration branch before the build, so the check r
 Then the coordinator checks the coverage itself: every story-specific Done When item has a test that fails without
 it, or a line that says why no test can cover it. A gap goes back to the test writer once. Only then does the builder
 start. The builder never changes a frozen test. A builder that finds one wrong stops and reports it; the test writer
-fixes it, the coordinator records the new SHA-256, and a change to what a Done When item means goes to the owner.
+fixes it, the coordinator records the new SHA-256; a change that removes or weakens a Done When item goes to the owner,
+and one that clarifies it or makes it stricter is the coordinator's recorded ruling.
 
 ### Start the workers (step 2)
 

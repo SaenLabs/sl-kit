@@ -59,8 +59,14 @@ const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;
 const esc = (text) => text.replace(/[&<>"']/g, (c) => ESC[c])
 /** Control, zero-width and direction characters as visible escapes. */
 const visible = (text) => text.replace(HIDDEN, (c) => (c.charCodeAt(0) <= 0xff ? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`))
+/** `text` without the `ch` at its end (and start, when `both`); a loop, as /\n+$/ or / *$/ is quadratic on a long run. */
+const strip = (text, ch, both = false, start = 0, end = text.length) => {
+  while (end > start && text[end - 1] === ch) end--
+  while (both && start < end && text[start] === ch) start++
+  return text.slice(start, end)
+}
 /** A file's text, ready to parse: one kind of line break, no tabs, no hidden characters, no trailing line breaks. */
-const clean = (text) => visible(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')).replace(/\n+$/, '')
+const clean = (text) => strip(visible(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')), '\n')
 const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}\u2026` : text)
 const blank = (line) => /^\s*$/.test(line)
 const indentOf = (line) => line.length - line.trimStart().length
@@ -74,7 +80,7 @@ const kind = (path) => {
 // links: ctx is { epic, base (the folder of the file being rendered), pageDir }
 const hrefTo = (abs, pageDir) => relative(pageDir, abs).split(sep).map(encodeURIComponent).join('/') || '.'
 
-/** The href a link target becomes, or null when the target is not allowed. */
+/** The href a link target becomes, or null when the target is not allowed (out of the folder, or through a link). */
 function linkFor(target, ctx) {
   if (target.length > WINDOW || /[\x00-\x20\x7f\\]/.test(target)) return null
   if (/^https:\/\//i.test(target)) {
@@ -91,7 +97,7 @@ function linkFor(target, ctx) {
   const abs = resolve(ctx.base, path)
   const inside = relative(ctx.epic, abs)
   if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null
-  return hrefTo(abs, ctx.pageDir) + (fragment === '' ? '' : `#${fragment}`)
+  return inside.split(sep).some((_, k, steps) => kind(join(ctx.epic, ...steps.slice(0, k + 1))) === 'link') ? null : hrefTo(abs, ctx.pageDir) + (fragment === '' ? '' : `#${fragment}`)
 }
 
 const SPECIAL = /[\\`*[]/g
@@ -125,7 +131,7 @@ function inline(s, ctx, links = true) {
         i += n
       } else {
         const code = s.slice(i + n, end).replace(/\n/g, ' ')
-        out += `<code>${esc(/^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code)}</code>`
+        out += `<code>${esc(code.length > 2 && code[0] === ' ' && code.endsWith(' ') && /[^ ]/.test(code) ? code.slice(1, -1) : code)}</code>`
         i = end + n
       }
     } else if (s[i] === '*') {
@@ -154,9 +160,12 @@ function inline(s, ctx, links = true) {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})[^`]*$/
-const HEAD = /^ {0,3}(#{1,6}) +(\S.*?)(?: +#+)? *$/
 const ITEM = /^( *)([-*+]|\d{1,9}[.)]) +(\S.*)$/
-const RULE_ROW = /^ *\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/
+/** A heading line as [the marks, the title], or null: `opening` matches up to the title; closing #s and spaces go. */
+const headingOf = (line, opening = /^ {0,3}(#{1,6}) +(?=\S)/, m = opening.exec(line), title = m && strip(line, ' ').slice(m[0].length), bare = m && strip(title, '#')) =>
+  m === null ? null : [m[1], bare.endsWith(' ') ? strip(bare, ' ') : title]
+/** A table's rule row: cells of dashes, each with an optional colon at either end, split by `|`. */
+const isRule = (line, row = strip(line, ' ', true)) => row.slice(row.startsWith('|') ? 1 : 0, row.length > 1 && row.endsWith('|') ? -1 : undefined).split('|').every((cell) => /^:?-+:?$/.test(strip(cell, ' ', true)))
 const closes = (line, open) => {
   const t = line.trim()
   return /^ {0,3}\S/.test(line) && t.length >= open.length && t === open[0].repeat(t.length)
@@ -168,9 +177,9 @@ function cells(row) {
   if (parts.length > 1 && blank(parts.at(-1))) parts.pop()
   return parts.map((c) => c.replace(/\u0000/g, '|').trim())
 }
-const isTable = (ls, i) => ls[i].includes('|') && i + 1 < ls.length && ls[i + 1].includes('-') && RULE_ROW.test(ls[i + 1]) && cells(ls[i]).length === cells(ls[i + 1]).length
+const isTable = (ls, i) => ls[i].includes('|') && i + 1 < ls.length && ls[i + 1].includes('-') && isRule(ls[i + 1]) && cells(ls[i]).length === cells(ls[i + 1]).length
 const isItem = (line) => ITEM.test(line) && ITEM.exec(line)[1].length < 4
-const startsBlock = (ls, i) => blank(ls[i]) || FENCE.test(ls[i]) || HEAD.test(ls[i]) || isItem(ls[i]) || isTable(ls, i)
+const startsBlock = (ls, i) => blank(ls[i]) || FENCE.test(ls[i]) || headingOf(ls[i]) || isItem(ls[i]) || isTable(ls, i)
 
 /** The list that starts at line `start` and the index of the first line after it. Items nest by indent. */
 function list(ls, start, ctx) {
@@ -196,7 +205,7 @@ function list(ls, start, ctx) {
         const [html, next] = list(ls, j, ctx)
         parts.push({ html })
         i = next
-      } else if (ITEM.test(line) || HEAD.test(line) || FENCE.test(line) || isTable(ls, j) || (j > i && !deep)) {
+      } else if (ITEM.test(line) || headingOf(line) || FENCE.test(line) || isTable(ls, j) || (j > i && !deep)) {
         i = j
         break
       } else {
@@ -226,9 +235,9 @@ function blocks(src, shift, ctx) {
       for (i++; i < ls.length && !closes(ls[i], m[1]); i++) body.push(ls[i])
       i++
       out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`)
-    } else if ((m = HEAD.exec(line))) {
-      const level = Math.min(6, m[1].length + shift)
-      out.push(`<h${level}>${inline(m[2], ctx)}</h${level}>`)
+    } else if ((m = headingOf(line))) {
+      const level = Math.min(6, m[0].length + shift)
+      out.push(`<h${level}>${inline(m[1], ctx)}</h${level}>`)
       i++
     } else if (isTable(ls, i)) {
       const head = cells(line)
@@ -258,13 +267,13 @@ function sections(text) {
     if (open !== null) {
       if (closes(line, open)) open = null
     } else if ((m = FENCE.exec(line))) open = m[1]
-    else if ((m = /^## +(\S.*?)(?: +#+)? *$/.exec(line))) {
+    else if ((m = headingOf(line, /^## +(?=\S)/))) {
       out.push({ title: m[1], lines: [] })
       continue
     }
     out.at(-1).lines.push(line)
   }
-  return out.map((s) => ({ title: s.title, body: s.lines.join('\n').replace(/^\n+|\n+$/g, '') }))
+  return out.map((s) => ({ title: s.title, body: strip(s.lines.join('\n'), '\n', true) }))
 }
 
 /** The text's first line as a `# ` title, when it is one: { title, rest }. */
@@ -272,7 +281,7 @@ function takeTitle(text) {
   const ls = text.split('\n')
   let i = 0
   while (i < ls.length && blank(ls[i])) i++
-  const m = /^# +(\S.*?)(?: +#+)? *$/.exec(ls[i] ?? '')
+  const m = headingOf(ls[i] ?? '', /^# +(?=\S)/)
   return m === null ? { title: null, rest: text } : { title: m[1], rest: ls.slice(i + 1).join('\n') }
 }
 

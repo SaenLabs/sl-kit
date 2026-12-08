@@ -24,7 +24,8 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
   re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
   regression test with its failing and passing runs.
 - A Sonnet-built story with a High or Medium from the PR's reviews is fixed on Opus (see "The model follows the
-  risk"). A failure that survives two fix attempts goes to the owner, as § 1 says.
+  risk"). A failure that survives two fix attempts escalates the model, then tries a different approach, and goes to
+  the owner only if it still blocks the epic, as § 1 says.
 
 | The bug | What is written | The owner's answer |
 |---|---|---|
@@ -49,7 +50,8 @@ the merge base's copies of `fix-lane-check.mjs` and `opt-in.mjs` together from a
 as the working folder (`git show <merge base>:.saen/<name>` into that folder; if the merge base has no copy of
 either script, the lane is off: stop and write the story), and judges the risk itself, and the changed screens are
 walked (none: the PR says so). Findings are fixed once, and only the checks, this script included, run again; a
-failure that survives two fix attempts goes to the owner. If the fix turns out to be risky, or needs a sixth file,
+failure that survives two fix attempts escalates the model, then tries a different approach, and goes to the owner
+only if it still blocks. If the fix turns out to be risky, or needs a sixth file,
 stop and write the story. No fix needs its own approval; only the owner merges.
 
 A fix that changes a screen also follows "UI and flow first" (§ 1). Where `optIn.fixLane` is on, a fix-lane fix that

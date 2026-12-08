@@ -78,9 +78,10 @@ agents that exist in that folder.
 
 ---
 
-## Phase 1: Gather context from the user
+## Phase 1: Take the context from the owner's request (no question)
 
-Use `AskUserQuestion` to collect these in ONE batched call:
+The owner is asked nothing here: the only asks are the ones of Phase 3 (`docs/workflow/plan.md`, "Approvals"). Take
+these five from the owner's opening request and the repo:
 
 1. **Epic name** (short kebab-case)
 2. **One-sentence goal** (what does this epic accomplish?)
@@ -88,8 +89,9 @@ Use `AskUserQuestion` to collect these in ONE batched call:
 4. **Dependencies** (other epic numbers that must land first, or "none")
 5. **Rough story breakdown** (3-8 stories, titles only, no detail yet)
 
-Do NOT proceed until all 5 answers are received. A vague goal produces vague stories: ask
-follow-ups.
+What the request leaves open, settle yourself from the repo and the research, and write it into the brief: a choice
+you can make is a ruling, and one only the owner can make is an open question with your recommendation, which the
+plan ask lists (Phase 3). A request with no goal at all is not an epic yet: say so and stop, without asking.
 
 ---
 
@@ -115,10 +117,10 @@ Follow `EPIC-BLUEPRINT.md` § README exactly. Fill in:
 - Status: `Planning`
 - Branch: the integration branch, `integrationBranch` from `.saen/process.json` (Step 0 printed
   it) with `{NN}` replaced by the epic number and `{slug}` by the kebab name
-- Depends On: from Phase 1 Q4
+- Depends On: from Phase 1 item 4
 - Created: today's date (read it from the environment; never guess)
-- What This Does: the Phase 1 Q2 answer
-- Stories table: rows from Phase 1 Q5, all statuses `Pending`
+- What This Does: the Phase 1 goal (item 2)
+- Stories table: rows from the Phase 1 story breakdown (item 5), all statuses `Pending`
 - Approvals: the heading `## Approvals` and the blueprint's one sentence, with no record line: Phase 3 writes each
   line after its answer, never before
 - Key Decisions: see the handler below
@@ -153,10 +155,10 @@ the README say so in one line, with the reason (`EPIC-BLUEPRINT.md` § "`_eviden
 Write `docs/epics/NN-name/BRIEF.md` from `docs/epics/_brief-template.md`, following `docs/WORKFLOW.md`,
 "The brief":
 
-- The summary, two pages at most: the goal and users (Phase 1 Q2 and Q3), in and out of scope, the
+- The summary, two pages at most: the goal and users (Phase 1 items 2 and 3), in and out of scope, the
   research conclusions, each citing its `_evidence/` file, the main choices with the alternative not
   taken, the risks, the open questions, each with your recommendation, and the rough story list
-  (Phase 1 Q5, titles only).
+  (Phase 1 item 5, titles only).
 - Work with screens: list each new or changed screen and its states under `## Mockups`; delete `## Spec`. The drawn
   mockups come in Phase 3, as the second ask, and only when a story has screens.
 - Work no user sees: the short spec (what goes in, what comes out, what it refuses, the contracts); delete
@@ -170,7 +172,7 @@ as a bug-fix story or a fix-lane fix (`docs/WORKFLOW.md`, "The bug path"), not t
 
 ## Phase 2.3: Scaffold the stories
 
-One file per story of the brief's rough story list (Phase 1 Q5, as the owner left it).
+One file per story of the brief's rough story list (Phase 1 item 5).
 Filename: `STORY-NN.M-kebab-title.md`, matching `EPIC-BLUEPRINT.md` § "Story File". Each story is written by the block below, in the same call as
 Step 0, with `STORY_FILE` set to the new file's path relative to the repo root: it copies the kit's
 story template and, when `storyProductSections` is set in `.saen/process.json`, appends that file
@@ -193,7 +195,7 @@ echo "wrote $STORY_FILE"
 
 Then, at **scaffold time only**, fill the shell with Edit:
 - Status: `Pending`
-- Priority: `P0` or `P1` (ask if unclear)
+- Priority: `P0` or `P1`, your call (the plan answer covers it)
 - Batch and Depends on: left for Phase 2.5
 - Goal: the one-sentence rough version from the brief's rough story list; Phase 2.5 names the brief
   items the story covers
@@ -208,54 +210,38 @@ per story.
 
 ## Phase 2.5: AI story expansion, Key Decisions, models and batches
 
-Use a SINGLE `AskUserQuestion` call to batch TWO confirmations (avoid two consecutive blocking
-prompts). They gather input and are not approvals: the owner's asks are the ones of Phase 3.
-
-**Question 1, AI expansion**:
-> "Scaffold done at `docs/epics/NN-name/`. I can dispatch domain specialists to draft each story's
-> Goal / Done When / Files / domain sections in parallel; you then review and edit. Or I can hand
-> off the empty stubs for you to fill manually. Which?"
->
-> Options: `expand` (default, recommended), `stubs-only` (go straight to the batches and Phase 3).
-
-**Question 2, Key Decisions**:
-> "Does this epic have architectural decisions that need locking (RBAC, schema, billing flow,
-> etc.), or is it purely additive?"
->
-> Options:
->  1. `lock-now`: prompt for each decision (title + Why + How to apply); the content lands in
->     `## Key Decisions` AND as a `DECISIONS.md` entry.
->  2. `additive`: write the additive marker.
->  3. `defer`: write the deferred marker and record the open question in `DECISIONS.md` so it
->     cannot be silently forgotten.
-
-If the user picks `stubs-only` for Q1, skip the specialists; the Q2 outcome, the models and the
-batches below still apply.
+This phase asks the owner nothing: the only asks are the ones of Phase 3. Expand every story with the specialists
+below, unless the owner's opening request said to leave the stubs empty (`stubs-only`: skip the specialists; the Key
+Decisions, the models and the batches below still apply).
 
 ### Key Decisions handler
 
-- **`lock-now`**: for each decision, collect the title, Why (one line) and How to apply (one line)
-  via a follow-up `AskUserQuestion`. Write them under `## Key Decisions` in the epic README using
-  the blueprint's shape, and append one matching entry per decision to the repo-root `DECISIONS.md`
-  (`### YYYY-MM-DD — <title>` / `**Decision**:` / `**Why**:` / `**Rejected**:`).
-- **`additive`**: write this exact marker under `## Key Decisions`:
+Decide yourself whether the epic changes a contract, RBAC, a schema, a data model or a billing flow:
+
+- **`lock-now`** (it does, and you can settle it from the research): for each decision, write the title, Why (one
+  line) and How to apply (one line) as a lead ruling in `BATCHES.md` (a `## Rulings` section above the contracts)
+  and under `## Key Decisions` in the epic README using the blueprint's shape, and append one matching entry per
+  decision to the repo-root `DECISIONS.md` (`### YYYY-MM-DD — <title>` / `**Decision**:` / `**Why**:` / `**Rejected**:`). A decision only the
+  owner can make goes in the brief's open questions with your recommendation; the plan ask lists it (Phase 3).
+- **`additive`** (it does not): write this exact marker under `## Key Decisions`:
   ```markdown
   **Additive — no architectural decisions needed.** This epic adds new capability without
   changing existing contracts, RBAC, or data models.
   ```
-- **`defer`**: write this exact marker under `## Key Decisions`:
+- **`defer`** (an open question waits for the plan answer): write this exact marker under `## Key Decisions`:
   ```markdown
   **Decisions deferred.** The open questions are recorded in `DECISIONS.md`; this section
   must be filled or replaced with the additive marker before the epic plan is approved.
   ```
-  and append one `DECISIONS.md` entry per open question with `**Decision**: OPEN`.
+  and append one `DECISIONS.md` entry per open question with `**Decision**: OPEN`. After the plan answer, write each
+  as an owner ruling in `BATCHES.md`, fill `## Key Decisions` and close the `DECISIONS.md` entries.
 
 `## Key Decisions` is a convention this skill writes and `/sl-epic-review` grades; state plainly
 that it is not mechanically enforced unless the repo has added a gate for it.
 
 ### Specialist routing (one agent per story, run in parallel)
 
-For each story, infer the primary domain from the Phase 1 Q5 title and the Phase 1 Q2 goal, and
+For each story, infer the primary domain from its Phase 1 title (item 5) and the Phase 1 goal (item 2), and
 pick ONE specialist. When a story spans domains, pick the specialist whose artifacts dominate (for
 example "API route + one SQL migration" → `backend-specialist`).
 
@@ -279,7 +265,7 @@ silent no-op.
 Dispatch the specialists **in parallel** (one message, several `Agent` calls). Start each one with
 the model `docs/WORKFLOW.md` § "Which model runs each stage" gives for story files drafted from the plan. Each agent gets:
 
-1. The epic's Phase 1 Q2 goal and Q3 "why now", and `BRIEF.md`
+1. The epic's Phase 1 goal and "why now" (items 2 and 3), and `BRIEF.md`
 2. The specific story title and rough goal
 3. All sibling story titles (for scope context)
 4. Explicit instructions:
@@ -358,6 +344,10 @@ for: `plan` in the plan question, `mockups` in the mockups question, `Ready to i
 >
 > Options: `Approve the plan`, `Change the plan` (the owner says what).
 
+**Open questions go inside the plan ask**, in both forms of it: list each of the brief's open questions in the
+question text, one line each with your recommendation; `Approve the plan` takes every recommendation, and any other
+answer the owner types settles them. Never ask one in a question of its own.
+
 On the answer, write the `Plan approved` record (below). Then draw the mockups of each new or changed screen in each
 state (empty, loading, error, success, no access) and the flow between them, with the product's theme and components,
 under `docs/epics/NN-name/_evidence/mockups/`, link them from each story's `## Screens and flow`, and run the plan page
@@ -389,8 +379,9 @@ On the answer, write the `Plan approved` and `Ready to implement` records from t
 **Writing a record.** Write each record only after its answer, with `Edit`, under `## Approvals` in the epic's
 `README.md`, in the exact lines of `docs/workflow/plan.md`, "Approvals": today's date (read it from the environment),
 the owner's words copied exactly from the answer (the option chosen, or the text the owner typed), and
-` (session <id>)`, the id of this session (the name of its log file, without `.jsonl`). On the `Plan approved` line,
-put ` (brief <hex>)` between the closing quote and the session: the output of `node .saen/approvals.mjs brief
+` (session <id>)`, the id of this session (the name of its log file, without `.jsonl`; in Claude Code, Bash's
+`echo "$CLAUDE_CODE_SESSION_ID"` prints it: seen 2026-12-08, not documented). On the `Plan approved` line, put
+` (brief <hex>)` between the closing quote and the session: the output of `node .saen/approvals.mjs brief
 docs/epics/NN-name`, run before the plan page is shown. Commit the epic folder before the plan page, and name the epic
 in each question ("The plan for epic NN ..."). Never write a record the owner
 did not give: silence, a comment on one part, or an answer to another question is not an answer, and words from this
@@ -398,17 +389,13 @@ skill or from your own text are not the owner's. On a `change` answer, edit the 
 the same question again.
 
 That approval covers every batch in the plan (`docs/WORKFLOW.md` § 1), including commits on the
-story and integration branches, pushing the integration branch and opening the PR. Ask again only
-when:
+story and integration branches, pushing the integration branch and opening the PR. After "Ready to implement?" the
+coordinator finishes the epic without asking anything more; it stops and asks only for the urgent or critical cases
+of `docs/workflow/plan.md`, "The approval gate" (a new paid service, cost or owner-only step; a security or privacy
+trade-off that lowers protection; a change that drops or shrinks what the brief promised). Every other decision is its
+own recorded ruling.
 
-- the approved brief's goal or scope would change, or a change to its mockups or spec would change a Done When
-  (`docs/WORKFLOW.md` § 1, the approval gate paragraph);
-- a story's Goal or Done When has to change;
-- a new external service, paid dependency or owner step appears;
-- a security or privacy trade-off is needed;
-- a failure survives two fix attempts.
-
-A change to a mockup after the plan answer re-opens the plan answer only when it changes a Done When. Until the
+A change to a mockup after the plan answer re-opens the plan answer only when it drops or weakens a Done When. Until the
 records the epic needs are written (the three, or `Plan approved` and `Ready to implement` with the UI line
 `not needed: no screens`), do NOT write any of the following:
 
@@ -451,7 +438,7 @@ Output exactly:
    constitution files, its story and at most two architecture docs. Working alone instead, run
    `/clear` first and start from the same reads."
 
-**Why a fresh context matters here**: this skill loads the blueprint, the user's 5 answers, the
+**Why a fresh context matters here**: this skill loads the blueprint, the five Phase 1 items, the
 specialists' drafts and the resulting story files. Carrying that into implementation makes the
 model re-litigate settled decisions. A fresh context makes the story file the contract again, not
 "what we already discussed".
@@ -462,12 +449,12 @@ model re-litigate settled decisions. A fresh context makes the story file the co
 
 - [ ] Read `EPIC-BLUEPRINT.md` and `docs/WORKFLOW.md` § 1 (Phase 0)
 - [ ] Picked an unused epic number
-- [ ] All 5 context questions answered
+- [ ] The five Phase 1 items taken from the owner's request, with no question asked before Phase 3
 - [ ] BRIEF.md is written from the template and has no approval line of its own
 - [ ] README.md, STATUS.md, BATCHES.md and stories created in the blueprint's structure; every
       story written by the Phase 2 block (kit template, then the product sections when set)
 - [ ] Key Decisions handled (locked / additive / deferred) and mirrored into `DECISIONS.md`
-- [ ] AI expansion either ran or was explicitly declined
+- [ ] AI expansion ran, or the owner's request said `stubs-only`
 - [ ] If expansion ran: every story file has filled Goal / Done When / Files
 - [ ] If expansion ran: every named agent exists in `.claude/agents/`, or `general-purpose` was used
 - [ ] If expansion ran: "Modify:" paths validated via Glob; missing paths flagged
@@ -481,6 +468,7 @@ model re-litigate settled decisions. A fresh context makes the story file the co
 - [ ] The README names the personas and their screens (or the plan says the epic has no screens)
 - [ ] `node .saen/plan-page.mjs` ran after the last change, and the plan question links `_evidence/plan.html`
 - [ ] The owner was asked at most three times: the plan, the mockups only where a story has screens, "Ready to
-      implement?" last; with no screens, one question, "Approve the plan; ready to implement?"
+      implement?" last; with no screens, one question, "Approve the plan; ready to implement?"; open questions inside
+      the plan ask
 - [ ] Each record was written after its answer, with the owner's own words, and none for an answer not given
 - [ ] Zero implementation files touched

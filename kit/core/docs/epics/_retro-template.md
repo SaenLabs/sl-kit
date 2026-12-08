@@ -19,8 +19,8 @@ bypasses, if any.
   the repo only through the form `kit-feedback.mjs send` opens, where `kitFeedback` is `form`.
 - `accepted`: no change, with the reason (a one-off, or not worth a rule).
 
-The owner approves each row before the PR opens: the owner writes `approve` or `refuse` in its Answer cell, and
-`node .saen/release-report.mjs check` fails on an empty Answer cell.
+The rows do not block the PR: they go in the report and the PR, and the owner approves each row after it, writing
+`approve` or `refuse` in its Answer cell.
 
 | Lesson | Source | Action | Where / why | Answer |
 |--------|--------|--------|-------------|--------|

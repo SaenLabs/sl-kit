@@ -21,7 +21,8 @@ When working on any epic story you must:
 3. **Show the epic plan and wait**: the brief, the stories and `BATCHES.md`, as one plan page. The owner is asked at
    most three times, never once per story: the plan, the mockups where a story has screens, then "Ready to
    implement?"; each answer is recorded under `## Approvals` (`docs/workflow/plan.md`, "Approvals"). That approval
-   covers every batch in the plan (`docs/WORKFLOW.md` § 1 lists when to ask again).
+   covers every batch in the plan; after it, stop and ask only for the urgent or critical cases of
+   `docs/workflow/plan.md`, "The approval gate", and rule and record the rest.
 4. **Only then implement**, batch by batch: parallel workers in their own worktrees, merged into the epic's
    integration branch, then the slim batch gate; the lean final gate runs once, before the PR, and the full run once
    per release. See `docs/WORKFLOW.md` §§ 2 to 4.

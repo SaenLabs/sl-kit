@@ -66,8 +66,9 @@ tempted to "just make this small fix" without writing a story first.
   first.
 - "I'll write the story afterward." No. The story is the spec, not the receipt.
 - Plan approval ≠ implementation approval. The approval unit is the **epic plan** (the stories plus
-  `BATCHES.md`): once it is written, ask the owner once and **wait**. That approval covers every batch in the plan;
-  ask again only on the triggers listed in `docs/WORKFLOW.md` § 1.
+  `BATCHES.md`): once it is written, ask the owner (at most three asks, `docs/workflow/plan.md`, "Approvals") and
+  **wait**. That approval covers every batch in the plan; after "Ready to implement?", stop and ask only for the urgent
+  or critical cases of `docs/workflow/plan.md`, "The approval gate"; every other decision is a recorded ruling.
 
 ---
 
