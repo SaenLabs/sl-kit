@@ -317,6 +317,18 @@ describe('DW-4 sweep', () => {
     expect(pool(w).stacks[1]).toMatchObject({ n: 2, state: 'free' })
     expect(await stacks.take(b, w.settings(), w.system)).toEqual({ stack: 2 })
   })
+  it('R49: the sweep\'s stackUp for a waiting run gets SAEN_LEASE=<that waiter\'s id> beside SAEN_STACK_ID; the stack stays free for it', async () => {
+    const w = world({ available: 100 })
+    const holder = lease(w)
+    await stacks.take(holder, w.settings(), w.system) // the repo's pool, stack 1 busy
+    const waiter = lease(w, { kind: 'wait', worktree: w.other })
+    const acts = await stacks.sweep(w.settings(), w.system)
+    expect(acts).toEqual([{ stack: 2, repo: 'acme/site', act: 'start', why: expect.stringContaining('waits') }])
+    expect(w.calls).toHaveLength(2)
+    expect(w.calls[1]).toMatchObject({ text: 'scripts/stack.sh up 2', cwd: w.other })
+    expect(w.calls[1].env).toMatchObject({ SAEN_LEASE: waiter.id, SAEN_STACK_ID: '2', SAEN_STACK_LEAN: '1', PATH: '/usr/bin' })
+    expect(pool(w).stacks[1]).toMatchObject({ n: 2, state: 'free' })
+  })
   it('no waiter, or a free stack already: no start', async () => {
     const w = world({ available: 100 })
     const a = lease(w)

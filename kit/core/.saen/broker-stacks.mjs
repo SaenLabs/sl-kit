@@ -38,7 +38,8 @@
 //                       listed worktree of the repo; a free stack idle for broker.stacks.idleStopMin (20) minutes is
 //                       stopped, the longest idle first, keeping broker.stacks.min (0); then, when a run waits for
 //                       `stack` (a leases/<id>.wait entry naming it and the repo) and the repo has no free stack but
-//                       room for one more, it starts one stack, free for that run, `stack-start` logged. At most one
+//                       room for one more, it starts one stack, free for that run (stackUp with that run's id as
+//                       SAEN_LEASE, R49), `stack-start` logged. At most one
 //                       start a sweep. A pool's commands and broker.stacks are those of its repo's last take; settings
 //                       fills what a pool lacks. A stackDown that fails leaves the stack `stop failed`: tried once at
 //                       each later sweep, never in a loop
@@ -240,11 +241,12 @@ async function command(name, pool, n, cwd, extra, system) {
 }
 const upEnv = (pool, lease) => ({ ...(isText(lease) ? { SAEN_LEASE: lease } : {}), ...(pool.limits.lean === false ? {} : { SAEN_STACK_LEAN: '1' }) })
 
-/** Runs stackUp for stack n (its slot is taken already): the code, and the pool's sizes updated after exit 0. */
-async function startOne(where, file, repo, n, cwd, lease, system) {
+/** Runs stackUp for stack n (its slot is taken already): the code, and the pool's sizes updated after exit 0. lease:
+ * the taker (the stack is busy for it); without one it is free, and `forLease` (the waiter it starts for) is its SAEN_LEASE. */
+async function startOne(where, file, repo, n, cwd, lease, system, forLease = lease) {
   const before = availableGb(system)
   const pool = readPool(where, file, repo)
-  const code = await command('stackUp', pool, n, cwd, upEnv(pool, lease), system)
+  const code = await command('stackUp', pool, n, cwd, upEnv(pool, forLease), system)
   const drop = Math.max(LEAST_SIZE_GB, tenth(before - availableGb(system)))
   await locked(where, file, repo, system, (now) => {
     const at = now.stacks.findIndex((stack) => stack.n === n && stack.state === 'starting')
@@ -426,7 +428,7 @@ async function sweepPool(where, file, settings, live, started, system) {
   })
   if (got.start === undefined) return actions
   started.done = true
-  const code = await startOne(where, file, repo, got.start, first.worktree, undefined, system)
+  const code = await startOne(where, file, repo, got.start, first.worktree, undefined, system, first.id) // R49: its SAEN_LEASE
   const reason = `${first.class} '${safeText(String(first.what)).slice(0, 64)}' waits for a stack`
   if (code === 0) log(system, { type: 'stack-start', repo, lease: first.id, reason: `stack ${got.start}` })
   actions.push({ stack: got.start, repo, act: 'start', why: code === 0 ? reason : `${reason}; commands.stackUp exit ${code}` })
