@@ -9,6 +9,9 @@
 //
 //   node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...
 //                                 [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]
+//   node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]...
+//
+// THE CHECK (kit 1.8.0; see CHECK below) reads only and writes nothing: it says whether the epic PR may open.
 //
 // Exit codes: 0 the report is written; 1 the report is written but something could not be read (each item named on
 // stderr and in the report's "What could not be read"), or it is refused and nothing is written (a bad template, a
@@ -30,13 +33,27 @@
 //
 // WHAT IT READS, each read only:
 //   - each epic's docs/epics/<epic>/_evidence/agent-runs.jsonl (a regular file of at most 5 MiB, not a link, in a
-//     real _evidence folder): one JSON object a line with exactly the keys date (YYYY-MM-DD), story (XX.N or -),
-//     stage (research, stories, tests, build, merge, checks, walk, security-review, final-review, fix, fix-review,
-//     other), model (1 to 64 of a-z 0-9 . -, the first a letter or a digit), tokens (a whole number from 0, or
-//     null), minutes (a number from 0, or null), kind (agent, loop, run) and note (text or null). A line of any other
-//     shape, or longer than 64 KiB, is skipped and named by epic and line number; a blank line is passed over.
-//     `tokens: null` is "not reported" and never counted as 0. `note` is never printed. Every line's tokens count,
-//     whatever its kind;
+//     real _evidence folder). Two kinds of line (R18):
+//       a 1.7.0 line: one JSON object with exactly the keys date (YYYY-MM-DD), story (XX.N or -), stage (research,
+//       stories, design-attack, tests, build, merge, checks, walk, security-review, final-review, fix, fix-review,
+//       other), model (1 to 64 of a-z 0-9 . -, the first a letter or a digit), tokens (a whole number from 0, or
+//       null), minutes (a number from 0, or null), kind (agent, loop, run) and note (text or null);
+//       a hook line (agent-runs.mjs; it holds agentId): {time, agentId, agentType, stage, story?, branch?, model,
+//       inTokens, outTokens, cacheRead, cacheWrite, minutes}, read as {date: the date of time, story: story or -,
+//       stage: stage when a known stage, else other, model, tokens: inTokens + outTokens + cacheWrite, minutes,
+//       kind: agent, note: null}. cacheRead is never in a token total: it has its own table. A line with agentType
+//       `main` is the main session's: it counts in the main-session part, never in a stage.
+//     A line of any other shape, or longer than 64 KiB, is skipped and named by epic and line number; a blank line
+//     is passed over. `tokens: null` is "not reported" and never counted as 0. `note` is never printed. Every line's
+//     tokens count, whatever its kind;
+//   - the broker's event log, <state folder>/leases/events.jsonl and its rotated events.jsonl.1 (the state folder is
+//     SAEN_STATE_DIR, else ~/.saen-kit, as run-ledger.mjs has it; each a regular file of at most 16 MiB, not a link):
+//     the `grant` and `stop` events, each lease counted once, for the per-story table;
+//   - tokenWeights from HEAD's committed settings, for the cost-weighted table: per model and token type, tokens x
+//     the weight whose key is a part of the model name (the longest such key); a model with none shows `weights not
+//     set`, never 0; with tokenWeights {} the table says `weights not set` once (R33);
+//   - the previous report (the newest docs/releases/<v>.md below --version, by version order), for the per-story
+//     table's before figures;
 //   - each --session file, line by line. A line of type "assistant" with message.id, message.model and
 //     message.usage (input_tokens and output_tokens, whole numbers; cache_creation_input_tokens and
 //     cache_read_input_tokens, whole numbers or missing) is a message. One message is written on several lines, so
@@ -73,8 +90,8 @@
 //     only: nothing is run;
 //   - the template, docs/epics/_release-report-template.md: a regular file of at most 64 KiB, UTF-8, holding each
 //     placeholder ({{version}}, {{date}}, {{epics}}, {{tokens}}, {{main-session}}, {{loops}}, {{runs}}, {{ci}},
-//     {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}) exactly once and no other, and one line
-//     `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, and nothing is written.
+//     {{per-story}}, {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}) exactly once and no other, and
+//     one line `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, nothing written.
 //
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
@@ -103,9 +120,33 @@
 // durations, not billed minutes. It trusts the `git`, `node` and `gh` that PATH and the system give, gh's own login,
 // and every process of this user; the folders can change between the checks and the write.
 //
-// Importing this file runs nothing. It exports main and SYSTEM, for its tests; a test passes its own system to main.
+// CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
+// `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
+//   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
+//     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
+//   - a row of a table with an `Answer` column, in the report or the epic's RETRO.md, has an Answer that is empty,
+//     spaces or a dash: `row <n> has no owner answer`, `row <n> of docs/epics/<epic>/RETRO.md has no owner answer`
+//     (<n> counts the rows of those tables in the file, from 1);
+//   - the epic's token log has no line: `no token lines for <epic>`; a story file of the epic whose **Status** is Done
+//     has no `build` line naming it: `<x.y> has no build line`; no `agentType: main` line: `no main-session line for
+//     <epic>`; a 1.7.0 line has null tokens and a null note: `line <n> has no tokens and no note`;
+//   - no SubagentStop or no SessionEnd entry whose command runs .saen/agent-runs.mjs is in any of HEAD's committed
+//     .claude/settings.json, the repo's .claude/settings.local.json or the user's ~/.claude/settings.json (R53):
+//     `hook entry missing: <event> (not in <the three>); see node .saen/watchman.mjs hooks --print`. The ready line
+//     names the file that held them: `ready (hook entries in <file>)`, or `<event> in <file>` each;
+//   - `node .saen/model-check.mjs --epic <epic>`, run in the top folder when that file is there, exits other than 0:
+//     its own lines;
+//   - a row of the previous report (the newest below the version) whose Answer starts with approve names no story
+//     file (`STORY-<x>.<y>` in the row) that exists under docs/epics/*/stories/: `row <n> of <v> approved with no
+//     story`.
+// prGate(system) is the check the command guard runs before `gh pr create` (106.22): on a branch `feature/epic-<x>`,
+// the check of the epic folder `<x>` (or the one folder `<n>-*` of its number), without --version.
+//
+// Importing this file runs nothing. It exports main, prGate and SYSTEM, for its tests and the guard; a test passes its
+// own system to main.
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeSync } from 'node:fs'
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -117,6 +158,7 @@ const NAME = 'release-report'
 const USAGE = [
   'usage: node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...',
   '                                     [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]',
+  '       node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]...',
 ].join('\n')
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/
 const EPIC = /^\d{1,4}-[a-z0-9][a-z0-9.-]{0,79}$/
@@ -126,10 +168,14 @@ const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
 const STORY = /^(?:\d{1,4}\.\d{1,4}|-)$/
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 const KNOWN_ID = /^[A-Za-z0-9._-]{1,64}$/
-const STAGES = ['research', 'stories', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
+const STAGES = ['research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
 const KINDS = ['agent', 'loop', 'run']
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
-const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'known-failures', 'exceptions', 'unread', 'proposals']
+const HOOK_KEYS = ['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes']
+const HOOK_NEEDED = HOOK_KEYS.filter((key) => key !== 'story' && key !== 'branch')
+const FIGURES = { in: 'inTokens', out: 'outTokens', cacheRead: 'cacheRead', cacheWrite: 'cacheWrite' }
+const HOOK_EVENTS = ['SubagentStop', 'SessionEnd']
+const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures', 'exceptions', 'unread', 'proposals']
 const LIMITS_LINE = /^Limits: stage share (\d{1,3})%, loops (\d{1,4}), run minutes (\d{1,5})\.$/gm
 const FLOOR = ['lint', 'typecheck', 'secrets', 'deps']
 const TEMPLATE = ['docs', 'epics', '_release-report-template.md']
@@ -140,6 +186,11 @@ const MAX_SESSIONS = 20
 const MAX_BRANCHES = 20
 const MAX_LOG = 5 * 1024 * 1024
 const MAX_LOG_LINE = 64 * 1024
+const MAX_EVENTS = 16 * 1024 * 1024
+const MAX_STORY = 1024 * 1024
+const MAX_REPORT = 1024 * 1024
+const MAX_CHECK_LINES = 200
+const NODE_TIMEOUT_MS = 120_000
 const MAX_TEMPLATE = 64 * 1024
 const MAX_SESSION_LINE = 64 * 1024 * 1024
 const MAX_RECORD = 64 * 1024
@@ -162,6 +213,13 @@ const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-
 export const SYSTEM = Object.freeze({
   cwd: () => process.cwd(),
   now: () => Date.now(),
+  stateDir: () => process.env.SAEN_STATE_DIR,
+  home: () => homedir(),
+  /** Runs a kit script with this node, no shell: { code, stdout, stderr } (model-check.mjs, 106.22). */
+  runNode: (args, cwd) => {
+    const ran = spawnSync(process.execPath, args, { cwd, env: gitEnv({}), stdio: ['ignore', 'pipe', 'pipe'], shell: false, timeout: NODE_TIMEOUT_MS, maxBuffer: MAX_GIT_BYTES })
+    return { code: ran.error ? null : ran.status, stdout: ran.stdout ?? Buffer.alloc(0), stderr: ran.stderr ?? Buffer.alloc(0) }
+  },
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
   /** Runs gh from a list of arguments, no shell: { missing, code, stdout, stderr }. */
@@ -416,6 +474,7 @@ function logEntry(bytes) {
     return 'not UTF-8 JSON'
   }
   if (!isObject(value)) return 'not a JSON object'
+  if (Object.hasOwn(value, 'agentId')) return hookEntry(value)
   const keys = Object.keys(value)
   if (keys.length !== LOG_KEYS.length || !LOG_KEYS.every((key) => Object.hasOwn(value, key))) return `not exactly the keys ${LOG_KEYS.join(', ')}`
   if (!isDate(value.date)) return 'date is not a real YYYY-MM-DD date'
@@ -426,7 +485,33 @@ function logEntry(bytes) {
   if (value.minutes !== null && !(typeof value.minutes === 'number' && Number.isFinite(value.minutes) && value.minutes >= 0)) return 'minutes is not a number from 0, or null'
   if (!KINDS.includes(value.kind)) return 'kind is not agent, loop or run'
   if (value.note !== null && typeof value.note !== 'string') return 'note is not text or null'
-  return { stage: value.stage, model: value.model, tokens: value.tokens, minutes: value.minutes, kind: value.kind, date: value.date, story: value.story }
+  const entry = { stage: value.stage, model: value.model, tokens: value.tokens, minutes: value.minutes, kind: value.kind, date: value.date, story: value.story }
+  return { ...entry, hook: false, main: false, noteSet: value.note !== null, cacheRead: null, figures: null }
+}
+
+/** A hook line's entry (agent-runs.mjs, R18), or the reason it is not one. */
+function hookEntry(value) {
+  const keys = Object.keys(value)
+  if (!HOOK_NEEDED.every((key) => Object.hasOwn(value, key)) || !keys.every((key) => HOOK_KEYS.includes(key))) {
+    return `a hook line holds exactly the keys ${HOOK_NEEDED.join(', ')}, and story and branch or not`
+  }
+  if (typeof value.agentId !== 'string' || typeof value.agentType !== 'string') return 'agentId or agentType is not text'
+  const date = typeof value.time === 'string' ? value.time.slice(0, 10) : ''
+  if (!isDate(date) || Number.isNaN(Date.parse(value.time))) return 'time is not an ISO time'
+  if (value.story !== undefined && (typeof value.story !== 'string' || !STORY.test(value.story) || value.story === '-')) return 'story is not XX.N'
+  if (value.stage !== null && typeof value.stage !== 'string') return 'stage is not text or null'
+  if (typeof value.model !== 'string' || !MODEL.test(value.model)) return 'model is not 1 to 64 of a-z 0-9 . -'
+  const figures = {}
+  for (const [type, key] of Object.entries(FIGURES)) {
+    if (!isCount(value[key])) return `${key} is not a whole number from 0`
+    figures[type] = value[key]
+  }
+  if (value.minutes !== null && !(typeof value.minutes === 'number' && Number.isFinite(value.minutes) && value.minutes >= 0)) return 'minutes is not a number from 0, or null'
+  const tokens = figures.in + figures.out + figures.cacheWrite // never the cache reads
+  if (!Number.isSafeInteger(tokens)) return 'the tokens are too large'
+  const stage = STAGES.includes(value.stage) ? value.stage : 'other'
+  const entry = { stage, model: value.model, tokens, minutes: value.minutes, kind: 'agent', date, story: value.story ?? '-' }
+  return { ...entry, hook: true, main: value.agentType === 'main', noteSet: false, cacheRead: figures.cacheRead, figures }
 }
 
 /** Every epic's log lines: [{ epic, line, ...entry }]. Each line or file that cannot be read is named in `unread`. */
@@ -544,8 +629,81 @@ function tokensPart(entries, epics) {
     table(['Model', 'Lines', 'Tokens', 'Not reported', 'Share'], modelRows),
     '',
     `Release total: **${total.tokens}** tokens reported on ${plural(total.reported, 'line')}; ${plural(total.notReported, 'line')} not reported (left out of the sums).`,
+    ...cacheReads(entries),
   ].join('\n')
   return { text, total, byStage }
+}
+
+/** The cache reads of the hook lines, by stage and model: their own table, never in a token total (R18). */
+function cacheReads(entries) {
+  const reads = new Map()
+  for (const entry of entries.filter((one) => one.hook)) reads.set(`${entry.stage}\0${entry.model}`, (reads.get(`${entry.stage}\0${entry.model}`) ?? 0) + entry.cacheRead)
+  if (reads.size === 0) return []
+  const rows = [...reads.keys()]
+    .map((key) => key.split('\0'))
+    .sort((a, b) => stageOrder(a[0], b[0]) || a[1].localeCompare(b[1]))
+    .map(([stage, model]) => [stage, model, reads.get(`${stage}\0${model}`)])
+  return ['', '#### Cache reads, by stage and model (hook lines; never in a token total)', '', table(['Stage', 'Model', 'Cache read'], rows)]
+}
+
+const round2 = (value) => String(Math.round(value * 100) / 100)
+
+/** The cost-weighted table (R33): per model and token type, tokens x the weight of the longest model name part. */
+function costPart(entries, weights) {
+  const head = '#### Cost-weighted, by model and token type'
+  const hooks = entries.filter((entry) => entry.hook)
+  const older = entries.some((entry) => !entry.hook) ? ['', 'The 1.7.0 lines carry one token figure with no type: they are left out of this table.'] : []
+  if (hooks.length === 0) return [head, '', 'No hook line in the logs: no token type to weigh.', ...older].join('\n')
+  const byModel = new Map()
+  for (const entry of hooks) {
+    const sums = byModel.get(entry.model) ?? { in: 0, out: 0, cacheRead: 0, cacheWrite: 0 }
+    for (const type of Object.keys(FIGURES)) sums[type] += entry.figures[type]
+    byModel.set(entry.model, sums)
+  }
+  const parts = Object.keys(weights)
+  const rows = []
+  for (const model of [...byModel.keys()].sort()) {
+    const part = parts.filter((name) => model.includes(name)).sort((a, b) => b.length - a.length || a.localeCompare(b))[0]
+    for (const type of Object.keys(FIGURES)) {
+      const tokens = byModel.get(model)[type]
+      if (parts.length === 0) rows.push([model, type, tokens])
+      else if (part === undefined) rows.push([model, type, tokens, 'weights not set', 'weights not set'])
+      else rows.push([model, type, tokens, weights[part][type], round2(tokens * weights[part][type])])
+    }
+  }
+  const text =
+    parts.length === 0
+      ? [table(['Model', 'Token type', 'Tokens'], rows), '', 'Weighted: weights not set (`tokenWeights` in `.saen/process.json` is `{}`).']
+      : [table(['Model', 'Token type', 'Tokens', 'Weight', 'Weighted'], rows)]
+  return [head, '', ...text, ...older].join('\n')
+}
+
+/** The main-session lines of the token log (`agentType: main`): their table, and their count (null when none). */
+function mainLogPart(mains) {
+  if (mains.length === 0) return { text: null, total: null }
+  const byModel = new Map()
+  for (const entry of mains) {
+    const group = byModel.get(entry.model) ?? { lines: 0, tokens: 0, cacheRead: 0 }
+    group.lines += 1
+    group.tokens += entry.tokens
+    group.cacheRead += entry.cacheRead
+    byModel.set(entry.model, group)
+  }
+  const all = { lines: 0, tokens: 0, cacheRead: 0 }
+  const rows = [...byModel.keys()].sort().map((model) => {
+    const group = byModel.get(model)
+    for (const key of Object.keys(all)) all[key] += group[key]
+    return [model, group.lines, group.tokens, group.cacheRead]
+  })
+  rows.push(['**all**', all.lines, all.tokens, all.cacheRead])
+  const text = [
+    '#### From the token log (`agentType: main` lines)',
+    '',
+    table(['Model', 'Lines', 'Tokens', 'Cache read'], rows),
+    '',
+    'Tokens is input + output + cache write; cache reads are shown apart and left out of rule 6.',
+  ].join('\n')
+  return { text, total: all.tokens }
 }
 
 /** The loops section, and the counts per epic and stage. */
@@ -1127,6 +1285,346 @@ function proposals({ limits, tokens, loops, timed, known, exceptions, floor, mai
   return rows.length === 0 ? `${text}\n\nNo fixed rule fired.` : text
 }
 
+// ── the reports, the story files and the per-story table (kit 1.8.0) ────────
+
+const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,4})(?:-[^/]*)?\.md$/
+const STORY_NAMED = /STORY-(\d{1,4}\.\d{1,4})(?!\d)/g
+const DONE = /^\*\*Status\*\*:[ \t]*Done\b/m
+const NOT_RECORDED = 'not recorded'
+const storyOrder = (a, b) => {
+  const [x, y] = [a, b].map((id) => id.split('.').map(Number))
+  return x[0] - y[0] || x[1] - y[1]
+}
+
+/** Version order: the numbers, then a release above its labels; labels by their parts, numbers as numbers. */
+function versionOrder(a, b) {
+  const split = (v) => {
+    const [core, ...label] = v.split('-')
+    return { numbers: core.split('.').map(Number), label: label.join('-') }
+  }
+  const [x, y] = [split(a), split(b)]
+  for (let i = 0; i < 3; i++) if (x.numbers[i] !== y.numbers[i]) return x.numbers[i] - y.numbers[i]
+  if (x.label === y.label) return 0
+  if (x.label === '') return 1
+  if (y.label === '') return -1
+  return x.label.localeCompare(y.label, 'en', { numeric: true })
+}
+
+/** The names of a real folder, or [] (a link, missing, not a folder). */
+function namesIn(path) {
+  if (kindOf(path) !== 'folder') return []
+  try {
+    return readdirSync(path)
+  } catch {
+    return []
+  }
+}
+
+/** The text of a regular file of at most `max` bytes, or null. */
+function textOf(path, max) {
+  const read = readRegular(path, max)
+  if (read.bytes === undefined) return null
+  try {
+    return utf8(read.bytes)
+  } catch {
+    return null
+  }
+}
+
+/** The reports under docs/releases, oldest first: [{ version, path }]. */
+function reports(top) {
+  const folder = join(top, 'docs', 'releases')
+  return namesIn(folder)
+    .filter((name) => name.endsWith('.md') && VERSION.test(name.slice(0, -3)))
+    .map((name) => ({ version: name.slice(0, -3), path: join(folder, name) }))
+    .sort((a, b) => versionOrder(a.version, b.version))
+}
+
+/** The newest report below `version` (every report when null), with its text, or null. */
+function previousReport(top, version) {
+  const below = reports(top).filter((one) => version === null || versionOrder(one.version, version) < 0)
+  const last = below[below.length - 1]
+  if (last === undefined) return null
+  return { ...last, text: textOf(last.path, MAX_REPORT) ?? '' }
+}
+
+/** The story files of an epic: [{ id, done }]. */
+function storyFiles(top, epic) {
+  const folder = join(top, 'docs', 'epics', epic, 'stories')
+  const found = []
+  for (const name of namesIn(folder)) {
+    const match = STORY_FILE.exec(name)
+    if (match === null) continue
+    const text = textOf(join(folder, name), MAX_STORY)
+    found.push({ id: match[1], done: text !== null && DONE.test(text) })
+  }
+  return found
+}
+
+/** Every story id that has a story file under docs/epics/<any epic>/stories/. */
+function allStoryIds(top) {
+  const ids = new Set()
+  for (const epic of namesIn(join(top, 'docs', 'epics'))) {
+    for (const name of namesIn(join(top, 'docs', 'epics', epic, 'stories'))) {
+      const match = STORY_FILE.exec(name)
+      if (match !== null) ids.add(match[1])
+    }
+  }
+  return ids
+}
+
+/** The cells of a table line, `\|` kept inside a cell. */
+const cellsOf = (line) =>
+  line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim())
+
+/** The rows of every table of a text that has an `Answer` column: [{ n, cells, answer }], n counted from 1. */
+function answerRows(text) {
+  const rows = []
+  const lines = text.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim().startsWith('|') || !/^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? '')) continue
+    const at = cellsOf(lines[i]).indexOf('Answer')
+    let j = i + 2
+    for (; j < lines.length && lines[j].trim().startsWith('|'); j++) {
+      if (at === -1) continue
+      const cells = cellsOf(lines[j])
+      rows.push({ n: rows.length + 1, cells, answer: cells[at] ?? '' })
+    }
+    i = j - 1
+  }
+  return rows
+}
+const noAnswer = (answer) => answer.trim() === '' || /^[-–—]+$/.test(answer.trim())
+
+/** The broker's grant and stop events, from events.jsonl.1 and events.jsonl, each lease counted once per type. */
+function brokerEvents(system, unread) {
+  const given = system.stateDir()
+  if (given !== undefined && !isAbsolute(given)) {
+    unread.push('SAEN_STATE_DIR is not a full path: the broker events were not read')
+    return []
+  }
+  const folder = join(given === undefined ? join(system.home(), '.saen-kit') : given, 'leases')
+  const seen = new Set()
+  const events = []
+  for (const name of ['events.jsonl.1', 'events.jsonl']) {
+    const read = readRegular(join(folder, name), MAX_EVENTS)
+    if (read.missing) continue
+    if (read.bytes === undefined) {
+      unread.push(`the broker's leases/${name} ${read.why}: not read`)
+      continue
+    }
+    for (const line of read.bytes.toString('utf8').split('\n')) {
+      let value = null
+      try {
+        value = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (!isObject(value) || !['grant', 'stop'].includes(value.type) || typeof value.what !== 'string') continue
+      if (typeof value.lease === 'string') {
+        const key = `${value.type}\0${value.lease}`
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      const waitedS = typeof value.waitedS === 'number' && Number.isFinite(value.waitedS) && value.waitedS >= 0 ? value.waitedS : 0
+      events.push({ type: value.type, what: value.what, waitedS })
+    }
+  }
+  return events
+}
+
+/** True when `what` holds the story id, not as a part of a longer number (106.2 is not in 106.22). */
+const holdsStory = (what, id) => new RegExp(`(?<![0-9.])${id.replace('.', '\\.')}(?![0-9])`).test(what)
+
+/** The per-story table (R28): wait minutes, builder stops and tokens, this release and the previous report's. */
+function perStoryPart(ids, entries, events, previous) {
+  if (ids.length === 0) return 'No story: the logs name none and the epics have no story file.'
+  const before = new Map()
+  if (previous !== null) {
+    const lines = previous.text.split(/\r?\n/)
+    const from = lines.indexOf('## Per story')
+    for (const line of from === -1 ? [] : lines.slice(from + 1)) {
+      if (line.startsWith('## ')) break
+      const cells = line.startsWith('| ') ? cellsOf(line) : []
+      if (STORY.test(cells[0] ?? '') && cells.length >= 4) before.set(cells[0], cells.slice(1, 4))
+    }
+  }
+  const rows = ids.map((id) => {
+    const waited = events.filter((one) => one.type === 'grant' && holdsStory(one.what, id)).reduce((sum, one) => sum + one.waitedS, 0)
+    const stops = events.filter((one) => one.type === 'stop' && holdsStory(one.what, id)).length
+    const counted = entries.filter((entry) => entry.story === id && entry.tokens !== null)
+    const tokens = counted.length === 0 ? 'not reported' : String(counted.reduce((sum, entry) => sum + entry.tokens, 0))
+    return [id, minutesText(waited / 60), stops, tokens, ...(before.get(id) ?? [NOT_RECORDED, NOT_RECORDED, NOT_RECORDED])]
+  })
+  const note = previous === null ? 'No previous report: the before figures are not recorded.' : `Before: from the report of ${previous.version}.`
+  return [table(['Story', 'Wait minutes', 'Builder stops', 'Tokens', 'Before: wait minutes', 'Before: builder stops', 'Before: tokens'], rows), '', note].join('\n')
+}
+
+// ── the check (kit 1.8.0) ────────────────────────────────────────────────────
+
+/** { version, epics }, checked; throws BadArguments. */
+function parseCheck(argv) {
+  const asked = { version: null, epics: [] }
+  for (let i = 0; i < argv.length; i += 2) {
+    const [flag, value] = [argv[i], argv[i + 1]]
+    if (typeof value !== 'string') throw new BadArguments()
+    if (flag === '--version' && asked.version === null && VERSION.test(value)) asked.version = value
+    else if (flag === '--epic' && EPIC.test(value) && !asked.epics.includes(value)) asked.epics.push(value)
+    else throw new BadArguments()
+  }
+  if (asked.epics.length < 1 || asked.epics.length > MAX_EPICS) throw new BadArguments()
+  return asked
+}
+
+/** The settings texts that may hold the token hook entries (R53), in order: HEAD's, the local file, the user's. */
+function hookSources(system, top, head) {
+  const committed = committedFile(top, head, '.claude/settings.json', MAX_REGISTER)
+  const local = readRegular(join(top, '.claude', 'settings.local.json'), MAX_REGISTER)
+  const user = readRegular(join(system.home(), '.claude', 'settings.json'), MAX_REGISTER)
+  return [
+    ['.claude/settings.json at HEAD', committed.bytes],
+    ['.claude/settings.local.json', local.bytes],
+    ['~/.claude/settings.json', user.bytes],
+  ]
+}
+
+/** For each event, the first source whose hooks run .saen/agent-runs.mjs on it, or null. */
+function hookEntries(system, top, head) {
+  const runs = (group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((hook) => isObject(hook) && typeof hook.command === 'string' && hook.command.includes('.saen/agent-runs.mjs'))
+  const sources = hookSources(system, top, head).map(([name, bytes]) => {
+    try {
+      return [name, bytes === undefined ? null : JSON.parse(utf8(bytes))?.hooks]
+    } catch {
+      return [name, null]
+    }
+  })
+  return HOOK_EVENTS.map((event) => [event, sources.find(([, hooks]) => isObject(hooks) && Array.isArray(hooks[event]) && hooks[event].some(runs))?.[0] ?? null])
+}
+
+/** { lines, ready }: the lines of the check, each `release-report: …` (or model-check's own), [] when ready; the ready line. */
+function checkLines(system, top, asked) {
+  const lines = []
+  const fail = (text) => lines.push(`${NAME}: ${text}`)
+  const head = commitId(top, 'HEAD')
+  if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
+  for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return { lines: [`${NAME}: ${parts.join('/')} is not a real folder`] }
+  for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return { lines: [`${NAME}: docs/epics/${epic} is not a real folder`] }
+  // the report, and every Answer of its tables
+  const all = reports(top)
+  const named = (one) => {
+    const text = textOf(one.path, MAX_REPORT) ?? ''
+    const line = /^\*\*Epics in this release:\*\*(.*)$/m.exec(text)?.[1] ?? ''
+    return asked.epics.every((epic) => line.includes(`\`${epic}\``))
+  }
+  const report = asked.version === null ? all.filter(named).pop() : all.find((one) => one.version === asked.version)
+  if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
+  else for (const row of answerRows(textOf(report.path, MAX_REPORT) ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+  for (const epic of asked.epics) {
+    const where = `docs/epics/${epic}/RETRO.md`
+    for (const row of answerRows(textOf(join(top, where), MAX_REPORT) ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} of ${where} has no owner answer`)
+  }
+  // the token lines
+  for (const epic of asked.epics) {
+    const entries = readLogs(top, [epic], [])
+    if (entries.length === 0) {
+      fail(`no token lines for ${epic}`)
+      continue
+    }
+    for (const story of storyFiles(top, epic).filter((one) => one.done).sort((a, b) => storyOrder(a.id, b.id))) {
+      if (!entries.some((entry) => entry.stage === 'build' && entry.story === story.id)) fail(`${story.id} has no build line`)
+    }
+    if (!entries.some((entry) => entry.main)) fail(`no main-session line for ${epic}`)
+    for (const entry of entries) if (!entry.hook && entry.tokens === null && !entry.noteSet) fail(`line ${entry.line} has no tokens and no note`)
+  }
+  const found = hookEntries(system, top, head)
+  const names = hookSources(system, top, head).map(([name]) => name)
+  const where = `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
+  for (const [event, source] of found) if (source === null) fail(`hook entry missing: ${event} (not in ${where}); see node .saen/watchman.mjs hooks --print`)
+  // the model check (106.23)
+  const modelCheck = join(top, '.saen', 'model-check.mjs')
+  if (readRegular(modelCheck, MAX_REPORT).bytes !== undefined) {
+    for (const epic of asked.epics) {
+      const ran = system.runNode([modelCheck, '--epic', epic], top)
+      if (ran.code === 0) continue
+      const said = `${ran.stdout}${ran.stderr}`.split('\n').filter((line) => line.trim() !== '').map(escapeText)
+      lines.push(...(said.length > 0 ? said : [`${NAME}: model-check.mjs --epic ${epic} ended with ${ran.code === null ? 'no exit code' : `exit ${ran.code}`}`]))
+    }
+  }
+  // the previous report's approved rows name a story file (R28)
+  const previous = previousReport(top, asked.version ?? report?.version ?? null)
+  if (previous !== null) {
+    const ids = allStoryIds(top)
+    for (const row of answerRows(previous.text)) {
+      if (!/^approved?\b/i.test(row.answer.trim())) continue
+      const stories = [...row.cells.join(' ').matchAll(STORY_NAMED)].map((m) => m[1])
+      if (!stories.some((id) => ids.has(id))) fail(`row ${row.n} of ${previous.version} approved with no story`)
+    }
+  }
+  const cut = lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
+  const sources = new Set(found.map(([, source]) => source))
+  const held = sources.size === 1 ? `hook entries in ${found[0][1]}` : found.map(([event, source]) => `${event} in ${source}`).join('; ')
+  return { lines: cut, ready: `${NAME}: ready (${held})` }
+}
+
+/** `check`: prints its lines, or `release-report: ready`; the exit code. */
+function runCheck(argv, system) {
+  let asked
+  try {
+    asked = parseCheck(argv)
+  } catch {
+    system.err(`${NAME}: the arguments are missing, unknown or badly shaped\n${USAGE}\n`)
+    return 2
+  }
+  try {
+    const { top } = openTop(system)
+    const { lines, ready } = checkLines(system, top, asked)
+    system.out(lines.length === 0 ? `${ready}\n` : `${lines.join('\n')}\n`)
+    return lines.length === 0 ? 0 : 1
+  } catch (error) {
+    system.out(`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}\n`)
+    return 1
+  }
+}
+
+/** The epic folder a branch `feature/epic-<x>` names: <x> itself, or the one folder `<n>-*` of its number; or null. */
+function epicOfBranch(top, branch) {
+  const rest = branch.slice('feature/epic-'.length)
+  if (EPIC.test(rest) && kindOf(join(top, 'docs', 'epics', rest)) === 'folder') return rest
+  const number = /^(\d{1,4})(?:[-/]|$)/.exec(rest)?.[1]
+  if (number === undefined) return null
+  const found = namesIn(join(top, 'docs', 'epics')).filter((name) => EPIC.test(name) && name.startsWith(`${number}-`) && kindOf(join(top, 'docs', 'epics', name)) === 'folder')
+  return found.length === 1 ? found[0] : null
+}
+
+/**
+ * The check the command guard runs before `gh pr create` (106.22): { refused, lines }. Only a branch
+ * `feature/epic-*` is checked; anything else (a story branch, no repo, a detached HEAD) is never refused.
+ */
+export function prGate(system = SYSTEM) {
+  let top
+  try {
+    top = openTop(system).top
+  } catch {
+    return { refused: false, lines: [] }
+  }
+  const ran = git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+  const branch = ran.ok ? ran.stdout.toString('utf8').trim() : ''
+  if (!branch.startsWith('feature/epic-')) return { refused: false, lines: [] }
+  try {
+    const epic = epicOfBranch(top, branch)
+    if (epic === null) return { refused: true, lines: [`${NAME}: no epic folder under docs/epics for ${cell(branch)}`] }
+    const { lines } = checkLines(system, top, { version: null, epics: [epic] })
+    return { refused: lines.length > 0, lines }
+  } catch (error) {
+    return { refused: true, lines: [`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}`] }
+  }
+}
+
 // ── writing ──────────────────────────────────────────────────────────────────
 
 /** Refuses when docs or docs/releases is a link or not a folder, or when the report is already there. */
@@ -1178,6 +1676,7 @@ function writeReport(top, version, text) {
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */
 export async function main(argv, system = SYSTEM) {
+  if (argv[0] === 'check') return runCheck(argv.slice(1), system)
   const err = (text) => system.err(`${NAME}: ${text}\n`)
   let asked
   try {
@@ -1209,10 +1708,16 @@ export async function main(argv, system = SYSTEM) {
     const now = new Date(system.now()) // the local date: the day the owner reads the report on
     const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n, i) => String(n).padStart(i === 0 ? 4 : 2, '0')).join('-')
     const unread = []
-    const entries = readLogs(top, asked.epics, unread)
+    const lines = readLogs(top, asked.epics, unread)
+    const entries = lines.filter((entry) => !entry.main) // the main session's lines are not a stage
+    const mains = mainLogPart(lines.filter((entry) => entry.main))
     const tokens = tokensPart(entries, asked.epics)
     const loops = loopsPart(entries, asked.epics)
     const sessions = sessionsPart(system, asked.sessions, unread)
+    const mainTotal = sessions.total ?? mains.total
+    const storyIds = new Set(entries.map((entry) => entry.story).filter((story) => story !== '-'))
+    for (const epic of asked.epics) for (const story of storyFiles(top, epic)) storyIds.add(story.id)
+    const perStory = perStoryPart([...storyIds].sort(storyOrder), entries, brokerEvents(system, unread), previousReport(top, asked.version))
     const records = from === null ? [] : passRecords(top, gitDir, from, head, unread)
     const runs = runsPart(entries, records, from)
     const ci = ciPart(system, top, asked.branches, unread)
@@ -1223,15 +1728,16 @@ export async function main(argv, system = SYSTEM) {
       version: asked.version,
       date: today,
       epics: asked.epics.map((epic) => `\`${epic}\``).join(', '),
-      tokens: tokens.text,
-      'main-session': sessions.text,
+      tokens: `${tokens.text}\n\n${costPart(lines, settings.tokenWeights ?? {})}`,
+      'main-session': mains.text === null ? sessions.text : `${sessions.text}\n\n${mains.text}`,
       loops: loops.text,
       runs: runs.text,
       ci,
+      'per-story': perStory,
       'known-failures': knownPart(known),
       exceptions: exceptions.text,
       unread: unread.length === 0 ? 'Nothing: every input was read.' : unread.map((item) => `- ${item}`).join('\n'),
-      proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal: sessions.total }),
+      proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
     const report = fill(template, values)
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)

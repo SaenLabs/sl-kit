@@ -21,6 +21,14 @@
  * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
  * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
  * once per new commit, never per call.
+ *
+ * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` (matched as a broker pattern is,
+ * after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is refused, exit 2,
+ * when the current branch is an epic integration branch (`feature/epic-*`) and `release-report.mjs check` for that
+ * epic fails: the check's lines, then `command-guard: the epic PR waits for the release report and the owner's
+ * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
+ * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
+ * override that cannot be logged is a refusal. Any other branch is never refused.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -47,10 +55,11 @@ const REASONS = {
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
 }
 class Refusal extends Error {
-  constructor(key, text) {
+  constructor(key, text, before) {
     super(key)
     this.key = key
     this.text = text // a fixed line of its own, for the broker's commands
+    this.before = before // lines printed before it (the release check's, 106.22)
   }
 }
 const refuse = (key) => {
@@ -1256,6 +1265,43 @@ async function checkBroker(command) {
   }
 }
 
+// ── the epic PR (kit 1.8.0, 106.22) ────────────────────────────────────────
+
+/** release-report.mjs, beside this file in a repo's .saen/, or null when it is not there. */
+async function releaseHelper() {
+  const url = new URL('release-report.mjs', import.meta.url)
+  try {
+    return await import(new URL('release-report.mjs', import.meta.url).href)
+  } catch (error) {
+    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
+    if (missing) return null
+    throw error
+  }
+}
+
+const EPIC_PR = ['gh', 'pr', 'create']
+const EPIC_PR_WAITS = "the epic PR waits for the release report and the owner's answers"
+
+/** The epic PR part of the check. See the top of this file. */
+async function checkEpicPr(command) {
+  const holds = (text) => [plain(text), plain(withoutSubstitutions(text))].some((t) => EPIC_PR.every((word) => t.includes(word)))
+  if (!holds(command)) return
+  const scan = { table: [{ words: EPIC_PR }], found: [], budget: { work: 0 }, holds }
+  brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
+  if (scan.found.length === 0) return
+  const report = await releaseHelper()
+  if (report === null || typeof report.prGate !== 'function') return
+  const gate = await report.prGate()
+  if (!gate.refused) return
+  const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
+  const helper = await brokerHelper()
+  if (helper === null) throw refusal
+  const reasons = scan.found.map(({ override }) => helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override))
+  if (reasons.some((reason) => reason === null)) throw refusal
+  // Every override is logged before the call passes; one that can't be is a refusal.
+  for (const reason of reasons) if (!(await helper.logOverride(EPIC_PR.join(' '), reason))) throw refusal
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1283,12 +1329,12 @@ function checkPayload(bytes) {
 // The exit code is 2 until a check finishes; a finished check sets it to 0.
 process.exitCode = 2
 let finished = false
-function finish(key, text) {
+function finish(key, text, before) {
   if (finished) return
   finished = true
   process.exitCode = key ? 2 : 0
   if (!key) process.exit()
-  process.stderr.write(`command-guard: ${text ?? REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
+  process.stderr.write(`${before ? `${before}\n` : ''}command-guard: ${text ?? REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
 }
 process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 
@@ -1305,12 +1351,15 @@ process.stdin.on('end', async () => {
   if (finished) return
   let reason = ''
   let text
+  let before
   try {
     const command = checkPayload(Buffer.concat(chunks))
     if (command !== undefined) await checkBroker(command)
+    if (command !== undefined) await checkEpicPr(command)
   } catch (error) {
     reason = error instanceof Refusal ? error.key : 'internal'
     text = error instanceof Refusal ? error.text : undefined
+    before = error instanceof Refusal ? error.before : undefined
   }
-  finish(reason, text)
+  finish(reason, text, before)
 })
