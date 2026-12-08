@@ -78,7 +78,8 @@
       { "lines": 975, "bytes": 45870, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 992, "bytes": 46804, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 1036, "bytes": 50495, "reason": "grown in kit 1.7.0 by 104.4: its final lease, queued runs (R11) and stop reading again" },
-      { "lines": 1051, "bytes": 52047, "reason": "grown in kit 1.7.0 by R13: a full check inside a live lease runs within it" }
+      { "lines": 1051, "bytes": 52047, "reason": "grown in kit 1.7.0 by R13: a full check inside a live lease runs within it" },
+      { "lines": 1157, "bytes": 59459, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
     ],
     "core/.saen/fix-lane-check.mjs": [
       { "lines": 544, "bytes": 28471, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -87,7 +88,8 @@
     "core/.saen/local-gate.mjs": [
       { "lines": 980, "bytes": 48232, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 1091, "bytes": 55081, "reason": "grown in kit 1.5.0 by 101.4; the size on the batch 2 base e4bc4f8" },
-      { "lines": 1143, "bytes": 57762, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 1143, "bytes": 57762, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 1221, "bytes": 62485, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
     ],
     "core/.saen/rerun.mjs": [
       { "lines": 389, "bytes": 19234, "reason": "the size at kit 1.4.0 (4b1a12f)" }
@@ -137,7 +139,8 @@
       { "lines": 327, "bytes": 21931, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
     ],
     "guard/.saen/command-guard.mjs": [
-      { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+      { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 1316, "bytes": 63916, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
     ],
     "core/docs/epics/_brief-template.md": [
       { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },
@@ -230,7 +233,8 @@
     ],
     "core/.saen/parallel-suite.mjs": [
       { "lines": 363, "bytes": 17464, "reason": "added in kit 1.6.0 (102.3); the size at the batch 2 merge" },
-      { "lines": 395, "bytes": 19335, "reason": "grown in kit 1.7.0 by 104.4: groups sized from its lease" }
+      { "lines": 395, "bytes": 19335, "reason": "grown in kit 1.7.0 by 104.4: groups sized from its lease" },
+      { "lines": 500, "bytes": 25937, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
     ]
   }
 }

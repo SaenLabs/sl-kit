@@ -52,7 +52,17 @@
         ".saen/broker-stacks.mjs",
         ".saen/broker-status.mjs",
         ".saen/story-ready.mjs",
-        ".saen/watch-agent.mjs"
+        ".saen/watch-agent.mjs",
+        ".saen/kit-feedback.mjs",
+        ".saen/model-check.mjs",
+        ".saen/require-lease.mjs",
+        ".saen/review-tier.mjs",
+        ".saen/stack-doctor.mjs",
+        "docs/epics/_pr-template.md",
+        "docs/workflow/recipes/playwright-progress.md",
+        "docs/workflow/recipes/progress-reporter.mjs",
+        "docs/workflow/recipes/stack-port-check.md",
+        "docs/workflow/recipes/story-database-supabase.md"
       ]
     },
     "checkpoint": {
@@ -69,7 +79,11 @@
         ".claude/skills/sl-next/SKILL.md",
         ".claude/skills/sl-pr-review/SKILL.md",
         ".claude/skills/sl-quality/SKILL.md",
-        ".claude/skills/sl-verify-story/SKILL.md"
+        ".claude/skills/sl-verify-story/SKILL.md",
+        ".claude/agents/sl-builder.md",
+        ".claude/agents/sl-merger.md",
+        ".claude/agents/sl-reviewer.md",
+        ".claude/agents/sl-walker.md"
       ]
     },
     "guard": {
