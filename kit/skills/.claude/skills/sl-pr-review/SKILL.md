@@ -478,9 +478,6 @@ marker line, and the coordinator copies that line into the final report; it neve
 **The fixes.** On the coordinator's own epic PR, each fix is built once. Then:
 
 - After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
-- That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read
-  (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Then only the checks
-  re-run.
 
 ## Phase 4: Output report
 

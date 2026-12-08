@@ -623,8 +623,6 @@ marker itself.
 **The fixes.** Each fix is built once. Then:
 
 - After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
-- That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read
-  (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Phase B is not re-run.
 
 ## Phase 5: Reconciliation and report
 
