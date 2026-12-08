@@ -7,12 +7,14 @@
 // never through a shell. Importing it runs nothing; the system argument of each function is for tests.
 //
 //   install(settings, system)   copies COPIES into <state folder>/watchman/<kitVersion>/ (folders 0700, files 0600),
-//                               with timer.json there ({ kitVersion, everyMin, nodeDir, installedAt }), writes
+//                               with timer.json there ({ kitVersion, everyMin, nodeDir, installedAt }) and settings.json
+//                               (the installing repo's resolved settings, 0600, R54), writes
 //                               ~/.config/systemd/user/saen-watchman.service and saen-watchman.timer, then runs
 //                               `systemctl --user daemon-reload` and `systemctl --user enable --now saen-watchman.timer`.
-//                               The service runs `/usr/bin/env node <copy>/watchman.mjs pass` with PATH set to the
-//                               folder of the node that ran install, then /usr/local/bin:/usr/bin:/bin; it names no
-//                               repo's work tree. The same kit version and texts: nothing to do. Another kit version:
+//                               The service runs `/usr/bin/env node <copy>/watchman.mjs pass --installed` in the copy
+//                               folder (WorkingDirectory) with PATH set to the folder of the node that ran install, then
+//                               /usr/local/bin:/usr/bin:/bin; it names no repo's work tree. The same kit version, texts
+//                               and settings: nothing to do. Another kit version:
 //                               its own folder, the units rewritten, the old copies folder removed, both versions
 //                               printed. A unit file without the kit's MARK line is never overwritten. The exit code
 //   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files and
@@ -33,6 +35,8 @@
 //   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
 //                               `node`; when it does not, an `owner` incident `timer-node-missing` in the repo of the
 //                               working folder (one open at a time; `done` once node is back). 'ok', 'missing' or null
+//   installedSettings(system)   { ok: true, settings } from settings.json beside this file when it is this user's own
+//                               regular file, mode 0600, holding a JSON object; else { ok: false, error } (one line)
 //   COPIES                      the files install copies: the watchman's three and every .saen module they import
 //
 // Exit codes: 0 done (also nothing to do); 1 refused (watchman.enabled off, no user systemd, a foreign unit file, a
@@ -196,7 +200,8 @@ function serviceText({ nodeDir, copy, state }) {
     'Type=oneshot',
     `Environment=${quoted(`PATH=${nodeDir}:/usr/local/bin:/usr/bin:/bin`)}`,
     ...(state.overridden ? [`Environment=${quoted(`SAEN_STATE_DIR=${state.path}`)}`] : []),
-    `ExecStart=/usr/bin/env node ${quoted(join(copy, 'watchman.mjs'), true)} pass`,
+    `WorkingDirectory=${copy.replace(/%/g, '%%')}`, // systemd takes this path unquoted: only `%` is special here
+    `ExecStart=/usr/bin/env node ${quoted(join(copy, 'watchman.mjs'), true)} pass --installed`,
     '',
   ].join('\n')
 }
@@ -222,7 +227,7 @@ function timerText(everyMin) {
 /** What the kit's units say: { kitVersion, nodeDir, everyMin }, each null when it cannot be read. */
 function unitFacts(service, timer) {
   const path = unquoted(/^Environment=("PATH=.*")$/m.exec(service ?? '')?.[1] ?? '')
-  const exec = unquoted(/^ExecStart=\/usr\/bin\/env node (".*") pass$/m.exec(service ?? '')?.[1] ?? '', true)
+  const exec = unquoted(/^ExecStart=\/usr\/bin\/env node (".*") pass(?: --installed)?$/m.exec(service ?? '')?.[1] ?? '', true)
   const kitVersion = exec === null ? null : (/\/watchman\/([^/]+)\/watchman\.mjs$/.exec(exec)?.[1] ?? null)
   const every = /^OnUnitActiveSec=(\d+)min$/m.exec(timer ?? '')?.[1]
   return { kitVersion, nodeDir: path === null ? null : path.slice(5).split(':')[0], everyMin: every ? Number(every) : null }
@@ -294,7 +299,8 @@ export function install(settings, system = SYSTEM) {
   const copy = join(state.path, NAME, kitVersion)
   const texts = { service: serviceText({ nodeDir, copy, state }), timer: timerText(everyMin) }
   const before = unitFacts(service, timer).kitVersion
-  const same = service === texts.service && timer === texts.timer && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
+  const resolved = Buffer.from(`${JSON.stringify(settings)}\n`)
+  const same = service === texts.service && timer === texts.timer && attempt(() => state.read(`${NAME}/${kitVersion}/settings.json`))?.equals(resolved) && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
   if (same) {
     system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`)
     return lingerSaid(system), 0
@@ -303,6 +309,7 @@ export function install(settings, system = SYSTEM) {
   for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
   const record = { kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString() }
   writeWhole(join(copy, 'timer.json'), `${JSON.stringify(record)}\n`, 0o600)
+  writeWhole(join(copy, 'settings.json'), resolved, 0o600)
   mkdirSync(unitDir(system), { recursive: true, mode: 0o700 })
   writeWhole(unitPath(system, 'service'), texts.service, 0o644)
   writeWhole(unitPath(system, 'timer'), texts.timer, 0o644)
@@ -346,6 +353,16 @@ export function uninstall(system = SYSTEM) {
   if (installed && !systemctl(['daemon-reload'], system)) return 1
   system.out(installed ? `${NAME}: uninstalled: the timer is stopped, its unit files and copies removed` : `${NAME}: nothing installed`)
   return 0
+}
+
+/** See the top of this file. */
+export function installedSettings(system = SYSTEM) {
+  const path = join(system.here(), 'settings.json')
+  const stat = attempt(() => lstatSync(path))
+  const own = stat?.isFile() && stat.uid === system.uid && (stat.mode & 0o777) === 0o600
+  const settings = own ? attempt(() => JSON.parse(readFileSync(path, 'utf8'))) : null
+  if (settings !== null && typeof settings === 'object' && !Array.isArray(settings)) return { ok: true, settings }
+  return { ok: false, error: `${safeText(path)} is missing or not this user's own settings file (mode 0600); run node .saen/watchman.mjs install again` }
 }
 
 // ── what is installed ──

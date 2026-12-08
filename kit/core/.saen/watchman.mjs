@@ -8,8 +8,10 @@
 // with node, and through the broker modules what they start (broker-stacks.mjs sweep, broker-idle.mjs stop,
 // broker-caps.mjs give-back); never through a shell from here.
 //
-//   node .saen/watchman.mjs pass [--dry-run] [--quick]  one pass; with watchman.enabled not true at HEAD of the repo it
-//                       runs in: exit 0 and `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass
+//   node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed]  one pass; with watchman.enabled not true at HEAD of
+//                       the repo it runs in (--installed, the timer's: in settings.json beside this file, as
+//                       watchman-install.mjs installedSettings reads it; exit 3 when it refuses it, R54): exit 0 and
+//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass
 //                       a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
 //                       `watchman: a pass is running (pid <p>)`, exit 0; a lock whose holder is gone is taken over.
 //                       Prints one line per fix made and per incident opened or closed (ids only, R23); --dry-run prints
@@ -50,15 +52,12 @@ import { behind, commandRefs, decide, HOOK_EVENTS, hookEntries, incidentId, ladd
 
 const [NAME, MIN, GIB, TAIL_BYTES, BROWSER_AGE_S] = ['watchman', 60_000, 1024 ** 3, 256 * 1024, 600]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
-const READ_GIT = ['rev-parse', 'cat-file', 'ls-tree']
-const BROWSERS = /^(chrome|chromium|headless_shell|firefox)/
+const [READ_GIT, BROWSERS] = [['rev-parse', 'cat-file', 'ls-tree'], /^(chrome|chromium|headless_shell|firefox)/]
 const ENTRY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/
 const REPO_FILE = /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/
-const ID = /^[a-z0-9-]{1,64}$/
-const INSTALL = 'watchman-install.mjs'
-const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] | status | ack <id> | install | uninstall | hooks --print'
-const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
-const why = (error) => (error instanceof Error ? error.message : String(error))
+const [ID, INSTALL, FLAGS] = [/^[a-z0-9-]{1,64}$/, 'watchman-install.mjs', { '--dry-run': 'dryRun', '--quick': 'quick', '--installed': 'installed' }]
+const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed] | status | ack <id> | install | uninstall | hooks --print'
+const [attempt, why] = [(fn, otherwise = null) => { try { return fn() } catch { return otherwise } }, (error) => (error instanceof Error ? error.message : String(error))]
 const fileId = (repo) => (typeof repo === 'string' ? repo.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64) : '') || 'machine'
 
 /** The repo id of the repo cwd is in, as run-ledger.mjs labels it (R40); throws outside a repo. */
@@ -441,7 +440,8 @@ async function settle(ctx, known) {
 }
 
 async function pass(flags, system) {
-  const read = attempt(() => system.settings(system.cwd()))
+  const read = flags.installed ? await Promise.resolve().then(() => system.module(INSTALL)).then((m) => m.installedSettings(system)).catch(() => ({ error: `pass --installed needs .saen/${INSTALL}` })) : attempt(() => system.settings(system.cwd()))
+  if (flags.installed && read?.ok !== true) return say(system, 3, read?.error)
   if (read?.ok === false && read.settings?.watchman?.enabled !== true) return say(system, 3, `the settings at HEAD are in error: ${safeText(String(read.errors?.[0] ?? '')).slice(0, 200)}`)
   const settings = read?.settings ?? {}
   if (settings.watchman?.enabled !== true) return (system.out(`${NAME}: off in this repo (watchman.enabled)\n`), 0)
@@ -484,7 +484,7 @@ export async function main(args, system = SYSTEM) {
   if (system.platform !== 'linux' && system.platform !== 'darwin') return say(system, 3, 'Linux and macOS only')
   const [command, ...rest] = args
   try {
-    if (command === 'pass' && rest.every((one) => one === '--dry-run' || one === '--quick')) return await pass({ dryRun: rest.includes('--dry-run'), quick: rest.includes('--quick') }, system)
+    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
     if (command === 'status' && rest.length === 0) return await status(system)
     if (command === 'hooks' && rest.length === 1 && rest[0] === '--print') return (system.out(`${JSON.stringify(hookEntries(), null, 2)}\n`), 0)
     if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install) => install.ack(rest[0], system))

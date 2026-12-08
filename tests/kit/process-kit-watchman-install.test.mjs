@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -136,7 +136,8 @@ describe('DW-3: install on Linux', () => {
     const copy = join(l.state, 'watchman', '1.8.0')
     expect(statSync(join(l.state, 'watchman')).mode & 0o777).toBe(0o700)
     expect(statSync(copy).mode & 0o777).toBe(0o700)
-    expect(readdirSync(copy).sort()).toEqual([...W.COPIES, 'timer.json'].sort())
+    expect(readdirSync(copy).sort()).toEqual([...W.COPIES, 'settings.json', 'timer.json'].sort())
+    expect(JSON.parse(readFileSync(join(copy, 'settings.json'), 'utf8'))).toEqual(ON)
     for (const file of readdirSync(copy)) expect(statSync(join(copy, file)).mode & 0o777, file).toBe(0o600)
     for (const file of W.COPIES) expect(readFileSync(join(copy, file)).equals(readFileSync(join(l.here, file))), file).toBe(true)
     expect(JSON.parse(readFileSync(join(copy, 'timer.json'), 'utf8'))).toEqual({ kitVersion: '1.8.0', everyMin: 10, nodeDir: l.node, installedAt: new Date(T0).toISOString() })
@@ -150,7 +151,8 @@ describe('DW-3: install on Linux', () => {
         'Type=oneshot',
         `Environment="PATH=${l.node}:/usr/local/bin:/usr/bin:/bin"`,
         `Environment="SAEN_STATE_DIR=${l.state}"`,
-        `ExecStart=/usr/bin/env node "${copy}/watchman.mjs" pass`,
+        `WorkingDirectory=${copy}`,
+        `ExecStart=/usr/bin/env node "${copy}/watchman.mjs" pass --installed`,
         '',
       ].join('\n'),
     )
@@ -210,10 +212,44 @@ describe('DW-3: install on Linux', () => {
     const l = lab({ state, node })
     expect(W.install(ON, l.system)).toBe(0)
     const service = unitText(l, 'service')
-    expect(service).toContain(`ExecStart=/usr/bin/env node "${state.replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}/watchman/1.8.0/watchman.mjs" pass`)
+    expect(service).toContain(`ExecStart=/usr/bin/env node "${state.replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}/watchman/1.8.0/watchman.mjs" pass --installed\n`)
+    expect(service).toContain(`WorkingDirectory=${state.replace(/%/g, '%%')}/watchman/1.8.0\n`)
     expect(service).toContain(`Environment="PATH=${node.replace(/"/g, '\\"').replace(/%/g, '%%')}:/usr/local/bin:/usr/bin:/bin"`)
     const t = W.timerState(l.system)
     expect([t.installed, t.kitVersion, t.nodeDir, t.everyMin]).toEqual([true, '1.8.0', node, 10])
+    const analyze = spawnSync('systemd-analyze', ['--user', 'verify', join(units(l), 'saen-watchman.service')], { encoding: 'utf8' })
+    if (analyze.error?.code !== 'ENOENT') expect(analyze.stderr).not.toMatch(/saen-watchman\.service:\d+|bad unit file setting|not absolute/)
+  })
+
+  it('R54 D2: settings.json holds the resolved settings (0600); a settings change rewrites it, nothing else is "nothing to do"', () => {
+    const l = lab()
+    expect(W.install(ON, l.system)).toBe(0)
+    const file = join(l.state, 'watchman', '1.8.0', 'settings.json')
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    const next = { ...ON, broker: { stacks: { idleStopMin: 5 } } }
+    l.out.length = 0
+    expect(W.install(next, l.system)).toBe(0)
+    expect(l.out[0]).toMatch(/^watchman: installed: /)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(next)
+    expect(W.installedSettings({ ...l.system, here: () => join(l.state, 'watchman', '1.8.0') })).toEqual({ ok: true, settings: next })
+  })
+
+  it('R54 D2: installedSettings refuses a missing file, a file others can read and a link, each with one line', () => {
+    const here = temp('kit-watchman-copy-')
+    const sys = { ...W.SYSTEM, here: () => here }
+    const file = join(here, 'settings.json')
+    const refused = (got) => (expect(got.ok).toBe(false), expect(got.error).toMatch(/settings\.json is missing or not this user's own settings file \(mode 0600\); run node \.saen\/watchman\.mjs install again$/), expect(got.error).not.toContain('\n'))
+    refused(W.installedSettings(sys))
+    writeFileSync(file, JSON.stringify(ON), { mode: 0o644 })
+    chmodSync(file, 0o644)
+    refused(W.installedSettings(sys))
+    rmSync(file)
+    writeFileSync(join(here, 'real.json'), JSON.stringify(ON), { mode: 0o600 })
+    symlinkSync(join(here, 'real.json'), file)
+    refused(W.installedSettings(sys))
+    rmSync(file)
+    writeFileSync(file, '[1]', { mode: 0o600 })
+    refused(W.installedSettings(sys))
   })
 
   it('break-it: a path with a line break is refused, nothing written', () => {

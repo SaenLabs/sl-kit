@@ -7,14 +7,17 @@
  * transcript fixtures. No container, no real timer, no real signal. KIT_WATCHMAN_SCRIPT can name another copy.
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_WATCHMAN_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'watchman.mjs')
 const RULES = join(REPO, 'kit', 'core', '.saen', 'watchman-rules.mjs')
+const INSTALL = join(REPO, 'kit', 'core', '.saen', 'watchman-install.mjs')
+const CORE = join(REPO, 'kit', 'core', '.saen')
 const FIX = join(REPO, 'tests', 'fixtures', 'kit', 'watchman')
 const NOW = Date.parse('2026-12-08T10:00:00Z')
 const MIN = 60_000
@@ -33,8 +36,8 @@ function temp(prefix) {
   return d
 }
 
-let W
-beforeAll(async () => { W = await import(pathToFileURL(SCRIPT).href) })
+let W, I
+beforeAll(async () => { W = await import(pathToFileURL(SCRIPT).href); I = await import(pathToFileURL(INSTALL).href) })
 
 const lease = (id, extra = {}) => ({ id, pid: 900, bootId: 'boot', start: 's900', class: 'builder', what: 'tests', since: NOW - 5 * MIN, repo: 'app', worktree: '/nowhere/app', cpu: { min: 1, max: 4, grant: 2 }, mem: { min: 1, max: 4, grant: 2 }, ...extra })
 
@@ -57,7 +60,7 @@ function world(o = {}) {
     ...(o.install ? { 'watchman-install.mjs': o.install } : {}),
   }
   w.system = {
-    platform: o.platform ?? 'linux', pid: ME, uid: process.getuid(), cwd: () => '/nowhere/app', home: () => home, stateDir: () => state,
+    here: () => o.here ?? '/nowhere/copy', platform: o.platform ?? 'linux', pid: ME, uid: process.getuid(), cwd: () => '/nowhere/app', home: () => home, stateDir: () => state,
     wall: () => w.now, out: (t) => w.out.push(t), err: (t) => w.err.push(t),
     identity: (pid) => (w.live.has(pid) ? { is: 'running', pid, bootId: 'boot', start: `s${pid}` } : { is: 'gone' }),
     exists: (p) => (o.folders ?? []).includes(p) || existsSync(p),
@@ -451,4 +454,45 @@ describe('DW-11 hooks --print', () => {
     expect(Object.keys(JSON.parse(w.text()))).toEqual(['PreToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart', 'SubagentStop', 'SessionEnd'])
     expect(readdirSync(w.state)).toEqual([])
   })
+})
+
+describe('R54 D2: the timer pass reads the installed settings, never the working folder', () => {
+  const copyDir = (settings, mode = 0o600) => {
+    const here = temp('kit-watchman-copy-')
+    for (const file of I.COPIES) copyFileSync(join(CORE, file), join(here, file))
+    if (settings !== undefined) (writeFileSync(join(here, 'settings.json'), JSON.stringify(settings), { mode }), chmodSync(join(here, 'settings.json'), mode))
+    return here
+  }
+  const ON = { watchman: { enabled: true, fix: 'kit-owned' }, broker: {}, commands: {} }
+  it('pass --installed reads <copy>/settings.json and not HEAD of the working folder', async () => {
+    const w = world({ here: copyDir(ON), install: I, disk: { free: 1 * GIB, total: 100 * GIB } })
+    w.system.which = () => null
+    expect(await w.run('pass', '--installed')).toBe(0)
+    expect(w.calls.filter((c) => c[0] === 'settings')).toEqual([])
+    expect(w.rules('machine')).toEqual([['disk-low', 'owner', 'open']])
+  })
+  it('pass --installed with watchman.enabled off in the file: the off line', async () => {
+    const w = world({ here: copyDir({ watchman: { enabled: false } }), install: I })
+    expect(await w.run('pass', '--installed')).toBe(0)
+    expect(w.text()).toBe('watchman: off in this repo (watchman.enabled)\n')
+  })
+  it('break-it: a missing file, or one others can read: exit 3, one line, nothing done', async () => {
+    for (const here of [copyDir(undefined), copyDir(ON, 0o644)]) {
+      const w = world({ here, install: I })
+      expect(await w.run('pass', '--installed')).toBe(3)
+      expect(w.err).toHaveLength(1)
+      expect(w.err[0]).toMatch(/^watchman: .*settings\.json is missing or not this user's own settings file \(mode 0600\); run node \.saen\/watchman\.mjs install again\n$/)
+      expect(readdirSync(w.state)).toEqual([])
+    }
+  })
+  it('the installed copy run as the unit runs it, from its own folder (not a git repo): exit 0', () => {
+    const here = copyDir(ON)
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_') && !n.startsWith('SAEN_'))), SAEN_STATE_DIR: temp('kit-watchman-unit-state-') }
+    const ran = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed', '--dry-run', '--quick'], { cwd: here, env, encoding: 'utf8', timeout: 60_000 })
+    expect([ran.status, ran.stderr]).toEqual([0, ''])
+    rmSync(join(here, 'settings.json'))
+    const refused = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed'], { cwd: here, env, encoding: 'utf8', timeout: 60_000 })
+    expect(refused.status).toBe(3)
+    expect(refused.stderr.trim().split('\n')).toHaveLength(1)
+  }, 90_000)
 })
