@@ -255,6 +255,43 @@ describe("DW-3: a commit of the epic's docs only passes on a story branch; one p
   }, 180_000)
 })
 
+// R5 (batch 2 gate, D1): the index is read before the command runs, so a staging step in the same text counts.
+describe('DW-3, R5: a commit in the same text as a staging step is judged on the paths that step stages', () => {
+  it('on a story branch and on the integration branch; from cd and git -C; unknown paths count as code', async () => {
+    const repo = lab()
+    const log = approved(repo)
+    const text = gateText(repo, log)
+    const dirs = ['story/12.1-a', 'feature/epic-12-demo'].map((branch, n) => {
+      const dir = join(repo.base, 'wt', `r5-${n}`)
+      git(repo.root, ['worktree', 'add', '-q', dir, '-b', branch])
+      put(dir, { 'src/a.js': 'two\n', 'src/b.js': 'new\n', [`docs/epics/${FOLDER}/notes.md`]: 'x\n', [`docs/epics/${FOLDER}/BATCHES.md`]: 'changed\n' })
+      return dir
+    })
+    const d = `docs/epics/${FOLDER}`
+    const code = ['git add src/a.js && git commit -m x', 'git add src/a.js; git commit -m x', 'git add src/a.js || git commit -m x',
+      'git add src/a.js\ngit commit -m x', `git add ${d}/notes.md src/b.js && git commit -m x`, 'git add -A; git commit -m x',
+      'git add . && git commit -m x', 'git add -u && git commit -m x', 'git add --all && git commit -m x', "git add 'src/*.js' && git commit -m x",
+      'git add $F && git commit -m x', 'git add "$(echo src/a.js)" && git commit -m x', 'git add src && git commit -m x', 'git add && git commit -m x',
+      'git rm src/a.js && git commit -m x', `git mv src/a.js ${d}/a.js && git commit -m x`, `git add ${d}/notes.md && git commit -am x`,
+      `git commit --all -m x`, 'git checkout main -- src/a.js && git commit -m x', 'git checkout main src/a.js && git commit -m x',
+      'git restore --staged --source=main src/a.js && git commit -m x', 'git reset --soft HEAD~1 && git commit -m x', 'git stash pop && git commit -m x',
+      'git apply --cached x.patch && git commit -m x', 'git update-index --add src/b.js && git commit -m x', 'bash -c "git add src/a.js" && git commit -m x']
+    const docs = [`git add ${d}/notes.md && git commit -m x`, `git add ${d} && git commit -m x`, `git add -- ${d}/notes.md ${d}/BATCHES.md; git commit -m x`,
+      'git commit -m x', 'git add src/a.js', 'git commit -m x && git add src/a.js', 'git checkout main && git status', 'git checkout -- src/a.js && git commit -m x']
+    for (const dir of dirs) {
+      expect(await results(repo, code, { cwd: dir, transcript: log }), dir).toEqual(want(code, 2, text))
+      expect(await results(repo, docs, { cwd: dir, transcript: log }), dir).toEqual(want(docs, 0, ''))
+      const other = lab({ since: null }).root // the hook runs in another repo, with the gate off
+      const moved = [`cd ${dir} && git add src/a.js && git commit -m x`, `git -C ${dir} add src/a.js && git -C ${dir} commit -m x`,
+        `git -C ${dir} add src/a.js; cd ${dir}; git commit -m x`, `cd $WT; git add src/a.js; cd ${dir}; git commit -m x`]
+      expect(await results(repo, moved, { cwd: other, transcript: log }), dir).toEqual(want(moved, 2, text))
+      // a staging step in the other repo does not count for this one
+      expect(await results(repo, [`git add src/a.js && git -C ${dir} commit -m x`], { cwd: other, transcript: log }), dir)
+        .toEqual(want([`git add src/a.js && git -C ${dir} commit -m x`], 0, ''))
+    }
+  }, 300_000)
+})
+
 // ── DW-4 ─────────────────────────────────────────────────────────────────────
 
 describe("DW-4: the repo and branch come from the hook's cwd, then cd, then git -C", () => {
