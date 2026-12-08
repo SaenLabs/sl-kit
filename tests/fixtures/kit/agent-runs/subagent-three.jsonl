@@ -1,0 +1,7 @@
+{"type":"user","message":{"role":"user","content":"Build the story.\nStage: build\nKeep it small."},"timestamp":"2026-12-08T10:00:00.000Z","cwd":"/work/wt/106.12","gitBranch":"story/106.12-token-log","isSidechain":true,"agentId":"a1"}
+{"type":"assistant","message":{"id":"msg_1","model":"model-a","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":10000}},"timestamp":"2026-12-08T10:00:30.000Z","cwd":"/work/wt/106.12","gitBranch":"story/106.12-token-log","isSidechain":true,"agentId":"a1"}
+this line is not JSON
+{"type":"api-request","timestamp":"2026-12-08T10:01:00.000Z","params":{"model":"model-a"}}
+{"type":"assistant","message":{"id":"msg_2","model":"model-a","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":20,"output_tokens":200,"cache_read_input_tokens":2000,"cache_creation_input_tokens":20000}},"timestamp":"2026-12-08T10:03:00.000Z","cwd":"/work/wt/106.12","gitBranch":"story/106.12-token-log","isSidechain":true,"agentId":"a1"}
+
+{"type":"assistant","message":{"id":"msg_3","model":"model-b","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":3,"output_tokens":30,"cache_read_input_tokens":300,"cache_creation_input_tokens":3000}},"timestamp":"2026-12-08T10:06:30.000Z","cwd":"/work/wt/106.12","gitBranch":"story/106.12-token-log","isSidechain":true,"agentId":"a1"}
