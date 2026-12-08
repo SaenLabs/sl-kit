@@ -14,7 +14,7 @@
 
 ```
 docs/epics/XX-epic-name/
-├── BRIEF.md       # The brief the owner approves before any story (docs/WORKFLOW.md, "The brief")
+├── BRIEF.md       # The brief, shown with the stories as the plan page (docs/WORKFLOW.md, "The brief")
 ├── README.md      # What & Why (1 page max)
 ├── STATUS.md      # What's done (simple table) + [USER] steps
 ├── BATCHES.md     # Which stories run together, in order (docs/WORKFLOW.md § 1)
@@ -31,7 +31,8 @@ dependencies point only to earlier batches, or to a story of the same batch mark
 path with it: `node .saen/collision-check.mjs` checks both.
 
 `BRIEF.md` is written from `docs/epics/_brief-template.md` after the research and before any story: the summary, then
-the mockups (work with screens) or the spec (work no user sees), and the `**Approved**:` line the owner's answer fills.
+the mockups (work with screens) or the spec (work no user sees). It has no approval line of its own: the owner's plan
+answer covers it, and is recorded under `## Approvals` in the README.
 
 The story file shape lives in one place: `docs/epics/_story-template.md`. Copy that file for every new story rather
 than re-deriving it here; a second copy of the story shape is a second thing to keep in sync. See § "Story File" below
@@ -45,8 +46,8 @@ Stories are **specs written for AI agents to execute**. Humans approve scope and
 
 | Phase | Owner | Verifies |
 |-------|-------|----------|
-| Write the brief (`BRIEF.md`) | AI writes; the owner approves it once, before any story file (an epic of three stories or fewer: with the plan, in one answer) | Goal, scope, research conclusions, mockups or spec |
-| Plan epic + write story files | AI; the owner's second answer approves the epic plan | Scope, dependencies, Done-When criteria, each story's model |
+| Write the brief (`BRIEF.md`) | AI writes it first; the owner's plan answer approves it with the stories and the batch plan | Goal, scope, research conclusions, mockups or spec |
+| Plan epic + write story files | AI drafts the stories before asking; the owner's plan answer approves brief, stories and batch plan together; then the mockups where a story has screens; then "Ready to implement?" (at most three asks) | Scope, dependencies, Done-When criteria, each story's model |
 | Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, tests pass |
 | Automated checks | AI, locally: `commands.verifyCommit` before a commit, the lean checks before a PR, `commands.verifyPr` at a release (the release run, `docs/WORKFLOW.md` § 4) | The repo's own checks |
 | Functional verification | AI (browser automation where the repo has it) | Feature works end to end, no console errors |
@@ -84,6 +85,16 @@ Stories are **specs written for AI agents to execute**. Humans approve scope and
 "UI and flow first"): the mockup or storyboard (a link or file) of each screen and each state (empty, loading, error,
 success, no access), the flow between them with the user's main paths, and the main UI/UX choices and anything left
 open. Or the line `No UI` when the epic changes nothing a user sees.]
+
+## Approvals
+[Written by the coordinator after each owner answer, never before (`docs/workflow/plan.md`, "Approvals"): one line
+each, in this order, with the owner's own words, and ` (session <id>)` at the end of each line. With no screens, the
+UI line is exactly `- **UI approved**: not needed: no screens`, and one answer to "Approve the plan; ready to
+implement?" fills the Plan and Ready lines.]
+
+- **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+- **UI approved**: YYYY-MM-DD, the owner: "<words>"
+- **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
 
 ## Stories
 
@@ -247,11 +258,12 @@ any gate list of its own, are described in its product rules file.
 
 ## Rules
 
-1. **The brief, then story files and the batch plan, before code.** The owner's approval of `BRIEF.md` comes first:
-   it is approved before any story file is written, unless `docs/WORKFLOW.md`, "The brief", exempts the work. Then
-   write `stories/STORY-XX.N-name.md` for every story and the epic's `BATCHES.md`, show the epic plan, and wait for
-   the owner's second answer. In an epic of three stories or fewer the stories may be drafted before the brief is
-   approved; the owner's one answer approves the brief and the plan together. No story file, no code (`CONST-STORY-FIRST`, `docs/WORKFLOW.md` § 1).
+1. **The brief, the story files and the batch plan, before code.** Write `BRIEF.md`, then `stories/STORY-XX.N-name.md`
+   for every story and the epic's `BATCHES.md`, before the owner is asked anything. Then ask at most three times, never
+   once per story: the plan (brief, stories and batch plan together, as the plan page), the mockups where a story has
+   screens, and "Ready to implement?" last; with no screens, one question. Record each answer under `## Approvals`
+   in the README (`docs/workflow/plan.md`, "Approvals"). No story file, no code (`CONST-STORY-FIRST`,
+   `docs/WORKFLOW.md` § 1).
 2. **Update `STATUS.md` after each batch.** It is how the next session knows what is done.
 3. **One source of truth.** Do not duplicate information across README, STATUS and story files.
 4. **Archive, do not delete.** Obsolete epic material moves to `_archive/`.

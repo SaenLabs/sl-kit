@@ -1,19 +1,18 @@
 ---
 name: sl-epic-new
-description: Create a new epic following EPIC-BLUEPRINT. Research, the brief the owner approves before any story, scaffold, BATCHES.md, AI story expansion, then the owner's second answer, on the epic plan, before any code (one answer for both in an epic of three stories or fewer)
+description: Create a new epic: research, brief, stories, batch plan, then the plan page and the owner's asks
 allowed-tools: [Read, Write, Edit, Glob, Grep, Bash, Agent, Task, AskUserQuestion]
 ---
 
 # sl-epic-new
 
 **Goal**: Create a new epic correctly the first time. Loads the blueprint, gathers minimum context,
-runs the research, writes the brief and waits for the owner's approval of it (`docs/WORKFLOW.md`,
-"The brief"), scaffolds the folder (README, STATUS, `BATCHES.md`, story files from the kit's story
-template),
+runs the research, writes the brief (`docs/WORKFLOW.md`, "The brief"), scaffolds the folder (README,
+STATUS, `BATCHES.md`, story files from the kit's story template),
 **uses AI specialists to draft real story content** (Goal / Done When / Files / domain-specific
-sections), and ends at the owner's second answer, the approval of the epic plan (`docs/WORKFLOW.md` § 1).
-The owner answers twice, the brief and then the plan, except in an epic of three stories or fewer. It never starts
-implementation.
+sections), and ends at the owner's asks (`docs/workflow/plan.md`, "Approvals"): the plan answer on the plan page, the
+mockups where a story has screens, and "Ready to implement?" last. The owner is asked at most three times, never once
+per story; with no screens, one question. It never starts implementation.
 
 **Design note**: The story-first gate exists because "silence after a plan" is historically misread
 as "go implement". It stays. What this skill adds is leverage: domain experts draft the story
@@ -69,8 +68,8 @@ agents that exist in that folder.
    "Research before the plan", "The brief", "The model follows the risk" and "Which model runs each stage".
    Research comes before the brief, and the brief before the stories: Phase 2 runs the research and writes
    the findings under the epic's `_evidence/` folder (`docs/epics/NN-name/_evidence/research-<topic>.md`,
-   see Phase 2 › `_evidence/`), the brief cites each file, and Phase 2.2 waits for the owner's approval of
-   the brief before any story is drafted. A conclusion the plan relies on never lives only in a session
+   see Phase 2 › `_evidence/`), the brief cites each file, and Phase 2.2 writes the brief with no stop: the stories
+   are drafted next, and the owner is asked in Phase 3. A conclusion the plan relies on never lives only in a session
    transcript.
 3. Check which epic numbers are taken: `ls docs/epics/ | grep -E '^[0-9]+'`, and pick the next
    integer.
@@ -100,15 +99,16 @@ Create `docs/epics/<NN>-<kebab-name>/` with these things, no more:
 
 ```
 docs/epics/NN-name/
-├── BRIEF.md       # The brief, approved by the owner before any story (Phase 2.2)
+├── BRIEF.md       # The brief, written first and shown with the stories on the plan page (Phase 2.2)
 ├── README.md      # Epic spec (1 page)
 ├── STATUS.md      # Progress, updated by the coordinator after each batch
 ├── BATCHES.md     # Which stories run together, and who owns which file
-├── _evidence/     # The research findings (below), when the plan needs research
-└── stories/       # One .md per story, made in Phase 2.3 after the brief is approved
+├── _evidence/     # The research findings (below), the plan page and the mockups
+└── stories/       # One .md per story, made in Phase 2.3 from the brief
 ```
 
-The stories come last: Phase 2.2 writes the brief and waits for the owner, and Phase 2.3 makes the story files.
+The stories come after the brief: Phase 2.2 writes the brief, Phase 2.3 makes the story files, and Phase 3 asks
+the owner.
 
 ### README.md
 Follow `EPIC-BLUEPRINT.md` § README exactly. Fill in:
@@ -119,6 +119,8 @@ Follow `EPIC-BLUEPRINT.md` § README exactly. Fill in:
 - Created: today's date (read it from the environment; never guess)
 - What This Does: the Phase 1 Q2 answer
 - Stories table: rows from Phase 1 Q5, all statuses `Pending`
+- Approvals: the heading `## Approvals` and the blueprint's one sentence, with no record line: Phase 3 writes each
+  line after its answer, never before
 - Key Decisions: see the handler below
 - Key Files Created: filled as stories complete
 
@@ -146,7 +148,7 @@ the README say so in one line, with the reason (`EPIC-BLUEPRINT.md` § "`_eviden
 
 ---
 
-## Phase 2.2: The brief (HARD STOP before any story)
+## Phase 2.2: The brief (written first, shown with the plan)
 
 Write `docs/epics/NN-name/BRIEF.md` from `docs/epics/_brief-template.md`, following `docs/WORKFLOW.md`,
 "The brief":
@@ -155,35 +157,20 @@ Write `docs/epics/NN-name/BRIEF.md` from `docs/epics/_brief-template.md`, follow
   research conclusions, each citing its `_evidence/` file, the main choices with the alternative not
   taken, the risks, the open questions, each with your recommendation, and the rough story list
   (Phase 1 Q5, titles only).
-- Work with screens: the mockups of each new or changed screen in each state and the flow between
-  them, drawn with the product's existing theme and components, saved under `_evidence/mockups/` and
-  linked from `## Mockups`; delete `## Spec`.
-- Work no user sees: the short spec (what goes in, what comes out, what it refuses, the contracts);
-  delete `## Mockups`.
+- Work with screens: list each new or changed screen and its states under `## Mockups`; delete `## Spec`. The drawn
+  mockups come in Phase 3, as the second ask, and only when a story has screens.
+- Work no user sees: the short spec (what goes in, what comes out, what it refuses, the contracts); delete
+  `## Mockups`.
 
-Then show the owner the brief and ask with `AskUserQuestion`:
-
-> "The brief for epic NN is ready at `docs/epics/NN-name/BRIEF.md`: the summary and its mockups (or its
-> spec). Approve it, or tell me what to change?"
->
-> Options: `approve`, `change` (the owner says what).
-
-On `approve`, fill the `**Approved**:` line with today's date (read it from the environment) and the
-owner's words. On `change`, edit the brief and ask again. Do not scaffold any story until the
-`**Approved**:` line is filled; silence, or a comment on one part, is not an approval.
-
-The exemptions are the ones "The brief" names. A bug is not an epic: it goes on the bug path as a
-bug-fix story or a fix-lane fix (`docs/WORKFLOW.md`, "The bug path"), not through this skill. In an epic of
-three stories or fewer the stories may be drafted before the brief is approved; the owner's one answer
-approves the brief and the plan together. So such an epic may skip this stop: write the brief, go on to
-Phase 2.3, and in Phase 3 show the brief first and then the plan, for that one answer, which also fills the
-`**Approved**:` line.
+The brief has no approval of its own and no stop here: do not ask the owner about it now. Go on to Phase 2.3, draft
+the stories, and show the brief with them as the plan page in Phase 3. A bug is not an epic: it goes on the bug path
+as a bug-fix story or a fix-lane fix (`docs/WORKFLOW.md`, "The bug path"), not through this skill.
 
 ---
 
 ## Phase 2.3: Scaffold the stories
 
-One file per story of the approved brief's rough story list (Phase 1 Q5, as the owner left it).
+One file per story of the brief's rough story list (Phase 1 Q5, as the owner left it).
 Filename: `STORY-NN.M-kebab-title.md`, matching `EPIC-BLUEPRINT.md` § "Story File". Each story is written by the block below, in the same call as
 Step 0, with `STORY_FILE` set to the new file's path relative to the repo root: it copies the kit's
 story template and, when `storyProductSections` is set in `.saen/process.json`, appends that file
@@ -222,7 +209,7 @@ per story.
 ## Phase 2.5: AI story expansion, Key Decisions, models and batches
 
 Use a SINGLE `AskUserQuestion` call to batch TWO confirmations (avoid two consecutive blocking
-prompts):
+prompts). They gather input and are not approvals: the owner's asks are the ones of Phase 3.
 
 **Question 1, AI expansion**:
 > "Scaffold done at `docs/epics/NN-name/`. I can dispatch domain specialists to draft each story's
@@ -292,7 +279,7 @@ silent no-op.
 Dispatch the specialists **in parallel** (one message, several `Agent` calls). Start each one with
 the model `docs/WORKFLOW.md` § "Which model runs each stage" gives for story files drafted from the plan. Each agent gets:
 
-1. The epic's Phase 1 Q2 goal and Q3 "why now", and the approved `BRIEF.md`
+1. The epic's Phase 1 Q2 goal and Q3 "why now", and `BRIEF.md`
 2. The specific story title and rough goal
 3. All sibling story titles (for scope context)
 4. Explicit instructions:
@@ -342,11 +329,11 @@ Show the summary, the batch plan and the epic folder path, then go to Phase 3.
 
 ---
 
-## Phase 3: The epic plan approval (HARD STOP)
+## Phase 3: The owner's asks: the plan, the mockups, "Ready to implement?" (HARD STOP)
 
-The approval unit is the **epic plan**: the README, `BATCHES.md` and the stories. With the brief
-approved in Phase 2.2, this is a short check that the stories match the brief. No plan review is a
-step of it (`docs/WORKFLOW.md` § 1). Before asking:
+The owner is asked at most three times, never once per story or per step (`docs/workflow/plan.md`, "Approvals"). The
+first ask is on the **epic plan**: the brief, `BATCHES.md` and the stories, shown as one page. No plan review is a step
+of it (`docs/WORKFLOW.md` § 1). Before asking:
 
 1. **Collision check**: `node .saen/collision-check.mjs docs/epics/NN-name` exits 0 (`docs/WORKFLOW.md` § 1, rule 1).
 2. **Design attack**, where it applies: one fresh **Fable** agent attacks each story whose design touches sign-in,
@@ -355,27 +342,72 @@ step of it (`docs/WORKFLOW.md` § 1). Before asking:
 3. **Personas**: the README names the product's user personas and the screens each one uses; no persona walk runs
    before the approval. The one walk at the PR takes every persona through the built screens (`docs/WORKFLOW.md`
    § 1, rule 8). An epic with no screens says so in its plan.
+4. **The plan page**: run `node .saen/plan-page.mjs docs/epics/NN-name`. It writes
+   `docs/epics/NN-name/_evidence/plan.html` and prints `plan-page: wrote <path> (<n> stories)`. Run it again after any
+   change to the brief, `BATCHES.md` or a story.
+5. **Which asks**: a story has no screens only when its `## Screens and flow` holds a line that is exactly `No UI` and
+   no list item; any other story has screens. Fix a story that has no such section before asking.
 
-Then show the owner the epic README, `BATCHES.md` and the stories, and ask for the owner's second answer
-(the brief's was the first; in an epic of three stories or fewer this is the one answer), once, with
-`AskUserQuestion`:
+Ask each question with `AskUserQuestion`, one at a time, and word it so that it holds the key word the check looks
+for: `plan` in the plan question, `mockups` in the mockups question, `Ready to implement` in the last.
 
-> "The epic plan is ready at `docs/epics/NN-name/`: README, `BATCHES.md` and N stories, drafted from
-> the approved brief and checked by the collision check and, where one applies, the design attack.
-> Ready to implement?"
+**With screens, ask 1, the plan:**
+
+> "The plan for epic NN is ready as one page: `docs/epics/NN-name/_evidence/plan.html` (the brief, the batch plan and
+> N stories). Approve the plan, or tell me what to change?"
+>
+> Options: `Approve the plan`, `Change the plan` (the owner says what).
+
+On the answer, write the `Plan approved` record (below). Then draw the mockups of each new or changed screen in each
+state (empty, loading, error, success, no access) and the flow between them, with the product's theme and components,
+under `docs/epics/NN-name/_evidence/mockups/`, link them from each story's `## Screens and flow`, and run the plan page
+again. **Ask 2, the mockups:**
+
+> "The mockups for epic NN are ready: every new or changed screen in each state, with the flow, linked from
+> `docs/epics/NN-name/_evidence/plan.html`. Approve the mockups, or tell me what to change?"
+>
+> Options: `Approve the mockups`, `Change the mockups` (the owner says what).
+
+On the answer, write the `UI approved` record. **Ask 3, last:**
+
+> "Ready to implement?"
+>
+> Options: `Ready to implement`, `Not yet` (the owner says why).
+
+On the answer, write the `Ready to implement` record.
+
+**With no screens, one question** in place of all three:
+
+> "The plan for epic NN is ready as one page: `docs/epics/NN-name/_evidence/plan.html` (the brief, the batch plan and
+> N stories). Approve the plan; ready to implement?"
+>
+> Options: `Approve the plan; ready to implement`, `Change the plan` (the owner says what).
+
+On the answer, write the `Plan approved` and `Ready to implement` records from that one answer, and the line
+`- **UI approved**: not needed: no screens`.
+
+**Writing a record.** Write each record only after its answer, with `Edit`, under `## Approvals` in the epic's
+`README.md`, in the exact lines of `docs/workflow/plan.md`, "Approvals": today's date (read it from the environment),
+the owner's words copied exactly from the answer (the option chosen, or the text the owner typed), and
+` (session <id>)`, the id of this session (the name of its log file, without `.jsonl`). Never write a record the owner
+did not give: silence, a comment on one part, or an answer to another question is not an answer, and words from this
+skill or from your own text are not the owner's. On a `change` answer, edit the files, run the plan page again and ask
+the same question again.
 
 That approval covers every batch in the plan (`docs/WORKFLOW.md` § 1), including commits on the
 story and integration branches, pushing the integration branch and opening the PR. Ask again only
 when:
 
-- the brief's goal, scope, mockups or spec would change (`docs/WORKFLOW.md` § 1, the approval gate paragraph);
+- the approved brief's goal or scope would change, or a change to its mockups or spec would change a Done When
+  (`docs/WORKFLOW.md` § 1, the approval gate paragraph);
 - a story's Goal or Done When has to change;
 - a new external service, paid dependency or owner step appears;
 - a security or privacy trade-off is needed;
 - a failure survives two fix attempts.
 
-Until the owner answers yes to that question, do NOT write any of the following (silence, or a
-comment on one story, is not a yes):
+A change to a mockup after the plan answer re-opens the plan answer only when it changes a Done When. Until the
+records the epic needs are written (the three, or `Plan approved` and `Ready to implement` with the UI line
+`not needed: no screens`), do NOT write any of the following:
 
 - **Implementation code** of any kind
 - **Test files**
@@ -384,17 +416,17 @@ comment on one story, is not a yes):
 - **A new branch or worktree**
 
 The only files this skill may create or modify: the new epic's `BRIEF.md`, `README.md`, `STATUS.md`,
-`BATCHES.md`, `_evidence/` files, `stories/STORY-*.md`, and `DECISIONS.md`.
+`BATCHES.md`, `_evidence/` files (the plan page and the mockups included), `stories/STORY-*.md`, and `DECISIONS.md`.
 
 If the owner replies with scope changes, update the README stories table, `BATCHES.md` and the
-story files (renaming them where needed), then ask again.
+story files (renaming them where needed), run the plan page again, then ask again.
 
 ---
 
 ## Phase 4: If the user asks you to break the gate
 
-Remind them of the gate: the brief and then the epic plan are approved, before any code. Ask for the approval of
-the plan as it stands, or for the change they want first.
+Remind them of the gate: the plan, the mockups where a story has screens, and "Ready to implement?" are answered and
+recorded, before any code. Ask the next question as it stands, or for the change they want first.
 
 One exception: renaming or reordering stories in the README table and `BATCHES.md`, with the
 matching filenames, is still scaffolding, not implementation.
@@ -410,7 +442,7 @@ Output exactly:
 
 1. The path to the new epic folder
 2. A one-line summary of each story created, with its batch and model
-3. The state of the approval: asked and approved, or waiting on the owner's "Ready to implement?"
+3. The state of the approvals: which asks are answered and recorded, and which one waits on the owner
 4. **Phase isolation reminder** (`CONST-PHASE-ISOLATION`): "Implementation runs as the batches of
    `docs/WORKFLOW.md` § 2: each worker is a subagent with a fresh context that reads the
    constitution files, its story and at most two architecture docs. Working alone instead, run
@@ -428,7 +460,7 @@ model re-litigate settled decisions. A fresh context makes the story file the co
 - [ ] Read `EPIC-BLUEPRINT.md` and `docs/WORKFLOW.md` § 1 (Phase 0)
 - [ ] Picked an unused epic number
 - [ ] All 5 context questions answered
-- [ ] BRIEF.md has its **Approved** line, or the epic is exempt
+- [ ] BRIEF.md is written from the template and has no approval line of its own
 - [ ] README.md, STATUS.md, BATCHES.md and stories created in the blueprint's structure; every
       story written by the Phase 2 block (kit template, then the product sections when set)
 - [ ] Key Decisions handled (locked / additive / deferred) and mirrored into `DECISIONS.md`
@@ -444,5 +476,8 @@ model re-litigate settled decisions. A fresh context makes the story file the co
 - [ ] The collision check exited 0, and the design attack ran where a story's design touches
       sign-in, user data or money
 - [ ] The README names the personas and their screens (or the plan says the epic has no screens)
-- [ ] The owner was asked once on the plan, "Ready to implement?"
+- [ ] `node .saen/plan-page.mjs` ran after the last change, and the plan question links `_evidence/plan.html`
+- [ ] The owner was asked at most three times: the plan, the mockups only where a story has screens, "Ready to
+      implement?" last; with no screens, one question, "Approve the plan; ready to implement?"
+- [ ] Each record was written after its answer, with the owner's own words, and none for an answer not given
 - [ ] Zero implementation files touched

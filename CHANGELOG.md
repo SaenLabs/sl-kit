@@ -4,6 +4,53 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.1 (draft)
+
+Approvals before any build, enforced. An epic asks the owner at most three times, and a script, not a text rule,
+refuses to build until each answer is recorded, with the owner's own words found in the session log. New scripts in
+`core`: `.saen/approvals.mjs`, `.saen/approvals-transcript.mjs`, `.saen/brief-warning.mjs` and `.saen/plan-page.mjs`.
+New in `guard`: `.saen/agent-start-guard.mjs`. Linux and macOS only, as before.
+
+What is new:
+
+- The order of asks: one plan answer for the brief, the stories and the batch plan together, shown as a page; the
+  mockups only when a story has screens; "Ready to implement?" last. With no screens there is one question,
+  "Approve the plan; ready to implement?". There is no separate brief approval before the stories any more, and the
+  brief template has no `**Approved**:` line. Each answer is recorded under `## Approvals` in the epic's `README.md`
+  (`docs/workflow/plan.md`, "Approvals"). `/sl-epic-new`, `docs/WORKFLOW.md`, the templates and the bug path follow it.
+- `node .saen/plan-page.mjs <epic folder>` writes `_evidence/plan.html` from the brief, `BATCHES.md` and the stories,
+  with no tokens and no script in the page; `/sl-epic-new` links it in the plan question.
+- `node .saen/approvals.mjs check <epic folder> [--transcript <file>]` prints whether the epic's records hold. A record
+  counts only when its words are in a real message of the owner in the session log; a record whose words are not
+  found counts as missing. `node .saen/story-ready.mjs` prints the same verdict.
+- The guard layer's gate (`docs/reference.md`, "The approvals gate"): `command-guard.mjs` refuses a story branch or
+  worktree and a code commit on a story branch for an epic that is not approved, and `.saen/agent-start-guard.mjs`
+  (`PreToolUse` on `Agent|Task`) refuses a builder's start. The last line of a refusal ends with
+  `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`; the override is logged to `guard-overrides.jsonl`. Review, fix and
+  release branches, the bug lane (one answer, `Plan approved`) and epics started before the start date are left alone.
+  With the gate on, the command guard also refuses, with one fixed line each, a command that sets `GIT_COMMITTER_DATE`
+  or `GIT_AUTHOR_DATE` for `git` and a command that writes to the session logs (`~/.claude/projects`); a check that
+  takes over 8 seconds is refused too (`docs/reference.md`, "The approvals gate").
+- `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
+  folder, when a story file is written into an epic folder that has no `BRIEF.md`. It never refuses anything.
+- Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
+  `approvalsSince`, the date of the repo's first sync at 1.8.1 or later.
+- The gate is off until its start date: `approvals.since` when a repo sets it, else the lock's `approvalsSince`. An
+  epic that started before that date is exempt, so work in flight is not blocked.
+
+Adopting:
+
+1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in
+   `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.
+2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
+   `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task`, and `brief-warning.mjs` under
+   `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.
+3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a
+   builder or a commit.
+
+The transcript format is Claude Code's own and not a documented contract (read against 2.1.331 and 2.1.332). If it
+changes and no owner message is found, the refusal says so, and `SAEN_GUARD_OVERRIDE=<reason>` passes, logged.
+
 ## 1.8.0
 
 A repo that syncs 1.8.0 changes no setting by surprise: every new setting is off or harmless until it is set, and the

@@ -37,10 +37,13 @@ Optional: the exact words this story puts in front of a user, for the owner to a
 ## Screens and flow
 
 When the story adds or changes anything a user sees, the owner approves this before any backend, API, data or
-middle-layer code is written (`docs/WORKFLOW.md` § 1, "UI and flow first"). In an epic, the brief's approval is this
-approval: link the brief's mockups here. A mockup is, for example, a plain HTML file that opens in a browser or a
-screenshot, kept under the epic's `_evidence/mockups/`. An existing design system is used as it is.
-When the story changes nothing a user sees, write the line `No UI` in place of the list.
+middle-layer code is written (`docs/WORKFLOW.md` § 1, "UI and flow first"). In an epic, the owner approves the
+mockups as the second ask, after the plan answer: link them here. A mockup is, for example, a plain HTML file that
+opens in a browser or a screenshot, kept under the epic's `_evidence/mockups/`. An existing design system is used as
+it is. When the story changes nothing a user sees, write the line `No UI` in place of the list.
+
+The approvals gate reads this section: a line that is exactly `No UI` and no list item means the story has no screens;
+anything else means it has screens, and the epic needs a `UI approved` record (`docs/workflow/plan.md`, "Approvals").
 
 - The approved mockup or storyboard: [a link or a file]
 - Each screen and each state (empty, loading, error, success, no access): [screen: its states]

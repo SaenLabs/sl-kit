@@ -6,6 +6,10 @@
  * gate, and B5 is the first item of the re-ask list (DW-2); the brief template has its approval line and headings
  * (DW-3); the blueprint lists the brief (DW-4); `sl-epic-new` writes the brief and stops before any story (DW-5).
  *
+ * Story 107.5 (kit 1.8.1, the owner's ruling R1) changed what this file pins: the brief is written first and approved with
+ * the plan, not before the stories. B1 to B6, the brief template (no `**Approved**:` line), the blueprint's table and
+ * rule 1, and the `sl-epic-new` brief phase (no stop) hold the new words; the 1.5.0 words are gone.
+ *
  * "Joined" text is joined as `process-kit-1-5-rules.test.mjs` joins it: each line trimmed, a leading blockquote `>`
  * dropped, the lines joined with single spaces, and every run of spaces made one space.
  *
@@ -63,16 +67,17 @@ const H2 = /^## /
 // ── the approved texts, word for word (story 101.18, "The approved texts") ─────────────────────────────────────────
 
 const B = {
-  B1: 'Before any story file is drafted, the coordinator writes the epic\'s brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`, and shows it to the owner. The summary comes first, two pages at most so it is read in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator\'s recommendation) and the rough story list (titles only). When the work adds or changes a screen, the mockups follow: each new or changed screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product\'s existing theme and components, kept under `_evidence/mockups/` and linked from the brief. When no user sees the work, a short spec takes the mockups\' place: what goes in, what comes out, what it refuses, and the contracts other code relies on. The owner approves the summary with its mockups or its spec, or changes them; the brief records the date and the owner\'s words on its `**Approved**:` line. No story file is written before that line is filled.',
-  B2: 'After the approval, the coordinator drafts the stories and the batch plan from the brief; each story names the brief items it covers, and the stories carry the detailed behaviour. The plan approval (§ 1, "The approval gate") is then a short check that the stories match the approved brief. A change to the brief\'s goal, scope, mockups or spec after its approval comes back to the owner before any story changes.',
-  // B3's last sentence and the section heading changed in the 101 PR fix round (walk W22, W23).
-  B3: 'A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before it is built. In an epic of three stories or fewer the stories may be drafted before the brief is approved; the owner\'s one answer approves the brief and the plan together.',
-  B4: 'In an epic, these mockups are the brief\'s mockups, so the owner approves them before the stories are drafted.',
-  B5: 'the approved brief\'s goal, scope, mockups or spec has to change;',
-  B6: '**Brief first**: no story file before the owner has approved the epic\'s brief (`docs/WORKFLOW.md`, "The brief"), except where that section exempts the work.',
+  // Story 107.5 (ruling R1, kit 1.8.1): the brief has no approval of its own; it is approved with the plan. B1 to B6 are
+  // the new words; the 1.5.0 words are gone from the kit.
+  B1: 'Before any story file is drafted, the coordinator writes the epic\'s brief, `docs/epics/XX-epic-name/BRIEF.md`, from `docs/epics/_brief-template.md`. The summary comes first, two pages at most so it is read in full: the goal, the users, what is in and out of scope, the research conclusions (each citing its `_evidence/` file), the main choices with the alternative not taken, the risks, the open questions (each with the coordinator\'s recommendation) and the rough story list (titles only). When the work adds or changes a screen, the brief lists each new or changed screen and its states, and the mockups follow once the plan is approved: each screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product\'s existing theme and components, kept under `_evidence/mockups/` and linked from the brief. When no user sees the work, a short spec takes the mockups\' place: what goes in, what comes out, what it refuses, and the contracts other code relies on. The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").',
+  B2: 'The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The approval gate") covers the brief, the stories and the batch plan together. A change to the brief\'s goal, scope or spec after that answer comes back to the owner before any story changes.',
+  B3: 'A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before it is built. A bug-fix story\'s one answer, on its plan, is recorded as `Plan approved` (`docs/workflow/bug-path.md`).',
+  B4: 'In an epic, the mockups are the second ask, after the plan answer and before "Ready to implement?" (§ 1, "Approvals").',
+  B5: 'the approved brief\'s goal or scope has to change, or a change to its mockups or spec changes a Done When;',
+  B6: '**Brief first**: the epic\'s brief is written before its story files, and the owner approves it with the plan, not before it (`docs/WORKFLOW.md`, "The brief"), except where that section exempts the work.',
 }
 
-const BRIEF_HEADING = /^## The brief \(the owner's first answer, before the stories\)$/
+const BRIEF_HEADING = /^## The brief \(written first, approved with the plan\)$/
 const UI_FIRST = /^\*\*UI and flow first\.\*\*/
 const GATE = /^\*\*The approval gate\.\*\*/
 /** "UI and flow first" ends where the batch-plan paragraph starts. */
@@ -123,18 +128,17 @@ function orderProblems(workflow, rules) {
   return problems
 }
 
-/** DW-3: the brief template's approval line, headings and the Mockups/Spec rule; the story template unchanged here. */
+/** DW-3 (changed by story 107.5, R1): the brief template has no approval line of its own; its headings and the Mockups/Spec rule stay. */
 const SUMMARY_PARTS = ['### Goal', '### Users', '### In scope', '### Out of scope', '### Research conclusions', '### Main choices', '### Risks', '### Open questions', '### Rough story list']
 function templateProblems(template) {
   const problems = []
   if (!template) return ['_brief-template.md: missing']
   const lines = template.split('\n')
-  const approved = lines.findIndex((l) => l.startsWith('**Approved**:'))
-  if (approved === -1 || lines.filter((l) => l.startsWith('**Approved**:')).length !== 1) problems.push('_brief-template.md: no single `**Approved**:` line')
+  if (lines.some((l) => l.startsWith('**Approved**:'))) problems.push('_brief-template.md: has an `**Approved**:` line of its own')
+  if (/no story file is written before then/.test(joined(template))) problems.push('_brief-template.md: still says no story file is written before the approval')
+  if (!joined(template).includes('The brief has no approval line of its own')) problems.push('_brief-template.md: does not say the brief has no approval line of its own')
   const h2 = headings(template)
   if (JSON.stringify(h2) !== JSON.stringify(['## Summary', '## Mockups', '## Spec'])) problems.push(`_brief-template.md: the sections are ${h2.join(', ')}`)
-  const first = lines.findIndex((l) => H2.test(l))
-  if (approved !== -1 && first !== -1 && approved > first) problems.push('_brief-template.md: `**Approved**:` is not above the first section')
   const summary = section(template, /^## Summary$/, H2)
   const h3 = headings(summary, '### ')
   if (JSON.stringify(h3) !== JSON.stringify(SUMMARY_PARTS)) problems.push(`_brief-template.md: the summary's parts are ${h3.join(', ')}`)
@@ -148,21 +152,22 @@ function templateProblems(template) {
   return problems
 }
 
-/** DW-4: the blueprint lists BRIEF.md in the folder tree and the who-does-what table; rule 1 puts the brief first. */
+/** DW-4 (changed by story 107.5): the blueprint lists BRIEF.md in the folder tree and the who-does-what table; rule 1 writes the brief and the stories before the owner is asked. */
 function blueprintProblems(blueprint) {
   const problems = []
   if (!/^├── BRIEF\.md /m.test(section(blueprint, /^## Folder structure$/, H2))) problems.push('EPIC-BLUEPRINT.md: the folder structure does not list BRIEF.md')
   const rows = blueprint.split('\n').filter((l) => l.startsWith('| Write the brief (`BRIEF.md`) |'))
-  if (rows.length !== 1 || !rows[0].includes('AI writes; the owner approves it once')) problems.push('EPIC-BLUEPRINT.md: the "Who does what" table has no brief row with "AI writes; the owner approves it once"')
+  if (rows.length !== 1 || !rows[0].includes("AI writes it first; the owner's plan answer approves it with the stories and the batch plan")) problems.push('EPIC-BLUEPRINT.md: the "Who does what" table has no brief row with "AI writes it first; the owner\'s plan answer approves it"')
   const rule1 = joined(section(blueprint, /^## Rules$/, H2)).split(' 2. ')[0]
-  if (!rule1.includes('`BRIEF.md`') || !rule1.includes('approved before any story file')) problems.push('EPIC-BLUEPRINT.md: rule 1 does not say the brief is approved before any story file')
+  if (!rule1.includes('`BRIEF.md`') || !rule1.includes('before the owner is asked anything')) problems.push('EPIC-BLUEPRINT.md: rule 1 does not say the brief and the stories are written before the owner is asked')
+  if (/second answer|approved before any story file/.test(joined(blueprint))) problems.push('EPIC-BLUEPRINT.md: still holds the 1.5.0 two-answer words')
   return problems
 }
 
-/** DW-5: sl-epic-new writes the brief after the research, stops with AskUserQuestion, then scaffolds the stories. */
-const BRIEF_PHASE = '## Phase 2.2: The brief (HARD STOP before any story)'
+/** DW-5 (changed by story 107.5, R1): sl-epic-new writes the brief after the research with no stop, then scaffolds the stories. */
+const BRIEF_PHASE = '## Phase 2.2: The brief (written first, shown with the plan)'
 const STORY_PHASE = '## Phase 2.3: Scaffold the stories'
-const SELF_CHECK = '- [ ] BRIEF.md has its **Approved** line, or the epic is exempt'
+const SELF_CHECK = '- [ ] BRIEF.md is written from the template and has no approval line of its own'
 function skillProblems(skill) {
   const problems = []
   const h2 = headings(skill)
@@ -175,7 +180,9 @@ function skillProblems(skill) {
   const copy = skill.indexOf('cp "$ROOT/docs/epics/_story-template.md"')
   if (copy === -1 || copy < skill.indexOf(STORY_PHASE)) problems.push('sl-epic-new: a story is scaffolded before the brief phase')
   const body = joined(section(skill, /^## Phase 2\.2: /, /^## Phase/))
-  for (const part of ['`docs/epics/_brief-template.md`', '`AskUserQuestion`', '`**Approved**:`', 'Do not scaffold any story', '"The brief"']) if (!body.includes(part)) problems.push(`sl-epic-new brief phase: no "${part}"`)
+  for (const part of ['`docs/epics/_brief-template.md`', 'no approval of its own and no stop here', 'do not ask the owner about it now', '"The brief"']) if (!body.includes(part)) problems.push(`sl-epic-new brief phase: no "${part}"`)
+  if (body.includes('**Approved**')) problems.push('sl-epic-new brief phase: still holds an `**Approved**:` line')
+  if (skill.includes('HARD STOP before any story')) problems.push('sl-epic-new: the brief phase is still a hard stop before any story')
   const self = section(skill, /^## Self-check before finishing$/, H2).split('\n')
   if (!self.includes(SELF_CHECK)) problems.push('sl-epic-new: the self-check list has no brief item')
   return problems
@@ -215,7 +222,7 @@ describe('the brief section, B4, B5 and B6 stand where the story puts them (DW-2
   it('fails on a copy with the section after "## 1. Plan", B5 second in the list, or B6 after item 2', () => {
     const w = `${read(PLAN)}\n${read(BUILD)}`
     const body = section(w, BRIEF_HEADING, H2)
-    const heading = "## The brief (the owner's first answer, before the stories)"
+    const heading = '## The brief (written first, approved with the plan)'
     const without = w.replace(`${heading}\n${body}\n`, '')
     expect(without).not.toBe(w)
     expect(orderProblems(without.replace('## 2. Run a batch\n', `${heading}\n${body}\n## 2. Run a batch\n`), read(RULES))).not.toEqual([])
@@ -232,14 +239,14 @@ describe('the brief section, B4, B5 and B6 stand where the story puts them (DW-2
 })
 
 describe('the brief template (DW-3)', () => {
-  it('has `**Approved**:` near the top, the summary\'s parts, `## Mockups` and `## Spec`', () => {
+  it('has no `**Approved**:` line, the summary\'s parts, `## Mockups` and `## Spec`', () => {
     const problems = templateProblems(read(BRIEF_TEMPLATE))
     expect(problems, problems.join('\n')).toEqual([])
   })
 
-  it('fails on a copy without the approval line, without a summary part, or with the sections out of order', () => {
+  it('fails on a copy with an `**Approved**:` line put back, without a summary part, or with the sections out of order', () => {
     const t = read(BRIEF_TEMPLATE)
-    expect(templateProblems(t.replace(/^\*\*Approved\*\*:.*\n/m, ''))).not.toEqual([])
+    expect(templateProblems(t.replace('## Summary', '**Approved**: 2026-01-01, the owner: "yes"\n\n## Summary'))).not.toEqual([])
     expect(templateProblems(t.replace('### Risks\n', ''))).not.toEqual([])
     const spec = `## Spec\n${section(t, /^## Spec$/, H2)}`
     expect(templateProblems(t.replace(spec, '').replace('## Mockups\n', `${spec}\n## Mockups\n`))).not.toEqual([])

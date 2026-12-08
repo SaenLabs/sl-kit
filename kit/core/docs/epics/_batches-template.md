@@ -1,9 +1,21 @@
 # Epic XX: batches
 
 > Copy to `docs/epics/XX-epic-name/BATCHES.md` while planning (`docs/WORKFLOW.md` § 1). The owner approves it with
-> the README and the stories, in the second answer after the brief's (one answer for both in an epic of three
-> stories or fewer). Keep one `## Batch N` block per batch, each with its table and its
+> the brief and the stories, in the one plan answer. Keep one `## Batch N` block per batch, each with its table and its
 > `**Batch gate:**` line, and fill in the `**Threat model:**` and `**Design attack:**` lines below.
+>
+> The owner is asked at most three times (`docs/workflow/plan.md`, "Approvals"). Each answer is recorded under
+> `## Approvals` in the epic's `README.md`, never here, after the answer and with the owner's own words:
+>
+> ```
+> ## Approvals
+> - **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+> - **UI approved**: YYYY-MM-DD, the owner: "<words>"
+> - **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
+> ```
+>
+> With no screens the UI line is exactly `- **UI approved**: not needed: no screens`, and one answer fills the plan and
+> ready lines.
 
 Rules: `docs/WORKFLOW.md` § 1. No path appears twice in one batch; dependencies point only to earlier batches, except a
 `(follows the tip)` dependency on a story of the same batch that shares no path with it; workers never edit this epic's `README.md`, `BATCHES.md`, `STATUS.md` or `RETRO.md`, nor `DECISIONS.md`. The integration

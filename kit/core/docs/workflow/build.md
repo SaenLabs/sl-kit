@@ -73,6 +73,10 @@ The steps below keep their numbers, because other files cite them ("§ 2 step 5"
 
 ### Prepare (step 1)
 
+Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups
+when a story has screens, and "Ready to implement?" (`docs/workflow/plan.md`, "Approvals"). Where the repo takes the
+`guard` layer, a story worktree or branch is refused until they do.
+
 For each story in the batch, branch from the current integration tip and add a worktree under `worktreeRoot`:
 `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`. Give each worker its own dev port, the
 `{port}` the coordinator fills in, so local checks never collide. When `commands.worktreeSetup` is set, run it inside

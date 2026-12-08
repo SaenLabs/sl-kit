@@ -2383,11 +2383,10 @@ describe('never blocks (DW-4)', () => {
 describe('contract C4 (DW-5)', () => {
   it('lists exactly the keys show prints', () => {
     const listed = [...c4().matchAll(/^\| (`.+?`) \|/gm)].flatMap(([, cell]) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]))
-    // the approvals line of 1.8.1 (story 107.1) is the epic's settings contract's, not this fixture's
-    const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0]).filter((key) => key !== 'approvals')
+    const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0])
     // 10 of 1.4, 5 new switches and 13 new values (story 101.1), 2 of 1.6 (story 102.4), 3 of 1.7 (story 104.5),
-    // story.companions (story 104.11), 22 of 1.8 (story 106.5)
-    expect(printed).toHaveLength(56)
+    // story.companions (story 104.11), 22 of 1.8 (story 106.5), the approvals line of 1.8.1 (stories 107.1 and 107.5)
+    expect(printed).toHaveLength(57)
     // the contract also has a row for each 1.8 key that show does not print (story 106.5, DW-6)
     const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline']
     expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed)

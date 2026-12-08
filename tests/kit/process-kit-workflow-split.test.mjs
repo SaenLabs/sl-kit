@@ -115,7 +115,7 @@ const inner = (block) => squash(block.split('\n').slice(1, -1).join('\n'))
 // The approved words (story 102.10, "Words for the owner to approve"), each block whitespace-collapsed.
 const I1 = squash(`## Read this first This file is the core: every session reads it whole. Each stage has its own file under
 \`docs/workflow/\`, read when that stage starts: | When this starts | Read | |---|---|
-| Research, the brief and the plan (the owner's two answers) | \`docs/workflow/plan.md\` |
+| Research, the brief, the plan and the owner's approvals (at most three asks) | \`docs/workflow/plan.md\` |
 | A batch: prepare, the workers, the merge, the batch gate, clean-up | \`docs/workflow/build.md\` |
 | The final gate, the retro, the PR, the report and the release | \`docs/workflow/finish-and-release.md\` |
 | A bug, or a fix in the fix lane | \`docs/workflow/bug-path.md\` |
@@ -123,9 +123,9 @@ const I1 = squash(`## Read this first This file is the core: every session reads
 A citation such as \`docs/WORKFLOW.md\` § 2 step 4 still holds: the heading of that section below names the file that
 holds it, under the same heading. The keys and what each holds are in \`docs/workflow/settings.md\`.`)
 const I2 = '## Research before the plan In `docs/workflow/plan.md`, under the same heading.'
-const I3 = "## The brief (the owner's first answer, before the stories) In `docs/workflow/plan.md`, under the same heading."
-const I4 = squash(`## 1. Plan (coordinator, then the owner's second answer) In \`docs/workflow/plan.md\`, under the same heading:
-"UI and flow first", the batch rules 1 to 8 and "The approval gate".`)
+const I3 = '## The brief (written first, approved with the plan) In `docs/workflow/plan.md`, under the same heading.'
+const I4 = squash(`## 1. Plan (coordinator, then the owner's answers) In \`docs/workflow/plan.md\`, under the same heading:
+"UI and flow first", the batch rules 1 to 8, "The approval gate" and "Approvals".`)
 const I5 = squash(`## 2. Run a batch In \`docs/workflow/build.md\`, under the same headings: Prepare (step 1), Frozen acceptance
 tests (before step 2), Start the workers (step 2), Worker rules (step 3), Merge (step 4), Batch gate (step 5), Clean up
 (step 6), One machine, several sessions (step 7), While a check runs (step 8).`)
@@ -210,8 +210,9 @@ const BASE_HEADINGS = [
   ['## The model follows the risk', 'WORKFLOW.md'],
   ['## Which model runs each stage', 'WORKFLOW.md'],
   ['## Research before the plan', 'plan.md'],
-  ["## The brief (the owner's first answer, before the stories)", 'plan.md'],
-  ["## 1. Plan (coordinator, then the owner's second answer)", 'plan.md'],
+  ['## The brief (written first, approved with the plan)', 'plan.md'],
+  ["## 1. Plan (coordinator, then the owner's answers)", 'plan.md'],
+  ['### Approvals', 'plan.md'],
   ['## 2. Run a batch', 'build.md'],
   ['### Prepare (step 1)', 'build.md'],
   ['### Frozen acceptance tests (before step 2)', 'build.md'],
