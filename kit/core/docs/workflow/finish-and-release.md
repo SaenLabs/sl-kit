@@ -118,8 +118,9 @@ Push the integration branch and open **one PR per epic** to `main`, linking the 
 be too big to review as one PR, split the epic when planning it; do not split the PR.
 
 A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C`
-and a `because:` line for each path that set it. A is the final review on the strongest model, B is one narrow review,
-and C is the READY check only. The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and
+and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file,
+and that file, not the screen, is the list a reviewer reads. A is the final review on the strongest model, B is one
+narrow review, and C is the READY check only. The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and
 `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script's. The lead may raise
 the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A
 once.

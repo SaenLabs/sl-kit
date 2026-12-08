@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -105,14 +105,45 @@ describe('story 106.13, DW-1: review-tier.mjs prints the tier and the paths that
     expect(r.stderr).toBe('')
   })
 
-  it('at most 20 because lines, then `because: … and <k> more`', () => {
+  it('at most 20 because lines, then `because: … and <k> more (…)`', () => {
     const many = Object.fromEntries(Array.from({ length: 23 }, (_, i) => [`src/f${String(i).padStart(2, '0')}.mjs`, 'x\n']))
     const r = new Lab().change(many).run()
     expect(r.status).toBe(0)
     expect(r.lines).toHaveLength(22)
     expect(r.lines[0]).toBe('tier: B')
     expect(r.lines[20]).toBe('because: src/f19.mjs (code)')
-    expect(r.lines[21]).toBe('because: … and 3 more')
+    expect(r.lines[21]).toBe('because: … and 3 more (run with --paths <file> to list all 23)')
+  })
+
+  it('R57 M2: --paths <file> writes every path of the tier, one per line, past the 20 on the screen', () => {
+    const many = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`src/f${String(i).padStart(2, '0')}.mjs`, 'x\n']))
+    const lab = new Lab().change({ ...many, 'README.md': 'more\n' })
+    const list = join(temp(), 'paths.txt')
+    const r = lab.run(['--base', 'main', '--paths', list])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.lines).toHaveLength(22)
+    expect(r.lines[21]).toBe(`because: … and 5 more (all 25 in ${list})`)
+    expect(readFileSync(list, 'utf8')).toBe(Object.keys(many).map((path) => `${path}\n`).join(''))
+  })
+
+  it('R57 M2: without --paths the capped line says how to list them all', () => {
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`src/f${String(i).padStart(2, '0')}.mjs`, 'x\n']))
+    const r = new Lab().change(many).run()
+    expect(r.lines[21]).toBe('because: … and 1 more (run with --paths <file> to list all 21)')
+  })
+
+  it('R57 M2: --paths writes the list also when it is short, and refuses a link', () => {
+    const lab = new Lab().change({ 'src/b.mjs': 'b\n' })
+    const dir = temp()
+    const list = join(dir, 'paths.txt')
+    expect(lab.run(['--base', 'main', '--paths', list]).lines).toEqual(['tier: B', 'because: src/b.mjs (code)'])
+    expect(readFileSync(list, 'utf8')).toBe('src/b.mjs\n')
+    const link = join(dir, 'link.txt')
+    symlinkSync(join(dir, 'elsewhere.txt'), link)
+    const r = lab.run(['--base', 'main', '--paths', link])
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('is a link or not a regular file')
+    expect(existsSync(join(dir, 'elsewhere.txt'))).toBe(false)
   })
 
   it.each([
