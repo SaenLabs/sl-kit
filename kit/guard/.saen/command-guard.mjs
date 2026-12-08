@@ -1268,11 +1268,20 @@ function brokerRun(words, at) {
 
 const holdsAll = (held, names) => held !== null && Object.entries(names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
 
-/** The value of the last SAEN_GUARD_OVERRIDE assignment before `at`: false when it can't be known, undefined when none. */
-function overrideBefore(words, at) {
+/**
+ * `before(at)`: the value of the last SAEN_GUARD_OVERRIDE assignment before `at` (false when it can't be known,
+ * undefined when none). `at` only grows, so each word is read once: a command of many starts stays linear.
+ */
+function overridesOf(words) {
+  let read = 0
   let found
-  for (const w of words.slice(0, at)) if (/^SAEN_GUARD_OVERRIDE=/.test(w.raw)) found = isLiteral(w) ? w.value.slice(w.value.indexOf('=') + 1) : false
-  return found
+  return (at) => {
+    for (; read < at; read++) {
+      const w = words[read]
+      if (/^SAEN_GUARD_OVERRIDE=/.test(w.raw)) found = isLiteral(w) ? w.value.slice(w.value.indexOf('=') + 1) : false
+    }
+    return found
+  }
 }
 
 /**
@@ -1310,8 +1319,9 @@ function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   const match = (list, at, override) => {
     for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
   }
+  const overrideBefore = overridesOf(words)
   for (const at of brokerStarts(words, pm)) {
-    const override = overrideBefore(words, at) ?? outer
+    const override = overrideBefore(at) ?? outer
     const run = brokerRun(words, at)
     // The command of a run is checked as a command of its own, inside what the run holds (never when the command sets
     // the broker's own variables: M8).

@@ -20,10 +20,12 @@
 // skipped. After each `maxRead` bytes (256 MiB) the offsets reached are saved, so a read cut short goes on next time.
 //
 // THE CACHE (`system.cacheDir`, null for none): `<cacheDir>/<session>.json`, folder 0700 and file 0600, holds
-// `{ dev, ino, size, offsets }`: the byte offsets of the candidate lines (owner messages and AskUserQuestion lines)
-// and the size read to, never any text. A changed dev or ino, a smaller size, or a cache that is not this shape
-// reads the log from 0. Every line at a cached offset is read and tested again when it is used, so a forged offset
-// that points at any other line counts for nothing.
+// `{ dev, ino, size, mark, offsets }`: the byte offsets of the candidate lines (owner messages and AskUserQuestion
+// lines), the size read to, and `mark`, a SHA-256 of the first and the last 4 KiB before that size; never any text.
+// A changed dev or ino, a smaller size, a mark the log's bytes no longer give (a log written again in place, or a new
+// log that reuses the old inode, with any size and mtime), or a cache that is not this shape reads the log from 0.
+// Every line at a cached offset is read and tested again when it is used, so a forged offset that points at any other
+// line counts for nothing.
 //
 // WHICH MESSAGE FITS A RECORD (R7 of the epic that made this file). Its words are in the message (wordsFit) and its date
 // is within a day of it (dateFits); the message or the question it answers holds the record's key (keyFits: `plan`;
@@ -39,6 +41,7 @@
 // message); keyFits(message, record); refusalStart(message); namesOtherEpic(message, epic); dateFits(date, time);
 // checkWords (the records' messages, for approvals.mjs); TITLE; show. Importing this file runs nothing.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
 
@@ -46,6 +49,7 @@ export const MAX_READ = 256 * 1024 * 1024
 export const MAX_LINE = 4 * 1024 * 1024
 const CHUNK = 1024 * 1024
 const MAX_CACHE = 16 * 1024 * 1024
+const MARK = 4096
 const DAY = 86_400_000
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const NEWLINE = 0x0a
@@ -270,17 +274,29 @@ function cacheFile(system, path) {
   return typeof system.cacheDir === 'string' && UUID.test(id) ? join(system.cacheDir, `${id}.json`) : null
 }
 
+/** A SHA-256 of the first and the last MARK bytes of the log before `size`: what the cache was read from. */
+function markOf(fd, size) {
+  const hash = createHash('sha256')
+  for (const [from, length] of [[0, Math.min(MARK, size)], [Math.max(0, size - MARK), Math.min(MARK, size)]]) {
+    const buffer = Buffer.alloc(length)
+    if (readSync(fd, buffer, 0, length, from) !== length) return null
+    hash.update(buffer)
+  }
+  return hash.digest('hex')
+}
+
 /** The cached offsets and size for this file, or a read from 0. */
-function loadCache(file, stat) {
+function loadCache(file, fd, stat) {
   const fresh = { from: 0, offsets: [] }
   if (file === null) return fresh
   try {
     const link = lstatSync(file)
     if (!link.isFile() || link.size > MAX_CACHE) return fresh
     const data = JSON.parse(readFileSync(file, 'utf8'))
-    const { dev, ino, size, offsets } = isObject(data) ? data : {}
+    const { dev, ino, size, mark, offsets } = isObject(data) ? data : {}
     if (dev !== stat.dev || ino !== stat.ino || !Number.isSafeInteger(size) || size < 0 || size > stat.size) return fresh
     if (!Array.isArray(offsets) || !offsets.every((o) => Number.isSafeInteger(o) && o >= 0 && o < size)) return fresh
+    if (typeof mark !== 'string' || mark !== markOf(fd, size)) return fresh
     return { from: size, offsets }
   } catch {
     return fresh
@@ -288,14 +304,17 @@ function loadCache(file, stat) {
 }
 
 /** Writes the offsets, never text. A cache that cannot be written is left out. */
-function saveCache(file, stat, size, offsets) {
+function saveCache(file, fd, stat, size, offsets) {
   if (file === null) return
   try {
+    const mark = markOf(fd, size)
+    if (mark === null) return
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     const folder = lstatSync(dirname(file))
     if (!folder.isDirectory()) return
     const temp = `${file}.${process.pid}.tmp`
-    writeFileSync(temp, JSON.stringify({ dev: stat.dev, ino: stat.ino, size, offsets }), { mode: 0o600, flag: 'wx' })
+    const data = JSON.stringify({ dev: stat.dev, ino: stat.ino, size, mark, offsets })
+    writeFileSync(temp, data, { mode: 0o600, flag: 'wx' })
     renameSync(temp, file)
   } catch {
     // the cache only saves time
@@ -317,13 +336,13 @@ export function ownerMessages(path, system = SYSTEM) {
       if (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== NEWLINE) return { ok: false, why: 'cut mid-line' }
     }
     const file = cacheFile(system, path)
-    const cached = loadCache(file, stat)
+    const cached = loadCache(file, fd, stat)
     const offsets = new Set(cached.offsets)
     const each = (offset, bytes) => {
       const line = parse(bytes)
       if (line !== null && candidate(line)) offsets.add(offset)
     }
-    const saved = (reached) => saveCache(file, stat, reached, [...offsets].sort((a, b) => a - b))
+    const saved = (reached) => saveCache(file, fd, stat, reached, [...offsets].sort((a, b) => a - b))
     eachLine(fd, cached.from, size, each, Math.max(CHUNK, system.maxRead ?? MAX_READ), saved)
     const sorted = [...offsets].sort((a, b) => a - b)
     const asks = new Set()
@@ -335,7 +354,7 @@ export function ownerMessages(path, system = SYSTEM) {
       messages.push(...messagesOf(line, offset, asks))
       for (const id of asksOf(line)) asks.add(id)
     }
-    saveCache(file, stat, size, sorted)
+    saveCache(file, fd, stat, size, sorted)
     return { ok: true, messages }
   } catch {
     return { ok: false, why: 'a read failed' }

@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, ftruncateSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, ftruncateSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as A from '../../kit/core/.saen/approvals.mjs'
@@ -438,13 +438,13 @@ describe('DW-7: the transcript read: limits and cache', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600)
     const text = readFileSync(file, 'utf8')
     for (const word of ['approve', 'demo', 'plan', 'Approve']) expect(text.split(word).length - 1, word).toBe(0)
-    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'offsets', 'size'])
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'mark', 'offsets', 'size'])
     // the same log with a tool result holding the words: a forged cache points only at that line
     const tool = { type: 'user', timestamp: at(3), message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: ONE }] }, toolUseResult: { stdout: ONE } }
     const forged = session([typed('hello there', 1), tool])
-    const stat = statSync(forged)
+    check(repo, forged) // a true cache of this log, with its mark
     const toolAt = readFileSync(forged, 'utf8').indexOf('\n') + 1
-    writeFileSync(file, JSON.stringify({ dev: stat.dev, ino: stat.ino, size: stat.size, offsets: [0, toolAt] }))
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), offsets: [0, toolAt] }))
     expect(linesOf(check(repo, forged))[0]).toBe(`approvals: Plan approved: words not found in an owner message of session ${S1}`)
   })
   it('a cache whose file changed reads from 0', () => {
@@ -454,6 +454,24 @@ describe('DW-7: the transcript read: limits and cache', () => {
     writeFileSync(log, `${JSON.stringify(typed('nothing yet', 1))}\n`) // a new inode on some systems, a smaller size
     rmSync(log)
     writeFileSync(log, [typed('nothing', 1), ask('q1', 2), answer('q1', 'Approve the plan; ready to implement?', 'Approve the demo plan now.', 3)].map((l) => `${JSON.stringify(l)}\n`).join(''))
+    expect(check(repo, log).allowed).toBe(true)
+  })
+  it('a log rewritten in place to the same size and mtime (the same dev and inode) reads from 0', () => {
+    // CI's ext4 gives a log deleted and written again its old inode; a rewrite in place keeps it on every system
+    const repo = lab()
+    const lines = [ask('q1', 2), answer('q1', 'Approve the plan; ready to implement?', 'Approve the demo plan now.', 3)]
+    const after = lines.map((l) => `${JSON.stringify(l)}\n`).join('')
+    const pad = Buffer.byteLength(after) - Buffer.byteLength(`${JSON.stringify(typed('', 1))}\n`)
+    const log = session([typed('n'.repeat(pad), 1)])
+    const time = 1_796_000_000 // whole seconds, so the mtime set twice is the same to the nanosecond
+    utimesSync(log, time, time)
+    expect(statSync(log).size).toBe(Buffer.byteLength(after))
+    expect(check(repo, log).allowed).toBe(false)
+    const before = statSync(log)
+    writeFileSync(log, after)
+    utimesSync(log, time, time)
+    const now = statSync(log)
+    expect([now.dev, now.ino, now.size, now.mtimeMs]).toEqual([before.dev, before.ino, before.size, before.mtimeMs])
     expect(check(repo, log).allowed).toBe(true)
   })
 })
