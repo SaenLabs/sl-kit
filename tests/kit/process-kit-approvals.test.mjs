@@ -163,15 +163,17 @@ describe('DW-3: matching as "Words match"', () => {
     expect(T.wordsFit('a'.repeat(500), msg(`x ${'a'.repeat(500)}`), 'plan')).toBe(true)
     expect(T.wordsFit('a'.repeat(501), msg('a'.repeat(501)), 'plan')).toBe(false)
   })
-  it("an answer's question holds the record's key", () => {
+  it("the message or the question it answers holds the record's key (R7 a)", () => {
     const a = (q) => msg('Approve it as written', 'answer', q)
-    expect(T.wordsFit('Approve it as written', a('Use Postgres?'), 'plan')).toBe(false)
-    expect(T.wordsFit('Approve it as written', a('Approve the plan?'), 'plan')).toBe(true)
-    expect(T.wordsFit('Approve it as written', a('Approve the plan?'), 'ready')).toBe(false)
-    expect(T.wordsFit('Approve it as written', a('Ready to implement?'), 'ready')).toBe(true)
-    for (const q of ['Are the screens right?', 'Approve the mockups?', 'Is the UI right?']) expect(T.wordsFit('Approve it as written', a(q), 'ui'), q).toBe(true)
-    expect(T.wordsFit('Approve it as written', a('Build it?'), 'ui')).toBe(false)
-    expect(T.wordsFit('Approve it as written', msg('Approve it as written'), 'ui')).toBe(true) // typed: no question
+    expect(T.keyFits(a('Use Postgres?'), 'plan')).toBe(false)
+    expect(T.keyFits(a('Approve the plan?'), 'plan')).toBe(true)
+    expect(T.keyFits(a('Approve the plan?'), 'ready')).toBe(false)
+    expect(T.keyFits(a('Ready to implement?'), 'ready')).toBe(true)
+    for (const q of ['Are the screens right?', 'Approve the mockups?', 'Is the UI right?']) expect(T.keyFits(a(q), 'ui'), q).toBe(true)
+    expect(T.keyFits(a('Build it?'), 'ui')).toBe(false)
+    expect(T.keyFits(a('Is the explanation clear?'), 'plan')).toBe(false) // a word that only holds "plan"
+    expect(T.keyFits(msg('Approve it as written'), 'ui')).toBe(false) // typed, no key
+    expect(T.keyFits(msg('The screens are right'), 'ui')).toBe(true)
   })
   it('the date is within one day of the message', () => {
     expect(T.dateFits('2026-12-08', Date.parse('2026-12-09T23:59:00Z'))).toBe(true)
@@ -190,7 +192,7 @@ describe('DW-3: matching as "Words match"', () => {
   })
   it('with no screens, an answer to "Approve the plan?" alone does not fill Ready', () => {
     const log = session([ask('q1'), answer('q1', 'Approve the plan?', ONE)])
-    expect(linesOf(check(lab(), log))).toEqual([`approvals: Ready to implement: words not found in an owner message of session ${S1}`])
+    expect(linesOf(check(lab(), log))).toEqual(['approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers'])
   })
   const SCREENS = { 'STORY-12.1-a.md': story('12.1: a page', '- the list page, empty and full') }
   const readme = (plan, ui, ready) => ['## Approvals', record('Plan approved', plan), record('UI approved', ui), record('Ready to implement', ready)].join('\n')
@@ -205,11 +207,12 @@ describe('DW-3: matching as "Words match"', () => {
       'approvals: Ready to implement: same owner message as Plan approved',
     ])
   })
-  it('"yes" typed once and quoted in all three: same owner message', () => {
+  it('"yes" typed once and quoted in all three: it holds no key (R7 a)', () => {
     const log = session([typed('yes', 1)])
     expect(linesOf(check(lab({ readme: readme('yes', 'yes', 'yes'), stories: SCREENS }), log))).toEqual([
-      'approvals: UI approved: same owner message as Plan approved',
-      'approvals: Ready to implement: same owner message as Plan approved',
+      'approvals: Plan approved: the owner message holds no "plan", nor does the question it answers',
+      'approvals: UI approved: the owner message holds no "screen", "mockup" or "ui", nor does the question it answers',
+      'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers',
     ])
   })
   it('Ready before the UI answer, UI before the plan: before the UI approval, before the plan approval', () => {
@@ -225,7 +228,7 @@ describe('DW-3: matching as "Words match"', () => {
   it('a record of another session is read from that session, beside the main one', () => {
     const dir = temp()
     const main = session([ask('q1'), answer('q1', 'Approve the plan?', 'approve the plan as written')], S1, dir)
-    session([ask('q2'), answer('q2', 'Ready to implement?', 'yes, ready to implement it')], S2, dir)
+    session([ask('q2'), answer('q2', 'Ready to implement?', 'yes, ready to implement it', 3)], S2, dir) // later than the plan answer
     const two = ['## Approvals', record('Plan approved', 'approve the plan as written'), NO_SCREENS, record('Ready to implement', 'yes, ready to implement it', '2026-12-08', ` (session ${S2})`)].join('\n')
     expect(check(lab({ readme: two }), main).allowed).toBe(true)
     const forged = two.replace(S2, 'aaaaaaaa-0000-4000-8000-000000000009')
@@ -371,7 +374,7 @@ describe('DW-6: readSettings reads the default ref\'s committed copy only', () =
 
 describe('DW-7: the transcript read: limits and cache', () => {
   const why = (path, system = SYSTEM) => T.ownerMessages(path, system)
-  it('a missing file, a link, a folder, another user\'s file, a file cut mid-line, or one over 256 MiB cannot be read', () => {
+  it('a missing file, a link, a folder, another user\'s file or a file cut mid-line cannot be read; one over 256 MiB is read in a stream', () => {
     const dir = temp()
     const good = session([typed(ONE)], S1, dir)
     symlinkSync(good, join(dir, 'link.jsonl'))
@@ -387,7 +390,7 @@ describe('DW-7: the transcript read: limits and cache', () => {
     expect(why(join(dir, 'folder.jsonl'))).toEqual({ ok: false, why: 'not a regular file' })
     expect(why(good, { ...SYSTEM, uid: () => statSync(good).uid + 1 })).toEqual({ ok: false, why: "another user's file" })
     expect(why(join(dir, 'cut.jsonl'))).toEqual({ ok: false, why: 'cut mid-line' })
-    expect(why(big)).toEqual({ ok: false, why: `over ${256 * 1024 * 1024} bytes to read` })
+    expect(why(big)).toEqual({ ok: true, messages: [] }) // one line over 4 MiB, skipped (R8: long logs are read in a stream)
     expect(why(good).messages).toHaveLength(1)
   })
   it('a line over 4 MiB is skipped; the lines after it are read', () => {
@@ -452,8 +455,8 @@ describe('DW-9: node .saen/approvals.mjs check <epic folder> [--transcript <file
     expect(run(lab({ settings: { approvals: { since: '2026-1-1' } } }), ['check', `docs/epics/${FOLDER}`]).status).toBe(3)
     expect(run(lab({ settings: {} }), ['check', `docs/epics/${FOLDER}`])).toMatchObject({ status: 0, stdout: 'approvals: off (approvals.since not set, and the kit lock records no date)\n' })
   })
-  it('both new files are at most 500 lines and 40,960 bytes', () => {
-    for (const name of ['approvals.mjs', 'approvals-transcript.mjs']) {
+  it('the new files are at most 500 lines and 40,960 bytes', () => {
+    for (const name of ['approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs']) {
       const text = readFileSync(join(REPO, 'kit', 'core', '.saen', name), 'utf8')
       expect(text.split('\n').length - 1, name).toBeLessThanOrEqual(500)
       expect(Buffer.byteLength(text), name).toBeLessThanOrEqual(40960)

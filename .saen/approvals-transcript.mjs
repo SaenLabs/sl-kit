@@ -16,7 +16,8 @@
 // was read from Claude Code's logs (2.1.331 and 2.1.332); it is not a documented contract.
 //
 // THE FILE. Only a regular file of this user (never a link, a folder or another user's file), which ends with a line
-// break (a file cut mid-line is not read). At most 256 MiB is read at a time; a line over 4 MiB is skipped.
+// break (a file cut mid-line is not read). It is read in a stream of 1 MiB pieces, however long; a line over 4 MiB is
+// skipped. After each `maxRead` bytes (256 MiB) the offsets reached are saved, so a read cut short goes on next time.
 //
 // THE CACHE (`system.cacheDir`, null for none): `<cacheDir>/<session>.json`, folder 0700 and file 0600, holds
 // `{ dev, ino, size, offsets }`: the byte offsets of the candidate lines (owner messages and AskUserQuestion lines)
@@ -24,11 +25,19 @@
 // reads the log from 0. Every line at a cached offset is read and tested again when it is used, so a forged offset
 // that points at any other line counts for nothing.
 //
+// WHICH MESSAGE FITS A RECORD (R7 of the epic that made this file). Its words are in the message (wordsFit) and its date
+// is within a day of it (dateFits); the message or the question it answers holds the record's key (keyFits: `plan`;
+// `screen`, `mockup` or `ui`; `ready to implement`); it does not start with a refusal (refusalStart: no, not, don't,
+// wait, stop, change, hold); it names no other epic (namesOtherEpic: `epic <N>` or `epics/<N>-`, none of them this
+// one); it is not older than the epic folder's first commit; no other epic's README quotes it. With the records in
+// order, each message comes after the one before it: later in the log in one session, later in time across two.
+// Plan and Ready share one message only with no screens (R1).
+//
 // Exports: SYSTEM, ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question? }] } or
 // { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); mainTranscript(path)
 // -> the main session's log for a subagent's; sessionOf(path); sessionPath(main, id); normalise(text); wordsFit(words,
-// message, record); dateFits(date, time); checkWords (the order of the records' messages, for approvals.mjs); TITLE;
-// show. Importing this file runs nothing.
+// message); keyFits(message, record); refusalStart(message); namesOtherEpic(message, epic); dateFits(date, time);
+// checkWords (the records' messages, for approvals.mjs); TITLE; show. Importing this file runs nothing.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
@@ -85,24 +94,40 @@ export function normalise(text) {
     .toLowerCase()
 }
 
-/** What an answer's question must hold for each record. */
-const QUESTION_KEYS = {
-  plan: (q) => q.includes('plan'),
-  ui: (q) => q.includes('screen') || q.includes('mockup') || /(?<![\p{L}\p{N}])ui(?![\p{L}\p{N}])/u.test(q),
-  ready: (q) => q.includes('ready to implement'),
+/** What a message, or the question it answers, must hold for each record (R7 a). */
+const KEYS = {
+  plan: /(?<![\p{L}\p{N}])plan/u,
+  ui: /(?<![\p{L}\p{N}])(?:screen|mockup|ui(?![\p{L}\p{N}]))/u,
+  ready: /ready to implement/u,
 }
+/** What the record needs, as the refusal names it. */
+const KEY_NAMES = { plan: '"plan"', ui: '"screen", "mockup" or "ui"', ready: '"ready to implement"' }
+const REFUSAL = /^(?:no|not|nope|don't|dont|do not|wait|stop|change|hold)(?![\p{L}\p{N}])/u
+const EPIC_NAMED = /(?<![\p{L}\p{N}])epic #?0*(\d{1,4})(?!\d)|epics\/0*(\d{1,4})-/gu
 
 /** The length limits of the words: 3 to 500 characters; under 12 they must be a whole message. */
 export const WORDS = Object.freeze({ min: 3, whole: 12, max: 500 })
 
-/** True when the record's `words` are in `message` ("Words match"), and an answer's question holds the record's key. */
-export function wordsFit(words, message, record) {
+/** True when the record's `words` are in `message` ("Words match"). */
+export function wordsFit(words, message) {
   const want = normalise(words)
   const text = normalise(message.text)
   const length = [...want].length
   if (length < WORDS.min || length > WORDS.max) return false
-  if (length < WORDS.whole ? text !== want : !text.includes(want)) return false
-  return message.kind !== 'answer' || QUESTION_KEYS[record](normalise(message.question ?? ''))
+  return length < WORDS.whole ? text === want : text.includes(want)
+}
+
+/** True when the message, or the question it answers, holds the record's key (R7 a). */
+export const keyFits = (message, record) => KEYS[record].test(normalise(message.text)) || KEYS[record].test(normalise(message.question ?? ''))
+
+/** True when the message starts with a refusal (R7 b): `no`, `not`, `don't`, `wait`, `stop`, `change`, `hold`. */
+export const refusalStart = (message) => REFUSAL.test(normalise(message.text).replace(/^[^\p{L}\p{N}]+/u, ''))
+
+/** True when the message or its question names an epic (`epic 12`, `epics/12-`) and none of those is `epic`. */
+export function namesOtherEpic(message, epic) {
+  const text = `${normalise(message.text)} ${normalise(message.question ?? '')}`
+  const named = [...text.matchAll(EPIC_NAMED)].map((m) => Number(m[1] ?? m[2]))
+  return named.length > 0 && !named.includes(epic)
 }
 
 /** True when the date `YYYY-MM-DD` is within one day of the UTC day of `time` (ms). */
@@ -139,8 +164,12 @@ function openLog(path, system) {
   return { why }
 }
 
-/** Calls `each(offset, bytes)` for every line from `from` to `to` (each ends with a line break); skips long lines. */
-function eachLine(fd, from, to, each) {
+/**
+ * Calls `each(offset, bytes)` for every line from `from` to `to` (each ends with a line break); skips long lines.
+ * Calls `saved(offset)` with the start of the next line after each `every` bytes.
+ */
+function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
+  let next = from + every
   const buffer = Buffer.alloc(CHUNK)
   let parts = []
   let length = 0
@@ -166,6 +195,10 @@ function eachLine(fd, from, to, each) {
       } else parts.push(Buffer.from(buffer.subarray(cut, got)))
     }
     at += got
+    if (at >= next && start > from) {
+      saved(start)
+      next = at + every
+    }
   }
 }
 
@@ -285,12 +318,13 @@ export function ownerMessages(path, system = SYSTEM) {
     }
     const file = cacheFile(system, path)
     const cached = loadCache(file, stat)
-    if (size - cached.from > system.maxRead) return { ok: false, why: `over ${system.maxRead} bytes to read` }
     const offsets = new Set(cached.offsets)
-    eachLine(fd, cached.from, size, (offset, bytes) => {
+    const each = (offset, bytes) => {
       const line = parse(bytes)
       if (line !== null && candidate(line)) offsets.add(offset)
-    })
+    }
+    const saved = (reached) => saveCache(file, stat, reached, [...offsets].sort((a, b) => a - b))
+    eachLine(fd, cached.from, size, each, Math.max(CHUNK, system.maxRead ?? MAX_READ), saved)
     const sorted = [...offsets].sort((a, b) => a - b)
     const asks = new Set()
     const messages = []
@@ -312,8 +346,30 @@ export function ownerMessages(path, system = SYSTEM) {
 
 // ── the records' words (approvals.mjs) ────────────────────────────────────
 
-/** Sets `states[key]` for each dated record whose words are not in an owner message, in order (Words match). */
-export function checkWords(records, keys, r1, transcriptPath, tsys, states) {
+/** The tests a message passes to fit a record, in order, each with the state when none passes (WHICH MESSAGE FITS). */
+function fitTests(record, key, session, scope) {
+  const start = scope.start
+  const quote = (m) => scope.others().find((o) => (o.session === null || o.session === session) && wordsFit(o.words, m) &&
+    dateFits(o.date, m.time) && !namesOtherEpic(m, o.epic))
+  return [
+    [(m) => wordsFit(record.words, m) && dateFits(record.date, m.time), () => `words not found in an owner message of session ${show(session)}`],
+    [(m) => keyFits(m, key), () => `the owner message holds no ${KEY_NAMES[key]}, nor does the question it answers`],
+    [(m) => !refusalStart(m), () => 'the owner message starts with a refusal (no, not, wait, stop, change, hold)'],
+    [(m) => !namesOtherEpic(m, scope.epic), () => `the owner message names another epic, not epic ${scope.epic}`],
+    [(m) => start !== null && m.time >= start, () => (start === null
+      ? 'the epic folder has no commit yet; commit it, then ask the owner'
+      : `the owner message is older than the epic folder's first commit (${new Date(start).toISOString()})`)],
+    [(m) => !quote(m), (fits) => `the same owner message is quoted by docs/epics/${show(quote(fits[0]).folder)}/README.md; ` +
+      `an answer that names the epic (epic ${scope.epic}) tells them apart`],
+  ]
+}
+
+/**
+ * Sets `states[key]` for each dated record with no owner message that fits it (WHICH MESSAGE FITS). `scope`:
+ * { epic, start (ms of the epic folder's first commit, null for none), others() -> [{ folder, epic, words, date,
+ * session }] } (the records of the other epics' READMEs, read only when needed).
+ */
+export function checkWords(records, keys, r1, transcriptPath, tsys, states, scope) {
   const main = mainTranscript(transcriptPath)
   const logs = new Map()
   const chosen = []
@@ -330,24 +386,24 @@ export function checkWords(records, keys, r1, transcriptPath, tsys, states) {
     const read = logs.get(path)
     if (!read.ok) states[key] = `session log cannot be read (${show(read.why)})`
     else if (read.messages.length === 0) states[key] = NO_OWNER
-    const fits = read.ok ? read.messages.filter((m) => wordsFit(record.words, m, key) && dateFits(record.date, m.time)) : []
     if (states[key]) continue
-    if (fits.length === 0) {
-      states[key] = `words not found in an owner message of session ${show(session)}`
-      continue
-    }
-    const prior = chosen[chosen.length - 1]
-    let pick = fits[0]
-    if (prior && prior.session !== session) {
-      if (record.date < prior.date) states[key] = PRIOR[prior.key]
-    } else if (prior) {
-      const same = r1 && key === 'ready' && prior.key === 'plan'
-      pick = fits.find((m) => m.n > prior.message.n || (same && m.n === prior.message.n))
-      if (!pick) {
-        const earlier = chosen.find((c) => c.session === session && fits.some((m) => m.n === c.message.n))
-        states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
+    let fits = read.messages
+    for (const [test, why] of fitTests(record, key, session, scope)) {
+      const kept = fits.filter(test)
+      if (kept.length === 0) {
+        states[key] = why(fits)
+        break
       }
+      fits = kept
     }
-    if (!states[key]) chosen.push({ key, session, date: record.date, message: pick })
+    if (states[key]) continue
+    const prior = chosen[chosen.length - 1]
+    const same = r1 && key === 'ready' && prior?.key === 'plan'
+    const after = (m) => !prior || (prior.session === session ? m.n > prior.message.n || (same && m.n === prior.message.n) : m.time > prior.message.time)
+    const pick = fits.find(after)
+    if (!pick) {
+      const earlier = chosen.find((c) => c.session === session && fits.some((m) => m.n === c.message.n))
+      states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
+    } else chosen.push({ key, session, message: pick })
   }
 }

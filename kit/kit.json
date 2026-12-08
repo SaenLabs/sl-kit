@@ -70,6 +70,7 @@
         ".saen/watchman.mjs",
         ".saen/watchman-checks.mjs",
         ".saen/approvals-transcript.mjs",
+        ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
         ".saen/brief-warning.mjs",
         ".saen/plan-page.mjs"

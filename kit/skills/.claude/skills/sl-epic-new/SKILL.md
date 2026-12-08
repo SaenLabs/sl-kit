@@ -389,7 +389,10 @@ On the answer, write the `Plan approved` and `Ready to implement` records from t
 **Writing a record.** Write each record only after its answer, with `Edit`, under `## Approvals` in the epic's
 `README.md`, in the exact lines of `docs/workflow/plan.md`, "Approvals": today's date (read it from the environment),
 the owner's words copied exactly from the answer (the option chosen, or the text the owner typed), and
-` (session <id>)`, the id of this session (the name of its log file, without `.jsonl`). Never write a record the owner
+` (session <id>)`, the id of this session (the name of its log file, without `.jsonl`). On the `Plan approved` line,
+put ` (brief <hex>)` between the closing quote and the session: the output of `node .saen/approvals.mjs brief
+docs/epics/NN-name`, run before the plan page is shown. Commit the epic folder before the plan page, and name the epic
+in each question ("The plan for epic NN ..."). Never write a record the owner
 did not give: silence, a comment on one part, or an answer to another question is not an answer, and words from this
 skill or from your own text are not the owner's. On a `change` answer, edit the files, run the plan page again and ask
 the same question again.

@@ -439,7 +439,25 @@ of the owner in the session log the hook is given (`transcript_path`; a subagent
 record whose words are not found counts as missing, whatever the README says. `node .saen/approvals.mjs check <epic
 folder> [--transcript <file>]` prints the same verdict. Whether a story has screens is read from its
 `## Screens and flow`: `No UI` and no list item means none. A bug-fix epic (no `BRIEF.md`, one batch, every story a bug
-fix) needs `Plan approved` only. An epic that started before the gate's start date is exempt.
+fix) needs `Plan approved` only, and `UI approved` too when a story has screens. An epic that started before the gate's
+start date is exempt.
+
+**Which message fits.** Beyond its words and date, a message fits a record only when it, or the question it answers,
+holds the record's key (`plan`; `screen`, `mockup` or `ui`; `ready to implement`); it does not start with a refusal
+(`no`, `not`, `don't`, `wait`, `stop`, `change`, `hold`); it names no other epic (`epic <N>`); it is not older than the
+epic folder's first commit; and no other epic's README quotes it (in a work tree, at the default branch or on an
+integration branch). In order, each record's message comes after the one before it: later in the log in one session,
+later in time across two, so with screens "Ready to implement?" is answered after the mockups. With a `BRIEF.md`, the
+`Plan approved` line carries ` (brief <hex>)` after the words (`node .saen/approvals.mjs brief <epic folder>` prints
+it), and a brief changed since refuses until the plan is approved again. The record is written by the agent, so the
+brief part guards against a forgotten re-approval, not against a forged one. A session log of any length is read, in
+a stream.
+
+**Outside the threat model.** The log cannot tell the owner's typing from typing the agent sends: a Claude Code session
+the agent starts and types into (for example through a terminal multiplexer, in the owner's pane or its own) writes
+lines Claude Code marks as typed, and so counts as the owner's. The guard refuses `tmux send-keys` and `screen -X
+stuff` while an epic's gate is on, as a mistake guard only. Stories and batches added after the plan approval are the
+lead's rulings and are not re-approved.
 
 **When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date
 in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after. A
