@@ -1,0 +1,491 @@
+// watchman-install.mjs: installs the watchman's user timer, shows it, and moves old incidents to the owner.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. watchman.mjs calls it (its
+// install, uninstall, ack and status commands, and escalate at the end of each pass); it has no command line. It uses
+// Node built-ins and the kit's run-ledger.mjs (the state folder, its checks and its line writer) and broker-log.mjs
+// (the repo id a lease carries). It starts only systemctl, loginctl and notify-send, each from a list of arguments and
+// never through a shell. Importing it runs nothing; the system argument of each function is for tests.
+//
+//   install(settings, system)   copies COPIES into <state folder>/watchman/<kitVersion>/ (folders 0700, files 0600),
+//                               with timer.json there ({ kitVersion, everyMin, nodeDir, installedAt }) and settings.json
+//                               (the installing repo's resolved settings, 0600, R54), writes
+//                               ~/.config/systemd/user/saen-watchman.service and saen-watchman.timer, then runs
+//                               `systemctl --user daemon-reload` and `systemctl --user enable --now saen-watchman.timer`.
+//                               The service runs `/usr/bin/env node <copy>/watchman.mjs pass --installed` in the copy
+//                               folder (WorkingDirectory) with PATH set to the folder of the node that ran install, then
+//                               /usr/local/bin:/usr/bin:/bin; it names no repo's work tree. The same kit version, texts
+//                               and settings: nothing to do. Another kit version:
+//                               its own folder, the units rewritten, the old copies folder removed, both versions
+//                               printed. A unit file without the kit's MARK line is never overwritten. The exit code
+//   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files and
+//                               the copies folders (watchman/<version>/), then daemon-reload; nothing else. The exit code
+//   timerState(system)          { installed, on, everyMin, kitVersion, nodeDir, linger, lastRun } (linger true, false
+//                               or null when unknown; lastRun the ISO time in watchman/last-pass, or null)
+//   status(system)              prints the timer line, a line per repo with incidents and a line per open owner
+//                               incident (subject and action escaped, each cut to 200 characters). The exit code (0)
+//   escalate(incidents, system) the node check (checkNode), then each incident `open`, of level `lead` or `owner`, not
+//                               acked, whose `time` is 30 minutes old or more: a new line with `level: owner` (same id)
+//                               unless it is the owner's already, and one desktop notification per repo and id
+//                               (notify-send on Linux when it is on PATH; those sent are kept in
+//                               watchman/notified.json). No session is looked for. `incidents`: the newest line per id,
+//                               each with its `repo`; not an array: every incidents/<repo>.jsonl is read. Returns the
+//                               escalated [{ repo, id }]
+//   ack(id, system)             an id open in any repo's incidents file gets a line with the same fields, `state: acked`
+//                               and `ackedAt`. The exit code: 0, 1 (no open incident of that id) or 2 (a bad id)
+//   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
+//                               `node`; when it does not, an `owner` incident `timer-node-missing` in the repo of the
+//                               working folder (one open at a time; `done` once node is back). 'ok', 'missing' or null
+//   installedSettings(system)   { ok: true, settings } from settings.json beside this file when it is this user's own
+//                               regular file, mode 0600, holding a JSON object; else { ok: false, error } (one line)
+//   COPIES                      the files install copies: the watchman's three and every .saen module they import
+//
+// Exit codes: 0 done (also nothing to do); 1 refused (watchman.enabled off, no user systemd, a foreign unit file, a
+// missing file, a systemctl that failed); 2 usage (ack); 3 settings in error, or a system that is not Linux (macOS
+// waits for one recorded Mac run, R29). Incidents are `{ id, time, level, rule, subject, action, state, ackedAt? }`,
+// the newest line per id wins (BATCHES.md "State files"); only their last MAX_READ bytes are read.
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { repoOf } from './broker-log.mjs'
+import { appendLine, openState, safeText } from './run-ledger.mjs'
+
+const NAME = 'watchman'
+export const COPIES = Object.freeze([
+  'watchman.mjs',
+  'watchman-rules.mjs',
+  'watchman-install.mjs',
+  'broker.mjs',
+  'broker-caps.mjs',
+  'broker-idle.mjs',
+  'broker-log.mjs',
+  'broker-names.mjs',
+  'broker-psi.mjs',
+  'broker-stacks.mjs',
+  'broker-status.mjs',
+  'broker-watch.mjs',
+  'opt-in.mjs',
+  'run-ledger.mjs',
+])
+const UNIT = 'saen-watchman'
+const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
+const ID = /^[a-z0-9-]{1,64}$/
+const FILE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/
+const LEVELS = ['lead', 'owner']
+const OWNER_MIN = 30
+const MAX_EVERY = 1440
+const MAX_READ = 1024 * 1024
+const SHOWN_MAX = 200
+const MAX_SENT = 1000
+const NODE_RULE = 'timer-node-missing'
+const SAFE_PATH = /^\/[^\u0000-\u001f\u007f]*$/ // eslint-disable-line no-control-regex
+export const MAC = `${NAME}: macOS install waits for one recorded Mac run`
+const NO_SYSTEMD = `${NAME}: no user systemd here; the broker's pass on each lease change still runs`
+const lingerLine = (user) =>
+  `${NAME}: lingering is off, so the timer stops when you log out; turn it on with: loginctl enable-linger ${user}`
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+
+/** Everything this file asks of the system. A test passes its own; nothing else can swap it. */
+export const SYSTEM = Object.freeze({
+  platform: process.platform,
+  uid: process.getuid ? process.getuid() : -1,
+  user: () => userInfo().username,
+  home: () => userInfo().homedir, // from the user record: node does not read $HOME for it
+  stateDir: () => process.env.SAEN_STATE_DIR,
+  here: () => dirname(fileURLToPath(import.meta.url)),
+  execPath: () => process.execPath,
+  repo: () => repoOf(process.cwd()).repo ?? null,
+  now: () => Date.now(),
+  out: (line) => process.stdout.write(`${line}\n`),
+  err: (line) => process.stderr.write(`${line}\n`),
+  /** A program on PATH, by its file name: its full path, or null. */
+  which: (name) => {
+    for (const folder of (process.env.PATH ?? '').split(delimiter)) {
+      if (!isAbsolute(folder)) continue
+      if (attempt(() => (accessSync(join(folder, name), constants.X_OK), true), false)) return join(folder, name)
+    }
+    return null
+  },
+  /** A program from a list of arguments, no shell, no input: { code, text, error }. */
+  run: (file, args) => {
+    const ran = spawnSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 })
+    return { code: ran.status, text: `${ran.stdout ?? ''}${ran.stderr ?? ''}`, error: ran.error?.code ?? null }
+  },
+})
+
+// ── files ──
+
+const unitDir = (system) => join(system.home(), '.config', 'systemd', 'user')
+const unitPath = (system, kind) => join(unitDir(system), `${UNIT}.${kind}`)
+const readText = (path) => attempt(() => (lstatSync(path).isFile() ? readFileSync(path, 'utf8') : null))
+const isOurs = (text) => typeof text === 'string' && text.split('\n')[0] === MARK
+
+/** A folder of this user, not a link, mode 0700; made when missing. Throws otherwise. */
+function ownFolder(path, uid) {
+  let stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat === undefined) {
+    mkdirSync(path, { mode: 0o700 })
+    stat = lstatSync(path)
+  }
+  if (!stat.isDirectory() || stat.uid !== uid) throw new Error(`${path} is not a folder of this user`)
+  if ((stat.mode & 0o077) !== 0) chmodSync(path, 0o700)
+}
+
+/** Writes a whole file: a draft beside it, then a rename, so a reader never sees half of it. */
+function writeWhole(path, text, mode) {
+  const draft = join(dirname(path), `.${randomUUID()}`)
+  try {
+    writeFileSync(draft, text, { flag: 'wx', mode })
+    chmodSync(draft, mode)
+    renameSync(draft, path)
+  } finally {
+    if (lstatSync(draft, { throwIfNoEntry: false })) unlinkSync(draft)
+  }
+}
+
+/** The last MAX_READ bytes of a state file as text (the first, cut, line dropped), or '' when missing or refused. */
+function tail(state, name) {
+  const bytes = attempt(() => state.read(name))
+  if (bytes === null) return ''
+  if (bytes.length <= MAX_READ) return bytes.toString('utf8')
+  const text = bytes.subarray(bytes.length - MAX_READ).toString('utf8')
+  return text.slice(text.indexOf('\n') + 1)
+}
+
+/** The newest line per id of one repo's incidents, each with `repo`. */
+function incidentsOf(state, repo) {
+  const last = new Map()
+  for (const line of tail(state, `incidents/${repo}.jsonl`).split('\n')) {
+    const value = attempt(() => JSON.parse(line))
+    if (typeof value?.id === 'string' && ID.test(value.id) && typeof value.state === 'string') last.set(value.id, { ...value, repo })
+  }
+  return [...last.values()]
+}
+
+/** The repos with an incidents file, sorted. */
+function repos(state) {
+  const names = attempt(() => readdirSync(join(state.path, 'incidents')), [])
+  return names.filter((name) => name.endsWith('.jsonl') && FILE_ID.test(name)).map((name) => name.slice(0, -6)).sort()
+}
+
+const allIncidents = (state) => repos(state).flatMap((repo) => incidentsOf(state, repo))
+const lineOf = ({ repo, ...fields }) => fields
+
+// ── the unit texts ──
+
+/** A text in double quotes as systemd reads it in a unit (C escapes, `%` a specifier; `$` a variable in ExecStart). */
+export function quoted(text, exec = false) {
+  const escaped = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')
+  return `"${exec ? escaped.replace(/\$/g, '$$$$') : escaped}"`
+}
+
+/** The text quoted() made, back. */
+function unquoted(text, exec = false) {
+  const inner = /^"(.*)"$/.exec(text)?.[1]
+  if (inner === undefined) return null
+  const plain = inner.replace(/%%/g, '%').replace(/\\(.)/g, '$1')
+  return exec ? plain.replace(/\$\$/g, '$') : plain
+}
+
+function serviceText({ nodeDir, copy, state }) {
+  return [
+    MARK,
+    '[Unit]',
+    'Description=saen watchman: one pass over this machine (process kit)',
+    '',
+    '[Service]',
+    'Type=oneshot',
+    `Environment=${quoted(`PATH=${nodeDir}:/usr/local/bin:/usr/bin:/bin`)}`,
+    ...(state.overridden ? [`Environment=${quoted(`SAEN_STATE_DIR=${state.path}`)}`] : []),
+    `WorkingDirectory=${copy.replace(/%/g, '%%')}`, // systemd takes this path unquoted: only `%` is special here
+    `ExecStart=/usr/bin/env node ${quoted(join(copy, 'watchman.mjs'), true)} pass --installed`,
+    '',
+  ].join('\n')
+}
+
+function timerText(everyMin) {
+  return [
+    MARK,
+    '[Unit]',
+    'Description=saen watchman: a pass every few minutes (process kit)',
+    '',
+    '[Timer]',
+    'OnBootSec=2min',
+    'OnActiveSec=2min',
+    `OnUnitActiveSec=${everyMin}min`,
+    `Unit=${UNIT}.service`,
+    '',
+    '[Install]',
+    'WantedBy=timers.target',
+    '',
+  ].join('\n')
+}
+
+/** What the kit's units say: { kitVersion, nodeDir, everyMin }, each null when it cannot be read. */
+function unitFacts(service, timer) {
+  const path = unquoted(/^Environment=("PATH=.*")$/m.exec(service ?? '')?.[1] ?? '')
+  const exec = unquoted(/^ExecStart=\/usr\/bin\/env node (".*") pass(?: --installed)?$/m.exec(service ?? '')?.[1] ?? '', true)
+  const kitVersion = exec === null ? null : (/\/watchman\/([^/]+)\/watchman\.mjs$/.exec(exec)?.[1] ?? null)
+  const every = /^OnUnitActiveSec=(\d+)min$/m.exec(timer ?? '')?.[1]
+  return { kitVersion, nodeDir: path === null ? null : path.slice(5).split(':')[0], everyMin: every ? Number(every) : null }
+}
+
+// ── the system's answers ──
+
+/** true, false, or null when loginctl does not say. */
+function lingerOf(system) {
+  const ran = attempt(() => system.run('loginctl', ['show-user', system.user(), '--property=Linger']))
+  const value = /^Linger=(yes|no)$/m.exec(ran?.code === 0 ? ran.text : '')?.[1]
+  return value === undefined ? null : value === 'yes'
+}
+
+function systemctl(args, system) {
+  const ran = attempt(() => system.run('systemctl', ['--user', ...args]), { code: null, text: '' })
+  if (ran.code === 0) return true
+  const why = safeText(String(ran.text ?? '').trim().split('\n')[0] || ran.error || `exit ${ran.code}`).slice(0, SHOWN_MAX)
+  system.err(`${NAME}: systemctl --user ${args.join(' ')} failed: ${why}`)
+  return false
+}
+
+const hasSystemd = (system) => attempt(() => system.run('systemctl', ['--user', 'show-environment']).code === 0, false)
+
+/** The kit version in .saen/process-kit.lock.json beside this file, or null. */
+function kitVersionOf(system) {
+  const lock = attempt(() => JSON.parse(readFileSync(join(system.here(), 'process-kit.lock.json'), 'utf8')))
+  return typeof lock?.kitVersion === 'string' && VERSION.test(lock.kitVersion) ? lock.kitVersion : null
+}
+
+/** The platform refusal (R29) as an exit code, or null on Linux. */
+function platformRefusal(system) {
+  if (system.platform === 'linux') return null
+  system.err(system.platform === 'darwin' ? MAC : `${NAME}: the timer runs on Linux only, not on ${safeText(String(system.platform))}`)
+  return 3
+}
+
+// ── install, uninstall ──
+
+/** See the top of this file. */
+export function install(settings, system = SYSTEM) {
+  const refused = platformRefusal(system)
+  if (refused !== null) return refused
+  const { enabled, everyMin = 10 } = settings?.watchman ?? {}
+  if (enabled !== true) return system.err(`${NAME}: watchman.enabled is off in this repo; nothing installed`), 1
+  if (!Number.isInteger(everyMin) || everyMin < 1 || everyMin > MAX_EVERY) {
+    return system.err(`${NAME}: watchman.everyMin must be a whole number from 1 to ${MAX_EVERY}; nothing installed`), 3
+  }
+  const kitVersion = kitVersionOf(system)
+  if (kitVersion === null) return system.err(`${NAME}: .saen/process-kit.lock.json names no kit version; nothing installed`), 3
+  const state = openState(system)
+  const nodeDir = dirname(system.execPath())
+  for (const path of [nodeDir, state.path, system.home()]) {
+    if (!SAFE_PATH.test(path)) return system.err(`${NAME}: ${safeText(path)} holds a control character; nothing installed`), 1
+  }
+  if (!hasSystemd(system)) return system.err(NO_SYSTEMD), 1
+  const [service, timer] = [readText(unitPath(system, 'service')), readText(unitPath(system, 'timer'))]
+  for (const [kind, text] of [['service', service], ['timer', timer]]) {
+    if (text !== null && !isOurs(text)) {
+      return system.err(`${NAME}: ~/.config/systemd/user/${UNIT}.${kind} was not written by the kit; nothing installed`), 1
+    }
+  }
+  const sources = new Map()
+  for (const file of COPIES) {
+    const bytes = attempt(() => readFileSync(join(system.here(), file)))
+    if (bytes === null) return system.err(`${NAME}: .saen/${file} is missing; nothing installed`), 1
+    sources.set(file, bytes)
+  }
+  const copy = join(state.path, NAME, kitVersion)
+  const texts = { service: serviceText({ nodeDir, copy, state }), timer: timerText(everyMin) }
+  const before = unitFacts(service, timer).kitVersion
+  const resolved = Buffer.from(`${JSON.stringify(settings)}\n`)
+  const same = service === texts.service && timer === texts.timer && attempt(() => state.read(`${NAME}/${kitVersion}/settings.json`))?.equals(resolved) && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
+  if (same) {
+    system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`)
+    return lingerSaid(system), 0
+  }
+  for (const folder of [state.path, join(state.path, NAME), copy]) ownFolder(folder, state.uid)
+  for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
+  const record = { kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString() }
+  writeWhole(join(copy, 'timer.json'), `${JSON.stringify(record)}\n`, 0o600)
+  writeWhole(join(copy, 'settings.json'), resolved, 0o600)
+  mkdirSync(unitDir(system), { recursive: true, mode: 0o700 })
+  writeWhole(unitPath(system, 'service'), texts.service, 0o644)
+  writeWhole(unitPath(system, 'timer'), texts.timer, 0o644)
+  if (!systemctl(['daemon-reload'], system) || !systemctl(['enable', '--now', `${UNIT}.timer`], system)) return 1
+  if (before !== null && before !== kitVersion) {
+    removeCopies(state, system, kitVersion)
+    system.out(`${NAME}: kit ${safeText(before)} -> ${kitVersion}; the timer runs the ${kitVersion} copy now`)
+  }
+  system.out(`${NAME}: installed: every ${everyMin} min, kit ${kitVersion} copy in ${safeText(copy)}`)
+  return lingerSaid(system), 0
+}
+
+/** Prints the lingering line when lingering is off. */
+function lingerSaid(system) {
+  if (lingerOf(system) === false) system.out(lingerLine(safeText(system.user())))
+}
+
+/** Removes the copies folders (watchman/<version>/), all but `keep`. */
+function removeCopies(state, system, keep = null) {
+  const folder = join(state.path, NAME)
+  for (const name of attempt(() => readdirSync(folder), [])) {
+    const path = join(folder, name)
+    if (name !== keep && VERSION.test(name) && attempt(() => lstatSync(path).isDirectory(), false)) rmSync(path, { recursive: true, force: true })
+  }
+}
+
+/** See the top of this file. */
+export function uninstall(system = SYSTEM) {
+  const refused = platformRefusal(system)
+  if (refused !== null) return refused
+  const paths = [unitPath(system, 'service'), unitPath(system, 'timer')]
+  const texts = paths.map(readText)
+  if (texts.some((text) => text !== null && !isOurs(text))) {
+    return system.err(`${NAME}: a ${UNIT} unit file was not written by the kit; nothing removed`), 1
+  }
+  const state = openState(system)
+  const installed = texts.some((text) => text !== null)
+  if (installed) systemctl(['disable', '--now', `${UNIT}.timer`], system)
+  for (const [i, path] of paths.entries()) if (texts[i] !== null) unlinkSync(path)
+  removeCopies(state, system)
+  if (installed && !systemctl(['daemon-reload'], system)) return 1
+  system.out(installed ? `${NAME}: uninstalled: the timer is stopped, its unit files and copies removed` : `${NAME}: nothing installed`)
+  return 0
+}
+
+/** See the top of this file. */
+export function installedSettings(system = SYSTEM) {
+  const path = join(system.here(), 'settings.json')
+  const stat = attempt(() => lstatSync(path))
+  const own = stat?.isFile() && stat.uid === system.uid && (stat.mode & 0o777) === 0o600
+  const settings = own ? attempt(() => JSON.parse(readFileSync(path, 'utf8'))) : null
+  if (settings !== null && typeof settings === 'object' && !Array.isArray(settings)) return { ok: true, settings }
+  return { ok: false, error: `${safeText(path)} is missing or not this user's own settings file (mode 0600); run node .saen/watchman.mjs install again` }
+}
+
+// ── what is installed ──
+
+/** See the top of this file. */
+export function timerState(system = SYSTEM) {
+  const [service, timer] = [readText(unitPath(system, 'service')), readText(unitPath(system, 'timer'))]
+  const installed = isOurs(service) && isOurs(timer)
+  const facts = installed ? unitFacts(service, timer) : { kitVersion: null, nodeDir: null, everyMin: null }
+  const on = installed && attempt(() => system.run('systemctl', ['--user', 'is-active', `${UNIT}.timer`]).text.trim() === 'active', false)
+  const state = attempt(() => openState(system))
+  const last = state === null ? '' : attempt(() => state.read(`${NAME}/last-pass`)?.toString('utf8').trim(), '') ?? ''
+  const lastRun = Number.isFinite(Date.parse(last)) ? new Date(Date.parse(last)).toISOString() : null
+  return { installed, on, ...facts, linger: system.platform === 'linux' ? lingerOf(system) : null, lastRun }
+}
+
+const shown = (text) => safeText(String(text ?? '')).slice(0, SHOWN_MAX)
+const word = (value, yes, no) => (value === true ? yes : value === false ? no : '?')
+
+/** See the top of this file. */
+export function status(system = SYSTEM) {
+  if (system.platform === 'darwin') system.out(MAC)
+  else if (system.platform !== 'linux') system.out(`${NAME}: the timer runs on Linux only`)
+  else {
+    const t = timerState(system)
+    system.out(
+      `${NAME}: timer ${t.on ? 'on' : 'off'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? shown(t.kitVersion) : '-'} copy; ` +
+        `last pass ${t.lastRun ?? 'never'}; lingering ${word(t.linger, 'on', 'off')}`,
+    )
+    if (t.linger === false) system.out(lingerLine(safeText(system.user())))
+  }
+  const state = attempt(() => openState(system))
+  const all = state === null ? [] : allIncidents(state)
+  for (const repo of [...new Set(all.map((incident) => incident.repo))]) {
+    const mine = all.filter((incident) => incident.repo === repo)
+    const count = (fn) => mine.filter(fn).length
+    const owner = count((i) => i.state === 'open' && i.level === 'owner')
+    system.out(`${NAME}: ${repo}: ${count((i) => i.state === 'open')} open, ${count((i) => i.state === 'acked')} acked (${owner} for the owner)`)
+  }
+  for (const i of all.filter((incident) => incident.state === 'open' && incident.level === 'owner')) {
+    system.out(`${NAME}: owner: ${i.repo}: ${i.id}: ${shown(i.subject)} — ${shown(i.action)}`)
+  }
+  return 0
+}
+
+// ── incidents: the owner, ack, the node check ──
+
+/** The notified list: { sent: ['<repo>/<id>', ...] }. */
+const sentOf = (state) => new Set(attempt(() => JSON.parse(state.read(`${NAME}/notified.json`)?.toString('utf8') ?? '{}').sent, null) ?? [])
+
+function notify(text, system) {
+  if (system.platform !== 'linux') return false
+  const program = attempt(() => system.which('notify-send'))
+  if (!program) return false
+  return attempt(() => system.run(program, ['--app-name=saen-watchman', 'saen watchman', text]).code === 0, false)
+}
+
+/** See the top of this file. */
+export function escalate(incidents, system = SYSTEM) {
+  attempt(() => checkNode(system))
+  const state = openState(system)
+  const list = Array.isArray(incidents) ? incidents : allIncidents(state)
+  const sent = sentOf(state)
+  const moved = []
+  for (const incident of list) {
+    const { repo, id, time, level, state: was } = incident ?? {}
+    if (typeof repo !== 'string' || !FILE_ID.test(repo) || typeof id !== 'string' || !ID.test(id)) continue
+    if (was !== 'open' || !LEVELS.includes(level)) continue // acked, done and the watchman's own fixes stay
+    const openMin = Math.floor((system.now() - Date.parse(time)) / 60_000)
+    if (!(openMin >= OWNER_MIN)) continue
+    if (level !== 'owner') appendLine(state, `incidents/${repo}.jsonl`, { ...lineOf(incident), level: 'owner' })
+    moved.push({ repo, id })
+    const key = `${repo}/${id}`
+    if (sent.has(key)) continue
+    const rule = ID.test(String(incident.rule)) ? incident.rule : '?'
+    const text = `${NAME}: ${repo}: incident ${id} (rule ${rule}) open ${openMin} min, not acknowledged; node .saen/watchman.mjs ack ${id}`
+    if (notify(text, system)) sent.add(key)
+  }
+  if (moved.length > 0) {
+    ownFolder(join(state.path, NAME), state.uid)
+    const kept = [...sent].slice(-MAX_SENT)
+    writeWhole(join(state.path, NAME, 'notified.json'), `${JSON.stringify({ sent: kept })}\n`, 0o600)
+  }
+  return moved
+}
+
+/** See the top of this file. */
+export function ack(id, system = SYSTEM) {
+  if (typeof id !== 'string' || !ID.test(id)) {
+    return system.err(`${NAME}: usage: node .saen/watchman.mjs ack <id>  (an id of a-z, 0-9 and -, at most 64)`), 2
+  }
+  const state = openState(system)
+  const open = allIncidents(state).filter((incident) => incident.id === id && incident.state === 'open')
+  if (open.length === 0) return system.err(`${NAME}: no open incident ${id}`), 1
+  const ackedAt = new Date(system.now()).toISOString()
+  for (const incident of open) appendLine(state, `incidents/${incident.repo}.jsonl`, { ...lineOf(incident), state: 'acked', ackedAt })
+  system.out(`${NAME}: ${id} acknowledged`)
+  return 0
+}
+
+/** See the top of this file. */
+export function checkNode(system = SYSTEM) {
+  const service = readText(unitPath(system, 'service'))
+  if (!isOurs(service)) return null
+  const { nodeDir } = unitFacts(service, null)
+  const ok = nodeDir !== null && attempt(() => (accessSync(join(nodeDir, 'node'), constants.X_OK), true), false)
+  const repo = attempt(() => system.repo())
+  if (typeof repo !== 'string' || !FILE_ID.test(repo)) return ok ? 'ok' : 'missing'
+  const state = openState(system)
+  const open = incidentsOf(state, repo).find((incident) => incident.rule === NODE_RULE && incident.state === 'open')
+  const name = `incidents/${repo}.jsonl`
+  if (ok && open) appendLine(state, name, { ...lineOf(open), state: 'done' })
+  if (!ok && !open) {
+    const now = system.now()
+    appendLine(state, name, {
+      id: `${NODE_RULE}-${now.toString(36)}`,
+      time: new Date(now).toISOString(),
+      level: 'owner',
+      rule: NODE_RULE,
+      subject: `the timer's node is gone from ${String(nodeDir ?? '?')}`,
+      action: 'run node .saen/watchman.mjs install again with the node you use now',
+      state: 'open',
+    })
+  }
+  return ok ? 'ok' : 'missing'
+}

@@ -304,6 +304,10 @@ the model `docs/WORKFLOW.md` § "Which model runs each stage" gives for story fi
      with one command or one browser check), `Files` (Create/Modify with full paths; verify that
      existing files exist via `Glob`/`Grep`), and ONLY the domain sections that apply
    - Reference concrete file paths and line numbers from the current codebase, not generic advice
+   - A story that sends values to an outside service gets the Done When of `docs/epics/EPIC-BLUEPRINT.md` that every
+     value sent is one the service accepts, with an audit table; a story that compares its output with an earlier
+     epic's says `exact match` or `listed differences`; a story that changes a limit the plan lists names the test that
+     pins it.
    - Do NOT write implementation code
    - Return a single `Edit` to the story file; do not use `Write` (the file already exists)
 5. A hard constraint: "You may only edit `docs/epics/<NN>-<name>/stories/STORY-NN.M-*.md`; NO other

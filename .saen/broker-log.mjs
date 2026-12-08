@@ -1,0 +1,268 @@
+// broker-log.mjs: the event log of broker.mjs, the files of a run, and the optional broker modules it calls.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs (and
+// broker-status.mjs); it has no command line. It uses Node built-ins and starts only git (the repo's id, through
+// run-ledger.mjs and opt-in.mjs) and, when it is on, `node .saen/watchman.mjs pass --quick`, from a list of arguments
+// and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
+//
+// THE EVENT LOG: `<state folder>/leases/events.jsonl`, mode 0600, one line of JSON an event (run-ledger.mjs's
+// appendLine): { time (ISO), type, lease?, class?, what?, repo?, reason?, waitedS?, ranS?, ... }. `type` is one of
+// TYPES. At MAX_BYTES the file moves to `events.jsonl.1` (one kept) before the next line. A write that fails (a full
+// disk, a link, another user's file, a looser mode) prints one line on stderr and never fails a run. broker.mjs's
+// waiting runs do not look again when this file changes (its waker leaves these names out).
+// THE FILES OF A RUN: `<state folder>/progress/<lease>.txt` (the folder 0700; the file is the command's to write,
+// SAEN_PROGRESS_FILE), `<state folder>/idle/<lease>.json` (what rule 6 kept of the lease) and `idle/<lease>.stopped`
+// (written by broker-idle.mjs when rule 6 stopped the run); all are removed when the lease ends.
+// THE OPTIONAL MODULES: broker-psi.mjs, broker-idle.mjs and broker-stacks.mjs are called only when their file is
+// beside broker.mjs (system.here). One that cannot be loaded, or a call of it that throws, is said once a process,
+// and the run goes on as without it. Each gets its own SYSTEM with the state folder of the caller and `log`.
+//
+//   log(event, system)            adds one event; never throws for a write (it throws for an unknown type)
+//   history(filter, system)       the events, oldest first, across events.jsonl.1 and events.jsonl; bad lines skipped.
+//                                 filter: { type?, lease?, what?, repo? }, each compared as is
+//   expected(what, repo, system)  the median `ranS` of the last 5 `end` events of that `what` and repo, or null
+//   repoOf(cwd)                   { repo, worktree } of the repo cwd is in (the repo id as run-ledger.mjs labels
+//                                 containers; the work tree's top folder), or {} outside a repo
+//   progressFile(id, system)      the progress file's path (the folder made 0700), or null with one line
+//   stoppedAfter(id, system)      the idle minutes in the rule 6 marker of the lease, or null when it has none
+//   dropRun(id, system)           removes the run's progress file, rule 6 file and rule 6 marker
+//   optional(name, system)        a promise of the module beside broker.mjs, or null (missing, or failed to load)
+//   call(module, fn, args, system) module[fn](...args) awaited, or null when it is missing or throws (said once)
+//   moduleSystem(module, system)  the system a module is called with: its own SYSTEM, the caller's state folder, log
+//   kickWatchman(settings, system) starts `node <here>/watchman.mjs pass --quick` detached, when watchman.enabled
+//                                 and the file is there; its output dropped, any failure ignored, never waited for
+//   modules(system)               a promise of { found: { psi, idle, stacks }, on(name, fn, ...args) } (call above)
+//   takeStack(lease, settings, stacks, note, system)  broker-stacks.mjs take, again every STACK_MS while it says
+//                                 wait (broker-status.mjs's wait line); note(stack) records it; the stack or null
+//   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
+//   tagOf(lease)                  { lease, class, what, repo? } for an event
+//   factsOf(what, who, system)    { repo?, worktree?, pgid?, expectedS? } a new lease records
+//   tellWait(wait, me, got, hold, settings, system)  a look of a waiting run: the `wait` and `psi-hold` events and the
+//                                 wait line; returns the wait state for the next look (pass null at first)
+//   givebacks(changes, system)    a `giveback` event for each give-back of broker-caps.mjs rebalance's changes
+//   SYSTEM                        run-ledger.mjs's system and what this file needs besides
+import { spawn } from 'node:child_process'
+import { existsSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { openRepo } from './opt-in.mjs'
+import { waitLine, waitReason } from './broker-status.mjs'
+import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+
+const NAME = 'broker'
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed'])
+export const EVENTS = 'leases/events.jsonl'
+const MAX_BYTES = 10 * 1024 * 1024
+const LAST = 5 // ended runs that make the expected time
+const MODULES = ['psi', 'idle', 'stacks']
+const TELL_MS = 10 * 60_000 // a waiting run says again why it waits
+const STACK_MS = 5_000 // between two takes
+const why = (error) => (error instanceof Error ? error.message : String(error))
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+
+export const SYSTEM = Object.freeze({
+  ...LEDGER_SYSTEM,
+  repo: (cwd) => repoOf(cwd),
+  wall: () => Date.now(),
+  timer: (ms, done) => clearTimeout.bind(null, setTimeout(done, ms)),
+  here: () => dirname(fileURLToPath(import.meta.url)),
+  exists: (path) => existsSync(path),
+  /** Starts a program detached, without a shell or output, and forgets it. */
+  detach: (program, args, cwd) => {
+    const child = spawn(program, args, { cwd, detached: true, shell: false, stdio: 'ignore' })
+    child.on('error', () => {})
+    child.unref()
+  },
+})
+
+/** The folder `name` of the state folder, checked to be this user's own (0700); made when `make`. Throws when not. */
+function ownFolder(name, system, make) {
+  const state = openState(system)
+  const path = join(state.path, name)
+  if (make) for (const one of [state.path, path]) attempt(() => mkdirSync(one, { mode: 0o700 }))
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat === undefined && !make) return null
+  if (!stat?.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new Error(`${path} must be this user's own folder (mode 0700)`)
+  return path
+}
+
+/** Adds one event. See the top of this file. */
+export function log(event, system = SYSTEM) {
+  if (!TYPES.includes(event?.type)) throw new Error(`not an event type: ${safeText(String(event?.type))}`)
+  try {
+    const state = openState(system)
+    const path = join(state.path, EVENTS)
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    // one kept: the full file moves aside before the next line (a link or another user's file is left to appendLine)
+    if (stat?.isFile() && stat.uid === system.uid && stat.size >= MAX_BYTES) renameSync(path, `${path}.1`)
+    const { time, ...rest } = event
+    appendLine(state, EVENTS, { time: time ?? new Date(system.wall()).toISOString(), ...rest })
+  } catch (error) {
+    system.err(`${NAME}: an event could not be logged (${safeText(why(error))}); the run goes on\n`)
+  }
+}
+
+/** The events, oldest first. See the top of this file. */
+export function history(filter = {}, system = SYSTEM) {
+  const state = attempt(() => openState(system))
+  if (state === null) return []
+  const found = []
+  for (const name of [`${EVENTS}.1`, EVENTS]) {
+    const text = attempt(() => state.read(name)?.toString() ?? '', '')
+    for (const line of text.split('\n')) {
+      const value = attempt(() => JSON.parse(line))
+      if (value === null || typeof value !== 'object' || !TYPES.includes(value.type)) continue
+      if (Object.entries(filter).every(([key, want]) => want === undefined || value[key] === want)) found.push(value)
+    }
+  }
+  return found
+}
+
+/** The median run time of the last ended runs of that what and repo, or null. */
+export function expected(what, repo, system = SYSTEM) {
+  const ends = history({ type: 'end', what }, system).filter((one) => (one.repo ?? null) === (repo ?? null))
+  const times = ends.map((one) => one.ranS).filter(Number.isFinite).slice(-LAST).sort((a, b) => a - b)
+  if (times.length === 0) return null
+  const mid = Math.floor(times.length / 2)
+  return times.length % 2 === 1 ? times[mid] : (times[mid - 1] + times[mid]) / 2
+}
+
+/** The repo's id (as run-ledger.mjs labels containers) and the work tree's top folder; {} outside a repo. */
+export function repoOf(cwd) {
+  const found = attempt(() => openRepo(cwd))
+  if (!found?.ok || typeof found.top !== 'string') return {}
+  const shared = attempt(() => repoPath(found.top), { is: 'cannot read' })
+  const named = shared.is !== 'read' ? found.top : basename(shared.path) === '.git' ? dirname(shared.path) : shared.path
+  return { repo: basename(named).replace(/[^A-Za-z0-9._-]/g, '-') || '-', worktree: found.top }
+}
+
+/** The progress file of a lease, its folder made; null with one line when the folder is not this user's own. */
+export function progressFile(id, system = SYSTEM) {
+  try {
+    return join(ownFolder('progress', system, true), `${id}.txt`)
+  } catch (error) {
+    system.err(`${NAME}: no progress file for this run (${safeText(why(error))})\n`)
+    return null
+  }
+}
+
+/** The idle minutes of the rule 6 marker of a lease (its `idleS` when it says, else `stopMin`), or null. */
+export function stoppedAfter(id, stopMin, system = SYSTEM) {
+  const text = attempt(() => openState(system).read(`idle/${id}.stopped`))
+  if (text === null) return null
+  const idleS = attempt(() => JSON.parse(text.toString()))?.idleS
+  return Math.floor(Number.isFinite(idleS) && idleS >= 0 ? idleS / 60 : stopMin)
+}
+
+/** Removes the progress file and the rule 6 files of a lease; a folder that is not this user's own is left alone. */
+export function dropRun(id, system = SYSTEM) {
+  for (const [folder, name] of [['progress', `${id}.txt`], ['idle', `${id}.json`], ['idle', `${id}.stopped`]]) {
+    attempt(() => { const path = ownFolder(folder, system, false); if (path !== null) unlinkSync(join(path, name)) })
+  }
+}
+
+const loaded = new Map() // path -> a promise of the module or null: each is loaded, and a failure said, once a process
+const said = new WeakMap() // module -> the names of its functions whose failure was said
+const sayOnce = (key, text, system, of = loaded) => {
+  const keys = said.get(of) ?? said.set(of, new Set()).get(of)
+  if (!keys.has(key)) { keys.add(key); system.err(text) }
+}
+
+/** The module beside broker.mjs, or null. See the top of this file. */
+export function optional(name, system = SYSTEM) {
+  const path = join(system.here(), name)
+  if (!system.exists(path)) return Promise.resolve(null)
+  if (!loaded.has(path)) {
+    const fail = (error) => (sayOnce(path, `${NAME}: ${name} could not be loaded (${safeText(why(error))}); going on without it\n`, system), null)
+    loaded.set(path, import(pathToFileURL(path).href).catch(fail))
+  }
+  return loaded.get(path)
+}
+
+/** The system a module is called with: its own, the caller's state folder, and log. */
+export function moduleSystem(module, system = SYSTEM) {
+  return { ...(module?.SYSTEM ?? {}), stateDir: system.stateDir, log: (event) => attempt(() => log(event, system)) }
+}
+
+/** module[fn](...args), awaited; null when the module or the function is missing, or the call throws (said once). */
+export async function call(module, fn, args, system = SYSTEM) {
+  if (typeof module?.[fn] !== 'function') return null
+  try {
+    return await module[fn](...args)
+  } catch (error) {
+    sayOnce(fn, `${NAME}: ${fn} failed (${safeText(why(error))}); going on without it\n`, system, module)
+    return null
+  }
+}
+
+/** Starts a quick watchman pass, detached, when it is on and its file is there. Never throws, never waits. */
+export function kickWatchman(settings, system = SYSTEM) {
+  if (settings?.watchman?.enabled !== true) return
+  const path = join(system.here(), 'watchman.mjs')
+  attempt(() => system.exists(path) && system.detach(process.execPath, [path, 'pass', '--quick'], system.cwd()))
+}
+
+/** The optional modules ({ psi, idle, stacks }, each null when missing) and on(name, fn, ...args), which calls one. */
+export async function modules(system = SYSTEM) {
+  const found = {}
+  for (const name of MODULES) found[name] = await optional(`broker-${name}.mjs`, system)
+  return { found, on: (name, fn, ...args) => call(found[name], fn, [...args, moduleSystem(found[name], system)], system) }
+}
+
+/** Takes a pool stack (take), waiting while it says wait; note(stack) records it in the lease. The stack, or null. */
+export async function takeStack(lease, settings, stacks, note, system = SYSTEM) {
+  for (let said = null, at = 0; ;) {
+    const got = await stacks.take(lease, settings, moduleSystem(stacks, system)) // a stack that cannot start throws
+    if (typeof got?.wait !== 'string') return Number.isInteger(got?.stack) ? (await note(got.stack), got.stack) : null
+    if (got.wait !== said || system.wall() - at >= TELL_MS) {
+      system.err(`${waitLine({ class: lease.class, what: lease.what, since: lease.since, reason: (said = got.wait), place: 1 }, system)}\n`)
+      at = system.wall()
+    }
+    await new Promise((done) => system.timer(STACK_MS, done))
+  }
+}
+
+/** The end of a run's lease, its command ended: give the stack, reap (R15), free() the lease, drop its files, log
+ * `end`, sweep the pool, a quick watchman pass. The idle minutes when rule 6 stopped it, else null. */
+export async function endRun(lease, { stack, settings, on, free }, system = SYSTEM) {
+  if (stack !== null) await on('stacks', 'give', { ...lease, stack })
+  await on('idle', 'reap', lease) // before the lease file goes
+  const idleMin = stoppedAfter(lease.id, settings.broker?.idle?.stopMin ?? 30, system)
+  await free()
+  dropRun(lease.id, system)
+  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)) }, system)
+  await on('stacks', 'sweep', settings)
+  kickWatchman(settings, system)
+  return idleMin
+}
+
+/** The fields of a lease that an event names. */
+export const tagOf = (lease) => ({ lease: lease.id, class: lease.class, what: lease.what, ...(lease.repo ? { repo: lease.repo } : {}) })
+
+/** One look of a waiting run that did not start: logs its first wait (and a memory pressure hold, once a wait) and
+ * prints the wait line when it starts to wait, when the reason changes and every TELL_MS. The new wait state. */
+export function tellWait(wait, me, got, hold, settings, system = SYSTEM) {
+  const [reason, now] = [waitReason({ me, ...got, hold }, system), system.wall()]
+  if (wait === null) log({ type: 'wait', ...tagOf(me), reason }, system), kickWatchman(settings, system)
+  if (reason === hold && !wait?.held) log({ type: 'psi-hold', ...tagOf(me), reason }, system)
+  const tell = wait === null || reason !== wait.reason || now - wait.at >= TELL_MS
+  if (tell) system.err(`${waitLine({ class: me.class, what: me.what, since: me.arrival, reason, place: got.place }, system)}\n`)
+  return { reason, at: tell ? now : wait.at, held: Boolean(wait?.held || reason === hold) }
+}
+
+/** Logs each give-back of broker-caps.mjs rebalance's changes. */
+export function givebacks(changes, system = SYSTEM) {
+  for (const { lease, cpu, mem, for: head } of changes) {
+    const given = `${Math.max(0, -cpu)} CPUs, ${Math.floor(Math.max(0, -mem) * 10 + 1e-9) / 10} GB`
+    if (head && (cpu < 0 || mem < 0)) log({ type: 'giveback', ...tagOf(lease), reason: `${given} for ${head.class} '${head.what}'` }, system)
+  }
+}
+
+/** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), pgid when its
+ * process leads its group (who: { pid, group }), expectedS (expected). */
+export function factsOf(what, who, system = SYSTEM) {
+  const place = attempt(() => system.repo(system.cwd()), {}) ?? {}
+  const expectedS = attempt(() => expected(what, place.repo, system))
+  return { ...place, ...(who.group === who.pid ? { pgid: who.pid } : {}), ...(Number.isFinite(expectedS) ? { expectedS } : {}) }
+}

@@ -15,9 +15,12 @@
 //   node .saen/local-gate.mjs status [<commit>]    says whether that commit (HEAD) has a pass record that counts
 //   node .saen/local-gate.mjs post-status [<remote>]
 //                                                  sends a `local-verify` success status for HEAD to GitHub
+//   node .saen/local-gate.mjs pr-check <PR text file> --base <ref>
+//                                                  checks a pull request's text against its branch (see PR-CHECK)
 //
 // Exit codes: 0 done, passed, or nothing to do; 1 refused, a check failed, or no pass record (status); 2 bad
-// arguments, or the script was not started from its file but as a folder, through stdin or with -e.
+// arguments, or the script was not started from its file but as a folder, through stdin or with -e; pr-check also
+// 2 for a base that is no commit and 3 for settings in error at the merge base (review-tier.mjs's codes).
 //
 // THE SETTINGS (opt-in.mjs): optIn.localGate turns the hooks on; localGate.lightBranches and localGate.warnMinutes.
 // The pre-commit hook reads the settings on disk: a commit is what makes them HEAD's. The pre-push hook reads
@@ -40,6 +43,13 @@
 // switch off at the merge base (or its settings in error), everything is as without this section. HEAD with no merge
 // base, or more than one, is refused when the default ref's own settings (or one of the merge bases') have the switch
 // on. The pre-commit hook keeps the settings on disk: it is fast feedback, not the judge.
+//
+// THE SIZE LIMIT (size-check.mjs). When HEAD's committed settings (the merge base's under JUDGE FROM MAIN) set
+// sizeLimit.lines, the pre-push hook runs the check once, before anything else it runs, for any push that does not
+// only delete refs: `size-check.mjs check --base <merge base of HEAD and the default ref>` (no --base when there is no
+// default ref or no merge base), with those settings. Each finding line is printed on stderr, then the push is refused
+// (`local-gate: the push is refused`); a baseline or base that cannot be read refuses it too. Notes and warnings go to
+// stdout. sizeLimit.lines null (the default): nothing is run or said.
 //
 // INSTALL. The hooks folder is the one git uses for this repo (`git rev-parse --git-path hooks`: in a linked
 // worktree, the main repo's, which every worktree shares). Each hook is a small sh script that carries the line
@@ -116,6 +126,19 @@
 // one short line, with anything shaped like a GitHub token hidden. The description is "commands.verifyPr passed on the
 // developer's computer", or, when the record has known failures, "commands.verifyPr passed; register holds K known
 // failures (<ids>)"; GitHub takes at most 140 characters, so the ids that do not fit are cut, and the list ends in `…`.
+//
+// PR-CHECK. The PR text file (a regular file of at most 1 MiB, UTF-8) is read once, then each check of PR_CHECKS runs
+// on it, none skipped when an earlier one fails; the highest exit code wins. The checks:
+//   - the review tier: the text must hold exactly one line that starts `Review tier` (any letter case, after any list
+//     mark), of the form `Review tier: <A|B|C> — <reason>` with a reason that is not empty; review-tier.mjs's tier of
+//     HEAD against the base is the floor (A > B > C). At or above it: `local-gate: review tier <X> (script <Y>)`,
+//     exit 0. Below it: `local-gate: Review tier <X> is below the script's <Y>: <its first because line>`, exit 1.
+//     No such line, two, or one of another form: exit 1, naming it.
+//   - the open questions between stories (story-ready.mjs open-questions): for each epic folder `docs/epics/<name>`
+//     (not one that starts with `_`) with a story file changed since the merge base of the base and HEAD, that has a
+//     `stories` folder now. A question that is not ruled prints its `story-ready: open question between ...` line on
+//     stderr and is exit 1; none prints `story-ready: no open questions between stories` on stdout. A PR that
+//     changes no story file of an epic prints nothing about it.
 //
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; every git command runs in its top folder
 // with SAFE_GIT and gitEnv, so GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE from a hook are ignored.
@@ -204,6 +227,7 @@ const USAGE = [
   '       node .saen/local-gate.mjs verify',
   '       node .saen/local-gate.mjs status [<commit>]',
   '       node .saen/local-gate.mjs post-status [<remote>]',
+  '       node .saen/local-gate.mjs pr-check <PR text file> --base <ref>',
 ].join('\n')
 // no hooks, no file monitor and no untracked cache while this script asks git anything (as full-check.mjs)
 const GIT_CONFIG = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false', 'core.untrackedCache=false'].flatMap((c) => ['-c', c])
@@ -605,6 +629,15 @@ async function loadHolds() {
   }
 }
 
+/** size-check.mjs's sizeCheck, or null when it cannot be loaded. Loaded only for the pre-push hook. */
+async function loadSizeCheck() {
+  try {
+    return (await import('./size-check.mjs')).sizeCheck
+  } catch {
+    return null
+  }
+}
+
 /** Runs one of the repo's commands; true when it exited 0. */
 function runCommand(context, command, key, extra) {
   const { code, signal, error } = extra === undefined ? context.system.runShell(command, context.top) : context.system.runShell(command, context.top, extra)
@@ -830,12 +863,34 @@ function hookPreCommit(context) {
   return 1
 }
 
+/**
+ * THE SIZE LIMIT: runs size-check.mjs's check for a push, with `settings`' sizeLimit and the merge base of HEAD and the
+ * default ref as its base. True when it passes (or the limit is off); false after printing why it does not.
+ */
+function sizeGate(context, settings) {
+  const { system, top } = context
+  if (settings.sizeLimit.lines === null) return true
+  if (typeof context.sizeCheck !== 'function') refuse('size-check.mjs cannot be loaded, so the size limit cannot be checked')
+  const ref = defaultRef(top)
+  const merged = ref === null ? null : git(top, ['merge-base', 'HEAD', ref])
+  const id = merged?.ok ? merged.stdout.toString('latin1').trim() : ''
+  const found = context.sizeCheck(top, { sizeLimit: settings.sizeLimit, base: COMMIT.test(id) ? id : null })
+  if (found.error !== undefined) system.err(`size-check: ${safeText(found.error)}\n`)
+  for (const line of found.findings ?? []) system.err(`${line}\n`)
+  for (const line of found.notes ?? []) system.out(`${line}\n`)
+  return found.code === 0
+}
+
 function hookPrePush(context) {
   const { system, top } = context
   const bytes = system.readStdin() // read whole before anything else, so git is never left writing
   const settings = pushSettings(context)
   if (settings === null) return 0
   const lines = parsePushLines(bytes)
+  if (lines.some((line) => !ZEROS.test(line.localOid)) && !sizeGate(context, settings)) {
+    system.err(`${NAME}: the push is refused\n`)
+    return 1
+  }
 
   let light = false
   const heavy = []
@@ -1082,6 +1137,86 @@ function postStatus(context, remote) {
   return 0
 }
 
+// ── pr-check ─────────────────────────────────────────────────────────────────
+
+const TIER_LINE = /^\s*(?:[-*+>]\s*)*review[\s_-]*tier\b/i
+const TIER_FORM = /^Review tier: ([ABC]) — (.*\S.*)$/
+
+/** The review tier check (PR-CHECK): the text's `Review tier:` line against review-tier.mjs's tier. */
+async function reviewTierCheck(context, text, base) {
+  const found = text.split(/\r?\n/).filter((line) => TIER_LINE.test(line))
+  if (found.length !== 1) refuse(found.length === 0 ? 'the PR text has no Review tier line' : `the PR text has ${found.length} Review tier lines`)
+  const form = TIER_FORM.exec(found[0].trim())
+  if (form === null) refuse(`the Review tier line is not of the form "Review tier: <A|B|C> — <reason>": ${found[0].trim()}`)
+  const { reviewTier } = await import('./review-tier.mjs')
+  const script = reviewTier(context.top, base)
+  const below = form[1] > script.tier // A is the highest tier and the first letter
+  if (script.code === 0 && !below) context.system.out(`${NAME}: review tier ${form[1]} (script ${script.tier})\n`)
+  else context.system.err(`${NAME}: ${script.code !== 0 ? script.error : `Review tier ${form[1]} is below the script's ${script.tier}: ${script.because[0]}`}\n`)
+  return script.code !== 0 ? script.code : below ? 1 : 0
+}
+
+/** The epic folders (`docs/epics/<name>`) with a story file changed between the merge base of `base` and HEAD, by name. */
+function changedEpics(context, base) {
+  const { top } = context
+  const baseId = commitOf(top, base)
+  const head = readHead(top).commit
+  const merged = baseId === null ? null : git(top, ['merge-base', baseId, head])
+  const mergeBase = merged?.ok ? merged.stdout.toString('latin1').trim() : ''
+  if (!COMMIT.test(mergeBase)) return [] // the review tier check says why
+  const ran = git(top, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--name-only', '-z', '--no-renames', mergeBase, head, '--', 'docs/epics'])
+  if (!ran.ok) refuse('git cannot list the changed paths')
+  const names = new Set()
+  for (const path of ran.stdout.toString('utf8').split('\0')) {
+    const found = /^docs\/epics\/([^/_][^/]*)\/stories\//.exec(path)
+    if (found !== null) names.add(found[1])
+  }
+  return [...names].sort().filter((name) => existsSync(join(top, 'docs', 'epics', name, 'stories')))
+}
+
+/** The open questions check (PR-CHECK): story-ready.mjs's openQuestions for each epic the PR changed. */
+async function openQuestionsCheck(context, text, base) {
+  const epics = changedEpics(context, base)
+  if (epics.length === 0) return 0
+  const { openQuestions } = await import('./story-ready.mjs')
+  let code = 0
+  for (const name of epics) {
+    const found = openQuestions(join(context.top, 'docs', 'epics', name))
+    if (found.code === 2) context.system.err(`${NAME}: refused: ${safeText(found.error)}\n`)
+    for (const line of found.lines ?? []) (found.code === 0 ? context.system.out : context.system.err)(`${line}\n`)
+    code = Math.max(code, found.code === 0 ? 0 : 1)
+  }
+  return code
+}
+
+const PR_CHECKS = [reviewTierCheck, openQuestionsCheck]
+
+async function prCheck(context, file, base) {
+  let text
+  let fd
+  try {
+    fd = openSync(resolve(context.system.cwd(), file), constants.O_RDONLY | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    text = stat.isFile() && stat.size <= MAX_STDIN ? utf8(readFileSync(fd)) : null
+  } catch {
+    text = null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  if (text === null) refuse(`the PR text file ${file} is not a regular UTF-8 file of at most 1 MiB`)
+  let code = 0
+  for (const check of PR_CHECKS) {
+    try {
+      code = Math.max(code, await check(context, text, base))
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error
+      context.system.err(`${NAME}: ${safeText(`refused: ${error.message}`)}\n`) // as main does; the other checks still run
+      code = Math.max(code, 1)
+    }
+  }
+  return code
+}
+
 // ── the command line ─────────────────────────────────────────────────────────
 
 /** The command and its arguments, checked; throws BadArguments. */
@@ -1098,6 +1233,8 @@ function parse(args) {
     if (rest.length > 1 || (rest.length === 1 && !isCommitName(rest[0]))) bad()
   } else if (command === 'post-status') {
     if (rest.length > 1 || (rest.length === 1 && !REMOTE_NAME.test(rest[0]))) bad()
+  } else if (command === 'pr-check') {
+    if (rest.length !== 3 || rest[0] === '' || rest[1] !== '--base' || !/^[A-Za-z0-9._/~^@-]{1,256}$/.test(rest[2]) || rest[2].startsWith('-')) bad()
   } else {
     bad()
   }
@@ -1126,10 +1263,12 @@ export async function main(args, system = SYSTEM) {
     }
     const context = openContext(system)
     if (command === 'verify' || (command === 'hook' && rest[0] === 'pre-push')) context.holdWriters = await loadHolds()
+    if (command === 'hook' && rest[0] === 'pre-push') context.sizeCheck = await loadSizeCheck()
     if (command === 'install') return install(context)
     if (command === 'hook') return rest[0] === 'pre-commit' ? hookPreCommit(context) : hookPrePush(context)
     if (command === 'verify') return verify(context)
     if (command === 'status') return status(context, rest[0] ?? 'HEAD')
+    if (command === 'pr-check') return await prCheck(context, rest[0], rest[2])
     return postStatus(context, rest[0] ?? 'origin')
   } catch (error) {
     if (error instanceof Refusal) err(`refused: ${error.message}`)

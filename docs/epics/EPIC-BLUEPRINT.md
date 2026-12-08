@@ -221,7 +221,12 @@ If you catch yourself writing **"verify"**, **"confirm"**, **"ensure"**, **"upda
 | "Verify behaviour X" | "Test `should X` in `<path>.test.ts` covers it before, after, and at the edge" |
 
 Generic must-pass lines stay as they are; they are already commands. The guidance applies to the story-specific lines
-authored underneath them.
+authored underneath them. Two kinds of story carry a Done When of their own:
+
+- An integration story's Done When says that every value sent to an outside service is one it accepts, with an audit
+  table: each value sent, and whether it is valid, mapped or never sent.
+- A story that compares its output with an earlier epic's says `exact match` or `listed differences` in its Done When,
+  and lists each difference.
 
 **Never reword a Done-When requirement to match what was built.** Append evidence beneath the line as an indented
 `- → …` note and leave the requirement text byte-identical, so a reviewer can check the contract rather than only the
@@ -254,6 +259,9 @@ any gate list of its own, are described in its product rules file.
 6. **Checkpoint before ending a session** and append the session's decisions to the repo-root `DECISIONS.md`.
 7. **Shared pieces go in an earlier foundation story.** When two stories in one batch both need a client, a shared
    sentence or a test helper, build it in an earlier batch; parallel stories otherwise drift into copies.
+8. **A limit shared across stories** (a size, a count, a time, a port) is listed in `BATCHES.md` with the test that pins
+   it. A story that changes one names that test in its Done When; `grep -rn <the value>` finds the other places that
+   state it.
 
 ---
 

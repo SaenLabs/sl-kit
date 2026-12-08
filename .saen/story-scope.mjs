@@ -21,13 +21,15 @@
 // companion folder never hides its deletion); a deleted file by its path.
 //
 // LISTED. `## Files` is read as collision-check.mjs reads it (that script reads its arguments when it is loaded, so
-// its parser cannot be imported; these are its rules): the list items of the section (a line starting `- `, with
-// its indented continuation lines), or each paragraph line when it has no list item; an item starting `Read only`
-// or `Not` is skipped; a path is a backticked span without spaces outside every parenthesis; `{a,b}` is expanded; a
-// span with no `/` and no `.` is not a path; a trailing `:N` or `:N-M` is dropped. A path is listed when it is an
-// entry, starts with an entry that ends in `/` (a folder), or fits an entry that holds a `*` as a path pattern of
-// opt-in.mjs (matchesPath: `**` is any number of folders, `*` any text inside one; letter case does not count). An
-// entry with a `*` that is no good path pattern (it holds `?`, `[` or `{`) fits nothing, and one line says so.
+// its parser cannot be imported; these are its rules, but for the parentheses): the list items of the section (a line
+// starting `- `, with its indented continuation lines), or each paragraph line when it has no list item; an item
+// starting `Read only` or `Not` is skipped; a path is a backticked span without spaces, outside every parenthesis or
+// inside one (`Modify: `a.mjs` (and `b.mjs`)`) unless it opens with not, never, no, except, excluding or without; a
+// parenthesis of words only adds no path; `{a,b}` is expanded; a span with no `/` and no `.` is not a path; a
+// trailing `:N` or `:N-M` is dropped. A path is listed when it is an entry, starts with an entry that ends in `/` (a
+// folder), or fits an entry that holds a `*` as a path pattern of opt-in.mjs (matchesPath: `**` is any number of
+// folders, `*` any text inside one; letter case does not count). An entry with a `*` that is no good path pattern (it
+// holds `?`, `[` or `{`) fits nothing, and one line says so.
 //
 // COMPANIONS (BATCHES.md of kit 1.7.0, "Contracts added for In scope 12"), matched with matchesPath as well, each
 // pattern anchored at the top folder:
@@ -40,24 +42,40 @@
 //   `pnpm-lock.yaml`           a generated lock file
 //   `kit/kit.json`             a manifest entry for a new file, only when the file is valid JSON at the merge base
 //                              and at HEAD, and the only change is at least one entry added to a `files` list (one
-//                              that was not in that list); an entry removed, changed or moved, any other key or
-//                              value changed, or a change of layout only, makes it outside
+//                              not in it before); an entry removed, changed or moved, any other key or value
+//                              changed, or a change of layout only, makes it outside
 //   `story.companions`         the repo's own patterns, a list of 1 to 64 path patterns in `.saen/process.json`
 //                              (opt-in.mjs checks them). They are read from the merge base's committed copy, so a
 //                              branch cannot widen its own scope; settings in error there are named in one line, and
 //                              only the patterns above count. The reason is `story.companions: <pattern>`
-// A path that is listed is listed, even when it is also a companion.
+// A path that is listed is listed, even when it is also a companion. Three narrow cases follow, for any other path:
+//   SYNC. An item starting `Sync` is not read for paths: it lists the kit paths the branch's sync changed, proved by
+//   the lock `.saen/process-kit.lock.json` at the merge base and at HEAD. A changed path is listed when its lock hash
+//   was added, changed or removed between the two and, when added or changed, its blob at HEAD hashes (`sha256-` and
+//   the hex of its bytes) to the HEAD lock's value; with no lock at the merge base every HEAD lock path counts (first
+//   adoption). One stderr line: `story-scope: Sync lists N kit paths (kit A to B)`. No lock at HEAD, or a lock that is
+//   not JSON, is exit 2. A hand-edited kit path does not match the lock: outside. THE LIMIT: the script trusts the
+//   lock, so a hand edit together with the same edit of its lock hash looks listed; `saenlabs-kit check` is the judge.
+//   SPLIT SIBLINGS. An added `<dir>/<stem>-<part><ext>` beside a listed `<dir>/<stem><ext>` that has fewer lines at HEAD
+//   than at the merge base is `companion: <path> (a split sibling of <listed path>)`.
+//   CHANGED TESTS. An item starting `Changed test` names a test file (its first code span, a path of TEST_PATHS) and
+//   quotes lines after `old:` and `new:` (code spans of one or two backticks). When every removed and added non-blank
+//   line of its diff equals a quoted line, trimmed, the file is `companion: <path> (a changed test, old and new lines
+//   quoted)`; otherwise it is outside, and one stderr line says why.
 //
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; every git command runs in its top folder
-// with SAFE_GIT and gitEnv, with no replace refs, hooks or external diff. The story file is read from disk (a regular
-// file of at most 1 MiB, UTF-8). Every printed value has its control characters and direction marks escaped.
+// with SAFE_GIT and gitEnv, with no replace refs, hooks or external diff. THE STORY FILE (UTF-8, at most 1 MiB) is read
+// from the `--base` commit when it is in the repo and in that commit, so a branch cannot widen its own scope by
+// editing it; else from disk, with one stderr line `story-scope: <story> is not in <base>; read from disk`. Every
+// printed value has its control characters and direction marks escaped.
 //
-// Importing this file runs nothing. It exports SYSTEM, main, COMPANIONS, filesEntries and onlyAddsFiles, for its
-// tests; a test passes its own system to main, nothing else can swap it.
+// Importing this file runs nothing. It exports SYSTEM, main, COMPANIONS, storyFiles, filesEntries and onlyAddsFiles, for
+// its tests; a test passes its own system to main, nothing else can swap it.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, matchesPath, openRepo, pathPatternProblem, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
@@ -72,6 +90,11 @@ const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 // a branch, tag or commit name, and ~ ^ @ for a relative one: nothing a shell or git would read as an option
 const BASE = /^[A-Za-z0-9._/~^@-]{1,256}$/
 const MANIFEST = 'kit/kit.json'
+const LOCK = '.saen/process-kit.lock.json'
+const TEST_PATHS = ['**/*.test.*', '**/*.spec.*', '**/test_*', '**/*_test.*', '**/__tests__/**', '**/tests/**', '**/test/**', '**/e2e/**']
+const NEGATED = /^\s*(?:not|never|no|except|excluding|without)\b/i
+const SPAN = /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/ // a code span: a run of backticks, closed by a run as long
+const QUOTE = new RegExp(`\\b(?:old|new):[\\s*_]*${SPAN.source}`, 'gi')
 
 /** The kit's companion patterns, each with its reason (COMPANIONS at the top of this file). */
 export const COMPANIONS = Object.freeze([
@@ -128,40 +151,52 @@ function fileItems(lines) {
   return items.length > 0 ? items : paragraph
 }
 
-/** The backticked spans of `text` outside every parenthesis (a parenthesis inside a span does not count). */
-function spansOutsideParentheses(text) {
+/** The backticked spans of `text` that are paths: outside every parenthesis, or inside one that is no negated note. */
+function pathSpans(text) {
   const spans = []
-  let depth = 0
+  const notes = [] // one flag per open parenthesis: true when it, or one around it, opens with a negation
   for (const part of text.split(/(`[^`]*`)/)) {
     if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) {
-      if (depth === 0) spans.push(part.slice(1, -1))
+      if (notes.at(-1) !== true) spans.push(part.slice(1, -1))
       continue
     }
-    for (const c of part) {
-      if (c === '(') depth++
-      else if (c === ')' && depth > 0) depth--
+    for (let i = 0; i < part.length; i++) {
+      if (part[i] === '(') notes.push(notes.at(-1) === true || NEGATED.test(part.slice(i + 1)))
+      else if (part[i] === ')') notes.pop()
     }
   }
   return spans
 }
 
-/** The entries of a story's `## Files`, in order, once each; null when it has no such section. */
-export function filesEntries(text) {
+/** Adds a Changed test item to `tests` (path -> quoted lines): its first span is the file, a span after `old:` or `new:` a line. */
+function quote(tests, itemText) {
+  const path = SPAN.exec(itemText)?.[2].trim()
+  if (!path) return
+  const lines = tests.get(path) ?? tests.set(path, new Set()).get(path)
+  for (const [, , text] of itemText.matchAll(QUOTE)) if (text.trim() !== '') lines.add(text.trim())
+}
+
+/** What a story's `## Files` says: { entries, sync, tests } (the paths, a Sync item, the Changed test items); null without the section. */
+export function storyFiles(text) {
   const items = fileItems(text.split(/\r?\n/))
   if (items === null) return null
-  const entries = []
+  const found = { entries: [], sync: false, tests: new Map() }
   for (const item of items) {
     const itemText = item.text.trim()
     if (/^(Read only|Not)\b/i.test(itemText)) continue
-    for (const raw of spansOutsideParentheses(itemText)) {
-      if (/\s/.test(raw) || raw === '') continue
-      const span = raw.replace(/:\d+(-\d+)?$/, '')
-      if (!span.includes('/') && !span.includes('.')) continue
-      for (const path of expand(span)) if (!entries.includes(path)) entries.push(path)
+    if (/^Sync\b/i.test(itemText)) found.sync = true
+    else if (/^Changed test\b/i.test(itemText)) quote(found.tests, itemText)
+    else {
+      for (const raw of pathSpans(itemText)) {
+        const span = raw.replace(/:\d+(-\d+)?$/, '')
+        if (!/\s/.test(raw) && (span.includes('/') || span.includes('.'))) for (const path of expand(span)) if (!found.entries.includes(path)) found.entries.push(path)
+      }
     }
   }
-  return entries
+  return found
 }
+
+export const filesEntries = (text) => storyFiles(text)?.entries ?? null
 
 /** True when `path` is listed by `entry` (LISTED at the top of this file). */
 function lists(entry, path) {
@@ -238,32 +273,36 @@ function commitOf(top, name) {
   return COMMIT.test(id) ? id : null
 }
 
-/** The paths changed between two commits: a rename as its two paths (--no-renames). */
+/** The paths changed between two commits, each with its status letter: a rename as its two paths (--no-renames). */
 function changedPaths(top, from, to) {
   const ran = git(top, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--name-status', '-z', '--no-renames', from, to, '--'])
   if (!ran.ok) cannot('git cannot list the changed paths')
   const fields = ran.stdout.toString('utf8').split('\0')
   if (fields.pop() !== '') cannot('git listed the changed paths in a form this script does not read')
-  const paths = []
+  const paths = new Map()
   for (let i = 0; i < fields.length; ) {
     const status = fields[i]
     const two = /^[RC]\d*$/.test(status)
     const path = fields[i + (two ? 2 : 1)]
     if (!/^[ACDMRTUX]\d*$/.test(status) || typeof path !== 'string' || path === '') cannot('git listed a changed path this script does not read')
-    paths.push(path)
+    paths.set(path, status[0])
     i += two ? 3 : 2
   }
-  return [...new Set(paths)].sort()
+  return [...paths].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, status]) => ({ path, status }))
+}
+
+/** The bytes of `path` at `commit`, or null when it is not there. */
+function blobAt(top, commit, path) {
+  const ran = git(top, ['cat-file', 'blob', `${commit}:${path}`])
+  return ran.ok ? ran.stdout : null
 }
 
 /** The JSON value of `path` at `commit`, or undefined when it is not there or not JSON. */
 function jsonAt(top, commit, path) {
-  const ran = git(top, ['cat-file', 'blob', `${commit}:${path}`])
-  if (!ran.ok) return undefined
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(ran.stdout))
+    return JSON.parse(decode(blobAt(top, commit, path)))
   } catch {
-    return undefined
+    return undefined // not there (decode(null) throws), or not JSON
   }
 }
 
@@ -275,6 +314,62 @@ function manifestOnlyAdds(top, base, head) {
   return onlyAddsFiles(before, after) > 0
 }
 
+const sha = (bytes) => `sha256-${createHash('sha256').update(bytes).digest('hex')}`
+const pick = (object, key) => (Object.hasOwn(object, key) ? object[key] : undefined)
+const decode = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+const lineCount = (top, commit, path) => {
+  const bytes = blobAt(top, commit, path) // a file that is not there has no line
+  return bytes === null ? 0 : (bytes.toString('latin1').match(/\n/g) ?? []).length + (bytes.length > 0 && bytes.at(-1) !== 10 ? 1 : 0)
+}
+
+/** The lock at `commit` (`where` names it in a message): its JSON, or null when it is not there. */
+function lockAt(top, commit, where) {
+  if (blobAt(top, commit, LOCK) === null) return null
+  const lock = jsonAt(top, commit, LOCK)
+  if (!isObject(lock) || !isObject(lock.files)) cannot(`${LOCK} at ${where} is not JSON with a files object, so a Sync item lists nothing`)
+  return lock
+}
+
+/** The changed paths a Sync item lists (SYNC in the header); one stderr line says how many. */
+function syncPaths(top, mergeBase, head, changed, system) {
+  const after = lockAt(top, head, 'HEAD')
+  if (after === null) cannot(`${LOCK} is not at HEAD, so a Sync item lists nothing`)
+  const before = lockAt(top, mergeBase, 'the merge base')
+  const listed = new Set()
+  for (const { path } of changed) {
+    const was = before === null ? undefined : pick(before.files, path)
+    const now = pick(after.files, path)
+    const blob = was === now || now === undefined ? null : blobAt(top, head, path)
+    if (was !== now && (now === undefined || (blob !== null && sha(blob) === now))) listed.add(path)
+  }
+  const kit = (lock) => safeText(String(lock === null ? 'none' : (lock.kitVersion ?? 'unknown')))
+  system.err(`${NAME}: Sync lists ${listed.size} kit paths (kit ${kit(before)} to ${kit(after)})\n`)
+  return listed
+}
+
+/** Why the added `path` is a split sibling of a listed path (SPLIT SIBLINGS in the header), or undefined. */
+function splitOf(top, mergeBase, head, path, listed) {
+  const dir = path.slice(0, path.lastIndexOf('/') + 1)
+  const name = path.slice(dir.length)
+  for (let dot = name.indexOf('.', 1); dot !== -1; dot = name.indexOf('.', dot + 1)) {
+    const stem = name.slice(0, dot)
+    for (let dash = stem.indexOf('-', 1); dash !== -1 && dash < stem.length - 1; dash = stem.indexOf('-', dash + 1)) {
+      const original = dir + stem.slice(0, dash) + name.slice(dot)
+      if (listed.has(original) && lineCount(top, head, original) < lineCount(top, mergeBase, original)) return `a split sibling of ${original}`
+    }
+  }
+}
+
+/** Why a Changed test item lets `path` pass, or undefined, after one stderr line saying why not (CHANGED TESTS in the header). */
+function changedTest(system, top, mergeBase, head, path, quoted) {
+  if (!TEST_PATHS.some((pattern) => matchesPath(pattern, path))) return void system.err(`${NAME}: ${safeText(path)} is named in a Changed test item but is not a test file\n`)
+  const lines = git(top, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', mergeBase, head, '--', path]).stdout.toString('utf8').split('\n')
+  const hunk = lines.findIndex((line) => line.startsWith('@@'))
+  const bad = hunk === -1 || lines.slice(hunk).some((l) => /^[+-]/.test(l) && l.slice(1).trim() !== '' && !quoted.has(l.slice(1).trim()))
+  if (!bad) return 'a changed test, old and new lines quoted'
+  system.err(`${NAME}: ${safeText(path)}: a changed line is not quoted in the story\n`)
+}
+
 // ── the story file ───────────────────────────────────────────────────────────
 
 function readStory(path) {
@@ -283,13 +378,23 @@ function readStory(path) {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.size > MAX_STORY) cannot(`the story file is not a regular file of at most ${MAX_STORY} bytes`)
-    return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd))
+    return decode(readFileSync(fd))
   } catch (error) {
     if (error instanceof CannotCheck) throw error
     cannot('the story file cannot be read as UTF-8 text')
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+/** The story's text: from the commit `base` when the file is in the repo and in that commit, else from disk (one line says so). */
+function storyText(system, top, asked, base) {
+  const file = resolve(system.cwd(), asked.story)
+  const rel = relative(top, existsSync(file) ? realpathSync(file) : file)
+  const blob = rel === '' || rel.split(sep)[0] === '..' || isAbsolute(rel) ? null : blobAt(top, base, rel.split(sep).join('/'))
+  if (blob !== null && blob.length <= MAX_STORY) return decode(blob)
+  system.err(`${NAME}: ${safeText(asked.story)} is not in ${safeText(asked.base)}; read from disk\n`)
+  return readStory(file)
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
@@ -311,13 +416,6 @@ function parse(args) {
 function check(system, asked) {
   const { ok, error, top } = openRepo(system.cwd())
   if (ok !== true || typeof top !== 'string') cannot(error || 'the repo cannot be read')
-  const entries = filesEntries(readStory(resolve(system.cwd(), asked.story)))
-  if (entries === null) cannot('the story file has no ## Files section, so its scope cannot be checked')
-  for (const entry of entries) {
-    if (entry.includes('*') && pathPatternProblem(entry) !== null) {
-      system.err(`${NAME}: ${safeText(entry)} in ## Files is not a path pattern this script can match, so it lists nothing\n`)
-    }
-  }
   const base = commitOf(top, asked.base)
   if (base === null) cannot(`${asked.base} is not a commit in this repo`)
   const head = commitOf(top, 'HEAD')
@@ -325,35 +423,36 @@ function check(system, asked) {
   const merged = git(top, ['merge-base', base, head])
   const mergeBase = merged.ok ? merged.stdout.toString('latin1').trim() : ''
   if (!COMMIT.test(mergeBase)) cannot(`HEAD and ${asked.base} have no merge base`)
-
+  const found = storyFiles(storyText(system, top, asked, base))
+  if (found === null) cannot('the story file has no ## Files section, so its scope cannot be checked')
+  for (const entry of found.entries) {
+    if (entry.includes('*') && pathPatternProblem(entry) !== null) system.err(`${NAME}: ${safeText(entry)} in ## Files is not a path pattern this script can match, so it lists nothing\n`)
+  }
   const settings = readCommitSettings(mergeBase, top)
   const own = settings.ok === true ? settings.settings.story.companions : []
-  if (settings.ok !== true) {
-    system.err(`${NAME}: the settings at the base are in error, so story.companions is not read: ${settings.errors.join('; ')}\n`)
-  }
+  if (settings.ok !== true) system.err(`${NAME}: the settings at the base are in error, so story.companions is not read: ${settings.errors.join('; ')}\n`)
+  const changed = changedPaths(top, mergeBase, head)
+  const synced = found.sync ? syncPaths(top, mergeBase, head, changed, system) : new Set()
+  const listed = new Set(changed.map(({ path }) => path).filter((path) => synced.has(path) || found.entries.some((entry) => lists(entry, path))))
   const groups = { listed: [], companion: [], outside: [] }
-  for (const path of changedPaths(top, mergeBase, head)) {
-    if (entries.some((entry) => lists(entry, path))) {
+  for (const { path, status } of changed) {
+    if (listed.has(path)) {
       groups.listed.push(`listed: ${safeText(path)}`)
       continue
     }
     let why = COMPANIONS.find(([pattern]) => matchesPath(pattern, path))?.[1]
-    if (why === undefined && path === MANIFEST && manifestOnlyAdds(top, mergeBase, head)) why = MANIFEST_WHY
-    if (why === undefined) {
-      const pattern = own.find((p) => matchesPath(p, path))
-      if (pattern !== undefined) why = `story.companions: ${pattern}`
-    }
+    const pattern = own.find((p) => matchesPath(p, path))
+    why ??= path === MANIFEST && manifestOnlyAdds(top, mergeBase, head) ? MANIFEST_WHY : undefined
+    why ??= pattern === undefined ? undefined : `story.companions: ${pattern}`
+    why ??= status === 'A' ? splitOf(top, mergeBase, head, path, listed) : undefined
+    why ??= found.tests.has(path) ? changedTest(system, top, mergeBase, head, path, found.tests.get(path)) : undefined
     if (why === undefined) groups.outside.push(`outside: ${safeText(path)}`)
     else groups.companion.push(`companion: ${safeText(path)} (${safeText(why)})`)
   }
   for (const line of [...groups.listed, ...groups.companion, ...groups.outside]) system.out(`${line}\n`)
   const counts = `(${groups.listed.length} listed, ${groups.companion.length} companion)`
-  if (groups.outside.length === 0) {
-    system.out(`result: nothing outside ${counts}\n`)
-    return 0
-  }
-  system.out(`result: ${groups.outside.length} outside ${counts}\n`)
-  return 1
+  system.out(`result: ${groups.outside.length === 0 ? 'nothing' : groups.outside.length} outside ${counts}\n`)
+  return groups.outside.length === 0 ? 0 : 1
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */

@@ -88,31 +88,30 @@ Start every heavy run (a test suite, a build, a browser run) as
   split into groups states a small minimum, so it starts sooner and a higher class can take back what it needs. With
   `--mem` the run also gets a memory limit, never below 1.25 times what it uses; without it, none (its memory is
   still counted).
-- **Waiting is automatic.** The run prints `broker: <class> '<what>' waits for <n> CPUs and <m> GB (queue <k>)` and
-  starts by itself, printing `broker: <class> '<what>' starts with <n> CPUs, <m> GB`. Nobody polls the load, sleeps or
-  asks again.
+- **Waiting is automatic.** The run prints `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)` and starts by
+  itself, printing `broker: <class> '<what>' starts with <n> CPUs, <m> GB`. Nobody polls the load, sleeps or asks again.
+- **The reason** is one of `<n> CPUs / <m> GB short`, `memory pressure <p>%`, `<name> held by <class> '<what>'`,
+  `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free` or `behind <class> '<what>'`.
 - **Size the workers from the grant**, never from a number written in a brief: `{cpus}` in the arguments is replaced
   by it (`pytest -n {cpus}`, `vitest --maxWorkers={cpus}`), and `SAEN_CPUS` and `SAEN_MEM_GB` are in the environment.
   A started process keeps its own worker count (`pytest -n 8` stays 8); a run shrinks by being split into groups, and
   `node .saen/parallel-suite.mjs` reads its grant before each group.
 - **Give-back.** On Linux with user systemd, a lower class gives CPU and memory back while it runs when a higher class
   waits, never below its own minimum, and is never stopped: `broker: gave back <n> CPUs from <class> '<what>' for
-  <class> '<what>'`. Give a container the run starts the label `saen.lease=$SAEN_LEASE`, so the broker changes its
-  CPU share the same way (never its memory: that limit is the repo's own `--memory`), and a container started for a
-  story the labels `saen.repo=<id>` (the name of the repo's main checkout folder) and `saen.story=<XX.N>`, so
-  `finish --story XX.N` removes it.
+  <class> '<what>'`. Give a container the run starts the label `saen.lease=$SAEN_LEASE`, so the broker changes its CPU
+  share the same way (never its memory: that limit is the repo's own `--memory`), and a container started for a story
+  the labels `saen.repo=<id>` (the name of the shared git folder, or of the folder that holds it when that is named
+  `.git`) and `saen.story=<XX.N>`, so `finish --story XX.N` removes it.
 - **Name a shared thing** (a shared test stack, a port range, one test database) with `--needs <name>[,<name>]`,
   instead of a lock folder or a sleep loop. One run holds a name at a time; the next in line, by class and then
-  arrival, starts when it is free, and a run that does not name it never waits for it. A run that has to wait prints
-  `broker: <class> '<what>' waits for <name> (held by <class> '<what>')`. A name is `[a-z0-9-]{1,32}` and a run names
-  at most 8.
+  arrival, starts when it is free, and a run that does not name it never waits for it. A run that has to wait for it
+  says which run holds the name. A name is `[a-z0-9-]{1,32}` and a run names at most 8.
 - **Keep Docker still for the long browser runs.** Start the final-gate and release browser runs with `--quiet docker`.
   Several quiet runs overlap; a run marked `--changes docker` and the kit's own container steps wait until the last one
   ends.
 - **Mark a command that starts or stops containers** with `--changes docker` (`docker compose up`, `docker rm`, a script
-  that does either). While a quiet run lives it prints
-  `broker: <class> '<what>' waits for <name> to be quiet (held by <class> '<what>')` and starts when the last quiet run
-  ends, and a new quiet run waits while it runs. The story database hooks and the container cleanup already wait, and
+  that does either). While a quiet run lives it waits, naming the holder, and starts when the last quiet run ends, and a
+  new quiet run waits while it runs. The story database hooks and the container cleanup already wait, and
   print `run-ledger: waiting for docker to be quiet`.
 - **Before a browser failure is called new**, read the Docker events recorded for that run: `node .saen/broker.mjs
   status` lists them while the run lives, and `<stateDir>/quiet/<lease id>.jsonl` (`<stateDir>` is `~/.saen-kit`) keeps
@@ -121,6 +120,8 @@ Start every heavy run (a test suite, a build, a browser run) as
 - **Off.** `SAEN_BROKER=off` runs the command directly and prints `broker: off (SAEN_BROKER=off), running directly`,
   then the names it does not hold (`; not held: --needs stack`). `node .saen/broker.mjs status` shows what runs, what
   waits and what is free.
+- **A task runner with a strict environment** (turbo's, for one) must pass `SAEN_*` through, or the run inside it loses
+  `SAEN_LEASE`.
 
 ## 3. Run only what a change touches (for builders and story merges)
 
@@ -137,6 +138,7 @@ Start every heavy run (a test suite, a build, a browser run) as
   and real assertions.
 - Replace fixed sleeps (`waitForTimeout`, `setTimeout`) with a wait on the condition they stand for: an element, a
   response, an event. It is faster and less flaky.
+- Wait for a navigation with `toHaveURL`; a `page.url()` read once after a client-side navigation races it.
 - **Replace a wait on a real clock** (a work shift, a timer, an expiry, a debounce, a scheduled job) with a controllable
   clock in the check, where the product allows it: the test tool's fake clock for time in the browser, or a clock
   the server reads only in test mode. Move time forward instead of waiting for it. The controllable clock never
@@ -151,6 +153,8 @@ Start every heavy run (a test suite, a build, a browser run) as
 
 - No assertion is removed or loosened. The diff shows the assertion count and text unchanged, or each change is
   quoted old and new and shown failing on the old code first.
+- A selector that selects nothing fails: a run that named no test, or fewer groups than it should have, exits non-zero,
+  never 0.
 - Each changed check file passes 3 times in a row. The sharded chain passes 3 times in a row. This is the speed story's
   own proof, run inside that story; for all other work the full chain still runs once per release.
 - The full chain still runs once per release: faster, never skipped.

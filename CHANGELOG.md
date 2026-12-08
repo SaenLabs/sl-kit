@@ -4,18 +4,19 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
-## 1.8.0 (draft)
+## 1.8.0
 
-Draft: the release story finalises this section. A repo that syncs 1.8.0 changes no setting by surprise: every new
-setting is off or harmless until it is set, and the new scripts do nothing until a repo calls them. One behaviour
-changes, rule 6 (below).
+A repo that syncs 1.8.0 changes no setting by surprise: every new setting is off or harmless until it is set, and the
+new scripts do nothing until a repo calls them. One behaviour changes, rule 6 (below).
 
 New scripts in `core`: `.saen/broker-idle.mjs`, `.saen/broker-log.mjs`, `.saen/broker-psi.mjs`,
 `.saen/broker-stacks.mjs`, `.saen/broker-status.mjs`, `.saen/kit-feedback.mjs`, `.saen/model-check.mjs`,
-`.saen/require-lease.mjs`, `.saen/review-tier.mjs`, `.saen/stack-doctor.mjs`, `.saen/story-ready.mjs`,
-`.saen/watch-agent.mjs`, `.saen/watchman.mjs` and `.saen/size-check.mjs`. New in `guard`: `.saen/agent-runs.mjs`. New in
-`skills`: the agent roles `sl-builder`, `sl-reviewer`, `sl-walker` and `sl-merger` (`.claude/agents/`). Linux and macOS
-only, as before.
+`.saen/require-lease.mjs`, `.saen/review-tier.mjs`, `.saen/size-check.mjs`, `.saen/stack-doctor.mjs`,
+`.saen/story-ready.mjs`, `.saen/watch-agent.mjs`, `.saen/watchman.mjs`, `.saen/watchman-install.mjs` and
+`.saen/watchman-rules.mjs`. New texts in `core`: the PR template `docs/epics/_pr-template.md` and the recipes in
+`docs/workflow/recipes/` (a story database, a progress reporter, a port check). New in `guard`: `.saen/agent-runs.mjs`.
+New in `skills`: the agent roles `sl-builder`, `sl-reviewer`, `sl-walker` and `sl-merger` (`.claude/agents/`). Linux
+and macOS only, as before.
 
 Behaviour change:
 
@@ -58,15 +59,18 @@ Agents and reviews:
 - `node .saen/model-check.mjs --epic <folder>` checks each token line's model against the stage; the guard layer's
   `.saen/agent-runs.mjs` adds a token-log line for each stopped agent (`SubagentStop`) and for the session
   (`SessionEnd`; the repo's committed `.claude/settings.json` is the place for the entries, and the check also accepts
-  `.claude/settings.local.json` or the user's `~/.claude/settings.json`); setting `tokenWeights`. `node .saen/release-report.mjs check` must print `release-report: ready`
-  before the epic PR opens.
+  `.claude/settings.local.json` or the user's `~/.claude/settings.json`); setting `tokenWeights`.
+  `node .saen/release-report.mjs check` must print `release-report: ready` before the epic PR opens.
 - `node .saen/kit-feedback.mjs new <slug>` and `send`: a lesson about the kit as a draft a person reads and submits
   through GitHub's issue form; setting `kitFeedback` (`off` when missing, `draft-only`, `form`).
 - `node .saen/size-check.mjs` and the setting `sizeLimit`: a file may not grow past a line limit; files already over
   it may only shrink.
 - `node .saen/watchman.mjs`: one script for the whole computer that checks leases, waits, stacks, memory, disk and
   silent agents with no tokens, and fixes what `watchman.fix` allows. It is off until a repo sets `watchman.enabled` and
-  runs `node .saen/watchman.mjs install`; `watchman.mjs hooks --print` prints the hook entries a repo needs.
+  runs `node .saen/watchman.mjs install`, once per computer (a user systemd timer, Linux only for now). The install
+  keeps a copy of the watchman scripts and the installing repo's settings in the state folder, so the timer depends on
+  no checkout.
+  `watchman.mjs hooks --print` prints the hook entries a repo needs.
 
 Texts:
 
@@ -82,6 +86,8 @@ Texts:
   `commands.testGroup`, `commands.storyDbDown`, `workers`, `broker.reserveCpu` and `broker.reserveMemGb` changed.
 
 ## 1.7.0
+
+Not tagged and not published to npm: npm publishing waits for the owner (`RELEASING.md`, "The first release").
 
 Runs on a shared computer now share its CPUs and memory through a broker instead of a load check. Nothing is switched on
 by surprise: a repo that syncs 1.7.0 changes no setting, the broker's defaults keep 4 CPUs and 8 GB for the owner's own

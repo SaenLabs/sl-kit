@@ -180,6 +180,9 @@ The list is a boundary. If the implementation genuinely needs a file that is not
 say so; do not widen it silently mid-implementation. Companion files (`docs/workflow/build.md`, worker rules) may
 change without stopping; the worker reports each one.
 
+An item that starts `Sync` lists the kit paths a sync changed; an item that starts `Changed test` names a test file and
+quotes the `old:` and `new:` lines (`docs/workflow/build.md`, worker rules).
+
 ## Test Evidence
 
 Required when this story is a **bug fix** (title or Goal contains fix / bug / regression /

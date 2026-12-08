@@ -80,6 +80,41 @@
 //   story.companions            1 to 64 path patterns (see pathPatternProblem); none. More companion files for
 //                               story-scope.mjs, beside its own list: a story's branch may change a file that fits
 //                               one without listing it in `## Files`
+// The keys of kit 1.8.0. All are optional, and a repo that sets none reads exactly as on 1.7.0:
+//   broker.stacks               an object { min, max, idleStopMin, lean }; { 0, "auto", 20, true }. min is a whole
+//                               number from 0 to 64: the pool stacks the broker keeps running. max is "auto" or a whole
+//                               number from 1 to 64, not under min. idleStopMin is a whole number from 1 to 1440: the
+//                               minutes an idle pool stack runs before it stops. lean is true or false
+//   broker.idle                 { reportMin, stopMin }; { 15, 30 }. Whole numbers from 1 to 1440, stopMin above
+//                               reportMin
+//   broker.maxWall              an object whose keys are only release, final, builder and nightly, each a whole number
+//                               of minutes from 1 to 10080; {} (no limit; a longer run is reported, not stopped)
+//   broker.psi                  { holdAvg10, disturbAvg10 }; { 10, 25 }. Numbers above 0 and at most 100
+//   broker.commands             at most 64 entries { pattern, needs?, quiet?, changes? }; none. pattern is 1 to 8 words
+//                               one space apart, each 1 to 64 of A-Za-z0-9@%+=:,./_- and an optional * at its end (it
+//                               matches any word that starts with the rest). needs, quiet and changes are names
+//                               ([a-z0-9-]{1,32}) as `broker.mjs run` takes them, a comma list or a list, at most 8 in
+//                               all, none both quiet and changes. Any other key is an error
+//   broker.classCpu             { final, release }; { "half-3/4", "half-3/4" }. Each is "half-3/4" (half to three
+//                               quarters of the CPUs beside the reserve) or a --cpu value: <min> or <min>-<max>, whole
+//                               numbers from 1 to 9999, max not under min
+//   commands.stackUp, commands.stackDown, commands.stackReset, commands.stackDoctor
+//                               as the two database hooks (1 to 4000 characters, not blank, no control character), but
+//                               {stack} is the only placeholder: {story} and {port} are errors; "not set". A key that
+//                               is nearly one of the four (`stackup`, `stack_down`) is an error
+//   reviewTiers                 { tierA, rules }; { [], ["docs/WORKFLOW.md", "docs/process/**", ".saen/**"] }. Each is
+//                               0 to 100 path patterns (see pathPatternProblem)
+//   sizeLimit                   { lines, warnAt, include, baseline }; { null, 0.9, ["**/*.{js,mjs,cjs,ts,tsx,jsx,py}"],
+//                               ".saen/size-baseline.json" }. lines is null or a whole number from 1 to 100000; warnAt
+//                               a number above 0 and at most 1; include 1 to 100 path patterns, in which a {a,b} group
+//                               (2 or more names, none empty, none holding /) stands for each of its names, 64 forms at
+//                               most, and { } are allowed nowhere else; baseline one path with no *
+//   kitFeedback                 off, draft-only or form (ask is an error); off
+//   watchman                    { enabled, everyMin, fix }; { false, 10, "kit-owned" }. enabled is true or false,
+//                               everyMin a whole number from 1 to 1440, fix is kit-owned, off or all
+//   tokenWeights                an object of at most 16 entries; {}. Each key is a model name part (1 to 32 of a-z,
+//                               0-9, . and -), each value exactly { in, out, cacheRead, cacheWrite }, numbers from
+//                               0 to 1000
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -87,16 +122,18 @@
 // needs a switch at a PR reads it from the merge base (see WHERE IT READS). These are errors, and each one
 // names its key:
 //   - a value of the wrong type or out of range, and an unknown key inside one of the groups above (commands
-//     is open: only a near miss of its four keys is an error there);
+//     is open: only a near miss of its four floor keys, two database hooks and four stack hooks is an error
+//     there);
 //   - a switch that is true without the value it needs;
 //   - a top-level key that is nearly one of the names above, or is one in the wrong place: `optin`, `opt-in`,
 //     `optIns`, `runLedger`, `optIn.runLedger`, `commands.verifyPr`. The whole key, and each part of it between
 //     dots, is compared with every name above (groups and the keys inside them), except that letter case,
 //     everything but the ASCII letters and digits, and one `s` at the end do not count. No other misspelling is
 //     caught: a key such as `fullChek` counts as another script's, and the setting it was meant to change keeps
-//     its default;
+//     its default. The plural `watchmen` is caught too, and five one-word keys inside the 1.8.0 groups (rules,
+//     lines, include, enabled, fix) are not names here, because a key of another script can be the same word;
 //   - one of these keys given twice in the same object, because JSON would keep only the last one. Under
-//     commands, only the four floor commands and the two database hooks count;
+//     commands, only the four floor commands, the two database hooks and the four stack hooks count;
 //   - a file that is missing, larger than 1 MiB, not UTF-8, not valid JSON or not a JSON object, or that is,
 //     or sits behind, a symbolic link.
 // Every other top-level key belongs to another script, and is neither read nor checked here. New settings are
@@ -181,7 +218,18 @@
 //                 workers: { max, maxLoad },                     a whole number (4 when not set); a number (per
 //                                                                CPU, 0.5 when not set)
 //                 broker: { reserveCpu, reserveMemGb, caps },    numbers (4 and 8 when not set); auto or off
+//                         and, from 1.8.0, stacks, idle, maxWall, psi, commands and classCpu: each as the contract
+//                         states it; { stacks, idle, psi, classCpu } are objects with every key, maxWall an object
+//                         (only the classes that are set), commands a list of the entries as the file has them
 //                 story: { companions },                         a list of patterns, [] when none
+//                 commands also has { stackUp, stackDown, stackReset, stackDoctor }: texts, null when not set
+//                 reviewTiers: { tierA, rules },                 two lists of patterns
+//                 sizeLimit: { lines, warnAt, include, baseline },  a whole number or null (no limit); a number
+//                                                                (0.9); a list of patterns; a path
+//                 kitFeedback,                                   "off", "draft-only" or "form" ("off" when not set)
+//                 watchman: { enabled, everyMin, fix },          a boolean; a whole number; a text
+//                 tokenWeights,                                  an object, {} when none: model name part -> { in,
+//                                                                out, cacheRead, cacheWrite }, all numbers
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
 //                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
@@ -251,19 +299,34 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu'],
   story: ['companions'],
+  reviewTiers: ['tierA', 'rules'],
+  sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
+  watchman: ['enabled', 'everyMin', 'fix'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
-const ALL_NAMES = new Set([...TOP_KEYS, ...Object.values(GROUPS).flat()].map(plainName))
+/**
+ * One-word keys inside the 1.8.0 groups that a key of another script can be as well: they are not near-miss names
+ * (1.7.0 accepts a top-level `fix`). The plural `watchmen` is not an `s` at the end, so it is added by hand.
+ */
+const SHARED_WORDS = new Set(['rules', 'lines', 'include', 'enabled', 'fix'].map(plainName))
+const IRREGULAR_PLURALS = ['watchmen']
+const ALL_NAMES = new Set([
+  ...[...TOP_KEYS, ...Object.values(GROUPS).flat()].map(plainName).filter((name) => !SHARED_WORDS.has(name)),
+  ...IRREGULAR_PLURALS,
+])
 const FLOOR_NAMES = new Set(FLOOR_CHECKS.map(plainName))
 /** The database hooks of run-ledger.mjs: checked here too, and {story} and {port} are allowed in them. */
 const DB_HOOKS = ['storyDbUp', 'storyDbDown']
 const DB_HOOK_NAMES = new Set(DB_HOOKS.map(plainName))
+/** The stack hooks of the broker (kit 1.8.0): {stack} is their one placeholder. */
+const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
+const STACK_HOOK_NAMES = new Set(STACK_HOOKS.map(plainName))
 const MAX_COMMAND_LENGTH = 4000
 const MAX_CHECK_NAME_LENGTH = 200
 const MAX_APP_ID = 2147483647
@@ -278,6 +341,29 @@ const MAX_COMPANIONS = 64
 const MAX_PATTERN_LENGTH = 200
 const MAX_STARS = 3 // more would let a matching regex backtrack for a long time on a long branch name
 const STACK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ never matches before a line break
+
+// The limits of kit 1.8.0 (story 106.5). Ranges the contract leaves open are chosen from the 1.7.0 ones (ruling R31).
+const MAX_STACKS = 64
+const MAX_MINUTES = 1440 // a day
+const MAX_WALL_MINUTES = 10080 // a week
+const MAX_PERCENT = 100
+const MAX_SIZE_LINES = 100000
+const MAX_CPU = 9999
+const MAX_BROKER_COMMANDS = 64
+const MAX_RUN_NAMES = 8
+const MAX_BRACE_FORMS = 64
+const MAX_WEIGHT_MODELS = 16
+const MAX_WEIGHT = 1000
+const RUN_CLASSES = ['release', 'final', 'builder', 'nightly']
+const FEEDBACK_MODES = ['off', 'draft-only', 'form']
+const WATCHMAN_FIX = ['kit-owned', 'off', 'all']
+const BROKER_COMMAND_KEYS = ['pattern', 'needs', 'quiet', 'changes']
+const WEIGHT_FIELDS = ['in', 'out', 'cacheRead', 'cacheWrite']
+const COMMAND_WORD = /^[A-Za-z0-9@%+=:,./_-]{1,64}\*?$/ // without the m flag, $ is the end
+const RUN_NAME = /^[a-z0-9-]{1,32}$/ // as `broker.mjs run` takes a --needs, --quiet or --changes name
+const CPU_VALUE = /^(\d{1,4})(?:-(\d{1,4}))?$/ // as `broker.mjs run` takes --cpu
+const CPU_SHARE = 'half-3/4'
+const MODEL_PART = /^[a-z0-9.-]{1,32}$/
 
 // Control characters (C0, DEL, C1) and the Unicode marks that reorder the text around them or break a line:
 // the same set the process kit check escapes, printed the same way.
@@ -303,13 +389,31 @@ function defaults() {
     standingServices: [],
     ci: { expectedChecks: [] },
     judgeFiles: [],
-    commands: { lint: null, typecheck: null, secrets: null, deps: null, storyDbUp: null, storyDbDown: null },
+    commands: {
+      lint: null, typecheck: null, secrets: null, deps: null, storyDbUp: null, storyDbDown: null,
+      stackUp: null, stackDown: null, stackReset: null, stackDoctor: null,
+    },
     qualityFloor: { exceptions: {}, baselines: [] },
     deps: { approvedFile: null },
     nightly: { window: null, maxLoad: 0.5, turn: 'full-run', branch: null },
     workers: { max: 4, maxLoad: 0.5 },
-    broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' },
+    broker: {
+      reserveCpu: 4,
+      reserveMemGb: 8,
+      caps: 'auto',
+      stacks: { min: 0, max: 'auto', idleStopMin: 20, lean: true },
+      idle: { reportMin: 15, stopMin: 30 },
+      maxWall: {},
+      psi: { holdAvg10: 10, disturbAvg10: 25 },
+      commands: [],
+      classCpu: { final: CPU_SHARE, release: CPU_SHARE },
+    },
     story: { companions: [] },
+    reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/process/**', '.saen/**'] },
+    sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
+    kitFeedback: 'off',
+    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
+    tokenWeights: {},
   }
 }
 
@@ -439,7 +543,7 @@ function repeatedKey(text) {
         isNew = TOP_KEYS.includes(key)
         inCommands = key === 'commands'
       }
-      const read = FLOOR_CHECKS.includes(key) || DB_HOOKS.includes(key)
+      const read = FLOOR_CHECKS.includes(key) || DB_HOOKS.includes(key) || STACK_HOOKS.includes(key)
       const counts = isNew && (!inCommands || open.length === 1 || (open.length === 2 && read))
       if (counts && keys.has(key)) return open.length === 1 || !inCommands ? key : `commands.${key}`
       keys.add(key)
@@ -534,6 +638,7 @@ function readKeys(file, errors) {
   }
 
   readNewKeys(file, groups, settings, wrong)
+  readKeys18(file, groups, settings, wrong)
   return settings
 }
 
@@ -633,10 +738,20 @@ function readNewKeys(file, groups, settings, wrong) {
           const value = commands[key]
           if (isPlainText(value, MAX_COMMAND_LENGTH)) settings.commands[key] = value
           else wrong(`commands.${key}`, `must be text of 1 to ${MAX_COMMAND_LENGTH} characters, not blank, with no control character, ${found(value)}`)
+        } else if (STACK_HOOKS.includes(key)) {
+          const value = commands[key]
+          if (isPlainText(value, MAX_COMMAND_LENGTH) && !/\{(?:story|port)\}/.test(value)) {
+            settings.commands[key] = value
+          } else {
+            const rule = `must be text of 1 to ${MAX_COMMAND_LENGTH} characters, not blank, with no control character, {stack} its only placeholder`
+            wrong(`commands.${key}`, `${rule} (neither {story} nor {port}), ${found(value)}`)
+          }
         } else if ([key, ...key.split('.')].some((part) => FLOOR_NAMES.has(plainName(part)))) {
           wrong(`commands.${key}`, `unknown key, nearly one of the quality floor's commands: ${FLOOR_CHECKS.join(', ')}`)
         } else if ([key, ...key.split('.')].some((part) => DB_HOOK_NAMES.has(plainName(part)))) {
           wrong(`commands.${key}`, `unknown key, nearly one of the database hooks: ${DB_HOOKS.join(', ')}`)
+        } else if ([key, ...key.split('.')].some((part) => STACK_HOOK_NAMES.has(plainName(part)))) {
+          wrong(`commands.${key}`, `unknown key, nearly one of the stack hooks: ${STACK_HOOKS.join(', ')}`)
         }
       }
     }
@@ -758,6 +873,271 @@ function readNewKeys(file, groups, settings, wrong) {
       if (good) settings.story.companions = value
     }
   }
+}
+
+// ── the keys of kit 1.8.0 (story 106.5) ──────────────────────────────────────
+
+const isIntIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
+const isNumberUpTo = (value, max) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= max
+/** What is wrong with the size of a list, for an error that names it. */
+const sizeOf = (value) => (Array.isArray(value) ? `found ${value.length}` : found(value))
+
+/** `parent[key]`, named `at`, when it is an object that holds only `known` keys (each other key is an error); else {}. */
+function subObject(parent, key, at, known, wrong) {
+  if (!has(parent, key)) return {}
+  const value = parent[key]
+  if (!isObject(value)) {
+    wrong(at, `must be an object, ${found(value)}`)
+    return {}
+  }
+  for (const name of Object.keys(value)) {
+    if (!known.includes(name)) wrong(`${at}.${name}`, `unknown key; ${at} can hold ${known.join(', ')}`)
+  }
+  return value
+}
+
+/** Puts each whole number from `min` to `max` that `object` holds at one of `keys` in `into`, and names each bad one. */
+function readWhole(object, at, keys, [min, max], into, wrong) {
+  for (const key of keys) {
+    if (!has(object, key)) continue
+    if (isIntIn(object[key], min, max)) into[key] = object[key]
+    else wrong(`${at}.${key}`, `must be a whole number from ${min} to ${max}, ${found(object[key])}`)
+  }
+}
+
+/** Puts a true or false that `object` holds at `key` in `into`. */
+function readFlag(object, at, key, into, wrong) {
+  if (!has(object, key)) return
+  if (typeof object[key] === 'boolean') into[key] = object[key]
+  else wrong(`${at}.${key}`, `must be true or false, ${found(object[key])}`)
+}
+
+/** null when `value` is a pattern of broker.commands: 1 to 8 words, one space apart, each 1 to 64 characters and a * at most at its end. */
+function commandPatternProblem(value) {
+  if (typeof value !== 'string') return 'must be text'
+  const words = value.split(' ')
+  if (words.length <= 8 && words.every((word) => COMMAND_WORD.test(word))) return null
+  return 'must be 1 to 8 words one space apart, each 1 to 64 of A-Za-z0-9@%+=:,./_- and an optional * at its end'
+}
+
+/** Checks one entry of broker.commands: { pattern, needs?, quiet?, changes? }. */
+function checkBrokerCommand(item, at, wrong) {
+  if (!isObject(item)) return wrong(at, `must be { "pattern", "needs", "quiet", "changes" }, ${found(item)}`)
+  for (const key of Object.keys(item)) {
+    if (!BROKER_COMMAND_KEYS.includes(key)) wrong(`${at}.${key}`, `unknown key; an entry can hold ${BROKER_COMMAND_KEYS.join(', ')}`)
+  }
+  const pattern = has(item, 'pattern') ? item.pattern : undefined
+  const problem = commandPatternProblem(pattern)
+  if (problem) wrong(`${at}.pattern`, `${problem}, ${found(pattern)}`)
+  const lists = { needs: [], quiet: [], changes: [] }
+  for (const kind of Object.keys(lists)) {
+    if (!has(item, kind)) continue
+    const given = item[kind]
+    const names = typeof given === 'string' ? given.split(',') : given // as broker.mjs run takes them
+    if (Array.isArray(names) && names.every((name) => typeof name === 'string' && RUN_NAME.test(name))) {
+      lists[kind] = [...new Set(names)]
+    } else {
+      wrong(`${at}.${kind}`, `must be names of 1 to 32 of a-z, 0-9 and -, a list or a comma list, ${found(given)}`)
+    }
+  }
+  const total = lists.needs.length + lists.quiet.length + lists.changes.length
+  if (total > MAX_RUN_NAMES) wrong(at, `must hold at most ${MAX_RUN_NAMES} names in all in needs, quiet and changes, found ${total}`)
+  const both = lists.quiet.find((name) => lists.changes.includes(name))
+  if (both !== undefined) wrong(`${at}.changes`, `${JSON.stringify(both)} is in both quiet and changes`)
+}
+
+/** True when `value` is a --cpu value of `broker.mjs run` (`<min>` or `<min>-<max>`, from 1) or the share `half-3/4`. */
+function isCpuValue(value) {
+  if (value === CPU_SHARE) return true
+  const match = typeof value === 'string' ? CPU_VALUE.exec(value) : null
+  return match !== null && Number(match[1]) >= 1 && Number(match[2] ?? match[1]) >= Number(match[1])
+}
+
+/**
+ * null when `value` is a pattern of sizeLimit.include: a path pattern, in which a `{a,b}` group of 2 or more names (none
+ * empty, none holding `/`) stands for each of them, at most 64 forms; each form must be a good path pattern.
+ */
+function includePatternProblem(value) {
+  if (typeof value !== 'string') return 'must be text'
+  if ([...value].length > MAX_PATTERN_LENGTH) return `must have 1 to ${MAX_PATTERN_LENGTH} characters`
+  let forms = ['']
+  for (const [i, part] of value.split(/(\{[^{}]*\})/).entries()) {
+    const names = i % 2 === 0 ? [part] : part.slice(1, -1).split(',')
+    if (i % 2 === 1 && (names.length < 2 || names.some((name) => name === '' || name.includes('/')))) {
+      return 'must hold a {a,b} group with 2 or more names, none empty and none holding /'
+    }
+    forms = forms.flatMap((form) => names.map((name) => form + name))
+    if (forms.length > MAX_BRACE_FORMS) return `must stand for at most ${MAX_BRACE_FORMS} patterns, with its {a,b} groups`
+  }
+  for (const form of forms) {
+    const problem = pathPatternProblem(form)
+    if (problem) return problem
+  }
+  return null
+}
+
+/** A list at `at`, of `min` to 100 patterns that `problemOf` checks; true when the list was good. */
+function patternList(value, at, [min, max], problemOf, wrong) {
+  if (!Array.isArray(value) || value.length < min || value.length > max) {
+    wrong(at, `must be a list of ${min} to ${max} path patterns, ${sizeOf(value)}`)
+    return false
+  }
+  let good = true
+  value.forEach((pattern, i) => {
+    const problem = isText(pattern) ? problemOf(pattern) : 'must be text, not blank'
+    if (problem) {
+      good = false
+      wrong(`${at}[${i}]`, `${problem}, ${found(pattern)}`)
+    }
+  })
+  return good
+}
+
+/** Checks the broker keys of 1.8.0 (the others are read with the 1.7.0 ones), and puts each good value in `settings`. */
+function readBroker18(broker, settings, wrong) {
+  const out = settings.broker
+
+  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean'], wrong)
+  readWhole(stacks, 'broker.stacks', ['min'], [0, MAX_STACKS], out.stacks, wrong)
+  readWhole(stacks, 'broker.stacks', ['idleStopMin'], [1, MAX_MINUTES], out.stacks, wrong)
+  readFlag(stacks, 'broker.stacks', 'lean', out.stacks, wrong)
+  if (has(stacks, 'max')) {
+    const value = stacks.max
+    if (value === 'auto') out.stacks.max = value
+    else if (!isIntIn(value, 1, MAX_STACKS)) wrong('broker.stacks.max', `must be "auto" or a whole number from 1 to ${MAX_STACKS}, ${found(value)}`)
+    else if (value < out.stacks.min) wrong('broker.stacks.max', `must not be under min (${out.stacks.min}), ${found(value)}`)
+    else out.stacks.max = value
+  }
+
+  const idle = subObject(broker, 'idle', 'broker.idle', ['reportMin', 'stopMin'], wrong)
+  readWhole(idle, 'broker.idle', ['reportMin', 'stopMin'], [1, MAX_MINUTES], out.idle, wrong)
+  // a key that is bad was not stored, so it still has its default: only a value that was read is compared
+  const read = (key) => !has(idle, key) || out.idle[key] === idle[key]
+  if (read('reportMin') && read('stopMin') && out.idle.stopMin <= out.idle.reportMin) {
+    const how = has(idle, 'stopMin') ? '' : ' (not set: the default)'
+    wrong('broker.idle.stopMin', `must be above reportMin (${out.idle.reportMin}), found ${out.idle.stopMin}${how}`)
+  }
+
+  if (has(broker, 'maxWall')) {
+    const value = broker.maxWall
+    if (!isObject(value)) {
+      wrong('broker.maxWall', `must be an object whose keys are ${RUN_CLASSES.join(', ')}, ${found(value)}`)
+    } else {
+      for (const name of Object.keys(value)) {
+        const at = `broker.maxWall.${name}`
+        if (!RUN_CLASSES.includes(name)) wrong(at, `unknown class; maxWall can hold ${RUN_CLASSES.join(', ')}`)
+        else if (isIntIn(value[name], 1, MAX_WALL_MINUTES)) out.maxWall[name] = value[name]
+        else wrong(at, `must be a whole number of minutes from 1 to ${MAX_WALL_MINUTES}, ${found(value[name])}`)
+      }
+    }
+  }
+
+  const psi = subObject(broker, 'psi', 'broker.psi', ['holdAvg10', 'disturbAvg10'], wrong)
+  for (const key of ['holdAvg10', 'disturbAvg10']) {
+    if (!has(psi, key)) continue
+    if (isNumberUpTo(psi[key], MAX_PERCENT)) out.psi[key] = psi[key]
+    else wrong(`broker.psi.${key}`, `must be a number above 0 and at most ${MAX_PERCENT}, ${found(psi[key])}`)
+  }
+
+  if (has(broker, 'commands')) {
+    const value = broker.commands
+    if (!Array.isArray(value) || value.length > MAX_BROKER_COMMANDS) {
+      wrong('broker.commands', `must be a list of at most ${MAX_BROKER_COMMANDS} entries, ${sizeOf(value)}`)
+    } else {
+      value.forEach((item, i) => checkBrokerCommand(item, `broker.commands[${i}]`, wrong))
+      out.commands = value
+    }
+  }
+
+  const classCpu = subObject(broker, 'classCpu', 'broker.classCpu', ['final', 'release'], wrong)
+  for (const key of ['final', 'release']) {
+    if (!has(classCpu, key)) continue
+    if (isCpuValue(classCpu[key])) out.classCpu[key] = classCpu[key]
+    else {
+      const rule = `must be "${CPU_SHARE}" or a --cpu value (<min> or <min>-<max>, whole numbers from 1 to ${MAX_CPU}, max not under min)`
+      wrong(`broker.classCpu.${key}`, `${rule}, ${found(classCpu[key])}`)
+    }
+  }
+}
+
+/** Checks tokenWeights: at most 16 model name parts, each with exactly { in, out, cacheRead, cacheWrite } from 0 to 1000. */
+function readTokenWeights(value, settings, wrong) {
+  if (!isObject(value)) return wrong('tokenWeights', `must be an object of model name parts, ${found(value)}`)
+  const names = Object.keys(value)
+  if (names.length > MAX_WEIGHT_MODELS) wrong('tokenWeights', `must hold at most ${MAX_WEIGHT_MODELS} model name parts, found ${names.length}`)
+  for (const name of names) {
+    const at = `tokenWeights.${name}`
+    if (!MODEL_PART.test(name)) {
+      wrong(at, 'a model name part is 1 to 32 of a-z, 0-9, . and -')
+      continue
+    }
+    const weight = value[name]
+    if (!isObject(weight)) {
+      wrong(at, `must be { ${WEIGHT_FIELDS.join(', ')} }, ${found(weight)}`)
+      continue
+    }
+    for (const key of Object.keys(weight)) {
+      if (!WEIGHT_FIELDS.includes(key)) wrong(`${at}.${key}`, `unknown key; a weight holds ${WEIGHT_FIELDS.join(', ')}`)
+    }
+    const good = {}
+    for (const field of WEIGHT_FIELDS) {
+      const number = has(weight, field) ? weight[field] : undefined
+      if (typeof number === 'number' && Number.isFinite(number) && number >= 0 && number <= MAX_WEIGHT) good[field] = number
+      else wrong(`${at}.${field}`, `must be a number from 0 to ${MAX_WEIGHT}, ${found(number)}`)
+    }
+    settings.tokenWeights[name] = good
+  }
+}
+
+/** Checks the keys of kit 1.8.0 (see the top of this file), and puts each good value in `settings`. */
+function readKeys18(file, groups, settings, wrong) {
+  readBroker18(groups.broker, settings, wrong)
+
+  // reviewTiers
+  for (const key of ['tierA', 'rules']) {
+    const at = `reviewTiers.${key}`
+    if (!has(groups.reviewTiers, key)) continue
+    const value = groups.reviewTiers[key]
+    if (patternList(value, at, [0, MAX_PATTERNS], pathPatternProblem, wrong)) settings.reviewTiers[key] = value
+  }
+
+  // sizeLimit
+  const size = groups.sizeLimit
+  if (has(size, 'lines')) {
+    const value = size.lines
+    if (value === null || isIntIn(value, 1, MAX_SIZE_LINES)) settings.sizeLimit.lines = value
+    else wrong('sizeLimit.lines', `must be null or a whole number from 1 to ${MAX_SIZE_LINES}, ${found(value)}`)
+  }
+  if (has(size, 'warnAt')) {
+    if (isNumberUpTo(size.warnAt, 1)) settings.sizeLimit.warnAt = size.warnAt
+    else wrong('sizeLimit.warnAt', `must be a number above 0 and at most 1, ${found(size.warnAt)}`)
+  }
+  if (has(size, 'include')) {
+    if (patternList(size.include, 'sizeLimit.include', [1, MAX_PATTERNS], includePatternProblem, wrong)) settings.sizeLimit.include = size.include
+  }
+  if (has(size, 'baseline')) {
+    const problem = isText(size.baseline) ? onePathProblem(size.baseline) : 'must be text, not blank'
+    if (problem) wrong('sizeLimit.baseline', `${problem}, ${found(size.baseline)}`)
+    else settings.sizeLimit.baseline = size.baseline
+  }
+
+  // kitFeedback: `ask` of 1.7.0 and before is gone (ruling R19)
+  if (has(file, 'kitFeedback')) {
+    const value = file.kitFeedback
+    if (FEEDBACK_MODES.includes(value)) settings.kitFeedback = value
+    else wrong('kitFeedback', `must be off, draft-only or form${value === 'ask' ? ' ("ask" is gone)' : ''}, ${found(value)}`)
+  }
+
+  // watchman
+  const watchman = groups.watchman
+  readFlag(watchman, 'watchman', 'enabled', settings.watchman, wrong)
+  readWhole(watchman, 'watchman', ['everyMin'], [1, MAX_MINUTES], settings.watchman, wrong)
+  if (has(watchman, 'fix')) {
+    if (WATCHMAN_FIX.includes(watchman.fix)) settings.watchman.fix = watchman.fix
+    else wrong('watchman.fix', `must be kit-owned, off or all, ${found(watchman.fix)}`)
+  }
+
+  if (has(file, 'tokenWeights')) readTokenWeights(file.tokenWeights, settings, wrong)
 }
 
 /** Checks one exception to the quality floor: exactly { reason, approvedBy, date, reviewBy }. */
@@ -1059,6 +1439,9 @@ function show(settings) {
   const list = (value) => (value.length === 0 ? 'none' : safeText(JSON.stringify(value)))
   const text = (value) => (value === null ? 'not set' : safeText(String(value)))
   const { optIn, fullCheck, fixLane, localGate, standingServices, ci, judgeFiles, commands, qualityFloor, deps, nightly, workers, broker, story } = settings
+  const { reviewTiers, sizeLimit, kitFeedback, watchman, tokenWeights } = settings
+  const flag = (value) => (value ? 'on' : 'off')
+  const object = (value) => (Object.keys(value).length === 0 ? 'none' : safeText(JSON.stringify(value)))
   return [
     ...SWITCHES.map((name) => `optIn.${name}: ${optIn[name] ? 'on' : 'off'}`),
     `fullCheck.timeoutMinutes: ${fullCheck.timeoutMinutes}`,
@@ -1083,6 +1466,25 @@ function show(settings) {
     `broker.reserveCpu: ${broker.reserveCpu}`,
     `broker.reserveMemGb: ${broker.reserveMemGb}`,
     `broker.caps: ${broker.caps}`,
+    `broker.stacks.min: ${broker.stacks.min}`,
+    `broker.stacks.max: ${broker.stacks.max}`,
+    `broker.stacks.idleStopMin: ${broker.stacks.idleStopMin}`,
+    `broker.stacks.lean: ${flag(broker.stacks.lean)}`,
+    `broker.idle.reportMin: ${broker.idle.reportMin}`,
+    `broker.idle.stopMin: ${broker.idle.stopMin}`,
+    `broker.maxWall: ${object(broker.maxWall)}`,
+    `broker.psi.holdAvg10: ${broker.psi.holdAvg10}`,
+    `broker.psi.disturbAvg10: ${broker.psi.disturbAvg10}`,
+    `broker.commands: ${list(broker.commands)}`,
+    ...STACK_HOOKS.map((name) => `commands.${name}: ${text(commands[name])}`),
+    `reviewTiers.tierA: ${list(reviewTiers.tierA)}`,
+    `reviewTiers.rules: ${list(reviewTiers.rules)}`,
+    `sizeLimit.lines: ${sizeLimit.lines === null ? 'not set' : sizeLimit.lines}`,
+    `kitFeedback: ${kitFeedback}`,
+    `watchman.enabled: ${flag(watchman.enabled)}`,
+    `watchman.everyMin: ${watchman.everyMin}`,
+    `watchman.fix: ${watchman.fix}`,
+    `tokenWeights: ${object(tokenWeights)}`,
   ]
 }
 

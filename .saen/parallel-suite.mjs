@@ -12,9 +12,9 @@
 //
 //   node .saen/parallel-suite.mjs       (no arguments)
 //
-// Exit codes: 0 every group passed; 1 a group failed, the group list was refused (no group ran), or the run was
-// stopped; 2 arguments were given, or the script was not started from its file; 3 the settings are in error, or
-// commands.testGroups or commands.testGroup is missing, blank or holds {story} or {port} (nothing ran).
+// Exit codes: 0 every group passed; 1 a group failed, fewer groups ran than were named, the group list was refused
+// (no group ran), or the run was stopped; 2 arguments were given, or the script was not started from its file; 3 the
+// settings are in error, or commands.testGroups or commands.testGroup is missing, blank or holds {story} or {port}.
 //
 // THE SETTINGS. readWorkTreeSettings (opt-in.mjs) must be good. commands.testGroups and commands.testGroup are read
 // from `.saen/process.json` on disk (the open `commands` group). workers.maxLoad (opt-in.mjs; 0.5 when not set) is
@@ -27,42 +27,57 @@
 // this user, broker.mjs's grantOf): before each group it reads the grant and runs up to K = max(1, floor(grant CPUs
 // / 4)) groups at once, so a grant lowered or raised while groups run changes how many start next (`parallel, K
 // groups at once (lease grant <n> CPUs)` or `serial (lease grant <n> CPUs)`; `now ...` when it changes; a grant that
-// cannot be read mid-run keeps the last K). WITHOUT ONE (or when SAEN_LEASE names no live lease of this user, or the
-// broker throws: one line on stderr says so), decided once: with the one-minute load average divided by the number
-// of CPUs (os.availableParallelism()) under workers.maxLoad, parallel, with up to K = min(groups, max(1, floor(CPUs
-// / 4))) groups at once; else serial; the load is not read again. SAEN_SERIAL can only make a run serial. One line
-// says which and why.
+// cannot be read mid-run keeps the last K). Each group then gets its share of the grant read just before it starts:
+// SAEN_CPUS = max(1, floor(grant CPUs / K)) and SAEN_MEM_GB = grant GB / K (one decimal, down), so a runner that reads
+// SAEN_CPUS sizes its workers from the room. WITHOUT ONE (or when SAEN_LEASE names no live lease of this user: one
+// line on stderr says so), with the broker on (its snapshot answers): `parallel, each group on its own lease`; every
+// group asks broker.mjs's acquire for its own lease (class builder, what <group>, 1-4 CPUs, 1-4 GB) at once and starts
+// as soon as it is granted, with SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB of that lease; the lease is freed when the group
+// ends. A group whose lease is refused does not run: `<name> got no lease (<why>)` on stderr. SAEN_BROKER=off, or a
+// broker that throws (one line on stderr says which): the load rule, decided once: with the one-minute load average
+// divided by the number of CPUs (os.availableParallelism()) under workers.maxLoad, parallel, with up to K = min(groups,
+// max(1, floor(CPUs / 4))) groups at once; else serial; the load is not read again. SAEN_SERIAL can only make a run
+// serial. One line says which and why.
 //
 // EACH GROUP runs commands.testGroup with /bin/bash -c in the top folder, with no input, with SAEN_GROUP set to its
-// name and the caller's environment otherwise (without git's GIT_* variables). Its stdout and stderr go to one file
-// in a new private folder in the temp folder (folder 0700, file 0600). The groups stay in the caller's process group,
-// so full-check.mjs's memory limit and its stop reach them. Every group runs: a failure does not stop the others.
+// name and the caller's environment otherwise (without git's GIT_* variables and SAEN_PROGRESS_FILE). Its stdout and
+// stderr go to one file in a new private folder in the temp folder (folder 0700, file 0600). The groups stay in the
+// caller's process group, so full-check.mjs's memory limit and its stop reach them. A failure does not stop the others.
 //
 // THE OUTPUT is the same in both modes but for the mode line and the minutes: each group's output whole, in list
 // order, once it and every group before it have ended, under `parallel-suite: ── <name> ──`; then one line per
 // group, `<name> passed in <m.m> minutes` or `<name> failed (exit <n> | signal <s>) in <m.m> minutes`; then
-// `<p> of <g> groups passed`. The exit code comes only from each group's exit code, never from its output; a group
-// ended by a signal failed. The private folder is deleted at the end.
+// `<p> of <g> groups passed`, and `<r> of <g> named groups ran` when fewer groups ran to an exit code or a signal than
+// were named (exit 1 then, even when every group that ran passed; `failed (no lease)` names a refused one). The exit
+// code comes only from each group's exit code, never from its output; a group ended by a signal failed. The private
+// folder is deleted at the end.
 //
-// A STOP. SIGTERM, SIGINT or SIGHUP to this script: no further group starts; every running group's shell and the
-// processes under it (read with /bin/ps, only those in this script's process group) get SIGTERM; after up to 10
-// seconds any left get SIGKILL. It prints `parallel-suite: stopped`, deletes the private folder and exits 1.
+// PROGRESS. With SAEN_PROGRESS_FILE set (broker.mjs sets it for a lease), after each group starts or ends the file
+// holds one line, `<d> of <g> groups done, <r> running, <f> failed`, written whole (a draft beside it, then a rename).
+// A file that is not a regular file (a link) is not written; a failed write prints one line on stderr, writes no more
+// and never changes the exit code. Without the variable nothing is written.
+//
+// A STOP. SIGTERM, SIGINT or SIGHUP to this script: no further group starts; every wait for a group's lease is
+// dropped; every running group's shell and the processes under it (read with /bin/ps, only those in this script's
+// process group) get SIGTERM; after up to 10 seconds any left get SIGKILL; every group lease is freed. It prints
+// `parallel-suite: stopped`, deletes the private folder and exits 1.
 //
 // WHAT THIS DOES NOT COVER. It writes no pass record: the local gate writes it from commands.verifyPr's exit code.
-// That the groups together run every test is the repo's to prove. Each group's runner picks its own worker count,
-// so K groups can start more workers than there are CPUs. A process under a group that left this script's process
-// group, or whose parent ended before the stop, is not found by the stop. Linux and macOS only (/bin/bash, /bin/ps,
-// POSIX file modes).
+// That the groups together run every test is the repo's to prove. A group's runner that does not read SAEN_CPUS
+// picks its own worker count, so K groups can start more workers than there are CPUs. A process under a group that
+// left this script's process group, or whose parent ended before the stop, is not found by the stop. A group lease is
+// freed with release(), not reaped. Linux and macOS only (/bin/bash, /bin/ps, POSIX file modes).
 //
 // Importing this file runs nothing. It exports SYSTEM and main; a test passes its own system to main (the load, the
-// CPU count and grantOf), and no option, variable or setting can swap it.
+// CPU count, grantOf, acquire, release and snapshot), and no option, variable or setting can swap it.
 import { spawn, spawnSync } from 'node:child_process'
-import { closeSync, constants, mkdtempSync, chmodSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, mkdtempSync, chmodSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { availableParallelism, loadavg, tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { grantOf } from './broker.mjs'
+import { acquire, grantOf, release, snapshot } from './broker.mjs'
 import { gitEnv, openRepo, readWorkTreeSettings } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -88,6 +103,10 @@ export const SYSTEM = Object.freeze({
   cpus: () => availableParallelism(),
   /** The grant of a live lease of this user: { cpu, mem }, or null. */
   grantOf: (id) => grantOf(id),
+  /** broker.mjs's acquire, release and snapshot: a group's own lease, its end, and whether the broker answers. */
+  acquire: (spec) => acquire(spec),
+  release: (id) => release(id),
+  snapshot: () => snapshot(),
   now: () => Date.now(),
   out: (data) => process.stdout.write(data),
   err: (text) => process.stderr.write(text),
@@ -102,6 +121,8 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const minutes = (ms) => (ms / 60_000).toFixed(1)
+const gb = (n) => String(Math.floor(n * 10 + 1e-9) / 10) // one decimal, down, as broker.mjs
+const GROUP_LEASE = { class: 'builder', cpu: { min: 1, max: 4 }, mem: { min: 1, max: 4 } }
 
 // ── the settings ─────────────────────────────────────────────────────────────
 
@@ -151,6 +172,7 @@ function readSettings(cwd) {
 function commandEnv(extra) {
   const env = gitEnv()
   delete env.SAEN_GROUP
+  delete env.SAEN_PROGRESS_FILE // the suite's own
   return { ...env, ...extra }
 }
 
@@ -192,29 +214,48 @@ const why = (error) => safeText(error instanceof Error ? error.message : String(
 /** The mode line of a lease's grant. */
 const leaseLine = (at, cpu) => (at === 1 ? `serial (lease grant ${cpu} CPUs)` : `parallel, ${at} groups at once (lease grant ${cpu} CPUs)`)
 
-/** { at: how many groups at once, a function read before each group, or a number; line: the mode line }. */
+/** { at: how many groups at once, a function read before each group, or a number; share: the environment of the
+ * group about to start, under a lease; own: each group takes its own lease; line: the mode line }. */
 function mode(system, maxLoad, groups) {
-  if (system.env().SAEN_SERIAL === '1') return { at: 1, line: 'serial (SAEN_SERIAL=1)' }
-  const lease = system.env().SAEN_LEASE
-  if (lease !== undefined) {
+  const env = system.env()
+  if (env.SAEN_SERIAL === '1') return { at: 1, line: 'serial (SAEN_SERIAL=1)' }
+  const cannot = (error) => (system.err(`${NAME}: the broker cannot answer (${why(error)}); the load decides\n`), byLoad(system, maxLoad, groups))
+  if (env.SAEN_LEASE !== undefined) {
     try {
-      const first = system.grantOf(lease)
+      const first = system.grantOf(env.SAEN_LEASE)
       if (first === null) system.err(`${NAME}: SAEN_LEASE names no live lease of this user; it is ignored\n`)
-      else {
-        let last = Math.max(1, Math.floor(first.cpu / 4))
-        const at = () => {
-          let grant = null
-          try { grant = system.grantOf(lease) } catch { /* the last K stays */ } // prettier-ignore
-          const now = grant === null ? last : Math.max(1, Math.floor(grant.cpu / 4))
-          if (now !== last) system.out(`${NAME}: now ${leaseLine(now, grant.cpu)}\n`)
-          return (last = now)
-        }
-        return { at, line: leaseLine(Math.min(groups, last), first.cpu) }
-      }
+      else return underLease(system, env.SAEN_LEASE, first, groups)
     } catch (error) {
-      system.err(`${NAME}: the broker cannot answer (${why(error)}); the load decides\n`)
+      return cannot(error)
     }
   }
+  if (env.SAEN_BROKER === 'off') return system.err(`${NAME}: the broker is off (SAEN_BROKER=off); the load decides\n`), byLoad(system, maxLoad, groups)
+  try {
+    if (system.snapshot()?.free == null) throw new Error('its settings or this computer cannot be read')
+  } catch (error) {
+    return cannot(error)
+  }
+  return { own: true, line: 'parallel, each group on its own lease' }
+}
+
+/** Under a live lease: K read again before each group, and the share of the grant read with it. */
+function underLease(system, lease, first, groups) {
+  const kOf = (grant) => Math.max(1, Math.floor(grant.cpu / 4))
+  let [last, grant] = [kOf(first), first]
+  const at = () => {
+    let now = null
+    try { now = system.grantOf(lease) } catch { /* the last K and grant stay */ } // prettier-ignore
+    if (now === null) return last
+    const k = kOf((grant = now))
+    if (k !== last) system.out(`${NAME}: now ${leaseLine(k, now.cpu)}\n`)
+    return (last = k)
+  }
+  const share = () => ({ SAEN_CPUS: String(Math.max(1, Math.floor(grant.cpu / last))), SAEN_MEM_GB: gb(grant.mem / last) })
+  return { at, share, line: leaseLine(Math.min(groups, last), first.cpu) }
+}
+
+/** The 1.7.0 load rule, decided once. */
+function byLoad(system, maxLoad, groups) {
   const cpus = system.cpus()
   const perCpu = system.loadavg()[0] / cpus
   const shown = perCpu.toFixed(2)
@@ -278,38 +319,77 @@ async function stopAll(running, system) {
 
 // ── the run ──────────────────────────────────────────────────────────────────
 
-/** Runs the groups `at` at a time; returns the exit code. */
+/** Writes the progress file whole: a draft beside it, then a rename; never through a link. Throws when it cannot. */
+function writeProgress(file, text) {
+  let stat = null
+  try { stat = lstatSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error } // prettier-ignore
+  if (stat !== null && !stat.isFile()) throw new Error('it is not a regular file')
+  const draft = join(dirname(file), `.${randomUUID()}.draft`)
+  try {
+    const fd = openSync(draft, NEW_FILE, 0o600)
+    try { writeSync(fd, text) } finally { closeSync(fd) } // prettier-ignore
+    renameSync(draft, file)
+  } finally {
+    rmSync(draft, { force: true })
+  }
+}
+
+const ranOf = (r) => r !== undefined && !r.refused && !r.error
+const passedOf = (r) => ranOf(r) && r.signal === null && r.code === 0
+
+/** Runs the groups `at` at a time, or each on its own lease (`own`); returns the exit code. */
 async function runGroups(ctx) {
-  const { system, top, command, groups } = ctx
+  const { system, top, command, groups, own, share } = ctx
   const at = typeof ctx.at === 'function' ? ctx.at : () => ctx.at
   const folder = mkdtempSync(join(tmpdir(), 'saen-parallel-suite-'))
+  const asks = [] // own: each group's ask for its lease, settled
+  const frees = [] // the releases of group leases
+  const held = new Map() // own: group index -> its lease id, while it holds it
+  const abort = new AbortController()
+  let progressFile = system.env().SAEN_PROGRESS_FILE || null
   try {
     chmodSync(folder, 0o700)
     const results = new Array(groups.length)
     const running = new Map() // shell pid -> the promise of its end
-    let next = 0
-    let shown = 0
-    let stopped = false
-    let wake
+    let [next, shown, stopped, wake] = [0, 0, false, undefined]
     const woken = () => new Promise((done) => (wake = done))
     const stopOff = system.onSignal(() => {
       stopped = true
+      abort.abort()
       wake?.()
     })
+    const progress = () => {
+      if (progressFile === null) return
+      const done = results.filter((r) => r !== undefined)
+      try {
+        writeProgress(progressFile, `${done.length} of ${groups.length} groups done, ${running.size} running, ${done.filter((r) => !passedOf(r)).length} failed\n`)
+      } catch (error) {
+        progressFile = null
+        system.err(`${NAME}: the progress file cannot be written (${why(error)}); the run goes on\n`)
+      }
+    }
+    const free = (index) => {
+      const id = held.get(index)
+      if (id === undefined) return
+      held.delete(index)
+      frees.push(Promise.resolve().then(() => system.release(id)).catch((error) => system.err(`${NAME}: the lease of ${groups[index]} could not be freed (its process's end frees it): ${why(error)}\n`)))
+    }
+    /** A group that never ran: its result, its lease freed. */
+    const refuse = (index, result) => ((results[index] = result), free(index), progress(), wake?.())
     const show = () => {
       while (shown < groups.length && results[shown] !== undefined) {
         system.out(`${NAME}: ── ${groups[shown]} ──\n`)
-        system.out(readFileSync(join(folder, `${shown}.log`)))
+        if (!results[shown].refused) system.out(readFileSync(join(folder, `${shown}.log`)))
         shown += 1
       }
     }
-    const start = (index) => {
+    const start = (index, extra = {}) => {
       const file = join(folder, `${index}.log`)
       const fd = openSync(file, NEW_FILE, 0o600)
       const began = system.now()
       let child
       try {
-        child = spawn('/bin/bash', ['-c', command], { cwd: top, env: commandEnv({ SAEN_GROUP: groups[index] }), stdio: ['ignore', fd, fd] })
+        child = spawn('/bin/bash', ['-c', command], { cwd: top, env: commandEnv({ ...extra, SAEN_GROUP: groups[index] }), stdio: ['ignore', fd, fd] })
       } finally {
         closeSync(fd)
       }
@@ -320,6 +400,8 @@ async function runGroups(ctx) {
           over = true
           if (child.pid !== undefined) running.delete(child.pid)
           results[index] = { ...result, ms: system.now() - began }
+          free(index)
+          progress()
           done()
           wake?.()
         }
@@ -327,10 +409,28 @@ async function runGroups(ctx) {
         child.on('exit', (code, sig) => end({ code, signal: sig }))
       })
       if (child.pid !== undefined) running.set(child.pid, ended)
+      progress()
     }
+    // each group's own lease: asked for at once, in list order; a group starts as soon as its lease is granted
+    const ask = (index) =>
+      Promise.resolve()
+        .then(() => system.acquire({ ...GROUP_LEASE, what: groups[index], abort: abort.signal }))
+        .then(
+          (lease) => {
+            held.set(index, lease.id)
+            if (stopped) return free(index)
+            try {
+              start(index, { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: gb(lease.mem.grant) })
+            } catch {
+              refuse(index, { code: null, signal: null, error: true, ms: 0 })
+            }
+          },
+          (error) => stopped || (system.err(`${NAME}: ${groups[index]} got no lease (${why(error)})\n`), refuse(index, { refused: true, ms: 0 })),
+        )
+    if (own) groups.forEach((_, index) => asks.push(ask(index)))
     try {
       while (!stopped) {
-        while (!stopped && next < groups.length && running.size < at()) start(next++)
+        while (!own && !stopped && next < groups.length && running.size < at()) start(next++, share?.())
         show()
         if (shown === groups.length) break
         const waiting = woken()
@@ -339,23 +439,28 @@ async function runGroups(ctx) {
       }
       if (stopped) {
         await stopAll(running, system)
+        await Promise.allSettled(asks)
+        for (const index of [...held.keys()]) free(index)
+        await Promise.allSettled(frees)
         system.out(`${NAME}: stopped\n`)
         return 1
       }
     } finally {
       stopOff()
     }
-    let passed = 0
+    await Promise.allSettled([...asks, ...frees])
+    const [passed, ran] = [results.filter(passedOf).length, results.filter(ranOf).length]
     groups.forEach((name, i) => {
       const r = results[i]
-      const ok = !r.error && r.signal === null && r.code === 0
-      if (ok) passed += 1
-      const how = r.error ? 'could not start' : r.signal !== null ? `signal ${r.signal}` : `exit ${r.code}`
+      const ok = passedOf(r)
+      const how = r.refused ? 'no lease' : r.error ? 'could not start' : r.signal !== null ? `signal ${r.signal}` : `exit ${r.code}`
       system.out(`${NAME}: ${name} ${ok ? 'passed' : `failed (${how})`} in ${minutes(r.ms)} minutes\n`)
     })
     system.out(`${NAME}: ${passed} of ${groups.length} groups passed\n`)
-    return passed === groups.length ? 0 : 1
+    if (ran < groups.length) system.out(`${NAME}: ${ran} of ${groups.length} named groups ran\n`)
+    return passed === groups.length && ran === groups.length ? 0 : 1
   } finally {
+    abort.abort()
     rmSync(folder, { recursive: true, force: true })
   }
 }
@@ -369,9 +474,9 @@ export async function main(args, system = SYSTEM) {
   try {
     const { top, commands, maxLoad } = readSettings(system.cwd())
     const groups = readGroups(top, commands.testGroups)
-    const { at, line } = mode(system, maxLoad, groups.length)
+    const { at, share, own, line } = mode(system, maxLoad, groups.length)
     system.out(`${NAME}: ${line}\n`)
-    return await runGroups({ system, top, command: commands.testGroup, groups, at })
+    return await runGroups({ system, top, command: commands.testGroup, groups, at, share, own })
   } catch (error) {
     if (error instanceof Stop) {
       system.err(`${NAME}: ${safeText(error.message)}\n`)

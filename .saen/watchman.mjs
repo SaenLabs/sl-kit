@@ -1,0 +1,499 @@
+#!/usr/bin/env node
+// watchman.mjs: one pass over this machine's kit state, deciding each finding by watchman-rules.mjs's table.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. A script: it spends no tokens.
+// It never starts an agent, never stops a `final` or `release` run, never signals a process it chose by its name, and
+// never deletes data, worktrees or code: it removes only its own files and the broker's dead lease files. It runs git
+// only to read (rev-parse, cat-file, ls-tree), a repo's `.saen/process-kit-check.mjs` and `.saen/stack-doctor.mjs`
+// with node, and through the broker modules what they start (broker-stacks.mjs sweep, broker-idle.mjs stop,
+// broker-caps.mjs give-back); never through a shell from here.
+//
+//   node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed]  one pass; with watchman.enabled not true at HEAD of
+//                       the repo it runs in (--installed, the timer's: in settings.json beside this file, as
+//                       watchman-install.mjs installedSettings reads it; exit 3 when it refuses it, R54): exit 0 and
+//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass
+//                       a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
+//                       `watchman: a pass is running (pid <p>)`, exit 0; a lock whose holder is gone is taken over.
+//                       Prints one line per fix made and per incident opened or closed (ids only, R23); --dry-run prints
+//                       what it would do and changes nothing. --quick (the broker's) skips the daily drift, the
+//                       transcripts and the browsers. At the end: watchman-install.mjs escalate(incidents, system).
+//   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
+//                       subject and action are printed), then the timer from watchman-install.mjs timerState
+//   node .saen/watchman.mjs ack <id>     watchman-install.mjs ack(id, system) (R16)
+//   node .saen/watchman.mjs install | uninstall   watchman-install.mjs install(settings, system) | uninstall(system)
+//   node .saen/watchman.mjs hooks --print   the .claude/settings.json hook entries the kit expects, as JSON (R27)
+// install, uninstall, ack and the timer part of status need .saen/watchman-install.mjs beside this file; without it:
+// exit 2 and `watchman: <command> needs .saen/watchman-install.mjs`. Exit 0 done; 1 a refusal; 2 usage; 3 settings in
+// error, or a system other than Linux and macOS.
+//
+// THE CHECKS (each reads kit state and kit settings only): dead lease and wait files (run-ledger.mjs identity); waits
+// over 10 minutes and their reason, and the ladder of watchman-rules.mjs for them; leases past 1.5 x expectedS;
+// broker-idle.mjs review() (report, stop, wall); broker-stacks.mjs sweep() (or list(), when it may not act);
+// broker-psi.mjs pressure(); the state folder's free disk; leftover browser processes (report only, R15); agent
+// transcripts silent 15 minutes after a tool call with no result, read only under ~/.claude/projects/ for the known
+// repos' folders (R24); once a day per known repo with watchman.enabled at HEAD, the drift (R20, R22, R27): everything
+// read from HEAD, never the work tree. KNOWN REPOS: the repo and worktree of live leases and waits, the repos of
+// events.jsonl and the pools, and the folders seen before (<state>/watchman/repos.json).
+// INCIDENTS: `<state>/incidents/<repo>.jsonl` (run-ledger.mjs appendLine: 0600), as watchman-rules.mjs update() says.
+// A finding of no one repo (memory, disk, a browser, a dead lease with no repo) goes to `incidents/machine.jsonl`.
+//
+// FOR OTHER KIT SCRIPTS. Importing this file runs nothing. main(args, system); repoId(cwd) is the repo id the broker
+// and run-ledger.mjs use (R40); hookEntries() (watchman-rules.mjs) the hook entries; SYSTEM is what tests replace.
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { readMemory } from './broker-caps.mjs'
+import { behind, commandRefs, decide, HOOK_EVENTS, hookEntries, incidentId, ladder, newest, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+
+const [NAME, MIN, GIB, TAIL_BYTES, BROWSER_AGE_S] = ['watchman', 60_000, 1024 ** 3, 256 * 1024, 600]
+const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
+const [READ_GIT, BROWSERS] = [['rev-parse', 'cat-file', 'ls-tree'], /^(chrome|chromium|headless_shell|firefox)/]
+const [ENTRY, REPO_FILE] = [/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/, /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/]
+const [ID, INSTALL, FLAGS] = [/^[a-z0-9-]{1,64}$/, 'watchman-install.mjs', { '--dry-run': 'dryRun', '--quick': 'quick', '--installed': 'installed' }]
+const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed] | status | ack <id> | install | uninstall | hooks --print'
+const [attempt, why] = [(fn, otherwise = null) => { try { return fn() } catch { return otherwise } }, (error) => (error instanceof Error ? error.message : String(error))]
+const fileId = (repo) => (typeof repo === 'string' ? repo.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64) : '') || 'machine'
+
+/** The repo id of the repo cwd is in, as run-ledger.mjs labels it (R40); throws outside a repo. */
+export function repoId(cwd) {
+  const { ok, error, top } = openRepo(cwd)
+  if (!ok) throw new Error(error)
+  const shared = repoPath(top)
+  const named = shared.is !== 'read' ? top : basename(shared.path) === '.git' ? dirname(shared.path) : shared.path
+  return basename(named).replace(/[^A-Za-z0-9._-]/g, '-') || '-'
+}
+
+/** Linux: the browser processes, each { pid, name, ageS, pgid, cgroup, ancestors }. Other systems: none. */
+function browsers(system) {
+  if (system.platform !== 'linux') return []
+  const uptime = Number(attempt(() => readFileSync('/proc/uptime', 'latin1').split(' ')[0], NaN))
+  const read = (path) => attempt(() => readFileSync(path, 'latin1'), '')
+  const statOf = (pid, text = read(`/proc/${pid}/stat`)) => text.slice(text.lastIndexOf(')') + 2).split(' ') // [1] parent, [2] group, [19] start
+  return attempt(() => readdirSync('/proc'), []).filter((one) => /^[1-9]\d*$/.test(one) && BROWSERS.test(read(`/proc/${one}/comm`).trim())).map((name) => {
+    const [fields, ancestors] = [statOf(name), []]
+    for (let up = Number(fields[1]), n = 0; up > 1 && n < 64; n += 1) (ancestors.push(up), (up = Number(statOf(up)[1])))
+    const ageS = Math.floor(uptime - Number(fields[19]) / 100)
+    return { pid: Number(name), name: read(`/proc/${name}/comm`).trim(), ageS, pgid: Number(fields[2]), cgroup: read(`/proc/${name}/cgroup`), ancestors }
+  })
+}
+
+/** What this script asks of the system. A test passes its own; nothing else can swap it. */
+export { hookEntries }
+export const SYSTEM = Object.freeze({
+  ...LEDGER_SYSTEM,
+  wall: () => Date.now(), now: () => Date.now(), // the wall clock, never run-ledger.mjs's performance.now (R54 D3)
+  out: (text) => process.stdout.write(text),
+  err: (text) => process.stderr.write(text),
+  identity: (pid) => identity(pid, LEDGER_SYSTEM),
+  here: () => dirname(fileURLToPath(import.meta.url)),
+  exists: (path) => existsSync(path),
+  lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
+  unlink: (path) => unlinkSync(path),
+  settings: (cwd) => readCommitSettings('HEAD', cwd),
+  /** git, to read only: { ok, text }. Any other git command throws. */
+  git: (top, args) => {
+    if (!READ_GIT.includes(args[0])) throw new Error(`git ${String(args[0])} is not a command the watchman may run`)
+    const ran = spawnSync('git', [...SAFE_GIT, ...args], { cwd: top, env: gitEnv({}), encoding: 'utf8', timeout: 10_000, shell: false, stdio: ['ignore', 'pipe', 'ignore'] })
+    return { ok: !ran.error && ran.status === 0, text: ran.stdout ?? '' }
+  },
+  /** A kit script of a repo, with this node: { status }. */
+  node: (script, args, cwd, ran = spawnSync(process.execPath, [script, ...args], { cwd, timeout: 5 * MIN, shell: false, stdio: 'ignore' })) => ({ status: ran.error ? null : ran.status }),
+  /** A promise of a kit module beside this file, or null when it is not there. */
+  module: (name, path = join(dirname(fileURLToPath(import.meta.url)), name)) => (existsSync(path) ? import(pathToFileURL(path).href) : Promise.resolve(null)),
+  memory: () => readMemory(LEDGER_SYSTEM),
+  disk: (path) => { const s = statfsSync(path); return { free: s.bavail * s.bsize, total: s.blocks * s.bsize } },
+  processes: function () { return browsers(this) },
+  /** The last `max` bytes of a regular file, never through a link; null otherwise. */
+  tail: (path, max) => {
+    const fd = attempt(() => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
+    if (fd === null) return null
+    try {
+      const stat = fstatSync(fd)
+      const bytes = Buffer.alloc(stat.isFile() ? Math.min(max, stat.size) : 0)
+      return stat.isFile() ? (readSync(fd, bytes, 0, bytes.length, stat.size - bytes.length), bytes.toString('utf8')) : null
+    } finally { closeSync(fd) }
+  },
+})
+
+// ── own files ────────────────────────────────────────────────────────────────
+/** <state>/<name>, made 0700 when `make`; null when missing; throws unless it is this user's own. */
+function ownDir(system, name, make) {
+  const state = openState(system)
+  const path = join(state.path, name)
+  if (make) for (const one of [state.path, path]) attempt(() => mkdirSync(one, { mode: 0o700 }))
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat === undefined && !make) return null
+  if (!stat?.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new Error(`${path} must be this user's own folder (mode 0700)`)
+  return path
+}
+const readJson = (path, otherwise) => attempt(() => JSON.parse(readFileSync(path, 'utf8')), otherwise) ?? otherwise
+const writeOwn = (dir, name, text, draft = join(dir, `.${randomUUID()}`)) => (writeFileSync(draft, text, { flag: 'wx', mode: 0o600 }), renameSync(draft, join(dir, name)))
+
+/** Takes the pass lock: { release } or { holder } (a live pass's pid). */
+function takeLock(system) {
+  const dir = ownDir(system, 'watchman', true)
+  const path = join(dir, 'pass.lock')
+  const me = system.identity(system.pid)
+  for (let tries = 0; tries < 2; tries += 1) {
+    let fd
+    try { fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      const holder = readJson(path, null)
+      const now = Number.isSafeInteger(holder?.pid) ? attempt(() => system.identity(holder.pid), { is: 'cannot read' }) : { is: 'gone' }
+      const live = now.is === 'cannot read' || (now.is === 'running' && now.bootId === holder.bootId && now.start === holder.start)
+      if (live && holder !== null) return { holder: holder.pid }
+      if (holder === null && system.wall() - (system.lstat(path)?.mtimeMs ?? 0) < MIN) return { holder: '?' } // being written
+      attempt(() => system.unlink(path)) // its holder is gone: taken over
+      continue
+    }
+    try { (closeSync(fd), writeOwn(dir, 'pass.lock', JSON.stringify({ pid: system.pid, bootId: me.bootId, start: me.start }))) } catch {}
+    return { release: () => attempt(() => readJson(path, {}).pid === system.pid && system.unlink(path)) }
+  }
+  return { holder: '?' }
+}
+
+// ── incidents ────────────────────────────────────────────────────────────────
+function incidentLines(system, repo) {
+  const text = attempt(() => openState(system).read(`incidents/${fileId(repo)}.jsonl`)?.toString() ?? '', '')
+  return text.split('\n').map((line) => attempt(() => JSON.parse(line))).filter((one) => ID.test(one?.id ?? '') && typeof one.state === 'string')
+}
+const incidentRepos = (system) => attempt(() => readdirSync(ownDir(system, 'incidents', false) ?? ''), []).map((n) => REPO_FILE.exec(n)?.[1]).filter(Boolean)
+/** The newest line of each id across every incident file, open or acked, each with its repo. */
+const openIncidents = (system) => incidentRepos(system).flatMap((repo) =>
+  [...new Map(incidentLines(system, repo).map((one) => [one.id, one])).values()].filter((one) => one.state === 'open' || one.state === 'acked').map((one) => ({ ...one, repo })))
+
+// ── the pass ─────────────────────────────────────────────────────────────────
+/** The pass's context: the modules, the state folder, the findings and the rules whose check ran. */
+async function contextOf(system, settings, flags) {
+  const mods = {}
+  for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
+    ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL]]) {
+    mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
+  }
+  const state = openState(system).path
+  const ctx = { system, settings, flags, mods, state, now: system.wall(), findings: [], checked: new Set(), sweep: null }
+  const log = (event) => attempt(() => mods.log?.log?.(event, { ...mods.log.SYSTEM, stateDir: system.stateDir }))
+  ctx.sys = (mod) => ({ ...(mod?.SYSTEM ?? {}), stateDir: system.stateDir, log })
+  ctx.call = async (key, fn, ...args) => {
+    if (typeof mods[key]?.[fn] !== 'function') return null
+    try { return await mods[key][fn](...args, ctx.sys(mods[key])) } catch (error) { system.err(`${NAME}: ${fn} failed (${safeText(why(error))})\n`); return null }
+  }
+  ctx.find = (rules, list) => { for (const rule of [rules].flat()) ctx.checked.add(rule); ctx.findings.push(...list) }
+  ctx.snap = (await ctx.call('broker', 'snapshot')) ?? { leases: [], queue: [], free: null, caps: { on: false } }
+  ctx.me = attempt(() => system.identity(system.pid), {})
+  ctx.alive = (entry) => { const now = attempt(() => system.identity(entry.pid), { is: 'cannot read' }); return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start) }
+  ctx.locked = (work) => mods.names.withLock(join(state, 'leases'), { pid: system.pid, bootId: ctx.me.bootId, start: ctx.me.start }, { ...mods.names.SYSTEM, ...system }, ctx.alive, work)
+  ctx.sweepOnce = () => (ctx.sweep ??= ctx.call('stacks', 'sweep', settings).then((got) => (Array.isArray(got) ? got : [])))
+  return ctx
+}
+
+/** Dead lease and wait files: the process they name is gone, or is another process now. */
+function deadLeases(ctx) {
+  const { system } = ctx
+  const dir = join(ctx.state, 'leases')
+  const found = []
+  for (const name of attempt(() => readdirSync(dir), [])) {
+    const match = ENTRY.exec(name)
+    const value = match === null ? null : readJson(join(dir, name), null)
+    if (value === null || value.id !== match[1] || !Number.isSafeInteger(value.pid) || ctx.alive(value)) continue
+    const fix = async () => {
+      if (!ctx.mods.names?.withLock) return { ok: false, action: 'broker-names.mjs is missing' }
+      const gone = await ctx.locked(() => { const now = readJson(join(dir, name), null); if (now?.pid !== value.pid || ctx.alive(now)) return false; system.unlink(join(dir, name)); return true })
+      return { ok: true, action: gone ? `removed ${name}` : 'gone already' }
+    }
+    found.push({ rule: 'dead-lease', subject: name, repo: value.repo, action: `pid ${value.pid} is gone or another process`, fix })
+  }
+  ctx.find('dead-lease', found)
+}
+
+/** The rule 6 review, the expected time of each lease, and what each run that waits over 10 minutes gets. */
+async function runs(ctx) {
+  const { system, settings, snap, now } = ctx
+  const actions = (await ctx.call('idle', 'review', snap, settings)) ?? []
+  const byId = new Map(snap.leases.map((one) => [one.id, one]))
+  const [found, final, label] = [[], (lease) => lease?.class === 'final' || lease?.class === 'release', (lease) => `${lease?.class} '${lease?.what}'`]
+  for (const one of actions) {
+    const lease = byId.get(typeof one?.lease === 'object' ? one.lease?.id : one?.lease)
+    if (lease === undefined) continue
+    if (one.act === 'wall') { found.push({ rule: 'wall', subject: lease.id, repo: lease.repo, action: `${label(lease)} ${one.why}` }); continue }
+    if (final(lease)) {
+      if (one.act === 'stop') system.err(`${NAME}: refused: a ${lease.class} run is never stopped (rule 6); lease ${lease.id} goes to the owner\n`)
+      found.push({ rule: 'final-stuck', subject: lease.id, repo: lease.repo, action: `${label(lease)} ${one.why}` })
+    } else if (one.act === 'stop') {
+      if (system.exists(join(ctx.state, 'idle', `${lease.id}.stopped`))) continue // its own run stopped it (R47)
+      const fix = async () => { const got = await ctx.call('idle', 'stop', lease); return { ok: got?.stopped === true, action: got?.stopped ? `stopped ${label(lease)}` : got?.why ?? 'stop failed' } }
+      found.push({ rule: 'rule6-stop', subject: lease.id, repo: lease.repo, action: one.why, fix })
+    } else found.push({ rule: 'idle-holder', subject: lease.id, repo: lease.repo, action: `${label(lease)} ${one.why}` })
+  }
+  for (const lease of snap.leases) {
+    const ranS = (now - lease.since) / 1000
+    if (!Number.isFinite(lease.expectedS) || !(ranS > 1.5 * lease.expectedS)) continue
+    const mtime = system.lstat(join(ctx.state, 'progress', `${lease.id}.txt`))?.mtimeMs
+    const progress = Number.isFinite(mtime) && now - mtime < SILENT_MS
+    const action = `${label(lease)} ran ${Math.floor(ranS / 60)} min, expected ${Math.round(lease.expectedS / 60)} min${progress ? ', with progress' : ', no progress'}`
+    found.push({ rule: final(lease) && !progress ? 'final-stuck' : 'run-overtime', subject: lease.id, repo: lease.repo, action })
+  }
+  ctx.find(['wall', 'final-stuck', 'rule6-stop', 'idle-holder', 'run-overtime'], found)
+  await waits(ctx, actions.filter((one) => one?.act !== 'wall').map((one) => byId.get(one?.lease)).find((lease) => lease && !final(lease)) ?? null)
+}
+
+/** Each run waiting over 10 minutes: `wait-long` with its reason, and the first step of the ladder. */
+async function waits(ctx, idleHolder) {
+  const { system, settings, snap, now, mods } = ctx
+  const pool = (await ctx.call('stacks', 'list')) ?? []
+  const idleStopMin = settings.broker?.stacks?.idleStopMin ?? 20
+  const roomGb = (attempt(() => system.memory())?.available ?? 0) / GIB - (settings.broker?.reserveMemGb ?? 8)
+  const head = snap.queue.find((one) => attempt(() => mods.names.canTake(one, { leases: snap.leases }).ok, true)) ?? null
+  const found = []
+  snap.queue.forEach((wait, at) => {
+    const waitedMs = now - (wait.arrival ?? now)
+    if (waitedMs < WAIT_LONG_MS) return
+    const look = { me: wait, free: snap.free ?? { cpu: 0, mem: 0 }, blocked: attempt(() => mods.names.canTake(wait, { leases: snap.leases })), head, hold: null }
+    const reason = attempt(() => mods.status.waitReason(look, system), 'no reason known')
+    const label = `${wait.class} '${wait.what}' waits ${Math.floor(waitedMs / MIN)} min`
+    found.push({ rule: 'wait-long', subject: wait.id, repo: wait.repo, action: `${label}: ${reason}` })
+    const step = ladder({
+      stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5,
+      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true, idleHolder,
+    })
+    const sweep = async () => { const done = await ctx.sweepOnce(); return { ok: true, action: `sweep: ${done.map((a) => `${a.act} stack ${a.stack}`).join(', ') || 'nothing to do'}` } }
+    if (step === 'stack-start' || step === 'stack-idle') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: sweep })
+    else if (step === 'give-back') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: () => giveBack(ctx, head) })
+    else if (step === 'idle-holder') found.push({ rule: step, subject: idleHolder.id, repo: idleHolder.repo, action: `idle while ${label}` })
+    else {
+      const left = (lease) => (Number.isFinite(lease.expectedS) ? lease.expectedS - (now - lease.since) / 1000 : null)
+      const ahead = [...snap.leases.map((lease) => ({ leftS: left(lease) })),
+        ...snap.queue.slice(0, at).map((one) => ({ leftS: attempt(() => mods.log.expected(one.what, one.repo, ctx.sys(mods.log))) }))]
+      found.push({ rule: 'wait-queue', subject: wait.id, repo: wait.repo, action: `${label}: ${queueText(ahead)}` })
+    }
+  })
+  ctx.find(['wait-long', 'wait-queue'], found)
+}
+
+/** The 1.7.0 give-back of broker-caps.mjs, under leases/.lock: { ok, action }. */
+async function giveBack(ctx, head) {
+  const { caps, broker, names, log } = ctx.mods
+  if (!caps?.rebalance || !broker?.snapshot || !names?.withLock) return { ok: false, action: 'a broker module is missing' }
+  const capsSystem = ctx.sys(caps)
+  const write = (made) => (made.forEach(({ lease }) => writeOwn(join(ctx.state, 'leases'), `${lease.id}.json`, JSON.stringify(lease))), made)
+  const changes = await ctx.locked(() => write(caps.rebalance({ ...broker.snapshot(), head }, capsSystem)))
+  attempt(() => log?.givebacks?.(changes, ctx.sys(log))), attempt(() => caps.settle(changes, capsSystem))
+  return changes.length > 0 ? { ok: true, action: `${changes.length} grants changed` } : { ok: false, action: 'nothing could be given back' }
+}
+
+/** The pool: sweep() when it may act, else what list() shows, as reports. */
+async function stacks(ctx) {
+  const rules = ['stack-idle', 'stack-orphaned', 'stack-start']
+  if (!ctx.mods.stacks) return
+  rules.forEach((rule) => ctx.checked.add(rule))
+  const acts = decide([{ rule: 'stack-idle', subject: '-' }], ctx.settings)[0].act === 'fix' && !ctx.flags.dryRun
+  if (acts) {
+    const done = await ctx.sweepOnce()
+    const ruleOf = (one) => (one.act === 'start' ? 'stack-start' : one.act === 'stop' && /^idle /.test(one.why ?? '') ? 'stack-idle' : 'stack-orphaned')
+    return void (ctx.done = done.map((one) => ({ rule: ruleOf(one), level: 'fixed', act: 'fix', subject: `stack ${one.stack}`, repo: one.repo, ok: !/fail|exit/.test(one.why ?? ''), action: one.why })))
+  }
+  const pool = (await ctx.call('stacks', 'list')) ?? []
+  const live = new Set(ctx.snap.leases.map((one) => one.id))
+  const idleStopMin = ctx.settings.broker?.stacks?.idleStopMin ?? 20
+  ctx.find(rules, pool.flatMap((one) => {
+    if (one?.state === 'free' && one.idleMin >= idleStopMin) return [{ rule: 'stack-idle', subject: `stack ${one.stack}`, repo: one.repo, action: `idle ${one.idleMin} min` }]
+    if (one?.state === 'busy' && !live.has(one.lease)) return [{ rule: 'stack-orphaned', subject: `stack ${one.stack}`, repo: one.repo, action: `lease ${one.lease} ended` }]
+    return []
+  }))
+}
+
+/** Memory pressure, the state folder's disk, and leftover browsers (report only). */
+async function machine(ctx) {
+  const { system, settings } = ctx
+  const psi = await ctx.call('psi', 'pressure')
+  const limit = settings.broker?.psi?.disturbAvg10 ?? 25
+  ctx.find('memory-pressure', Number.isFinite(psi?.avg10) && psi.avg10 > limit ? [{ rule: 'memory-pressure', subject: 'memory', action: `some avg10 ${psi.avg10}% over ${limit}%` }] : [])
+  const disk = attempt(() => system.disk(existsSync(ctx.state) ? ctx.state : dirname(ctx.state)))
+  const low = disk && (disk.free < disk.total * 0.1 || disk.free < DISK_FLOOR)
+  ctx.find('disk-low', low ? [{ rule: 'disk-low', subject: 'state folder', action: `${Math.floor(disk.free / GIB)} GB free of ${Math.floor(disk.total / GIB)} GB` }] : [])
+  if (ctx.flags.quick) return
+  const leases = ctx.snap.leases
+  const inLease = (p) => leases.some((l) => (typeof p.cgroup === 'string' && p.cgroup.includes(`saen-${l.id}.scope`)) || (Number.isSafeInteger(l.pgid) && p.pgid === l.pgid) || (Array.isArray(p.ancestors) && p.ancestors.includes(l.pid)))
+  const left = (attempt(() => system.processes(), []) ?? []).filter((p) => BROWSERS.test(p?.name ?? '') && p.ageS > BROWSER_AGE_S && !inLease(p))
+  ctx.find('leftover-browser', left.map((p) => ({ rule: 'leftover-browser', subject: `pid ${p.pid}`, action: `${p.name} pid ${p.pid}, ${Math.floor(p.ageS / 60)} min old, in no lease` })))
+}
+
+/** The known repos: id -> Set of folders. */
+function knownRepos(ctx) {
+  const known = new Map()
+  const add = (repo, path, set = typeof repo === 'string' && repo ? known.get(repo) ?? known.set(repo, new Set()).get(repo) : null) =>
+    set !== null && typeof path === 'string' && isAbsolute(path) && set.add(normalize(path))
+  const seen = readJson(join(ctx.state, 'watchman', 'repos.json'), {})
+  for (const [repo, paths] of Object.entries(seen && typeof seen === 'object' ? seen : {})) for (const p of [paths].flat()) add(repo, p)
+  for (const one of [...ctx.snap.leases, ...ctx.snap.queue]) add(one.repo, one.worktree)
+  for (const one of attempt(() => ctx.mods.log.history({}, ctx.sys(ctx.mods.log)), []) ?? []) add(one?.repo)
+  for (const set of known.values()) {
+    for (const path of [...set]) {
+      const common = attempt(() => ctx.system.git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+      if (common?.ok && basename(common.text.trim()) === '.git') set.add(dirname(common.text.trim())) // the main checkout
+    }
+  }
+  return known
+}
+
+/** Agent transcripts of the known repos only (R24), silent 15 minutes after a tool call with no result. */
+function transcripts(ctx, known) {
+  const { system, now } = ctx
+  const found = []
+  const walk = (dir, depth, repo) => {
+    for (const name of attempt(() => readdirSync(dir), [])) {
+      const path = join(dir, name)
+      const stat = system.lstat(path)
+      if (stat?.isDirectory() && depth < 3) walk(path, depth + 1, repo)
+      if (!stat?.isFile() || !name.endsWith('.jsonl') || now - stat.mtimeMs < SILENT_MS || now - stat.mtimeMs > DAY_MS) continue
+      const text = system.tail(path, TAIL_BYTES)
+      if (typeof text === 'string' && silentAfterTool(text)) found.push({ rule: 'silent-agent', subject: name.slice(0, -6), repo, action: `silent ${Math.floor((now - stat.mtimeMs) / MIN)} min after a tool call` })
+    }
+  }
+  const projects = join(system.home(), '.claude', 'projects')
+  for (const [repo, paths] of known) for (const path of paths) walk(join(projects, path.replace(/[^A-Za-z0-9]/g, '-')), 0, repo)
+  ctx.find('silent-agent', found)
+}
+
+/** Once a day per known repo with watchman.enabled at HEAD: the drift checks, read from HEAD (R20, R22, R27). */
+async function drift(ctx, known) {
+  const { system, now, flags } = ctx
+  const dir = join(ctx.state, 'watchman')
+  const today = new Date(now).toISOString().slice(0, 10)
+  const days = readJson(join(dir, 'drift.json'), {})
+  const found = []
+  const rules = ['drift-kit-check', 'drift-kit-behind', 'drift-commands-empty', 'drift-command-missing', 'doctor-failed', 'guard-layer-missing', 'hooks-missing', 'guard-overrides']
+  const repos = []
+  for (const [repo, paths] of known) {
+    if (days[repo] === today) continue
+    const top = [...paths].find((path) => system.exists(path))
+    if (top === undefined) { system.err(`${NAME}: ${repo}: no folder of it is here; its drift check is skipped\n`); continue }
+    const read = (path) => { const got = attempt(() => system.git(top, ['cat-file', '-p', `HEAD:${path}`])); return got?.ok ? got.text : null }
+    const settings = attempt(() => system.settings(top))
+    if (settings?.ok !== true || settings.settings?.watchman?.enabled !== true) continue
+    repos.push({ repo, top, read, settings: settings.settings, version: readJson0(read('.saen/process-kit.lock.json'))?.kitVersion })
+  }
+  const versions = repos.map((one) => one.version)
+  const pool = (await ctx.call('stacks', 'list')) ?? []
+  const overrides = (attempt(() => readFileSync(join(ctx.state, 'guard-overrides.jsonl'), 'utf8'), '') ?? '').split('\n').map((l) => attempt(() => JSON.parse(l)))
+  for (const { repo, top, read, settings, version } of repos) {
+    const lead = (rule, subject, action) => found.push({ rule, subject, repo, action })
+    if (read('.saen/process-kit-check.mjs') !== null && system.node(join(top, '.saen', 'process-kit-check.mjs'), [], top)?.status !== 0) lead('drift-kit-check', 'process-kit-check', 'process-kit-check.mjs fails')
+    if (behind(version, versions)) lead('drift-kit-behind', 'kit version', `kit ${version}, ${newest(versions)} seen on this machine`)
+    const layers = readJson0(read('.saen/process.json'))?.layers
+    const guard = Array.isArray(layers) && layers.includes('guard')
+    if (!guard) lead('guard-layer-missing', 'guard layer', '.saen/process.json leaves out the guard layer')
+    if (guard && !(settings.broker?.commands?.length > 0)) lead('drift-commands-empty', 'broker.commands', 'broker.commands is empty while the guard layer is on')
+    const pkg = readJson0(read('package.json'))
+    for (const [key, text] of Object.entries(settings.commands ?? {})) {
+      if (typeof text !== 'string') continue
+      const { files, scripts } = commandRefs(text)
+      for (const file of files) if (read(normalize(file)) === null) lead('drift-command-missing', `commands.${key}`, `names ${file}, not at HEAD`)
+      for (const name of scripts) if (typeof pkg?.scripts?.[name] !== 'string') lead('drift-command-missing', `commands.${key}`, `npm run ${name}: no such script at HEAD`)
+    }
+    const idle = pool.find((one) => one?.repo === repo && one.state === 'free')
+    const doctor = typeof settings.commands?.stackDoctor === 'string' && idle ? system.node(join(top, '.saen', 'stack-doctor.mjs'), ['--stack', String(idle.stack)], top) : null
+    if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
+    const hooks = readJson0(read('.claude/settings.json'))?.hooks ?? {}
+    const has = (event, script) => JSON.stringify(hooks[event] ?? []).includes(`.saen/${script}`)
+    const missing = HOOK_EVENTS.filter(([event, script]) => !has(event, script)).map(([event]) => event)
+    if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
+    const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
+    if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)
+    days[repo] = today
+  }
+  ctx.find(repos.length > 0 ? rules : [], found)
+  if (!flags.dryRun && repos.length > 0) attempt(() => writeOwn(ownDir(system, 'watchman', true), 'drift.json', JSON.stringify(days)))
+}
+const readJson0 = (text) => (typeof text === 'string' ? attempt(() => JSON.parse(text)) : null)
+
+/** Makes the fixes, writes the incidents and prints a line for each. */
+async function settle(ctx, known) {
+  const { system, flags } = ctx
+  const decided = decide(ctx.findings, ctx.settings)
+  const outcomes = [...(ctx.done ?? [])]
+  for (const [at, one] of decided.entries()) {
+    const finding = ctx.findings[at] // every finding names a row, so decide() keeps them all, in order
+    if (one.act === 'report' || flags.dryRun) { outcomes.push({ ...one, action: finding.action }); continue }
+    const got = await Promise.resolve().then(() => finding.fix?.() ?? { ok: false, action: 'no fix' }).catch((error) => ({ ok: false, action: why(error) }))
+    outcomes.push({ ...one, ok: got.ok === true, action: got.action })
+  }
+  const would = (one) => system.out(`${NAME}: would ${one.act} ${one.level} ${one.rule} ${fileId(one.repo)} ${incidentId(one.rule, one.repo ?? 'machine', one.subject)}\n`)
+  if (flags.dryRun) return void outcomes.forEach(would)
+  const repos = new Set([...incidentRepos(system), ...outcomes.map((one) => fileId(one.repo))])
+  const state = openState(system)
+  for (const repo of repos) {
+    const mine = outcomes.filter((one) => fileId(one.repo) === repo).map((one) => ({ ...one, repo }))
+    for (const line of update(incidentLines(system, repo), mine, ctx.checked, ctx.now)) {
+      attempt(() => appendLine(state, `incidents/${repo}.jsonl`, line))
+      const verb = line.level === 'fixed' ? (line.state === 'done' ? 'fixed' : 'fix failed') : line.state === 'done' ? 'closed' : 'opened'
+      system.out(`${NAME}: ${verb} ${line.level} ${line.rule} ${repo} ${line.id}\n`)
+    }
+  }
+  attempt(() => writeOwn(ownDir(system, 'watchman', true), 'repos.json', JSON.stringify(Object.fromEntries([...known].map(([repo, set]) => [repo, [...set]])))))
+}
+
+async function pass(flags, system) {
+  const read = flags.installed ? await Promise.resolve().then(() => system.module(INSTALL)).then((m) => m.installedSettings(forInstall(m, system))).catch(() => ({ error: `pass --installed needs .saen/${INSTALL}` })) : attempt(() => system.settings(system.cwd()))
+  if (flags.installed && read?.ok !== true) return say(system, 3, read?.error)
+  if (read?.ok === false && read.settings?.watchman?.enabled !== true) return say(system, 3, `the settings at HEAD are in error: ${safeText(String(read.errors?.[0] ?? '')).slice(0, 200)}`)
+  const settings = read?.settings ?? {}
+  if (settings.watchman?.enabled !== true) return (system.out(`${NAME}: off in this repo (watchman.enabled)\n`), 0)
+  const lock = flags.dryRun ? { release: () => {} } : takeLock(system)
+  if (lock.holder !== undefined) return (system.out(`${NAME}: a pass is running (pid ${lock.holder})\n`), 0)
+  try {
+    const ctx = await contextOf(system, settings, flags)
+    deadLeases(ctx), await runs(ctx), await stacks(ctx), await machine(ctx)
+    const known = knownRepos(ctx)
+    if (!flags.quick) (transcripts(ctx, known), await drift(ctx, known))
+    await settle(ctx, known)
+    if (flags.dryRun) return 0
+    const install = ctx.mods.install
+    if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), forInstall(install, system))).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))
+    if (!flags.quick) attempt(() => writeOwn(ownDir(system, 'watchman', true), 'last-pass', new Date(ctx.now).toISOString()))
+    return 0
+  } finally {
+    lock.release()
+  }
+}
+
+// ── the other commands ───────────────────────────────────────────────────────
+const say = (system, code, text) => (system.err(`${NAME}: ${text}\n`), code)
+const forInstall = (install, system) => ({ ...install?.SYSTEM, ...system, now: () => system.wall(), out: (line) => system.out(`${line}\n`), err: (line) => system.err(`${line}\n`) }) // its SYSTEM under ours, the wall clock, its line out (R54 D1, D3)
+async function withInstall(system, command, use, install = attempt(() => system.module(INSTALL).catch(() => null))) {
+  if (((install = await install) ?? null) === null) return say(system, 2, `${command} needs .saen/${INSTALL}`)
+  const code = await use(install, forInstall(install, system))
+  return Number.isSafeInteger(code) ? code : 0
+}
+
+async function status(system) {
+  const cut = (text) => String(text ?? '').slice(0, 200)
+  for (const one of openIncidents(system)) system.out(`${safeText(`${one.repo}  ${one.id}  ${one.level}  ${one.rule}  ${one.state}  ${one.time}  ${cut(one.subject)}: ${cut(one.action)}`)}\n`)
+  return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
+    system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, linger ${timer.linger ? 'on' : 'off'}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
+  })
+}
+
+/** The command line. See the top of this file. */
+export async function main(args, system = SYSTEM) {
+  if (system.platform !== 'linux' && system.platform !== 'darwin') return say(system, 3, 'Linux and macOS only')
+  const [command, ...rest] = args
+  try {
+    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
+    if (command === 'status' && rest.length === 0) return await status(system)
+    if (command === 'hooks' && rest.length === 1 && rest[0] === '--print') return (system.out(`${JSON.stringify(hookEntries(), null, 2)}\n`), 0)
+    if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install, sys) => install.ack(rest[0], sys))
+    if (command === 'install' && rest.length === 0) return await withInstall(system, 'install', (install, sys) => install.install(attempt(() => system.settings(system.cwd()).settings, {}), sys))
+    if (command === 'uninstall' && rest.length === 0) return await withInstall(system, 'uninstall', (install, sys) => install.uninstall(sys))
+  } catch (error) {
+    return say(system, 1, safeText(why(error)).slice(0, 200))
+  }
+  return (system.err(`${USAGE}\n`), 2)
+}
+
+if (process.argv[1] && attempt(() => fileURLToPath(import.meta.url) === normalize(process.argv[1]))) process.exitCode = await main(process.argv.slice(2))
