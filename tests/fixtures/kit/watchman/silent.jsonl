@@ -1,0 +1,2 @@
+{"type":"user","message":{"role":"user","content":"build the story"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Running the tests."},{"type":"tool_use","id":"toolu_01","name":"Bash","input":{"command":"npm test"}}]}}

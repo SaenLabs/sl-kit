@@ -1,0 +1,454 @@
+/**
+ * process-kit-watchman.test.mjs — story 106.17: the watchman, `kit/core/.saen/watchman.mjs`.
+ *
+ * Every test runs main() in this process with a fake system: its own state folder (a new folder under the temporary
+ * folder), fake process identities, fake broker modules (snapshot, review, stop, sweep, list, pressure, rebalance),
+ * a fake git that answers HEAD's files from a table, a fake node runner, fake browser processes and a fake home with
+ * transcript fixtures. No container, no real timer, no real signal. KIT_WATCHMAN_SCRIPT can name another copy.
+ */
+import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const REPO = join(__dirname, '..', '..')
+const SCRIPT = process.env.KIT_WATCHMAN_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'watchman.mjs')
+const RULES = join(REPO, 'kit', 'core', '.saen', 'watchman-rules.mjs')
+const FIX = join(REPO, 'tests', 'fixtures', 'kit', 'watchman')
+const NOW = Date.parse('2026-12-08T10:00:00Z')
+const MIN = 60_000
+const GIB = 1024 ** 3
+const ME = 4242
+const L1 = '11111111-1111-4111-8111-111111111111'
+const L2 = '22222222-2222-4222-8222-222222222222'
+const W1 = '33333333-3333-4333-8333-333333333333'
+
+const scratch = []
+afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
+function temp(prefix) {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  if (!d.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('refused: not a temporary folder')
+  scratch.push(d)
+  return d
+}
+
+let W
+beforeAll(async () => { W = await import(pathToFileURL(SCRIPT).href) })
+
+const lease = (id, extra = {}) => ({ id, pid: 900, bootId: 'boot', start: 's900', class: 'builder', what: 'tests', since: NOW - 5 * MIN, repo: 'app', worktree: '/nowhere/app', cpu: { min: 1, max: 4, grant: 2 }, mem: { min: 1, max: 4, grant: 2 }, ...extra })
+
+/** A test world. o: settings, leases, queue, review actions, pool, sweep actions, psi, disk, processes, git files, ... */
+function world(o = {}) {
+  const state = temp('kit-watchman-state-')
+  const home = temp('kit-watchman-home-')
+  const w = { state, home, out: [], err: [], calls: [], unlinks: [], git: [], node: [], tails: [], live: new Set([ME, 900, ...(o.live ?? [])]), now: o.now ?? NOW }
+  const settings = { watchman: { enabled: true, fix: o.fix ?? 'kit-owned' }, broker: {}, commands: {}, ...(o.settings ?? {}) }
+  const snap = { leases: o.leases ?? [], queue: o.queue ?? [], free: { cpu: 0, mem: 0 }, caps: { on: o.capsOn === true } }
+  const mods = {
+    'broker.mjs': { snapshot: () => snap },
+    'broker-log.mjs': { log: () => {}, history: () => o.events ?? [], expected: (what) => o.expected?.[what] ?? null, givebacks: () => {} },
+    'broker-idle.mjs': { review: () => o.review ?? [], stop: async (l) => (w.calls.push(['stop', l.id]), o.stopResult ?? { stopped: true }) },
+    'broker-stacks.mjs': { sweep: async () => (w.calls.push(['sweep']), o.sweep ?? []), list: () => o.pool ?? [] },
+    'broker-psi.mjs': { pressure: () => o.psi ?? { avg10: 0, ok: true } },
+    'broker-caps.mjs': { rebalance: () => (w.calls.push(['rebalance']), o.rebalance ?? []), settle: () => {} },
+    'broker-names.mjs': { withLock: async (dir, me, sys, alive, work) => (w.calls.push(['lock', dir]), work()), canTake: () => ({ ok: true }) },
+    'broker-status.mjs': { waitReason: () => o.reason ?? '2 CPUs / 0 GB short' },
+    ...(o.install ? { 'watchman-install.mjs': o.install } : {}),
+  }
+  w.system = {
+    platform: o.platform ?? 'linux', pid: ME, uid: process.getuid(), cwd: () => '/nowhere/app', home: () => home, stateDir: () => state,
+    wall: () => w.now, out: (t) => w.out.push(t), err: (t) => w.err.push(t),
+    identity: (pid) => (w.live.has(pid) ? { is: 'running', pid, bootId: 'boot', start: `s${pid}` } : { is: 'gone' }),
+    exists: (p) => (o.folders ?? []).includes(p) || existsSync(p),
+    lstat: (p) => { try { return statSync(p) } catch { return undefined } },
+    unlink: (p) => { w.unlinks.push(p); rmSync(p) },
+    settings: (cwd) => { w.calls.push(['settings', cwd]); return o.settingsRead ?? { ok: true, settings: o.repoSettings?.[cwd] ?? settings } },
+    git: (top, args) => {
+      w.git.push(args)
+      if (!['rev-parse', 'cat-file', 'ls-tree'].includes(args[0])) throw new Error('a git that writes')
+      if (args[0] === 'rev-parse') return { ok: false, text: '' }
+      const text = o.files?.[top]?.[args[2].slice('HEAD:'.length)]
+      return text === undefined ? { ok: false, text: '' } : { ok: true, text }
+    },
+    node: (script, args, cwd) => (w.node.push([script, ...args]), { status: o.nodeStatus?.[script.split('/').pop()] ?? 0 }),
+    module: (name) => (w.calls.push(['module', name]), Promise.resolve(mods[name] ?? null)),
+    memory: () => ({ total: 64 * GIB, available: (o.availableGb ?? 4) * GIB }),
+    disk: () => o.disk ?? { free: 500 * GIB, total: 1000 * GIB },
+    processes: () => o.processes ?? [],
+    tail: (p, max) => { w.tails.push(p); try { return readFileSync(p, 'utf8').slice(-max) } catch { return null } },
+  }
+  w.run = (...args) => W.main(args, w.system)
+  w.text = () => w.out.join('')
+  w.incidents = (repo = 'app') => { try { return readFileSync(join(state, 'incidents', `${repo}.jsonl`), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+  w.rules = (repo = 'app') => w.incidents(repo).map((l) => [l.rule, l.level, l.state])
+  return w
+}
+const leaseFile = (w, name, value) => { mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 }); writeFileSync(join(w.state, 'leases', name), JSON.stringify(value), { mode: 0o600 }) }
+
+describe('DW-1 commands', () => {
+  it('pass with watchman.enabled not true: exit 0, the off line, nothing else read', async () => {
+    const w = world({ settingsRead: { ok: true, settings: { watchman: { enabled: false } } } })
+    expect(await w.run('pass')).toBe(0)
+    expect(w.text()).toBe('watchman: off in this repo (watchman.enabled)\n')
+    expect(w.calls.map((c) => c[0])).toEqual(['settings'])
+    expect(existsSync(join(w.state, 'watchman'))).toBe(false)
+  })
+  for (const command of [['install'], ['uninstall'], ['ack', 'disk-low-abc'], ['status']]) {
+    it(`${command[0]} without watchman-install.mjs: exit 2 with the needs line`, async () => {
+      const w = world()
+      expect(await w.run(...command)).toBe(2)
+      expect(w.err.join('')).toContain(`watchman: ${command[0]} needs .saen/watchman-install.mjs`)
+    })
+  }
+  it('ack, install, uninstall and status call watchman-install.mjs (R16)', async () => {
+    const seen = []
+    const install = { ack: (id, sys) => (seen.push(['ack', id, sys !== undefined]), 0), install: (s) => (seen.push(['install', s.watchman.enabled]), 0), uninstall: () => (seen.push(['uninstall']), 0), timerState: () => ({ installed: true, everyMin: 10, linger: true, lastRun: null }) }
+    const w = world({ install })
+    expect(await w.run('ack', 'disk-low-abc')).toBe(0)
+    expect(await w.run('install')).toBe(0)
+    expect(await w.run('uninstall')).toBe(0)
+    expect(await w.run('status')).toBe(0)
+    expect(seen).toEqual([['ack', 'disk-low-abc', true], ['install', true], ['uninstall']])
+    expect(w.text()).toContain('watchman: timer installed, every 10 min, linger on, last run never')
+  })
+  it('a pass ends with escalate(incidents, system) when the file is there', async () => {
+    const got = []
+    const w = world({ install: { escalate: (list, sys) => got.push([list, sys]) }, disk: { free: 1 * GIB, total: 100 * GIB } })
+    expect(await w.run('pass')).toBe(0)
+    expect(got).toHaveLength(1)
+    expect(got[0][0].map((one) => one.rule)).toEqual(['disk-low'])
+    expect(got[0][1]).toBe(w.system)
+  })
+  it('bad arguments exit 2; another system exits 3', async () => {
+    expect(await world().run('pass', '--now')).toBe(2)
+    expect(await world().run('ack', 'BAD ID')).toBe(2)
+    expect(await world({ platform: 'win32' }).run('pass')).toBe(3)
+  })
+  it('exports repoId (R40)', () => expect(W.repoId(REPO)).toMatch(/^[A-Za-z0-9._-]+$/))
+})
+
+describe('DW-2 one pass at a time', () => {
+  it('a live holder: exit 0 with the running line', async () => {
+    const w = world({ live: [777] })
+    mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(w.state, 'watchman', 'pass.lock'), JSON.stringify({ pid: 777, bootId: 'boot', start: 's777' }))
+    expect(await w.run('pass')).toBe(0)
+    expect(w.text()).toBe('watchman: a pass is running (pid 777)\n')
+  })
+  it('a dead holder (or a reused pid): taken over, and the lock is gone after the pass', async () => {
+    const w = world({ live: [777] })
+    mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(w.state, 'watchman', 'pass.lock'), JSON.stringify({ pid: 777, bootId: 'other-boot', start: 's777' }))
+    expect(await w.run('pass')).toBe(0)
+    expect(w.text()).not.toContain('a pass is running')
+    expect(existsSync(join(w.state, 'watchman', 'pass.lock'))).toBe(false)
+    expect(existsSync(join(w.state, 'watchman', 'last-pass'))).toBe(true)
+  })
+  it('two passes started at the same instant: one runs, one exits 0 (break-it)', async () => {
+    const w = world()
+    const codes = await Promise.all([w.run('pass'), w.run('pass')])
+    expect(codes).toEqual([0, 0])
+    expect(w.out.filter((t) => t.includes('a pass is running'))).toHaveLength(1)
+  })
+})
+
+describe('DW-3 the checks', () => {
+  it('dead lease and wait files are removed under leases/.lock; a reused pid is never signalled (break-it)', async () => {
+    const w = world({ live: [901] })
+    leaseFile(w, `${L1}.json`, lease(L1, { pid: 901, start: 'old-start' })) // pid 901 runs, but is another process now
+    leaseFile(w, `${W1}.wait`, { ...lease(W1, { pid: 902 }) })
+    leaseFile(w, `${L2}.json`, lease(L2)) // alive
+    expect(await w.run('pass')).toBe(0)
+    expect(readdirSync(join(w.state, 'leases')).sort()).toEqual([`${L2}.json`])
+    expect(w.calls.filter((c) => c[0] === 'lock')).toHaveLength(2)
+    expect(w.rules()).toEqual([['dead-lease', 'fixed', 'done'], ['dead-lease', 'fixed', 'done']])
+    expect(w.calls.some((c) => c[0] === 'stop')).toBe(false)
+  })
+  it('a wait over 10 minutes is a lead incident to its repo, with its reason', async () => {
+    const w = world({ queue: [{ ...lease(W1, { repo: 'other' }), arrival: NOW - 12 * MIN }], reason: 'stack: 2 of 2 busy' })
+    await w.run('pass')
+    const line = w.incidents('other').find((l) => l.rule === 'wait-long')
+    expect(line).toMatchObject({ level: 'lead', state: 'open', subject: W1 })
+    expect(line.action).toContain('waits 12 min: stack: 2 of 2 busy')
+  })
+  it('a run past 1.5 x expectedS: lead with progress; a final with none goes to the owner', async () => {
+    const w = world({ leases: [lease(L1, { since: NOW - 40 * MIN, expectedS: 600 }), lease(L2, { class: 'final', since: NOW - 40 * MIN, expectedS: 600 })] })
+    mkdirSync(join(w.state, 'progress'), { recursive: true })
+    writeFileSync(join(w.state, 'progress', `${L1}.txt`), 'step 3')
+    utimesSync(join(w.state, 'progress', `${L1}.txt`), new Date(NOW - MIN), new Date(NOW - MIN))
+    await w.run('pass')
+    expect(w.rules()).toEqual([['run-overtime', 'lead', 'open'], ['final-stuck', 'owner', 'open']])
+  })
+  it('review(): report -> idle-holder, stop -> rule6-stop by stop(), wall -> wall', async () => {
+    const w = world({ leases: [lease(L1), lease(L2, { repo: 'b' })], review: [{ lease: L1, act: 'stop', why: 'idle 31 min' }, { lease: L2, act: 'report', why: 'idle 16 min' }, { lease: L2, act: 'wall', why: 'past' }] })
+    await w.run('pass')
+    expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([['stop', L1]])
+    expect(w.rules()).toEqual([['rule6-stop', 'fixed', 'done']])
+    expect(w.rules('b')).toEqual([['idle-holder', 'lead', 'open'], ['wall', 'lead', 'open']])
+  })
+  it('a lease its own run stopped already (R47) is not stopped a second time', async () => {
+    const w = world({ leases: [lease(L1)], review: [{ lease: L1, act: 'stop', why: 'idle 31 min' }] })
+    mkdirSync(join(w.state, 'idle'), { recursive: true })
+    writeFileSync(join(w.state, 'idle', `${L1}.stopped`), '{}')
+    await w.run('pass')
+    expect(w.calls.some((c) => c[0] === 'stop')).toBe(false)
+  })
+  it('sweep() runs once; its actions are fixed incidents', async () => {
+    const w = world({ sweep: [{ stack: 2, repo: 'app', act: 'stop', why: 'idle 25 min' }, { stack: 3, repo: 'app', act: 'free', why: 'lease x ended' }] })
+    await w.run('pass')
+    expect(w.calls.filter((c) => c[0] === 'sweep')).toHaveLength(1)
+    expect(w.rules()).toEqual([['stack-idle', 'fixed', 'done'], ['stack-orphaned', 'fixed', 'done']])
+  })
+  it('memory pressure over broker.psi.disturbAvg10 and low disk go to the owner', async () => {
+    const w = world({ psi: { avg10: 31, ok: true }, disk: { free: 9 * GIB, total: 1000 * GIB }, settings: { watchman: { enabled: true }, broker: { psi: { disturbAvg10: 25 } } } })
+    await w.run('pass')
+    expect(w.rules('machine')).toEqual([['memory-pressure', 'owner', 'open'], ['disk-low', 'owner', 'open']])
+  })
+  it('a leftover browser older than 10 minutes in no lease: a report only, never a signal (break-it: a desktop browser)', async () => {
+    const processes = [
+      { pid: 5001, name: 'firefox', ageS: 7200, pgid: 5001, cgroup: '0::/user.slice/app.slice/app-firefox.scope', ancestors: [1200] },
+      { pid: 5002, name: 'chrome', ageS: 7200, pgid: 900, cgroup: '', ancestors: [] }, // in L1's group
+      { pid: 5003, name: 'headless_shell', ageS: 120, pgid: 5003, cgroup: '', ancestors: [] }, // young
+      { pid: 5004, name: 'chromium', ageS: 900, pgid: 5004, cgroup: `0::/x/saen-${L1}.scope`, ancestors: [] }, // in L1's scope
+    ]
+    const w = world({ leases: [lease(L1, { pgid: 900 })], processes })
+    await w.run('pass')
+    expect(w.incidents('machine').map((l) => [l.rule, l.subject])).toEqual([['leftover-browser', 'pid 5001']])
+    expect(w.calls.some((c) => c[0] === 'stop')).toBe(false)
+  })
+  it('a silent agent transcript of a known repo is found; a repo outside the lease history is never opened (R24)', async () => {
+    const w = world({ leases: [lease(L1, { worktree: '/work/app' })] })
+    const known = join(w.home, '.claude', 'projects', '-work-app', 'session-1', 'subagents')
+    const other = join(w.home, '.claude', 'projects', '-work-secret')
+    mkdirSync(known, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const old = new Date(NOW - 20 * MIN)
+    for (const [dir, name, fixture] of [[known, 'agent-a.jsonl', 'silent.jsonl'], [known, 'agent-b.jsonl', 'answered.jsonl'], [known, 'agent-c.jsonl', 'not-json.jsonl'], [other, 'agent-x.jsonl', 'silent.jsonl']]) {
+      writeFileSync(join(dir, name), readFileSync(join(FIX, fixture)))
+      utimesSync(join(dir, name), old, old)
+    }
+    await w.run('pass')
+    expect(w.incidents().filter((l) => l.rule === 'silent-agent').map((l) => l.subject)).toEqual(['agent-a'])
+    expect(w.tails.some((p) => p.includes('-work-secret'))).toBe(false)
+    expect(w.tails.filter((p) => p.includes('-work-app'))).toHaveLength(3)
+  })
+  it('a malformed events.jsonl line, a missing incidents folder: skipped, the pass goes on (break-it)', async () => {
+    const w = world({ events: [null, 'x', { repo: 'app' }], disk: { free: 1 * GIB, total: 10 * GIB } })
+    expect(await w.run('pass')).toBe(0)
+    expect(w.rules('machine')).toEqual([['disk-low', 'owner', 'open']])
+  })
+})
+
+describe('DW-4 the daily drift', () => {
+  const TOP = '/work/app'
+  const goodHooks = readFileSync(join(FIX, 'hooks.json'), 'utf8')
+  const files = (extra = {}) => ({ [TOP]: {
+    '.saen/process.json': JSON.stringify({ layers: ['core', 'guard'] }), '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.7.0' }),
+    '.saen/process-kit-check.mjs': '//', '.claude/settings.json': JSON.stringify({ hooks: JSON.parse(goodHooks) }), 'package.json': JSON.stringify({ scripts: { test: 'vitest' } }),
+    'scripts/a.mjs': '//', ...extra,
+  } })
+  const repoSettings = (over = {}) => ({ [TOP]: { watchman: { enabled: true }, broker: { commands: [{ pattern: 'vitest' }] }, commands: { verifyCommit: 'npm run test && node scripts/a.mjs' }, ...over } })
+  const drifted = (o) => world({ leases: [lease(L1, { worktree: TOP })], folders: [TOP], ...o })
+
+  it('a clean repo has no drift incident, and the date is kept: a second pass the same day reads nothing', async () => {
+    const w = drifted({ files: files(), repoSettings: repoSettings() })
+    await w.run('pass')
+    expect(w.incidents()).toEqual([])
+    expect(JSON.parse(readFileSync(join(w.state, 'watchman', 'drift.json'), 'utf8'))).toEqual({ app: '2026-12-08' })
+    const before = w.git.length
+    await w.run('pass')
+    expect(w.git.slice(before).filter((a) => a[0] === 'cat-file')).toEqual([])
+  })
+  it('each lead finding: kit check, commands empty, a missing file and script, a failing doctor', async () => {
+    const w = drifted({
+      files: files(), nodeStatus: { 'process-kit-check.mjs': 1, 'stack-doctor.mjs': 1 }, pool: [{ stack: 4, repo: 'app', state: 'free', idleMin: 3 }],
+      repoSettings: repoSettings({ broker: { commands: [] }, commands: { verifyCommit: 'node scripts/gone.mjs', lint: 'npm run lint', stackDoctor: 'x' } }),
+    })
+    await w.run('pass')
+    expect(w.incidents().map((l) => [l.rule, l.level, l.subject])).toEqual([
+      ['drift-kit-check', 'lead', 'process-kit-check'], ['drift-commands-empty', 'lead', 'broker.commands'],
+      ['drift-command-missing', 'lead', 'commands.verifyCommit'], ['drift-command-missing', 'lead', 'commands.lint'], ['doctor-failed', 'lead', 'stack 4'],
+    ])
+    expect(w.node.find((n) => n[0].endsWith('stack-doctor.mjs'))).toEqual([`${TOP}/.saen/stack-doctor.mjs`, '--stack', '4'])
+  })
+  it('a kit version behind the newest seen on this machine is a lead incident', async () => {
+    const w = world({ leases: [lease(L1, { worktree: TOP }), lease(L2, { repo: 'b', worktree: '/work/b' })], folders: [TOP, '/work/b'],
+      files: { ...files(), ...{ '/work/b': { ...files()[TOP], '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.8.0' }) } } },
+      repoSettings: { ...repoSettings(), '/work/b': repoSettings()[TOP] } })
+    await w.run('pass')
+    expect(w.rules()).toEqual([['drift-kit-behind', 'lead', 'open']])
+    expect(w.rules('b')).toEqual([])
+  })
+  it('owner: no guard layer, missing hook entries (one incident naming the events), guard overrides (the count only)', async () => {
+    const hooks = JSON.parse(goodHooks)
+    delete hooks.Stop
+    delete hooks.SessionEnd
+    const w = drifted({ files: files({ '.saen/process.json': JSON.stringify({ layers: ['core'] }), '.claude/settings.json': JSON.stringify({ hooks }) }), repoSettings: repoSettings() })
+    writeFileSync(join(w.state, 'guard-overrides.jsonl'), [
+      { time: new Date(NOW - MIN).toISOString(), repo: 'app', pattern: 'p', reason: 'r' }, { time: new Date(NOW - 2 * MIN).toISOString(), repo: 'app' },
+      { time: new Date(NOW - 2 * 24 * 60 * MIN).toISOString(), repo: 'app' }, { time: new Date(NOW).toISOString(), repo: 'other' }, 'bad',
+    ].map((l) => JSON.stringify(l)).join('\n'))
+    await w.run('pass')
+    const lines = w.incidents()
+    expect(lines.map((l) => [l.rule, l.level])).toEqual([['guard-layer-missing', 'owner'], ['hooks-missing', 'owner'], ['guard-overrides', 'owner']])
+    expect(lines[1].action).toBe('missing: Stop, SessionEnd')
+    expect(lines[2].action).toBe('2 in 24 h')
+  })
+  it('a repo with watchman.enabled off at HEAD has no drift check', async () => {
+    const w = drifted({ files: files({ '.saen/process.json': '{}' }), repoSettings: repoSettings({ watchman: { enabled: false } }) })
+    await w.run('pass')
+    expect(w.incidents()).toEqual([])
+    expect(w.node).toEqual([])
+  })
+  it('a repo folder that no longer exists: its drift is skipped with one line (break-it)', async () => {
+    const w = world({ leases: [lease(L1, { worktree: '/gone/app' })] })
+    await w.run('pass')
+    expect(w.err.filter((t) => t.includes('drift check is skipped'))).toEqual(['watchman: app: no folder of it is here; its drift check is skipped\n'])
+    expect(w.calls.filter((c) => c[0] === 'sweep')).toHaveLength(1) // sweep() sees its stacks as orphaned
+  })
+})
+
+describe('DW-6 the ladder in a pass', () => {
+  const waiting = (o) => world({ queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, needs: o.needs }], ...o })
+  it('start a stack: sweep() for a stack wait with room', async () => {
+    const w = waiting({ needs: ['stack'], availableGb: 20, sweep: [{ stack: 1, repo: 'app', act: 'start', why: 'waits for a stack' }] })
+    await w.run('pass')
+    expect(w.rules().map((r) => r[0])).toEqual(['stack-start', 'wait-long', 'stack-start'])
+  })
+  it('give-back when caps are on, under leases/.lock', async () => {
+    const w = waiting({ capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] })
+    mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+    await w.run('pass')
+    expect(w.calls.filter((c) => c[0] === 'rebalance' || c[0] === 'lock').map((c) => c[0])).toEqual(['lock', 'rebalance'])
+    expect(w.rules()).toContainEqual(['give-back', 'fixed', 'done'])
+  })
+  it('tell the owner with a queue estimate, at least when one time is unknown', async () => {
+    const w = world({ leases: [lease(L1, { expectedS: 900, since: NOW - 5 * MIN }), lease(L2)], queue: [{ ...lease(W1), arrival: NOW - 15 * MIN }] })
+    await w.run('pass')
+    const line = w.incidents().find((l) => l.rule === 'wait-queue')
+    expect(line).toMatchObject({ level: 'owner' })
+    expect(line.action).toContain('queue at least ~10 min')
+  })
+})
+
+describe('DW-7 incidents and output', () => {
+  it('mode 0600, ISO time, ids only on stdout; a repeat pass adds nothing; a cleared symptom is done', async () => {
+    const o = { disk: { free: 1 * GIB, total: 100 * GIB } }
+    const w = world(o)
+    await w.run('pass')
+    const file = join(w.state, 'incidents', 'machine.jsonl')
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    const [line] = w.incidents('machine')
+    expect(line.time).toBe('2026-12-08T10:00:00.000Z')
+    expect(w.text()).toBe(`watchman: opened owner disk-low machine ${line.id}\n`)
+    await w.run('pass')
+    expect(w.incidents('machine')).toHaveLength(1)
+    w.system.disk = () => ({ free: 500 * GIB, total: 1000 * GIB })
+    await w.run('pass')
+    expect(w.incidents('machine').map((l) => l.state)).toEqual(['open', 'done'])
+  })
+  it('a lease what with control characters and 10 KB: stored and printed escaped, cut to 200 (break-it)', async () => {
+    const what = `x\u001b]0;pwn\u0007${'y'.repeat(10_240)}`
+    const w = world({ leases: [lease(L1, { what })], review: [{ lease: L1, act: 'report', why: 'idle 16 min' }], install: { timerState: () => ({ installed: false }) } })
+    await w.run('pass')
+    const [line] = w.incidents()
+    expect(line.action.length).toBe(200)
+    expect(/[\u0000-\u001f]/.test(line.action)).toBe(false)
+    expect(w.text()).not.toContain('yyy')
+    w.out.length = 0
+    await w.run('status')
+    expect(w.text()).toContain('x\\x1b]0;pwn\\x07yyy')
+    expect(/[\u0000-\u0009\u000b-\u001f]/.test(w.text())).toBe(false)
+  })
+  it('--dry-run prints what it would do and changes nothing', async () => {
+    const w = world({ disk: { free: 1 * GIB, total: 100 * GIB }, sweep: [{ stack: 1, repo: 'app', act: 'stop', why: 'idle 30 min' }], pool: [{ stack: 1, repo: 'app', state: 'free', idleMin: 30 }] })
+    leaseFile(w, `${L1}.json`, lease(L1, { pid: 31337 })) // its process is gone
+    const before = readdirSync(w.state).sort()
+    expect(await w.run('pass', '--dry-run')).toBe(0)
+    expect(readdirSync(w.state).sort()).toEqual(before)
+    expect(existsSync(join(w.state, 'leases', `${L1}.json`))).toBe(true)
+    expect(w.calls.some((c) => c[0] === 'sweep' || c[0] === 'lock')).toBe(false)
+    expect(w.text()).toContain('watchman: would fix fixed dead-lease app ')
+    expect(w.text()).toContain('watchman: would fix fixed stack-idle app ')
+    expect(w.text()).toContain('watchman: would report owner disk-low machine ')
+  })
+})
+
+describe('DW-8 the never list', () => {
+  it('a forged review() stop for a final or release lease is refused and logged; an owner incident; never a stop (break-it: idle 2 h)', async () => {
+    const w = world({ leases: [lease(L1, { class: 'final' }), lease(L2, { class: 'release' })], review: [{ lease: L1, act: 'stop', why: 'idle 120 min' }, { lease: L2, act: 'stop', why: 'idle 120 min' }], fix: 'all' })
+    await w.run('pass')
+    expect(w.calls.some((c) => c[0] === 'stop')).toBe(false)
+    expect(w.err.filter((t) => t.includes('refused: a final run is never stopped'))).toHaveLength(1)
+    expect(w.rules()).toEqual([['final-stuck', 'owner', 'open'], ['final-stuck', 'owner', 'open']])
+  })
+  it('a busy pass removes only its own files and dead lease files, runs only reading git, changes no repo file', async () => {
+    const repo = temp('kit-watchman-repo-')
+    writeFileSync(join(repo, 'file.txt'), 'keep')
+    const w = world({ leases: [lease(L1, { worktree: repo })], folders: [repo], files: { [repo]: { '.saen/process.json': '{"layers":["core"]}' } }, repoSettings: { [repo]: { watchman: { enabled: true }, commands: {} } } })
+    leaseFile(w, `${L2}.json`, lease(L2, { pid: 31337 }))
+    await w.run('pass')
+    expect(w.unlinks.every((p) => p === join(w.state, 'leases', `${L2}.json`) || p.startsWith(join(w.state, 'watchman') + sep))).toBe(true)
+    expect(w.git.every((a) => ['rev-parse', 'cat-file', 'ls-tree'].includes(a[0]))).toBe(true)
+    expect(readdirSync(repo)).toEqual(['file.txt'])
+    expect(readFileSync(join(repo, 'file.txt'), 'utf8')).toBe('keep')
+  })
+  it('the real git helper refuses a command that writes', () => {
+    expect(() => W.SYSTEM.git(REPO, ['commit', '-m', 'x'])).toThrow(/not a command the watchman may run/)
+    expect(() => W.SYSTEM.git(REPO, ['push'])).toThrow()
+  })
+  it('the source starts no claude process and chooses no process by its name for a signal', () => {
+    for (const file of [SCRIPT, RULES]) {
+      const text = readFileSync(file, 'utf8')
+      expect(text).not.toMatch(/\b(pkill|killall)\b/)
+      expect(text).not.toMatch(/(spawn|spawnSync|exec|execFile|execSync|fork|start)\(\s*['"`]claude/)
+      expect(text).not.toMatch(/\.signal\(|process\.kill\(/)
+      for (const line of text.split('\n')) if (/\bkill\b/i.test(line)) expect(line).not.toMatch(/chrome|chromium|headless_shell|firefox/)
+    }
+  })
+})
+
+describe('DW-9 size', () => {
+  for (const file of [SCRIPT, RULES]) {
+    it(`${file.split(sep).pop()} is at most 500 lines and 40,960 bytes`, () => {
+      const text = readFileSync(file)
+      expect(text.length).toBeLessThanOrEqual(40_960)
+      expect(text.toString().split('\n').length).toBeLessThanOrEqual(500)
+    })
+  }
+})
+
+describe('DW-10 watchman.fix in a pass', () => {
+  const run = async (fix) => {
+    const w = world({ fix, leases: [lease(L1)], review: [{ lease: L1, act: 'stop', why: 'idle 31 min' }], pool: [{ stack: 2, repo: 'app', state: 'free', idleMin: 40 }], sweep: [{ stack: 2, repo: 'app', act: 'stop', why: 'idle 40 min' }] })
+    leaseFile(w, `${L2}.json`, lease(L2, { pid: 31337 }))
+    await w.run('pass')
+    return { w, done: w.calls.filter((c) => ['stop', 'sweep'].includes(c[0])).map((c) => c[0]).sort(), file: existsSync(join(w.state, 'leases', `${L2}.json`)), rules: w.rules() }
+  }
+  it('kit-owned and all act on the kit-owned rows', async () => {
+    for (const fix of ['kit-owned', 'all']) {
+      const got = await run(fix)
+      expect(got.done).toEqual(['stop', 'sweep'])
+      expect(got.file).toBe(false)
+      expect(got.rules.every((r) => r[1] === 'fixed')).toBe(true)
+    }
+  })
+  it('off: every action is a report at level lead; the dead lease file stays (break-it)', async () => {
+    const got = await run('off')
+    expect(got.done).toEqual([])
+    expect(got.file).toBe(true)
+    expect(got.rules.map((r) => r[0]).sort()).toEqual(['dead-lease', 'rule6-stop', 'stack-idle'])
+    expect(got.rules.every((r) => r[1] === 'lead' && r[2] === 'open')).toBe(true)
+  })
+})
+
+describe('DW-11 hooks --print', () => {
+  it('prints the six hook entries as JSON, exactly the fixture, and changes nothing', async () => {
+    const w = world()
+    expect(await w.run('hooks', '--print')).toBe(0)
+    expect(JSON.parse(w.text())).toEqual(JSON.parse(readFileSync(join(FIX, 'hooks.json'), 'utf8')))
+    expect(Object.keys(JSON.parse(w.text()))).toEqual(['PreToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart', 'SubagentStop', 'SessionEnd'])
+    expect(readdirSync(w.state)).toEqual([])
+  })
+})
