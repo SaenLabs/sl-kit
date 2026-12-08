@@ -1,14 +1,20 @@
 #!/usr/bin/env node
-// review-tier.mjs: picks the review a pull request gets from the paths its branch changed. Tier A is the final
-// review on the strongest model, tier B one narrow review, tier C the READY check only.
+// review-tier.mjs: picks the review a pull request gets from the paths its branch changed. Tier A is the full final
+// review (Fable over the risky files, Opus over the rest, every changed line read once), tier B one narrow review,
+// tier C the READY check only.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and git only, and it changes nothing.
+// It uses Node built-ins and git only, and it changes nothing but the --paths file.
 //
-//   node .saen/review-tier.mjs --base <ref>
+//   node .saen/review-tier.mjs --base <ref> [--paths <file>]
 //
 // It prints `tier: A`, `tier: B` or `tier: C`, then one `because: <path> (<rule>)` line per path that set the tier, in
-// path order: at most 20, then `because: … and <k> more`. An empty diff prints `because: no changed path (docs only)`.
+// path order: at most 20 on the screen, then `because: … and <k> more (all <n> in <file>)`, or, without --paths,
+// `because: … and <k> more (run with --paths <file> to list all <n>)`. An empty diff prints
+// `because: no changed path (docs only)`. --paths <file> writes every path that set the tier, one per line (escaped as
+// on the screen), whatever their number: the list a reviewer reads, since the screen's cap is for the screen only. The
+// file is replaced; a link or anything that is not a regular file there is refused (exit 2). It is the one file the
+// script writes.
 //
 // Exit codes: 0 a tier was picked; 2 bad arguments, a base that is no commit, a repo or a diff that cannot be read, or
 // the script was not started from its file but as a folder, through stdin or with -e; 3 the settings at the merge base
@@ -46,7 +52,7 @@
 // Importing this file runs nothing. It exports SYSTEM, main, isBase, pathTier and versionOnly, for its tests, and
 // reviewTier, which local-gate.mjs's pr-check uses; a test passes its own system to main, nothing else can swap it.
 import { spawnSync } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, isAbsolute } from 'node:path'
 import process from 'node:process'
@@ -55,7 +61,7 @@ import { gitEnv, matchesPath, openRepo, readCommitSettings, SAFE_GIT } from './o
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'review-tier'
-const USAGE = 'usage: node .saen/review-tier.mjs --base <ref>'
+const USAGE = 'usage: node .saen/review-tier.mjs --base <ref> [--paths <file>]'
 const GIT_TIMEOUT_MS = 60_000
 const MAX_GIT_BYTES = 64 * 1024 * 1024
 const MAX_BECAUSE = 20
@@ -189,10 +195,11 @@ function textAt(top, commit, path) {
 }
 
 /**
- * The tier of HEAD against `base`, in the repo whose top folder is `top`: { code: 0, tier, because } (because: the
- * printed lines after the tier line), or { code, error } (2 or 3, as the exit codes at the top).
+ * The tier of HEAD against `base`, in the repo whose top folder is `top`: { code: 0, tier, because, paths } (because:
+ * the printed lines after the tier line; paths: every path that set the tier, escaped), or { code, error } (2 or 3, as
+ * the exit codes at the top). `pathsFile` is the --paths file the capped line names, or null.
  */
-export function reviewTier(top, base) {
+export function reviewTier(top, base, pathsFile = null) {
   try {
     if (!isBase(base)) cannot('the base is missing or not a branch, tag or commit name')
     const baseId = commitOf(top, base)
@@ -209,12 +216,16 @@ export function reviewTier(top, base) {
       const isVersion = () => status === 'M' && versionOnly(path, textAt(top, mergeBase, path), textAt(top, head, path))
       return { path, ...pathTier(path, tiers, isVersion) }
     })
-    if (judged.length === 0) return { code: 0, tier: 'C', because: ['because: no changed path (docs only)'] }
+    if (judged.length === 0) return { code: 0, tier: 'C', because: ['because: no changed path (docs only)'], paths: [] }
     const tier = judged.reduce((best, one) => (RANK[one.tier] > RANK[best] ? one.tier : best), 'C')
     const setters = judged.filter((one) => one.tier === tier)
     const because = setters.slice(0, MAX_BECAUSE).map(({ path, rule }) => `because: ${safeText(path)} (${safeText(rule)})`)
-    if (setters.length > MAX_BECAUSE) because.push(`because: … and ${setters.length - MAX_BECAUSE} more`)
-    return { code: 0, tier, because }
+    if (setters.length > MAX_BECAUSE) {
+      const more = setters.length - MAX_BECAUSE
+      const where = pathsFile === null ? `run with --paths <file> to list all ${setters.length}` : `all ${setters.length} in ${safeText(pathsFile)}`
+      because.push(`because: … and ${more} more (${where})`)
+    }
+    return { code: 0, tier, because, paths: setters.map(({ path }) => safeText(path)) }
   } catch (error) {
     if (error instanceof CannotCheck) return { code: error.code, error: safeText(error.message) }
     return { code: 2, error: `an error: ${safeText(error instanceof Error ? error.message : String(error))}` }
@@ -223,9 +234,22 @@ export function reviewTier(top, base) {
 
 // ── the command line ─────────────────────────────────────────────────────────
 
+/** Writes `paths`, one per line, to `file`; a link or a file that is not regular there is refused. Returns an error or null. */
+function writePaths(file, paths) {
+  try {
+    const there = lstatSync(file, { throwIfNoEntry: false })
+    if (there !== undefined && !there.isFile()) return `${safeText(file)} is a link or not a regular file; it is not written`
+    writeFileSync(file, paths.map((path) => `${path}\n`).join(''), { mode: 0o644 })
+    return null
+  } catch (error) {
+    return `${safeText(file)} cannot be written: ${safeText(error instanceof Error ? error.message : String(error))}`
+  }
+}
+
 /** Returns the exit code. A test passes its own system; the command line cannot. */
 export async function main(args, system = SYSTEM) {
-  if (args.length !== 2 || args[0] !== '--base' || !isBase(args[1])) {
+  const withPaths = args.length === 4 && args[2] === '--paths' && typeof args[3] === 'string' && args[3] !== '' && !args[3].startsWith('-')
+  if ((args.length !== 2 && !withPaths) || args[0] !== '--base' || !isBase(args[1])) {
     system.err(`${NAME}: the arguments are missing, unknown or badly shaped\n${USAGE}\n`)
     return 2
   }
@@ -238,10 +262,16 @@ export async function main(args, system = SYSTEM) {
     system.err(`${NAME}: ${safeText(error || 'the repo cannot be read')}\n`)
     return 2
   }
-  const found = reviewTier(top, args[1])
+  const pathsFile = withPaths ? args[3] : null
+  const found = reviewTier(top, args[1], pathsFile)
   if (found.code !== 0) {
     system.err(`${NAME}: ${found.error}\n`)
     return found.code
+  }
+  const unwritten = pathsFile === null ? null : writePaths(pathsFile, found.paths)
+  if (unwritten !== null) {
+    system.err(`${NAME}: ${unwritten}\n`)
+    return 2
   }
   system.out(`tier: ${found.tier}\n${found.because.join('\n')}\n`)
   return 0

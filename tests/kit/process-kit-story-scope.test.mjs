@@ -594,6 +594,27 @@ describe('story 106.14, DW-3: a split sibling of a listed file that shrank is a 
     expect(r.lines).toEqual(['listed: src/big.mjs', 'outside: lib/big-helpers.mjs', 'outside: src/big-.mjs', 'outside: src/big-helpers.txt', 'outside: src/big-old.mjs', 'outside: src/other-helpers.mjs'])
   })
 
+  it('R57 M4: a sibling of unrelated text beside a listed file that lost one line is outside', () => {
+    const unrelated = Array.from({ length: 300 }, (_, i) => `unrelated ${i}`).join('\n') + '\n'
+    const lab = lab14(files, base).change({ 'src/big.mjs': BIG.replace('line 9\n', ''), 'src/big-extra.mjs': unrelated })
+    const r = lab.run()
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['listed: src/big.mjs', 'outside: src/big-extra.mjs'])
+  })
+
+  it("R57 M4: a sibling that copies more of the original's lines than the original lost is outside", () => {
+    const lab = lab14(files, base).change({ 'src/big.mjs': BIG.replace('line 9\n', ''), 'src/big-copy.mjs': BIG })
+    expect(lab.run().lines).toEqual(['listed: src/big.mjs', 'outside: src/big-copy.mjs'])
+  })
+
+  it('R57 M4: moved text, with a few new lines of its own (an import, an export), is a split sibling', () => {
+    const moved = ['import { x } from "./big.mjs"', 'line 3', 'line 4', '', 'line 5', 'line 6', 'line 7', 'line 8', 'line 9', 'export {}'].join('\n') + '\n'
+    const lab = lab14(files, base).change({ 'src/big.mjs': SMALL, 'src/big-helpers.mjs': moved })
+    const r = lab.run()
+    expect(r.status, r.stdout).toBe(0)
+    expect(r.lines).toEqual(['listed: src/big.mjs', 'companion: src/big-helpers.mjs (a split sibling of src/big.mjs)'])
+  })
+
   it('a listed file that is not changed at all has not shrunk', () => {
     const lab = lab14(files, base).change({ 'src/big-helpers.mjs': 'x\n' })
     expect(lab.run().lines).toEqual(['outside: src/big-helpers.mjs'])

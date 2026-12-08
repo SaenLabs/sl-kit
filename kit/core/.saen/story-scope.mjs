@@ -56,8 +56,9 @@
 //   adoption). One stderr line: `story-scope: Sync lists N kit paths (kit A to B)`. No lock at HEAD, or a lock that is
 //   not JSON, is exit 2. A hand-edited kit path does not match the lock: outside. THE LIMIT: the script trusts the
 //   lock, so a hand edit together with the same edit of its lock hash looks listed; `saenlabs-kit check` is the judge.
-//   SPLIT SIBLINGS. An added `<dir>/<stem>-<part><ext>` beside a listed `<dir>/<stem><ext>` that has fewer lines at HEAD
-//   than at the merge base is `companion: <path> (a split sibling of <listed path>)`.
+//   SPLIT SIBLINGS. An added `<dir>/<stem>-<part><ext>` beside a listed `<dir>/<stem><ext>` is `companion: <path> (a
+//   split sibling of <listed path>)` only when its text moved out of that file, which shrank by at least what moved;
+//   the rule is in story-scope-split.mjs.
 //   CHANGED TESTS. An item starting `Changed test` names a test file (its first code span, a path of TEST_PATHS) and
 //   quotes lines after `old:` and `new:` (code spans of one or two backticks). When every removed and added non-blank
 //   line of its diff equals a quoted line, trimmed, the file is `companion: <path> (a changed test, old and new lines
@@ -80,6 +81,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, matchesPath, openRepo, pathPatternProblem, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
+import { splitOf } from './story-scope-split.mjs'
 
 const NAME = 'story-scope'
 const USAGE = 'usage: node .saen/story-scope.mjs --story <story file> --base <ref>'
@@ -317,10 +319,6 @@ function manifestOnlyAdds(top, base, head) {
 const sha = (bytes) => `sha256-${createHash('sha256').update(bytes).digest('hex')}`
 const pick = (object, key) => (Object.hasOwn(object, key) ? object[key] : undefined)
 const decode = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-const lineCount = (top, commit, path) => {
-  const bytes = blobAt(top, commit, path) // a file that is not there has no line
-  return bytes === null ? 0 : (bytes.toString('latin1').match(/\n/g) ?? []).length + (bytes.length > 0 && bytes.at(-1) !== 10 ? 1 : 0)
-}
 
 /** The lock at `commit` (`where` names it in a message): its JSON, or null when it is not there. */
 function lockAt(top, commit, where) {
@@ -345,19 +343,6 @@ function syncPaths(top, mergeBase, head, changed, system) {
   const kit = (lock) => safeText(String(lock === null ? 'none' : (lock.kitVersion ?? 'unknown')))
   system.err(`${NAME}: Sync lists ${listed.size} kit paths (kit ${kit(before)} to ${kit(after)})\n`)
   return listed
-}
-
-/** Why the added `path` is a split sibling of a listed path (SPLIT SIBLINGS in the header), or undefined. */
-function splitOf(top, mergeBase, head, path, listed) {
-  const dir = path.slice(0, path.lastIndexOf('/') + 1)
-  const name = path.slice(dir.length)
-  for (let dot = name.indexOf('.', 1); dot !== -1; dot = name.indexOf('.', dot + 1)) {
-    const stem = name.slice(0, dot)
-    for (let dash = stem.indexOf('-', 1); dash !== -1 && dash < stem.length - 1; dash = stem.indexOf('-', dash + 1)) {
-      const original = dir + stem.slice(0, dash) + name.slice(dot)
-      if (listed.has(original) && lineCount(top, head, original) < lineCount(top, mergeBase, original)) return `a split sibling of ${original}`
-    }
-  }
 }
 
 /** Why a Changed test item lets `path` pass, or undefined, after one stderr line saying why not (CHANGED TESTS in the header). */
@@ -444,7 +429,7 @@ function check(system, asked) {
     const pattern = own.find((p) => matchesPath(p, path))
     why ??= path === MANIFEST && manifestOnlyAdds(top, mergeBase, head) ? MANIFEST_WHY : undefined
     why ??= pattern === undefined ? undefined : `story.companions: ${pattern}`
-    why ??= status === 'A' ? splitOf(top, mergeBase, head, path, listed) : undefined
+    why ??= status === 'A' ? splitOf((commit, file) => blobAt(top, commit, file), mergeBase, head, path, listed) : undefined
     why ??= found.tests.has(path) ? changedTest(system, top, mergeBase, head, path, found.tests.get(path)) : undefined
     if (why === undefined) groups.outside.push(`outside: ${safeText(path)}`)
     else groups.companion.push(`companion: ${safeText(path)} (${safeText(why)})`)

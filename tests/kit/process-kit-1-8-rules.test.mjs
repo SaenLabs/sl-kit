@@ -104,6 +104,7 @@ const S = {
   files: [/^## Files$/, H2],
   pool: [/^## Pool stacks$/, H2],
   models: [/^### Models$/, NEXT],
+  stage: [/^## Which model runs each stage$/, H2],
   expansion: [/^## Phase 2\.5: AI story expansion/, H2],
   find: [/^## Find, then disprove$/, H2],
   limits: [/^## Limits shared across stories$/, H2],
@@ -133,10 +134,10 @@ const PINS = [
   // the worker rules
   ['W16', F.BUILD, 'rules', '- When you end a turn to wait for a run, leave one line: `Waiting: <lease> for <Done When n>, <progress>, ends ~HH:MM UTC; then <next>`, with the end time from `node .saen/broker.mjs status <lease>`.'],
   ['W17', F.BUILD, 'rules', '- Exit 75 from `broker.mjs run` means rule 6 stopped the run for being idle: report it and do not retry.'],
-  ['W18', F.BUILD, 'rules', '- The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too long is a companion.'],
+  ['W18', F.BUILD, 'rules', '- The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of its own).'],
   ['W19', F.BUILD, 'rules', '- Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side navigation.'],
   // the READY check
-  ['W20', F.BUILD, 'merge', 'Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked: <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready: ready (<n> items)`, and a story with a finding is not READY.'],
+  ['W20', F.BUILD, 'merge', 'Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked: <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready: ready (<n> items)`, and a story with a finding is not READY. An item marked `**Final gate:**` is skipped at READY and ticked at the final gate.'],
   ['W21', F.BUILD, 'merge', 'A lead that commits in a builder\'s worktree names the file, `git commit -- <file>`, so what the builder staged is not swept in.'],
   // the watchman
   ['W22', F.BUILD, 'step8', 'The watchman is one script for the whole computer, `node .saen/watchman.mjs`. It is off until a repo sets `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer.'],
@@ -148,7 +149,7 @@ const PINS = [
   ['W27', F.FINISH, 'gate', 'An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.'],
   ['W28', F.FINISH, 'gate', 'On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage and the fix-diff review run on **Opus**, and on **Fable** only for a High finding or a file the Fable agent read.'],
   ['W29', F.FINISH, 'retro', 'A lesson about the kit itself is written as a draft with `node .saen/kit-feedback.mjs new <slug>`. `node .saen/kit-feedback.mjs send` scans it, prints it and, where `kitFeedback` is `form`, opens GitHub\'s issue form for a person to read and submit; nothing posts by itself, and `kitFeedback` is `off` by default.'],
-  ['W30', F.FINISH, 'pr', 'A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it. A is the final review on the strongest model, B is one narrow review, and C is the READY check only.'],
+  ['W30', F.FINISH, 'pr', 'A script picks the review a PR gets: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `tier: B` or `tier: C` and a `because:` line for each path that set it, 20 at most on the screen; `--paths <file>` writes them all to a file, and that file, not the screen, is the list a reviewer reads. A is the full final review (Fable over the risky files, Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only.'],
   ['W31', F.FINISH, 'pr', 'The PR text carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails when its tier is below the script\'s.'],
   ['W32', F.FINISH, 'pr', 'The lead may raise the tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A once.'],
   ['W33', F.FINISH, 'report', 'Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when it ends, and never fails the agent. The repo\'s committed `.claude/settings.json` is the place for them; `release-report.mjs check` also accepts `.claude/settings.local.json` or the user\'s `~/.claude/settings.json`.'],
@@ -175,13 +176,24 @@ const PINS = [
   ['W50', F.STORY, 'files', 'An item that starts `Sync` lists the kit paths a sync changed; an item that starts `Changed test` names a test file and quotes the `old:` and `new:` lines (`docs/workflow/build.md`, worker rules).'],
   ['W51', F.RETRO, 'actions', '- `kit-feedback`: a lesson about a kit file, written as a draft with `node .saen/kit-feedback.mjs new <slug>`; it leaves the repo only through the form `kit-feedback.mjs send` opens, where `kitFeedback` is `form`.'],
   ['W52', F.EPICNEW, 'expansion', '- A story that sends values to an outside service gets the Done When of `docs/epics/EPIC-BLUEPRINT.md` that every value sent is one the service accepts, with an audit table; a story that compares its output with an earlier epic\'s says `exact match` or `listed differences`; a story that changes a limit the plan lists names the test that pins it.'],
-  ['W53', F.PRREVIEW, 'find', '- **Tier B.** When `node .saen/review-tier.mjs --base "$BASE_REF"` prints `tier: B`, one fresh agent, on **Sonnet**, reviews the paths on its `because:` lines only, for correctness against the story\'s Done When and the rule that set the tier. There is no disprove pass. A Must finding raises the PR to tier A once; a tier-A review is not raised again.'],
+  ['W53', F.PRREVIEW, 'find', '- **Tier B.** When `RAW="$(mktemp)"; node .saen/review-tier.mjs --base "$BASE_REF" --paths "$RAW"` prints `tier: B`, one fresh agent, on **Sonnet**, reviews every path the `$RAW` file lists, and only those (the screen shows 20 `because:` lines; the file holds them all), for correctness against the story\'s Done When and the rule that set the tier. There is no disprove pass. A Must finding raises the PR to tier A once; a tier-A review is not raised again.'],
   // the recipe: a stack the broker starts for a waiting run (R49)
   ['W54', F.RECIPE, 'pool', 'The broker starts a stack with `SAEN_LEASE` set: the lease of the run that takes it, and the lease of the waiting run when it starts a stack ahead of one.'],
   // the reference: the repo id, the group rule (R48), the status ping (F15), the 1.8.0 scripts
   ['W55', F.REFERENCE, 'after', '- Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman\'s adoption step, once per computer, after `watchman.enabled` is set), `node .saen/stack-doctor.mjs`, `node .saen/review-tier.mjs --base <ref>`, `node .saen/story-ready.mjs`, `node .saen/size-check.mjs`, `node .saen/kit-feedback.mjs` and `node .saen/watch-agent.mjs`. Each setting is a row in `docs/workflow/settings.md`.'],
   ['W56', F.REFERENCE, 'after', '- Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the command guard, the session guard, and the `SubagentStop` and `SessionEnd` entries that run `node .saen/agent-runs.mjs`. The repo\'s committed `.claude/settings.json` is the place for them; `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user\'s `~/.claude/settings.json`.'],
 ]
+// R57 M6: one final-review set-up in every doc: tier A, Fable with a security lens over the risky files, Opus over the
+// rest, every changed line read once; tiers B and C as review-tier.mjs says.
+PINS.push(
+  ['W57', F.FINISH, 'gate', 'On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.'],
+  ['W58', F.FINISH, 'gate', 'That review is one fresh agent, on **Opus**, or on **Fable** for a High finding or a file the Fable find agent read.'],
+  ['W59', F.WORKFLOW, 'risk', 'the final review its review tier sets (on tier A, every changed line read once);'],
+  ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage and the fix-diff review run on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],
+  ['W61', F.RULES, 'quality', 'Every line of code you write will be read at the epic\'s PR by the review its tier sets (on tier A the final review reads every changed line, on tier B one narrow review reads the paths `review-tier.mjs` lists, on tier C the READY check only),'],
+)
+/** R57 M6: the set-ups the tier rule replaced, which no kit Markdown may state any more. */
+const OLD_REVIEW = ['each a fresh **Fable** agent', 'two fresh **Fable** agents', 'That review is one fresh **Fable** agent', 'the final review of every changed line', 'A is the final review on the strongest model', 'in place of the **Fable** final review']
 const IN_REFERENCE = new Set(['W55', 'W56'])
 
 /** The settings rows of kit 1.8.0 (DW-3): the key, then what its row holds (defaults as the epic's BATCHES.md fixes them). */
@@ -201,6 +213,9 @@ const ROWS8 = {
   kitFeedback: ['`off` (when missing', '`draft-only`', '`form`'],
   watchman: ['`enabled` (`true` or `false`; `false` when missing)', '`everyMin` (1 to 1440; 10 when missing', '`fix` (`kit-owned` when missing, `off` or `all`'],
   tokenWeights: ['`{}` when missing', '`weights not set`', '`{ "in", "out", "cacheRead", "cacheWrite" }`'],
+  // review follow-up (1.7.0 gap): two keys the skills read that had no row
+  'commands.sqlCheck': ['`sl-pr-review`', 'the base branch\'s settings', '`sl-sync-it`', '`SQL Guard: N/A`'],
+  'commands.docCurrency': ['`sl-verify-story`', '`SAEN_BASE`', '`sl-sync-it`', '`arch-doc currency: skipped`'],
 }
 /** The rows the 1.8.0 words change (the reserve cap, the repo id, the group rule), each with a text its row must hold. */
 const CHANGED_ROWS = {
@@ -278,6 +293,7 @@ const OLD = [
   'and the last message to the owner is more than 10 minutes old',
   'without one, side by side when the load per CPU is under',
   'check a silent agent once at 40 minutes',
+  ...OLD_REVIEW,
 ]
 
 // ── the checks, each a function of the texts it reads ──────────────────────────────────────────────────────────────

@@ -44,6 +44,7 @@
         ".saen/broker.mjs",
         ".saen/broker-caps.mjs",
         ".saen/story-scope.mjs",
+        ".saen/story-scope-split.mjs",
         ".saen/broker-names.mjs",
         ".saen/broker-watch.mjs",
         ".saen/broker-idle.mjs",

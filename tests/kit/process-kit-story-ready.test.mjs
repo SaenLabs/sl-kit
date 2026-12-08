@@ -79,6 +79,44 @@ const FILES = { 'src/a.mjs': 'export {}\n', 'docs/e.md': 'evidence\n', 'tests/t.
 
 // ── DW-1: ready ──────────────────────────────────────────────────────────────
 
+describe('R57 M3: a final-gate item is skipped at READY', () => {
+  const TEMPLATE = join(REPO, 'kit', 'core', 'docs', 'epics', '_story-template.md')
+
+  it('an unticked `**Final gate:**` item is no finding; it is named on its own line and not counted', () => {
+    const made = lab(FILES)
+    const r = ready(made, [
+      '- [x] **DW-1** a thing',
+      '      - → `docs/e.md`',
+      "- [ ] **Final gate:** The epic's lean checks pass on the integration branch",
+    ])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.lines).toEqual(["story-ready: final gate, not checked at READY: The epic's lean checks pass on the integration branch", 'story-ready: ready (1 items)'])
+  })
+
+  it('every other unticked item is still a finding', () => {
+    const made = lab(FILES)
+    const r = ready(made, ['- [ ] **DW-1** a thing', '- [ ] Final gate: not bold, so not marked'])
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['story-ready: unticked: DW-1', 'story-ready: unticked: Final gate: not bold, so not marked'])
+  })
+
+  it("the kit's story template, every other box ticked with evidence, is ready", () => {
+    const made = lab(FILES)
+    const text = readFileSync(TEMPLATE, 'utf8')
+    const done = text.slice(text.indexOf('## Done When'), text.indexOf('\n## ', text.indexOf('## Done When') + 1))
+    const lines = done.split('\n').slice(1)
+    const ticked = []
+    for (const line of lines) {
+      if (/^- \[ \]/.test(line) && !line.includes('**Final gate:**')) ticked.push(line.replace('- [ ]', '- [x]'), '      - → `docs/e.md`')
+      else ticked.push(line)
+    }
+    const r = ready(made, ticked)
+    expect(r.status, r.stdout).toBe(0)
+    expect(r.lines.filter((l) => l.startsWith('story-ready: final gate'))).toHaveLength(1)
+  })
+})
+
+
 describe('story-ready: a story that is ready', () => {
   it('DW-1: every box ticked, each with an evidence line whose paths exist, prints ready with the count and exits 0', () => {
     const made = lab(FILES)
