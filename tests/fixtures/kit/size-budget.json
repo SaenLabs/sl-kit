@@ -229,7 +229,8 @@
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
-      { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
+      { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
+      { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" }
     ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
