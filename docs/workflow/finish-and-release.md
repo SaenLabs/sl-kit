@@ -62,8 +62,10 @@ before the one PR:
    the files it changed once, through the broker, before its merge. Every other story still runs only the compile
    check.
 9. **The final run's temp folder is on the real disk.** When the system temp folder is tmpfs, `full-check.mjs` gives
-   the check `TMPDIR=~/.saen-kit/tmp/<run id>` and removes that folder after the run. A heavy run started by hand on
-   such a computer sets `TMPDIR` to a folder on disk itself.
+   the check `TMPDIR=$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`) and removes
+   that folder after the run. A heavy run started by hand on such a computer sets `TMPDIR` to a folder on disk
+   itself, such as `~/.cache/saen-kit/tmp/<name>`. Never a folder inside `~/.saen-kit`, the kit's state folder:
+   the run ledger refuses temp paths there, and its tests fail.
 10. **One pack and one vendor, at the end.** The release package is packed once and vendored into each adopting
     repo once, after the final full run and the fix pass. A later re-pack only after a fix to a packed file.
 

@@ -81,25 +81,28 @@
 // worktree's top folder. Nothing here deletes a run.
 //
 // THE TEMP FOLDER. When the temp folder the check would get ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory, so a
-// big suite can fill it or slow down), the check gets TMPDIR=tmp/<run id> in the state folder (~/.saen-kit/tmp/<run
-// id> by default; 0700), made just before `started` is saved, which records it as `tmp`. Only when the state folder
-// is known to be on disk; else the check keeps its temp folder and `started` says why in `tmpKept`. The runner
+// big suite can fill it or slow down), the check gets TMPDIR=saen-kit/tmp/<run id> in the user's cache folder
+// ($XDG_CACHE_HOME when it is a full path, else $HOME/.cache, else the user record's home/.cache; 0700), made just
+// before `started` is saved, which records it as `tmp`. Never in the kit's state folder: run-ledger.mjs refuses temp
+// paths inside it, so a suite run with TMPDIR there fails. Only when the cache folder is known to be on disk and is
+// not inside the state folder; else the check keeps its temp folder and `started` says why in `tmpKept`. The runner
 // removes that folder once the group is stopped, before the result is saved; a folder it cannot remove is named in
 // the result's why. parallel-suite.mjs's groups and its private folder follow TMPDIR, so they move with it.
 //
 // The runner calls saveOnce, which reads the umask; node's manual says that sets it to 0 for a moment. So this
 // script uses only node's sync file functions, and starts nothing while one runs (run-ledger.mjs, checkUmask).
 //
-// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide, outerEnded and diskTemp, for its
-// tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that could still be going
-// ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the time in ms its runner saved
-// (`started`, else its record), or null. It throws when the state folder or a list of runs cannot be read.
+// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide, outerEnded, diskTemp, cacheFolder
+// and insideFolder, for its tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that
+// could still be going ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the
+// time in ms its runner saved (`started`, else its record), or null. It throws when the state folder or a list of
+// runs cannot be read.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, statfsSync, writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { devNull } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { progressFile } from './broker-log.mjs'
@@ -662,16 +665,44 @@ async function finalLease(runId, bytes, abort, onWait, settings, names, system) 
   return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
 }
 
+/** The user's cache folder (THE TEMP FOLDER, top of this file), or null when no full path is known. */
+export function cacheFolder(env, system) {
+  if (isText(env.XDG_CACHE_HOME) && isAbsolute(env.XDG_CACHE_HOME)) return resolve(env.XDG_CACHE_HOME)
+  const home = isText(env.HOME) && isAbsolute(env.HOME) ? env.HOME : attemptOr(() => system.home(), null)
+  return isText(home) && isAbsolute(home) ? resolve(home, '.cache') : null
+}
+
+/** A path with its nearest folder that is there resolved through links, so `inside` compares real places. */
+function realPlace(path) {
+  let there = resolve(path)
+  const rest = []
+  while (!existsSync(there) && dirname(there) !== there) {
+    rest.unshift(basename(there))
+    there = dirname(there)
+  }
+  return { there, real: join(attemptOr(() => realpathSync(there), there), ...rest) }
+}
+
+/** Whether `path` is `folder` or inside it, as real places. */
+export function insideFolder(path, folder) {
+  const [p, f] = [realPlace(path).real, realPlace(folder).real]
+  return p === f || p.startsWith(f.endsWith('/') ? f : `${f}/`)
+}
+
 /**
- * THE TEMP FOLDER (top of this file): { path } when the check's temp folder moves to the state folder, { kept: why }
+ * THE TEMP FOLDER (top of this file): { path } when the check's temp folder moves to the cache folder, { kept: why }
  * when it is in memory and cannot move, or {} when it is not in memory. `env` is the check's environment.
  */
 export function diskTemp(state, runId, env, system) {
   const given = env.TMPDIR || '/tmp'
   if (system.inMemory(given) !== true) return {}
-  if (system.inMemory(state.path) !== false) return { kept: 'the state folder is not known to be on disk' }
-  const parent = join(state.path, 'tmp')
+  const cache = cacheFolder(env, system)
+  if (cache === null) return { kept: 'the cache folder is not known (no XDG_CACHE_HOME or HOME)' }
+  const parent = join(cache, 'saen-kit', 'tmp')
+  if (insideFolder(parent, state.path)) return { kept: `${parent} is inside the kit's state folder` }
+  if (system.inMemory(realPlace(parent).there) !== false) return { kept: 'the cache folder is not known to be on disk' }
   try {
+    mkdirSync(dirname(parent), { recursive: true, mode: 0o700 })
     try {
       mkdirSync(parent, { mode: 0o700 })
     } catch (error) {
@@ -680,6 +711,7 @@ export function diskTemp(state, runId, env, system) {
     const stat = lstatSync(parent)
     const own = stat.isDirectory() && stat.uid === state.uid && (stat.mode & 0o077) === 0
     if (!own) return { kept: `${parent} is not this user's own folder` }
+    if (insideFolder(parent, state.path)) return { kept: `${parent} is inside the kit's state folder` }
     const path = join(parent, runId)
     mkdirSync(path, { mode: 0o700 })
     return { path }

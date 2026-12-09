@@ -77,9 +77,11 @@ Checks run at the end:
   scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the router, the store,
   the app shell) runs its own tests once before it is merged; the final run's temp folder is on the real disk; one
   pack and one vendor at the end, and a later re-pack only after a fix to a packed file.
-- `full-check.mjs`: when the system temp folder is tmpfs or ramfs, the check gets `TMPDIR=~/.saen-kit/tmp/<run id>`
-  (in the state folder, 0700), recorded as `tmp` in `started`, and the folder is removed after the run. When the
-  state folder is not known to be on disk, the temp folder is kept and `started` says why (`tmpKept`).
+- `full-check.mjs`: when the system temp folder is tmpfs or ramfs, the check gets
+  `TMPDIR=$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`; 0700), recorded as `tmp`
+  in `started`, and the folder is removed after the run. It is never inside the kit's state folder (`~/.saen-kit`),
+  whose temp-path checks would fail the run's tests. When the cache folder is not known to be on disk, or is inside
+  the state folder, the temp folder is kept and `started` says why (`tmpKept`).
 - What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): the fail-before run is a gate (a
   new test that passes on the base commit is fixed or replaced, never accepted); the full run is from a clean build; a
   fix that touches a shared file re-runs the full suite; the security review and the final review are unchanged, and

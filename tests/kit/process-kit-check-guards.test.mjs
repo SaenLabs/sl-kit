@@ -65,7 +65,7 @@ const GUARDS = [
   {
     id: 'DW-2 temp folder text',
     files: [F.FINISH, F.FAST],
-    lines: ["The final run's temp folder is on the real disk", '~/.saen-kit/tmp/<run id>'],
+    lines: ["The final run's temp folder is on the real disk", '~/.cache/saen-kit/tmp/<run id>', 'never'],
   },
 ]
 
@@ -131,12 +131,18 @@ describe('the four check guards are in their files (DW-1 to DW-4)', () => {
 describe('the code and the changelog say the same (DW-2, DW-5)', () => {
   it('full-check.mjs names the temp folder it gives the check, and the changelog names it under ## 1.8.1', () => {
     const code = joined(read(F.FULL_CHECK))
-    expect(code).toContain('the check gets TMPDIR=tmp/<run id> in the state folder (~/.saen-kit/tmp/<run id>')
-    expect(code).toContain("join(state.path, 'tmp')")
+    expect(code).toContain("the check gets TMPDIR=saen-kit/tmp/<run id> in the user's cache folder")
+    expect(code).toContain("join(cache, 'saen-kit', 'tmp')")
     const log = read(F.CHANGELOG)
     const release = log.slice(log.indexOf('## 1.8.1'), log.indexOf('## 1.8.0'))
-    expect(joined(release)).toContain('the check gets `TMPDIR=~/.saen-kit/tmp/<run id>`')
+    expect(joined(release)).toContain('`TMPDIR=$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`')
     expect(joined(release)).toContain('Four check guards')
+  })
+
+  it('R18: no guard text, the code or the changelog puts TMPDIR in the state folder (~/.saen-kit/tmp)', () => {
+    for (const file of [F.FINISH, F.FAST, F.FULL_CHECK, F.CHANGELOG]) {
+      expect(joined(read(file)), name(file)).not.toMatch(/\.saen-kit\/tmp|TMPDIR=tmp\/|join\(state\.path, 'tmp'\)/)
+    }
   })
 
   it('no line of the guard texts is over 120 characters', () => {

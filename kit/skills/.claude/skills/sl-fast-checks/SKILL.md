@@ -40,8 +40,10 @@ write the numbers down so the next run can be compared.
 - **A timing failure is compared with the last release before it is called load:** the same command at the previous
   release tag, three runs, their median beside the failure. "Flaky" without that comparison is not accepted.
 - **The final run's temp folder is on the real disk:** on a computer whose temp folder is tmpfs, `full-check.mjs`
-  sets `TMPDIR` to `~/.saen-kit/tmp/<run id>` and removes it after the run; set `TMPDIR` to a folder on disk for a
-  heavy run started by hand.
+  sets `TMPDIR` to `$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`) and removes it
+  after the run; set `TMPDIR` to a folder on disk for a heavy run started by hand, such as
+  `~/.cache/saen-kit/tmp/<name>`, never one inside `~/.saen-kit` (the kit's state folder; the run ledger refuses
+  temp paths there).
 - **Runs side by side.** A lock or a turn is only for a shared service a check writes to, such as one local test
   database. Checks that don't touch it run in parallel, each on its own port block (see 2). Each heavy run starts as
   `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, which holds it in line until its minimum

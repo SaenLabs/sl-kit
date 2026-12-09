@@ -2167,55 +2167,98 @@ describe('names, N5 and progress (story 106.7)', () => {
   }, 60_000)
 })
 
-describe('the temp folder on disk (story 107.8 DW-2)', () => {
-  it('[real] a temp folder on tmpfs: TMPDIR is <state>/tmp/<run id>, made before, removed after', async () => {
+describe('the temp folder on disk (story 107.8 DW-2; ruling R18: the cache folder, never the state folder)', () => {
+  // with no XDG_CACHE_HOME, the cache folder is $HOME/.cache; HOME is this file's own temp folder
+  const CACHE_TMP = join(HOME, '.cache', 'saen-kit', 'tmp')
+
+  it('[real] a temp folder on tmpfs: TMPDIR is <cache>/saen-kit/tmp/<run id>, made before, removed after', async () => {
     const lab = labWith({ life: 200 }, {}, { inMemory: [ENV.TMPDIR] })
     const { started, waited } = startAndWait(lab)
     expect(word(waited)).toBe('passed')
     const id = runIdOf(started)
-    const moved = join(lab.state, 'tmp', id)
+    const moved = join(CACHE_TMP, id)
     const [report] = lab.reports()
     expect(report.tmpdir).toBe(moved)
     expect(report.tmpReady, 'the folder is there while the check runs').toBe(true)
     expect(existsSync(moved), 'the folder is removed after the run').toBe(false)
     expect(lab.one().files.started.tmp).toBe(moved)
+    expect(existsSync(join(lab.state, 'tmp')), 'nothing is made in the state folder').toBe(false)
   }, 60_000)
 
   it('[real] a temp folder on disk: TMPDIR is left as it was, and nothing is made', async () => {
     const lab = labWith({ life: 200 }, {}, { inMemory: [] })
-    const { waited } = startAndWait(lab)
+    const { started, waited } = startAndWait(lab)
     expect(word(waited)).toBe('passed')
     const [report] = lab.reports()
     expect(report.tmpdir).toBe(ENV.TMPDIR)
     expect(existsSync(join(lab.state, 'tmp'))).toBe(false)
+    expect(existsSync(join(CACHE_TMP, runIdOf(started)))).toBe(false)
     expect(lab.one().files.started.tmp).toBeUndefined()
   }, 60_000)
 
-  it('[real] the state folder on tmpfs too: TMPDIR is kept, and `started` says why', async () => {
+  it('[real] the cache folder on tmpfs too: TMPDIR is kept, and `started` says why', async () => {
     const lab = new Lab({}, null, {})
     lab.settings({}, lab.check({ life: 200 }))
-    lab.config({ inMemory: [ENV.TMPDIR, lab.state] })
+    const cachePlaces = [HOME, join(HOME, '.cache'), join(HOME, '.cache', 'saen-kit'), CACHE_TMP]
+    lab.config({ inMemory: [ENV.TMPDIR, ...cachePlaces] })
     const { waited } = startAndWait(lab)
     expect(word(waited)).toBe('passed')
     expect(lab.reports()[0].tmpdir).toBe(ENV.TMPDIR)
-    expect(lab.one().files.started.tmpKept).toBe('the state folder is not known to be on disk')
+    expect(lab.one().files.started.tmpKept).toBe('the cache folder is not known to be on disk')
   }, 60_000)
 
-  it('[fixture] diskTemp: no TMPDIR means /tmp; a parent folder not this user\'s own keeps the temp folder', () => {
-    const dir = temp()
-    const state = { path: dir, uid: nodeProcess.getuid() }
+  it('[fixture] diskTemp: no TMPDIR means /tmp; XDG_CACHE_HOME, else HOME/.cache; a parent not this user\'s own keeps it', () => {
+    const [home, stateDir] = [temp(), temp()]
+    const state = { path: stateDir, uid: nodeProcess.getuid() }
     const asked = []
     const system = { inMemory: (path) => (asked.push(path), path === '/tmp') }
-    const moved = api.diskTemp(state, 'run-a', {}, system)
+    const moved = api.diskTemp(state, 'run-a', { HOME: home }, system)
     expect(asked[0]).toBe('/tmp')
-    expect(moved).toEqual({ path: join(dir, 'tmp', 'run-a') })
+    const parent = join(home, '.cache', 'saen-kit', 'tmp')
+    expect(moved).toEqual({ path: join(parent, 'run-a') })
     expect(statSync(moved.path).mode & 0o777).toBe(0o700)
-    expect(api.diskTemp(state, 'run-b', { TMPDIR: '/disk' }, system)).toEqual({})
+    expect(api.diskTemp(state, 'run-b', { HOME: home, TMPDIR: '/disk' }, system)).toEqual({})
+    const xdg = join(temp(), 'cache')
+    expect(api.diskTemp(state, 'run-x', { HOME: home, XDG_CACHE_HOME: xdg }, system)).toEqual({ path: join(xdg, 'saen-kit', 'tmp', 'run-x') })
+    const relative = api.diskTemp(state, 'run-r', { HOME: home, XDG_CACHE_HOME: 'cache' }, system)
+    expect(relative, 'an XDG_CACHE_HOME that is not a full path is ignored').toEqual({ path: join(parent, 'run-r') })
     const unknown = { inMemory: (path) => (path === '/tmp' ? true : null) }
-    expect(api.diskTemp(state, 'run-c', {}, unknown)).toEqual({ kept: 'the state folder is not known to be on disk' })
-    chmodSync(join(dir, 'tmp'), 0o755)
-    const loose = { kept: `${join(dir, 'tmp')} is not this user's own folder` }
-    expect(api.diskTemp(state, 'run-d', {}, system)).toEqual(loose)
-    expect(existsSync(join(dir, 'tmp', 'run-d'))).toBe(false)
+    expect(api.diskTemp(state, 'run-c', { HOME: home }, unknown)).toEqual({ kept: 'the cache folder is not known to be on disk' })
+    expect(api.diskTemp(state, 'run-n', {}, system)).toEqual({ kept: 'the cache folder is not known (no XDG_CACHE_HOME or HOME)' })
+    chmodSync(parent, 0o755)
+    const loose = { kept: `${parent} is not this user's own folder` }
+    expect(api.diskTemp(state, 'run-d', { HOME: home }, system)).toEqual(loose)
+    expect(existsSync(join(parent, 'run-d'))).toBe(false)
+    expect(existsSync(join(stateDir, 'tmp')), 'nothing is made in the state folder').toBe(false)
+  })
+
+  it('[fixture] R18: the chosen folder is never inside the kit\'s state folder, also through a link', () => {
+    const home = temp()
+    const stateDir = join(home, '.saen-kit')
+    mkdirSync(stateDir, { mode: 0o700 })
+    const state = { path: stateDir, uid: nodeProcess.getuid() }
+    const system = { inMemory: (path) => path === '/tmp' }
+    const link = join(temp(), 'cache-link')
+    symlinkSync(stateDir, link)
+    const envs = [
+      { HOME: home },
+      { HOME: stateDir },
+      { HOME: home, XDG_CACHE_HOME: stateDir },
+      { HOME: home, XDG_CACHE_HOME: join(stateDir, 'cache') },
+      { HOME: home, XDG_CACHE_HOME: link },
+      { HOME: home, XDG_CACHE_HOME: `${stateDir}/` },
+    ]
+    envs.forEach((env, n) => {
+      const got = api.diskTemp(state, `run-${n}`, env, system)
+      if (got.path !== undefined) {
+        expect(api.insideFolder(got.path, stateDir), JSON.stringify(env)).toBe(false)
+        expect(got.path.startsWith(`${stateDir}/`), JSON.stringify(env)).toBe(false)
+      } else expect(got.kept, JSON.stringify(env)).toMatch(/is inside the kit's state folder$/)
+    })
+    // the first env (HOME's own .cache) moved the folder: the cache folder, outside the state folder
+    expect(api.diskTemp(state, 'run-z', { HOME: home }, system)).toEqual({ path: join(home, '.cache', 'saen-kit', 'tmp', 'run-z') })
+    expect(readdirSync(stateDir), 'nothing is made in the state folder').toEqual([])
+    expect(api.insideFolder(join(home, '.cache'), stateDir)).toBe(false)
+    expect(api.insideFolder(`${stateDir}-other`, stateDir), 'a sibling with the same start is not inside').toBe(false)
   })
 })
