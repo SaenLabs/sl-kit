@@ -165,10 +165,10 @@ that session's log (`node .saen/approvals.mjs check <epic folder>`), and a recor
 missing. `node .saen/story-ready.mjs` prints the same verdict. Where the repo takes the `guard` layer, the guard also
 refuses, until all the records the epic needs hold, a story worktree or branch, a builder's start, and a code commit on
 a story branch or the epic's integration branch (`docs/reference.md`, "The approvals gate"); without it nothing blocks.
-An epic that started before the gate's start date is exempt. The start date is `approvals.since`, else the kit lock's
-`approvalsSince`, which the first sync at kit 1.8.1 writes: a repo that sets no `approvals.since` is gated from that
-day. A bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`). When one of its stories has screens, it
-needs `UI approved` too.
+Only the epics in the kit lock's `approvalsExempt` are exempt: the epic folders that existed at the repo's first sync
+at kit 1.8.1, which that sync writes into the lock; no date exempts an epic. The gate is on once that lock is on the
+default branch, or from `approvals.since` when a repo sets it. A bug-fix epic needs `Plan approved` only
+(`docs/workflow/bug-path.md`). When one of its stories has screens, it needs `UI approved` too.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.

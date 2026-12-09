@@ -606,8 +606,9 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
   const STORY = ['# Story 9.1: a story', '', '## Screens and flow', '', 'No UI', '', '## Done When', '', '- [x] **DW-1** a thing', '      - → `docs/e.md`', ''].join('\n')
   const README = ['# Epic 9', '', '## Approvals', '', '- **Plan approved**: 2026-12-08, the owner: "approve the nine plan; ready to implement"', '- **UI approved**: not needed: no screens', '- **Ready to implement**: 2026-12-08, the owner: "approve the nine plan; ready to implement"', ''].join('\n')
   /** A repo whose epic 9 folder and settings are committed on main, the epic's first commit on `date`. */
-  function epicLab(readme, settings = { approvals: { since: '2026-12-01' } }, date = '2026-12-05T12:00:00Z') {
-    const made = lab({ ...FILES, '.saen/process.json': JSON.stringify(settings), 'docs/epics/9-nine/README.md': readme, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md': STORY })
+  function epicLab(readme, settings = { approvals: { since: '2026-12-01' } }, date = '2026-12-05T12:00:00Z', exempt) {
+    const lock = exempt ? { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) } : {}
+    const made = lab({ ...FILES, ...lock, '.saen/process.json': JSON.stringify(settings), 'docs/epics/9-nine/README.md': readme, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md': STORY })
     const amend = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '--no-edit', '--date', date]
     const r = spawnSync('git', amend, { cwd: made.repo, encoding: 'utf8', env: { ...ENV, GIT_CONFIG_NOSYSTEM: '1', GIT_COMMITTER_DATE: date } })
     if (r.status !== 0) throw new Error(r.stderr)
@@ -669,7 +670,9 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     expect(r.lines[1]).toBe(`approvals: Plan approved: words not found in an owner message of session ${S1}`)
   })
   it('exempt, or off: exit 0; off prints nothing more', () => {
-    expect(run(epicLab('# Epic 9\n', undefined, '2026-11-01T12:00:00Z'))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, 'approvals: exempt 2026-11-01'] })
+    // R17 (review C M3): the kit lock's approvalsExempt exempts the epic, not its date
+    const why = "approvals: exempt (the kit lock's approvalsExempt lists it)"
+    expect(run(epicLab('# Epic 9\n', {}, undefined, ['9-nine']))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, why] })
     expect(run(epicLab('# Epic 9\n', {}))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
   })
 })

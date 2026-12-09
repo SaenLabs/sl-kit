@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
-import { LOCK_PATH, isLockDate, localDate, lockEntry, readLock } from './lock.mjs'
+import { LOCK_PATH, isExemptList, lockEntry, readLock } from './lock.mjs'
 import { lockHash } from './hash.mjs'
 import { compareSemver, hasLayer, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
 import { loadProcessConfig } from './config.mjs'
@@ -133,28 +133,27 @@ export function versionMismatchLine(lockVersion, kitVersion) {
 }
 
 /**
- * L8: the problem line when the lock's `approvalsSince` is later than the first sync that recorded it: later than today
- * (UTC), than the UTC day of the first commit whose lock holds the field, or than the date that commit holds. The gate
- * is on from that date, so a date moved forward by hand would let epics begun before it pass ungated. Only this CLI
- * check reads git for it; the dependency-free script does not. Null when it is not later, or the lock has none.
+ * R17 (M3): the problem line when the lock's `approvalsExempt` lists an epic folder that the first commit holding the
+ * field did not: only the epics there at the first 1.8.1 sync are exempt from the approvals gate, so a name added by
+ * hand would let an epic pass ungated. Only this CLI check reads git for it; the dependency-free script does not.
+ * Null when nothing was added, the lock has no list, or no commit holds one yet.
  */
-export function approvalsSinceLine(root, since, today = localDate()) {
-  if (!isLockDate(since)) return null
+export function approvalsExemptLine(root, exempt) {
+  if (!isExemptList(exempt)) return null
   const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
-  let limit = today
-  const log = git(['log', '--reverse', '--format=%H %ct', '-S', '"approvalsSince"', '--', LOCK_PATH])
-  const first = log.status === 0 ? /^([0-9a-f]{40,64}) (\d+)$/m.exec(log.stdout) : null
-  if (first) {
-    let was = null
-    try {
-      was = JSON.parse(git(['show', `${first[1]}:./${LOCK_PATH}`]).stdout).approvalsSince
-    } catch {
-      // not JSON then: the commit's day alone
-    }
-    for (const day of [new Date(Number(first[2]) * 1000).toISOString().slice(0, 10), was]) if (isLockDate(day) && day < limit) limit = day
+  const log = git(['log', '--reverse', '--format=%H', '-S', '"approvalsExempt"', '--', LOCK_PATH])
+  const first = log.status === 0 ? /^[0-9a-f]{40,64}$/m.exec(log.stdout) : null
+  if (!first) return null
+  let was = null
+  try {
+    was = JSON.parse(git(['show', `${first[0]}:./${LOCK_PATH}`]).stdout).approvalsExempt
+  } catch {
+    // not JSON then: nothing to compare with
   }
-  if (since <= limit) return null
-  return `approvalsSince moved forward: ${LOCK_PATH} says ${since}, later than ${limit}, when the first sync recorded it (or today); restore it from git`
+  if (!isExemptList(was)) return null
+  const added = exempt.filter((n) => !was.includes(n))
+  if (added.length === 0) return null
+  return `approvalsExempt grew: ${LOCK_PATH} lists ${added.join(', ')}, which the first sync at kit 1.8.1 did not record; restore it from git`
 }
 
 const sameSet = (a, b) => {
@@ -180,8 +179,8 @@ export function checkRepo(root, kit, kitWhy = '', opts = {}) {
 
   let checked = 0
   const matched = new Set()
-  const moved = lock ? approvalsSinceLine(root, lock.approvalsSince) : null
-  if (moved) problems.push({ kind: 'date', subject: 'approvalsSince', line: moved })
+  const grew = lock ? approvalsExemptLine(root, lock.approvalsExempt) : null
+  if (grew) problems.push({ kind: 'exempt', subject: 'approvalsExempt', line: grew })
   if (lock) {
     if (config.layers && !sameSet(lock.layers, config.layers)) {
       problems.push({

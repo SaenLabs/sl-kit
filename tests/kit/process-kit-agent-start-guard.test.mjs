@@ -74,13 +74,15 @@ const R1 = ['# Epic 12', '', '## Approvals', '', record('Plan approved', ONE, ` 
 const OPEN = '# Epic 12\n\n## Approvals\n\n'
 
 /** A repo whose `main` holds the kit, the settings and epic 12; `readme` is the work tree's README. */
-function lab({ readme = OPEN, since = '2026-12-01', brief = true, batches = '## Batch 1\n\n## Batch 2\n', stories = { 'STORY-12.1-a.md': story('12.1: a') }, date = '2026-12-05T12:00:00Z', core = true } = {}) {
+function lab({ readme = OPEN, since = '2026-12-01', brief = true, batches = '## Batch 1\n\n## Batch 2\n', stories = { 'STORY-12.1-a.md': story('12.1: a') }, date = '2026-12-05T12:00:00Z', core = true, exempt } = {}) {
   const base = temp()
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
   for (const name of ['agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
+  // R17 (M3): `exempt` is the kit lock's approvalsExempt, committed with the kit
+  if (exempt) put(root, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}) })
   git(root, ['add', '-A'])
   git(root, ['commit', '-q', '-m', 'kit'], { GIT_COMMITTER_DATE: '2026-11-01T12:00:00Z', GIT_AUTHOR_DATE: '2026-11-01T12:00:00Z' })
@@ -181,9 +183,9 @@ describe('DW-5: the starts the contract names are refused for an epic not approv
     expect([r.status, r.out]).toEqual([2, PAYLOAD])
     expect(r.ms).toBeGreaterThanOrEqual(4900)
   }, 30_000)
-  it('the gate off, approvals.mjs absent, an epic started before the date, or the bug lane: every start passes', async () => {
+  it('the gate off, approvals.mjs absent, an epic the kit lock lists in approvalsExempt, or the bug lane: every start passes', async () => {
     const all = (repo) => ({ ...starts(repo), none: { subagent_type: 'sl-builder', description: 'x', prompt: 'Build STORY-12.1.' } })
-    for (const repo of [lab({ since: null }), lab({ core: false }), lab({ since: '2026-12-06' })]) expect(await results(repo, all(repo))).toEqual(want(all(repo), 0, ''))
+    for (const repo of [lab({ since: null }), lab({ core: false }), lab({ since: null, exempt: [FOLDER] })]) expect(await results(repo, all(repo))).toEqual(want(all(repo), 0, ''))
     const readme = ['## Approvals', record('Plan approved', ONE), ''].join('\n')
     const bug = lab({ readme, brief: false, batches: '## Batch 1\n', stories: { 'STORY-12.1-a.md': story('12.1: fix the login bug') } })
     expect(await results(bug, starts(bug), { transcript: approvedLog(bug) })).toEqual(want(starts(bug), 0, ''))

@@ -225,7 +225,7 @@ const LINES_17 = [
   ...BROKER_DEFAULT_LINES,
 ]
 /** The line of the approvals keys of 1.8.1 when none is set: printed last (story 107.1, DW-6). */
-const APPROVALS_DEFAULT_LINE = "approvals: from the kit lock's date, off when it has none (approvals.since not set); story branches story/{story}-*"
+const APPROVALS_DEFAULT_LINE = 'approvals: on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set); story branches story/{story}-*'
 const DEFAULT_LINES = [...LINES_17, ...KIT18_DEFAULT_LINES, APPROVALS_DEFAULT_LINE]
 /** The settings of 1.7.0 when none is set: no 1.8.0 value in it, and every value of it still as it was. */
 const DEFAULTS_17 = {

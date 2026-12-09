@@ -15,13 +15,15 @@
 //            `cd` before it cannot be read; xargs: run by xargs), dates (GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= in the
 //            text), gitEnv (GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text), unreadable (the text could not
 //            be read, or runs git where it can't be followed), keys (tmux send-keys or screen -X stuff: R7), anyOrder
-//            (a function or a loop: M2), logs: [{ program, values, writes }] (the commands that name the logs' folder).
+//            (a function or a loop: M2), logs: [{ writes, paths }] (each command's write into the logs' folder, and the
+//            paths it writes that a link may turn into a log's: R17, M1), big (a text over 64 KiB, not read: M2).
 //   agent    toolInput: the Agent or Task tool's input.
 // The verdict is {} (nothing to refuse), { key } (a fixed reason of the guard), { line } (a fixed line), { refusals:
 // [{ lines, pattern, override }] } (each epic not approved: 107.1's lines; the caller takes a logged override), or
 // { failed: true }.
 //
-// GATE POINTS, with the gate on (approvals.since, else the kit lock's date) in the repo the git command runs in:
+// GATE POINTS, with the gate on (the kit lock's approvalsExempt, or approvals.since) in the repo the git command runs
+// in:
 //   (a) a story branch or story worktree made: `git worktree add` (-b, -B, --orphan, the commit-ish, the path),
 //       `git branch <name>` (also -c, -C, -m, -M: the new name), `git switch -c|-C|--create|--force-create|--orphan`,
 //       `git checkout -b|-B|--orphan`; short flags in a group and long ones by a unique prefix (M3);
@@ -38,8 +40,8 @@
 //   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
 //       no default ref while the work tree's lock or settings hold a date is a settings error (the internal line).
 // The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`. The fixed refusals
-// (dates, logs, keys, an unreadable text) hold when the gate is on there, in any repo a git command acts on, or in the
-// repo whose .saen/ holds this file (L3).
+// (dates, logs, keys, an unreadable text, a text over 64 KiB) hold when the gate is on there, in any repo a git
+// command acts on, or in the repo whose .saen/ holds this file (L3).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -51,7 +53,8 @@ import { classify, globals } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
-/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case). */
+/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case; review C L10: 12.2A is
+ * 12.2a). */
 const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
 /** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
@@ -59,9 +62,6 @@ const KIT_TOP = fileURLToPath(new URL('..', import.meta.url))
 const BUILDER = /(^|:)sl-builder$/i
 const LOCK = '.saen/process-kit.lock.json'
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
-const READ_ONLY = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'jq', 'stat', 'file', 'du', 'diff', 'cmp',
-  'uniq', 'cut', 'tr', 'nl', 'readlink', 'realpath', 'test', '[', 'echo', 'printf', 'cd', 'pwd', 'less', 'more', 'find', 'sort', 'basename', 'dirname'])
-const WRITES_FROM_READ = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint.*|-fls|-o|--output(=.*)?)$/
 
 export const LINES = Object.freeze({
   dates: 'GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.',
@@ -69,6 +69,7 @@ export const LINES = Object.freeze({
   defaultRef: "the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
   keys: "keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
   builder: 'agent-start-guard: a builder start must name its story (STORY-<id>)',
+  big: 'a command over 64 KiB is not read for the approvals check while approvals are on: split it into smaller commands.',
 })
 
 const kitUrl = (name) => new URL(name, import.meta.url)
@@ -98,7 +99,7 @@ function gitIn(top, args, gitEnv, safe) {
   return { ok: r.status === 0 && !r.error, out: r.stdout ? r.stdout.toString('utf8') : '' }
 }
 
-/** The settings of the repo `dir` is in: { top, since, ... }, { error, top } or { noRepo: true }; read once per folder. */
+/** The settings of the repo `dir` is in: { top, on, exempt, ... }, { error, top } or { noRepo: true }; read once per folder. */
 function settingsOf(ctx, dir) {
   if (ctx.settings.has(dir)) return ctx.settings.get(dir)
   let found
@@ -112,7 +113,7 @@ function settingsOf(ctx, dir) {
   ctx.settings.set(dir, found)
   return found
 }
-const isOn = (s) => !s.noRepo && (Boolean(s.error) || s.since !== null)
+const isOn = (s) => !s.noRepo && (Boolean(s.error) || s.on)
 
 function jsonAt(path) {
   try {
@@ -121,7 +122,7 @@ function jsonAt(path) {
     return null
   }
 }
-const dated = (top) => Boolean(jsonAt(resolve(top, LOCK))?.approvalsSince || jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
+const dated = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
 
 /** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
  * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". */
@@ -137,7 +138,7 @@ export function kitListed(dir) {
       // not JSON: not a lock that lists it
     }
   }
-  return locks.some((l) => Boolean(l?.approvalsSince) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
+  return locks.some((l) => Array.isArray(l?.approvalsExempt) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
 }
 
 // ── the gate points ──────────────────────────────────────────────────────────
@@ -242,8 +243,9 @@ function decideCommand(ctx, home) {
   const r = ctx.request
   let on = null
   const homeOn = () => (on ??= anyOn(ctx, home))
+  if (r.big && homeOn()) return { line: `command-guard: ${LINES.big}` }
   if (r.dates && r.gits.length > 0 && homeOn()) return { line: `command-guard: ${LINES.dates}` }
-  if (r.logs.some((cmd) => writesLogs(cmd, r.logs, r.folders)) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
+  if ((r.logs.some((cmd) => cmd.writes) || linkedIn(r.logs.flatMap((cmd) => cmd.paths), r.folders)) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
   if (r.keys && homeOn()) return { line: `command-guard: ${LINES.keys}` }
   if (r.unreadable && homeOn()) return { key: 'unreadable' }
   const refusals = []
@@ -289,8 +291,11 @@ function decideCommand(ctx, home) {
   return { refusals }
 }
 
-/** L1: true when a path, its links followed as far as they exist, is in a logs folder (its memory folders aside). */
-function linkedIn(paths = [], folders = []) {
+/** L1: true when a path, its links followed as far as they exist, is in a logs folder (its memory folders aside). The
+ * roots are found once and each path once (M2). */
+function linkedIn(all = [], folders = []) {
+  const paths = [...new Set(all)]
+  if (paths.length === 0) return false
   const roots = [...new Set(folders.flatMap((f) => [f, realOf(f)]).filter(Boolean))]
   const realUp = (p) => {
     for (let head = p, tail = ''; ; tail = join(basename(head), tail), head = dirname(head)) {
@@ -305,23 +310,13 @@ function linkedIn(paths = [], folders = []) {
   })
 }
 
-/** True when a command that names the logs' folder may write there (any command after a `cd` into it counts too); a
- * path a link turns into a log's names it (L1). */
-function writesLogs(cmd, all, folders) {
-  const after = all.slice(0, all.indexOf(cmd)).some((c) => c.program === 'cd' && c.names)
-  if (!cmd.names && !after && !linkedIn(cmd.paths, folders)) return false
-  if (cmd.writes || !READ_ONLY.has(cmd.program)) return true
-  if (cmd.program === 'uniq' && cmd.values.filter((v) => !v.startsWith('-')).length >= 2) return true // L1: uniq <in> <out>
-  return cmd.values.some((v) => WRITES_FROM_READ.test(v)) && ['find', 'sort'].includes(cmd.program)
-}
-
 // ── the agent start ──────────────────────────────────────────────────────────
 
 /** The stories an Agent or Task start names (Gate points, in BATCHES): [{ story, epic }], or { line }. */
 function startTargets(ctx, s, input) {
   const { A } = ctx
   const texts = [input.prompt, input.description].filter((t) => typeof t === 'string')
-  const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_WORD)].map((m) => m[1])))]
+  const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_WORD)].map((m) => m[1].toLowerCase())))]
   const byName = named.map((story) => ({ story, epic: Number(story.split('.')[0]) }))
   const targets = []
   if (BUILDER.test(typeof input.subagent_type === 'string' ? input.subagent_type : '')) {

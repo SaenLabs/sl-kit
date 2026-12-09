@@ -1,8 +1,8 @@
-import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { lockHash } from './hash.mjs'
 import { compareSemver, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
-import { LOCK_PATH, localDate, lockEntry as lockedHash, lockFiles, serializeLock } from './lock.mjs'
+import { LOCK_PATH, isExemptList, lockEntry as lockedHash, lockFiles, serializeLock } from './lock.mjs'
 import { absPath, entryExact, isRegularFile, pathClash, pruneEmptyParents, renameCaseOnly, symlinkOnPath } from './paths.mjs'
 import { planRetired, spellingBeforeRenames } from './retire.mjs'
 import { safeText } from './text.mjs'
@@ -225,21 +225,30 @@ export function planSync(root, kit, cfg, lock, force) {
     refusals,
     notes: retired.notes,
     writes,
-    lock: { schemaVersion: 1, kitVersion: kit.kitVersion, layers: cfg.layers, files, ...approvalsSince(kit, lock) },
+    lock: { schemaVersion: 1, kitVersion: kit.kitVersion, layers: cfg.layers, files, ...approvalsExempt(root, kit, lock) },
   }
 }
 
-/** The kit version from which the lock records `approvalsSince`. */
-export const APPROVALS_SINCE_KIT = '1.8.1'
+/** The kit version from which the lock records `approvalsExempt`. */
+export const APPROVALS_EXEMPT_KIT = '1.8.1'
 
 /**
- * The lock's `approvalsSince`: kept from the lock when it has one, today's local date on the first sync at kit 1.8.1
- * or later, and none for a kit below 1.8.1 (a forced downgrade drops it) or one that is not a semver version.
+ * The lock's `approvalsExempt` (R17): kept from the lock when it has one; on the first sync at kit 1.8.1 or later, the
+ * epic folders (`docs/epics/<NN>-*`, folders only) in the repo then, sorted; none for a kit below 1.8.1 (a forced
+ * downgrade drops it) or one that is not a semver version.
  */
-function approvalsSince(kit, lock) {
-  const order = compareSemver(kit.kitVersion, APPROVALS_SINCE_KIT)
+function approvalsExempt(root, kit, lock) {
+  const order = compareSemver(kit.kitVersion, APPROVALS_EXEMPT_KIT)
   if (order === null || order < 0) return {}
-  return { approvalsSince: lock?.approvalsSince ?? localDate() }
+  if (lock?.approvalsExempt !== undefined) return { approvalsExempt: lock.approvalsExempt }
+  let found = []
+  try {
+    found = readdirSync(absPath(root, 'docs/epics'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+  } catch {
+    // no epics folder: nothing is exempt
+  }
+  const names = found.filter((n) => isExemptList([n])).sort()
+  return { approvalsExempt: names }
 }
 
 /**

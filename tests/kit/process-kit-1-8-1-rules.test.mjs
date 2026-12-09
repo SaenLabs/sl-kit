@@ -121,7 +121,8 @@ const PINS = [
   ['A11', F.PLAN, 'approvals', 'a record counts only when its words are in a real message of the owner in that session\'s log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words are not found counts as missing.'],
   // review B L1: the gate's start date and the verdict without the guard layer
   ['A11b', F.PLAN, 'approvals', '`node .saen/story-ready.mjs` prints the same verdict. Where the repo takes the `guard` layer, the guard also refuses, until all the records the epic needs hold, a story worktree or branch, a builder\'s start, and a code commit on a story branch or the epic\'s integration branch (`docs/reference.md`, "The approvals gate"); without it nothing blocks.'],
-  ['A11c', F.PLAN, 'approvals', 'The start date is `approvals.since`, else the kit lock\'s `approvalsSince`, which the first sync at kit 1.8.1 writes: a repo that sets no `approvals.since` is gated from that day.'],
+  // R17 (review C M3): only the kit lock's approvalsExempt exempts an epic, no date
+  ['A11c', F.PLAN, 'approvals', 'Only the epics in the kit lock\'s `approvalsExempt` are exempt: the epic folders that existed at the repo\'s first sync at kit 1.8.1, which that sync writes into the lock; no date exempts an epic.'],
   ['A12', F.PLAN, 'gate', 'The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once. The other asks follow in the order of "Approvals" below.'],
   ['A13', F.PLAN, 'brief', 'The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").'],
   ['A14', F.BUILD, 'prepare', 'Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups when a story has screens, and "Ready to implement?" (`docs/workflow/plan.md`, "Approvals"). Where the repo takes the `guard` layer, a story worktree or branch is refused until they do.'],
@@ -151,12 +152,14 @@ const PINS = [
   ['R3', F.REFERENCE, 'refGate', '``` <prefix>: epic <folder> is not approved for building. Show the owner <next>, then record the answer under "## Approvals" in docs/epics/<folder>/README.md (docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged. ```'],
   ['R4', F.REFERENCE, 'refGate', '**The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 200 printable characters, as a leading assignment of the command or in the hook\'s environment (for an agent start, the environment only). It passes and logs a line with the pattern `approvals <folder>` to `guard-overrides.jsonl` in the kit\'s state folder; an override that cannot be logged is refused.'],
   ['R5', F.REFERENCE, 'refGate', '**Without the guard layer** a repo gets only that warning and the `story-ready` check, which prints the approvals verdict and exits 1 when the epic is not approved. Nothing blocks a worktree, a builder or a commit.'],
-  ['R6', F.REFERENCE, 'refGate', '**When it is on.** From `approvals.since` (`.saen/process.json`, a real date), or, when that is not set, from the date in the kit lock (`approvalsSince`), which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after.'],
+  ['R6', F.REFERENCE, 'refGate', '**When it is on.** When the kit lock holds `approvalsExempt`, which `sync` writes the first time a repo syncs 1.8.1 or later and keeps after, or from `approvals.since` (`.saen/process.json`, a real date) when a repo sets it.'],
+  // R17 (review C M4): which names are a story's
+  ['R6b', F.REFERENCE, 'refGate', 'a branch whose name holds a story id with a `STORY-<id>-*` file is a story\'s too, wherever the id is (`feat/login-12.1`, `12.1/impl`), except `fix/`, `hotfix/`, `review/` and `release/` branches.'],
   // Changed by R7 and R8 (review A M5, M10): default-ref moves and keys sent to another terminal are refused too.
-  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the command guard\'s matcher sends to it) is refused, so the words check cannot be faked by editing a log. So is a move of the default branch\'s refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), and keys sent to another terminal (`tmux send-keys`, `screen -X stuff`). When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
+  ['R7', F.REFERENCE, 'refGate', '**Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude Code\'s session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the command guard\'s matcher sends to it) is refused, so the words check cannot be faked by editing a log. Only a write whose target is in that folder counts (a redirection, `tee`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `ln`, `sed -i`, an inline program that writes); a command that only names `.claude` or reads a log passes. So is a move of the default branch\'s refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), keys sent to another terminal (`tmux send-keys`, `screen -X stuff`), and a command over 64 KiB that the approvals check would read. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no override line:'],
   // DW-6: the changelog
-  ['C1', F.CHANGELOG, 'log', 'The gate is on from its start date: `approvals.since` when a repo sets it, else the lock\'s `approvalsSince`, the day of the repo\'s first sync at 1.8.1 or later. It is not off until `approvals.since` is set'],
-  ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in `.saen/process.json` to the adoption date, or to another one, to choose the start yourself.'],
+  ['C1', F.CHANGELOG, 'log', 'Only the epics in `approvalsExempt`, the epic folders there at the first 1.8.1 sync, are exempt, so work in flight is not blocked; no date exempts an epic'],
+  ['C2', F.CHANGELOG, 'log', '1. Run the sync. It writes `approvalsExempt` (the epic folders there now) into the kit lock; commit it to the default branch, and the gate is on.'],
   ['C3', F.CHANGELOG, 'log', '2. Add the two hook entries to the repo\'s `.claude/settings.json` (`docs/reference.md`, "The approvals gate"): `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and `brief-warning.mjs` under `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file.'],
   ['C4', F.CHANGELOG, 'log', '3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a builder or a commit.'],
 ]
@@ -245,7 +248,7 @@ function settingsProblems(settings, contract) {
   const table = settings.split('\n').filter((l) => l.startsWith('|'))
   const rowOf = (key) => table.filter((l) => l.startsWith(`| \`${key}\` |`))
   const want = {
-    'approvals.since': ['a real date, `"YYYY-MM-DD"`', 'an epic that started before it is exempt', 'the date the kit lock records as `approvalsSince`', 'with neither the gate is off', 'the default branch\'s committed `.saen/process.json` and kit lock, never the work tree', "approvals: from the kit lock's date, off when it has none (approvals.since not set)", '; story branches <pattern>`', 'With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it refuses every build'],
+    'approvals.since': ['a real date, `"YYYY-MM-DD"`', 'it exempts no epic: only the kit lock\'s `approvalsExempt` does', 'the gate is on when the kit lock holds `approvalsExempt`', 'with neither the gate is off', 'the default branch\'s committed `.saen/process.json` and kit lock, never the work tree', "approvals: on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)", '; story branches <pattern>`', 'With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it refuses every build'],
     'approvals.storyBranch': ['a branch pattern that holds `{story}` exactly once', 'at most 3 `*`', `\`${approvalSettings({}).storyBranch}\` when missing`, 'the default branch\'s committed `.saen/process.json` only'],
   }
   for (const [key, needs] of Object.entries(want)) {
@@ -319,6 +322,7 @@ const FIXED_LINES = [
   'command-guard: the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.',
   "command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
   "command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
+  'command-guard: a command over 64 KiB is not read for the approvals check while approvals are on: split it into smaller commands.',
   'command-guard: the approvals check took over 8 s, so the call is refused.',
   'agent-start-guard: the approvals check took over 8 s, so the start is refused.',
 ]
@@ -524,7 +528,7 @@ describe('settings.md has the two approvals rows, and the contract has the appro
   it('each row holds its words and its default, matching what opt-in.mjs reads and prints', () => {
     const problems = settingsProblems(read(F.SETTINGS), read(F.CONTRACT))
     expect(problems, problems.join('\n')).toEqual([])
-    expect(read(join(SAEN, 'opt-in.mjs'))).toContain("from the kit lock's date, off when it has none (approvals.since not set)")
+    expect(read(join(SAEN, 'opt-in.mjs'))).toContain('on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)')
   })
 
   it('fails on a copy without a row, with a default changed, with a row after tokenWeights or without the contract row', () => {

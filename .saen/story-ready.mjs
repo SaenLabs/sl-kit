@@ -44,7 +44,7 @@
 //
 // APPROVALS (kit 1.8.1), for repos without the guard layer. After the lines above it prints approvals.mjs's verdict
 // for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
-// off; `approvals: approved` (or `exempt <date>`, `bug lane`); or the `approvals: <record>: <state>`
+// off; `approvals: approved` (or the exempt line, `bug lane`); or the `approvals: <record>: <state>`
 // lines and the `story-ready: epic <folder> is not approved for building. ...` line, with no `ready` line before
 // them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE: this script reads no override, and
 // only the guard does. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript

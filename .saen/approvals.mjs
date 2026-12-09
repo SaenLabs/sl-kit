@@ -12,26 +12,27 @@
 // records are checked but not the words, and one line says so. `brief` prints `brief <hex>` for the work tree's
 // BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
 //
-// SETTINGS, from the committed `.saen/process.json` of every remote default ref (origin/HEAD's target, origin/main,
-// origin/master; local main or master only when none resolves), never the work tree: approvals.since, else the kit
-// lock's `approvalsSince` (the date the repo first synced 1.8.1), else off. On when any ref says on, from the earliest
-// date (M5). No default ref while the work tree holds a date is a settings error. approvals.storyBranch, from the
-// first ref, `story/{story}-*` by default; a story id may end in a letter (12.3a). With the gate on, integrationBranch
-// must hold {NN} (L12). Off the pattern, a branch is a story's when its last part starts with an id (L11).
+// SETTINGS, from the committed `.saen/process.json` and kit lock of every remote default ref (origin/HEAD's target,
+// origin/main, origin/master; local main or master only when none resolves), never the work tree: on when a ref's
+// lock holds `approvalsExempt` (written by the first sync at kit 1.8.1), or its approvals.since is today or earlier;
+// on when any ref says on (M5). No default ref while the work tree holds either is a settings error.
+// approvals.storyBranch, from the first ref, `story/{story}-*` by default; a story id may end in a letter (12.3a).
+// With the gate on, integrationBranch must hold {NN} (L12). Off the pattern, a branch is a story's when its name holds
+// a story id whose `STORY-<id>-*` file exists (R17, M4); fix/, hotfix/, review/ and release/ branches never are.
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
 // carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
 // the default branch (never a story worktree), then the integration branch's committed tip: the first copy whose
 // README has `## Approvals`. The epic folder is the one `docs/epics/<NN>-*` with <NN> the story's epic number; none
-// or two is a refusal. An epic that started (the oldest committer day of a commit adding a file in its folder, over
-// the default ref and every local branch; a commit counts from its latest time among its nearest ancestors, L2) before
-// the since date is exempt. The bug lane (no BRIEF.md, one batch,
-// every story a fix) needs `Plan approved`, and `UI approved` too when a story has screens.
+// or two is a refusal. EXEMPT (R17, M3): an epic whose folder name is in the lock's `approvalsExempt` on every default
+// ref that has one; no date decides it. The owner's words must be newer than the oldest commit adding a file in the
+// folder (the default ref and every local branch). The bug lane (no BRIEF.md, one batch, every story a fix) needs
+// `Plan approved`, and `UI approved` too when a story has screens.
 // OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
 // story's, at the default ref and at each local integration branch: an owner message one of them quotes fits no record.
 //
-// Exports: SYSTEM, main, readSettings, storyOf, parseRecords, hasScreens, briefHash, gate, refusalLines. Importing runs
-// nothing.
+// Exports: SYSTEM, EXEMPT_WHY, main, readSettings, isExemptList, storyOf, parseRecords, hasScreens, briefHash, gate,
+// refusalLines, verdictLines. Importing runs nothing.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
@@ -54,6 +55,8 @@ const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3}(?:[a-z](?![a-z]))?)(?![\d.])/g // L5: a lettered id (12.3a) too
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
 const NOT_STORY = /^(?:fix|hotfix|review|release)\//
+const EXEMPT_NAME = /^\d{1,4}-[^/\\\0-\x1f\x7f]{1,200}$/
+const MAX_EXEMPT = 10000
 const TITLE = log.TITLE
 
 /** Everything this script asks of the system besides its files and git. A test passes its own. */
@@ -66,13 +69,15 @@ export const SYSTEM = Object.freeze({
   maxRead: log.MAX_READ,
 })
 
+/** The verdict's reason for an epic the kit lock lists in `approvalsExempt`. */
+export const EXEMPT_WHY = "exempt (the kit lock's approvalsExempt lists it)"
+
 class Refusal extends Error {}
 const refuse = (line) => {
   throw new Refusal(line)
 }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const show = log.show
-const isDate = (value) => approvalSettings({ since: value }).errors.length === 0
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
 
@@ -104,11 +109,14 @@ function defaultRefs(top) {
   return found.length > 0 ? found : resolved(['refs/heads/main', 'refs/heads/master'])
 }
 
-/** A date in the work tree's own settings or lock (read only to tell "no default ref" from "off"). */
+/** The work tree's own lock or settings turn the gate on (read only to tell "no default ref" from "off"). */
 function workTreeDated(top) {
   const read = (path) => { try { return JSON.parse(readFileSync(join(top, path), 'utf8')) } catch { return null } }
-  return Boolean(read(LOCK)?.approvalsSince || read(SETTINGS)?.approvals?.since)
+  return Array.isArray(read(LOCK)?.approvalsExempt) || Boolean(read(SETTINGS)?.approvals?.since)
 }
+
+/** True for a lock's `approvalsExempt`: a list of epic folder names (R17, M3). */
+export const isExemptList = (list) => Array.isArray(list) && list.length <= MAX_EXEMPT && list.every((n) => typeof n === 'string' && EXEMPT_NAME.test(n))
 
 /** The entries under `path` in a commit: [{ mode, id, name }] (names relative to `path`). */
 function treeList(top, commit, path) {
@@ -138,28 +146,32 @@ function utf8(bytes, path) {
 
 // ── settings ─────────────────────────────────────────────────────────────────
 
-/** The gate's settings from the default refs' committed copies: { since, storyBranch, ... } or { error }. The branch
- * names come from the main ref; the gate is on when any ref says so, from the earliest date; an error in any is one. */
+/** The gate's settings from the default refs' committed copies: { on, since, exempt, storyBranch, ... } or { error }.
+ * The branch names come from the main ref; the gate is on when any ref says so; an epic is exempt only when every
+ * ref whose lock has `approvalsExempt` lists it; an error in any ref is one. */
 export function readSettings(repo, system = SYSTEM) {
   const opened = openRepo(repo ?? system.cwd())
   if (!opened.ok) return { error: opened.error }
   const top = opened.top
   const refs = defaultRefs(top)
   const ref = refs[0] ?? null
-  const settings = { since: null, sinceFrom: null, storyBranch: 'story/{story}-*', integrationBranch: INTEGRATION, ref, top }
+  const settings = { on: false, since: null, exempt: null, storyBranch: 'story/{story}-*', integrationBranch: INTEGRATION, ref, top }
   if (ref === null) return workTreeDated(top) ? { error: 'no default ref to read the settings from', noRef: true, ref, top } : settings
+  const today = dayOf(system.now())
   for (const [i, at] of refs.entries()) {
     const one = settingsAt(top, at)
     if (one.error) return { error: one.error }
     if (i === 0) Object.assign(settings, { storyBranch: one.storyBranch, ...(one.integrationBranch ? { integrationBranch: one.integrationBranch } : {}) })
-    if (one.since !== null && (settings.since === null || one.since < settings.since)) Object.assign(settings, { since: one.since, sinceFrom: one.sinceFrom })
+    if (one.since !== null && (settings.since === null || one.since < settings.since)) settings.since = one.since
+    if (one.exempt !== null) settings.exempt = settings.exempt === null ? one.exempt : settings.exempt.filter((n) => one.exempt.includes(n))
+    settings.on ||= one.exempt !== null || (one.since !== null && one.since <= today)
   }
   // L12: with the gate on, an integration branch with no {NN} would never be gated, so it is a settings error
-  const noEpic = settings.since !== null && !settings.integrationBranch.includes('{NN}')
+  const noEpic = settings.on && !settings.integrationBranch.includes('{NN}')
   return noEpic ? { error: `integrationBranch: must hold {NN} while approvals are on, found ${JSON.stringify(settings.integrationBranch)}` } : settings
 }
 
-/** One ref's committed settings: { since, sinceFrom, storyBranch, integrationBranch } or { error }. */
+/** One ref's committed settings: { since, exempt, storyBranch, integrationBranch } or { error }. */
 function settingsAt(top, ref) {
   try {
     const text = treeText(top, ref.commit, SETTINGS)
@@ -169,11 +181,9 @@ function settingsAt(top, ref) {
     if (approvals.errors.length > 0) return { error: approvals.errors.map(show).join('; ') }
     const integrationBranch = typeof file.integrationBranch === 'string' && file.integrationBranch !== '' ? file.integrationBranch : null
     const lock = treeText(top, ref.commit, LOCK)
-    const lockSince = lock === null ? undefined : JSON.parse(lock)?.approvalsSince
-    if (lockSince !== undefined && !isDate(lockSince)) return { error: `${LOCK}: approvalsSince must be a real date` }
-    const dated = approvals.since !== null ? { since: approvals.since, sinceFrom: 'approvals.since' }
-      : lockSince !== undefined ? { since: lockSince, sinceFrom: 'the kit lock' } : { since: null, sinceFrom: null }
-    return { ...dated, storyBranch: approvals.storyBranch, integrationBranch }
+    const exempt = lock === null ? undefined : JSON.parse(lock)?.approvalsExempt
+    if (exempt !== undefined && !isExemptList(exempt)) return { error: `${LOCK}: approvalsExempt must be a list of epic folder names` }
+    return { since: approvals.since, exempt: exempt ?? null, storyBranch: approvals.storyBranch, integrationBranch }
   } catch (error) {
     return { error: error instanceof Refusal ? error.message : `${SETTINGS} or ${LOCK} on ${ref.branch} is not valid JSON` }
   }
@@ -325,10 +335,9 @@ export function storyOf(nameOrPath, repo, settings, system = SYSTEM) {
     if (fit) return { story: fit[1], epic: Number(fit[1].split('.')[0]) }
     if (NOT_STORY.test(name)) return null
   }
-  // L11: off the pattern, a branch's id starts its last part (`feat/12.1-x`, `story-12.1`), so `chore/node-20.11` is none
-  const part = isPath ? name : /^(?:story[-_]?)?(.*)$/i.exec(name.slice(name.lastIndexOf('/') + 1))[1]
-  for (const m of part.matchAll(STORY_ID)) {
-    if (!isPath && m.index !== 0) continue
+  // R17 (M4): off the pattern, any story id in the name whose STORY-<id>-* file exists (`feat/login-12.1`,
+  // `12.1/impl`); `chore/node-20.11` is none while no STORY-20.11 exists
+  for (const m of name.matchAll(STORY_ID)) {
     const epic = Number(m[1])
     try {
       const found = findEpic(read, epic)
@@ -349,43 +358,34 @@ function cacheDirOf(top) {
   return r.ok ? join(resolve(top, r.out.replace(/\n$/, '')), 'saen-approvals') : null
 }
 
-/** When an epic started (Exempt epics, in BATCHES): { day, first } with `first` the ms of its first commit or null.
- * L2: a commit counts from the latest committer time of it and its 64 nearest ancestors, so an old date given to a
- * commit cannot put it before its parents; a commit with no parent that the default ref does not hold counts from now. */
-function epicStart(settings, folder, system) {
+/** The ms of the epic folder's first commit (the oldest committer time of a commit adding a file in it, over the
+ * default ref and every local branch), or null; an owner message older than it fits no record. No exemption reads it. */
+function epicStart(settings, folder) {
   const refs = ['--branches', ...(settings.ref ? [settings.ref.commit] : [])]
-  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%H %ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
-  const found = (r.ok ? r.out.split('\n') : []).map((row) => /^([0-9a-f]{40,64}) (\d+)$/.exec(row)).filter(Boolean)
+  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
   let first = null
-  for (const [, id, ct] of found.sort((a, b) => a[2] - b[2])) {
-    if (first !== null && ct * 1000 >= first) break
-    const near = git(settings.top, ['log', '-n', '64', '--format=%ct %P', id, '--']).out.split('\n').filter(Boolean)
-    const root = !/ \S/.test(near[0] ?? '') && !(settings.ref && git(settings.top, ['merge-base', '--is-ancestor', id, settings.ref.commit]).ok)
-    const ms = root ? system.now() : Math.max(...near.map((row) => Number(row.split(' ')[0]) * 1000), ct * 1000)
-    first = first === null ? ms : Math.min(first, ms)
-  }
-  return { day: dayOf(first ?? system.now()), first }
+  for (const row of r.ok ? r.out.split('\n') : []) if (/^\d+$/.test(row) && (first === null || row * 1000 < first)) first = row * 1000
+  return first
 }
 
 /**
- * The verdict for a story's epic: `{ allowed: true, why }` (approved, off, `exempt <date>`, bug lane) or
+ * The verdict for a story's epic: `{ allowed: true, why }` (approved, off, exempt, bug lane) or
  * `{ allowed: false, epic, lines }`. `words: false` checks the records but not the words (story-ready, the CLI).
  */
 export function gate({ repo, story, epic: asked, folder: named, transcriptPath, words = true } = {}, given = SYSTEM) {
   const system = { ...SYSTEM, ...given }
   const settings = readSettings(repo, system)
   if (settings.error) return { allowed: false, epic: null, settingsError: true, lines: [`approvals: settings in error: ${show(settings.error)}`] }
-  if (settings.since === null) return { allowed: true, why: 'off' }
+  if (!settings.on) return { allowed: true, why: 'off' }
   try {
     const id = typeof story === 'string' ? /^(\d{1,4})\.\d{1,3}[a-z]?$/.exec(story) : null
     const epic = id ? Number(id[1]) : asked
     if (!Number.isInteger(epic)) refuse(`approvals: no story id (<epic>.<n>) to check`)
     const found = findEpic(settings, epic)
     if (named && named !== found.folder) refuse(`approvals: the epic folder is docs/epics/${show(found.folder)}, not ${show(named)}`)
-    const start = epicStart(settings, found.folder, system)
-    if (start.day < settings.since) return { allowed: true, why: `exempt ${start.day}` }
+    if (settings.exempt?.includes(found.folder)) return { allowed: true, why: EXEMPT_WHY }
     let others = null
-    const scope = { epic, start: start.first, others: () => (others ??= otherRecords(settings, found, epic)) }
+    const scope = { epic, start: epicStart(settings, found.folder), others: () => (others ??= otherRecords(settings, found, epic)) }
     return verdict(found, settings, transcriptPath, words, system, scope)
   } catch (error) {
     if (!(error instanceof Refusal)) throw error
@@ -454,7 +454,7 @@ export function refusalLines(result, prefix) {
 export function verdictLines(result, prefix, words) {
   const note = words || (result.allowed && result.why === 'off') ? [] : ["approvals: the owner's words were not checked (no --transcript)"]
   if (!result.allowed) return [...note, ...refusalLines(result, prefix)]
-  const why = result.why === 'off' ? 'off (approvals.since not set, and the kit lock records no date)' : result.why
+  const why = result.why === 'off' ? 'off (the kit lock has no approvalsExempt, and approvals.since is not set or is later than today)' : result.why
   return [...note, `approvals: ${why}`]
 }
 
