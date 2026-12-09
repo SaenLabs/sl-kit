@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
 import { isBugLane } from '../../kit/core/.saen/approvals-records.mjs'
+import { isFixText } from '../../kit/core/.saen/brief-warning.mjs'
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const SOURCE = join(KIT, 'core', '.saen', 'brief-warning.mjs')
@@ -306,22 +307,25 @@ describe('brief-warning: a bug-fix story gets no warning (DW-2)', () => {
     expectWarned(await hook(t, post(t, t.file)), '42-demo')
   })
 
-  // review B L5: the warning and the gate's bug lane (isBugLane, approvals-records.mjs) use one test, so they agree
+  // review B L5, ruling R18: the warning carries its own copy of the gate's whole-word bug-lane test (isBugLane,
+  // approvals-records.mjs; brief-warning.mjs may not import it), and these tests pin the two equal
   const GATE_COPY = { read: (path) => (path.endsWith('/BATCHES.md') ? '## Batch 1\n' : null) }
   const gateSaysFix = (story) => isBugLane(GATE_COPY, '42-demo', [{ text: story }])
   it.each([
-    ['a title with Fixture', 'Story 42.2: Fixture loader', 'Load the data.', true],
-    ['a title with bugle', 'Story 42.2: Bugle call', 'Play it.', true],
+    ['a title with Fixture', 'Story 42.2: Fixture loader', 'Load the data.', false],
+    ['a title with bugle', 'Story 42.2: Bugle call', 'Play it.', false],
     ['a title with Hotfix', 'Story 42.2: Hotfix the export', 'Ship it.', false],
     ['a title with prefix', 'Story 42.2: Prefix the names', 'Add it.', false],
     ['a title with debug', 'Story 42.2: Debug panel', 'Show it.', false],
-    ['a Goal with fixture', 'Story 42.2: The loader', 'Use a fixture for the data.', true],
+    ['a Goal with fixture', 'Story 42.2: The loader', 'Use a fixture for the data.', false],
     ['a Goal with Hotfix', 'Story 42.2: The export', 'A hotfix of the export.', false],
     ['a Goal with bug-fix', 'Story 42.2: The export', 'This is a bug-fix.', true],
     ['a title after an accented letter', 'Story 42.2: Éfix the list', 'Show it.', false],
     ['a title with fix after a digit', 'Story 42.2: Step 2fix', 'Show it.', false],
     ['a title with Fixes', 'Story 42.2: Fixes for the picker', 'Show it.', true],
-    ['a title with regressions', 'Story 42.2: Sorting regressions', 'Show it.', true],
+    ['a title with regressions', 'Story 42.2: Sorting regressions', 'Show it.', false],
+    ['a title with Fixed', 'Story 42.2: Fixed the picker', 'Show it.', true],
+    ['a title with Bug:', 'Story 42.2: Bug: the picker', 'Show it.', true],
     ['no such word', 'Story 42.2: A new screen', 'Show the new screen.', false],
   ])('%s: the warning is silent exactly when the gate counts a fix', async (_what, title, goal, fix) => {
     const story = storyWith(title, goal)
@@ -330,6 +334,20 @@ describe('brief-warning: a bug-fix story gets no warning (DW-2)', () => {
     const r = await hook(t, post(t, t.file))
     if (fix) expectSilent(r)
     else expectWarned(r, '42-demo')
+  })
+
+  it('isFixText and the gate give the same answer on every title of one list (ruling R18)', () => {
+    const titles = [
+      'fix login', 'Fix login', 'FIX LOGIN', 'fixes', 'Fixes for the picker', 'fixed', 'FIXED the export', 'bug', 'Bug: the list',
+      'bugs', 'Two bugs', 'regression', 'A regression of 4.0', 'bug-fix', 'fix-up', 'fix_it', '(fix)', 'fix.', 'fixture',
+      'Fixture loader', 'FIXTURES', 'bugle', 'Bugle call', 'bugfix', 'regressions', 'prefix', 'Hotfix', 'debug', 'fixing',
+      'unfixed', 'Éfix', 'Step 2fix', 'fix2', 'fixé', 'a new screen', '',
+    ]
+    for (const title of titles) {
+      const gate = isBugLane(GATE_COPY, '42-demo', [{ text: `# ${title}\n\n## Goal\n\nShow it.\n` }])
+      expect(isFixText(title), JSON.stringify(title)).toBe(gate)
+    }
+    expect(titles.filter(isFixText)).toEqual(['fix login', 'Fix login', 'FIX LOGIN', 'fixes', 'Fixes for the picker', 'fixed', 'FIXED the export', 'bug', 'Bug: the list', 'bugs', 'Two bugs', 'regression', 'A regression of 4.0', 'bug-fix', 'fix-up', 'fix_it', '(fix)', 'fix.'])
   })
 
   it('does not use up the warning: the next story of the folder gets it, once', async () => {

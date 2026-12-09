@@ -666,7 +666,13 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     writeFileSync(log, line('something else'))
     const r = run(made, ['--transcript', log])
     expect(r.status).toBe(1)
-    expect(r.lines[1]).toBe(`approvals: Plan approved: words not found in an owner message of session ${S1}`)
+    // no ready line for an unapproved epic (review B L2), so the records' lines come first, in the gate's order (plan,
+    // ui, ready); both records quote the same words, and the words test is the first a message must pass (R7)
+    expect(r.lines.slice(0, 2)).toEqual([
+      `approvals: Plan approved: words not found in an owner message of session ${S1}`,
+      `approvals: Ready to implement: words not found in an owner message of session ${S1}`,
+    ])
+    expect(r.lines[2]).toMatch(/^story-ready: epic 9-nine is not approved for building\. Show the owner the plan page /)
   })
   it('exempt, or off: exit 0; off prints nothing more', () => {
     expect(run(epicLab('# Epic 9\n', undefined, '2026-11-01T12:00:00Z'))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, 'approvals: exempt 2026-11-01'] })

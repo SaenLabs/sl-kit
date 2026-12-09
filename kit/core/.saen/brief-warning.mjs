@@ -7,7 +7,8 @@
  * Part of the process kit (core layer): identical in every repo, not edited in a repo. It is a warning only: it
  * decides nothing, refuses nothing and always exits 0. It uses Node built-ins only (no other script of the kit), and
  * starts git from a list of arguments, never through a shell. It writes only its mark, in the repo's git folder. It
- * runs as the hook only when node starts it from its file; importing it runs nothing (a test imports main).
+ * runs as the hook only when node starts it from its file; importing it runs nothing (a test imports main and
+ * isFixText).
  *
  *   node .saen/brief-warning.mjs      the hook: reads the hook JSON on stdin (see THE EVENT)
  *
@@ -25,13 +26,14 @@
  * work tree is the file's own (git rev-parse --show-toplevel from the file's folder); outside any git repo the hook
  * says nothing.
  *
- * A BUG-FIX STORY gets no warning: the story's title (its first `# ` line) or its `## Goal` section holds a word that
- * starts with fix, bug or regression, in any case (`Fix`, `fixes`, `bug-fix`, `bugfix`, `regressions`, and also
- * `fixture` and `bugle`; not `prefix`, `hotfix` or `debug`, where the letters come inside a word). It is the test of
- * the approvals gate's bug lane (`isBugLane` in approvals-records.mjs), copied: the warning is silent exactly for the
- * stories the gate counts as fixes, and a test runs both on the same titles. Nothing else of the story is read (at
- * most its first 64 KiB), and a story that cannot be read gets no warning. A bug-fix write does not use up the
- * once-only warning below: a later story of the folder that is not a fix still gets it.
+ * A BUG-FIX STORY gets no warning: the story's title (its first `# ` line) or its `## Goal` section holds one of the
+ * whole words fix, fixes, fixed, bug, bugs or regression, in any case (`Fix`, `FIXED`, `Bug:`, the `bug` of
+ * `bug-fix`; not `fixture`, `bugle`, `bugfix`, `regressions`, `prefix`, `hotfix` or `debug`, where the letters are
+ * part of a longer word). It is the whole-word test of the gate's bug lane (`isBugLane` in the approval record
+ * script), copied, not imported: the warning is silent exactly for the stories the gate counts as fixes, and a test
+ * runs both on the same titles. Nothing else of the story is read (at most its first 64 KiB), and a story that
+ * cannot be read gets no warning. A bug-fix write does not use up the once-only warning below: a later story of the
+ * folder that is not a fix still gets it.
  *
  * ONCE PER SESSION AND FOLDER. The mark is the file `<git common folder>/saen-brief-warning/<session id>` (the common
  * folder is the one every worktree of the repo shares, so a session that moves between worktrees is told once). The
@@ -95,8 +97,11 @@ const TOOLS = ['Write', 'Edit', 'MultiEdit']
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY_FILE = /^STORY-[A-Za-z0-9._-]{1,100}\.md$/
-// the approvals gate's own test (approvals-records.mjs, isBugLane): a word that starts with fix, bug or regression
-const FIX = /(?<![\p{L}\p{N}])(?:fix|bug|regression)/iu
+// the gate's own whole-word test (isBugLane, in the approval record script), copied: a test pins the two equal
+const FIX = /(?<![\p{L}\p{N}])(?:fix|fixes|fixed|bug|bugs|regression)(?![\p{L}\p{N}])/iu
+
+/** true when the text holds one of the whole words of FIX, in any case. */
+export const isFixText = (text) => FIX.test(text)
 
 const WARNING = (folder) =>
   `brief-warning: docs/epics/${folder}/ has no BRIEF.md; start an epic with /sl-epic-new ` +
@@ -189,10 +194,10 @@ function titleAndGoal(text) {
   return found.join('\n')
 }
 
-/** true when the title or Goal holds a word that starts with fix, bug or regression, or the story cannot be read. */
+/** true when the title or Goal holds a whole word of FIX, or the story cannot be read. */
 function isBugFix(file) {
   const text = readPlain(file, MAX_STORY)
-  return text === null || FIX.test(titleAndGoal(text))
+  return text === null || isFixText(titleAndGoal(text))
 }
 
 /** Removes the marks that were last written more than STATE_DAYS days ago. A failure is ignored. */
