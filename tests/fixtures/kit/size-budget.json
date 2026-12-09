@@ -229,7 +229,8 @@
       { "lines": 37, "bytes": 5131, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 42, "bytes": 6299, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
       { "lines": 58, "bytes": 11985, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
-      { "lines": 62, "bytes": 13797, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
+      { "lines": 62, "bytes": 13797, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
+      { "lines": 63, "bytes": 14930, "reason": "kit 1.8.1 review D fixes" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
