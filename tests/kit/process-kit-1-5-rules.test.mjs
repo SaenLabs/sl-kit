@@ -173,7 +173,7 @@ const ROWS = {
   ci: '| `ci` | `expectedChecks`: 1 to 100 checks, as GitHub shows them: a check run\'s name, `{ "name", "appId" }` for one app\'s check run, or `{ "context" }` for a commit status; required when `optIn.checksRan` is on |',
   judgeFiles: '| `judgeFiles` | 1 to 100 path patterns of the repo\'s own judge files; required when `optIn.judgeFromMain` is on |',
   deps: '| `deps` | `approvedFile`: the path of the approved package list; required when `optIn.depsGate` is on |',
-  nightly: '| `nightly` | `window`, `"HH:MM-HH:MM"` on this computer\'s clock, which may cross midnight, required when `optIn.nightly` is on; `maxLoad`, the highest one-minute load average per CPU at which a run starts, above 0 and at most 1024 (0.5 when missing); `turn`, the `turn.mjs` turn it waits for (`full-run` when missing); `branch`, the branch it runs on (the remote\'s HEAD when missing) |',
+  nightly: '| `nightly` | `window`, `"HH:MM-HH:MM"` on this computer\'s clock, which may cross midnight, required when `optIn.nightly` is on; `maxLoad`, the highest one-minute load average per CPU at which a run starts, above 0 and at most 1024 (0.5 when missing); `turn`, the `turn.mjs` turn it waits for (`full-run` when missing); `branch`, the branch it runs on (the remote\'s HEAD when missing, falling back to `main`) |',
 }
 /** Runs of keys that must stand next to each other in the table, in this order. */
 const ROW_RUNS = [

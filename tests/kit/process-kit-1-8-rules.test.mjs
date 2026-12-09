@@ -130,7 +130,7 @@ const PINS = [
   ['W12', F.BUILD, 'start', 'Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder says.'],
   ['W13', F.BUILD, 'start', 'Start an agent of the kit\'s type for its stage: `sl-builder` builds, `sl-reviewer` reviews, `sl-walker` walks and `sl-merger` merges; each pins its model and tools.'],
   ['W14', F.BUILD, 'start', '`sl-reviewer` and `sl-walker` keep Bash to run checks, so their tool list stops the edit tools and not a shell write; the release report\'s model check and the READY check of the diff against `## Files` are the backstop.'],
-  ['W15', F.BUILD, 'start', '`node .saen/model-check.mjs --epic <folder>` checks each token line\'s model against the stage table and the story\'s `**Model**:` line, and exits 1 only for Fable outside the design attack, the security review and the final review.'],
+  ['W15', F.BUILD, 'start', '`node .saen/model-check.mjs --epic <folder>` checks each token line\'s model against the stage table and the story\'s `**Model**:` line, and exits 1 for Fable outside the design attack, the security review and the final review, and for a missing or unreadable token log.'],
   // the worker rules
   ['W16', F.BUILD, 'rules', '- When you end a turn to wait for a run, leave one line: `Waiting: <lease> for <Done When n>, <progress>, ends ~HH:MM UTC; then <next>`, with the end time from `node .saen/broker.mjs status <lease>`.'],
   ['W17', F.BUILD, 'rules', '- Exit 75 from `broker.mjs run` means rule 6 stopped the run for being idle: report it and do not retry.'],
