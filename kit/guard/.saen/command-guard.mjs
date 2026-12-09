@@ -1447,6 +1447,15 @@ async function approvalsHelper() {
 }
 
 const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull|set-head|symbolic-ref|update-ref)(?:$|[^a-z0-9_-])/
+// Review D M1: a fetch or push is read only when it may write a ref by name (a refspec's colon, --refmap, --stdin, a
+// remote.<name>.fetch setting, or a word that can't be known), so a plain fetch, pull or push runs no more git.
+const REF_VERB = new RegExp(`(?:^|[^a-z0-9_-])(?:${['fetch', 'push'].join('|')})(?:$|[^a-z0-9_-])`)
+const REF_MARK = /[:`$]|refmap|stdin/
+/** The first fetch or push word, then a mark after it: one pass, so a long text of many such words stays linear. */
+const refWrite = (t) => {
+  const m = REF_VERB.exec(t)
+  return m !== null && REF_MARK.test(t.slice(m.index))
+}
 const DATE_SET = /git_(committer|author)_date\+?=/
 const OTHER_REPO_SET = /(?:^|[^a-z0-9_])git_(dir|work_tree|common_dir)\+?=/
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
@@ -1626,7 +1635,7 @@ function gateBlind(list) {
       if (!SHELLS.has(name)) findInline(name, cmd.words, i, inline, scan)
       else if ((findShellText(cmd.words, i, shellText, scan), shellText.size === 0) && (cmd.pipedFrom || cmd.redirects.some((r) => /^\d*<(<<)?$/.test(r.op)))) return true
     }
-    for (const i of inline) if (/\bgit\b/i.test(cmd.words[i]?.value ?? '') && GATE_WORD.test(plain(cmd.words[i].value))) return true
+    for (const i of inline) if (/\bgit\b/i.test(cmd.words[i]?.value ?? '') && (GATE_WORD.test(plain(cmd.words[i].value)) || refWrite(plain(cmd.words[i].value)))) return true
   }
   return false
 }
@@ -1645,7 +1654,7 @@ async function checkApprovals(command, input) {
     (cwd === home && /(?:^|[\s;&|(<>=])\.claude(?:\/|$|[\s;&|)<>])/.test(t))))
   const strong = command !== undefined && (folders.some((f) => command.includes(f)) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t)))
   const weak = texts.some((t) => /projects|\.jsonl/.test(t))
-  const gated = texts.some((t) => t.includes('git') && GATE_WORD.test(t))
+  const gated = texts.some((t) => t.includes('git') && (GATE_WORD.test(t) || refWrite(t)))
   const other = texts.some((t) => DATE_SET.test(t) || KEYS.test(t))
   if (command !== undefined && !vague && !strong && !weak && !gated && !other) return
   const ctx = { folders, home, cwd, vague, weak, links: [] }
