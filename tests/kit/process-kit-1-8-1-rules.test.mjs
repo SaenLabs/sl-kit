@@ -119,6 +119,9 @@ const PINS = [
   ['A9', F.PLAN, 'approvals', 'A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer, only the stop-and-ask cases of "The approval gate" ask again.'],
   ['A10', F.PLAN, 'approvals', 'A bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`).'],
   ['A11', F.PLAN, 'approvals', 'a record counts only when its words are in a real message of the owner in that session\'s log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words are not found counts as missing.'],
+  // review B L1: the gate's start date and the verdict without the guard layer
+  ['A11b', F.PLAN, 'approvals', '`node .saen/story-ready.mjs` prints the same verdict. Where the repo takes the `guard` layer, the guard also refuses, until all the records the epic needs hold, a story worktree or branch, a builder\'s start, and a code commit on a story branch or the epic\'s integration branch (`docs/reference.md`, "The approvals gate"); without it nothing blocks.'],
+  ['A11c', F.PLAN, 'approvals', 'The start date is `approvals.since`, else the kit lock\'s `approvalsSince`, which the first sync at kit 1.8.1 writes: a repo that sets no `approvals.since` is gated from that day.'],
   ['A12', F.PLAN, 'gate', 'The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once. The other asks follow in the order of "Approvals" below.'],
   ['A13', F.PLAN, 'brief', 'The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").'],
   ['A14', F.BUILD, 'prepare', 'Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups when a story has screens, and "Ready to implement?" (`docs/workflow/plan.md`, "Approvals"). Where the repo takes the `guard` layer, a story worktree or branch is refused until they do.'],
@@ -242,7 +245,7 @@ function settingsProblems(settings, contract) {
   const table = settings.split('\n').filter((l) => l.startsWith('|'))
   const rowOf = (key) => table.filter((l) => l.startsWith(`| \`${key}\` |`))
   const want = {
-    'approvals.since': ['a real date, `"YYYY-MM-DD"`', 'an epic that started before it is exempt', 'the date the kit lock records as `approvalsSince`', 'with neither the gate is off', 'the default branch\'s committed `.saen/process.json` and kit lock, never the work tree', "approvals: from the kit lock's date, off when it has none (approvals.since not set)"],
+    'approvals.since': ['a real date, `"YYYY-MM-DD"`', 'an epic that started before it is exempt', 'the date the kit lock records as `approvalsSince`', 'with neither the gate is off', 'the default branch\'s committed `.saen/process.json` and kit lock, never the work tree', "approvals: from the kit lock's date, off when it has none (approvals.since not set)", '; story branches <pattern>`', 'With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it refuses every build'],
     'approvals.storyBranch': ['a branch pattern that holds `{story}` exactly once', 'at most 3 `*`', `\`${approvalSettings({}).storyBranch}\` when missing`, 'the default branch\'s committed `.saen/process.json` only'],
   }
   for (const [key, needs] of Object.entries(want)) {
@@ -253,6 +256,7 @@ function settingsProblems(settings, contract) {
   const keys = table.slice(2).map((l) => (/^\| `([^`]+)` \|/.exec(l) || [])[1])
   if (keys.indexOf('approvals.since') === -1 || keys.indexOf('approvals.storyBranch') !== keys.indexOf('approvals.since') + 1 || keys.indexOf('approvals.storyBranch') > keys.indexOf('tokenWeights')) problems.push('settings.md: the approvals rows are not together, before tokenWeights')
   const c4 = contract.slice(contract.indexOf('### C4.'), contract.indexOf('### C5.'))
+  if (!joined(c4).includes('With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it refuses every build')) problems.push('settings-contract.md: C4 does not say the gate refuses, not off, with the approvals group in error')
   const rows = c4.split('\n').filter((l) => l.startsWith('| `approvals` |'))
   if (rows.length !== 1 || !rows[0].includes('`since`') || !rows[0].includes('`storyBranch`') || !rows[0].includes('`story/{story}-*`')) problems.push('settings-contract.md: C4 has no single `approvals` row with since, storyBranch and the default pattern')
   return problems
@@ -477,6 +481,14 @@ describe('the record lines are the plan\'s, and the script reads them (DW-1, DW-
   it('plan.md, the blueprint\'s README block and the batch template show the three lines exactly, and approvals.mjs parses them', () => {
     const problems = recordProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
+  })
+
+  it('review B L6: a README copied from the blueprint\'s block holds the heading and no record line', () => {
+    const copied = `## Approvals\n${section(section(read(F.BLUEPRINT), ...S.readme), /^## Approvals$/, H2)}`
+    expect(parseRecords(copied).problems).toEqual({ plan: 'missing', ui: 'missing', ready: 'missing' })
+    // the coordinator's own lines, written below the note, are the only ones the script reads
+    const real = RECORD_LINES.map((l) => l.replace('YYYY-MM-DD', '2026-12-08').replace('<words>', 'approve the plan'))
+    expect(parseRecords(`${copied}\n${real.join('\n')}\n`).problems).toEqual({})
   })
 
   it('fails on a copy with a line changed, missing or in the wrong place', () => {

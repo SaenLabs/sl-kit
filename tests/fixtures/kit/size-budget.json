@@ -82,7 +82,8 @@
       { "lines": 992, "bytes": 46804, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 1036, "bytes": 50495, "reason": "grown in kit 1.7.0 by 104.4: its final lease, queued runs (R11) and stop reading again" },
       { "lines": 1051, "bytes": 52047, "reason": "grown in kit 1.7.0 by R13: a full check inside a live lease runs within it" },
-      { "lines": 1157, "bytes": 59459, "reason": "kit 1.8.0 batch 2 (Epic 106)" }
+      { "lines": 1157, "bytes": 59459, "reason": "kit 1.8.0 batch 2 (Epic 106)" },
+      { "lines": 1218, "bytes": 62285, "reason": "kit 1.8.1 batch 3 (Epic 107)" }
     ],
     "core/.saen/fix-lane-check.mjs": [
       { "lines": 544, "bytes": 28471, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -126,7 +127,8 @@
       { "lines": 287, "bytes": 17032, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 288, "bytes": 17227, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
       { "lines": 319, "bytes": 19843, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
-      { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" }
+      { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
+      { "lines": 350, "bytes": 22974, "reason": "kit 1.8.1 batch 3 (Epic 107)" }
     ],
     "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
       { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -243,7 +245,8 @@
       { "lines": 163, "bytes": 12384, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 180, "bytes": 13892, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
       { "lines": 208, "bytes": 16274, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
-      { "lines": 225, "bytes": 17630, "reason": "kit 1.8.1 R11 (Epic 107 final fix): the check order at the final gate and What still guards quality" }
+      { "lines": 225, "bytes": 17630, "reason": "kit 1.8.1 R11 (Epic 107 final fix): the check order at the final gate and What still guards quality" },
+      { "lines": 239, "bytes": 19073, "reason": "kit 1.8.1 batch 3 (Epic 107)" }
     ],
     "core/docs/workflow/bug-path.md": [
       { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" }

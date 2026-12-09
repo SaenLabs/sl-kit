@@ -122,6 +122,8 @@
 //                               with none the gate is off
 //   approvals.storyBranch       a branch pattern (see branchPatternProblem) holding {story} exactly once, which
 //                               stands for a story id <epic>.<n>; "story/{story}-*"
+// With the approvals group in error (not an object, an unknown key, a bad value) the gate is not off: it refuses
+// every build (approvals.mjs, settings in error, exit 3), while `opt-in` reports every switch off.
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -648,7 +650,7 @@ function readKeys(file, errors) {
 
   readNewKeys(file, groups, settings, wrong)
   readKeys18(file, groups, settings, wrong)
-  const approvals = approvalSettings(groups.approvals)
+  const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
   return settings
@@ -1157,10 +1159,26 @@ function readKeys18(file, groups, settings, wrong) {
 const STORY_BRANCH = 'story/{story}-*'
 
 /**
- * The approvals group (an object; anything else reads as empty): { since, storyBranch, errors }, each value its
- * default when it is bad. approvals.mjs reads the default ref's copy through this, so both agree on a good value.
+ * The approvals group as a committed file holds it: { since, storyBranch, errors }, each value its default when it is
+ * bad. A missing group is empty with no error; a group that is not an object and a key it may not hold are errors, as
+ * the settings reader reports them (review B L9). approvals.mjs reads the default ref's copy through this, so the gate
+ * and `opt-in` agree: with an error the gate refuses, it does not read the group as empty.
  */
 export function approvalSettings(group) {
+  const out = approvalValues(group)
+  if (group === undefined) return out
+  if (!isObject(group)) out.errors.push(`approvals: must be an object, ${found(group)}`)
+  else {
+    const known = GROUPS.approvals
+    for (const key of Object.keys(group)) {
+      if (!known.includes(key)) out.errors.push(`approvals.${key}: unknown key; approvals can hold ${known.join(', ')}`)
+    }
+  }
+  return out
+}
+
+/** The values of an approvals group (an object; anything else reads as empty) and the errors in them. */
+function approvalValues(group) {
   const out = { since: null, storyBranch: STORY_BRANCH, errors: [] }
   if (!isObject(group)) return out
   if (has(group, 'since')) {

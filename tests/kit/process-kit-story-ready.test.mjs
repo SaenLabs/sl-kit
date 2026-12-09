@@ -616,16 +616,42 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
   const run = (made, extra = []) => runScript(made.repo, ['--story', made.story, ...extra])
   const WORDS = "approvals: the owner's words were not checked (no --transcript)"
 
-  it('not approved: the approvals lines after the ready line, exit 1', () => {
+  it('not approved: the approvals lines and no ready line, no override offered, exit 1 (review B L2, L3)', () => {
     const r = run(epicLab('# Epic 9\n'))
     expect(r.status).toBe(1)
     expect(r.lines).toEqual([
-      'story-ready: ready (1 items)',
       WORDS,
       'approvals: Plan approved: missing',
       'approvals: UI approved: missing',
       'approvals: Ready to implement: missing',
-      'story-ready: epic 9-nine is not approved for building. Show the owner the plan page with the one question "Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/9-nine/README.md (docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged.',
+      'story-ready: epic 9-nine is not approved for building. Show the owner the plan page with the one question "Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/9-nine/README.md (docs/workflow/plan.md, "Approvals").',
+    ])
+    expect(r.stdout).not.toContain('ready (')
+    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE')
+  })
+  it('the override is the guard\'s: this script reads none, so the exit stays 1 and nothing is logged (review B L3)', () => {
+    const made = epicLab('# Epic 9\n')
+    const r = runScript(made.repo, ['--story', made.story], { env: { ...ENV, SAEN_GUARD_OVERRIDE: 'a reason' } })
+    expect(r.status).toBe(1)
+    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE')
+    expect(r.stdout).not.toContain('ready (')
+  })
+  it('a finding and an unapproved epic: the findings, the approvals lines, no ready line, exit 1', () => {
+    const made = epicLab('# Epic 9\n')
+    writeFileSync(made.story, STORY.replace('- [x]', '- [ ]'))
+    const r = run(made)
+    expect(r.status).toBe(1)
+    expect(r.lines.slice(0, 2)).toEqual(['story-ready: unticked: DW-1', WORDS])
+    expect(r.stdout).not.toContain('ready (')
+  })
+  it('approvals settings in error: the refusal line without an override, exit 3, not 1 (review B L3)', () => {
+    const made = epicLab('# Epic 9\n', { approvals: { since: 'not a date' } })
+    const r = run(made)
+    expect(r.status).toBe(3)
+    expect(r.lines).toEqual([
+      WORDS,
+      'approvals: settings in error: approvals.since: must be a real date, YYYY-MM-DD, found "not a date"',
+      'story-ready: the approvals cannot be checked, so building is refused.',
     ])
   })
   it('approved records with no --transcript: exit 0, and one line says the words were not checked', () => {

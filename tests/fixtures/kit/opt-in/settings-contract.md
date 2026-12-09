@@ -103,7 +103,8 @@ them, and only a near miss of one of the four floor commands or of the six hooks
 `stackUp`, `stackDown`, `stackReset`, `stackDoctor`) is an error there. Kit 1.8.0 adds the rows from
 `broker.stacks.min` down to `tokenWeights`: a repo that sets none of them reads exactly as on 1.7.0. Kit 1.8.1 adds the
 row `approvals`: with `since` not set the gate starts on the date the kit lock records, and with no date there either it
-is off.
+is off. With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it
+refuses every build until the file is fixed (`approvals.mjs`, exit 3), while `opt-in` says every switch is off.
 
 Who approves an exception to the quality floor:
 

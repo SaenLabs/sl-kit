@@ -158,13 +158,15 @@ An answer counts for a record only when it, or the question it answers, holds th
 `change`, `hold`), it names no other epic, and no other epic's README quotes it: name the epic in the question
 ("The plan for epic NN is ready..."). With screens, the "Ready to implement?" answer comes after the mockups answer.
 
-Where the repo takes the `guard` layer, a script checks these lines: a record counts only when its words are in a real
-message of the owner in that session's log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words
-are not found counts as missing. Until all the records the epic needs hold, the guard refuses a story worktree or
-branch, a builder's start, and a code commit on a story branch or the epic's integration branch (`docs/reference.md`,
-"The approvals gate"). An epic that started before the gate's start date (`approvals.since`) is exempt. A bug-fix epic
-needs `Plan approved` only (`docs/workflow/bug-path.md`). When one of its stories has screens, it needs `UI approved`
-too.
+A script checks these lines in every repo: a record counts only when its words are in a real message of the owner in
+that session's log (`node .saen/approvals.mjs check <epic folder>`), and a record whose words are not found counts as
+missing. `node .saen/story-ready.mjs` prints the same verdict. Where the repo takes the `guard` layer, the guard also
+refuses, until all the records the epic needs hold, a story worktree or branch, a builder's start, and a code commit on
+a story branch or the epic's integration branch (`docs/reference.md`, "The approvals gate"); without it nothing blocks.
+An epic that started before the gate's start date is exempt. The start date is `approvals.since`, else the kit lock's
+`approvalsSince`, which the first sync at kit 1.8.1 writes: a repo that sets no `approvals.since` is gated from that
+day. A bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`). When one of its stories has screens, it
+needs `UI approved` too.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.
