@@ -2166,3 +2166,56 @@ describe('names, N5 and progress (story 106.7)', () => {
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
 })
+
+describe('the temp folder on disk (story 107.8 DW-2)', () => {
+  it('[real] a temp folder on tmpfs: TMPDIR is <state>/tmp/<run id>, made before, removed after', async () => {
+    const lab = labWith({ life: 200 }, {}, { inMemory: [ENV.TMPDIR] })
+    const { started, waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    const id = runIdOf(started)
+    const moved = join(lab.state, 'tmp', id)
+    const [report] = lab.reports()
+    expect(report.tmpdir).toBe(moved)
+    expect(report.tmpReady, 'the folder is there while the check runs').toBe(true)
+    expect(existsSync(moved), 'the folder is removed after the run').toBe(false)
+    expect(lab.one().files.started.tmp).toBe(moved)
+  }, 60_000)
+
+  it('[real] a temp folder on disk: TMPDIR is left as it was, and nothing is made', async () => {
+    const lab = labWith({ life: 200 }, {}, { inMemory: [] })
+    const { waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    const [report] = lab.reports()
+    expect(report.tmpdir).toBe(ENV.TMPDIR)
+    expect(existsSync(join(lab.state, 'tmp'))).toBe(false)
+    expect(lab.one().files.started.tmp).toBeUndefined()
+  }, 60_000)
+
+  it('[real] the state folder on tmpfs too: TMPDIR is kept, and `started` says why', async () => {
+    const lab = new Lab({}, null, {})
+    lab.settings({}, lab.check({ life: 200 }))
+    lab.config({ inMemory: [ENV.TMPDIR, lab.state] })
+    const { waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    expect(lab.reports()[0].tmpdir).toBe(ENV.TMPDIR)
+    expect(lab.one().files.started.tmpKept).toBe('the state folder is not known to be on disk')
+  }, 60_000)
+
+  it('[fixture] diskTemp: no TMPDIR means /tmp; a parent folder not this user\'s own keeps the temp folder', () => {
+    const dir = temp()
+    const state = { path: dir, uid: nodeProcess.getuid() }
+    const asked = []
+    const system = { inMemory: (path) => (asked.push(path), path === '/tmp') }
+    const moved = api.diskTemp(state, 'run-a', {}, system)
+    expect(asked[0]).toBe('/tmp')
+    expect(moved).toEqual({ path: join(dir, 'tmp', 'run-a') })
+    expect(statSync(moved.path).mode & 0o777).toBe(0o700)
+    expect(api.diskTemp(state, 'run-b', { TMPDIR: '/disk' }, system)).toEqual({})
+    const unknown = { inMemory: (path) => (path === '/tmp' ? true : null) }
+    expect(api.diskTemp(state, 'run-c', {}, unknown)).toEqual({ kept: 'the state folder is not known to be on disk' })
+    chmodSync(join(dir, 'tmp'), 0o755)
+    const loose = { kept: `${join(dir, 'tmp')} is not this user's own folder` }
+    expect(api.diskTemp(state, 'run-d', {}, system)).toEqual(loose)
+    expect(existsSync(join(dir, 'tmp', 'run-d'))).toBe(false)
+  })
+})

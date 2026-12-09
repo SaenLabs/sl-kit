@@ -21,6 +21,10 @@ write the numbers down so the next run can be compared.
 
 - **Builder (per story):** writes and commits its tests and runs none. Only a seconds-long syntax or type check of
   the files it changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- **A shared risky file:** a fix or a story that changes a gate, a guard or another shared risky file (the command
+  guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the
+  router, the store, the app shell) runs its own tests once, through the broker, before it is merged. Every other
+  story still runs only the compile check.
 - **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
   of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
   Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).
@@ -31,6 +35,13 @@ write the numbers down so the next run can be compared.
   shared file; no re-review.
 - **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per
   epic, only when a guard or a hook changed.
+- **One pack and one vendor, at the end:** after the full run and the fix pass. A later re-pack only after a fix to a
+  packed file.
+- **A timing failure is compared with the last release before it is called load:** the same command at the previous
+  release tag, three runs, their median beside the failure. "Flaky" without that comparison is not accepted.
+- **The final run's temp folder is on the real disk:** on a computer whose temp folder is tmpfs, `full-check.mjs`
+  sets `TMPDIR` to `~/.saen-kit/tmp/<run id>` and removes it after the run; set `TMPDIR` to a folder on disk for a
+  heavy run started by hand.
 - **Runs side by side.** A lock or a turn is only for a shared service a check writes to, such as one local test
   database. Checks that don't touch it run in parallel, each on its own port block (see 2). Each heavy run starts as
   `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, which holds it in line until its minimum
