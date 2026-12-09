@@ -25,7 +25,7 @@
     ".saen/approvals-records.mjs": "sha256-4918188766d662c659d20f728dc5843c80c5f4c51a983dfd5020db454a3871be",
     ".saen/approvals-transcript.mjs": "sha256-a7e94ca7e2c4a936ec936e9b8b97038c72dcc9bf7604379232725d204a9ddadc",
     ".saen/approvals.mjs": "sha256-5d131c4e4e36440f1167d974ea502d212b3efe587bdce5a80759b193b5cdac53",
-    ".saen/brief-warning.mjs": "sha256-d30d7485e10c91c1d981477beaded170500021378125c0704dbf9c26b07998e0",
+    ".saen/brief-warning.mjs": "sha256-2d7c037311572a5b69e891934b37c7e9ea99cd8167feb8435d1c2b54306136e1",
     ".saen/broker-caps.mjs": "sha256-f24ed1834e26d9ea7dfb563510b3b2fc9da5b13dcd386fa7dbaddf7891fe6b24",
     ".saen/broker-idle.mjs": "sha256-ef15204e3e3a9d7dea38abbd5b25dd1fe8793e0bdc350907d9cc2ac838775cf0",
     ".saen/broker-log.mjs": "sha256-b9c517954dd7d0170f0f313030ec6088da20c07df686f427befd9274482da636",
