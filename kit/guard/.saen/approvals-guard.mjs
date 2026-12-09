@@ -67,6 +67,7 @@ export const LINES = Object.freeze({
   dates: 'GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.',
   logs: 'the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.',
   defaultRef: "the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
+  defaultWrite: 'the default branch and its remote-tracking ref (main, master, origin/HEAD and its branch) are not written by a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B, update-ref or symbolic-ref while approvals are on: the approvals check reads its settings there. A plain git fetch or git pull is fine.',
   keys: "keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
   builder: 'agent-start-guard: a builder start must name its story (STORY-<id>)',
   big: 'a command over 64 KiB is not read for the approvals check while approvals are on: split it into smaller commands.',
@@ -216,6 +217,31 @@ function stageOf(ctx, g, point) {
   return here === null ? { top: null } : { top: s.top, here, specs: point.stage }
 }
 
+/** Review D M1: the refs the gate reads its settings from, or would fall back to, in lower case: origin/HEAD, its
+ * target, origin/main and origin/master, and the local branches of the same names. */
+function defaultNames(ctx, top) {
+  const head = gitIn(top, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
+  const target = head.ok ? /^refs\/remotes\/origin\/(\S+)$/.exec(head.out.trim())?.[1] : undefined
+  const branches = ['main', 'master', ...(target ? [target] : [])]
+  return new Set(['refs/remotes/origin/HEAD', ...branches.flatMap((b) => [`refs/remotes/origin/${b}`, `refs/heads/${b}`])].map((n) => n.toLowerCase()))
+}
+
+/** True when a ref a command writes (see approvals-git.mjs refWrites) may be one of defaultNames, in any spelling git
+ * reads: `+` forced, `main`, `heads/main`, `origin/main`, `remotes/origin/main`, `refs/...`, a `*` pattern, any case. */
+function writesDefault(ctx, top, writes) {
+  if (writes.some((w) => w.word === null)) return true
+  const names = [...defaultNames(ctx, top)]
+  return writes.some(({ word, kind }) => {
+    const w = word.replace(/^\+/, '').toLowerCase()
+    if (w === '') return false
+    const forms = kind === 'branch' ? [`refs/heads/${w}`] : w.startsWith('refs/') ? [w] : [`refs/${w}`, `refs/heads/${w}`, `refs/remotes/${w}`]
+    return forms.some((f) => {
+      const fits = new RegExp(`^${f.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+      return names.some((n) => fits.test(n))
+    })
+  })
+}
+
 /** (a): the stories a branch or worktree made by the command belongs to. */
 function created(ctx, s, dir, point) {
   const { A } = ctx
@@ -273,6 +299,8 @@ function decideCommand(ctx, home) {
     if (s.noRef) return { key: 'internal' }
     if (r.gitEnv) return { key: 'unreadable' }
     if (point.defaultRef) return { line: `command-guard: ${LINES.defaultRef}` }
+    if (point.writes && writesDefault(ctx, s.top, point.writes)) return { line: `command-guard: ${LINES.defaultWrite}` }
+    if (!point.create && !point.branch && !point.move) continue
     let targets = []
     if (point.create) targets = created(ctx, s, dir, point.create)
     else if (point.branch) {

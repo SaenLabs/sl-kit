@@ -595,6 +595,58 @@ describe('review A M5: the default ref is not moved, and no default ref with a d
   }, 60_000)
 })
 
+const DEFAULT_WRITE = 'command-guard: the default branch and its remote-tracking ref (main, master, origin/HEAD and its branch) are not written by a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B, update-ref or symbolic-ref while approvals are on: the approvals check reads its settings there. A plain git fetch or git pull is fine.\n'
+
+/** The lab with a bare origin: refs/remotes/origin/main and origin/HEAD exist, as in a real clone (review D M1). */
+function withOrigin(repo) {
+  const origin = join(repo.base, 'origin.git')
+  git(repo.base, ['clone', '-q', '--bare', repo.root, origin])
+  git(repo.root, ['remote', 'add', 'origin', origin])
+  git(repo.root, ['fetch', '-q', 'origin'])
+  git(repo.root, ['remote', 'set-head', 'origin', 'main'])
+  git(repo.root, ['branch', '-q', 'chore/x'])
+  return repo
+}
+
+describe('review D M1: no fetch, push, branch, update-ref or symbolic-ref writes the default branch or its remote-tracking ref', () => {
+  it('each write is refused with one fixed line while the gate is on, in every spelling; ordinary fetch, pull and push pass', async () => {
+    const repo = withOrigin(lab())
+    const log = approved(repo)
+    const writes = ['git fetch . chore/x:refs/remotes/origin/main', 'git fetch . +refs/heads/chore/x:refs/remotes/origin/main',
+      'git fetch origin +refs/heads/chore/x:refs/remotes/origin/main', 'git fetch . chore/x:origin/main', 'git fetch . chore/x:remotes/origin/main',
+      'git fetch --no-tags . +chore/x:refs/remotes/origin/HEAD', "git fetch . 'refs/heads/chore/*:refs/remotes/origin/*'",
+      'git fetch origin main:main', 'git fetch . chore/x:refs/heads/main', 'git fetch . chore/x:MAIN', 'git fetch --refmap=+refs/heads/chore/x:refs/remotes/origin/main origin chore/x',
+      'git -c remote.origin.fetch=+refs/heads/chore/x:refs/remotes/origin/main fetch origin', 'echo chore/x:refs/remotes/origin/main | git fetch --stdin .', 'git pull . chore/x:main',
+      'git push . chore/x:refs/remotes/origin/main', 'git push . chore/x:remotes/origin/HEAD', 'git push . HEAD:refs/remotes/origin/main',
+      'git branch -f main chore/x', 'git branch --force main chore/x', 'git branch -M chore/x main', 'git branch -C chore/x main', 'git branch -m main',
+      'git switch -C main chore/x', 'git checkout -B main chore/x', 'git worktree add -B main ../wt/m chore/x',
+      'git update-ref refs/heads/main chore/x', 'git update-ref -m x refs/heads/master chore/x', 'git update-ref -d refs/heads/main',
+      'git symbolic-ref refs/heads/main refs/heads/chore/x', 'git symbolic-ref -m x refs/heads/main refs/heads/chore/x',
+      `git -C ${repo.root} fetch . chore/x:refs/remotes/origin/main`, `cd /tmp && git -C ${repo.root} branch -f main chore/x`]
+    expect(await results(repo, writes, { transcript: log })).toEqual(want(writes, 2, DEFAULT_WRITE))
+    // a forced push or a push to main is refused already, by its own line
+    const pushes = ['git push . +chore/x:main', 'git push ./ chore/x:refs/heads/main', 'git push --force . chore/x:origin/main']
+    expect((await results(repo, pushes, { transcript: log })).map((r) => r[1])).toEqual([2, 2, 2])
+    const ordinary = ['git fetch', 'git fetch origin', 'git fetch origin main', 'git fetch --all --prune', 'git fetch --depth 1 origin main', 'git pull',
+      'git pull origin main', 'git fetch origin main:refs/heads/scratch', 'git fetch . chore/x:refs/remotes/mine/x', 'git push . chore/x:refs/heads/scratch',
+      'git push origin chore/x', 'git branch -f scratch chore/x', 'git branch -m chore/x chore/y', 'git switch -C scratch', 'git checkout -B scratch',
+      'git update-ref refs/heads/scratch HEAD', 'git symbolic-ref HEAD refs/heads/main', 'git symbolic-ref refs/heads/main', 'git branch -f origin/x chore/x']
+    expect(await results(repo, ordinary, { transcript: log })).toEqual(want(ordinary, 0, ''))
+    const off = withOrigin(lab({ since: null }))
+    expect(await results(off, writes.slice(0, 5))).toEqual(want(writes.slice(0, 5), 0, ''))
+  }, 240_000)
+
+  it('origin/HEAD naming another branch protects that branch too', async () => {
+    const repo = withOrigin(lab())
+    git(repo.root, ['branch', '-q', 'trunk'])
+    git(repo.root, ['push', '-q', 'origin', 'trunk'])
+    git(repo.root, ['fetch', '-q', 'origin'])
+    git(repo.root, ['remote', 'set-head', 'origin', 'trunk'])
+    const writes = ['git fetch . chore/x:refs/remotes/origin/trunk', 'git branch -f trunk chore/x']
+    expect(await results(repo, writes, { transcript: approved(repo) })).toEqual(want(writes, 2, DEFAULT_WRITE))
+  }, 120_000)
+})
+
 describe('review A M6: a kit file the lock lists is missing: refused, not off', () => {
   it('approvals.mjs removed while the kit lock lists it', async () => {
     const repo = lab()

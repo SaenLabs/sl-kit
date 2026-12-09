@@ -13,6 +13,10 @@
 //   { dirs, stage }      stages paths (R5): the paths as written, or null when they cannot be known;
 //   { dirs, move }       moves HEAD (H1): { names, head } (head: the branch before stays possible), or { unknown };
 //   { dirs, defaultRef } moves what the gate reads its settings from (origin/HEAD, refs/remotes/origin/...: M5).
+//   { dirs, writes }     review D M1: the refs a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B,
+//                        update-ref or symbolic-ref writes, as written: [{ word, kind }] (word null: can't be known;
+//                        kind 'branch': a branch name, 'ref': a ref in any spelling). The guard says which of them is
+//                        the default branch or its remote-tracking ref.
 // create and move may come together (`git switch -c <name>`).
 
 const GLOBAL_VALUE = new Set(['-c', '--config-env', '--namespace', '--super-prefix', '--attr-source', '--shallow-file', '--exec-path'])
@@ -22,7 +26,9 @@ const MAKES_COMMITS = new Set(['merge', 'cherry-pick', 'revert', 'am', 'rebase',
 const STOPS = new Set(['--abort', '--quit'])
 /** The verbs a word added by xargs could turn into a gate point (M4). */
 const GATE_VERBS = new Set(['worktree', 'branch', 'switch', 'checkout', 'commit', ...MAKES_COMMITS, ...STAGES, 'reset', 'stash', 'apply',
-  'update-index', 'read-tree', 'remote', 'symbolic-ref', 'update-ref'])
+  'update-index', 'read-tree', 'remote', 'symbolic-ref', 'update-ref', 'fetch', 'push'])
+/** A push to this repo itself, or to a path that may be it (review D M1). */
+const LOCAL_REMOTE = /^(\.|\/|~|file:)/
 
 // Long options, so a unique prefix is read as git reads it (M3: `--cr` is `--create`).
 const BRANCH_LONG = ['--verbose', '--quiet', '--track', '--no-track', '--set-upstream-to', '--unset-upstream', '--color', '--no-color', '--remotes',
@@ -64,6 +70,7 @@ export function longName(word, names) {
 /** git's own options before the verb: { dirs (each -C), otherRepo, i (the verb's index) }, or { unreadable }. */
 export function globals(args) {
   const dirs = []
+  const configs = []
   let otherRepo = false
   let i = 0
   for (; i < args.length; i++) {
@@ -76,20 +83,26 @@ export function globals(args) {
     } else if (OTHER_REPO.test(v)) {
       otherRepo = true
       if (!v.includes('=')) i++
-    } else if (GLOBAL_VALUE.has(v)) i++
+    } else if (GLOBAL_VALUE.has(v)) {
+      if (v === '-c' || v === '--config-env') configs.push({ env: v !== '-c', word: args[i + 1] })
+      i++
+    } else if (v.startsWith('--config-env=')) configs.push({ env: true, word: { value: v.slice(13), literal: true } })
   }
-  return { dirs, otherRepo, i }
+  return { dirs, otherRepo, i, configs }
 }
 
 /** What a git command is, for the gate (see the top of this file). fromXargs: xargs runs it and may add words. */
 export function classify(args, fromXargs = false) {
   const before = globals(args)
   if (before.unreadable) return before
-  const { dirs, otherRepo, i } = before
+  const { dirs, otherRepo, i, configs } = before
   if (i >= args.length) return fromXargs ? { unreadable: true } : null
   const verb = args[i].value
   if (fromXargs && GATE_VERBS.has(verb)) return { unreadable: true }
-  const point = pointOf(verb, args.slice(i + 1))
+  const rest = args.slice(i + 1)
+  const writes = refWrites(verb, rest, configs)
+  const found = pointOf(verb, rest)
+  const point = writes.length > 0 ? { ...found, writes } : found
   if (point === null) return null
   return otherRepo || point.unreadable ? { unreadable: true } : { dirs, ...point }
 }
@@ -121,6 +134,100 @@ function defaultRefMoved(verb, rest) {
   if (verb === 'symbolic-ref') return (positionals.length >= 2 || rest.some((a) => /^(-d|--delete)$/.test(a.value))) && positionals.some(remote)
   if (verb === 'update-ref') return rest.some((a) => a.literal && a.value === '--stdin') || positionals.some(remote)
   return false
+}
+
+/** Review D M1: the refs a command writes that the guard must check against the default branch, as written. */
+export function refWrites(verb, rest, configs = []) {
+  const unknown = { word: null, kind: 'ref' }
+  const dst = (spec) => {
+    const at = spec.lastIndexOf(':')
+    return at === -1 ? [] : [{ word: spec.slice(at + 1), kind: 'ref' }]
+  }
+  if (verb === 'fetch' || verb === 'pull') {
+    // `git -c remote.<x>.fetch=<spec>` adds a refspec; a --config-env one can't be read.
+    const set = configs.flatMap((c) => {
+      const text = c.word?.literal ? c.word.value : null
+      if (text === null) return [unknown]
+      const at = text.indexOf('=')
+      if (!/^remote\..*\.fetch$/is.test(at === -1 ? text : text.slice(0, at))) return []
+      return c.env ? [unknown] : dst(at === -1 ? '' : text.slice(at + 1))
+    })
+    // Every word that is not an option may be a refspec (a value such as `--depth 1` holds no colon); --refmap=<spec> too.
+    return [...set, ...rest.flatMap((a) => {
+      if (!a.literal) return [unknown]
+      if (a.value === '--stdin') return [unknown]
+      if (a.value.startsWith('--refmap=')) return dst(a.value.slice(9))
+      return a.value.startsWith('-') ? [] : dst(a.value)
+    })]
+  }
+  if (verb === 'push') {
+    const words = rest.filter((a) => !a.literal || !a.value.startsWith('-') || a.value.startsWith('--repo='))
+    const local = words.some((a) => !a.literal || LOCAL_REMOTE.test(a.value.replace(/^--repo=/, '')))
+    return local ? words.flatMap((a) => (a.literal ? dst(a.value) : [unknown])) : []
+  }
+  if (verb === 'update-ref' || verb === 'symbolic-ref') {
+    const positionals = []
+    let deletes = false
+    for (let j = 0; j < rest.length; j++) {
+      const a = rest[j]
+      if (!a.literal) return [unknown]
+      if (a.value === '-m') j++
+      else if (/^(-d|--delete)$/.test(a.value)) deletes = true
+      else if (!a.value.startsWith('-')) positionals.push(a.value)
+    }
+    // update-ref: the ref it writes or deletes (its old and new values are only read); symbolic-ref: the name it sets
+    // or deletes (with one name and no -d it only reads).
+    if (verb === 'symbolic-ref' && positionals.length < 2 && !deletes) return []
+    return positionals.slice(0, 1).map((word) => ({ word, kind: 'ref' }))
+  }
+  if (verb === 'branch') return branchForced(rest)
+  if (verb === 'switch' || verb === 'checkout') {
+    const forced = forcedName(rest, verb === 'switch' ? SWITCH_LONG : CHECKOUT_LONG, verb === 'switch' ? '--force-create' : null, verb === 'switch' ? 'C' : 'B')
+    return forced === undefined ? [] : [{ word: forced, kind: 'branch' }]
+  }
+  if (verb === 'worktree' && rest[0]?.literal && rest[0].value === 'add') {
+    const forced = forcedName(rest.slice(1), WORKTREE_LONG, null, 'B')
+    return forced === undefined ? [] : [{ word: forced, kind: 'branch' }]
+  }
+  return []
+}
+
+/** `git branch -f <name>`, `-m|-M|-c|-C [<old>] <new>`, `--force`, `--move`, `--copy`: the branch it writes. */
+function branchForced(rest) {
+  if (rest.some((a) => !a.literal)) return [{ word: null, kind: 'branch' }]
+  const positionals = []
+  let force = false
+  let rename = false
+  for (const { value: v } of rest) {
+    if (!v.startsWith('-')) positionals.push(v)
+    else if (v.startsWith('--')) {
+      const full = longName(v, BRANCH_LONG)
+      if (NOT_CREATE.has(full)) return []
+      if (full === '--force') force = true
+      if (full === '--move' || full === '--copy') rename = true
+    } else if (/[lDdu]/.test(v.slice(1))) return []
+    else {
+      if (/[mMcC]/.test(v.slice(1))) rename = true
+      if (/[fMC]/.test(v.slice(1))) force = true
+    }
+  }
+  const name = rename ? positionals.at(-1) : force ? positionals[0] : undefined
+  return name === undefined ? [] : [{ word: name, kind: 'branch' }]
+}
+
+/** The branch a force-create flag names (`switch -C`, `checkout -B`, `worktree add -B`), null when it can't be known,
+ * or undefined when there is none. */
+function forcedName(args, longs, long, letter) {
+  for (let j = 0; j < args.length; j++) {
+    const v = args[j].literal ? args[j].value : ''
+    if (v === '--') break
+    if (long !== null && v.startsWith('--') && longName(v, longs) === long) return v.includes('=') ? v.slice(v.indexOf('=') + 1) : valueOf(args, j + 1)
+    if (/^-[^-]/.test(v)) {
+      const group = groupName(args, j, letter)
+      if (group) return group.name === false ? null : group.name
+    }
+  }
+  return undefined
 }
 
 /** A staging step (R5): { stage: [paths as written] }, { stage: null } (paths not known), or null (stages nothing). */
