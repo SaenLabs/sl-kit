@@ -16,14 +16,16 @@
 // origin/master; local main or master only when none resolves), never the work tree: approvals.since, else the kit
 // lock's `approvalsSince` (the date the repo first synced 1.8.1), else off. On when any ref says on, from the earliest
 // date (M5). No default ref while the work tree holds a date is a settings error. approvals.storyBranch, from the
-// first ref, `story/{story}-*` by default.
+// first ref, `story/{story}-*` by default; a story id may end in a letter (12.3a). With the gate on, integrationBranch
+// must hold {NN} (L12). Off the pattern, a branch is a story's when its last part starts with an id (L11).
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
 // carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
 // the default branch (never a story worktree), then the integration branch's committed tip: the first copy whose
 // README has `## Approvals`. The epic folder is the one `docs/epics/<NN>-*` with <NN> the story's epic number; none
 // or two is a refusal. An epic that started (the oldest committer day of a commit adding a file in its folder, over
-// the default ref and every local branch) before the since date is exempt. The bug lane (no BRIEF.md, one batch,
+// the default ref and every local branch; a commit counts from its latest time among its nearest ancestors, L2) before
+// the since date is exempt. The bug lane (no BRIEF.md, one batch,
 // every story a fix) needs `Plan approved`, and `UI approved` too when a story has screens.
 // OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
 // story's, at the default ref and at each local integration branch: an owner message one of them quotes fits no record.
@@ -49,7 +51,7 @@ const GIT_MS = 5000
 const SETTINGS = '.saen/process.json'
 const LOCK = '.saen/process-kit.lock.json'
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
-const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3})(?![\d.])/g
+const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3}(?:[a-z](?![a-z]))?)(?![\d.])/g // L5: a lettered id (12.3a) too
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
 const NOT_STORY = /^(?:fix|hotfix|review|release)\//
 const TITLE = log.TITLE
@@ -104,13 +106,7 @@ function defaultRefs(top) {
 
 /** A date in the work tree's own settings or lock (read only to tell "no default ref" from "off"). */
 function workTreeDated(top) {
-  const read = (path) => {
-    try {
-      return JSON.parse(readFileSync(join(top, path), 'utf8'))
-    } catch {
-      return null
-    }
-  }
+  const read = (path) => { try { return JSON.parse(readFileSync(join(top, path), 'utf8')) } catch { return null } }
   return Boolean(read(LOCK)?.approvalsSince || read(SETTINGS)?.approvals?.since)
 }
 
@@ -137,11 +133,7 @@ function treeText(top, commit, path) {
 }
 
 function utf8(bytes, path) {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    return refuse(`approvals: ${show(path)} cannot be read (at most ${MAX_FILE} bytes of UTF-8)`)
-  }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return refuse(`approvals: ${show(path)} cannot be read (at most ${MAX_FILE} bytes of UTF-8)`) }
 }
 
 // ── settings ─────────────────────────────────────────────────────────────────
@@ -162,7 +154,9 @@ export function readSettings(repo, system = SYSTEM) {
     if (i === 0) Object.assign(settings, { storyBranch: one.storyBranch, ...(one.integrationBranch ? { integrationBranch: one.integrationBranch } : {}) })
     if (one.since !== null && (settings.since === null || one.since < settings.since)) Object.assign(settings, { since: one.since, sinceFrom: one.sinceFrom })
   }
-  return settings
+  // L12: with the gate on, an integration branch with no {NN} would never be gated, so it is a settings error
+  const noEpic = settings.since !== null && !settings.integrationBranch.includes('{NN}')
+  return noEpic ? { error: `integrationBranch: must hold {NN} while approvals are on, found ${JSON.stringify(settings.integrationBranch)}` } : settings
 }
 
 /** One ref's committed settings: { since, sinceFrom, storyBranch, integrationBranch } or { error }. */
@@ -326,12 +320,15 @@ export function storyOf(nameOrPath, repo, settings, system = SYSTEM) {
   const isPath = nameOrPath.startsWith('/')
   const name = isPath ? basename(nameOrPath) : nameOrPath
   if (!isPath) {
-    const pattern = escape(read.storyBranch).replace('\\{story\\}', '(\\d{1,4}\\.\\d{1,3})').replaceAll('\\*', '[^/]*')
+    const pattern = escape(read.storyBranch).replace('\\{story\\}', '(\\d{1,4}\\.\\d{1,3}[a-z]?)').replaceAll('\\*', '[^/]*')
     const fit = new RegExp(`^${pattern}$`).exec(name)
     if (fit) return { story: fit[1], epic: Number(fit[1].split('.')[0]) }
     if (NOT_STORY.test(name)) return null
   }
-  for (const m of name.matchAll(STORY_ID)) {
+  // L11: off the pattern, a branch's id starts its last part (`feat/12.1-x`, `story-12.1`), so `chore/node-20.11` is none
+  const part = isPath ? name : /^(?:story[-_]?)?(.*)$/i.exec(name.slice(name.lastIndexOf('/') + 1))[1]
+  for (const m of part.matchAll(STORY_ID)) {
+    if (!isPath && m.index !== 0) continue
     const epic = Number(m[1])
     try {
       const found = findEpic(read, epic)
@@ -352,12 +349,21 @@ function cacheDirOf(top) {
   return r.ok ? join(resolve(top, r.out.replace(/\n$/, '')), 'saen-approvals') : null
 }
 
-/** When an epic started (Exempt epics, in BATCHES): { day, first } with `first` the ms of its first commit or null. */
+/** When an epic started (Exempt epics, in BATCHES): { day, first } with `first` the ms of its first commit or null.
+ * L2: a commit counts from the latest committer time of it and its 64 nearest ancestors, so an old date given to a
+ * commit cannot put it before its parents; a commit with no parent that the default ref does not hold counts from now. */
 function epicStart(settings, folder, system) {
   const refs = ['--branches', ...(settings.ref ? [settings.ref.commit] : [])]
-  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
-  const times = r.ok ? r.out.split('\n').filter((t) => /^\d+$/.test(t)).map(Number) : []
-  const first = times.length > 0 ? Math.min(...times) * 1000 : null
+  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%H %ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
+  const found = (r.ok ? r.out.split('\n') : []).map((row) => /^([0-9a-f]{40,64}) (\d+)$/.exec(row)).filter(Boolean)
+  let first = null
+  for (const [, id, ct] of found.sort((a, b) => a[2] - b[2])) {
+    if (first !== null && ct * 1000 >= first) break
+    const near = git(settings.top, ['log', '-n', '64', '--format=%ct %P', id, '--']).out.split('\n').filter(Boolean)
+    const root = !/ \S/.test(near[0] ?? '') && !(settings.ref && git(settings.top, ['merge-base', '--is-ancestor', id, settings.ref.commit]).ok)
+    const ms = root ? system.now() : Math.max(...near.map((row) => Number(row.split(' ')[0]) * 1000), ct * 1000)
+    first = first === null ? ms : Math.min(first, ms)
+  }
   return { day: dayOf(first ?? system.now()), first }
 }
 

@@ -399,7 +399,7 @@ describe('DW-6: readSettings reads the default ref\'s committed copy only', () =
 
 describe('DW-7: the transcript read: limits and cache', () => {
   const why = (path, system = SYSTEM) => T.ownerMessages(path, system)
-  it('a missing file, a link, a folder, another user\'s file or a file cut mid-line cannot be read; one over 256 MiB is read in a stream', () => {
+  it('a missing file, a link, a folder or another user\'s file cannot be read; one cut mid-line is read to its last line break (L14); one over 256 MiB is read in a stream', () => {
     const dir = temp()
     const good = session([typed(ONE)], S1, dir)
     symlinkSync(good, join(dir, 'link.jsonl'))
@@ -414,7 +414,7 @@ describe('DW-7: the transcript read: limits and cache', () => {
     expect(why(join(dir, 'link.jsonl'))).toEqual({ ok: false, why: 'a link' })
     expect(why(join(dir, 'folder.jsonl'))).toEqual({ ok: false, why: 'not a regular file' })
     expect(why(good, { ...SYSTEM, uid: () => statSync(good).uid + 1 })).toEqual({ ok: false, why: "another user's file" })
-    expect(why(join(dir, 'cut.jsonl'))).toEqual({ ok: false, why: 'cut mid-line' })
+    expect(why(join(dir, 'cut.jsonl')).messages.map((m) => m.text)).toEqual([ONE])
     expect(why(big)).toEqual({ ok: true, messages: [] }) // one line over 4 MiB, skipped (R8: long logs are read in a stream)
     expect(why(good).messages).toHaveLength(1)
   })

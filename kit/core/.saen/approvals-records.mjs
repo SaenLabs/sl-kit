@@ -91,7 +91,7 @@ export function isBugLane(copy, folder, stories) {
   if (copy.read(`docs/epics/${folder}/BRIEF.md`) !== null || stories.length === 0) return false
   const batches = copy.read(`docs/epics/${folder}/BATCHES.md`) ?? ''
   if ((batches.match(/^## Batch \d+\b/gm) ?? []).length !== 1) return false
-  const fix = /(?<![\p{L}\p{N}])(?:fix|bug|regression)/iu
+  const fix = /(?<![\p{L}\p{N}])(?:fix|fixes|fixed|bug|bugs|regression)(?![\p{L}\p{N}])/iu // whole words: not "fixture" (review B L5)
   return stories.every(({ text }) => {
     const title = /^# .*$/m.exec(text)?.[0] ?? ''
     const goal = /^## Goal[ \t]*\r?\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(text)?.[1] ?? ''

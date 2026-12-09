@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readLock, serializeLock, lockFiles } from '../../src/process/lock.mjs'
+import { localDate, readLock, serializeLock, lockFiles } from '../../src/process/lock.mjs'
 import { KIT_A, LOCK, check, cleanup, copyKit, deleteKey, installMjs, makeRepo, read, run, runMjs, sync } from '../fixtures/cli/helpers.mjs'
 
 // Story 107.7: the kit lock records `approvalsSince`, the date of the first sync at kit 1.8.1 or later
@@ -14,8 +15,8 @@ afterEach(() => {
 
 const kitAt = (version) => copyKit(KIT_A, (k) => (k.kitVersion = version))
 const lockData = (repo) => JSON.parse(read(repo, LOCK))
-/** Sets the clock to a local time, so the expected date is the local calendar date. */
-const at = (y, m, d, h = 23, min = 30) => vi.setSystemTime(new Date(y, m - 1, d, h, min))
+/** Sets the clock to a UTC time (107.9, L7: the lock's date is the UTC date). */
+const at = (y, m, d, h = 23, min = 30) => vi.setSystemTime(new Date(Date.UTC(y, m - 1, d, h, min)))
 
 describe('sync records approvalsSince (DW-1, DW-2)', () => {
   it('DW-1: a first sync at 1.8.1 over a 1.8.0 lock writes today; a later sync keeps that date', () => {
@@ -158,5 +159,59 @@ describe('check and status treat approvalsSince as kit-owned (DW-4)', () => {
     delete undated.approvalsSince
     writeFileSync(join(repo, LOCK), `${JSON.stringify(undated, null, 2)}\n`)
     expect(answers()).toEqual(dated)
+  })
+})
+
+describe('107.9: the lock date is a UTC day, and check reports one moved forward', () => {
+  /** localDate(time) with the process in time zone `tz`. */
+  const inZone = (tz, time) => {
+    const before = process.env.TZ
+    process.env.TZ = tz
+    try {
+      return localDate(new Date(time))
+    } finally {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    }
+  }
+  it('L7 (DW-5): the date written is the UTC day, east and west of UTC', () => {
+    // 09:00 on the 9th in Sydney is the 8th in UTC; 18:00 on the 8th in Los Angeles is the 9th in UTC
+    expect(inZone('Australia/Sydney', '2026-12-08T22:00:00Z')).toBe('2026-12-08')
+    expect(inZone('America/Los_Angeles', '2026-12-09T02:00:00Z')).toBe('2026-12-09')
+  })
+
+  const gitIn = (repo, args, date = '2026-12-08T12:00:00Z') => {
+    const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
+    })
+    expect(r.status, r.stderr).toBe(0)
+  }
+  const setSince = (repo, value) => writeFileSync(join(repo, LOCK), `${JSON.stringify({ ...lockData(repo), approvalsSince: value }, null, 2)}\n`)
+  const moved = (repo, kit) => check(repo, kit).lines.filter((l) => l.startsWith('approvalsSince moved forward'))
+
+  it('L8 (DW-6): a date later than the first sync that recorded it, or than today, is reported; the recorded one is not', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(2026, 12, 8, 12, 0)
+    const kit = kitAt('1.8.1')
+    const repo = makeRepo(['core'])
+    expect(sync(repo, [], kit).code).toBe(0)
+    gitIn(repo, ['init', '-q', '-b', 'main'])
+    gitIn(repo, ['add', '-A'])
+    gitIn(repo, ['commit', '-q', '-m', 'sync 1.8.1'])
+    at(2026, 12, 30, 12, 0)
+    expect(moved(repo, kit)).toEqual([])
+
+    setSince(repo, '2026-12-20') // before today, after the first sync
+    expect(moved(repo, kit)).toEqual([`approvalsSince moved forward: ${LOCK} says 2026-12-20, later than 2026-12-08, when the first sync recorded it (or today); restore it from git`])
+    gitIn(repo, ['commit', '-q', '-am', 'move the date'], '2026-12-21T12:00:00Z') // committing the move does not hide it
+    expect(moved(repo, kit)).toHaveLength(1)
+
+    setSince(repo, '2026-12-01') // earlier: the gate is on longer, nothing to report
+    expect(moved(repo, kit)).toEqual([])
+
+    const fresh = makeRepo(['core']) // no git: today is the limit
+    expect(sync(fresh, [], kit).code).toBe(0)
+    setSince(fresh, '2099-01-01')
+    expect(moved(fresh, kit)).toEqual([`approvalsSince moved forward: ${LOCK} says 2099-01-01, later than 2026-12-30, when the first sync recorded it (or today); restore it from git`])
   })
 })

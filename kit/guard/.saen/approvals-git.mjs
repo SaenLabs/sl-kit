@@ -61,8 +61,8 @@ export function longName(word, names) {
   return v.length > 3 && fits.length === 1 ? fits[0] : null
 }
 
-/** What a git command is, for the gate (see the top of this file). fromXargs: xargs runs it and may add words. */
-export function classify(args, fromXargs = false) {
+/** git's own options before the verb: { dirs (each -C), otherRepo, i (the verb's index) }, or { unreadable }. */
+export function globals(args) {
   const dirs = []
   let otherRepo = false
   let i = 0
@@ -78,6 +78,14 @@ export function classify(args, fromXargs = false) {
       if (!v.includes('=')) i++
     } else if (GLOBAL_VALUE.has(v)) i++
   }
+  return { dirs, otherRepo, i }
+}
+
+/** What a git command is, for the gate (see the top of this file). fromXargs: xargs runs it and may add words. */
+export function classify(args, fromXargs = false) {
+  const before = globals(args)
+  if (before.unreadable) return before
+  const { dirs, otherRepo, i } = before
   if (i >= args.length) return fromXargs ? { unreadable: true } : null
   const verb = args[i].value
   if (fromXargs && GATE_VERBS.has(verb)) return { unreadable: true }

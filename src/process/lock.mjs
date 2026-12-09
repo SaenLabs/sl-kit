@@ -6,7 +6,7 @@ import { readSaenFile } from './paths.mjs'
 
 export const LOCK_PATH = '.saen/process-kit.lock.json'
 
-// `approvalsSince` (kit 1.8.1): the local date, YYYY-MM-DD, of the repo's first sync at kit 1.8.1 or later. The
+// `approvalsSince` (kit 1.8.1): the UTC date, YYYY-MM-DD, of the repo's first sync at kit 1.8.1 or later. The
 // approvals gate (`.saen/approvals.mjs`) is on from that date. It is kit-owned like the rest of the lock: sync writes
 // it once and keeps it. A value that is not a real date reads as not set, and the lock stays valid.
 
@@ -19,10 +19,12 @@ export function isLockDate(value) {
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d
 }
 
-/** Today's local date, YYYY-MM-DD. */
+/**
+ * Today's date in UTC, YYYY-MM-DD (L7: the approvals gate compares it with an epic's start, a UTC day, so both use
+ * one clock). The name is kept for its callers.
+ */
 export function localDate(now = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  return now.toISOString().slice(0, 10)
 }
 
 // A path is a key of `files`, and a kit may ship or retire a file named
