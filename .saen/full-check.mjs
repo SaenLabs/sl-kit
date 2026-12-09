@@ -80,16 +80,23 @@
 // safe-file functions. The repo id is a hash of run-ledger.mjs's repoPath. A run id starts with a hash of the
 // worktree's top folder. Nothing here deletes a run.
 //
+// THE TEMP FOLDER. When the temp folder the check would get ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory, so a
+// big suite can fill it or slow down), the check gets TMPDIR=tmp/<run id> in the state folder (~/.saen-kit/tmp/<run
+// id> by default; 0700), made just before `started` is saved, which records it as `tmp`. Only when the state folder
+// is known to be on disk; else the check keeps its temp folder and `started` says why in `tmpKept`. The runner
+// removes that folder once the group is stopped, before the result is saved; a folder it cannot remove is named in
+// the result's why. parallel-suite.mjs's groups and its private folder follow TMPDIR, so they move with it.
+//
 // The runner calls saveOnce, which reads the umask; node's manual says that sets it to 0 for a moment. So this
 // script uses only node's sync file functions, and starts nothing while one runs (run-ledger.mjs, checkUmask).
 //
-// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide and outerEnded, for its tests, and
-// checksGoing(system), read-only, for workers.mjs: every run of every repo that could still be going ('yes') or
-// cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the time in ms its runner saved
+// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide, outerEnded and diskTemp, for its
+// tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that could still be going
+// ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the time in ms its runner saved
 // (`started`, else its record), or null. It throws when the state folder or a list of runs cannot be read.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, constants, existsSync, lstatSync, openSync, realpathSync, writeSync } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, statfsSync, writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { devNull } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -123,6 +130,7 @@ const USAGE = [
   '       node .saen/full-check.mjs wait|status|stop [--run ID]',
 ].join('\n')
 const KINDS = ['needs', 'quiet', 'changes']
+const MEMORY_FS = [0x01021994, 0x858458f6] // statfs types: tmpfs, ramfs
 const GIT_CONFIG = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false', 'core.untrackedCache=false'].flatMap((c) => ['-c', c])
 
 // ── the system ───────────────────────────────────────────────────────────────
@@ -187,6 +195,15 @@ export const SYSTEM = Object.freeze({
   },
   /** Calls `act` on each SIGTERM that reaches this process. */
   onStop: (act) => process.on('SIGTERM', act),
+  /** Whether a folder is on tmpfs or ramfs: true, false, or null when it cannot be read. False off Linux. */
+  inMemory: (path) => {
+    if (process.platform !== 'linux') return false
+    try {
+      return MEMORY_FS.includes(statfsSync(path).type)
+    } catch {
+      return null
+    }
+  },
 })
 
 // ── small helpers ────────────────────────────────────────────────────────────
@@ -645,6 +662,43 @@ async function finalLease(runId, bytes, abort, onWait, settings, names, system) 
   return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
 }
 
+/**
+ * THE TEMP FOLDER (top of this file): { path } when the check's temp folder moves to the state folder, { kept: why }
+ * when it is in memory and cannot move, or {} when it is not in memory. `env` is the check's environment.
+ */
+export function diskTemp(state, runId, env, system) {
+  const given = env.TMPDIR || '/tmp'
+  if (system.inMemory(given) !== true) return {}
+  if (system.inMemory(state.path) !== false) return { kept: 'the state folder is not known to be on disk' }
+  const parent = join(state.path, 'tmp')
+  try {
+    try {
+      mkdirSync(parent, { mode: 0o700 })
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+    const stat = lstatSync(parent)
+    const own = stat.isDirectory() && stat.uid === state.uid && (stat.mode & 0o077) === 0
+    if (!own) return { kept: `${parent} is not this user's own folder` }
+    const path = join(parent, runId)
+    mkdirSync(path, { mode: 0o700 })
+    return { path }
+  } catch (error) {
+    return { kept: `the folder cannot be made (${error.code ?? 'error'})` }
+  }
+}
+
+/** Removes the check's temp folder: null, or why it is left. */
+function removeTemp(path) {
+  if (path === undefined) return null
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 2 })
+    return null
+  } catch (error) {
+    return `the temp folder ${path} is left (${error.code ?? 'error'})`
+  }
+}
+
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
 async function runner({ run: runId, commit, story, port, names }, system) {
   const me = identity(system.pid, system)
@@ -760,7 +814,12 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   }
   const inside = lease?.within ? { within: lease.id, cpus: lease.cpu.grant, memGb: lease.mem.grant } : noLease === null ? {} : { noLease }
   const held = optionsOf(names).length > 0 ? { names } : {}
-  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside, ...held })) return 1
+  const temp = diskTemp(state, runId, system.env(), system)
+  const tmp = temp.path !== undefined ? { tmp: temp.path } : temp.kept !== undefined ? { tmpKept: temp.kept } : {}
+  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside, ...held, ...tmp })) {
+    removeTemp(temp.path)
+    return 1
+  }
   progress.to(lease?.id ?? null, system)
   progress.write('running')
   const leaseEnv = lease === null ? {} : { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: String(lease.mem.grant), ...(progress.path() === null ? {} : { SAEN_PROGRESS_FILE: progress.path() }) }
@@ -774,7 +833,8 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   let log
   try {
     log = openSync(join(state.path, folder, 'log'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv })
+    const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
+    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv, ...tempEnv })
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -823,13 +883,14 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   const stopped = await stopMembers(me, { standingServices: settings.standingServices, force }, system)
   if (exit === null) await Promise.race([check.ended, system.sleep(POLL_MS)])
   if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {}) // else this process's end frees it
+  const tempLeft = removeTemp(temp.path)
   const left = stopped.left === null ? null : stopped.left.map(({ pid, bootId, start, group, uid, name }) => ({ pid, bootId, start, group, uid, name: String(name ?? '') }))
   const end = snapshot(system, top)
   const same = end !== null && end.commit === commit && end.tree === record.tree && end.clean
   const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same })
   const stoppedWhy = measuredOut ? 'memory could not be measured' : (stopped.why ?? (['still running', 'standing service', 'cannot read', 'cannot check ports', 'refused', 'leader gone'].includes(stopped.is) ? stopped.is : null))
   // a git failure is named, never git's own output
-  const reason = end === null ? [stoppedWhy, 'a git command failed at the end'].filter(Boolean).join('; ') : stoppedWhy
+  const reason = [stoppedWhy, end === null ? 'a git command failed at the end' : null, tempLeft].filter(Boolean).join('; ') || null
   return finish({
     state: result,
     why: lostLease ?? reason,

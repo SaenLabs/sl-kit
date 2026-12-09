@@ -24,6 +24,8 @@ How you work:
   (`node .saen/affected-tests.mjs --base <the integration tip before the batch>`).
 - Never the full suite at a batch merge, unless the batch changed a shared file (`docs/WORKFLOW.md`, "Check order").
   A failing check is reported with its command and output; never skip or weaken a test.
+- A timing failure is compared with the last release before it is called load: the same command at the previous
+  release tag, three runs, their median beside the failure. "Flaky" without that comparison is not accepted.
 - You cannot start agents: you have no `Agent` tool.
 - A merge or fix commit carries no AI trailer: no `Co-Authored-By` line of any kind and no generated-by line. Never
   pass `--no-verify` or skip a hook. Do not push, and never merge to the main branch.

@@ -52,6 +52,20 @@ before the one PR:
    Their findings are fixed with tests.
 6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never
    skipped, and a test is never weakened.
+7. **A timing failure is compared with the last release before it is called load.** A test that failed on time (a
+   time limit, a slow step) is run with the same command at the previous release tag, three times, and the median of
+   those runs is set beside the failure. Only when the last release is as slow on the same computer may the failure
+   be called load. "Flaky" without that comparison is not accepted: the failure is treated as a regression.
+8. **A change to a shared risky file runs its own tests once before it is merged.** The shared risky files: the
+   command guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the database schema,
+   a migration, the router, the store and the app shell. A fix or a story that changes one of them runs the tests of
+   the files it changed once, through the broker, before its merge. Every other story still runs only the compile
+   check.
+9. **The final run's temp folder is on the real disk.** When the system temp folder is tmpfs, `full-check.mjs` gives
+   the check `TMPDIR=~/.saen-kit/tmp/<run id>` and removes that folder after the run. A heavy run started by hand on
+   such a computer sets `TMPDIR` to a folder on disk itself.
+10. **One pack and one vendor, at the end.** The release package is packed once and vendored into each adopting
+    repo once, after the final full run and the fix pass. A later re-pack only after a fix to a packed file.
 
 On a tier-A PR the find stage is split by risk: one **Fable** agent with a security lens reads the risky stories and the
 shared files, and one **Opus** agent reads the rest of the diff, so every line is read once. The disprove stage runs

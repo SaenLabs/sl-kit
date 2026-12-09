@@ -137,6 +137,10 @@ review and the final review.
 - Write the tests and run none. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). A seconds-long syntax or type check of
   only the files you changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- A story that changes a shared risky file (the command guard, the approvals scripts, the broker, `full-check.mjs`,
+  the lock and sync scripts, the schema, a migration, the router, the store, the app shell) runs its own tests once,
+  through the broker, before it is merged (`docs/workflow/finish-and-release.md`, "What still guards quality", item
+  8). Every other story still runs only the compile check.
 - Record under the Done When item for the story's own tests the new test files and the output of
   `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a
   file you changed), so the end run knows what to run.
@@ -254,7 +258,10 @@ parts:
    - a type or syntax check of the changed files;
    - the batch's new tests and the existing tests that run the files the batch changed
      (`node .saen/affected-tests.mjs --base <the integration tip before the batch>`).
-   A failure goes back to the story's worker.
+   A failure goes back to the story's worker. A timing failure is compared with the last release before it is
+   called load: the same command at the previous release tag, three runs, their median beside the failure; "flaky"
+   without that comparison is not accepted (`docs/workflow/finish-and-release.md`, "What still guards quality", item
+   7).
 3. Never the full suite at a batch merge, unless the batch changed a shared file (the router, the store, the app
    shell, the database schema or a migration): then `commands.verifyPr` runs once at that merge. No reviewer, no
    security review, no walk and no verification agent run at a batch merge (`docs/WORKFLOW.md`, "Check order"). The

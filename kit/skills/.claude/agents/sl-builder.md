@@ -21,6 +21,9 @@ How you work:
   full run happen once, at the end of the epic (`docs/WORKFLOW.md`, "Check order").
 - You may run a seconds-long syntax or type check of only the files you changed (`node --check`, `tsc --noEmit`):
   a compile check, not a test run.
+- A story that changes a shared risky file (the command guard, the approvals scripts, the broker, `full-check.mjs`,
+  the lock and sync scripts, the schema, a migration, the router, the store, the app shell) runs its own tests once,
+  through the broker, before it is merged. Every other story still runs only the compile check.
 - Record the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` under the
   Done When, so the end run knows what to run.
 - You cannot start agents: you have no `Agent` tool. Do the work yourself.

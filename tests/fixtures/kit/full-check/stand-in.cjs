@@ -8,12 +8,13 @@
 // name of another plan, in the same folder, for a child it starts), churn (ms: it starts short-lived children
 // for that long), listen (a port on 127.0.0.1), edit (a file to change), untracked (a file to make), commit
 // (true: it commits the change), detach (true: the child starts its own session).
-// It saves report-<pid>.json once it is going, and end-<pid>.json when it ends: { why: 'life' | 'term' | 'exit' }.
+// It saves report-<pid>.json once it is going (with its TMPDIR and whether that folder exists), and end-<pid>.json
+// when it ends: { why: 'life' | 'term' | 'exit' }.
 'use strict'
 const LIMIT_MS = 40_000
 setTimeout(() => process.exit(0), LIMIT_MS).unref()
 const { spawn, spawnSync } = require('node:child_process')
-const { readFileSync, renameSync, writeFileSync, appendFileSync } = require('node:fs')
+const { existsSync, readFileSync, renameSync, writeFileSync, appendFileSync } = require('node:fs')
 const { createServer } = require('node:net')
 const { dirname, join } = require('node:path')
 
@@ -78,7 +79,12 @@ const go = () => {
       spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30)'], { stdio: 'ignore' }).unref()
     }, 50)
   }
-  save('report', { token, pid: process.pid, parent: process.ppid, argv: process.argv.slice(2), env: process.env.KIT_TEST_ENV ?? null, cgroup, cwd: process.cwd() })
+  const tmpdir = process.env.TMPDIR ?? null
+  const tmpReady = tmpdir !== null && existsSync(tmpdir)
+  const env = process.env.KIT_TEST_ENV ?? null
+  const argv = process.argv.slice(2)
+  const [pid, parent, cwd] = [process.pid, process.ppid, process.cwd()]
+  save('report', { token, pid, parent, argv, env, cgroup, cwd, tmpdir, tmpReady })
   if (plan.self) setTimeout(() => process.kill(process.pid, plan.self), 50)
 }
 if (plan.listen) {

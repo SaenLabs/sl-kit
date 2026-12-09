@@ -62,6 +62,15 @@ Checks run at the end:
 - The fix pass re-runs only the tests it touches, with no re-review; a later re-vendor or release re-runs only what
   changed; the live-session gate runs once per epic, only for guard or hook changes.
 - Text tests pin key lines (the asks, the check order, exact refusal lines), not whole paragraphs.
+- Four check guards (`docs/workflow/finish-and-release.md`, "What still guards quality", items 7 to 10): a timing
+  failure is compared with the last release (the same command at the previous release tag, the median of three runs)
+  before it may be called load; a fix or a story that changes a shared risky file (the command guard, the approvals
+  scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the router, the store,
+  the app shell) runs its own tests once before it is merged; the final run's temp folder is on the real disk; one
+  pack and one vendor at the end, and a later re-pack only after a fix to a packed file.
+- `full-check.mjs`: when the system temp folder is tmpfs or ramfs, the check gets `TMPDIR=~/.saen-kit/tmp/<run id>`
+  (in the state folder, 0700), recorded as `tmp` in `started`, and the folder is removed after the run. When the
+  state folder is not known to be on disk, the temp folder is kept and `started` says why (`tmpKept`).
 - What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): the fail-before run is a gate (a
   new test that passes on the base commit is fixed or replaced, never accepted); the full run is from a clean build; a
   fix that touches a shared file re-runs the full suite; the security review and the final review are unchanged, and
