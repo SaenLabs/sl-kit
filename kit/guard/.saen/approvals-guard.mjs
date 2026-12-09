@@ -37,21 +37,25 @@
 //       H2: a commit word that can't be known (a glob, a variable) is code unless it is a value glued to its flag.
 //   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
 //       no default ref while the work tree's lock or settings hold a date is a settings error (the internal line).
-// The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`.
+// The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`. The fixed refusals
+// (dates, logs, keys, an unreadable text) hold when the gate is on there, in any repo a git command acts on, or in the
+// repo whose .saen/ holds this file (L3).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { classify } from './approvals-git.mjs'
+import { classify, globals } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
 /** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case). */
-const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3})(?!\d|\.\d)/gi
-const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}(?![\d.])/
+const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
+const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
+/** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
+const KIT_TOP = fileURLToPath(new URL('..', import.meta.url))
 const BUILDER = /(^|:)sl-builder$/i
 const LOCK = '.saen/process-kit.lock.json'
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
@@ -223,13 +227,25 @@ function refusalOf(ctx, s, target, prefix, override) {
   return { lines: ctx.A.refusalLines(result, prefix), pattern: `approvals ${result.epic ?? `epic ${target.epic ?? '?'}`}`, override }
 }
 
+/** L3: true when the gate is on where the hook runs, in the repo whose kit runs this guard, or in a repo a git command
+ * of the text acts on (its folder, then each -C); read only when a fixed refusal is in question. */
+function anyOn(ctx, home) {
+  if (isOn(home) || (existsSync(KIT_TOP) && isOn(settingsOf(ctx, realOf(KIT_TOP) ?? KIT_TOP)))) return true
+  return ctx.request.gits.some((g) => {
+    const before = g.cwd === null ? { unreadable: true } : globals(g.args)
+    const dir = before.unreadable ? null : before.dirs.reduce((at, d) => resolve(at, d), g.cwd)
+    return dir !== null && existsSync(dir) && isOn(settingsOf(ctx, dir))
+  })
+}
+
 function decideCommand(ctx, home) {
   const r = ctx.request
-  const homeOn = isOn(home)
-  if (homeOn && r.dates && r.gits.length > 0) return { line: `command-guard: ${LINES.dates}` }
-  if (homeOn && r.logs.some((cmd) => writesLogs(cmd, r.logs))) return { line: `command-guard: ${LINES.logs}` }
-  if (homeOn && r.keys) return { line: `command-guard: ${LINES.keys}` }
-  if (homeOn && r.unreadable) return { key: 'unreadable' }
+  let on = null
+  const homeOn = () => (on ??= anyOn(ctx, home))
+  if (r.dates && r.gits.length > 0 && homeOn()) return { line: `command-guard: ${LINES.dates}` }
+  if (r.logs.some((cmd) => writesLogs(cmd, r.logs, r.folders)) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
+  if (r.keys && homeOn()) return { line: `command-guard: ${LINES.keys}` }
+  if (r.unreadable && homeOn()) return { key: 'unreadable' }
   const refusals = []
   const points = r.gits.map((g) => ({ g, point: classify(g.args, g.xargs) }))
   // M2: in a text that defines a function or loops, a staging step anywhere counts; else only those before the commit.
@@ -241,13 +257,13 @@ function decideCommand(ctx, home) {
     if (point.stage !== undefined && !r.anyOrder) stages.push({ g, point })
     if (point.stage !== undefined && !point.move) continue
     if (g.cwd === null || point.unreadable) {
-      if (homeOn) return { key: 'unreadable' }
+      if (homeOn()) return { key: 'unreadable' }
       lost ||= Boolean(point.move)
       continue
     }
     const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
     if (!existsSync(dir)) {
-      if (homeOn) return { key: 'unreadable' }
+      if (homeOn()) return { key: 'unreadable' }
       continue
     }
     const s = settingsOf(ctx, dir)
@@ -273,11 +289,29 @@ function decideCommand(ctx, home) {
   return { refusals }
 }
 
-/** True when a command that names the logs' folder may write there (any command after a `cd` into it counts too). */
-function writesLogs(cmd, all) {
+/** L1: true when a path, its links followed as far as they exist, is in a logs folder (its memory folders aside). */
+function linkedIn(paths = [], folders = []) {
+  const roots = [...new Set(folders.flatMap((f) => [f, realOf(f)]).filter(Boolean))]
+  const realUp = (p) => {
+    for (let head = p, tail = ''; ; tail = join(basename(head), tail), head = dirname(head)) {
+      const real = realOf(head)
+      if (real !== null) return join(real, tail)
+      if (dirname(head) === head) return p
+    }
+  }
+  return paths.some((path) => {
+    const real = realUp(path)
+    return roots.some((f) => (real === f || real.startsWith(`${f}/`)) && !/^\/[^/]+\/memory(\/|$)/.test(real.slice(f.length)))
+  })
+}
+
+/** True when a command that names the logs' folder may write there (any command after a `cd` into it counts too); a
+ * path a link turns into a log's names it (L1). */
+function writesLogs(cmd, all, folders) {
   const after = all.slice(0, all.indexOf(cmd)).some((c) => c.program === 'cd' && c.names)
-  if (!cmd.names && !after) return false
+  if (!cmd.names && !after && !linkedIn(cmd.paths, folders)) return false
   if (cmd.writes || !READ_ONLY.has(cmd.program)) return true
+  if (cmd.program === 'uniq' && cmd.values.filter((v) => !v.startsWith('-')).length >= 2) return true // L1: uniq <in> <out>
   return cmd.values.some((v) => WRITES_FROM_READ.test(v)) && ['find', 'sort'].includes(cmd.program)
 }
 
@@ -318,7 +352,7 @@ function startTargets(ctx, s, input) {
 
 /** True when a name fits approvals.storyBranch itself (a name with no slash is a branch only then). */
 function fitsPattern(s, name) {
-  const body = s.storyBranch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{story\\}', '\\d{1,4}\\.\\d{1,3}').replaceAll('\\*', '[^/]*')
+  const body = s.storyBranch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{story\\}', '\\d{1,4}\\.\\d{1,3}[a-z]?').replaceAll('\\*', '[^/]*')
   return new RegExp(`^${body}$`).test(name)
 }
 

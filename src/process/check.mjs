@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
-import { LOCK_PATH, lockEntry, readLock } from './lock.mjs'
+import { LOCK_PATH, isLockDate, localDate, lockEntry, readLock } from './lock.mjs'
 import { lockHash } from './hash.mjs'
 import { compareSemver, hasLayer, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
 import { loadProcessConfig } from './config.mjs'
@@ -132,6 +132,31 @@ export function versionMismatchLine(lockVersion, kitVersion) {
   return `kitVersion differs: lock ${lockVersion}, this saenlabs-kit carries ${kitVersion}; run saenlabs-kit sync, or pass --allow-version-mismatch to check without the kit`
 }
 
+/**
+ * L8: the problem line when the lock's `approvalsSince` is later than the first sync that recorded it: later than today
+ * (UTC), than the UTC day of the first commit whose lock holds the field, or than the date that commit holds. The gate
+ * is on from that date, so a date moved forward by hand would let epics begun before it pass ungated. Only this CLI
+ * check reads git for it; the dependency-free script does not. Null when it is not later, or the lock has none.
+ */
+export function approvalsSinceLine(root, since, today = localDate()) {
+  if (!isLockDate(since)) return null
+  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
+  let limit = today
+  const log = git(['log', '--reverse', '--format=%H %ct', '-S', '"approvalsSince"', '--', LOCK_PATH])
+  const first = log.status === 0 ? /^([0-9a-f]{40,64}) (\d+)$/m.exec(log.stdout) : null
+  if (first) {
+    let was = null
+    try {
+      was = JSON.parse(git(['show', `${first[1]}:./${LOCK_PATH}`]).stdout).approvalsSince
+    } catch {
+      // not JSON then: the commit's day alone
+    }
+    for (const day of [new Date(Number(first[2]) * 1000).toISOString().slice(0, 10), was]) if (isLockDate(day) && day < limit) limit = day
+  }
+  if (since <= limit) return null
+  return `approvalsSince moved forward: ${LOCK_PATH} says ${since}, later than ${limit}, when the first sync recorded it (or today); restore it from git`
+}
+
 const sameSet = (a, b) => {
   const x = [...new Set(a)].sort()
   const y = [...new Set(b)].sort()
@@ -155,6 +180,8 @@ export function checkRepo(root, kit, kitWhy = '', opts = {}) {
 
   let checked = 0
   const matched = new Set()
+  const moved = lock ? approvalsSinceLine(root, lock.approvalsSince) : null
+  if (moved) problems.push({ kind: 'date', subject: 'approvalsSince', line: moved })
   if (lock) {
     if (config.layers && !sameSet(lock.layers, config.layers)) {
       problems.push({

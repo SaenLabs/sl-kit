@@ -15,8 +15,8 @@
 // (`origin.kind` `peer`, `task-notification`), a line with no origin that is no answer, a sidechain line. This shape
 // was read from Claude Code's logs (2.1.331 and 2.1.332); it is not a documented contract.
 //
-// THE FILE. Only a regular file of this user (never a link, a folder or another user's file), which ends with a line
-// break (a file cut mid-line is not read). It is read in a stream of 1 MiB pieces, however long; a line over 4 MiB is
+// THE FILE. Only a regular file of this user (never a link, a folder or another user's file), read up to its last
+// line break (L14: a line still being written is left for the next read; the cache records the size read). It is read in a stream of 1 MiB pieces, however long; a line over 4 MiB is
 // skipped. After each `maxRead` bytes (256 MiB) the offsets reached are saved, so a read cut short goes on next time.
 //
 // THE CACHE (`system.cacheDir`, null for none): `<cacheDir>/<session>.json`, folder 0700 and file 0600, holds
@@ -170,7 +170,7 @@ function openLog(path, system) {
 
 /**
  * Calls `each(offset, bytes)` for every line from `from` to `to` (each ends with a line break); skips long lines.
- * Calls `saved(offset)` with the start of the next line after each `every` bytes.
+ * Calls `saved(offset)` with the start of the next line after each `every` bytes. Returns the end of the last full line.
  */
 function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
   let next = from + every
@@ -204,6 +204,7 @@ function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
       next = at + every
     }
   }
+  return start
 }
 
 /** The one line that starts at `offset` (a line start), or null. */
@@ -330,11 +331,7 @@ export function ownerMessages(path, system = SYSTEM) {
   if (opened.why) return { ok: false, why: opened.why }
   const { fd, stat } = opened
   try {
-    const size = stat.size
-    if (size > 0) {
-      const last = Buffer.alloc(1)
-      if (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== NEWLINE) return { ok: false, why: 'cut mid-line' }
-    }
+    let size = stat.size
     const file = cacheFile(system, path)
     const cached = loadCache(file, fd, stat)
     const offsets = new Set(cached.offsets)
@@ -343,7 +340,7 @@ export function ownerMessages(path, system = SYSTEM) {
       if (line !== null && candidate(line)) offsets.add(offset)
     }
     const saved = (reached) => saveCache(file, fd, stat, reached, [...offsets].sort((a, b) => a - b))
-    eachLine(fd, cached.from, size, each, Math.max(CHUNK, system.maxRead ?? MAX_READ), saved)
+    size = eachLine(fd, cached.from, size, each, Math.max(CHUNK, system.maxRead ?? MAX_READ), saved) // L14: to the last line break
     const sorted = [...offsets].sort((a, b) => a - b)
     const asks = new Set()
     const messages = []

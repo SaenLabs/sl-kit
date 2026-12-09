@@ -47,7 +47,9 @@
  * flock, after xargs with a gate verb, in an inline program, in text a shell reads from a pipe or a here-string) is
  * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write to the session logs' folder
  * (~/.claude/projects; through Bash, or the Write, Edit, MultiEdit and NotebookEdit tools: the hook entry's matcher is
- * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`), `tmux send-keys` or `screen -X stuff` (R7), and a move of the
+ * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`; L1: a path is read by its value, with `~`, `$HOME`, `..`, links and
+ * an earlier `cd` followed, and a value that can't be known counts when the text names the .claude folder itself; a
+ * write by the folder above the logs, or by xargs fed their path, counts too), `tmux send-keys` or `screen -X stuff` (R7), and a move of the
  * default branch's refs (M5) are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
  * epic and is logged with the pattern `approvals <folder>`. The check is the kit's approvals-guard.mjs beside this
  * file (its third import), run in a worker and given up after 8 s with its own line; without it nothing of this
@@ -1458,21 +1460,88 @@ function logFolders(input) {
   const fromLog = /^(\/.+)\/[^/]+\/[^/]+$/.exec(main)?.[1]
   return [env.HOME && `${env.HOME}/.claude/projects`, env.CLAUDE_CONFIG_DIR && `${env.CLAUDE_CONFIG_DIR}/projects`, fromLog].filter((f) => f && f.length > 1)
 }
-const namesLogs = (raw, folders) => (/\.claude\/projects|CLAUDE_CONFIG_DIR/.test(raw) || folders.some((f) => raw.includes(f))) && (!MEMORY.test(raw) || raw.includes('..'))
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** True when a text names a place in the logs' folders as written; the memory exception holds per path (L1). */
+function namesLogs(raw, folders) {
+  for (const mark of [/\.claude\/projects/g, /CLAUDE_CONFIG_DIR/g, ...folders.map((f) => new RegExp(escapeRe(f), 'g'))]) {
+    for (const m of raw.matchAll(mark)) {
+      const path = raw.slice(m.index).split(/[\s'"`;|&<>()]/)[0]
+      if (!MEMORY.test(path) || path.includes('..')) return true
+    }
+  }
+  return false
+}
+
+/** A path made absolute from `at` with `.` and `..` read, by its text alone (no file is read here). */
+const resolvePath = (at, path) => {
+  const parts = []
+  for (const s of (path.startsWith('/') ? path : `${at}/${path}`).split('/')) {
+    if (s === '..') parts.pop()
+    else if (s !== '' && s !== '.') parts.push(s)
+  }
+  return `/${parts.join('/')}`
+}
+const parentOf = (path) => path.replace(/\/[^/]*$/, '') || '/'
+
+/** L1: where an absolute path points by its text: 'in' a logs folder (its memory folders aside), 'parent' (the folder
+ * that holds one), or ''. A link on the path is followed by approvals-guard.mjs, from the path sent (paths). */
+function logsPlace(path, ctx) {
+  for (const f of ctx.folders) {
+    if (path === f || path.startsWith(`${f}/`)) return /^\/[^/]+\/memory(\/|$)/.test(path.slice(f.length)) ? '' : 'in'
+    if (path === parentOf(f)) return 'parent'
+  }
+  return ''
+}
+
+/** L1: where a word may point, by its value: `~` and `$HOME` read, a relative path from the folder a `cd` left, the
+ * value after an `=`; a value that can't be known is 'in' when the text names the .claude folder itself (ctx.vague). */
+function wordPlace(w, ctx, paths) {
+  if (namesLogs(w.raw, ctx.folders) || namesLogs(w.value, ctx.folders)) return 'in'
+  const eq = w.raw.indexOf('=')
+  let place = ''
+  for (const [value, raw] of [[w.value, w.raw], ...(eq > 0 ? [[w.value.slice(w.value.indexOf('=') + 1), w.raw.slice(eq + 1)]] : [])]) {
+    const v = homeIn(value, raw, ctx.home)
+    if (v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null)) place ||= ctx.vague ? 'in' : ''
+    else if (v !== '' && !v.startsWith('-')) {
+      const path = resolvePath(ctx.cwd ?? '/', v)
+      place = logsPlace(path, ctx) || place
+      if (paths && path !== '/') paths.push(path)
+    }
+  }
+  return place
+}
+
+/** A word's value with a leading `~` or `$HOME` read. */
+const homeIn = (value, raw, home) => {
+  const v = value.replace(/^~(?=\/|$)/, home)
+  return v.startsWith(VAR) && /^"?\$(HOME\b|\{HOME\})/.test(raw) ? home + v.slice(1) : v
+}
 
 /** Each simple command of a list (and of the texts inside it), as approvals-guard.mjs reads it for the logs' folder. */
-function logCommands(list, folders, out) {
+function logCommands(list, ctx, out) {
+  let fed = false
   for (const cmd of cutCommands(list)) {
-    for (const n of allNested(cmd)) logCommands(n, folders, out)
+    for (const n of allNested(cmd)) logCommands(n, ctx, out)
     if (!cmd.words.length && !cmd.redirects.length) continue
-    const named = (r) => namesLogs(r.target.raw, folders) || Boolean(r.heredoc && namesLogs(r.heredoc.body, folders))
+    const paths = []
+    const named = (r) => wordPlace(r.target, ctx, r.op.includes('>') ? paths : null) === 'in' || Boolean(r.heredoc && namesLogs(r.heredoc.body, ctx.folders))
     const { at } = findProgram(cmd.words)
-    out.push({
-      program: cmd.words[at] ? programName(cmd.words[at]) : '',
-      values: cmd.words.slice(at + 1).map((w) => w.value),
-      names: cmd.words.some((w) => namesLogs(w.raw, folders)) || cmd.redirects.some(named),
-      writes: cmd.redirects.some((r) => r.op.includes('>') && named(r)),
-    })
+    const program = cmd.words[at] ? programName(cmd.words[at]) : ''
+    const cd = /^(cd|pushd)$/.test(program)
+    const places = cmd.words.map((w, i) => wordPlace(w, ctx, i > at ? paths : null))
+    // a cd names the logs only into them; another program also by their parent (`ln -s ~/.claude /tmp/c`); xargs fed
+    // by a command that names them names them too (`echo <log> | xargs cp f`)
+    const names = (cd ? places[at + 1] === 'in' : places.some((p) => p === 'in' || (p === 'parent' && program !== ''))) ||
+      cmd.redirects.some(named) || (fed && cmd.words.slice(0, at + 1).some((w) => programName(w) === 'xargs'))
+    const writes = cmd.redirects.some((r) => r.op.includes('>') && named(r))
+    // the paths a link may turn into a log's (approvals-guard.mjs follows them): only with a weak hint in the text
+    out.push({ program, values: cmd.words.slice(at + 1).map((w) => w.value), names, writes, paths: ctx.weak && !names && !cd ? paths : [] })
+    fed = names && cmd.pipedTo
+    if (cd) {
+      const to = cmd.words[at + 1]
+      const v = to ? homeIn(to.value, to.raw, ctx.home) : ctx.home
+      ctx.cwd = v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null) ? null : resolvePath(ctx.cwd ?? '/', v)
+    }
   }
 }
 
@@ -1505,31 +1574,42 @@ async function checkApprovals(command, input) {
   const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
   const request = { kind: 'command', cwd, transcriptPath: input.transcript_path ?? null, gits: [], logs: [], dates: false, gitEnv: false, unreadable: false }
   const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
-  const logs = command !== undefined && (folders.some((f) => command.includes(f)) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t)))
+  const parents = folders.map((f) => f.replace(/\/[^/]+$/, ''))
+  // L1: the .claude folder named (strong), or a word a link or a cd may turn into a log's path (weak)
+  const strong = command !== undefined && ([...folders, ...parents].some((f) => command.includes(f)) || texts.some((t) => /\.claude|claude_config_dir/.test(t)))
+  const logs = strong || texts.some((t) => /projects|\.jsonl/.test(t))
   const gated = texts.some((t) => t.includes('git') && GATE_WORD.test(t))
+  const other = texts.some((t) => DATE_SET.test(t) || KEYS.test(t))
+  if (command !== undefined && !logs && !gated && !other) return
+  const vague = [...folders, ...parents].some((f) => command?.includes(f)) || texts.some((t) => /\.claude\/?(?:$|[^\w./-])|claude_config_dir/.test(t))
+  const ctx = { folders, home: process.env.HOME ?? '/', cwd, vague, weak: logs }
+  request.folders = folders
   if (command === undefined) {
     const args = input.tool_input
     const path = WRITE_TOOLS.has(input.tool_name) ? (args?.file_path ?? args?.notebook_path) : undefined
-    if (typeof path !== 'string' || !namesLogs(path.startsWith('/') ? path : `${cwd}/${path}`, folders)) return
-    request.logs.push({ program: '', values: [], names: true, writes: true })
-  } else if (!logs && !gated && !texts.some((t) => DATE_SET.test(t) || KEYS.test(t))) return
-  const helper = await approvalsHelper()
-  if (helper === null) return // M6: a missing approvals.mjs is checked in approvals-guard.mjs (decide)
-  if (command !== undefined) {
+    if (typeof path !== 'string') return
+    const abs = resolvePath(cwd, path)
+    const names = namesLogs(abs, folders) || logsPlace(abs, ctx) === 'in'
+    if (!names && !/projects|\.jsonl/i.test(abs)) return
+    request.logs.push({ program: '', values: [], names, writes: true, paths: names ? [] : [abs] }) // a link: approvals-guard.mjs
+  } else {
     const has = (re) => texts.some((t) => re.test(t))
     Object.assign(request, { dates: has(DATE_SET), gitEnv: has(OTHER_REPO_SET), keys: has(KEYS), anyOrder: has(ANY_ORDER) })
     const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, holds: (text) => /git/i.test(text), strictCd: true }
     try {
       const list = new Reader(command, 0, scan.budget).list()
       brokerList(list, null, scan)
-      if (logs) logCommands(list, folders, request.logs)
+      if (logs) logCommands(list, ctx, request.logs)
       if (gated && gateBlind(list)) request.unreadable = true
     } catch (error) {
       if (!(error instanceof Refusal)) throw error
-      request.unreadable = true
+      request.unreadable = gated || strong || other // a text read only for a weak hint is not refused for that
     }
     request.gits = scan.found.map(({ words, cwd: at, override, xargs }) => ({ cwd: at, override, xargs, args: words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) })) }))
+    if (!gated && !other && !request.unreadable && !request.logs.some((c) => c.names || c.paths.length > 0)) return
   }
+  const helper = await approvalsHelper()
+  if (helper === null) return // M6: a missing approvals.mjs is checked in approvals-guard.mjs (decide)
   const verdict = await helper.withLimit(helper.runWorker(request))
   if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
   const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
