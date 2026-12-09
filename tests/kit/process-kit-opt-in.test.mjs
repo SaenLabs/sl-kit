@@ -3685,6 +3685,26 @@ describe('story 107.1, DW-6: approvals.since and approvals.storyBranch', () => {
   ])('approvals.%s %j is a settings error', (key, value, needle) => {
     expectError(repo(approvals({ [key]: value })), [], needle)
   })
+  it.each([
+    ['a text', '2026-12-01', 'approvals: must be an object, found "2026-12-01"'],
+    ['null', null, 'approvals: must be an object, found null'],
+    ['a list', [], 'approvals: must be an object, found a list'],
+    ['a misspelt key', { sinse: '2027-01-01' }, 'approvals.sinse: unknown key; approvals can hold since, storyBranch'],
+    ['an extra key', { since: '2026-12-01', extra: 1 }, 'approvals.extra: unknown key; approvals can hold since, storyBranch'],
+  ])('review B L9: %s is one error in show, and approvalSettings (the gate\'s reader) reports it too', (_what, group, error) => {
+    const dir = repo(approvals(group))
+    const shown = optIn(dir, ['show'])
+    expect(shown.status).toBe(1)
+    expect(shown.stderr.split(error).length - 1, 'reported once').toBe(1)
+    expect(api(dir, `m.approvalSettings(${JSON.stringify(group)}).errors`)).toEqual([error])
+  })
+  it('review B L9: approvalSettings reads a missing group, or a good one, with no error', () => {
+    const dir = repo(withKeys())
+    expect(api(dir, 'm.approvalSettings(undefined)')).toEqual({ since: null, storyBranch: 'story/{story}-*', errors: [] })
+    expect(api(dir, 'm.approvalSettings({})').errors).toEqual([])
+    expect(api(dir, 'm.approvalSettings({ since: "2026-12-08", storyBranch: "work/{story}-*" })'))
+      .toEqual({ since: '2026-12-08', storyBranch: 'work/{story}-*', errors: [] })
+  })
   it('show prints the approvals line: on from the date, with the story branch pattern', () => {
     const dir = repo(approvals({ since: '2026-12-08', storyBranch: 'work/{story}-*' }))
     commitAll(dir)

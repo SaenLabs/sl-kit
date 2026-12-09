@@ -47,7 +47,7 @@
     ".saen/local-gate.mjs": "sha256-c4fad5124ed375fa53a9e396ef39311d060b9c19387baae22ecada9501536cb1",
     ".saen/model-check.mjs": "sha256-bd4577a937be38c1853562c670c9a2456540d313e6fa911a8716fecfacbe8cff",
     ".saen/nightly.mjs": "sha256-202e0504ac412618fffbf3d2b17a679c21a2af9806b5a67ecdb589a96ebaf301",
-    ".saen/opt-in.mjs": "sha256-230a46761482882e646ee11203d6b0b55b525766e9a7a1354363c72b1a442730",
+    ".saen/opt-in.mjs": "sha256-ddb54338225341183d82cb970a0a5ba4015f956629fc0b2901ac6b0ae9293788",
     ".saen/parallel-suite.mjs": "sha256-5401aeff20072456e4643e76eb53eaf7462a0815fabb783be5f788defda8ee05",
     ".saen/plan-page.mjs": "sha256-497764e1d7d143ece951164645f9d0ea05c2fdeff82c31d29403f8cef3db2a50",
     ".saen/process-kit-check.mjs": "sha256-cad0ff311d85abbb8be6117a8372cb06773cb3edaf3ab93b858c9f011f29ec53",

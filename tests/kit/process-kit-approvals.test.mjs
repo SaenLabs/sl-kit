@@ -251,6 +251,14 @@ describe('DW-4: gate()', () => {
     expect(A.readSettings(lab({ extra: lock('2026-12-20') }))).toMatchObject({ since: '2026-12-01', sinceFrom: 'approvals.since' })
     expect(check(lab({ settings: {}, extra: lock('2026-13-01') }), null)).toMatchObject({ allowed: false, settingsError: true })
   })
+  it('review B L9: an approvals group that is not an object or holds an unknown key is a settings error, not off', () => {
+    for (const approvals of ['2026-12-01', null, [], { sinse: '2026-12-01' }, { since: '2026-12-01', extra: 1 }]) {
+      const verdict = check(lab({ settings: { approvals } }), null)
+      expect(verdict, JSON.stringify(approvals)).toMatchObject({ allowed: false, settingsError: true })
+      expect(verdict.lines[0], JSON.stringify(approvals)).toMatch(/^approvals: settings in error: approvals/)
+    }
+    expect(check(lab({ settings: { approvals: { since: '2026-12-01', storyBranch: 'work/{story}-*' } } }), null).settingsError).toBeUndefined()
+  })
   it('exempt <date> for an epic whose first commit is before approvals.since', () => {
     expect(check(lab({ date: '2026-11-20T23:00:00Z' }), null)).toEqual({ allowed: true, why: 'exempt 2026-11-20' })
     expect(check(lab({ date: '2026-12-01T00:00:00Z' }), null).allowed).toBe(false)
