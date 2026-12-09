@@ -13,7 +13,8 @@ A process kit for repos worked on with Claude Code: rules, templates, small Node
 flowchart TB
     subgraph PLAN["1. Plan"]
         direction LR
-        A(["Idea"]) --> B["Brief"] --> C{{"Owner approves"}} --> D["Epic and<br/>batch plan"] --> E{{"Owner approves"}}
+        A(["Idea"]) --> B["Brief, stories<br/>and batch plan"] --> C{{"Owner approves<br/>the plan"}}
+        C --> D{{"Owner approves mockups,<br/>only with screens"}} --> E{{"Owner says:<br/>ready to implement"}}
     end
     subgraph BUILD["2. Build, batch by batch"]
         direction LR
@@ -31,7 +32,7 @@ flowchart TB
     classDef owner fill:#fff3cd,stroke:#8a6d00,color:#000
     classDef check fill:#e6f4ec,stroke:#16794a,color:#000
     classDef box fill:#f8f9fb,stroke:#c7cdd6
-    class C,E,N owner
+    class C,D,E,N owner
     class G,H,I,J,K check
     class PLAN,BUILD,FINISH box
 ```
@@ -71,6 +72,11 @@ minutes (rule 6); a `final` or `release` run is only reported. The other 1.8.0 a
 for the command guard, review tiers, a watchdog and an opt-in watchman, do nothing until a repo sets them: see the
 [reference](docs/reference.md#after-the-sync).
 
+Kit 1.8.1 adds the approvals gate: the owner is asked at most three times (the plan, the mockups when a story has
+screens, "Ready to implement?"), and with the `guard` layer and the hook entry for `agent-start-guard.mjs`, a story
+branch, a builder's start and a code commit are refused until each answer is recorded with words found in a real owner
+message of the session log ([the gate](docs/reference.md#the-approvals-gate)).
+
 ## Install in 3 steps
 
 You need Node 22.12 or later and a git repo. The npm package and the command are called `saenlabs-kit`.
@@ -107,7 +113,7 @@ You need Node 22.12 or later and a git repo. The npm package and the command are
 | `core` | The workflow, the rules, templates for epics, stories and reports, and the Node scripts in `.saen/` |
 | `checkpoint` | `/sl-sync-it`, a skill that saves the state of the work mid-session |
 | `skills` | Skills to plan an epic, review a plan or a pull request, verify a story and speed up a slow check chain |
-| `guard` | Hooks: the command guard, the agent lock and the session guard. Off until you add the layer and the settings entries |
+| `guard` | Hooks: the command guard, the agent lock, the session guard and the agent-start guard. Off until you add the layer and the settings entries |
 
 ## Links
 
