@@ -38,7 +38,13 @@ What is new:
 - `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
   folder, when a story file is written into an epic folder that has no `BRIEF.md`. It never refuses anything.
 - Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
-  `approvalsSince`, the date of the repo's first sync at 1.8.1 or later.
+  `approvalsSince`, the date of the repo's first sync at 1.8.1 or later. An `approvals` group that is not an object, or
+  holds a key other than these two, is a settings error: the gate refuses every build, it does not read the group as
+  empty (and so does not turn off).
+- `node .saen/story-ready.mjs` prints `ready (<n> items)` only when the epic is approved too, offers no override (only
+  the guard reads `SAEN_GUARD_OVERRIDE`) and exits 3 when the approvals settings are in error. `brief-warning.mjs`
+  counts a story as a fix by the gate's own test (a word that starts with fix, bug or regression), so the warning and
+  the bug lane agree.
 - The gate is on from its start date: `approvals.since` when a repo sets it, else the lock's `approvalsSince`, the day
   of the repo's first sync at 1.8.1 or later. It is not off until `approvals.since` is set: a repo that syncs 1.8.1
   has the gate on from that day, once the sync's commit is on the default branch (the gate reads the settings and the

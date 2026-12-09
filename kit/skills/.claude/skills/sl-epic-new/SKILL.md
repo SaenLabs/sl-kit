@@ -121,8 +121,8 @@ Follow `EPIC-BLUEPRINT.md` § README exactly. Fill in:
 - Created: today's date (read it from the environment; never guess)
 - What This Does: the Phase 1 goal (item 2)
 - Stories table: rows from the Phase 1 story breakdown (item 5), all statuses `Pending`
-- Approvals: the heading `## Approvals` and the blueprint's one sentence, with no record line: Phase 3 writes each
-  line after its answer, never before
+- Approvals: the heading `## Approvals` and the blueprint's note, whose example lines are indented and so no record:
+  Phase 3 writes each line after its answer, never before
 - Key Decisions: see the handler below
 - Key Files Created: filled as stories complete
 

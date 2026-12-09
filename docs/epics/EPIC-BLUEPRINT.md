@@ -88,13 +88,15 @@ open. Or the line `No UI` when the epic changes nothing a user sees.]
 
 ## Approvals
 [Written by the coordinator after each owner answer, never before (`docs/workflow/plan.md`, "Approvals"): one line
-each, in this order, with the owner's own words, and ` (session <id>)` at the end of each line. With no screens, the
-UI line is exactly `- **UI approved**: not needed: no screens`, and one answer to "Approve the plan; ready to
-implement?" fills the Plan and Ready lines.]
+each, in this order, with the owner's own words, and ` (session <id>)` at the end of each line. The lines are
+indented here, so that a README copied from this block holds no record line until the coordinator writes one:
 
-- **Plan approved**: YYYY-MM-DD, the owner: "<words>"
-- **UI approved**: YYYY-MM-DD, the owner: "<words>"
-- **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
+    - **Plan approved**: YYYY-MM-DD, the owner: "<words>"
+    - **UI approved**: YYYY-MM-DD, the owner: "<words>"
+    - **Ready to implement**: YYYY-MM-DD, the owner: "<words>"
+
+With no screens, the UI line is exactly `- **UI approved**: not needed: no screens`, and one answer to "Approve the
+plan; ready to implement?" fills the Plan and Ready lines.]
 
 ## Stories
 
