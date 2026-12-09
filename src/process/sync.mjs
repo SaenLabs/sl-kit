@@ -1,4 +1,5 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { lockHash } from './hash.mjs'
 import { compareSemver, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
@@ -234,21 +235,25 @@ export const APPROVALS_EXEMPT_KIT = '1.8.1'
 
 /**
  * The lock's `approvalsExempt` (R17): kept from the lock when it has one; on the first sync at kit 1.8.1 or later, the
- * epic folders (`docs/epics/<NN>-*`, folders only) in the repo then, sorted; none for a kit below 1.8.1 (a forced
- * downgrade drops it) or one that is not a semver version.
+ * epic folders (`docs/epics/<NN>-*`) that git tracks then (R19, review D M3: a folder holding a file in git's index; an
+ * untracked or empty folder is not listed, and outside a git repo nothing is), sorted; none for a kit below 1.8.1 (a
+ * forced downgrade drops it) or one that is not a semver version.
  */
 function approvalsExempt(root, kit, lock) {
   const order = compareSemver(kit.kitVersion, APPROVALS_EXEMPT_KIT)
   if (order === null || order < 0) return {}
   if (lock?.approvalsExempt !== undefined) return { approvalsExempt: lock.approvalsExempt }
-  let found = []
-  try {
-    found = readdirSync(absPath(root, 'docs/epics'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-  } catch {
-    // no epics folder: nothing is exempt
-  }
-  const names = found.filter((n) => isExemptList([n])).sort()
-  return { approvalsExempt: names }
+  return { approvalsExempt: trackedEpics(root) }
+}
+
+/** The epic folder names under docs/epics/ that hold a file git tracks, sorted; none when git cannot say. */
+function trackedEpics(root) {
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', 'ls-files', '-z', '--', 'docs/epics/'], {
+    cwd: root, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+  })
+  if (r.status !== 0 || r.error) return []
+  const names = new Set(r.stdout.split('\0').map((p) => /^docs\/epics\/([^/]+)\/./.exec(p)?.[1]).filter(Boolean))
+  return [...names].filter((n) => isExemptList([n])).sort()
 }
 
 /**

@@ -37,13 +37,17 @@ What is new:
   `approvals.storyBranch`, or holds a story id with a `STORY-<id>-*` file anywhere in the name (`feat/login-12.1`,
   `12.1/impl`). With the gate on, the command guard also refuses, with one fixed line each, a command that sets
   `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git`, a command that writes into the session logs
-  (`~/.claude/projects`; a mention of `.claude` or a read passes) and a command over 64 KiB that the check would read;
-  a check that takes over 8 seconds is refused too (`docs/reference.md`, "The approvals gate").
+  (`~/.claude/projects`; a mention of `.claude` or a read passes), a command over 64 KiB that the check would read,
+  and a write to the default branch or its remote-tracking ref (a `fetch` or `pull` refspec whose target is one of
+  them, a `push` to `.` or a path, `branch -f`/`-m`/`-c`, `switch -C`, `checkout -B`, `update-ref`, `symbolic-ref`;
+  a plain `git fetch`, `git pull` or `git fetch origin main` passes; review D M1); a check that takes over 8 seconds
+  is refused too (`docs/reference.md`, "The approvals gate").
 - `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
   folder, when a story file is written into an epic folder that has no `BRIEF.md`, unless the story is a bug-fix story.
   It never refuses anything.
 - Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
-  `approvalsExempt`, the epic folders that exist at the repo's first sync at 1.8.1 or later. An `approvals` group that
+  `approvalsExempt`, the epic folders git tracks at the repo's first sync at 1.8.1 or later (an untracked or empty
+  folder is not listed). An `approvals` group that
   is not an object, or holds a key other than these two, is a settings error: the gate refuses every build, it does not
   read the group as empty (and so does not turn off).
 - `node .saen/story-ready.mjs` prints `ready (<n> items)` only when the epic is approved too, offers no override (only
@@ -54,7 +58,9 @@ What is new:
   sets it: a repo that syncs 1.8.1 has the gate on once the sync's commit is on the default branch (the gate reads the
   settings and the lock committed there). With neither the gate is off. Only the epics in `approvalsExempt`, the epic
   folders there at the first 1.8.1 sync, are exempt, so work in flight is not blocked; no date exempts an epic, and
-  `check` reports a name added to the list after that sync.
+  `check` reports a name added to the list after that sync. An exempt epic stays exempt for all its stories, a story
+  added later too. A repo whose sync tool writes no list has no exempt epic: once `approvals.since` turns the gate on,
+  every epic is gated, the ones in flight too.
 - The agent-start guard also reads `Workflow` and `EnterWorktree` calls (review A M9): every string in the input counts
   as the prompt, `EnterWorktree` as a worktree start, and a workflow script that names `sl-builder` as a builder start.
 - The settings are read from every remote default ref (`origin/HEAD`'s target, `origin/main`, `origin/master`; local
@@ -93,7 +99,10 @@ Checks run at the end:
 Adopting:
 
 1. Run the sync. It writes `approvalsExempt` (the epic folders there now) into the kit lock; commit it to the default
-   branch, and the gate is on. Every epic folder made after that sync is gated; the ones in flight stay exempt.
+   branch, and the gate is on. Every epic folder made after that sync is gated; the ones in flight stay exempt. Only
+   folders git tracks are listed: commit the epics in flight first. A repo that syncs with another tool, one that
+   writes no list, syncs once with `saenlabs-kit sync` or writes `approvalsExempt` into its kit lock before it sets
+   `approvals.since`; else every epic in flight is gated.
 2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
    `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and
    `brief-warning.mjs` under

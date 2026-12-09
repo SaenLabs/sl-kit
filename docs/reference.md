@@ -526,13 +526,18 @@ lead's rulings and are not re-approved.
 **When it is on.** When the kit lock holds `approvalsExempt`, which `sync` writes the first time a repo syncs 1.8.1 or
 later and keeps after, or from `approvals.since` (`.saen/process.json`, a real date) when a repo sets it. A repo with
 neither has the gate off. Both are read from the default branch's committed files, never the work tree. Every remote
-default ref is read (`origin/HEAD`'s target, `origin/main` and `origin/master`; local `main` or `master` only when
-none resolves), and the gate is on when any of them says so. With no default ref while the work tree's settings or
-lock hold either, the settings are in error, not off. `approvalsExempt` lists the epic folders that existed at that
-first sync: only they are exempt (on every default ref that has a list), and no date exempts an epic; `check` reports
-a name added to the list after the first commit that held it. `approvals.storyBranch` is the branch pattern of a story
-(`story/{story}-*` when missing); a branch whose name holds a story id with a `STORY-<id>-*` file is a story's too,
-wherever the id is (`feat/login-12.1`, `12.1/impl`), except `fix/`, `hotfix/`, `review/` and `release/` branches.
+default ref is read (`origin/HEAD`'s target, `origin/main` and `origin/master`; local `main` or `master` only when none
+resolves), and the gate is on when any of them says so. With no default ref while the work tree's settings or lock hold
+either, the settings are in error, not off. `approvalsExempt` lists the epic folders git tracked at that first sync (a
+folder that holds a file in git's index; an untracked or empty folder is not listed): only they are exempt (on every
+default ref that has a list), and no date exempts an epic. An exempt epic stays exempt for all its stories, a story
+added to it later too: an epic in flight keeps the way of working it started under. A repo whose sync tool writes no
+list (one that vendors the kit with its own tool) has no exempt epic: once `approvals.since` turns the gate on, every
+epic is gated, the ones in flight too. Such a repo syncs once with `saenlabs-kit sync`, or writes `approvalsExempt` into
+its kit lock, before it sets the date; `check` reports a name added to the list after the first commit that held it.
+`approvals.storyBranch` is the branch pattern of a story (`story/{story}-*` when missing); a branch whose name holds a
+story id with a `STORY-<id>-*` file is a story's too, wherever the id is (`feat/login-12.1`, `12.1/impl`), except
+`fix/`, `hotfix/`, `review/` and `release/` branches.
 
 **Gate points.** With the gate on and the epic not approved, `command-guard.mjs` refuses creating a story branch or
 worktree (`git worktree add`, `git branch <name>`, `git switch -c`, `git checkout -b`). On a story branch, in a story
@@ -568,18 +573,24 @@ Use it when Claude Code changes its log format so that no owner message is found
 **Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or
 `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude
 Code's session logs (`~/.claude/projects`; through `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, which the
-command guard's matcher sends to it) is refused, so the words check cannot be faked by editing a log. Only a write
-whose target is in that folder counts (a redirection, `tee`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `ln`, `sed -i`, an
-inline program that writes); a command that only names `.claude` or reads a log passes. So is a move of the default
-branch's refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), keys sent to another
-terminal (`tmux send-keys`, `screen -X stuff`), and a command over 64 KiB that the approvals check would read. When
-the approvals check takes over 8 seconds the call or the start is refused. Each prints one fixed line and has no
-override line:
+command guard's matcher sends to it) is refused, so the words check cannot be faked by editing a log. Only a write whose
+target is in that folder counts (a redirection, `tee`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `ln`, `sed -i`, an inline
+program that writes); a command that only names `.claude` or reads a log passes. So is a move of the default branch's
+refs (`git remote set-head`, `symbolic-ref` or `update-ref` under `refs/remotes/`), keys sent to another terminal (`tmux
+send-keys`, `screen -X stuff`), and a command over 64 KiB that the approvals check would read. So is a write to the
+default branch or its remote-tracking ref (`main`, `master`, `origin/HEAD` and the branch it names, in any spelling: a
+`+` prefix, `refs/heads/main`, `heads/main`, `origin/main`, `remotes/origin/main`, a `*` pattern, any letter case, `git
+-C`): a `git fetch` or `git pull` refspec whose target is one of them (also through `--refmap` or `-c
+remote.<name>.fetch`), a `git push` to `.` or a path, `git branch -f`, `-m`, `-M`, `-c` or `-C`, `git switch -C`, `git
+checkout -B`, `git worktree add -B`, `update-ref` and `symbolic-ref`. A plain `git fetch`, `git pull` or `git fetch
+origin main` passes. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one
+fixed line and has no override line:
 
 ```
 command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.
 command-guard: the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.
 command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.
+command-guard: the default branch and its remote-tracking ref (main, master, origin/HEAD and its branch) are not written by a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B, update-ref or symbolic-ref while approvals are on: the approvals check reads its settings there. A plain git fetch or git pull is fine.
 command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.
 command-guard: a command over 64 KiB is not read for the approvals check while approvals are on: split it into smaller commands.
 command-guard: the approvals check took over 8 s, so the call is refused.

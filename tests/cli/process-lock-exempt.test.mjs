@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readLock, serializeLock, lockFiles } from '../../src/process/lock.mjs'
 import { KIT_A, LOCK, check, cleanup, copyKit, deleteKey, installMjs, makeRepo, read, run, runMjs, sync } from '../fixtures/cli/helpers.mjs'
@@ -13,8 +13,18 @@ afterEach(() => cleanup())
 
 const kitAt = (version) => copyKit(KIT_A, (k) => (k.kitVersion = version))
 const lockData = (repo) => JSON.parse(read(repo, LOCK))
+const gitIn = (repo, args) => {
+  const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+}
+/** Epic folders with a README that git tracks (R19, review D M3: only those are listed). */
 const epics = (repo, names) => {
-  for (const name of names) mkdirSync(join(repo, 'docs', 'epics', name), { recursive: true })
+  if (!existsSync(join(repo, '.git'))) gitIn(repo, ['init', '-q'])
+  for (const name of names) {
+    mkdirSync(join(repo, 'docs', 'epics', name), { recursive: true })
+    writeFileSync(join(repo, 'docs', 'epics', name, 'README.md'), '# Epic\n')
+    gitIn(repo, ['add', '--', `docs/epics/${name}/README.md`])
+  }
 }
 
 describe('sync records approvalsExempt (R17, M3)', () => {
@@ -36,6 +46,21 @@ describe('sync records approvalsExempt (R17, M3)', () => {
     expect(read(repo, LOCK)).toBe(before)
     expect(sync(repo, [], kitAt('1.9.0')).code).toBe(0)
     expect(lockData(repo).approvalsExempt).toEqual(['12-demo', '3-old'])
+  })
+
+  it('review D M3: the first sync lists only epic folders git tracks: not an untracked or empty folder, nothing outside git', () => {
+    const repo = makeRepo(['core'])
+    epics(repo, ['12-demo'])
+    mkdirSync(join(repo, 'docs', 'epics', '900-not-yet-planned'), { recursive: true })
+    mkdirSync(join(repo, 'docs', 'epics', '901-untracked'), { recursive: true })
+    writeFileSync(join(repo, 'docs', 'epics', '901-untracked', 'README.md'), '# Epic\n')
+    expect(sync(repo, [], kitAt('1.8.1')).code).toBe(0)
+    expect(lockData(repo).approvalsExempt).toEqual(['12-demo'])
+    const plain = makeRepo(['core'])
+    mkdirSync(join(plain, 'docs', 'epics', '12-demo'), { recursive: true })
+    writeFileSync(join(plain, 'docs', 'epics', '12-demo', 'README.md'), '# Epic\n')
+    expect(sync(plain, [], kitAt('1.8.1')).code).toBe(0)
+    expect(lockData(plain).approvalsExempt).toEqual([])
   })
 
   it('a repo with no epics folder gets an empty list; one with only non-epic folders too', () => {
