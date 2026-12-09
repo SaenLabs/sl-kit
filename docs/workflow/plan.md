@@ -147,6 +147,8 @@ With no screens, the second line is exactly `- **UI approved**: not needed: no s
 only after the answer, never for an answer the owner did not give. The words are the owner's own, copied from the
 answer (the option chosen, or the text typed), and the line ends with ` (session <id>)`: the id of the session the
 answer was given in, which is the name of that session's log file without `.jsonl`. Each key is written once.
+The words are 3 to 500 characters, and under 12 they must be the whole answer (`yes` fits only an answer that is just
+`yes`). The date is the answer's day in UTC or a day either side of it.
 When the epic has a `BRIEF.md`, the `Plan approved` line also carries ` (brief <hex>)` between the closing quote and
 ` (session <id>)`: the 8 hex digits `node .saen/approvals.mjs brief docs/epics/XX-epic-name` prints for the brief the
 owner approved. A `BRIEF.md` changed after that refuses the build until the owner approves the plan again and the

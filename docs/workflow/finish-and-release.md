@@ -151,8 +151,10 @@ and a `because:` line for each path that set it, 20 at most on the screen; `--pa
 and that file, not the screen, is the list a reviewer reads. A is the full final review (Fable over the risky files,
 Opus over the rest, every changed line read once), B is one narrow review, and C is the READY check only. The PR text
 carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gate.mjs pr-check <file> --base <ref>` fails
-when its tier is below the script's. The lead may raise the tier and never lowers it; rule files are at least tier B; a
-Must finding of a tier-B review raises the PR to tier A once.
+when its tier is below the script's. It then prints
+`local-gate: Review tier <X> is below the script's <Y>: <its first because line>` and exits 1. The lead may raise the
+tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A
+once.
 
 Before a PR, the final gate's full run and the fix pass's re-runs have passed, with a clean tree. The repo's hooks
 and CI run as usual; a failing check is fixed, never bypassed.

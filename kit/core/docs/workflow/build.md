@@ -69,7 +69,7 @@ stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `comman
 Builders commit on their story branch and never push it. The lead merges each story locally into the epic branch;
 only the epic branch is pushed, once, when the PR opens. The agent lock refuses an agent's push of a story branch.
 
-The steps below keep their numbers, because other files cite them ("§ 2 step 5" is the batch gate).
+The steps below keep their numbers: other files cite them.
 
 ### Prepare (step 1)
 
@@ -84,9 +84,11 @@ the worktree with `{story}` and `{port}` filled in; it prepares the worktree the
 
 Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs
 the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or
-`stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output. The brief says which stack a
-builder uses: after a migration story merges, the lead applies the pending migrations to the shared stack, or builders
-use the epic's own stack.
+`stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output. A failure may end
+`(timed out after 300 s)` or `(interrupted by <signal>)` instead; with `--stack <n>`, success is
+`stack-doctor: ok (stack <n>)`. Examples: `docs/workflow/recipes/` (a port check for this hook, a story database, a
+Playwright progress reporter). The brief says which stack a builder uses: after a migration story merges, the lead
+applies the pending migrations to the shared stack, or builders use the epic's own stack.
 
 ### Frozen acceptance tests (before step 2)
 
@@ -118,8 +120,8 @@ Start an agent of the kit's type for its stage: `sl-builder` builds, `sl-reviewe
 `sl-merger` merges; each pins its model and tools. `sl-reviewer` and `sl-walker` keep Bash to run checks, so their tool
 list stops the edit tools and not a shell write; the release report's model check and the READY check of the diff
 against `## Files` are the backstop. `node .saen/model-check.mjs --epic <folder>` checks each token line's model against
-the stage table and the story's `**Model**:` line, and exits 1 only for Fable outside the design attack, the security
-review and the final review.
+the stage table and the story's `**Model**:` line, and exits 1 for Fable outside the design attack, the security
+review and the final review, and for a missing or unreadable token log.
 
 ### Worker rules (step 3)
 

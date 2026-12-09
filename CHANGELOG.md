@@ -10,9 +10,10 @@ Released 2026-12-08.
 
 Approvals before any build, enforced. An epic asks the owner at most three times, and a script, not a text rule,
 refuses to build until each answer is recorded, with the owner's own words found in the session log. New scripts in
-`core`: `.saen/approvals.mjs`, `.saen/approvals-transcript.mjs`, `.saen/brief-warning.mjs` and `.saen/plan-page.mjs`.
-New in `guard`: `.saen/agent-start-guard.mjs` and `.saen/approvals-guard.mjs` (the gate's checks, which both guards
-use). Linux and macOS only, as before.
+`core`: `.saen/approvals.mjs`, `.saen/approvals-transcript.mjs`, `.saen/approvals-records.mjs`,
+`.saen/brief-warning.mjs` and `.saen/plan-page.mjs`. New in `guard`: `.saen/agent-start-guard.mjs`,
+`.saen/approvals-guard.mjs` (the gate's checks, which both guards use) and `.saen/approvals-git.mjs` (how it reads the
+words after `git`). Linux and macOS only, as before.
 
 What is new:
 
@@ -27,16 +28,18 @@ What is new:
   counts only when its words are in a real message of the owner in the session log; a record whose words are not
   found counts as missing. `node .saen/story-ready.mjs` prints the same verdict.
 - The guard layer's gate (`docs/reference.md`, "The approvals gate"): `command-guard.mjs` refuses a story branch or
-  worktree and a code commit on a story branch or on the epic's integration branch for an epic that is not approved,
-  and `.saen/agent-start-guard.mjs` (`PreToolUse` on `Agent|Task`) refuses a builder's start. The last line of a
-  refusal ends with `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`; the override is logged to
+  worktree, and on a story branch, in a story worktree or on the epic's integration branch a code commit and a `merge`,
+  `cherry-pick`, `revert`, `am`, `rebase` or `pull` (not with `--abort` or `--quit`), for an epic that is not approved,
+  and `.saen/agent-start-guard.mjs` (`PreToolUse` on `Agent|Task|Workflow|EnterWorktree`) refuses a builder's start.
+  The last line of a refusal ends with `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`; the override is logged to
   `guard-overrides.jsonl`. Review, fix and release branches, the bug lane (one answer, `Plan approved`) and epics
   started before the start date are left alone. With the gate on, the command guard also refuses, with one fixed line
   each, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` and a command that writes to the
   session logs (`~/.claude/projects`); a check that takes over 8 seconds is refused too (`docs/reference.md`, "The
   approvals gate").
 - `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
-  folder, when a story file is written into an epic folder that has no `BRIEF.md`. It never refuses anything.
+  folder, when a story file is written into an epic folder that has no `BRIEF.md`, unless the story is a bug-fix story.
+  It never refuses anything.
 - Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
   `approvalsSince`, the date of the repo's first sync at 1.8.1 or later. An `approvals` group that is not an object, or
   holds a key other than these two, is a settings error: the gate refuses every build, it does not read the group as

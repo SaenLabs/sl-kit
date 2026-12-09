@@ -240,7 +240,8 @@
       { "lines": 210, "bytes": 16004, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
       { "lines": 223, "bytes": 17159, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
       { "lines": 239, "bytes": 18611, "reason": "changed in kit 1.7.0 (104.10: the texts for companion files, the scope check at READY and the light push); the size at the story's tip" },
-      { "lines": 302, "bytes": 24036, "reason": "kit 1.8.0 batch 3 (Epic 106)" }
+      { "lines": 302, "bytes": 24036, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
+      { "lines": 318, "bytes": 25456, "reason": "kit 1.8.1 drift fixes (Epic 107): the stack doctor's failure forms, the recipes pointer, the model-check exit" }
     ],
     "core/docs/workflow/finish-and-release.md": [
       { "lines": 163, "bytes": 12384, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

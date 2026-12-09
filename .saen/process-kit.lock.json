@@ -83,13 +83,13 @@
     "docs/process/CONSTITUTION-CORE.md": "sha256-2b0394e1e7b1b79d70b2595f228fd94055b3ff5b098dc5ab90cc9e3d881ff06b",
     "docs/process/RULES.md": "sha256-4d266c93c6dae8fc12a39860470b66e79c2ab66e2b0521faeb13aa6dd4f7c439",
     "docs/workflow/bug-path.md": "sha256-dc75180327028eadd815af0ca909ce1b6c7103ea571d1840ae139901afd550df",
-    "docs/workflow/build.md": "sha256-85cd1735ffc432b94f96c5215d1d9e3ca8505faab1c1b7b2f9f9a760957ad690",
-    "docs/workflow/finish-and-release.md": "sha256-06520a227973e60ba40d5f7184332f7a050bb3e7e2a5f3786565acb18023258d",
-    "docs/workflow/plan.md": "sha256-7088d859dc1d2978a45101f8246613a18dd39e2ccf32a1721e8d1e22f9c7adb9",
+    "docs/workflow/build.md": "sha256-68ad75e6c8bfb832d1f30a07a7230881f01aa3f4e56ed8d517e30ad74a956865",
+    "docs/workflow/finish-and-release.md": "sha256-d25a6af6519d539e33b6c1acd3b371522cd46d651cb70b329e6475ea94335d9e",
+    "docs/workflow/plan.md": "sha256-e7a7ab76aa9cc4fc599607959317b51407e9f59f0d5f399405c07505dc1da813",
     "docs/workflow/recipes/playwright-progress.md": "sha256-ee3f1f08c58df23c3f5009df962dc9963be06dcd652dec9770bcaeb4c0931ccb",
     "docs/workflow/recipes/progress-reporter.mjs": "sha256-3474acd965f8b8167af5e131400d37686ee2a864442096370b81052f5cb3c911",
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
-    "docs/workflow/settings.md": "sha256-514c650e7a64ce96e86130780a765f522ed7755dd7e04477e02359cc4851885b"
+    "docs/workflow/settings.md": "sha256-724911528b23c5333f40de15c3b1597dc38186132bb5e8bf3bd46358468f57b5"
   }
 }
