@@ -37,7 +37,7 @@
  * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
  * override that cannot be logged is a refusal. Any other branch is never refused.
  *
- * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (approvals.since, else the kit lock's date), a git command
+ * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (the kit lock's approvalsExempt, or approvals.since), a git command
  * that makes a story branch or worktree, or makes a commit on a story branch, in a story worktree or on the epic's
  * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says
  * the epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The
@@ -45,16 +45,18 @@
  * pushd, popd, `builtin cd`, and a cd after `||` or before `&` or `|`), and GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR=
  * in the text, are refusals; a cd inside `( )` ends at the `)`. A git the scan cannot follow (after find -exec or
  * flock, after xargs with a gate verb, in an inline program, in text a shell reads from a pipe or a here-string) is
- * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write to the session logs' folder
+ * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write into the session logs' folder
  * (~/.claude/projects; through Bash, or the Write, Edit, MultiEdit and NotebookEdit tools: the hook entry's matcher is
- * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`; L1: a path is read by its value, with `~`, `$HOME`, `..`, links and
- * an earlier `cd` followed, and a value that can't be known counts when the text names the .claude folder itself; a
- * write by the folder above the logs, or by xargs fed their path, counts too), `tmux send-keys` or `screen -X stuff` (R7), and a move of the
- * default branch's refs (M5) are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
+ * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`; R17: only a write counts, a redirection, tee, cp, mv, rm, mkdir,
+ * touch, ln, sed -i, an inline program that writes, whose target is in the folder, or rm or mv of a folder above it;
+ * L1: a path is read by its value, with `~`, `$HOME`, `..`, links, an `ln` earlier in the text and an earlier `cd`
+ * followed, and a value that can't be known counts when the text names the logs' parent as a path), `tmux send-keys`
+ * or `screen -X stuff` (R7), a move of the default branch's refs (M5), and a text over 64 KiB that holds one of the
+ * words below (R17, M2) are refused with one fixed line each. SAEN_GUARD_OVERRIDE=<reason> passes a not-approved
  * epic and is logged with the pattern `approvals <folder>`. The check is the kit's approvals-guard.mjs beside this
  * file (its third import), run in a worker and given up after 8 s with its own line; without it nothing of this
- * applies. Only a text that holds `git` and a gate-point word, a date variable, tmux or screen keys, or the logs'
- * folder reads git.
+ * applies. Only a text that holds `git` and a gate-point word, a date variable, tmux or screen keys, `projects`,
+ * `.jsonl`, `.claude/projects` or the logs' parent as a path reads git.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -1465,50 +1467,47 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 function namesLogs(raw, folders) {
   for (const mark of [/\.claude\/projects/g, /CLAUDE_CONFIG_DIR/g, ...folders.map((f) => new RegExp(escapeRe(f), 'g'))]) {
     for (const m of raw.matchAll(mark)) {
-      const path = raw.slice(m.index).split(/[\s'"`;|&<>()]/)[0]
+      const path = raw.slice(m.index, m.index + 4096).split(/[\s'"`;|&<>()]/)[0] // M2: one path's length at most
       if (!MEMORY.test(path) || path.includes('..')) return true
     }
   }
   return false
 }
 
-/** A path made absolute from `at` with `.` and `..` read, by its text alone (no file is read here). */
+/** R17 (M2): a text over LOGS_MAX is not scanned for the approvals (with the gate on it is refused with one line); a
+ * folder or path longer than PATH_MAX is unknown, so each word costs at most that much and the scan stays linear. */
+const LOGS_MAX = 64 * 1024
+const PATH_MAX = 4096
+const MAX_LINKS = 64
+
+/** A path made absolute from `at` (absolute, normalized) with `.` and `..` read, by its text alone, in one pass. */
 const resolvePath = (at, path) => {
-  const parts = []
-  for (const s of (path.startsWith('/') ? path : `${at}/${path}`).split('/')) {
-    if (s === '..') parts.pop()
-    else if (s !== '' && s !== '.') parts.push(s)
+  let out = path.startsWith('/') || at === '/' ? '' : at
+  for (const s of path.split('/')) {
+    if (s === '..') out = out.slice(0, Math.max(0, out.lastIndexOf('/')))
+    else if (s !== '' && s !== '.') out += `/${s}`
   }
-  return `/${parts.join('/')}`
+  return out || '/'
 }
-const parentOf = (path) => path.replace(/\/[^/]*$/, '') || '/'
 
-/** L1: where an absolute path points by its text: 'in' a logs folder (its memory folders aside), 'parent' (the folder
- * that holds one), or ''. A link on the path is followed by approvals-guard.mjs, from the path sent (paths). */
-function logsPlace(path, ctx) {
+/** L1: where a value points: { in } (a logs folder, its memory folders aside), { up } (the name below it on the way to
+ * a logs folder: `.claude` for `~`), and { path } (absolute, for links). A value that can't be known is { in } only
+ * when the text names the logs' parent (ctx.vague); so is a glob, a brace or `~+`/`~-` (review C L2). A link made
+ * earlier in the text (ctx.links) is followed. */
+function placeOf(value, raw, ctx, blur = false) {
+  if (namesLogs(raw, ctx.folders) || namesLogs(value, ctx.folders)) return { in: true }
+  const v = homeIn(value, raw, ctx.home)
+  if (v === '') return {}
+  if (blur || /^~[+-]/.test(v) || v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null)) return { in: ctx.vague, unknown: true }
+  let path = resolvePath(ctx.cwd ?? '/', v)
+  for (const l of ctx.links) if (path === l.from || path.startsWith(`${l.from}/`)) path = l.to + path.slice(l.from.length)
+  if (path.length > PATH_MAX) return { in: ctx.vague, unknown: true }
   for (const f of ctx.folders) {
-    if (path === f || path.startsWith(`${f}/`)) return /^\/[^/]+\/memory(\/|$)/.test(path.slice(f.length)) ? '' : 'in'
-    if (path === parentOf(f)) return 'parent'
+    if (path === f || path.startsWith(`${f}/`)) return /^\/[^/]+\/memory(\/|$)/.test(path.slice(f.length)) ? { path } : { in: true, path }
+    const above = path === '/' ? '/' : `${path}/`
+    if (f.startsWith(above)) return { up: f.slice(above.length).split('/')[0], path }
   }
-  return ''
-}
-
-/** L1: where a word may point, by its value: `~` and `$HOME` read, a relative path from the folder a `cd` left, the
- * value after an `=`; a value that can't be known is 'in' when the text names the .claude folder itself (ctx.vague). */
-function wordPlace(w, ctx, paths) {
-  if (namesLogs(w.raw, ctx.folders) || namesLogs(w.value, ctx.folders)) return 'in'
-  const eq = w.raw.indexOf('=')
-  let place = ''
-  for (const [value, raw] of [[w.value, w.raw], ...(eq > 0 ? [[w.value.slice(w.value.indexOf('=') + 1), w.raw.slice(eq + 1)]] : [])]) {
-    const v = homeIn(value, raw, ctx.home)
-    if (v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null)) place ||= ctx.vague ? 'in' : ''
-    else if (v !== '' && !v.startsWith('-')) {
-      const path = resolvePath(ctx.cwd ?? '/', v)
-      place = logsPlace(path, ctx) || place
-      if (paths && path !== '/') paths.push(path)
-    }
-  }
-  return place
+  return { path }
 }
 
 /** A word's value with a leading `~` or `$HOME` read. */
@@ -1517,31 +1516,95 @@ const homeIn = (value, raw, home) => {
   return v.startsWith(VAR) && /^"?\$(HOME\b|\{HOME\})/.test(raw) ? home + v.slice(1) : v
 }
 
-/** Each simple command of a list (and of the texts inside it), as approvals-guard.mjs reads it for the logs' folder. */
+// R17 (M1): only a write whose target is in the logs counts; a mention or a read passes.
+const LOG_READERS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'jq', 'stat', 'file', 'du', 'diff',
+  'cmp', 'uniq', 'cut', 'tr', 'nl', 'readlink', 'realpath', 'test', '[', 'echo', 'printf', 'cd', 'pwd', 'less', 'more', 'find',
+  'sort', 'basename', 'dirname', 'tree', 'true', 'false', 'xxd', 'od', 'md5sum', 'sha256sum'])
+const ANY_OPERAND = new Set(['rm', 'rmdir', 'unlink', 'shred', 'mkdir', 'touch', 'truncate', 'chmod', 'chown', 'chgrp', 'tee', 'mv'])
+const REMOVES = new Set(['rm', 'rmdir', 'unlink', 'shred']) // a folder above the logs counts too: rm -rf ~/.claude
+const TO_DEST = new Set(['cp', 'ln', 'install', 'rsync', 'scp', 'mv'])
+const TAKES_VALUE = /^-(m|o|g|S|e|f|-rsh|-mode|-owner|-group|-suffix)$/ // a flag of the TO_DEST programs whose value is the next word
+const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, perl: /^-[a-zA-Z0-9]*i/, ruby: /^-[a-zA-Z]*i/ }
+const INLINE = /^(node|nodejs|bun|deno|(python|pypy|perl|ruby)[0-9.]*|sh|bash|zsh|dash|ksh|fish)$/
+const WRITE_WORDS = new RegExp(`\\b(${[...ANY_OPERAND, ...TO_DEST, 'dd', 'sed', 'perl', 'open'].join('|')}|write\\w*|append\\w*|unlink\\w*|rename\\w*|copy\\w*)\\b|>`, 'i')
+const VAGUE = /(~|\$home|\$\{home\})\/\.claude(?![\w.-])|claude_config_dir/ // on plain() text: the logs' parent named
+const FIND_WRITES = /^(-delete|-exec|-execdir|-ok|-okdir|-fprint.*|-fls)$/
+
+/** The targets a simple command writes: [{ value, raw }] and the ones whose name below matters (dest: cp x ~/.claude/). */
+function writeTargets(program, args, ctx) {
+  const operands = []
+  const out = { all: [], removes: [], dest: null, sources: [] }
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i].value
+    if (TO_DEST.has(program) && TAKES_VALUE.test(v)) i++
+    else if (TO_DEST.has(program) && /^(-t|--target-directory)$/.test(v)) out.dest = args[++i] ?? null
+    else if (TO_DEST.has(program) && /^--target-directory=/.test(v)) out.dest = { value: v.slice(v.indexOf('=') + 1), raw: args[i].raw.slice(args[i].raw.indexOf('=') + 1) }
+    else if (program === 'dd' && v.startsWith('of=')) out.all.push({ value: v.slice(3), raw: args[i].raw.replace(/^[^=]*=/, '') })
+    else if (program === 'sort' && /^-[bdfghiMnRrsuVcCz]*o$|^--o(u(t(p(u(t)?)?)?)?)?$/.test(v)) i + 1 < args.length && out.all.push(args[++i])
+    else if (program === 'sort' && /^-[bdfghiMnRrsuVcCz]*o./.test(v)) out.all.push({ value: v.slice(v.indexOf('o') + 1), raw: '' })
+    else if (program === 'sort' && /^--o[a-z]*=/.test(v) && 'output'.startsWith(v.slice(2, v.indexOf('=')))) out.all.push({ value: v.slice(v.indexOf('=') + 1), raw: '' })
+    else if (program === 'uniq' && /^-[fsw]$/.test(v)) i++
+    else if (v === '-' || !v.startsWith('-')) operands.push(args[i])
+  }
+  if (ANY_OPERAND.has(program) || (IN_PLACE[program] && args.some((a) => IN_PLACE[program].test(a.value)))) out.all.push(...operands)
+  if (REMOVES.has(program)) out.removes.push(...operands)
+  if (program === 'uniq' && operands.length >= 2) out.all.push(operands[1])
+  if (program === 'find' && args.some((a) => FIND_WRITES.test(a.value))) out.all.push(...operands)
+  if (TO_DEST.has(program) && out.dest === null && operands.length >= 2) out.dest = operands.at(-1)
+  if (TO_DEST.has(program)) out.sources = out.dest === operands.at(-1) ? operands.slice(0, -1) : operands
+  return out
+}
+
+/** Each simple command of a list (and of the texts inside it): { writes, paths } for approvals-guard.mjs, where
+ * `writes` says a target is in the logs and `paths` are the targets a link may turn into a log's path. */
 function logCommands(list, ctx, out) {
   let fed = false
   for (const cmd of cutCommands(list)) {
     for (const n of allNested(cmd)) logCommands(n, ctx, out)
     if (!cmd.words.length && !cmd.redirects.length) continue
     const paths = []
-    const named = (r) => wordPlace(r.target, ctx, r.op.includes('>') ? paths : null) === 'in' || Boolean(r.heredoc && namesLogs(r.heredoc.body, ctx.folders))
     const { at } = findProgram(cmd.words)
     const program = cmd.words[at] ? programName(cmd.words[at]) : ''
-    const cd = /^(cd|pushd)$/.test(program)
-    const places = cmd.words.map((w, i) => wordPlace(w, ctx, i > at ? paths : null))
-    // a cd names the logs only into them; another program also by their parent (`ln -s ~/.claude /tmp/c`); xargs fed
-    // by a command that names them names them too (`echo <log> | xargs cp f`)
-    const names = (cd ? places[at + 1] === 'in' : places.some((p) => p === 'in' || (p === 'parent' && program !== ''))) ||
-      cmd.redirects.some(named) || (fed && cmd.words.slice(0, at + 1).some((w) => programName(w) === 'xargs'))
-    const writes = cmd.redirects.some((r) => r.op.includes('>') && named(r))
-    // the paths a link may turn into a log's (approvals-guard.mjs follows them): only with a weak hint in the text
-    out.push({ program, values: cmd.words.slice(at + 1).map((w) => w.value), names, writes, paths: ctx.weak && !names && !cd ? paths : [] })
-    fed = names && cmd.pipedTo
-    if (cd) {
-      const to = cmd.words[at + 1]
-      const v = to ? homeIn(to.value, to.raw, ctx.home) : ctx.home
-      ctx.cwd = v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null) ? null : resolvePath(ctx.cwd ?? '/', v)
+    const args = cmd.words.slice(at + 1)
+    const hits = (w) => {
+      const p = placeOf(w.value, w.raw, ctx, Boolean(w.brace || (w.glob && /[*?[]/.test(w.raw)))) // a leading ~ alone is no glob
+      if (!p.in && p.path && ctx.weak) paths.push(p.path)
+      return p
     }
+    const t = writeTargets(program, args, ctx)
+    const cwdIn = ctx.cwd !== null && placeOf('.', '.', ctx).in
+    const named = args.some((w) => placeOf(w.value, w.raw, ctx).in)
+    const texts = [...(INLINE.test(program) ? args.map((w) => w.value) : []), ...cmd.redirects.filter((r) => r.heredoc && INLINE.test(program)).map((r) => r.heredoc.body)]
+    const writes = cmd.redirects.some((r) => r.op.includes('>') && hits(r.target).in) ||
+      t.all.some((w) => hits(w).in) || t.removes.some((w) => placeOf(w.value, w.raw, ctx).up !== undefined) ||
+      (t.dest !== null && (() => {
+        const d = hits(t.dest)
+        return d.in || (d.up !== undefined && t.sources.some((s) => { const p = placeOf(s.value, s.raw, ctx); return p.unknown || (p.path ?? '').endsWith(`/${d.up}`) }))
+      })()) ||
+      (program === 'mv' && t.sources.some((s) => { const p = placeOf(s.value, s.raw, ctx); return p.in || p.up !== undefined })) ||
+      texts.some((x) => WRITE_WORDS.test(x) && (named || cwdIn || namesLogs(x, ctx.folders) || VAGUE.test(plain(x)))) ||
+      (fed && cmd.words.slice(0, at).some((w) => programName(w) === 'xargs') && (ANY_OPERAND.has(program) || TO_DEST.has(program) || Boolean(IN_PLACE[program]))) ||
+      (cwdIn && program !== '' && !LOG_READERS.has(program))
+    if (program === 'ln' && t.dest !== null) linkTo(t, ctx)
+    out.push({ writes, paths: writes ? [] : paths })
+    fed = named && cmd.pipedTo
+    if (/^(cd|pushd)$/.test(program)) {
+      const to = args[0]
+      const v = to ? homeIn(to.value, to.raw, ctx.home) : ctx.home
+      const next = v.includes(VAR) || v.includes(OUT) || (!v.startsWith('/') && ctx.cwd === null) ? null : resolvePath(ctx.cwd ?? '/', v)
+      ctx.cwd = next !== null && next.length <= PATH_MAX ? next : null
+    }
+  }
+}
+
+/** L1: `ln` of the logs or a folder above them makes its link name lead there for the rest of the text. */
+function linkTo(t, ctx) {
+  const dest = placeOf(t.dest.value, t.dest.raw, ctx)
+  for (const s of t.sources) {
+    const p = placeOf(s.value, s.raw, ctx)
+    if (!(p.in || p.up !== undefined) || !p.path || !dest.path) continue
+    if (ctx.links.length >= MAX_LINKS) ctx.vague = true
+    else ctx.links.push({ from: dest.path, to: p.path }, { from: `${dest.path}/${p.path.slice(p.path.lastIndexOf('/') + 1)}`, to: p.path })
   }
 }
 
@@ -1575,23 +1638,28 @@ async function checkApprovals(command, input) {
   const request = { kind: 'command', cwd, transcriptPath: input.transcript_path ?? null, gits: [], logs: [], dates: false, gitEnv: false, unreadable: false }
   const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
   const parents = folders.map((f) => f.replace(/\/[^/]+$/, ''))
-  // L1: the .claude folder named (strong), or a word a link or a cd may turn into a log's path (weak)
-  const strong = command !== undefined && ([...folders, ...parents].some((f) => command.includes(f)) || texts.some((t) => /\.claude|claude_config_dir/.test(t)))
-  const logs = strong || texts.some((t) => /projects|\.jsonl/.test(t))
+  const home = process.env.HOME ?? '/'
+  // R17 (M1): the logs' parent named as a path (~/.claude, $HOME/.claude, its absolute path, CLAUDE_CONFIG_DIR, or a
+  // bare .claude from the home folder): vague; the logs named (strong); a word a link may turn into one (weak)
+  const vague = command !== undefined && ([...folders, ...parents].some((f) => command.includes(f)) || texts.some((t) => VAGUE.test(t) ||
+    (cwd === home && /(?:^|[\s;&|(<>=])\.claude(?:\/|$|[\s;&|)<>])/.test(t))))
+  const strong = command !== undefined && (folders.some((f) => command.includes(f)) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t)))
+  const weak = texts.some((t) => /projects|\.jsonl/.test(t))
   const gated = texts.some((t) => t.includes('git') && GATE_WORD.test(t))
   const other = texts.some((t) => DATE_SET.test(t) || KEYS.test(t))
-  if (command !== undefined && !logs && !gated && !other) return
-  const vague = [...folders, ...parents].some((f) => command?.includes(f)) || texts.some((t) => /\.claude\/?(?:$|[^\w./-])|claude_config_dir/.test(t))
-  const ctx = { folders, home: process.env.HOME ?? '/', cwd, vague, weak: logs }
+  if (command !== undefined && !vague && !strong && !weak && !gated && !other) return
+  const ctx = { folders, home, cwd, vague, weak, links: [] }
   request.folders = folders
   if (command === undefined) {
     const args = input.tool_input
     const path = WRITE_TOOLS.has(input.tool_name) ? (args?.file_path ?? args?.notebook_path) : undefined
     if (typeof path !== 'string') return
     const abs = resolvePath(cwd, path)
-    const names = namesLogs(abs, folders) || logsPlace(abs, ctx) === 'in'
+    const names = namesLogs(abs, folders) || Boolean(placeOf(abs, abs, ctx).in)
     if (!names && !/projects|\.jsonl/i.test(abs)) return
-    request.logs.push({ program: '', values: [], names, writes: true, paths: names ? [] : [abs] }) // a link: approvals-guard.mjs
+    request.logs.push({ writes: names, paths: names ? [] : [abs] }) // a link: approvals-guard.mjs
+  } else if (Buffer.byteLength(command) > LOGS_MAX) {
+    request.big = true // R17 (M2): not read; approvals-guard.mjs refuses it with one line while the gate is on
   } else {
     const has = (re) => texts.some((t) => re.test(t))
     Object.assign(request, { dates: has(DATE_SET), gitEnv: has(OTHER_REPO_SET), keys: has(KEYS), anyOrder: has(ANY_ORDER) })
@@ -1599,14 +1667,14 @@ async function checkApprovals(command, input) {
     try {
       const list = new Reader(command, 0, scan.budget).list()
       brokerList(list, null, scan)
-      if (logs) logCommands(list, ctx, request.logs)
+      if (vague || strong || weak) logCommands(list, ctx, request.logs)
       if (gated && gateBlind(list)) request.unreadable = true
     } catch (error) {
       if (!(error instanceof Refusal)) throw error
-      request.unreadable = gated || strong || other // a text read only for a weak hint is not refused for that
+      request.unreadable = gated || strong || other // R17 (M1): a mention of .claude alone is not refused for that
     }
     request.gits = scan.found.map(({ words, cwd: at, override, xargs }) => ({ cwd: at, override, xargs, args: words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) })) }))
-    if (!gated && !other && !request.unreadable && !request.logs.some((c) => c.names || c.paths.length > 0)) return
+    if (!gated && !other && !request.unreadable && !request.logs.some((c) => c.writes || c.paths.length > 0)) return
   }
   const helper = await approvalsHelper()
   if (helper === null) return // M6: a missing approvals.mjs is checked in approvals-guard.mjs (decide)

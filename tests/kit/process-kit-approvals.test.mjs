@@ -239,17 +239,22 @@ describe('DW-3: matching as "Words match"', () => {
 // ── DW-4: the verdict ────────────────────────────────────────────────────────
 
 describe('DW-4: gate()', () => {
-  it('off with approvals.since unset and no date in the kit lock', () => {
+  it('off with approvals.since unset and no approvalsExempt in the kit lock', () => {
     expect(check(lab({ settings: {} }), null)).toEqual({ allowed: true, why: 'off' })
     expect(check(lab({ settings: null }), null)).toEqual({ allowed: true, why: 'off' })
   })
-  it('on from the kit lock\'s approvalsSince when approvals.since is unset (R-Q3); approvals.since wins', () => {
-    const lock = (since) => ({ '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsSince: since }) })
-    expect(A.readSettings(lab({ settings: {}, extra: lock('2026-12-01') }))).toMatchObject({ since: '2026-12-01', sinceFrom: 'the kit lock' })
-    expect(check(lab({ settings: {}, extra: lock('2026-12-01') }), null).allowed).toBe(false)
-    expect(check(lab({ settings: {}, extra: lock('2026-12-20') }), null)).toEqual({ allowed: true, why: 'exempt 2026-12-05' })
-    expect(A.readSettings(lab({ extra: lock('2026-12-20') }))).toMatchObject({ since: '2026-12-01', sinceFrom: 'approvals.since' })
-    expect(check(lab({ settings: {}, extra: lock('2026-13-01') }), null)).toMatchObject({ allowed: false, settingsError: true })
+  it('R17 (M3): on when the kit lock holds approvalsExempt; only the epics it lists are exempt; a bad list is an error', () => {
+    const lock = (exempt) => ({ '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })
+    expect(A.readSettings(lab({ settings: {}, extra: lock([]) }))).toMatchObject({ on: true, exempt: [] })
+    expect(check(lab({ settings: {}, extra: lock([]) }), null).allowed).toBe(false)
+    expect(check(lab({ settings: {}, extra: lock(['3-old', FOLDER]) }), null)).toEqual({ allowed: true, why: A.EXEMPT_WHY })
+    expect(check(lab({ extra: lock(['12-other']) }), null).allowed).toBe(false)
+    for (const bad of ['12-demo', [12], ['../12-demo'], ['demo']]) {
+      expect(check(lab({ settings: {}, extra: lock(bad) }), null), JSON.stringify(bad)).toMatchObject({ allowed: false, settingsError: true })
+    }
+    // a lock of an older kit that holds a date and no list: the date turns nothing on
+    const dated = { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsSince: '2026-12-01' }) }
+    expect(check(lab({ settings: {}, extra: dated }), null)).toEqual({ allowed: true, why: 'off' })
   })
   it('review B L9: an approvals group that is not an object or holds an unknown key is a settings error, not off', () => {
     for (const approvals of ['2026-12-01', null, [], { sinse: '2026-12-01' }, { since: '2026-12-01', extra: 1 }]) {
@@ -259,14 +264,14 @@ describe('DW-4: gate()', () => {
     }
     expect(check(lab({ settings: { approvals: { since: '2026-12-01', storyBranch: 'work/{story}-*' } } }), null).settingsError).toBeUndefined()
   })
-  it('exempt <date> for an epic whose first commit is before approvals.since', () => {
-    expect(check(lab({ date: '2026-11-20T23:00:00Z' }), null)).toEqual({ allowed: true, why: 'exempt 2026-11-20' })
+  it('R17 (M3): no date exempts an epic: one whose first commit is years before approvals.since is gated', () => {
+    expect(check(lab({ date: '2020-01-01T00:00:00Z' }), null).allowed).toBe(false)
     expect(check(lab({ date: '2026-12-01T00:00:00Z' }), null).allowed).toBe(false)
   })
-  it('an epic folder with no commit started today', () => {
+  it('approvals.since turns the gate on from that day: later than today is off', () => {
     const repo = lab({ settings: { approvals: { since: '2026-12-01' } }, readme: 'x' })
-    git(repo, ['mv', `docs/epics/${FOLDER}`, 'docs/epics/12-moved'])
-    expect(A.gate({ repo, story: '12.1', transcriptPath: null }, { ...SYSTEM, now: () => Date.parse('2026-11-02T00:00:00Z') })).toEqual({ allowed: true, why: 'exempt 2026-11-02' })
+    expect(A.gate({ repo, story: '12.1', transcriptPath: null }, { ...SYSTEM, now: () => Date.parse('2026-11-02T00:00:00Z') })).toEqual({ allowed: true, why: 'off' })
+    expect(A.gate({ repo, story: '12.1', transcriptPath: null }, { ...SYSTEM, now: () => Date.parse('2026-12-01T00:00:00Z') }).allowed).toBe(false)
   })
   it('the bug lane: no brief, one batch, every story a fix, a valid Plan approved', () => {
     const bug = { 'STORY-12.1-a.md': story('12.1: Fix the empty list crash', null) }
@@ -384,7 +389,7 @@ describe('DW-6: readSettings reads the default ref\'s committed copy only', () =
     git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
     git(repo, ['update-ref', 'refs/remotes/origin/old', old])
     git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/old'])
-    expect(A.readSettings(repo)).toMatchObject({ since: '2026-12-03', sinceFrom: 'approvals.since', ref: { branch: 'old' } })
+    expect(A.readSettings(repo)).toMatchObject({ on: true, since: '2026-12-03', ref: { branch: 'old' } })
     expect(check(repo, null).allowed).toBe(false)
     git(repo, ['checkout', '-q', '-b', 'later', old])
     put(repo, { '.saen/process.json': JSON.stringify({ approvals: { since: '2026-12-02' } }) })
@@ -504,7 +509,7 @@ describe('DW-9: node .saen/approvals.mjs check <epic folder> [--transcript <file
       expect(run(repo, args).status, args.join(' ')).toBe(2)
     }
     expect(run(lab({ settings: { approvals: { since: '2026-1-1' } } }), ['check', `docs/epics/${FOLDER}`]).status).toBe(3)
-    expect(run(lab({ settings: {} }), ['check', `docs/epics/${FOLDER}`])).toMatchObject({ status: 0, stdout: 'approvals: off (approvals.since not set, and the kit lock records no date)\n' })
+    expect(run(lab({ settings: {} }), ['check', `docs/epics/${FOLDER}`])).toMatchObject({ status: 0, stdout: 'approvals: off (the kit lock has no approvalsExempt, and approvals.since is not set or is later than today)\n' })
   })
   it('the new files are at most 500 lines and 40,960 bytes', () => {
     for (const name of ['approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs']) {

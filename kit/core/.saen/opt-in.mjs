@@ -117,9 +117,9 @@
 //                               0-9, . and -), each value exactly { in, out, cacheRead, cacheWrite }, numbers from
 //                               0 to 1000
 // The keys of kit 1.8.1. Both are optional (approvals.mjs reads them from the default ref's committed copy only):
-//   approvals.since             a real date, "YYYY-MM-DD"; "not set". An epic that started before it is exempt from
-//                               the approvals gate. Not set: the date the kit lock records (approvalsSince), and
-//                               with none the gate is off
+//   approvals.since             a real date, "YYYY-MM-DD"; "not set". The day the approvals gate turns on; it exempts
+//                               no epic (the kit lock's approvalsExempt does). Not set: on when the kit lock holds
+//                               approvalsExempt, and with none the gate is off
 //   approvals.storyBranch       a branch pattern (see branchPatternProblem) holding {story} exactly once, which
 //                               stands for a story id <epic>.<n>; "story/{story}-*"
 // With the approvals group in error (not an object, an unknown key, a bad value) the gate is not off: it refuses
@@ -1545,7 +1545,7 @@ function show(settings) {
 }
 
 function approvalsLine({ since, storyBranch }) {
-  const from = since === null ? "from the kit lock's date, off when it has none (approvals.since not set)" : `on from ${since}`
+  const from = since === null ? "on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)" : `on from ${since}`
   return `approvals: ${from}; story branches ${safeText(storyBranch)}`
 }
 

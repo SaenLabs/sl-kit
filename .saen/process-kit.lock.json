@@ -6,7 +6,7 @@
     "checkpoint",
     "skills"
   ],
-  "approvalsSince": "2026-12-08",
+  "approvalsExempt": [],
   "files": {
     ".claude/agents/sl-builder.md": "sha256-c9c67b98e570af452be5fbdf90eb63ebd300ca03c6568e1e5826ede18dc9fd07",
     ".claude/agents/sl-merger.md": "sha256-f20c0c548de8b29b5f5d6f8cef308c92eb44940de7513bdc770c00470a31413f",
@@ -24,7 +24,7 @@
     ".saen/affected-tests.mjs": "sha256-6fac27f9c638350f6db9c77eb465e3ab208ebdda444f2c9f6bc270d467283d74",
     ".saen/approvals-records.mjs": "sha256-a6710b748c49a7ad93f730ea6cd5352627baee9e8dcc01c395e4020af1ae9f4e",
     ".saen/approvals-transcript.mjs": "sha256-31ec2ca35f9ac2fca71200d57a284f4b17cc94081ba4454735c54c26532c5c2c",
-    ".saen/approvals.mjs": "sha256-18fb3ee6969d1fb06f38473555ec6366ae98142364c756d6a9f3bfd830b14a22",
+    ".saen/approvals.mjs": "sha256-4bcbf005823fe844fe56beba14d0b48a0a344e6012a5f4ee051356e07bfcf78e",
     ".saen/brief-warning.mjs": "sha256-45890f94cae9b72d3b066ad5064de6b2c6e5fd7b833a0e5d84c4ddc78a11cec8",
     ".saen/broker-caps.mjs": "sha256-f24ed1834e26d9ea7dfb563510b3b2fc9da5b13dcd386fa7dbaddf7891fe6b24",
     ".saen/broker-idle.mjs": "sha256-ef15204e3e3a9d7dea38abbd5b25dd1fe8793e0bdc350907d9cc2ac838775cf0",
@@ -47,7 +47,7 @@
     ".saen/local-gate.mjs": "sha256-c4fad5124ed375fa53a9e396ef39311d060b9c19387baae22ecada9501536cb1",
     ".saen/model-check.mjs": "sha256-bd4577a937be38c1853562c670c9a2456540d313e6fa911a8716fecfacbe8cff",
     ".saen/nightly.mjs": "sha256-202e0504ac412618fffbf3d2b17a679c21a2af9806b5a67ecdb589a96ebaf301",
-    ".saen/opt-in.mjs": "sha256-ddb54338225341183d82cb970a0a5ba4015f956629fc0b2901ac6b0ae9293788",
+    ".saen/opt-in.mjs": "sha256-24e6728402820c6cf6f3bc210e7b886a9f32c401716a5598c8c32f3d90444a12",
     ".saen/parallel-suite.mjs": "sha256-5401aeff20072456e4643e76eb53eaf7462a0815fabb783be5f788defda8ee05",
     ".saen/plan-page.mjs": "sha256-497764e1d7d143ece951164645f9d0ea05c2fdeff82c31d29403f8cef3db2a50",
     ".saen/process-kit-check.mjs": "sha256-cad0ff311d85abbb8be6117a8372cb06773cb3edaf3ab93b858c9f011f29ec53",
@@ -61,7 +61,7 @@
     ".saen/run-ledger.mjs": "sha256-1504b34c0760bb782fe5e97c501537eabe677ae44be92fe0fe002bd83bcc7433",
     ".saen/size-check.mjs": "sha256-d2cd0443c70bbca0dce468c257fa85ecb3708ed231d3a56e748d45cfe95b624a",
     ".saen/stack-doctor.mjs": "sha256-f1369cbc300181bbd12ef32126633a51bb5a11a7df6cb430900ada0839384277",
-    ".saen/story-ready.mjs": "sha256-044223cfed9e6e42fb71a5c9108c17e9be194864601fa677aa92cec5aa578c36",
+    ".saen/story-ready.mjs": "sha256-91cdb3d6bd9b5295e8024d77b96b7d401a80cf4d084a3200a3caa9338339be83",
     ".saen/story-scope-split.mjs": "sha256-bac9d4ce0c0e8018832de9d7ba07ac6d17515c05f296b19be7961b0a283173d6",
     ".saen/story-scope.mjs": "sha256-bfb92dbec10eaf4416562a65af6dfcde2d9844407df4710268d88cf30944e504",
     ".saen/turn.mjs": "sha256-de546df3e41095791a62ddee31757f91a900495d3d92a10613c20ca5a928f2d0",
@@ -85,11 +85,11 @@
     "docs/workflow/bug-path.md": "sha256-dc75180327028eadd815af0ca909ce1b6c7103ea571d1840ae139901afd550df",
     "docs/workflow/build.md": "sha256-68ad75e6c8bfb832d1f30a07a7230881f01aa3f4e56ed8d517e30ad74a956865",
     "docs/workflow/finish-and-release.md": "sha256-d4a7b0584f8f953f72747a3a1487452f5af43da9a73ef850d7070e9febd7371d",
-    "docs/workflow/plan.md": "sha256-e7a7ab76aa9cc4fc599607959317b51407e9f59f0d5f399405c07505dc1da813",
+    "docs/workflow/plan.md": "sha256-464109822adf054b413b1420d7f0f257ec8850fc3d1a1776539e5706bd58300e",
     "docs/workflow/recipes/playwright-progress.md": "sha256-ee3f1f08c58df23c3f5009df962dc9963be06dcd652dec9770bcaeb4c0931ccb",
     "docs/workflow/recipes/progress-reporter.mjs": "sha256-3474acd965f8b8167af5e131400d37686ee2a864442096370b81052f5cb3c911",
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
-    "docs/workflow/settings.md": "sha256-724911528b23c5333f40de15c3b1597dc38186132bb5e8bf3bd46358468f57b5"
+    "docs/workflow/settings.md": "sha256-d8b3cc63eec74d4b5091bd015f600d3f8a85334687b9e4365b0cd3de387b2dff"
   }
 }

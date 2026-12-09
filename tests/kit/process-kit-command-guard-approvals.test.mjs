@@ -69,13 +69,15 @@ const TWO_BATCHES = '# Batches\n\n## Batch 1\n\n## Batch 2\n'
  * A repo whose `main` holds the kit, the settings and epic 12 (committed at `date`); `readme` is the work tree's README.
  * Returns { root, state, home, script }.
  */
-function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md': story('12.1: a') }, brief = true, batches = TWO_BATCHES, date = '2026-12-05T12:00:00Z', core = true } = {}) {
+function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md': story('12.1: a') }, brief = true, batches = TWO_BATCHES, date = '2026-12-05T12:00:00Z', core = true, exempt } = {}) {
   const base = temp()
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
   for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
+  // R17 (M3): `exempt` is the kit lock's approvalsExempt, committed with the kit
+  if (exempt) put(root, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })
   put(root, { '.saen/process.json': JSON.stringify(since ? { approvals: { since } } : {}), 'src/a.js': 'one\n' })
   git(root, ['add', '-A'])
   git(root, ['commit', '-q', '-m', 'kit'], { GIT_COMMITTER_DATE: '2026-11-01T12:00:00Z', GIT_AUTHOR_DATE: '2026-11-01T12:00:00Z' })
@@ -376,8 +378,8 @@ describe('break-it: the story branch, the records, the log', () => {
     expect(gateText(repo, elsewhere)).toContain('approvals: Plan approved: session log cannot be read')
     expect(await results(repo, CREATE.slice(0, 2), { transcript: elsewhere })).toEqual(want(CREATE.slice(0, 2), 2, gateText(repo, elsewhere)))
   }, 120_000)
-  it('an epic started before approvals.since: every gate point passes', async () => {
-    const repo = lab({ since: '2026-12-06' })
+  it('R17 (M3): an epic the kit lock lists in approvalsExempt: every gate point passes', async () => {
+    const repo = lab({ since: null, exempt: [FOLDER] })
     const log = approved(repo)
     const dir = worktree(repo, 'story/12.1-a')
     expect(await results(repo, CREATE, { transcript: log })).toEqual(want(CREATE, 0, ''))

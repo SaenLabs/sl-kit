@@ -1770,6 +1770,11 @@ const SLOW = {
   'shell names, then options after -c, 128 KiB': `${`${'sh '.repeat(21_500)}-c ${'-x '.repeat(21_500)}`.slice(0, MAX - 10)} push`,
   'a long name, then open brackets': `push ${'a'.repeat(60_000)}${'['.repeat(60_000)}`,
   'a long name, then open brackets, 128 KiB': `push ${'a'.repeat(65_000)}${'['.repeat(65_000)}`,
+  // Epic 107 review C M2 (R17): a logs hint (projects, .jsonl) opened a path quadratic in the cd's before it.
+  'a logs hint, then cd': fill('ls projects;', 'cd a;'),
+  'a logs hint, then cd, then a gate point': fill('ls projects;', 'cd a;', 'git worktree add ../wt/12.1 -b story/12.1-a'),
+  'a logs hint, then rm': fill('ls projects;', 'rm a;'),
+  'a logs hint, then cp': fill('ls projects;', 'cp a b;'),
 }
 
 mark(SIZED, ...Object.values(SLOW))

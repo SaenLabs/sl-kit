@@ -32,27 +32,29 @@ What is new:
   `cherry-pick`, `revert`, `am`, `rebase` or `pull` (not with `--abort` or `--quit`), for an epic that is not approved,
   and `.saen/agent-start-guard.mjs` (`PreToolUse` on `Agent|Task|Workflow|EnterWorktree`) refuses a builder's start.
   The last line of a refusal ends with `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`; the override is logged to
-  `guard-overrides.jsonl`. Review, fix and release branches, the bug lane (one answer, `Plan approved`) and epics
-  started before the start date are left alone. With the gate on, the command guard also refuses, with one fixed line
-  each, a command that sets `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git` and a command that writes to the
-  session logs (`~/.claude/projects`); a check that takes over 8 seconds is refused too (`docs/reference.md`, "The
-  approvals gate").
+  `guard-overrides.jsonl`. Review, fix and release branches, the bug lane (one answer, `Plan approved`) and the epics
+  the kit lock lists in `approvalsExempt` are left alone. A story branch is one whose name fits
+  `approvals.storyBranch`, or holds a story id with a `STORY-<id>-*` file anywhere in the name (`feat/login-12.1`,
+  `12.1/impl`). With the gate on, the command guard also refuses, with one fixed line each, a command that sets
+  `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git`, a command that writes into the session logs
+  (`~/.claude/projects`; a mention of `.claude` or a read passes) and a command over 64 KiB that the check would read;
+  a check that takes over 8 seconds is refused too (`docs/reference.md`, "The approvals gate").
 - `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
   folder, when a story file is written into an epic folder that has no `BRIEF.md`, unless the story is a bug-fix story.
   It never refuses anything.
 - Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
-  `approvalsSince`, the date of the repo's first sync at 1.8.1 or later. An `approvals` group that is not an object, or
-  holds a key other than these two, is a settings error: the gate refuses every build, it does not read the group as
-  empty (and so does not turn off).
+  `approvalsExempt`, the epic folders that exist at the repo's first sync at 1.8.1 or later. An `approvals` group that
+  is not an object, or holds a key other than these two, is a settings error: the gate refuses every build, it does not
+  read the group as empty (and so does not turn off).
 - `node .saen/story-ready.mjs` prints `ready (<n> items)` only when the epic is approved too, offers no override (only
   the guard reads `SAEN_GUARD_OVERRIDE`) and exits 3 when the approvals settings are in error. `brief-warning.mjs`
   counts a story as a fix by the gate's own test (a word that starts with fix, bug or regression), so the warning and
   the bug lane agree.
-- The gate is on from its start date: `approvals.since` when a repo sets it, else the lock's `approvalsSince`, the day
-  of the repo's first sync at 1.8.1 or later. It is not off until `approvals.since` is set: a repo that syncs 1.8.1
-  has the gate on from that day, once the sync's commit is on the default branch (the gate reads the settings and the
-  lock committed there). With neither date the gate is off. An epic that started before the start date is exempt, so
-  work in flight is not blocked.
+- The gate is on once the lock's `approvalsExempt` is on the default branch, or from `approvals.since` when a repo
+  sets it: a repo that syncs 1.8.1 has the gate on once the sync's commit is on the default branch (the gate reads the
+  settings and the lock committed there). With neither the gate is off. Only the epics in `approvalsExempt`, the epic
+  folders there at the first 1.8.1 sync, are exempt, so work in flight is not blocked; no date exempts an epic, and
+  `check` reports a name added to the list after that sync.
 - The agent-start guard also reads `Workflow` and `EnterWorktree` calls (review A M9): every string in the input counts
   as the prompt, `EnterWorktree` as a worktree start, and a workflow script that names `sl-builder` as a builder start.
 - The settings are read from every remote default ref (`origin/HEAD`'s target, `origin/main`, `origin/master`; local
@@ -90,9 +92,8 @@ Checks run at the end:
 
 Adopting:
 
-1. Run the sync. It writes `approvalsSince` (the day of the sync) into the kit lock; set `approvals.since` in
-   `.saen/process.json` to the adoption date, or to another one, to choose the start yourself. Either way the gate is
-   on from that date; an epic already in flight started before it and stays exempt.
+1. Run the sync. It writes `approvalsExempt` (the epic folders there now) into the kit lock; commit it to the default
+   branch, and the gate is on. Every epic folder made after that sync is gated; the ones in flight stay exempt.
 2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
    `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and
    `brief-warning.mjs` under

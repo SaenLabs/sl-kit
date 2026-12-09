@@ -1,6 +1,7 @@
 /**
- * process-kit-approvals-lows.test.mjs: story 107.9, review A's Low findings on the approvals gate (L1, L2, L3, L5, L7
- * is in tests/cli/process-lock-date.test.mjs with L8, L9, L11, L12, L14) and review B's L5 (the bug lane's words).
+ * process-kit-approvals-lows.test.mjs: story 107.9, review A's Low findings on the approvals gate (L1, L3, L5, L9,
+ * L11, L12, L14; L2 and L7 to L8 gave way to R17's exempt list, in process-kit-approvals-review-c.test.mjs and
+ * tests/cli/process-lock-exempt.test.mjs) and review B's L5 (the bug lane's words).
  *
  * Each guard case makes a real git repo in a temporary folder with the kit's core files and the guard in `.saen/`,
  * epic `docs/epics/12-demo/` and `.saen/process.json` (approvals on from 2026-12-01) committed on `main`. The guard
@@ -144,27 +145,6 @@ describe('107.9 L1 (DW-1): a Bash write to the logs folder by a path not written
   })
 })
 
-describe('107.9 L2 (DW-2): an old committer date does not move an epic before the gate', () => {
-  it('a commit dated before its parent starts when its parent does', () => {
-    const repo = lab({ kitDate: '2026-12-05T12:00:00Z', date: '2020-01-01T00:00:00Z' })
-    const r = A.gate({ repo: repo.root, story: '12.1', words: false })
-    expect(r.allowed).toBe(false)
-    expect(A.gate({ repo: lab({ date: '2026-11-20T12:00:00Z' }).root, story: '12.1', words: false })).toEqual({ allowed: true, why: 'exempt 2026-11-20' })
-  })
-
-  it('a parentless commit the default ref does not hold counts from now', () => {
-    const repo = lab({ kitDate: '2026-12-05T12:00:00Z', epic: false })
-    git(repo.root, ['checkout', '-q', '--orphan', 'old'])
-    git(repo.root, ['rm', '-rq', '--cached', '.'])
-    put(repo.root, EPIC({ 'STORY-12.1-a.md': story('12.1: a') }))
-    git(repo.root, ['add', `docs/epics/${FOLDER}`])
-    git(repo.root, ['commit', '-q', '-m', 'old epic'], '2020-01-01T00:00:00Z')
-    git(repo.root, ['checkout', '-q', '-f', 'main'])
-    put(repo.root, EPIC({ 'STORY-12.1-a.md': story('12.1: a') })) // the epic as main's work tree shows it, not committed there
-    expect(A.gate({ repo: repo.root, story: '12.1', words: false }).allowed).toBe(false)
-  })
-})
-
 describe('107.9 L3 (DW-3): the fixed refusals judge the repo the command acts on', () => {
   it('a date variable with git -C, and an unreadable text after cd, are refused from a folder outside the repo', async () => {
     const repo = lab()
@@ -193,10 +173,10 @@ describe('107.9 L5 and L11 (DW-4, DW-7): which branches are story branches', () 
     expect(out).toContain('command-guard: epic 12-demo is not approved for building.')
   })
 
-  it('an id inside a branch name\'s last part (chore/node-12.1) is not a story branch; one that starts it still is', () => {
+  it('R17 (M4): any story id in the name counts when its story file exists; one with no story file does not', () => {
     const repo = lab()
-    for (const name of ['chore/node-12.1', 'deps/bump-to-12.1', 'chore/node-12.1-lts']) expect(A.storyOf(name, repo.root)).toBeNull()
-    for (const name of ['feat/12.1-x', 'story-12.1', '12.1', 'story/12.1-a']) expect(A.storyOf(name, repo.root)).toEqual({ story: '12.1', epic: 12 })
+    for (const name of ['chore/node-20.11', 'deps/bump-to-12.9', 'fix/login-12.1']) expect(A.storyOf(name, repo.root)).toBeNull()
+    for (const name of ['feat/12.1-x', 'story-12.1', '12.1', 'story/12.1-a', 'chore/node-12.1']) expect(A.storyOf(name, repo.root)).toEqual({ story: '12.1', epic: 12 })
   })
 
   it('an integrationBranch without {NN} is a settings error while the gate is on, with one line naming it', () => {
