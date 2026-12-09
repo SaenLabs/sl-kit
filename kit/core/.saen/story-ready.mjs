@@ -9,8 +9,8 @@
 //   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]
 //   node .saen/story-ready.mjs open-questions --epic <epic folder>
 //
-// The first prints one line per finding, in the order of the items, then nothing else; or, when there is none,
-// `story-ready: ready (<n> items)`:
+// The first prints one line per finding, in the order of the items, then nothing else; or, when there is none and the
+// approvals verdict (APPROVALS below) allows, `story-ready: ready (<n> items)`:
 //   story-ready: unticked: <ID>            an item with `- [ ]`
 //   story-ready: no evidence: <ID>         an item with `- [x]` and no indented `- →` line beneath it
 //   story-ready: missing: <path> (<ID>)    a path in an evidence line that is no file or folder under the top folder
@@ -22,9 +22,10 @@
 // `story-ready: final gate, not checked at READY: <the first 60 characters after the mark>`, first, is never a
 // finding, and is not counted in `ready (<n> items)`. The coordinator ticks it, with its evidence, at the final gate.
 //
-// Exit codes: 0 ready; 1 at least one finding (every one is listed); 2 bad arguments, a story file that cannot be
-// read (a regular file of at most 1 MiB, UTF-8) or has no `## Done When` section or no check box in it, a folder that
-// is no repo, or the script was not started from its file but as a folder, through stdin or with -e.
+// Exit codes: 0 ready; 1 at least one finding (every one is listed), or the epic is not approved; 2 bad arguments, a
+// story file that cannot be read (a regular file of at most 1 MiB, UTF-8) or has no `## Done When` section or no check
+// box in it, a folder that is no repo, or the script was not started from its file but as a folder, through stdin or
+// with -e; 3 the approvals settings are in error (approvals.mjs's own exit 3: the gate then refuses, it is not off).
 //
 // THE ITEMS. The section runs from the line `## Done When` to the next line that starts `## `. An item is a line at
 // the left edge that starts `- [ ]`, `- [x]` or `- [X]`, with the indented lines under it (a blank line between them
@@ -44,8 +45,10 @@
 // APPROVALS (kit 1.8.1), for repos without the guard layer. After the lines above it prints approvals.mjs's verdict
 // for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
 // off; `approvals: approved` (or `exempt <date>`, `bug lane`); or the `approvals: <record>: <state>`
-// lines and the `story-ready: epic <folder> is not approved for building. ...` line, and the exit code is 1. Without
-// --transcript the owner's words are not checked, and one line says so.
+// lines and the `story-ready: epic <folder> is not approved for building. ...` line, with no `ready` line before
+// them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE: this script reads no override, and
+// only the guard does. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
+// the owner's words are not checked, and one line says so.
 //
 // OPEN QUESTIONS. `open-questions --epic <folder>` reads the story files `<folder>/stories/STORY-<x>.<y>*.md` and the
 // epic's `<folder>/BATCHES.md`; it needs no repo, and the folder may be anywhere. In each story, the sections
@@ -79,6 +82,8 @@ const QUESTION_LENGTH = 200
 const BASE = /^[A-Za-z0-9._/~^@-]{1,256}$/
 // an item's ID: `**DW-1**` (bold, any prefix of 1 to 6 capitals) or a plain `DW-1`, at the start of its text
 const ID = /^(?:\*\*([A-Z]{1,6}-\d+[a-z]?(?:\.\d+)*)[:.)]?\*\*|(DW-\d+[a-z]?(?:\.\d+)*)(?![\w-]))/
+// the guard's override offer at the end of a refusal line: this script reads no override, so it is cut (APPROVALS)
+const OVERRIDE = / Override: SAEN_GUARD_OVERRIDE=.*$/
 // the mark of a final-gate item, at the start of its text
 const FINAL_GATE = /^\*\*Final gate:\*\*\s*/
 // control characters, and the Unicode marks that reorder the text around them or break a line
@@ -339,9 +344,10 @@ function check(system, asked) {
     }
   }
   const approved = approvals(system, asked, root)
-  if (findings.length === 0) system.out(`${NAME}: ready (${counted} items)\n`)
+  if (findings.length === 0 && approved.allowed) system.out(`${NAME}: ready (${counted} items)\n`)
   for (const line of findings) system.out(`${line}\n`)
   for (const line of approved.lines) system.out(`${line}\n`)
+  if (approved.settingsError) return 3
   return findings.length === 0 && approved.allowed ? 0 : 1
 }
 
@@ -352,7 +358,8 @@ function approvals(system, asked, root) {
   const transcriptPath = words ? resolve(system.cwd(), asked.transcript) : null
   const result = gate({ repo: root, story: id, transcriptPath, words })
   if (result.allowed && result.why === 'off') return { allowed: true, lines: [] }
-  return { allowed: result.allowed, lines: verdictLines(result, NAME, words) }
+  const lines = verdictLines(result, NAME, words).map((line) => line.replace(OVERRIDE, ''))
+  return { allowed: result.allowed, settingsError: result.settingsError === true, lines }
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */

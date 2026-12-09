@@ -61,7 +61,7 @@
     ".saen/run-ledger.mjs": "sha256-1504b34c0760bb782fe5e97c501537eabe677ae44be92fe0fe002bd83bcc7433",
     ".saen/size-check.mjs": "sha256-d2cd0443c70bbca0dce468c257fa85ecb3708ed231d3a56e748d45cfe95b624a",
     ".saen/stack-doctor.mjs": "sha256-f1369cbc300181bbd12ef32126633a51bb5a11a7df6cb430900ada0839384277",
-    ".saen/story-ready.mjs": "sha256-7259a29745a075ad434970ed087c8753f932324bdd08f4955b8992b02552db0e",
+    ".saen/story-ready.mjs": "sha256-044223cfed9e6e42fb71a5c9108c17e9be194864601fa677aa92cec5aa578c36",
     ".saen/story-scope-split.mjs": "sha256-bac9d4ce0c0e8018832de9d7ba07ac6d17515c05f296b19be7961b0a283173d6",
     ".saen/story-scope.mjs": "sha256-bfb92dbec10eaf4416562a65af6dfcde2d9844407df4710268d88cf30944e504",
     ".saen/turn.mjs": "sha256-de546df3e41095791a62ddee31757f91a900495d3d92a10613c20ca5a928f2d0",
