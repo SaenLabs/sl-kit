@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
-import { LOCK_PATH, isExemptList, lockEntry, readLock } from './lock.mjs'
+import { LOCK_PATH, lockEntry, readLock } from './lock.mjs'
+import { exemptLines } from './exempt.mjs'
 import { lockHash } from './hash.mjs'
 import { compareSemver, hasLayer, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
 import { loadProcessConfig } from './config.mjs'
@@ -36,6 +37,7 @@ import { absPath, entryExact, isRegularFile, symlinkOnPath } from './paths.mjs'
 // lock's kitVersion and layers say; otherwise the settings' layers (the lock's
 // when the settings cannot be read) must include core and the lock's kitVersion
 // be 1.5.0 or later. A guard-only repo and a repo below 1.5.0 have no floor.
+// The kit lock's approvals exemption list is read by both checks the same way (exempt.mjs, review D M2).
 // Last, the repo's instruction files (CLAUDE.md and the like) and the committed Claude settings are read for lines
 // that contradict a kit rule (`drift.mjs`, kit 1.8.2): each is a problem line, except those the settings' `drift.allow`
 // accepts, which are `note:` lines. Only a repo that takes the core layer is read. Only this CLI check reads them: the
@@ -137,30 +139,6 @@ export function versionMismatchLine(lockVersion, kitVersion) {
   return `kitVersion differs: lock ${lockVersion}, this saenlabs-kit carries ${kitVersion}; run saenlabs-kit sync, or pass --allow-version-mismatch to check without the kit`
 }
 
-/**
- * R17 (M3): the problem line when the lock's `approvalsExempt` lists an epic folder that the first commit holding the
- * field did not: only the epics there at the first 1.8.1 sync are exempt from the approvals gate, so a name added by
- * hand would let an epic pass ungated. Only this CLI check reads git for it; the dependency-free script does not.
- * Null when nothing was added, the lock has no list, or no commit holds one yet.
- */
-export function approvalsExemptLine(root, exempt) {
-  if (!isExemptList(exempt)) return null
-  const git = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
-  const log = git(['log', '--reverse', '--format=%H', '-S', '"approvalsExempt"', '--', LOCK_PATH])
-  const first = log.status === 0 ? /^[0-9a-f]{40,64}$/m.exec(log.stdout) : null
-  if (!first) return null
-  let was = null
-  try {
-    was = JSON.parse(git(['show', `${first[0]}:./${LOCK_PATH}`]).stdout).approvalsExempt
-  } catch {
-    // not JSON then: nothing to compare with
-  }
-  if (!isExemptList(was)) return null
-  const added = exempt.filter((n) => !was.includes(n))
-  if (added.length === 0) return null
-  return `approvalsExempt grew: ${LOCK_PATH} lists ${added.join(', ')}, which the first sync at kit 1.8.1 did not record; restore it from git`
-}
-
 const sameSet = (a, b) => {
   const x = [...new Set(a)].sort()
   const y = [...new Set(b)].sort()
@@ -184,8 +162,12 @@ export function checkRepo(root, kit, kitWhy = '', opts = {}) {
 
   let checked = 0
   const matched = new Set()
-  const grew = lock ? approvalsExemptLine(root, lock.approvalsExempt) : null
-  if (grew) problems.push({ kind: 'exempt', subject: 'approvalsExempt', line: grew })
+  if (lock) {
+    // review D M2 and L5: the exemption list, as the dependency-free script reads it too (exempt.mjs)
+    const exempt = exemptLines(root, lock)
+    for (const line of exempt.problems) problems.push({ kind: 'exempt', subject: 'approvalsExempt', line })
+    notes.push(...exempt.notes)
+  }
   if (lock) {
     if (config.layers && !sameSet(lock.layers, config.layers)) {
       problems.push({

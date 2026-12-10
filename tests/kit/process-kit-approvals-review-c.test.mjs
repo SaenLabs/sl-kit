@@ -195,10 +195,11 @@ describe('M3: only the kit lock\'s approvalsExempt exempts an epic; no commit da
 describe('M4: a story id anywhere in a branch name counts when its story file exists', () => {
   it('review C\'s names are story 12.1; the guard refuses making them while epic 12 is not approved', async () => {
     const repo = lab()
-    for (const name of ['feat/login-12.1', 'wip/epic12-12.1-login', 'build-12.1', '12.1/impl', 'feature/12.1/impl', 's12.1-x', 'impl/stories-12.1', 'feat/v12.1']) {
+    for (const name of ['feat/login-12.1', 'wip/epic12-12.1-login', 'build-12.1', '12.1/impl', 'feature/12.1/impl', 's12.1-x', 'impl/stories-12.1']) {
       expect(A.storyOf(name, repo.root), name).toEqual({ story: '12.1', epic: 12 })
     }
-    for (const name of ['chore/node-20.11', 'feat/login-12.2', 'release/12.1']) expect(A.storyOf(name, repo.root), name).toBeNull()
+    // 108.9 DW-5 (review D L2): an id right after a letter that is not a story word is a version (feat/v12.1)
+    for (const name of ['chore/node-20.11', 'feat/login-12.2', 'release/12.1', 'feat/v12.1']) expect(A.storyOf(name, repo.root), name).toBeNull()
     const made = ['git worktree add ../wt/login -b feat/login-12.1', 'git switch -c feat/login-12.1', 'git switch -c 12.1/impl', 'git worktree add ../wt/x -b wip/build-12.1']
     for (const [command, status, out] of await results(repo, made)) {
       expect(status, command).toBe(2)

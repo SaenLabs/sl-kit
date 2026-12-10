@@ -27,9 +27,9 @@
  * says nothing.
  *
  * A BUG-FIX STORY gets no warning: the story's title (its first `# ` line) or its `## Goal` section holds one of the
- * whole words fix, fixes, fixed, bug, bugs or regression, in any case (`Fix`, `FIXED`, `Bug:`, the `bug` of
- * `bug-fix`; not `fixture`, `bugle`, `bugfix`, `regressions`, `prefix`, `hotfix` or `debug`, where the letters are
- * part of a longer word). It is the whole-word test of the gate's bug lane (`isBugLane` in the approval record
+ * whole words fix, fixes, fixed, fixing, hotfix, bug, bugs, bugfix, regression or regressions, in any case (`Fix`,
+ * `FIXED`, `Bug:`, `Bugfix:`, the `bug` of `bug-fix`; not `fixture`, `bugle`, `prefix`, `debug` or `unfixed`, where the
+ * letters are part of a longer word). It is the word list of the gate's bug lane (`BUG_WORDS` in the approval record
  * script), copied, not imported: the warning is silent exactly for the stories the gate counts as fixes, and a test
  * runs both on the same titles. Nothing else of the story is read (at most its first 64 KiB), and a story that
  * cannot be read gets no warning. A bug-fix write does not use up the once-only warning below: a later story of the
@@ -97,8 +97,11 @@ const TOOLS = ['Write', 'Edit', 'MultiEdit']
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY_FILE = /^STORY-[A-Za-z0-9._-]{1,100}\.md$/
-// the gate's own whole-word test (isBugLane, in the approval record script), copied: a test pins the two equal
-const FIX = /(?<![\p{L}\p{N}])(?:fix|fixes|fixed|bug|bugs|regression)(?![\p{L}\p{N}])/iu
+// the gate's own word list (BUG_WORDS, in the approval record script), copied: a test pins the two equal (C L12)
+export const BUG_WORDS = Object.freeze([
+  'fix', 'fixes', 'fixed', 'fixing', 'hotfix', 'bug', 'bugs', 'bugfix', 'regression', 'regressions',
+])
+const FIX = new RegExp(`(?<![\\p{L}\\p{N}])(?:${BUG_WORDS.join('|')})(?![\\p{L}\\p{N}])`, 'iu')
 
 /** true when the text holds one of the whole words of FIX, in any case. */
 export const isFixText = (text) => FIX.test(text)

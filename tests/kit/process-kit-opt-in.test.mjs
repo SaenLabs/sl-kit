@@ -3747,6 +3747,24 @@ describe('story 107.1, DW-6: approvals.since and approvals.storyBranch', () => {
     expect(api(dir, 'm.readWorkTreeSettings().settings.approvals')).toEqual({ since: '2026-12-08', storyBranch: 'work/{story}-*' })
     expect(optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').at(-1)).toBe(APPROVALS_DEFAULT_LINE)
   })
+  it('108.9 DW-6 (review D L3): with a kit lock list, show says what the gate says: on, whatever approvals.since says', () => {
+    const LISTED = "approvals: on (the kit lock's list); story branches story/{story}-*"
+    const lock = (extra) => JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, ...extra })
+    for (const group of [{ since: '2027-06-01' }, { since: '2026-12-01' }, {}]) {
+      const dir = repo(approvals(group))
+      writeFileSync(join(dir, '.saen', 'process-kit.lock.json'), lock({ approvalsExempt: ['12-demo'] }))
+      commitAll(dir)
+      for (const args of [[], ['--commit', 'HEAD']]) {
+        const shown = optIn(dir, ['show', ...args])
+        expect(shown, JSON.stringify(group)).toMatchObject({ status: 0, stderr: '' })
+        expect(shown.stdout.trimEnd().split('\n').at(-1), JSON.stringify(group)).toBe(LISTED)
+      }
+    }
+    // a lock with no list: the date decides, as before
+    const dir = repo(approvals({ since: '2027-06-01' }))
+    writeFileSync(join(dir, '.saen', 'process-kit.lock.json'), lock({}))
+    expect(optIn(dir, ['show']).stdout.trimEnd().split('\n').at(-1)).toBe('approvals: on from 2027-06-01; story branches story/{story}-*')
+  })
 })
 
 // ── story 108.1: the settings of kit 1.8.2 ───────────────────────────────────

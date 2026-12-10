@@ -119,7 +119,9 @@
 // The keys of kit 1.8.1. Both are optional (approvals.mjs reads them from the default ref's committed copy only):
 //   approvals.since             a real date, "YYYY-MM-DD"; "not set". The day the approvals gate turns on; it exempts
 //                               no epic (the kit lock's approvalsExempt does). Not set: on when the kit lock holds
-//                               approvalsExempt, and with none the gate is off
+//                               approvalsExempt, and with none the gate is off. The date matters only in a repo whose
+//                               lock has no list: `show` prints `approvals: on (the kit lock's list)` when the lock
+//                               beside the settings it read holds one, whatever the date says (review D L3)
 //   approvals.storyBranch       a branch pattern (see branchPatternProblem) holding {story} exactly once, which
 //                               stands for a story id <epic>.<n>; "story/{story}-*"
 // With the approvals group in error (not an object, an unknown key, a bad value) the gate is not off: it refuses
@@ -308,6 +310,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const FILE = '.saen/process.json'
+const LOCK_FILE = '.saen/process-kit.lock.json'
 const MAX_BYTES = 1024 * 1024
 const MAX_GIT_FILE_BYTES = 8 * 1024 // a `.git` file holds one path, and no path is this long
 const GIT_TIMEOUT_MS = 30_000
@@ -1474,23 +1477,23 @@ function repoTop(cwd) {
 const isMissing = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR'
 
 /** The bytes of the file on disk. */
-function workTreeBytes(cwd) {
+function workTreeBytes(cwd, file = FILE) {
   const top = repoTop(cwd)
-  const path = join(top, FILE)
+  const path = join(top, file)
   let fd
   try {
-    if (lstatSync(join(top, '.saen')).isSymbolicLink()) throw new SettingsError(`${FILE} is behind a symbolic link`)
+    if (lstatSync(join(top, '.saen')).isSymbolicLink()) throw new SettingsError(`${file} is behind a symbolic link`)
     // O_NOFOLLOW refuses a link even when one takes the file's place now; O_NONBLOCK never waits on a pipe
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
-    if (!stat.isFile()) throw new SettingsError(`${FILE} is not a regular file`)
-    if (stat.size > MAX_BYTES) throw new SettingsError(`${FILE} is larger than ${MAX_BYTES} bytes`)
+    if (!stat.isFile()) throw new SettingsError(`${file} is not a regular file`)
+    if (stat.size > MAX_BYTES) throw new SettingsError(`${file} is larger than ${MAX_BYTES} bytes`)
     return readFileSync(fd)
   } catch (error) {
     if (error instanceof SettingsError) throw error
-    if (isMissing(error)) throw new SettingsError(`${FILE} is missing`)
-    if (error.code === 'ELOOP') throw new SettingsError(`${FILE} is a symbolic link`)
-    throw new SettingsError(`${FILE} cannot be read: ${error.message}`)
+    if (isMissing(error)) throw new SettingsError(`${file} is missing`)
+    if (error.code === 'ELOOP') throw new SettingsError(`${file} is a symbolic link`)
+    throw new SettingsError(`${file} cannot be read: ${error.message}`)
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
@@ -1512,7 +1515,7 @@ function fitsMore(commit, stderr, top) {
 }
 
 /** The bytes of one commit's copy of the file. */
-function commitBytes(commit, cwd) {
+function commitBytes(commit, cwd, file = FILE) {
   if (!isCommitName(commit)) throw new SettingsError('the commit name is missing or not safe to hand to git')
   const top = repoTop(cwd)
 
@@ -1527,19 +1530,21 @@ function commitBytes(commit, cwd) {
 
   const entry = (path) => {
     const listed = git(top, ['ls-tree', '-z', '--full-tree', id, '--', path])
-    if (!listed.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+    if (!listed.ok) throw new SettingsError(`${file} cannot be read in ${commit}`)
     const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([^\0]*)\0$/.exec(listed.stdout.toString('utf8'))
     return match && match[4] === path ? { mode: match[1], id: match[3] } : null
   }
   const folder = entry('.saen')
-  if (folder && folder.mode === '120000') throw new SettingsError(`${FILE} is behind a symbolic link in ${commit}`)
-  const file = entry(FILE)
-  if (!file) throw new SettingsError(`${FILE} is missing in ${commit}`)
-  if (file.mode === '120000') throw new SettingsError(`${FILE} is a symbolic link in ${commit}`)
-  if (file.mode !== '100644' && file.mode !== '100755') throw new SettingsError(`${FILE} is not a regular file in ${commit}`)
+  if (folder && folder.mode === '120000') throw new SettingsError(`${file} is behind a symbolic link in ${commit}`)
+  const found = entry(file)
+  if (!found) throw new SettingsError(`${file} is missing in ${commit}`)
+  if (found.mode === '120000') throw new SettingsError(`${file} is a symbolic link in ${commit}`)
+  if (found.mode !== '100644' && found.mode !== '100755') {
+    throw new SettingsError(`${file} is not a regular file in ${commit}`)
+  }
 
-  const blob = git(top, ['cat-file', 'blob', file.id])
-  if (!blob.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+  const blob = git(top, ['cat-file', 'blob', found.id])
+  if (!blob.ok) throw new SettingsError(`${file} cannot be read in ${commit}`)
   return blob.stdout
 }
 
@@ -1589,7 +1594,7 @@ export function readCommitSettings(commit, cwd) {
 
 // ── the commands ─────────────────────────────────────────────────────────────
 
-function show(settings) {
+function show(settings, listed = false) {
   const list = (value) => (value.length === 0 ? 'none' : safeText(JSON.stringify(value)))
   const text = (value) => (value === null ? 'not set' : safeText(String(value)))
   const { optIn, fullCheck, fixLane, localGate, standingServices, ci, judgeFiles, commands, qualityFloor, deps, nightly, workers, broker, story } = settings
@@ -1644,12 +1649,27 @@ function show(settings) {
     `fullCheck.timeScale: ${fullCheck.timeScale} (max ${fullCheck.maxScale})`,
     `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
     `drift.allow: ${settings.drift.allow.length} entries`,
-    approvalsLine(settings.approvals),
+    approvalsLine(settings.approvals, listed),
   ]
 }
 
-function approvalsLine({ since, storyBranch }) {
-  const from = since === null ? "on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)" : `on from ${since}`
+/** True when the kit lock beside the settings read (the work tree's, or the commit's) holds `approvalsExempt`. */
+function lockListed(commit) {
+  try {
+    const bytes = commit === null ? workTreeBytes(undefined, LOCK_FILE) : commitBytes(commit, undefined, LOCK_FILE)
+    return Array.isArray(JSON.parse(utf8(bytes))?.approvalsExempt)
+  } catch {
+    return false
+  }
+}
+
+function approvalsLine({ since, storyBranch }, listed) {
+  // L3: what the gate would say: with a list the gate is on, whatever approvals.since says
+  const from = listed
+    ? "on (the kit lock's list)"
+    : since === null
+      ? "on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)"
+      : `on from ${since}`
   return `approvals: ${from}; story branches ${safeText(storyBranch)}`
 }
 
@@ -1673,7 +1693,8 @@ function main(args) {
   const { ok, errors, settings } = args.length > 1 ? readCommitSettings(commit) : readWorkTreeSettings()
   for (const error of errors) process.stderr.write(`opt-in: ${error}\n`)
   if (!ok) process.stderr.write('opt-in: the settings are in error, so every switch is off\n')
-  if (command === 'show') process.stdout.write(`${show(settings).join('\n')}\n`)
+  const listed = command === 'show' && lockListed(args.length > 1 ? commit : null)
+  if (command === 'show') process.stdout.write(`${show(settings, listed).join('\n')}\n`)
   else if (ok) process.stdout.write('ok: the settings are good\n')
   return ok ? 0 : 1
 }

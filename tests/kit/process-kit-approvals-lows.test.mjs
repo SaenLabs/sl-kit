@@ -175,8 +175,9 @@ describe('107.9 L5 and L11 (DW-4, DW-7): which branches are story branches', () 
 
   it('R17 (M4): any story id in the name counts when its story file exists; one with no story file does not', () => {
     const repo = lab()
-    for (const name of ['chore/node-20.11', 'deps/bump-to-12.9', 'fix/login-12.1']) expect(A.storyOf(name, repo.root)).toBeNull()
-    for (const name of ['feat/12.1-x', 'story-12.1', '12.1', 'story/12.1-a', 'chore/node-12.1']) expect(A.storyOf(name, repo.root)).toEqual({ story: '12.1', epic: 12 })
+    // 108.9 DW-5 (review D L2): chore/ is never a story branch, so chore/node-12.1 is none now
+    for (const name of ['chore/node-20.11', 'deps/bump-to-12.9', 'fix/login-12.1', 'chore/node-12.1']) expect(A.storyOf(name, repo.root)).toBeNull()
+    for (const name of ['feat/12.1-x', 'story-12.1', '12.1', 'story/12.1-a']) expect(A.storyOf(name, repo.root)).toEqual({ story: '12.1', epic: 12 })
   })
 
   it('an integrationBranch without {NN} is a settings error while the gate is on, with one line naming it', () => {

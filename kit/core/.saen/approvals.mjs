@@ -18,14 +18,16 @@
 // on when any ref says on (M5). No default ref while the work tree holds either is a settings error.
 // approvals.storyBranch, from the first ref, `story/{story}-*` by default; a story id may end in a letter (12.3a).
 // With the gate on, integrationBranch must hold {NN} (L12). Off the pattern, a branch is a story's when its name holds
-// a story id whose `STORY-<id>-*` file exists (R17, M4); fix/, hotfix/, review/ and release/ branches never are.
+// a story id whose `STORY-<id>-*` file exists (R17, M4); which ids count, compared as numbers, and which branches never
+// are a story's: approvals-exempt.mjs, STORY IDS IN A NAME (review D L1, L2).
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
 // carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
 // the default branch (never a story worktree), then the integration branch's committed tip: the first copy whose
 // README has `## Approvals`. The epic folder is the one `docs/epics/<NN>-*` with <NN> the story's epic number; none
 // or two is a refusal. EXEMPT (R17, M3): an epic whose folder name is in the lock's `approvalsExempt` on every default
-// ref that has one; no date decides it. The owner's words must be newer than the oldest commit adding a file in the
+// ref that has one, and in the list first seen on this computer (approvals-exempt.mjs, review D M1); no date decides
+// it. The owner's words must be newer than the oldest commit adding a file in the
 // folder (the default ref and every local branch). The bug lane (no BRIEF.md, one batch, every story a fix) needs
 // `Plan approved`, and `UI approved` too when a story has screens.
 // OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
@@ -41,8 +43,10 @@ import { fileURLToPath } from 'node:url'
 import { approvalSettings, gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import * as log from './approvals-transcript.mjs'
 import { briefHash, commitReadmes, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
+import * as ex from './approvals-exempt.mjs'
 
 export { briefHash, hasScreens, parseRecords }
+export const { EXEMPT_WHY, isExemptList } = ex
 
 const NAME = 'approvals'
 const USAGE = 'usage: node .saen/approvals.mjs check <epic folder> [--transcript <file>] | brief <epic folder>'
@@ -54,9 +58,6 @@ const LOCK = '.saen/process-kit.lock.json'
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3}(?:[a-z](?![a-z]))?)(?![\d.])/g // L5: a lettered id (12.3a) too
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
-const NOT_STORY = /^(?:fix|hotfix|review|release)\//
-const EXEMPT_NAME = /^\d{1,4}-[^/\\\0-\x1f\x7f]{1,200}$/
-const MAX_EXEMPT = 10000
 const TITLE = log.TITLE
 
 /** Everything this script asks of the system besides its files and git. A test passes its own. */
@@ -67,10 +68,8 @@ export const SYSTEM = Object.freeze({
   now: () => Date.now(),
   uid: log.SYSTEM.uid,
   maxRead: log.MAX_READ,
+  exempt: ex.SYSTEM, // the state folder of the list first seen on this computer
 })
-
-/** The verdict's reason for an epic the kit lock lists in `approvalsExempt`. */
-export const EXEMPT_WHY = "exempt (the kit lock's approvalsExempt lists it)"
 
 class Refusal extends Error {}
 const refuse = (line) => {
@@ -114,9 +113,6 @@ function workTreeDated(top) {
   const read = (path) => { try { return JSON.parse(readFileSync(join(top, path), 'utf8')) } catch { return null } }
   return Array.isArray(read(LOCK)?.approvalsExempt) || Boolean(read(SETTINGS)?.approvals?.since)
 }
-
-/** True for a lock's `approvalsExempt`: a list of epic folder names (R17, M3). */
-export const isExemptList = (list) => Array.isArray(list) && list.length <= MAX_EXEMPT && list.every((n) => typeof n === 'string' && EXEMPT_NAME.test(n))
 
 /** The entries under `path` in a commit: [{ mode, id, name }] (names relative to `path`). */
 function treeList(top, commit, path) {
@@ -330,19 +326,17 @@ export function storyOf(nameOrPath, repo, settings, system = SYSTEM) {
   const isPath = nameOrPath.startsWith('/')
   const name = isPath ? basename(nameOrPath) : nameOrPath
   if (!isPath) {
-    const pattern = escape(read.storyBranch).replace('\\{story\\}', '(\\d{1,4}\\.\\d{1,3}[a-z]?)').replaceAll('\\*', '[^/]*')
-    const fit = new RegExp(`^${pattern}$`).exec(name)
-    if (fit) return { story: fit[1], epic: Number(fit[1].split('.')[0]) }
-    if (NOT_STORY.test(name)) return null
+    const fit = ex.patternId(read.storyBranch, name)
+    if (fit) return fit
+    if (ex.notStory(name)) return null
   }
-  // R17 (M4): off the pattern, any story id in the name whose STORY-<id>-* file exists (`feat/login-12.1`,
-  // `12.1/impl`); `chore/node-20.11` is none while no STORY-20.11 exists
-  for (const m of name.matchAll(STORY_ID)) {
-    const epic = Number(m[1])
+  // R17 (M4), review D L1 and L2: off the pattern, a story id in the name (ex.storyIds) whose STORY-<id>-* file
+  // exists, compared as numbers (`feat/login-12.1`, `12.1/impl`, `feat/x-013.1`)
+  for (const { id, epic } of ex.storyIds(name)) {
     try {
       const found = findEpic(read, epic)
       const names = found.copy.list(`docs/epics/${found.folder}/stories`) ?? []
-      if (names.some((e) => e.name.startsWith(`STORY-${m[1]}.${m[2]}-`) && STORY_FILE.test(e.name))) return { story: `${m[1]}.${m[2]}`, epic }
+      if (names.some((e) => ex.sameId(STORY_FILE.exec(e.name)?.[1], id))) return { story: id, epic }
     } catch {
       // no copy holds this story
     }
@@ -383,10 +377,14 @@ export function gate({ repo, story, epic: asked, folder: named, transcriptPath, 
     if (!Number.isInteger(epic)) refuse(`approvals: no story id (<epic>.<n>) to check`)
     const found = findEpic(settings, epic)
     if (named && named !== found.folder) refuse(`approvals: the epic folder is docs/epics/${show(found.folder)}, not ${show(named)}`)
-    if (settings.exempt?.includes(found.folder)) return { allowed: true, why: EXEMPT_WHY }
+    // M1: an exempt name must also be in the list first seen on this computer
+    const listed = settings.exempt?.includes(found.folder)
+    const seen = listed ? ex.exemptCheck(settings.top, settings.exempt, found.folder, system.exempt) : null
+    if (seen?.exempt) return { allowed: true, why: ex.EXEMPT_WHY }
     let others = null
     const scope = { epic, start: epicStart(settings, found.folder), others: () => (others ??= otherRecords(settings, found, epic)) }
-    return verdict(found, settings, transcriptPath, words, system, scope)
+    const result = verdict(found, settings, transcriptPath, words, system, scope)
+    return seen && !result.allowed ? { ...result, lines: [seen.line, ...result.lines] } : result
   } catch (error) {
     if (!(error instanceof Refusal)) throw error
     return { allowed: false, epic: null, lines: [error.message] }
