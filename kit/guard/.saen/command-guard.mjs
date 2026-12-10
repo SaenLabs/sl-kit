@@ -65,6 +65,9 @@
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
  * records folder guard (a write into <state folder>/check-records/, whatever the settings), and (review A M8) a missing
  * check-gate.mjs the kit lock lists is the internal refusal. The PR rule is release-report.mjs's.
+ *
+ * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
+ * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -1162,17 +1165,15 @@ function refuseHooksOffUnlessText(cmd) {
 
 // ── the broker's commands (kit 1.8.0) ───────────────────────────────────────
 
-/** require-lease.mjs, beside this file in a repo's .saen/, or null when it is not there (this layer alone, a copy). */
-async function brokerHelper() {
-  const url = new URL('require-lease.mjs', import.meta.url)
-  try {
-    return await import(new URL('require-lease.mjs', import.meta.url).href)
-  } catch (error) {
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
-    if (missing) return null
-    throw error
-  }
+/** null when the load failed because the kit file `name` beside this file is not there; any other error is thrown. */
+function nullIfMissing(error, name) {
+  const url = new URL(name, import.meta.url)
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))) return null
+  throw error
 }
+/** require-lease.mjs, beside this file in a repo's .saen/, or null when it is not there (this layer alone, a copy). */
+const brokerHelper = () => import(new URL('require-lease.mjs', import.meta.url).href)
+  .catch((error) => nullIfMissing(error, 'require-lease.mjs'))
 
 const LAUNCHERS = [['npx'], ['bunx'], ['pnpx']] // a program follows (after npx's flags); package managers: packageManager
 const PMS = new Set(['pnpm', 'npm', 'yarn', 'bun'])
@@ -1330,12 +1331,13 @@ function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   const pm = { views: [], scripts: [] }
   const seen = new Set()
   const match = (list, at, override) => {
+    scan.each?.({ words: list, at, override, redirects, cwd: scan.cwd }) // pair-guard.mjs reads every command itself
     for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
   }
   const overrideBefore = overridesOf(words)
   for (const at of brokerStarts(words, pm)) {
     const override = overrideBefore(at) ?? outer
-    const run = brokerRun(words, at)
+    const run = scan.each ? null : brokerRun(words, at)
     // The command of a run is checked as a command of its own, inside what the run holds (never when the command sets
     // the broker's own variables: M8).
     if (run !== null) return brokerCommand(words.slice(run.inner), redirects, scan.brokerEnv ? null : run.held, scan, override)
@@ -1399,16 +1401,8 @@ async function checkBroker(command) {
 // ── the epic PR (kit 1.8.0, 106.22) ────────────────────────────────────────
 
 /** release-report.mjs, beside this file in a repo's .saen/, or null when it is not there. */
-async function releaseHelper() {
-  const url = new URL('release-report.mjs', import.meta.url)
-  try {
-    return await import(new URL('release-report.mjs', import.meta.url).href)
-  } catch (error) {
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
-    if (missing) return null
-    throw error
-  }
-}
+const releaseHelper = () => import(new URL('release-report.mjs', import.meta.url).href)
+  .catch((error) => nullIfMissing(error, 'release-report.mjs'))
 
 const EPIC_PR = ['gh', 'pr', 'create']
 const EPIC_PRS = [EPIC_PR, ['gh', 'pr', 'new']] // H2: gh's alias
@@ -1441,16 +1435,8 @@ async function checkEpicPr(command) {
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
 
 /** approvals-guard.mjs, beside this file in a repo's .saen/, or null when it is not there. */
-async function approvalsHelper() {
-  const url = new URL('approvals-guard.mjs', import.meta.url)
-  try {
-    return await import(new URL('approvals-guard.mjs', import.meta.url).href)
-  } catch (error) {
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
-    if (missing) return null
-    throw error
-  }
-}
+const approvalsHelper = () => import(new URL('approvals-guard.mjs', import.meta.url).href)
+  .catch((error) => nullIfMissing(error, 'approvals-guard.mjs'))
 
 const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull|set-head|symbolic-ref|update-ref)(?:$|[^a-z0-9_-])/
 // Review D M1: a fetch or push is read only when it may write a ref by name (a refspec's colon, --refmap, --stdin, a
@@ -1491,6 +1477,7 @@ async function logsHelper(approvals) {
 /** The reader, for logs-guard.mjs (1.8.2: the logs scan and the write targets live there). */
 export const parser = Object.freeze({
   Reader, Refusal, cutCommands, allNested, findProgram, findShellText, programName, plain, withoutSubstitutions, SHELLS, HEREDOC_SHELLS, VAR, OUT,
+  brokerCommand, brokerList, brokerScripts, brokerText, gateBlind, isLiteral, GATE_WORD, OTHER_REPO_SET, ANY_ORDER,
 })
 
 /** M4: a git the scan cannot follow: run by a program that is not a wrapper (find -exec, flock), named by an inline
@@ -1614,6 +1601,12 @@ async function checkGates(command, input) {
   for (const reason of reasons) if (!(await helper.logOverride(found.pattern, reason))) throw refusal
 }
 
+/** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */
+async function checkPair(command, input) {
+  const found = await (await approvalsHelper())?.checkPair?.(command, input, parser, await brokerHelper())
+  if (found) throw new Refusal(found.key, found.text)
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1671,6 +1664,7 @@ if (!process.commandGuardLibrary) {
     let before
     try {
       const command = checkPayload(Buffer.concat(chunks))
+      await checkPair(command, hookInput)
       if (command !== undefined) await checkBroker(command)
       if (command !== undefined) await checkEpicPr(command)
       await checkApprovals(command, hookInput)
