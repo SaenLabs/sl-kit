@@ -19,6 +19,10 @@
 //   linkedIn(paths, folders, system)  true when a path, its links followed as far as they exist, is in a logs folder.
 //   repoPaths(command)  the plain absolute paths of a text, for the repos the gate may be on in (review C L11).
 //   refFiles(targets)  true when a write target is under .git/refs/remotes or is .git/packed-refs (review D M1).
+//   scanFolders(command, folders, cwd, system)  { writes, paths }: the same scan for other folders (check-gate.mjs, the
+//       check records: 108 review A, M1). The logs' own marks do not count; a value that can't be known counts when
+//       the text names a folder's parent; any program but a reader or a copy with an operand in a folder, or at or
+//       above it, writes; a text that can't be read writes when it names a folder's parent.
 //
 // The rules (each a review finding of 1.8.1, closed as a mistake guard):
 //   - only a write counts: a redirection, tee, cp, mv, install, rsync, scp, ln (the destination), rm, rmdir, unlink,
@@ -273,7 +277,11 @@ function command(cmd, ctx, out, fed) {
     (program === 'ln' && (ctx.vague || ctx.memory)) || // C L6
     (inlineWrites && (named || cwdIn || texts.some((x) => namesLogs(x, ctx) || VAGUE.test(P.plain(x))))) ||
     (fed && cmd.words.slice(0, i).some((w) => P.programName(w) === 'xargs') && (ANY_OPERAND.has(program) || TO_DEST.has(program) || Boolean(IN_PLACE[program]))) ||
-    (cwdIn && program !== '' && !LOG_READERS.has(program))
+    (cwdIn && program !== '' && !LOG_READERS.has(program)) ||
+    (ctx.strict && program !== '' && !LOG_READERS.has(program) && !TO_DEST.has(program) && args.some((w) => {
+      const p = placeOf(w.value, w.raw, ctx)
+      return p.in || p.up !== undefined || (p.path !== undefined && ctx.parents.some((f) => fold(p.path, ctx.system) === fold(f, ctx.system)))
+    }))
   if (program === 'ln' && t.dest !== null) linkTo(t, ctx)
   out.push({ writes, paths: writes ? [] : paths })
   if (/^(cd|pushd|popd)$/.test(program)) moveFolder(cmd, program, args, ctx)
@@ -316,7 +324,8 @@ function anyReaches(list, ctx) {
 
 function context(folders, cwd, system, extra = {}) {
   const flags = caseless(system) ? 'gi' : 'g'
-  const marks = [/\.claude\/projects/, /CLAUDE_CONFIG_DIR/, ...folders.map((f) => new RegExp(escapeRe(f)))].map((m) => new RegExp(m.source, flags))
+  const own = extra.strict ? [] : [/\.claude\/projects/, /CLAUDE_CONFIG_DIR/]
+  const marks = [...own, ...folders.map((f) => new RegExp(escapeRe(f)))].map((m) => new RegExp(m.source, flags))
   return {
     folders, parents: parentsOf(folders), marks, system, home: system.env.HOME ?? '/', cwd, prev: null, stack: [], links: [],
     vague: false, weak: false, memory: false, feeds: false, unreadable: false, targets: [], budget: { work: 0 }, ...extra,
@@ -397,6 +406,25 @@ export function writeTargets(text, cwd, system = SYSTEM) {
   }
   if (ctx.unreadable) ctx.targets.push('unknown')
   return [...new Set(ctx.targets)]
+}
+
+/** The scan of a Bash text for other folders than the logs (see the top of this file): { writes, paths }. */
+export function scanFolders(command, folders, cwd, system = SYSTEM) {
+  const ctx = context(folders, cwd, system, { strict: true, weak: true })
+  const names = (text) => ctx.parents.some((f) => fold(text, system).includes(fold(f, system)))
+  ctx.vague = names(command) || (cwd !== null && ctx.parents.some((f) => at(cwd, f, system)))
+  const out = []
+  try {
+    const list = new P.Reader(command, 0, ctx.budget).list()
+    if (!ctx.vague && anyReaches(list, ctx)) ctx.vague = true
+    walk(list, ctx, out)
+  } catch (error) {
+    if (!(error instanceof P.Refusal)) throw error
+    ctx.unreadable = true
+  }
+  if (ctx.unreadable) return { writes: ctx.vague, paths: plainPaths(command, { ...ctx, parents: [] }) }
+  const paths = [...out.flatMap((o) => o.paths), ...ctx.targets.filter((t) => t !== 'unknown')]
+  return { writes: out.some((o) => o.writes) || (ctx.vague && ctx.targets.includes('unknown')), paths }
 }
 
 /** Review D M1: a write target under .git/refs/remotes, or .git/packed-refs. */

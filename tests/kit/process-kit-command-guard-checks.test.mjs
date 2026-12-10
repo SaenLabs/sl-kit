@@ -163,11 +163,11 @@ describe('DW-7: the records folder is written by the broker only', () => {
       expect(await lab.guard(command), command).toEqual(PASS)
     }
   }, 60_000)
-  it('with every checks.* off the same writes pass', async () => {
+  it('with every checks.* off the same writes are refused too (review A H1: whatever the settings say)', async () => {
     const lab = new Lab({})
-    expect(await lab.guard(`echo x >> ${lab.store}/r.jsonl`)).toEqual(PASS)
+    expect(await lab.guard(`echo x >> ${lab.store}/r.jsonl`)).toEqual({ status: 2, stderr: RECORDS })
     const input = { file_path: `${lab.store}/r.jsonl`, content: 'x' }
-    expect(await lab.guard({ tool_name: 'Write', tool_input: input })).toEqual(PASS)
+    expect(await lab.guard({ tool_name: 'Write', tool_input: input })).toEqual({ status: 2, stderr: RECORDS })
   }, 60_000)
 })
 
@@ -201,7 +201,8 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
     expect(status).toBe(2)
     const noRun = `checks: no full run covering ${head} (node .saen/full-check.mjs start)`
     expect(lines.slice(0, 2)).toEqual([`checks: no fail-before record for ${base}`, noRun])
-    expect(lines[2]).toMatch(/^release-report: /)
+    expect(lines[2]).toBe(mergeLine(lab).trimEnd()) // review A M6: the last batch's light check, after the others
+    expect(lines[3]).toMatch(/^release-report: /)
     expect(lines.at(-1)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")
   }, 60_000)
 })

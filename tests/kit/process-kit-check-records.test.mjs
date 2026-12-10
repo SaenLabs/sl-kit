@@ -134,16 +134,22 @@ describe('DW-6: the store moves to .jsonl.1 before it would pass its limit; read
     expect(read.map((r) => r.exit)).toEqual([...read.map((r) => r.exit)].sort((a, b) => a - b))
   })
 
-  it('skips a line over 1 MiB and lines of any other shape; filters by kind, story and epic', () => {
+  it('a line over 1 MiB, or of any other shape, breaks the chain (review A, R14): read throws; filters by kind, story and epic', () => {
     const l = lab()
     m.append(recordOf({ kind: 'light-check', story: null }), l.system)
+    const good = readFileSync(STORE(l.state), 'utf8')
     const bad = [
       JSON.stringify({ ...recordOf(), padding: 'x'.repeat(1024 * 1024) }), JSON.stringify({ ...recordOf(), extra: 1 }), 'not json',
       JSON.stringify(recordOf({ kind: 'own-test' })), JSON.stringify(recordOf({ commit: 'abc' })), JSON.stringify(recordOf({ story: '12' })),
       JSON.stringify(recordOf({ files: [{ path: '../x', sha256: sha('x') }] })), JSON.stringify(recordOf({ exit: -1 })), JSON.stringify(recordOf({ argv: 'x' })),
       JSON.stringify(recordOf({ files: Array.from({ length: 2001 }, (_, i) => ({ path: `t${i}`, sha256: sha('x') })) })),
     ]
-    writeFileSync(STORE(l.state), `${readFileSync(STORE(l.state), 'utf8')}${bad.join('\n')}\n`)
+    for (const line of bad) {
+      writeFileSync(STORE(l.state), `${good}${line}\n`)
+      expect(() => m.read({}, l.system), line.slice(0, 80)).toThrow("the check records' chain is broken at ")
+      expect(() => m.append(recordOf(), l.system)).toThrow("the check records' chain is broken at ")
+    }
+    writeFileSync(STORE(l.state), good)
     m.append(recordOf({ story: '12.2' }), l.system)
     m.append(recordOf({ epic: '13-other', story: '13.1' }), l.system)
     expect(m.read({}, l.system).map((r) => [r.kind, r.story, r.epic])).toEqual([
@@ -177,7 +183,8 @@ describe('DW-6: the store moves to .jsonl.1 before it would pass its limit; read
     const l = lab()
     m.append(recordOf(), l.system)
     m.append(recordOf(), l.system)
-    expect(readFileSync(STORE(l.state), 'utf8').split('\n').map((line) => (line === '' ? null : m.isRecord(JSON.parse(line))))).toEqual([true, true, null])
+    const shape = (line) => (line === '' ? null : m.isRecord((({ prev, ...rest }) => rest)(JSON.parse(line))))
+    expect(readFileSync(STORE(l.state), 'utf8').split('\n').map(shape)).toEqual([true, true, null])
     chmodSync(STORE(l.state), 0o644)
     expect(() => m.read({}, l.system)).toThrow('looser mode')
     const linked = lab()

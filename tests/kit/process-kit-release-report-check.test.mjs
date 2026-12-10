@@ -432,16 +432,8 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
       ...over }
     append(one, await system(lab))
   }
-  const fullRun = async (lab, state) => {
-    const { repoPath } = await import(join(CORE, 'run-ledger.mjs'))
-    const id = 'w0123456789ab-20261210T035000001-00000001'
-    const folder = join(lab.state, 'checks', sha256(repoPath(lab.repo).path), id)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
-    for (const dir of [join(lab.state, 'checks'), dirname(folder)]) spawnSync('chmod', ['700', dir])
-    const commit = git(lab.repo, 'rev-parse', 'HEAD')
-    writeFileSync(join(folder, 'record'), JSON.stringify({ id, commit, at: 1 }), { mode: 0o600 })
-    writeFileSync(join(folder, 'result'), JSON.stringify({ id, state, left: [] }), { mode: 0o600 })
-  }
+  /** A full run as full-check.mjs's runner records it (review A M2: a full-run record, never a run folder). */
+  const fullRun = async (lab, what) => record(lab, { kind: 'full-run', what, clean: true, exit: what === 'pass' ? 0 : 1 })
   it('no fail-before record and no full run: the two checks lines, then nothing else of a ready repo', () => {
     const lab = guardLab()
     const head = git(lab.repo, 'rev-parse', 'HEAD').slice(0, 12)
@@ -458,12 +450,12 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
   it('a failed full run is named; with a fail-before record and a passed run the check decides as before', async () => {
     const lab = guardLab()
     await record(lab, {})
-    await fullRun(lab, 'failed')
+    await fullRun(lab, 'fail')
     const head = git(lab.repo, 'rev-parse', 'HEAD').slice(0, 12)
-    expect(lines(lab.check())).toEqual([`checks: the full run on ${head} is failed`])
+    expect(lines(lab.check())).toEqual([`checks: the full run on ${head} is fail`])
     const ready = guardLab()
     await record(ready, {})
-    await fullRun(ready, 'passed')
+    await fullRun(ready, 'pass')
     const r = ready.check()
     expect([r.status, r.stdout]).toEqual([0, READY])
   })

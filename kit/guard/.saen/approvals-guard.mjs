@@ -135,8 +135,9 @@ function jsonAt(path) {
 const gateSet = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
 
 /** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
- * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". */
-export function kitListed(dir) {
+ * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". With
+ * `names` (1.8.2 review A M8: ['.saen/check-gate.mjs']), true when the lock lists one of those files instead. */
+export function kitListed(dir, names) {
   const run = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_MS })
   const top = existsSync(dir) ? run(['rev-parse', '--show-toplevel']) : { status: 1 }
   if (top.status !== 0 || realOf(resolve(top.stdout.trim(), '.saen')) !== realOf(fileURLToPath(new URL('.', import.meta.url)))) return false
@@ -148,7 +149,9 @@ export function kitListed(dir) {
       // not JSON: not a lock that lists it
     }
   }
-  return locks.some((l) => Array.isArray(l?.approvalsExempt) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
+  const listed = (l, files) => files.some((f) => Object.hasOwn(l?.files ?? {}, f))
+  if (names !== undefined) return locks.some((l) => listed(l, names))
+  return locks.some((l) => Array.isArray(l?.approvalsExempt) || listed(l, ['.saen/approvals.mjs', '.saen/approvals-guard.mjs']))
 }
 
 // ── the gate points ──────────────────────────────────────────────────────────

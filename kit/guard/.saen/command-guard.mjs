@@ -27,10 +27,11 @@
  * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
  * once per new commit, never per call.
  *
- * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` (matched as a broker pattern is,
- * after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is refused, exit 2,
- * when the branch it is for (its --head or -H, else the branch of the folder a `cd` before it names, else the current
- * one) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by default) and
+ * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` or `gh pr new` (matched as a broker
+ * pattern is, after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is
+ * refused, exit 2, when the branch it is for (its last --head or -H as gh reads them: `--head=`, `-H<b>`, `-dH <b>`;
+ * else the branch of the folder a `cd` before it names, else the current one; a head, or a word where a flag may be,
+ * that is not a literal word is unreadable: 108 review A, H2) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by default) and
  * `release-report.mjs check` for that
  * epic fails: the check's lines, then `command-guard: the epic PR waits for the release report and the owner's
  * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
@@ -61,8 +62,9 @@
  * variable, tmux or screen keys, `claude`, `projects`, `.jsonl` or the logs' parent as a path reads git.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
- * point (a) (checks.batch on in the repo the git acts on; an override is logged as above), and the records folder
- * guard (a write into <state folder>/check-records/ while any checks.* is on). The PR rule is release-report.mjs's.
+ * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
+ * records folder guard (a write into <state folder>/check-records/, whatever the settings), and (review A M8) a missing
+ * check-gate.mjs the kit lock lists is the internal refusal. The PR rule is release-report.mjs's.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -1409,24 +1411,21 @@ async function releaseHelper() {
 }
 
 const EPIC_PR = ['gh', 'pr', 'create']
+const EPIC_PRS = [EPIC_PR, ['gh', 'pr', 'new']] // H2: gh's alias
 const EPIC_PR_WAITS = "the epic PR waits for the release report and the owner's answers"
 
 /** The epic PR part of the check. See the top of this file. */
 async function checkEpicPr(command) {
-  const holds = (text) => [plain(text), plain(withoutSubstitutions(text))].some((t) => EPIC_PR.every((word) => t.includes(word)))
+  const holds = (text) => [plain(text), plain(withoutSubstitutions(text))].some((t) => EPIC_PRS.some((p) => p.every((word) => t.includes(word))))
   if (!holds(command)) return
-  const scan = { table: [{ words: EPIC_PR }], found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, holds }
+  const scan = { table: EPIC_PRS.map((words) => ({ words })), found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, holds }
   brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
   if (scan.found.length === 0) return
   const report = await releaseHelper()
   if (report === null || typeof report.prGate !== 'function') return
-  // the branch the PR is for (review B M8): its --head (-H), else that of the folder it runs in (a `cd` before it)
-  const headOf = (words) => {
-    const at = words.findIndex((w) => /^(--head|-H)(=|$)/.test(w.value))
-    if (at < 0) return undefined
-    const word = words[at].value.includes('=') ? { ...words[at], value: words[at].value.slice(words[at].value.indexOf('=') + 1) } : words[at + 1]
-    return isLiteral(word) ? word.value : ''
-  }
+  // the branch the PR is for (review B M8): its last --head (-H), as gh reads it (check-gate.mjs prHead, H2), else the folder's
+  const checkGate = await (await approvalsHelper())?.kitModule('./check-gate.mjs') // through approvals-guard.mjs
+  const headOf = (words) => ((h) => (h === null ? refuse('unreadable') : h))(checkGate?.prHead(words.slice(3).map((w) => ({ value: w.value, literal: isLiteral(w) }))))
   let gate = { refused: false }
   for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: headOf(one.words) })
   if (!gate.refused) return
@@ -1589,10 +1588,11 @@ async function checkGates(command, input) {
   const texts = command === undefined ? [path] : [plain(command), plain(withoutSubstitutions(command))]
   const batch = command !== undefined && texts.some((t) => t.includes('git') && BATCH_WORD.test(t))
   const wrote = command !== undefined || WRITE_TOOLS.has(input.tool_name)
-  const records = wrote && texts.some((t) => /check-records|jsonl|saen/i.test(t))
+  const state = process.env.SAEN_STATE_DIR || `${process.env.HOME}/.saen-kit` // M1: the hook's cwd in the state folder
+  const records = command === undefined ? wrote : texts.some((t) => /check-rec|jsonl|saen/i.test(t) || t.includes(state)) || cwd.startsWith(state)
   const approvals = batch || records ? await approvalsHelper() : null // its kitModule loads the files beside it
   const gate = (await approvals?.kitModule('./check-gate.mjs')) ?? null
-  if (gate === null) return
+  if (gate === null) return approvals?.kitListed(cwd, ['.saen/check-gate.mjs']) ? refuse('internal') : undefined // M8
   if (records && gate.recordsWrite({ command, input, cwd, logs: await logsHelper(approvals) })) refuse('records')
   const git = batch ? await approvals.kitModule('./approvals-git.mjs') : null
   if (git === null) return

@@ -1282,7 +1282,9 @@ describe('story 108.1: broker.mjs run --record', () => {
     const [line, ...more] = readFileSync(STORE(l.state), 'utf8').split('\n')
     expect(more).toEqual([''])
     const record = JSON.parse(line)
-    expect(Object.keys(record)).toEqual(['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease', 'what', 'argv'])
+    // review A (R14): the stored line also carries prev, the chain hash (64 zeros for a store's first line)
+    expect(Object.keys(record)).toEqual(['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease', 'what', 'argv', 'prev'])
+    expect(record.prev).toBe('0'.repeat(64))
     expect(record).toMatchObject({
       v: 1, kind: 'own-tests', story: '12.1', epic: null, commit: head, clean: true, exit: 3, signal: null, what: 'own tests',
       files: [{ path: 'a.test.mjs', sha256: sha('export {}\n') }], argv: sha(['node', '--test', 'a.test.mjs'].join('\0')),

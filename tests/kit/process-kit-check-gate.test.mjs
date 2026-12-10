@@ -3,8 +3,8 @@
  * records and the full runs (DW-1 to DW-6, DW-9).
  *
  * Each test makes a throwaway repo (main, then the integration branch feature/epic-12-x with story merges) and a state
- * folder of its own; records are added with check-records.mjs append, and full runs are written as full-check.mjs
- * saves them (record and result under checks/<repo id>/<run id>/). Nothing is run but git and the script.
+ * folder of its own; records are added with check-records.mjs append, full runs too, as full-run records (review A
+ * M2: the lead's contract; full-check.mjs's runner appends them). Nothing is run but git and the script.
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -17,7 +17,6 @@ const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const GATE = join(CORE, 'check-gate.mjs')
 const { SYSTEM, batchGate, prChecks, guardBatch, main } = await import(GATE)
 const { append } = await import(join(CORE, 'check-records.mjs'))
-const { repoPath } = await import(join(CORE, 'run-ledger.mjs'))
 const { classify } = await import(join(__dirname, '..', '..', 'kit', 'guard', '.saen', 'approvals-git.mjs'))
 
 const EPIC = '12-x'
@@ -89,16 +88,9 @@ class Lab {
     }
     append(record, this.system)
   }
-  /** A full run of this repo, saved as full-check.mjs saves it. */
-  fullRun(commit, state, { at = Date.now(), cut } = {}) {
-    const n = (this.runs = (this.runs ?? 0) + 1)
-    const id = `w0123456789ab-20261210T0350000${String(n).padStart(2, '0')}-0000000${n}`
-    const folder = join(this.state, 'checks', sha256(repoPath(this.repo).path), id)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
-    for (const dir of [join(this.state, 'checks'), dirname(folder)]) spawnSync('chmod', ['700', dir])
-    writeFileSync(join(folder, 'record'), JSON.stringify({ id, commit, at }), { mode: 0o600 })
-    const result = { id, state, left: [], seconds: 1, ...(cut ? { cut } : {}) }
-    writeFileSync(join(folder, 'result'), JSON.stringify(result), { mode: 0o600 })
+  /** A full run of this repo: the full-run record full-check.mjs's runner appends (what: pass, cut, fail, ...). */
+  fullRun(commit, what, { files = [] } = {}) {
+    this.record({ kind: 'full-run', commit, what, files })
   }
   batch() {
     return batchGate({ repo: this.repo, epic: EPIC }, this.system)
@@ -206,11 +198,12 @@ describe('DW-1: no record is read without a gate point, or with checks.batch off
 })
 
 describe('DW-4: the PR rule', () => {
-  /** An epic branch that adds tests/a.test.mjs and src/a.js; the head. */
+  /** An epic branch that adds tests/a.test.mjs and src/a.js, with its batch's light check (review A M6). */
   const prLab = () => {
     const lab = new Lab()
     lab.write('tests/a.test.mjs', 'test a\n')
     lab.commit('code and test', 'src/a.js')
+    lab.record()
     return lab
   }
   const fileA = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
@@ -231,44 +224,45 @@ describe('DW-4: the PR rule', () => {
       ['checks: fail-before run misses tests/a.test.mjs']],
   ])('a fail-before record: %s', (_name, over, lines) => {
     const lab = prLab()
-    lab.fullRun(lab.head(), 'passed')
+    lab.fullRun(lab.head(), 'pass')
     failBefore(lab, over)
     expect(lab.pr()).toEqual({ ok: false, lines })
   })
   it('a fail-before record made on the final commit instead of the base does not count', () => {
     const lab = prLab()
-    lab.fullRun(lab.head(), 'passed')
+    lab.fullRun(lab.head(), 'pass')
     failBefore(lab, { commit: lab.head() })
     expect(lab.pr().lines).toEqual([`checks: no fail-before record for ${lab.base.slice(0, 12)}`])
   })
-  it('a full run that failed, and one cut with a line not cleared, are refused; a cut-rerun record clears it', () => {
+  it('a full run that failed, and one cut with a file not cleared, are refused; a cut-rerun record clears it', () => {
     const lab = prLab()
     failBefore(lab)
-    lab.fullRun(lab.head(), 'failed')
-    expect(lab.pr().lines).toEqual([`checks: the full run on ${lab.head().slice(0, 12)} is failed`])
-    lab.fullRun(lab.head(), 'cut', { cut: ['tests/a.test.mjs', 'group:slow'] })
+    lab.fullRun(lab.head(), 'fail')
+    expect(lab.pr().lines).toEqual([`checks: the full run on ${lab.head().slice(0, 12)} is fail`])
+    const fileB = { path: 'tests/b.test.mjs', sha256: sha256('test b\n') }
+    lab.fullRun(lab.head(), 'cut', { files: [...fileA, fileB] })
     const notCleared = (line) => `checks: cut file not cleared: ${line}`
-    expect(lab.pr().lines).toEqual([notCleared('tests/a.test.mjs'), notCleared('group:slow')])
+    expect(lab.pr().lines).toEqual([notCleared('tests/a.test.mjs'), notCleared('tests/b.test.mjs')])
     lab.record({ kind: 'cut-rerun', files: fileA, what: 'other', exit: 1 })
     lab.record({ kind: 'cut-rerun', files: fileA, what: 'slow-ish' })
-    expect(lab.pr().lines).toEqual(['checks: cut file not cleared: group:slow'])
-    lab.record({ kind: 'cut-rerun', files: [], what: 'slow' })
+    expect(lab.pr().lines).toEqual(['checks: cut file not cleared: tests/b.test.mjs'])
+    lab.record({ kind: 'cut-rerun', files: [fileB], what: 'slow' })
     expect(lab.pr()).toEqual({ ok: true, lines: [] })
   })
   it('all present: a failing fail-before run on the base holding every new test, and a passed full run', () => {
     const lab = prLab()
     failBefore(lab)
-    lab.fullRun(lab.head(), 'passed')
+    lab.fullRun(lab.head(), 'pass')
     expect(lab.pr()).toEqual({ ok: true, lines: [] })
   })
   it('the newest covering run decides: a pass after a failure passes, a failure after a pass does not', () => {
     const lab = prLab()
     failBefore(lab)
-    lab.fullRun(lab.head(), 'failed', { at: 1000 })
-    lab.fullRun(lab.head(), 'passed', { at: 2000 })
+    lab.fullRun(lab.head(), 'fail')
+    lab.fullRun(lab.head(), 'pass')
     expect(lab.pr().ok).toBe(true)
-    lab.fullRun(lab.head(), 'timed-out', { at: 3000 })
-    expect(lab.pr().lines).toEqual([`checks: the full run on ${lab.head().slice(0, 12)} is timed-out`])
+    lab.fullRun(lab.head(), 'incomplete')
+    expect(lab.pr().lines).toEqual([`checks: the full run on ${lab.head().slice(0, 12)} is incomplete`])
   })
 })
 
@@ -277,11 +271,12 @@ describe('lead ruling: the PR rule judges the --head branch, not the folder\'s H
     const lab = new Lab()
     lab.write('tests/a.test.mjs', 'test a\n')
     const tip = lab.commit('code and test', 'src/a.js')
+    lab.record()
     lab.git('checkout', '-q', 'main')
     const noRun = (sha) => `checks: no full run covering ${sha.slice(0, 12)} (node .saen/full-check.mjs start)`
     const judged = prChecks({ repo: lab.repo, epic: EPIC, branch: BRANCH }, lab.system)
     expect(judged.lines.at(-1)).toBe(noRun(tip))
-    lab.fullRun(tip, 'passed')
+    lab.fullRun(tip, 'pass')
     const files = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
     lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1 })
     expect(prChecks({ repo: lab.repo, epic: EPIC, branch: BRANCH }, lab.system)).toEqual({ ok: true, lines: [] })
@@ -305,13 +300,15 @@ describe('DW-5: a full run on an earlier commit', () => {
     const lab = new Lab()
     lab.write('tests/a.test.mjs', 'test a\n')
     const ran = lab.commit('code and test', 'src/a.js')
+    lab.record()
     const files = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
     lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1 })
-    lab.fullRun(ran, 'passed')
+    lab.fullRun(ran, 'pass')
     lab.commit('status', `docs/epics/${EPIC}/STATUS.md`)
     lab.commit('report', 'docs/releases/1.0.0.md')
     expect(lab.pr()).toEqual({ ok: true, lines: [] })
     lab.commit('another epic', 'docs/epics/13-y/README.md')
+    lab.record() // review A M6: that commit is a batch commit too; its light check is here
     const line = `checks: no full run covering ${lab.head().slice(0, 12)} (node .saen/full-check.mjs start)`
     expect(lab.pr().lines).toEqual([line])
   })
@@ -339,10 +336,12 @@ describe('DW-6: the command line', () => {
     for (const args of bad) {
       expect((await run(lab, args))[0], args.join(' ')).toBe(2)
     }
+    lab.git('checkout', '-q', 'main') // review A H1: the default branch's settings are read, never HEAD's
     lab.write('.saen/process.json', JSON.stringify({ checks: { batch: 'yes' } }))
     lab.commit('bad settings')
     const [code, said] = await run(lab, ['batch', '--epic', EPIC])
-    expect([code, said.startsWith("check-gate: checks: HEAD's .saen/process.json is in error: ")]).toEqual([3, true])
+    const line = "check-gate: checks: the default branch's .saen/process.json is in error: "
+    expect([code, said.startsWith(line)]).toEqual([3, true])
   })
   it('the script started from its file', () => {
     const lab = new Lab()
