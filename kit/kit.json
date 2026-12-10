@@ -77,7 +77,10 @@
         ".saen/check-records.mjs",
         ".saen/full-check-time.mjs",
         ".saen/usage.mjs",
-        ".saen/watchman-sessions.mjs"
+        ".saen/watchman-sessions.mjs",
+        ".saen/approvals-exempt.mjs",
+        ".saen/check-gate.mjs",
+        ".saen/story-ready-records.mjs"
       ]
     },
     "checkpoint": {

@@ -11,8 +11,8 @@
 // line's end, ` (brief` or ` (session`. ` (brief <hex>)` is the Plan record's only: the first 8 hex digits of the
 // SHA-256 of BRIEF.md's text (UTF-8, a leading byte-order mark left out), written when the owner approved the plan.
 //
-// Exports: RECORDS, parseRecords(readme), hasScreens(story), isBugLane(copy, folder, stories), briefHash(text),
-// commitReadmes(top, commit) -> [{ folder, text }]. Importing this file runs nothing.
+// Exports: RECORDS, BUG_WORDS, parseRecords(readme), hasScreens(story), isBugLane(copy, folder, stories),
+// briefHash(text), commitReadmes(top, commit) -> [{ folder, text }]. Importing this file runs nothing.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { approvalSettings, gitEnv, SAFE_GIT } from './opt-in.mjs'
@@ -86,16 +86,22 @@ export function hasScreens(text) {
   return !body.includes('No UI')
 }
 
+/** The whole words of a bug fix, in any case (review C L12); brief-warning.mjs holds the same list, a test pins it. */
+export const BUG_WORDS = Object.freeze([
+  'fix', 'fixes', 'fixed', 'fixing', 'hotfix', 'bug', 'bugs', 'bugfix', 'regression', 'regressions',
+])
+// whole words: not "fixture" or "Bugle"
+const FIX = new RegExp(`(?<![\\p{L}\\p{N}])(?:${BUG_WORDS.join('|')})(?![\\p{L}\\p{N}])`, 'iu')
+
 /** The bug lane: no BRIEF.md, one batch in BATCHES.md, and every story a fix. */
 export function isBugLane(copy, folder, stories) {
   if (copy.read(`docs/epics/${folder}/BRIEF.md`) !== null || stories.length === 0) return false
   const batches = copy.read(`docs/epics/${folder}/BATCHES.md`) ?? ''
   if ((batches.match(/^## Batch \d+\b/gm) ?? []).length !== 1) return false
-  const fix = /(?<![\p{L}\p{N}])(?:fix|fixes|fixed|bug|bugs|regression)(?![\p{L}\p{N}])/iu // whole words: not "fixture" (review B L5)
   return stories.every(({ text }) => {
     const title = /^# .*$/m.exec(text)?.[0] ?? ''
     const goal = /^## Goal[ \t]*\r?\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(text)?.[1] ?? ''
-    return fix.test(title) || fix.test(goal)
+    return FIX.test(title) || FIX.test(goal)
   })
 }
 

@@ -7,6 +7,7 @@
 **Depends on**: none | STORY-XX.M (earlier batches only) | STORY-XX.M (follows the tip): a story of the same batch that shares no file with this one (`docs/WORKFLOW.md` § 1 rule 6)
 **Model**: sonnet | opus — [the reason, when opus: the story is risky (`docs/WORKFLOW.md`, "The model follows the risk")]
 **Risk**: none | risky — [when risky, why: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file]
+**Live service**: none | <name>
 
 > Copy this file to `docs/epics/XX-epic-name/stories/STORY-XX.N-<slug>.md` and fill it in
 > **before** writing any implementation code (`CONST-STORY-FIRST`). Keep every heading below:
@@ -21,6 +22,10 @@
 > proceeds). Do **not** add the heading here or in a new story to pre-empt the warning. Its presence *is* the
 > signal that verification ran, so an empty one shipped in advance satisfies the grep for every story in the
 > repo, permanently, and the gate stops asking. Let the READY check write it.
+>
+> `**Live service**:` names the outside service this story calls for real (a voice, mail or payment provider, say) or
+> `none`; a story that names one needs one real call recorded with
+> `node .saen/broker.mjs run --record live-call --story XX.N -- <command>` before READY (`docs/workflow/build.md`).
 
 When `.saen/process.json` sets `storyProductSections`, `/sl-epic-new` appends that file, unchanged, after the last section of this template.
 
@@ -63,7 +68,9 @@ indented `- → …` line. **Never reword a requirement to match what was built.
       files once (never the suite, never zero) and a compile check of the changed files; the new test files, the
       result of that run, the build start and end times and the output of `node .saen/affected-tests.mjs --base
       <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`,
-      "Check order")
+      "Check order"). The run is made as
+      `node .saen/broker.mjs run --record own-tests --story XX.N -- <command>`, naming each test file: READY needs
+      its `own-tests` record (`docs/workflow/build.md`, worker rules)
 - [ ] No new console errors on any page this story touches
 - [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run, and the full run passes
       on the final commit (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and
