@@ -682,3 +682,29 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     expect(run(epicLab('# Epic 9\n', {}))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
   })
 })
+
+// ── story 108.4, DW-1: with checks.ready off, no record is read ──────────────
+
+describe('story 108.4, DW-1: with checks.ready off the READY check reads no check record', () => {
+  const settingsOff = [
+    null,
+    { schemaVersion: 1, layers: ['core'] },
+    { schemaVersion: 1, layers: ['core', 'guard'], checks: { ready: false } },
+  ]
+  for (const settings of settingsOff) {
+    it(`settings ${JSON.stringify(settings)}: ready as before, and the reader is never called`, async () => {
+      const made = lab(settings === null ? FILES : { ...FILES, '.saen/process.json': JSON.stringify(settings) })
+      writeFileSync(made.story, storyText(['- [x] **DW-1** a', '  - → `docs/e.md`']))
+      const mod = await import(pathToFileURL(SCRIPT).href)
+      let reads = 0
+      expect(typeof mod.SYSTEM.records?.readRecords).toBe('function') // the reader counted below is the one main uses
+      const count = { readRecords: () => (reads += 1, []), stateDir: () => ((reads += 1), HOME) }
+      const records = { ...mod.SYSTEM.records, ...count }
+      const out = []
+      const system = { cwd: () => made.repo, out: (t) => out.push(t), err: (t) => out.push(t), records }
+      expect(await mod.main(['--story', made.story, '--base', 'main'], system)).toBe(0)
+      expect(out.join('')).toBe('story-ready: ready (1 items)\n')
+      expect(reads).toBe(0)
+    })
+  }
+})
