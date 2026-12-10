@@ -1810,7 +1810,19 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     await lab.reported(1)
     const [lease] = leasesOf(lab)
     expect(lease).toMatchObject({ class: 'final', what: runIdOf(started) })
-    expect(lab.one().files.started).toEqual({ id: runIdOf(started), at: expect.any(Number), lease: lease.id })
+    // 108.2: started also holds the time limit read at the start; the load is the machine's, so the scale is bounded
+    const { files } = lab.one()
+    expect(files.started).toEqual({
+      id: runIdOf(started),
+      at: expect.any(Number),
+      lease: lease.id,
+      scale: expect.any(Number),
+      limitMinutes: Math.min(720, Math.ceil(240 * files.started.scale)),
+      load: expect.any(Number),
+      grantCpus: lease.cpu.grant,
+    })
+    expect(files.started.scale).toBeGreaterThanOrEqual(1)
+    expect(files.started.scale).toBeLessThanOrEqual(3)
     expect(seen()[0]).toBe(lease.id)
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
