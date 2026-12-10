@@ -19,8 +19,10 @@
 // WORKFLOW AND ENTERWORKTREE (review A M9): every string in the tool's input (its script, its arguments, a worktree
 // name), at most 6 levels deep, is read as the prompt; `EnterWorktree` counts as `isolation: "worktree"`, and a
 // workflow script that names `sl-builder` counts as a builder start.
+// THE PAIR RULES (kit 1.8.3), in pair mode, come first: outside the worker session a start passes only on the list in
+// pair-guard.mjs beside this file. The mode and the role are those of the repo whose .saen/ holds this file.
 // SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 200 printable characters) passes and is logged by
-// require-lease.mjs with the pattern `approvals <folder>`; an override that cannot be logged is a refusal.
+// require-lease.mjs with the pattern `approvals <folder>` or `pair agent`; one that cannot be logged is a refusal.
 //
 // The hook entry, in `.claude/settings.json` `hooks.PreToolUse`, beside the command guard's:
 //   { "matcher": "Agent|Task|Workflow|EnterWorktree", "hooks": [{ "type": "command", "command": "node",
@@ -75,7 +77,7 @@ export const SYSTEM = Object.freeze({
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** The hook input as { cwd, transcriptPath, toolInput }, null for a tool this guard leaves alone, or false. */
+/** The hook input as { cwd, transcriptPath, sessionId, tool, toolInput }, null for a tool this guard leaves alone, or false. */
 function readPayload(bytes, system) {
   let input
   try {
@@ -89,7 +91,8 @@ function readPayload(bytes, system) {
   if (!TOOLS.has(tool)) return null
   const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : system.cwd()
   const transcriptPath = typeof input.transcript_path === 'string' ? input.transcript_path : null
-  return { cwd, transcriptPath, toolInput: tool === 'Agent' || tool === 'Task' ? toolInput : asStart(tool, toolInput) }
+  const sessionId = typeof input.session_id === 'string' ? input.session_id : null
+  return { cwd, transcriptPath, sessionId, tool, toolInput: tool === 'Agent' || tool === 'Task' ? toolInput : asStart(tool, toolInput) }
 }
 
 /** A Workflow or EnterWorktree input read as an Agent start (M9): its strings as the prompt. */
@@ -136,8 +139,8 @@ export async function main(args, given = SYSTEM) {
     if (verdict.slow) return refuse([REASONS.slow])
     const { v, lines } = verdict
     if (v.failed || v.key) return refuse([REASONS.internal])
-    if (v.line) return refuse([v.line])
-    return lines ? refuse(lines) : 0
+    if (lines) return refuse(lines) // the pair line before the approvals gate's fixed line
+    return v.line ? refuse([v.line]) : 0
   } catch {
     return refuse([REASONS.internal])
   }
