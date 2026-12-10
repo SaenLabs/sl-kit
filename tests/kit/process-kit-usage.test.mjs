@@ -21,11 +21,12 @@ afterAll(cleanup)
 
 const load = () => import(pathToFileURL(SOURCE).href)
 
-/** A hook line as agent-runs.mjs writes it; `over` replaces keys (undefined removes one). */
+let agents = 0
+/** A hook line as agent-runs.mjs writes it, of its own agent run; `over` replaces keys (undefined removes one). */
 function hookLine(over = {}) {
   const line = {
     time: '2026-12-09T10:00:00.000Z',
-    agentId: 'a1',
+    agentId: `a${(agents += 1)}`,
     agentType: 'general-purpose',
     stage: 'build',
     story: '9.1',
@@ -192,10 +193,18 @@ describe('108.3 DW-3: the By stage and By story tables', () => {
     expect(agents.build).toBe('0')
   })
 
-  it('break-it: two lines of one agent id (a resumed agent) are both shown and both summed', async () => {
-    const r = await run(top([hookLine(), hookLine()]), [EPIC])
+  it('R13 M2: two lines of one agent run (a resumed agent, a resumed session): counted once, the last totals', async () => {
+    const lines = [hookLine({ agentId: 'r1', outTokens: 100 }), hookLine({ agentId: 'r1', outTokens: 150 }),
+      hookLine({ agentId: 's1', agentType: 'main', outTokens: 7 }), hookLine({ agentId: 's1', agentType: 'main', outTokens: 9 })]
+    const r = await run(top(lines), [EPIC])
     expect(rows(section(r.out, 'By story')).slice(1)).toHaveLength(2)
-    expect(rows(section(r.out, 'By stage')).find((cells) => cells[0] === 'build')[1]).toBe('2')
+    const stage = (name) => rows(section(r.out, 'By stage')).find((cells) => cells[0] === name)
+    expect([stage('build')[1], stage('build')[5]]).toEqual(['1', '150'])
+    expect([stage('lead')[1], stage('lead')[5]]).toEqual(['1', '9'])
+    expect([stage('total')[1], stage('total')[5]]).toEqual(['2', '159'])
+    // one id under two agent types is two runs
+    const two = await run(top([hookLine({ agentId: 'x' }), hookLine({ agentId: 'x', agentType: 'main' })]), [EPIC])
+    expect(rows(section(two.out, 'By story')).slice(1)).toHaveLength(2)
   })
 
   it('break-it: a story id like `12.1; rm` or with control characters is printed escaped', async () => {
