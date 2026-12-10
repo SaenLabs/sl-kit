@@ -11,8 +11,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
-import { isBugLane } from '../../kit/core/.saen/approvals-records.mjs'
-import { isFixText } from '../../kit/core/.saen/brief-warning.mjs'
+import { BUG_WORDS as GATE_WORDS, isBugLane } from '../../kit/core/.saen/approvals-records.mjs'
+import { BUG_WORDS, isFixText } from '../../kit/core/.saen/brief-warning.mjs'
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const SOURCE = join(KIT, 'core', '.saen', 'brief-warning.mjs')
@@ -314,16 +314,19 @@ describe('brief-warning: a bug-fix story gets no warning (DW-2)', () => {
   it.each([
     ['a title with Fixture', 'Story 42.2: Fixture loader', 'Load the data.', false],
     ['a title with bugle', 'Story 42.2: Bugle call', 'Play it.', false],
-    ['a title with Hotfix', 'Story 42.2: Hotfix the export', 'Ship it.', false],
+    ['a title with Hotfix', 'Story 42.2: Hotfix the export', 'Ship it.', true],
     ['a title with prefix', 'Story 42.2: Prefix the names', 'Add it.', false],
     ['a title with debug', 'Story 42.2: Debug panel', 'Show it.', false],
     ['a Goal with fixture', 'Story 42.2: The loader', 'Use a fixture for the data.', false],
-    ['a Goal with Hotfix', 'Story 42.2: The export', 'A hotfix of the export.', false],
+    ['a Goal with Hotfix', 'Story 42.2: The export', 'A hotfix of the export.', true],
     ['a Goal with bug-fix', 'Story 42.2: The export', 'This is a bug-fix.', true],
     ['a title after an accented letter', 'Story 42.2: Éfix the list', 'Show it.', false],
     ['a title with fix after a digit', 'Story 42.2: Step 2fix', 'Show it.', false],
     ['a title with Fixes', 'Story 42.2: Fixes for the picker', 'Show it.', true],
-    ['a title with regressions', 'Story 42.2: Sorting regressions', 'Show it.', false],
+    ['a title with regressions', 'Story 42.2: Sorting regressions', 'Show it.', true],
+    ['108.9 DW-7: a title with Bugfix:', 'Story 42.2: Bugfix: the loader', 'Show it.', true],
+    ['108.9 DW-7: a title with Fixing', 'Story 42.2: Fixing the loader', 'Show it.', true],
+    ['108.9 DW-7: a title with Fixtures', 'Story 42.2: Fixtures for the loader', 'Show it.', false],
     ['a title with Fixed', 'Story 42.2: Fixed the picker', 'Show it.', true],
     ['a title with Bug:', 'Story 42.2: Bug: the picker', 'Show it.', true],
     ['no such word', 'Story 42.2: A new screen', 'Show the new screen.', false],
@@ -347,7 +350,18 @@ describe('brief-warning: a bug-fix story gets no warning (DW-2)', () => {
       const gate = isBugLane(GATE_COPY, '42-demo', [{ text: `# ${title}\n\n## Goal\n\nShow it.\n` }])
       expect(isFixText(title), JSON.stringify(title)).toBe(gate)
     }
-    expect(titles.filter(isFixText)).toEqual(['fix login', 'Fix login', 'FIX LOGIN', 'fixes', 'Fixes for the picker', 'fixed', 'FIXED the export', 'bug', 'Bug: the list', 'bugs', 'Two bugs', 'regression', 'A regression of 4.0', 'bug-fix', 'fix-up', 'fix_it', '(fix)', 'fix.'])
+    expect(titles.filter(isFixText)).toEqual(['fix login', 'Fix login', 'FIX LOGIN', 'fixes', 'Fixes for the picker', 'fixed', 'FIXED the export', 'bug', 'Bug: the list', 'bugs', 'Two bugs', 'regression', 'A regression of 4.0', 'bug-fix', 'fix-up', 'fix_it', '(fix)', 'fix.', 'bugfix', 'regressions', 'Hotfix', 'fixing'])
+  })
+
+  it('108.9 DW-7 (review C L12): the gate and the warning hold one whole-word list', () => {
+    const words = ['fix', 'fixes', 'fixed', 'fixing', 'hotfix', 'bug', 'bugs', 'bugfix', 'regression', 'regressions']
+    expect(BUG_WORDS).toEqual(words)
+    expect(GATE_WORDS).toEqual(BUG_WORDS)
+    for (const title of ['Fixtures', 'Bugle', 'Bugfix: the loader', 'Fixing the loader', 'Two regressions in the loader']) {
+      const gate = isBugLane(GATE_COPY, '42-demo', [{ text: `# ${title}\n\n## Goal\n\nShow it.\n` }])
+      expect(gate, title).toBe(!/^(?:Fixtures|Bugle)$/.test(title))
+      expect(isFixText(title), title).toBe(gate)
+    }
   })
 
   it('does not use up the warning: the next story of the folder gets it, once', async () => {

@@ -10,6 +10,9 @@ export const LOCK_PATH = '.saen/process-kit.lock.json'
 // kit 1.8.1 or later, sorted. Its presence turns the approvals gate (`.saen/approvals.mjs`) on, and only the epics it
 // lists are exempt from it; no date decides that. It is kit-owned like the rest of the lock: sync writes it once and
 // keeps it. A value that is not such a list makes the lock invalid (the gate then refuses: a settings error).
+// `approvalsExemptLog` (kit 1.8.2, review D L5): one `{ folder, who, when }` for each name the owner added with
+// `saenlabs-kit exempt <folder>` (who: git user.name; when: ISO time). Sync keeps it; `check` accepts the names it
+// holds and prints each entry as a note. A value that is not such a list makes the lock invalid.
 
 /** The shape of an epic folder name in `approvalsExempt` (the same rule as `.saen/approvals.mjs`). */
 const EXEMPT_NAME = /^\d{1,4}-[^/\\\0-\x1f\x7f]{1,200}$/
@@ -17,6 +20,16 @@ const EXEMPT_NAME = /^\d{1,4}-[^/\\\0-\x1f\x7f]{1,200}$/
 /** True for a list of epic folder names (what `.saen/approvals.mjs` accepts from the lock). */
 export function isExemptList(value) {
   return Array.isArray(value) && value.length <= 10000 && value.every((n) => typeof n === 'string' && EXEMPT_NAME.test(n))
+}
+
+const isEntry = (e) => e !== null && typeof e === 'object' && !Array.isArray(e) && Object.keys(e).length === 3 &&
+  typeof e.folder === 'string' && EXEMPT_NAME.test(e.folder) && typeof e.who === 'string' &&
+  /^[^\0-\x1f\x7f]{1,200}$/.test(e.who) && typeof e.when === 'string' &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(e.when) && Number.isFinite(Date.parse(e.when))
+
+/** True for the lock's `approvalsExemptLog` (the same rule as `.saen/approvals-exempt.mjs`). */
+export function isExemptLog(value) {
+  return Array.isArray(value) && value.length <= 10000 && value.every(isEntry)
 }
 
 // A path is a key of `files`, and a kit may ship or retire a file named
@@ -62,6 +75,9 @@ export function readLock(root) {
   if (d.approvalsExempt !== undefined && !isExemptList(d.approvalsExempt)) {
     return { state: 'invalid', reason: 'approvalsExempt must be a list of epic folder names' }
   }
+  if (d.approvalsExemptLog !== undefined && !isExemptLog(d.approvalsExemptLog)) {
+    return { state: 'invalid', reason: 'approvalsExemptLog must be a list of { folder, who, when }' }
+  }
   const own = lockFiles()
   for (const [p, h] of Object.entries(files)) {
     if (!isSafeRelPath(p) || typeof h !== 'string' || !LOCK_HASH_RE.test(h)) {
@@ -78,17 +94,22 @@ export function readLock(root) {
       layers: d.layers,
       files: own,
       ...(d.approvalsExempt !== undefined ? { approvalsExempt: [...d.approvalsExempt] } : {}),
+      ...(d.approvalsExemptLog === undefined ? {} : { approvalsExemptLog: d.approvalsExemptLog.map((e) => ({...e})) }),
     },
   }
 }
 
 /**
- * Keys in a fixed order (`approvalsExempt` only when set), file paths sorted, two-space indent, one trailing newline:
- * the same input always gives the same bytes.
+ * Keys in a fixed order (`approvalsExempt` and `approvalsExemptLog` only when set), file paths sorted, two-space
+ * indent, one trailing newline: the same input always gives the same bytes.
  */
 export function serializeLock(lock) {
   const files = lockFiles()
   for (const p of Object.keys(lock.files).sort()) files[p] = lock.files[p]
   const exempt = lock.approvalsExempt === undefined ? {} : { approvalsExempt: lock.approvalsExempt }
-  return `${JSON.stringify({ schemaVersion: 1, kitVersion: lock.kitVersion, layers: lock.layers, ...exempt, files }, null, 2)}\n`
+  const log = lock.approvalsExemptLog === undefined ? {} : {
+    approvalsExemptLog: lock.approvalsExemptLog.map((e) => ({ folder: e.folder, who: e.who, when: e.when })),
+  }
+  const head = { schemaVersion: 1, kitVersion: lock.kitVersion, layers: lock.layers }
+  return `${JSON.stringify({ ...head, ...exempt, ...log, files }, null, 2)}\n`
 }
