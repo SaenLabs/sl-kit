@@ -59,6 +59,13 @@
  * check is the kit's approvals-guard.mjs beside this file (its third import), run in a worker and given up after 8 s
  * with its own line; without it nothing of this applies. Only a text that holds `git` and a gate-point word, a date
  * variable, tmux or screen keys, `claude`, `projects`, `.jsonl` or the logs' parent as a path reads git.
+ *
+ * THE CHECK GATES (kit 1.8.2, 108.5), from the kit's check-gate.mjs beside this file (without it, nothing of this):
+ * the batch rule at gate point (a) above (any repo the git acts on whose HEAD settings have checks.batch on): its
+ * `checks:` lines, then `command-guard: epic <folder> waits for its batch check. Override: ...`; an override is logged
+ * as above. The records folder guard: a write into `<state folder>/check-records/` (Bash, or a write tool) while any
+ * checks.* is on: `command-guard: the check records are written by the broker only`. The PR rule is in
+ * release-report.mjs.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -84,6 +91,7 @@ const REASONS = {
   shell: 'the text given to a shell cannot be read. Run the command directly.',
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
   slow: 'the approvals check took over 8 s, so the call is refused.',
+  records: 'the check records are written by the broker only',
 }
 class Refusal extends Error {
   constructor(key, text, before) {
@@ -1155,17 +1163,18 @@ function refuseHooksOffUnlessText(cmd) {
 
 // ── the broker's commands (kit 1.8.0) ───────────────────────────────────────
 
-/** require-lease.mjs, beside this file in a repo's .saen/, or null when it is not there (this layer alone, a copy). */
-async function brokerHelper() {
-  const url = new URL('require-lease.mjs', import.meta.url)
+/** A kit file beside this one in a repo's .saen/, or null when it is not there (this layer alone, a copy). */
+async function beside(name) {
+  const url = new URL(name, import.meta.url)
   try {
-    return await import(new URL('require-lease.mjs', import.meta.url).href)
+    return await import(url.href)
   } catch (error) {
     const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
     if (missing) return null
     throw error
   }
 }
+const brokerHelper = () => beside('require-lease.mjs')
 
 const LAUNCHERS = [['npx'], ['bunx'], ['pnpx']] // a program follows (after npx's flags); package managers: packageManager
 const PMS = new Set(['pnpm', 'npm', 'yarn', 'bun'])
@@ -1391,17 +1400,7 @@ async function checkBroker(command) {
 
 // ── the epic PR (kit 1.8.0, 106.22) ────────────────────────────────────────
 
-/** release-report.mjs, beside this file in a repo's .saen/, or null when it is not there. */
-async function releaseHelper() {
-  const url = new URL('release-report.mjs', import.meta.url)
-  try {
-    return await import(new URL('release-report.mjs', import.meta.url).href)
-  } catch (error) {
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
-    if (missing) return null
-    throw error
-  }
-}
+const releaseHelper = () => beside('release-report.mjs')
 
 const EPIC_PR = ['gh', 'pr', 'create']
 const EPIC_PR_WAITS = "the epic PR waits for the release report and the owner's answers"
@@ -1436,17 +1435,7 @@ async function checkEpicPr(command) {
 
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
 
-/** approvals-guard.mjs, beside this file in a repo's .saen/, or null when it is not there. */
-async function approvalsHelper() {
-  const url = new URL('approvals-guard.mjs', import.meta.url)
-  try {
-    return await import(new URL('approvals-guard.mjs', import.meta.url).href)
-  } catch (error) {
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
-    if (missing) return null
-    throw error
-  }
-}
+const approvalsHelper = () => beside('approvals-guard.mjs')
 
 const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull|set-head|symbolic-ref|update-ref)(?:$|[^a-z0-9_-])/
 // Review D M1: a fetch or push is read only when it may write a ref by name (a refspec's colon, --refmap, --stdin, a
@@ -1575,6 +1564,44 @@ async function checkApprovals(command, input) {
   if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)
 }
 
+// ── the check gates (kit 1.8.2, 108.5) ──────────────────────────────────────
+
+const BATCH_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout)(?:$|[^a-z0-9_-])/
+/** The records folder guard and the batch rule, from check-gate.mjs beside this file. See the top of this file. */
+async function checkGates(command, input) {
+  const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
+  const args = input.tool_input
+  const path = String(args?.file_path ?? args?.notebook_path ?? '')
+  const texts = command === undefined ? [path] : [plain(command), plain(withoutSubstitutions(command))]
+  const batch = command !== undefined && texts.some((t) => t.includes('git') && BATCH_WORD.test(t))
+  const wrote = command !== undefined || WRITE_TOOLS.has(input.tool_name)
+  const records = wrote && texts.some((t) => /check-records|jsonl|saen/i.test(t))
+  const gate = batch || records ? await beside('check-gate.mjs') : null
+  if (gate === null) return
+  const logs = records ? await logsHelper(await approvalsHelper()) : null
+  if (logs && gate.recordsWrite({ command, input, cwd, logs })) refuse('records')
+  const git = batch ? await beside('approvals-git.mjs') : null
+  if (git === null) return
+  const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, strictCd: true }
+  try {
+    brokerList(new Reader(command, 0, scan.budget).list(), null, { ...scan, holds: (text) => /git/i.test(text) })
+  } catch (error) {
+    if (error instanceof Refusal) return // a text the scan cannot read: the approvals gate's
+    throw error
+  }
+  const argsOf = (words) => words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) }))
+  const gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: argsOf(words) }))
+  const found = gate.guardBatch(gits, git.classify)
+  if (found === null) return
+  const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
+  const helper = await brokerHelper()
+  const reasonOf = (o) => helper?.overrideReason(o === undefined ? process.env.SAEN_GUARD_OVERRIDE : o) ?? null
+  const reasons = found.overrides.map(reasonOf)
+  if (reasons.some((reason) => reason === null)) throw refusal
+  // Every override is logged before the call passes; one that can't be is a refusal.
+  for (const reason of reasons) if (!(await helper.logOverride(found.pattern, reason))) throw refusal
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1635,6 +1662,7 @@ if (!process.commandGuardLibrary) {
       if (command !== undefined) await checkBroker(command)
       if (command !== undefined) await checkEpicPr(command)
       await checkApprovals(command, hookInput)
+      await checkGates(command, hookInput)
     } catch (error) {
       reason = error instanceof Refusal ? error.key : 'internal'
       text = error instanceof Refusal ? error.text : undefined

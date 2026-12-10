@@ -10,6 +10,7 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -409,5 +410,69 @@ describe('DW-7: the cost-weighted column', () => {
     const r = lab.write1()
     expect(r.report.split('weights not set').length - 1).toBe(1)
     expect(section(r.report, 'Cost-weighted, by model and token type')).toContain('weights not set')
+  })
+})
+
+// ── 108.5 DW-4: the PR rule's lines (check-gate.mjs) ─────────────────────────
+
+describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines before its own', () => {
+  const CORE = dirname(SCRIPT)
+  const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+  /** A ready lab with the guard layer named, so checks.pr is on by default. */
+  const guardLab = () => readyLab({ settings: { layers: ['core', 'guard'] } })
+  const system = async (lab) => {
+    const { SYSTEM: GATE_SYSTEM } = await import(join(CORE, 'check-gate.mjs'))
+    return { ...GATE_SYSTEM, stateDir: () => lab.state, cwd: () => lab.repo }
+  }
+  const record = async (lab, over) => {
+    const { append } = await import(join(CORE, 'check-records.mjs'))
+    const commit = git(lab.repo, 'rev-parse', 'HEAD')
+    const one = { v: 1, time: '2026-12-10T00:00:00.000Z', kind: 'fail-before', story: null, epic: EPIC, commit,
+      clean: false, files: [], exit: 1, signal: null, ranS: 1, lease: null, what: 'fail-before', argv: '0'.repeat(64),
+      ...over }
+    append(one, await system(lab))
+  }
+  const fullRun = async (lab, state) => {
+    const { repoPath } = await import(join(CORE, 'run-ledger.mjs'))
+    const id = 'w0123456789ab-20261210T035000001-00000001'
+    const folder = join(lab.state, 'checks', sha256(repoPath(lab.repo).path), id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    for (const dir of [join(lab.state, 'checks'), dirname(folder)]) spawnSync('chmod', ['700', dir])
+    const commit = git(lab.repo, 'rev-parse', 'HEAD')
+    writeFileSync(join(folder, 'record'), JSON.stringify({ id, commit, at: 1 }), { mode: 0o600 })
+    writeFileSync(join(folder, 'result'), JSON.stringify({ id, state, left: [] }), { mode: 0o600 })
+  }
+  it('no fail-before record and no full run: the two checks lines, then nothing else of a ready repo', () => {
+    const lab = guardLab()
+    const head = git(lab.repo, 'rev-parse', 'HEAD').slice(0, 12)
+    const r = lab.check()
+    const noRun = `checks: no full run covering ${head} (node .saen/full-check.mjs start)`
+    expect([r.status, lines(r)]).toEqual([1, [`checks: no fail-before record for ${head}`, noRun]])
+  })
+  it('the checks lines come before the release check\'s own lines', () => {
+    const lab = guardLab()
+    rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
+    const r = lab.check()
+    expect(lines(r).map((l) => l.split(':')[0])).toEqual(['checks', 'checks', 'release-report'])
+  })
+  it('a failed full run is named; with a fail-before record and a passed run the check decides as before', async () => {
+    const lab = guardLab()
+    await record(lab, {})
+    await fullRun(lab, 'failed')
+    const head = git(lab.repo, 'rev-parse', 'HEAD').slice(0, 12)
+    expect(lines(lab.check())).toEqual([`checks: the full run on ${head} is failed`])
+    const ready = guardLab()
+    await record(ready, {})
+    await fullRun(ready, 'passed')
+    const r = ready.check()
+    expect([r.status, r.stdout]).toEqual([0, READY])
+  })
+  it('checks.pr false: the check decides as before', () => {
+    const r = readyLab({ settings: { layers: ['core', 'guard'], checks: { pr: false } } }).check()
+    expect([r.status, r.stdout]).toEqual([0, READY])
+  })
+  it('HEAD\'s settings in error: one checks line', () => {
+    const r = readyLab({ settings: { checks: { pr: 'yes' } } }).check()
+    expect([r.status, lines(r)[0].startsWith("checks: HEAD's .saen/process.json is in error: ")]).toEqual([1, true])
   })
 })
