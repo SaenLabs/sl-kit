@@ -289,7 +289,9 @@ describe('single mode costs what 1.8.2 did', () => {
       }
     }
   }, 60_000)
-  it('git commit: the median of 20 is within 30 ms', async () => {
+  // A ratio, not a number of ms: a slow or busy machine stretches both. Measured on 4 cores with 0, 4 and 10 busy
+  // processes beside it: 1.02 to 1.24 now (1.25 on a CI runner), 1.65 to 2.04 before the early end in `single`.
+  it('git commit: the median of 20 is under 1.4 times the one without the pair rules', async () => {
     const [now, before] = [lab({ settings: {}, roles: null }), lab({ settings: {}, roles: null, files: OFF })]
     const took = { now: [], before: [] }
     for (let i = 0; i < 21; i += 1) { // in turns, so that the machine's load is the same for both; the first is not counted
@@ -302,7 +304,7 @@ describe('single mode costs what 1.8.2 did', () => {
     const median = (list) => list.sort((a, b) => a - b)[10]
     const [a, b] = [median(took.now), median(took.before)]
     console.log(`git commit in single mode: ${a.toFixed(0)} ms, ${b.toFixed(0)} ms without the pair rules`)
-    expect(a - b).toBeLessThan(30)
+    expect(a / b).toBeLessThan(1.4)
   }, 120_000)
 })
 
