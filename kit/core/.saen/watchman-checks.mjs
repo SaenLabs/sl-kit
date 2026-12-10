@@ -10,7 +10,9 @@
 //                         watchman's own copies, the files beside watchman.mjs (the installed copy, for the timer),
 //                         started with node in the repo's top folder: process-kit-check.mjs, and stack-doctor.mjs
 //                         --stack <n> for an idle pool stack when commands.stackDoctor is set. A repo's own scripts
-//                         are never run (R56 H1). With --dry-run nothing is run.
+//                         are never run (R56 H1). With --dry-run nothing is run. The ask-guard.mjs hook entry is
+//                         asked for only in pair mode: sessions.mode of the default refs, as session-roles.mjs
+//                         reads it (that file is not in the installed copy).
 //   installStale(ctx)     each pass: every installed copy (<state>/watchman/<version>/) with its timer.json and
 //                         settings.json, against HEAD of the repo timer.json names: another kit version in HEAD's
 //                         .saen/process-kit.lock.json, other settings at HEAD, a gone folder or no repo named is one
@@ -23,6 +25,7 @@ import { isAbsolute, join, normalize } from 'node:path'
 import { behind, commandRefs, HOOK_EVENTS, newest } from './watchman-rules.mjs'
 
 const NAME = 'watchman'
+const ASK = 'ask-guard.mjs' // its hook entry is needed only in pair mode
 const DAY_MS = 24 * 60 * 60_000
 const BROWSER_AGE_S = 600
 const BROWSERS = /^(chrome|chromium|headless_shell|firefox)/
@@ -77,6 +80,18 @@ export function installStale(ctx) {
   ctx.find('watchman-install-stale', found)
 }
 
+/** Whether a default ref's committed settings say pair; local main and master count only when origin has none. */
+function inPair(system, top) {
+  const git = (...args) => attempt(() => system.git(top, args))
+  const there = (refs) => refs.filter((ref) => git('rev-parse', '--verify', '-q', `${ref}^{commit}`)?.ok === true)
+  const remote = there(['HEAD', 'main', 'master'].map((name) => `refs/remotes/origin/${name}`))
+  const refs = remote.length > 0 ? remote : there(['refs/heads/main', 'refs/heads/master'])
+  return refs.some((ref) => {
+    const got = git('cat-file', '-p', `${ref}:.saen/process.json`)
+    return got?.ok === true && parsed(got.text)?.sessions?.mode === 'pair'
+  })
+}
+
 /** See the top of this file. */
 export async function drift(ctx, known) {
   const { system, now, flags } = ctx
@@ -119,7 +134,9 @@ export async function drift(ctx, known) {
     if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
     const hooks = parsed(read('.claude/settings.json'))?.hooks ?? {}
     const has = (event, script) => JSON.stringify(hooks[event] ?? []).includes(`.saen/${script}`)
-    const missing = HOOK_EVENTS.filter(([event, script]) => !has(event, script)).map(([event]) => event)
+    const missing = HOOK_EVENTS
+      .filter(([event, script]) => !has(event, script) && (script !== ASK || inPair(system, top)))
+      .map(([event, script]) => (script === ASK ? `${event} (${ASK})` : event))
     if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
     const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
     if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)
