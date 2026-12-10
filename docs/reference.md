@@ -817,9 +817,9 @@ layer.
 
 New scripts in `core`: `.saen/session-roles.mjs` (the mode and the role file; it has no command), `.saen/sessions.mjs`,
 `.saen/escalate.mjs`, `.saen/stage.mjs` and `.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs` (the
-rules the command guard and the agent-start guard load), `.saen/ask-guard.mjs` and `.saen/session-pair.mjs` (the lead's
-lines in the session guard). They are plain Node, Linux and macOS; exit 0 done, 1 refused, 2 usage, 3 settings in
-error.
+rules the command guard and the agent-start guard load), `.saen/pair-files.mjs` (its reader of what writes the role
+file), `.saen/ask-guard.mjs` and `.saen/session-pair.mjs` (the lead's lines in the session guard). They are plain Node,
+Linux and macOS; exit 0 done, 1 refused, 2 usage, 3 settings in error.
 
 ```
 node .saen/sessions.mjs show
@@ -845,7 +845,8 @@ Worker: <id> | Since: <YYYY-MM-DDTHH:MM:SSZ> | Epic: <epic folder>
 
 `<id>` is a lower-case session id. A line that starts with a role word and has another shape, a role twice, or a file
 over 64 KiB, a link or another user's file puts the file in error, and then no session has a role. A hook call's role
-is the role of its session id (the main log's name; a subagent has its session's role); a former lead has none.
+is the role of its session id (the main log's name; a subagent has its session's role); a former lead has none. It
+counts only for a session opened in the main worktree (the lead) or in the epic's (the worker).
 
 The ask guard is a hook entry in the repo's committed `.claude/settings.json`, under `hooks.PreToolUse`, beside the
 command guard's. `node .saen/watchman.mjs hooks --print` prints it, and the watchman's hook check names it as missing
