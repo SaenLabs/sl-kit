@@ -999,7 +999,8 @@ format, so the read is best effort and says when it could not recognise a file. 
 
 ## Other files
 
-- [How sl-kit works (interactive flow)](https://saenlabs.github.io/sl-kit/how-sl-kit-works.html): every step, from idea to release.
+- [How sl-kit works (interactive flow)](https://saenlabs.github.io/sl-kit/how-sl-kit-works.html):
+  every step, from idea to release.
 - [CHANGELOG.md](../CHANGELOG.md): what changed in each version.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) and the [code of conduct](../CODE_OF_CONDUCT.md): pull requests are welcome.
 - [SECURITY.md](../SECURITY.md): how to report a security problem.
