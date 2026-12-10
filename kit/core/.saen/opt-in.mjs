@@ -124,6 +124,20 @@
 //                               stands for a story id <epic>.<n>; "story/{story}-*"
 // With the approvals group in error (not an object, an unknown key, a bad value) the gate is not off: it refuses
 // every build (approvals.mjs, settings in error, exit 3), while `opt-in` reports every switch off.
+// The keys of kit 1.8.2. All are optional; the gates and scripts that read them read HEAD's committed copy:
+//   checks.ready, checks.batch, checks.pr
+//                               true or false; true when the top-level `layers` (another script's key, read here
+//                               only for this) is a list that holds "guard", else false. The READY, batch and PR
+//                               gates that ask for check records (check-records.mjs)
+//   checks.testFiles            0 to 50 path patterns (see pathPatternProblem); none. Files that count as test or
+//                               check files too, beside the kit's rule (check-records.mjs isTestFile)
+//   fullCheck.timeScale         load or fixed; load. With load, the full run's time limit grows with the machine's load
+//   fullCheck.maxScale          a number from 1 to 4 with at most one decimal; 3. The most that limit grows by
+//   watchman.sessionIdleMinutes a whole number from 5 to 240; 20. The minutes a session with work in flight may show
+//                               no change before the watchman reports it
+//   drift.allow                 0 to 100 texts "<path>:<rule id>"; none. path is one path (a path pattern with no
+//                               *), rule id one of builder-suite, builder-none, batch-full, approval-per-step,
+//                               ai-trailer, attribution: a line of an instruction file that may contradict the kit
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -141,6 +155,7 @@
 //     caught: a key such as `fullChek` counts as another script's, and the setting it was meant to change keeps
 //     its default. The plural `watchmen` is caught too, and five one-word keys inside the 1.8.0 groups (rules,
 //     lines, include, enabled, fix) are not names here, because a key of another script can be the same word;
+//     so are those of 1.8.2 (ready, batch, pr, allow) and the group name checks (1.4.0 took a top-level `check`);
 //   - one of these keys given twice in the same object, because JSON would keep only the last one. Under
 //     commands, only the four floor commands, the two database hooks and the four stack hooks count;
 //   - a file that is missing, larger than 1 MiB, not UTF-8, not valid JSON or not a JSON object, or that is,
@@ -239,6 +254,10 @@
 //                 watchman: { enabled, everyMin, fix },          a boolean; a whole number; a text
 //                 tokenWeights,                                  an object, {} when none: model name part -> { in,
 //                                                                out, cacheRead, cacheWrite }, all numbers
+//                 checks: { ready, batch, pr, testFiles },       booleans; a list of patterns
+//                 fullCheck also has { timeScale, maxScale }: a text; a number
+//                 watchman also has { sessionIdleMinutes }:      a whole number
+//                 drift: { allow },                              a list of texts, [] when none
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
 //                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
@@ -300,7 +319,7 @@ const WARN_MINUTES = 720
 /** The groups whose every key is known: any other key in one is an error. */
 const GROUPS = {
   optIn: SWITCHES,
-  fullCheck: Object.keys(LIMITS),
+  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale'],
   fixLane: ['riskPaths'],
   localGate: ['lightBranches', 'warnMinutes'],
   ci: ['expectedChecks'],
@@ -312,8 +331,10 @@ const GROUPS = {
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
-  watchman: ['enabled', 'everyMin', 'fix'],
+  watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
   approvals: ['since', 'storyBranch'],
+  checks: ['ready', 'batch', 'pr', 'testFiles'],
+  drift: ['allow'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -321,10 +342,13 @@ const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'com
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
- * One-word keys inside the 1.8.0 groups that a key of another script can be as well: they are not near-miss names
- * (1.7.0 accepts a top-level `fix`). The plural `watchmen` is not an `s` at the end, so it is added by hand.
+ * One-word keys inside the 1.8.0 and 1.8.2 groups, and `checks`, that a key of another script can be as well: they
+ * are not near-miss names (1.7.0 accepts a top-level `fix`, 1.4.0 a top-level `check`). The plural `watchmen` is not
+ * an `s` at the end, so it is added by hand.
  */
-const SHARED_WORDS = new Set(['rules', 'lines', 'include', 'enabled', 'fix'].map(plainName))
+const SHARED_WORDS = new Set(
+  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks'].map(plainName),
+)
 const IRREGULAR_PLURALS = ['watchmen']
 const ALL_NAMES = new Set([
   ...[...TOP_KEYS, ...Object.values(GROUPS).flat()].map(plainName).filter((name) => !SHARED_WORDS.has(name)),
@@ -393,7 +417,7 @@ class SettingsError extends Error {}
 function defaults() {
   return {
     optIn: Object.fromEntries(SWITCHES.map((name) => [name, false])),
-    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null },
+    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null, timeScale: 'load', maxScale: 3 },
     fixLane: { riskPaths: [] },
     localGate: { lightBranches: [], warnMinutes: null },
     standingServices: [],
@@ -422,9 +446,11 @@ function defaults() {
     reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
-    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
+    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
+    checks: { ready: false, batch: false, pr: false, testFiles: [] },
+    drift: { allow: [] },
   }
 }
 
@@ -650,6 +676,7 @@ function readKeys(file, errors) {
 
   readNewKeys(file, groups, settings, wrong)
   readKeys18(file, groups, settings, wrong)
+  readKeys182(file, groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1154,6 +1181,78 @@ function readKeys18(file, groups, settings, wrong) {
   if (has(file, 'tokenWeights')) readTokenWeights(file.tokenWeights, settings, wrong)
 }
 
+// ── the keys of kit 1.8.2 (story 108.1) ──────────────────────────────────────
+
+const CHECK_GATES = ['ready', 'batch', 'pr']
+const MAX_TEST_PATTERNS = 50
+const TIME_SCALES = ['load', 'fixed']
+const MAX_SCALE = 4
+const IDLE_MINUTES = [5, 240]
+const MAX_DRIFT_ALLOW = 100
+/** settings.checks -> the names of the three whose value came from the layers rule (show says so); none: all three. */
+const FROM_LAYER = new WeakMap()
+const DRIFT_RULES = ['builder-suite', 'builder-none', 'batch-full', 'approval-per-step', 'ai-trailer', 'attribution']
+
+/** null when `value` is a drift.allow entry, "<path>:<rule id>", otherwise what is wrong with it. */
+function driftAllowProblem(value) {
+  if (typeof value !== 'string') return 'must be text'
+  const at = value.lastIndexOf(':')
+  if (at < 1) return 'must be "<path>:<rule id>"'
+  if (!DRIFT_RULES.includes(value.slice(at + 1))) return `must end in a rule id: ${DRIFT_RULES.join(', ')}`
+  const problem = onePathProblem(value.slice(0, at))
+  return problem === null ? null : `its path ${problem}`
+}
+
+/** Checks the keys of kit 1.8.2 (see the top of this file), and puts each good value in `settings`. */
+function readKeys182(file, groups, settings, wrong) {
+  const guard = Array.isArray(file.layers) && file.layers.includes('guard')
+  const checks = groups.checks
+  FROM_LAYER.set(settings.checks, CHECK_GATES.filter((key) => !has(checks, key)))
+  for (const key of CHECK_GATES) settings.checks[key] = guard
+  for (const key of CHECK_GATES) readFlag(checks, 'checks', key, settings.checks, wrong)
+  if (has(checks, 'testFiles')) {
+    const value = checks.testFiles
+    const good = patternList(value, 'checks.testFiles', [0, MAX_TEST_PATTERNS], pathPatternProblem, wrong)
+    if (good) settings.checks.testFiles = value
+  }
+
+  const full = groups.fullCheck
+  if (has(full, 'timeScale')) {
+    if (TIME_SCALES.includes(full.timeScale)) settings.fullCheck.timeScale = full.timeScale
+    else wrong('fullCheck.timeScale', `must be load or fixed, ${found(full.timeScale)}`)
+  }
+  if (has(full, 'maxScale')) {
+    const value = full.maxScale
+    const tenths = typeof value === 'number' ? value * 10 : NaN
+    const tenth = Math.abs(tenths - Math.round(tenths)) < 1e-9
+    if (Number.isFinite(tenths) && value >= 1 && value <= MAX_SCALE && tenth) settings.fullCheck.maxScale = value
+    else wrong('fullCheck.maxScale', `must be a number from 1 to ${MAX_SCALE}, one decimal at most, ${found(value)}`)
+  }
+
+  readWhole(groups.watchman, 'watchman', ['sessionIdleMinutes'], IDLE_MINUTES, settings.watchman, wrong)
+
+  if (has(groups.drift, 'allow')) {
+    const value = groups.drift.allow
+    if (!Array.isArray(value) || value.length > MAX_DRIFT_ALLOW) {
+      wrong('drift.allow', `must be a list of 0 to ${MAX_DRIFT_ALLOW} texts "<path>:<rule id>", ${sizeOf(value)}`)
+    } else {
+      const problems = value.map(driftAllowProblem)
+      problems.forEach((problem, i) => problem && wrong(`drift.allow[${i}]`, `${problem}, ${found(value[i])}`))
+      if (problems.every((problem) => problem === null)) settings.drift.allow = value
+    }
+  }
+}
+
+/** The line of `show` for checks.ready, checks.batch and checks.pr. */
+function checksLine(checks) {
+  const fromLayer = FROM_LAYER.get(checks) ?? CHECK_GATES
+  const said = ' (default: guard layer)'
+  const all = fromLayer.length === CHECK_GATES.length
+  const mark = (key) => (!all && fromLayer.includes(key) ? said : '')
+  const parts = CHECK_GATES.map((key) => `${key} ${checks[key] ? 'on' : 'off'}${mark(key)}`)
+  return `checks: ${parts.join(', ')}${all ? said : ''}`
+}
+
 // ── the keys of kit 1.8.1 (story 107.1) ──────────────────────────────────────
 
 const STORY_BRANCH = 'story/{story}-*'
@@ -1540,6 +1639,11 @@ function show(settings) {
     `watchman.everyMin: ${watchman.everyMin}`,
     `watchman.fix: ${watchman.fix}`,
     `tokenWeights: ${object(tokenWeights)}`,
+    checksLine(settings.checks),
+    `checks.testFiles: ${settings.checks.testFiles.length} patterns`,
+    `fullCheck.timeScale: ${fullCheck.timeScale} (max ${fullCheck.maxScale})`,
+    `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
+    `drift.allow: ${settings.drift.allow.length} entries`,
     approvalsLine(settings.approvals),
   ]
 }
