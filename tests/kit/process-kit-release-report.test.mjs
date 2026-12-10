@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const REPO = join(__dirname, '..', '..')
 const KIT_SAEN = join(REPO, 'kit', 'core', '.saen')
@@ -858,8 +859,8 @@ describe('DW-10: nothing is sent', () => {
 
 // ── DW-11: the template ──────────────────────────────────────────────────────
 
-// 106.22 DW-6 adds per-story
-const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures', 'exceptions', 'unread', 'proposals']
+// 106.22 DW-6 adds per-story; 108.3 DW-6 adds usage
+const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures', 'exceptions', 'unread', 'proposals', 'usage']
 
 describe('DW-11: the template', () => {
   it('holds each placeholder exactly once and names the seven rules and their default limits', () => {
@@ -958,5 +959,70 @@ describe('W32: the date and overdue use the local date, not UTC', () => {
     const exceptions = section(r.stdout, "The quality floor's exceptions")
     expect(rows(exceptions, 'lint')[0][5]).toBe('not yet')
     expect(rows(exceptions, 'deps')[0][5]).toBe('**overdue**')
+  })
+})
+
+// ── 108.3 DW-6: usage by stage ───────────────────────────────────────────────
+
+describe('108.3 DW-6: the report carries ## Usage by stage, from usage.mjs', () => {
+  /** A hook line as agent-runs.mjs 1.8.2 writes it, with start and end. */
+  const hook = (over = {}) => ({
+    time: '2026-12-09T10:00:00.000Z', agentId: 'a1', agentType: 'general-purpose', stage: 'build', story: '101.1', model: 'sonnet',
+    inTokens: 10, outTokens: 20, cacheRead: 30, cacheWrite: 40, minutes: 5, start: '2026-12-09T09:55:00.000Z', end: '2026-12-09T10:00:00.000Z', ...over,
+  })
+  const withUsage = () => {
+    const lab = new Lab()
+    copyFileSync(join(KIT_SAEN, 'usage.mjs'), join(lab.repo, '.saen', 'usage.mjs'))
+    return lab
+  }
+
+  it('writes the By stage, By story and Check runs tables for each --epic, and reads a line with start and end', () => {
+    const lab = withUsage()
+    lab.epic('101-alpha', [hook(), hook({ agentId: 'p', stage: 'plan', model: 'opus' })])
+    lab.epic('102-beta', [hook({ story: '102.1', stage: 'release' })])
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--epic', '102-beta'])
+    expect(r.status, r.stderr).toBe(0)
+    const usage = section(r.report, 'Usage by stage')
+    expect(usage).toContain('### 101-alpha')
+    expect(usage).toContain('### 102-beta')
+    expect(usage).toContain('#### By stage')
+    expect(usage).toContain('#### By story')
+    expect(usage).toContain('#### Check runs')
+    expect(usage).not.toMatch(/^## /m)
+    expect(usage).toContain('| build | 1 | 5 | 2026-12-09 09:55 | 2026-12-09 10:00 | 20 | 50 | 30 | sonnet |')
+    expect(usage).toContain('| plan | 1 | 5 |')
+    expect(usage).toContain('| release | 1 | 5 |')
+    expect(usage).toContain('| 101.1 | build | sonnet | 2026-12-09 09:55 | 2026-12-09 10:00 | 5 | 20 | 50 | 30 |')
+    expect(section(r.report, 'What could not be read')).toContain('Nothing: every input was read.')
+    expect(r.report).not.toContain('{{usage}}')
+  })
+
+  it('says why for an epic whose log cannot be read, and when usage.mjs is not in the repo', () => {
+    const lab = withUsage()
+    lab.epic('101-alpha', [hook()])
+    lab.epic('102-beta')
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--epic', '102-beta', '--print'])
+    const usage = section(r.stdout, 'Usage by stage')
+    expect(usage).toContain('Not read: no token log for 102-beta (turn the hook on: node .saen/watchman.mjs hooks --print)')
+    expect(usage).toContain('| build | 1 | 5 |')
+
+    const bare = new Lab()
+    bare.epic('101-alpha', [hook()])
+    const b = bare.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'])
+    expect(b.status, b.stderr).toBe(0)
+    expect(section(b.stdout, 'Usage by stage')).toContain('Not written: `.saen/usage.mjs` is not in this repo as a regular file.')
+  })
+
+  it('prGate and check never run usage.mjs', async () => {
+    const lab = new Lab()
+    const marker = join(lab.dir, 'usage-ran')
+    lab.write('.saen/usage.mjs', `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'x')\n`)
+    lab.epic('101-alpha', [hook()])
+    lab.run(['check', '--epic', '101-alpha'])
+    const { prGate } = await import(pathToFileURL(SCRIPT).href)
+    prGate(undefined, { cwd: lab.repo, branch: 'feature/epic-101-alpha' })
+    expect(existsSync(marker)).toBe(false)
+    lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'])
+    expect(existsSync(marker)).toBe(true) // the report itself does run it
   })
 })
