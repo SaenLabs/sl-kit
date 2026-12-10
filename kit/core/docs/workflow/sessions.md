@@ -69,7 +69,8 @@ node .saen/sessions.mjs claim lead --session <id>
 ```
 
 When the other role is held the line names only the free role. A session claims for itself only: the guard passes
-`claim` only when `--session` is a literal word equal to the session's own id.
+`claim` only when `--session` is a literal word equal to the session's own id. With both roles held the line says so and
+gives the claim of a lead after a clear ("The lead compacts or clears"); any other session needs no role.
 
 **The worker**, one per epic. The owner opens it in the worktree on the epic's integration branch (the lead may make
 that worktree: only story branches and worktrees are refused in the lead). Its first prompt prints the same id line,
@@ -88,7 +89,12 @@ You are the worker for epic <folder>. Claim the worker role, read docs/workflow/
 BATCHES.md of this worktree, and begin the first batch.
 ```
 
-`node .saen/sessions.mjs show` prints `sessions.mode:` and the roles: `lead:`, `former leads:` and `worker:`.
+`node .saen/sessions.mjs show` prints `sessions.mode:` and the roles: `lead:`, `former leads:` and `worker:`. For each
+hook entry the pair needs that is missing, or whose matcher leaves out a tool, it prints `not enforced: <entry> is
+missing`, and a session's first prompt says the same.
+
+A role counts only in its place: the lead is a session opened in the main worktree, the worker one opened in the
+worktree on its epic's integration branch. A session that the role file names anywhere else has no role.
 
 ## Files are the contract
 
@@ -158,6 +164,10 @@ line again and the new lead claims the role, taking it from the old id:
 node .saen/sessions.mjs claim lead --session <id> --replace
 ```
 
+It passes once the old lead's log has been still for 3 minutes, so a session opened for a side question does not take
+the role from a lead at work; before that the refusal says how long to wait. The owner can run it at once in a terminal
+outside Claude Code.
+
 The old id stays as the top `Former lead:` (the last 20 are kept), so the records it wrote still name a lead; a former
 lead's owner line counts only when it was typed before its `Until:`. Claude Code deletes old logs after a while: a
 record that names a deleted former lead is refused, and the owner approves again. A suggested line for the new lead:
@@ -170,9 +180,10 @@ ESCALATIONS.md.
 ## Approvals in pair mode
 
 The lead asks the owner each question of `docs/workflow/plan.md`, "Approvals", and writes each record with `(session
-<the lead's id>)`. The gate finds that session's log by its id among the project folders of this repo's worktrees and
-runs the checks it always ran on it: the owner's own line, the key words, not older than the epic, not reused. The id
-must be the `Lead:` or a `Former lead:`, never the `Worker:`:
+<the lead's id>)`. The gate finds that session's log by its id in the project folder of the main worktree, where the
+lead is opened, and runs the checks it always ran on it: the owner's own line, the key words, not older than the epic,
+not reused. A log in another worktree's folder never counts, whatever the role file says. The id must be the `Lead:` or
+a `Former lead:`, never the `Worker:`:
 
 ```
 approvals: pair mode: the <record> record names no session; add (session <the lead's id>)
@@ -181,6 +192,10 @@ approvals: pair mode: session <id 8> is not a lead session
 ```
 
 A message that another epic's record quotes fits no record, whichever session the two records name.
+
+The lead writes the records in the epic's `README.md`, in the main checkout or in the worktree on the epic's integration
+branch. The gate reads the first of them, in the order of `git worktree list`, that holds a dated record, so an empty
+`## Approvals` in one does not hide the records in the other.
 
 ## Close the worker
 
@@ -205,6 +220,7 @@ command-guard: in pair mode story branches and worktrees are made in the worker 
 command-guard: in pair mode heavy runs go in the worker session; <who>.
 command-guard: in pair mode sessions are opened by the owner.
 command-guard: in pair mode docs/epics/SESSION-ACTIVE.md is written by node .saen/sessions.mjs only
+command-guard: in pair mode this role command is refused: <why>.
 ask-guard: in pair mode the worker does not ask the owner. Write the question with node .saen/escalate.mjs add
 --epic <folder> ... and send the lead the line it prints.
 ask-guard: in pair mode only the lead asks the owner; this session has no role. If this is the lead after a clear,
@@ -216,27 +232,43 @@ claim the lead first (docs/workflow/sessions.md).
   `claude-code-guide`. Refused whatever the stage or type: any `isolation` value, a start the approvals gate reads as a
   story start, and every `Workflow` and `EnterWorktree`.
 - **Commits.** There, a commit, merge, cherry-pick, revert, am, rebase or pull on a story branch, in a story worktree
-  or on the epic's integration branch is refused, except a commit whose every path is under `docs/epics/`.
+  or on the epic's integration branch is refused, except a commit whose every path is under `docs/epics/`. An empty
+  commit is refused too.
 - **Heavy runs.** There, `node .saen/broker.mjs run ...`, `node .saen/full-check.mjs start`, `local-gate.mjs verify`,
   `parallel-suite.mjs`, `nightly.mjs run`, `rerun.mjs`, a command that matches `broker.commands` and one that matches
   the settings' own `commands.*` texts are refused.
 - **Sessions.** In every session in `pair` mode, a `claude` command that opens a session (no sub-command, `-p`, `-c`,
   `-r`, `--session-id`, `--fork-session`), also inside `tmux`, `screen`, `script`, `setsid` or `nohup`. `claude
   --version`, `--help` and `claude mcp ...` pass.
-- **The role file.** Only `sessions.mjs` writes it; a write by other means, `rm` or `mv`, and in the main worktree `git
-  stash -u`, `git clean` and `git add`, `rm`, `mv`, `checkout` or `restore` that name it or a folder above it are
-  refused.
+- **The role file.** Only `sessions.mjs` writes it; a write by other means, a copy or `rsync` that lands on it, a link
+  to it, `rm`, `mv` or `find -delete`, and in the main worktree `git stash -u`, `git clean` and `git add`, `rm`, `mv`,
+  `checkout` or `restore` that name it or a folder above it are refused. A `git add` without `--force` passes where the
+  file is ignored.
 - **Claims.** `claim lead` passes only from the main worktree and `claim worker` only from the epic's worktree; `release
-  worker` from the worker or the lead, `release lead` from the lead; `show` and `pointer` from any session.
-- **Questions.** With a readable role file that names a `Lead:`, only that lead may ask; with none named, any session
-  but the worker. A missing or broken role file passes, so the owner's questions in the lead are never blocked by it.
+  worker` from the worker or the lead, `release lead` from the lead; `show` and `pointer` from any session. The refusal
+  says why. Any script named `sessions.mjs` is read as the kit's, and a command that sets or unsets
+  `CLAUDE_CODE_SESSION_ID` is refused.
+- **Questions.** A session opened outside the main worktree never asks. In the main worktree, with a readable role file
+  that names a `Lead:`, only that lead may ask; with none named, any session but the worker. A missing or broken role
+  file passes there, so the owner's questions in the lead are never blocked by it.
 
 `SAEN_GUARD_OVERRIDE=<reason>` passes the agent, worktree, heavy-run and session refusals, and is logged as `pair
-<rule>`. The role-file and ask lines take no override. A setting that cannot be read, a git failure or a pair file the
-kit lock lists that cannot be loaded is a refusal in the build guards, never `single`; the line then reads
-`<guard>: sessions.mode cannot be read (<why>), so this is refused as in pair mode.`
+<rule>`. The role-file and ask lines take no override. The role-command line takes none either, and the session and
+agent lines take it only from the hook's environment, not from the command. A setting that cannot be read, a git failure
+or a pair file the kit lock lists that cannot be loaded is a refusal in the build guards, never `single`; the line then
+reads `<guard>: sessions.mode cannot be read (<why>), so this is refused as in pair mode.`
 
 ## What the guards do not stop
+
+- A code commit by the lead on a branch that is no story or integration branch, and an agent that starts with an allowed
+  `Stage:` line and is told to write code: the stage is the agent's own word.
+- `npm test` and other checks in the lead, where the settings have no `broker.commands` and no `commands.*` that name
+  them.
+- A turn of the worker that ends on a question in plain text.
+- A write of the role file by `tar`, `patch`, `git apply` or a script. It gives nobody a right: a role counts only in
+  its place, and the lead's words only from a log of the main worktree.
+
+A repo whose main folder is bare has no main worktree to open the lead in: it uses `single`.
 
 The pair rules are a mistake guard, as approvals are; branch protection and the owner's merge stay the boundary. Not
 analysed: an agent that rewrites `SESSION-ACTIVE.md` or a session log with a script it wrote; a forged transcript; tools

@@ -1107,6 +1107,8 @@ describe('session guard: pair mode (story 109.1 DW-9)', () => {
     `lead|worker --session ${ID} [--epic <folder>]`
   const pairRepo = (roles = []) => {
     const t = guardRepo({ handoffAge: 3, patch: (c) => { c.sessions = { mode: 'pair' } } })
+    const hooks = ['command', 'agent-start', 'ask'].map((name) => ({ hooks: [{ command: `node .saen/${name}-guard.mjs` }] }))
+    put(t.repo, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: hooks } })) // else "not enforced" is said
     if (roles.length > 0) appendFileSync(join(t.repo, 'docs/epics/SESSION-ACTIVE.md'), `${roles.join('\n')}\n`)
     return t
   }

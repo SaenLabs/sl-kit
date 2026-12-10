@@ -29,6 +29,8 @@ const noSession = (title) => `approvals: pair mode: the ${title} record names no
 const unread = (why) => ['Plan approved', 'Ready to implement'].map((t) =>
   `approvals: ${t}: session log cannot be read (${why})`)
 
+const NOT_MAIN = 'it is not a session of the main worktree, where the lead is opened'
+
 const scratch = []
 afterAll(() => {
   for (const d of scratch) rmSync(d, { recursive: true, force: true })
@@ -174,10 +176,22 @@ describe('109.5 DW-2 and DW-3: the record\'s session', () => {
     expect(t.gate().lines).toEqual([WORKER_LINE])
     expect(t.gate({ transcriptPath: t.pathOf('main', LEAD) }).lines).toEqual([WORKER_LINE])
   })
-  it('the caller\'s own session, when it is not the lead: no role, or a former lead', () => {
-    for (const session of [STRANGER, FORMER]) {
-      const t = lab({ text: readme(session) })
-      expect(t.gate({ transcriptPath: t.log('tree', session, APPROVED) }).lines, session).toEqual([WORKER_LINE])
+  it('the caller\'s own session, with no role; a former lead\'s verdict does not depend on who asks (L7)', () => {
+    const t = lab({ text: readme(STRANGER) })
+    expect(t.gate({ transcriptPath: t.log('tree', STRANGER, APPROVED) }).lines).toEqual([WORKER_LINE])
+    const former = lab({ text: readme(FORMER) })
+    const own = former.log('main', FORMER, APPROVED)
+    expect([former.gate(), former.gate({ transcriptPath: own })]).toEqual([OK, OK])
+  })
+  it('review A M1, M3: a role file that names the worker the lead, or a former lead, approves nothing', () => {
+    const forged = [ROLES.replace(`Lead: ${LEAD}`, `Lead: ${WORKER}`).replace(/^Worker: .*\n/m, ''),
+      ROLES.replace(`Former lead: ${FORMER}`, `Former lead: ${WORKER}`).replace(/^Worker: .*\n/m, '')]
+    for (const roles of forged) {
+      const t = lab({ text: readme(WORKER), roles })
+      t.log('tree', WORKER, APPROVED)
+      for (const extra of [{}, { transcriptPath: t.pathOf('main', LEAD) }]) {
+        expect(t.gate(extra).lines).toEqual(unread(NOT_MAIN))
+      }
     }
   })
   it('an id that is the worker and a lead puts the file in error: no record passes', () => {
@@ -279,9 +293,9 @@ describe('109.5 DW-6: the 1.8.1 checks hold on the lead\'s log', () => {
   it('Plan before Ready across two sessions is judged by time', () => {
     const t = lab({ text: readme(FORMER, LEAD) })
     t.log('main', FORMER, [typed(PLAN, 10)])
-    t.log('tree', LEAD, [typed('hello there', 0), typed(READY, 11)])
+    t.log('main', LEAD, [typed('hello there', 0), typed(READY, 11)])
     expect(t.gate()).toEqual(OK)
-    t.log('tree', LEAD, [typed('hello there', 0), typed(READY, 9)])
+    t.log('main', LEAD, [typed('hello there', 0), typed(READY, 9)])
     expect(t.gate().lines).toEqual(['approvals: Ready to implement: before the plan approval'])
   })
   it('M10: a message another epic quotes fits no record, whichever session the two name', () => {
@@ -293,6 +307,21 @@ describe('109.5 DW-6: the 1.8.1 checks hold on the lead\'s log', () => {
     // single mode keeps 1.8.2's rule: only a record of the same session, or of none, quotes it
     const single = approved({ files, mode: 'single' })
     expect(single.gate({ transcriptPath: single.pathOf('main', LEAD) })).toEqual(OK)
+  })
+})
+
+describe('109 live gate O4: which README holds the records', () => {
+  const EMPTY = '# Epic\n\n## Approvals\n\n- none yet\n'
+  it('an empty ## Approvals in the main checkout does not hide the records in the epic worktree', () => {
+    const t = approved({ text: EMPTY })
+    expect(t.gate().lines).toHaveLength(3)
+    put(t.tree, { [README]: readme(LEAD) })
+    expect([t.gate(), t.gate({ repo: t.root })]).toEqual([OK, OK])
+  })
+  it('records in the main checkout still come first', () => {
+    const t = approved()
+    put(t.tree, { [README]: readme(WORKER) })
+    expect(t.gate()).toEqual(OK)
   })
 })
 

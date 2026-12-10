@@ -12,25 +12,28 @@ Lead and worker sessions. A repo can run each epic with two sessions: a lead the
 every build, merge, check, review and fix agent. Files are the contract between them; a message carries no decision.
 `sessions.mode` in `.saen/process.json` is `single` (the default: nothing changes) or `pair`. New scripts in `core`:
 `.saen/session-roles.mjs`, `.saen/sessions.mjs`, `.saen/escalate.mjs`, `.saen/stage.mjs` and
-`.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs`, `.saen/ask-guard.mjs` and
-`.saen/session-pair.mjs`. Linux and macOS only, as before.
+`.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs`, `.saen/pair-files.mjs`, `.saen/ask-guard.mjs`
+and `.saen/session-pair.mjs`. Linux and macOS only, as before.
 
 What is new:
 
 - Roles: `docs/epics/SESSION-ACTIVE.md` of the main worktree names the lead, the former leads and the worker by session
   id; `node .saen/sessions.mjs` claims, replaces and releases them and writes the pointer lines. A session claims only
-  for itself, the lead in the main worktree and the worker in the epic's. The session guard tells a session with no
-  role its id on its first prompt. The mode is read from the default refs' committed settings, so a branch cannot turn
-  the split off.
-- The lead does not build: in `pair` mode the lead, and a session with no role, start only research and drafting
-  agents, make no story branch or worktree, commit only under `docs/epics/`, and start no heavy run; nobody opens a
-  session with `claude` from a command.
+  for itself, the lead in the main worktree and the worker in the epic's, and a role counts only there, whatever the
+  file says. Another session replaces a lead only when its log has been still for 3 minutes. The session guard tells a
+  session with no role its id on its first prompt. The mode is read from the default refs' committed settings, so a
+  branch cannot turn the split off.
+- The lead does not build: in `pair` mode the lead, and a session with no role, start only research and drafting agents,
+  make no story branch or worktree, commit only under `docs/epics/`, and start no heavy run; nobody opens a session with
+  `claude` from a command. `node .saen/sessions.mjs show` and the first prompt name each hook entry that is missing
+  (`not enforced: <entry> is missing`), and a kit file of these rules that the kit lock lists and that is gone is a
+  refusal.
 - The worker does not ask: the new ask guard (`AskUserQuestion`, a `PreToolUse` hook entry) refuses the worker's
-  question. The worker writes `node .saen/escalate.mjs add` and sends the lead the one line it prints; the lead answers
-  in `ESCALATIONS.md`.
-- Approvals: each record names the lead's session, `(session <id>)`; the gate finds that log by its id among the
-  project folders of the repo's worktrees and runs its usual checks on it. The worker's log never counts as the
-  owner's.
+  question, and that of any session opened outside the main worktree. The worker writes `node .saen/escalate.mjs add`
+  and sends the lead the one line it prints; the lead answers in `ESCALATIONS.md`.
+- Approvals: each record names the lead's session, `(session <id>)`; the gate finds that log by its id in the
+  main worktree's project folder and runs its usual checks on it. The worker's log never counts as the owner's. In both
+  modes an empty `## Approvals` in one checkout no longer hides the records in the epic's worktree.
 - Stages and heartbeat: `node .saen/stage.mjs` writes the worker's stage lines to `STATUS.md` and refuses a new one
   while the handoff is older; the lead's prompt shows the new lines, the open escalations and a released or silent
   worker; the rule `session-idle` watches both sessions.

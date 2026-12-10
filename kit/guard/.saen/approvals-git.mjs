@@ -95,6 +95,22 @@ export function globals(args) {
   return { dirs, otherRepo, i, configs }
 }
 
+/** True when a ref a command writes (refWrites) may be one of names() (full names, lower case), in any spelling git
+ * reads: `+` forced, `main`, `heads/main`, `origin/main`, `remotes/origin/main`, `refs/...`, a `*` pattern, any case. */
+export function writesOneOf(writes, names) {
+  if (writes.some((w) => w.word === null)) return true
+  const all = [...names()]
+  return writes.some(({ word, kind }) => {
+    const w = word.replace(/^\+/, '').toLowerCase()
+    if (w === '') return false
+    const forms = kind === 'branch' ? [`refs/heads/${w}`] : w.startsWith('refs/') ? [w] : [`refs/${w}`, `refs/heads/${w}`, `refs/remotes/${w}`]
+    return forms.some((f) => {
+      const fits = new RegExp(`^${f.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+      return all.some((n) => fits.test(n))
+    })
+  })
+}
+
 /** What a git command is, for the gate (see the top of this file). fromXargs: xargs runs it and may add words. */
 export function classify(args, fromXargs = false) {
   const before = globals(args)
