@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+// check-records.mjs: the check records, one line per check run that `broker.mjs run --record <kind>` started, and the
+// reader the gates use.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and starts only git, from a list of arguments and never through a shell. Importing it runs
+// nothing; the system argument of each function is for tests.
+//
+//   node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]
+//       one line a record of this repo, oldest first:
+//       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`
+// Exit codes: 0 listed (also none); 1 the store cannot be read; 2 bad arguments, or not started from its file.
+//
+// THE STORE: `<state folder>/check-records/<repo id>.jsonl` (the state folder as run-ledger.mjs's openState; the
+// repo id as broker-log.mjs repoOf(cwd).repo); the folder 0700, the file 0600, each line added with run-ledger.mjs
+// appendLine (one write, so two runs that end at once add two whole lines). Before a line that would take the file
+// past 16 MiB it moves to `<repo id>.jsonl.1` (one kept). A store that is a link, another user's file or looser than
+// 0600 is not written. Records are a guard against mistakes, not a security boundary: an agent with this user's
+// rights can write the file; the command guard refuses the plain ways.
+//
+// A RECORD: one JSON object, exactly
+//   { v: 1, time, kind, story, epic, commit, clean, files: [{ path, sha256 }], exit, signal, ranS, lease, what, argv }
+//   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS)
+//   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
+//   commit   HEAD of the command's top folder at the start; clean: `git status --porcelain` empty at the start and at
+//            the end, and HEAD did not move
+//   files    each argument of the command that names a regular file inside the top folder (relative to the working
+//            folder, or absolute; no link anywhere on its path; no control character), relative, sorted, with the
+//            sha256 of its bytes at the start; at most 2000
+//   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
+//   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
+//   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
+// Reading: `.1` then the file, oldest first; a line over 64 KiB, or of any other shape, is skipped. A line that would
+// be over 64 KiB is not written.
+//
+// FOR THE OTHER KIT SCRIPTS:
+//   KINDS, isRecord(value)
+//   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
+//   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
+//   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
+//                            ranS, lease }); a record not written prints `broker: check record not written (<why>)`
+//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code
+//   append(record, system)   adds a record of the working folder's repo; throws why it cannot
+//   read(filter, system)     the records of the working folder's repo, filter { kind?, story?, epic? }; [] when there
+//                            is no store; throws when the store cannot be read
+//   isTestFile(path, patterns)  the kit's test-file rule (as affected-tests.mjs has it), or one of `patterns`
+//                            (opt-in.mjs matchesPath; checks.testFiles)
+//   covers(record, tip, allowPaths, repo, system)  true when the record's commit is `tip`, or an ancestor of it and
+//                            every path changed since is under one of `allowPaths` (folders); false when git cannot say
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { repoOf } from './broker-log.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, SAFE_GIT } from './opt-in.mjs'
+import { appendLine, openState, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+
+const NAME = 'check-records'
+export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+const NEEDS_STORY = ['own-tests', 'live-call']
+const FOLDER_NAME = 'check-records'
+const MAX_STORE = 16 * 1024 * 1024
+const MAX_LINE = 64 * 1024
+const MAX_FILES = 2000
+const MAX_GIT_BYTES = 64 * 1024 * 1024
+const STORY = /^(\d{1,4})\.\d{1,3}[a-z]?$/
+const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const HEX64 = /^[0-9a-f]{64}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/ // as broker.mjs takes --what
+const SIGNAL = /^SIG[A-Z0-9]{1,12}$/
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+const KEYS = ['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease',
+  'what', 'argv']
+// the kit's test-file rule, as affected-tests.mjs has it (a test pins the two equal)
+const JS = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts']
+const TEST_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.(?:test|spec)\\.(?:${JS.join('|')})|test_[^/]*\\.py|[^/]+_test\\.py)$`)
+const USAGE = 'usage: node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]'
+const why = (error) => (error instanceof Error ? error.message : String(error))
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/** run-ledger.mjs's system (state folder, uid, cwd, out, err) and what this file needs. Tests pass their own. */
+export const SYSTEM = Object.freeze({
+  ...LEDGER_SYSTEM,
+  repo: (cwd) => repoOf(cwd),
+  wall: () => Date.now(),
+  maxStoreBytes: MAX_STORE,
+  /** git in the top folder `top`, from a list of arguments: { status, stdout } (status null when it could not run). */
+  git: (top, args) => {
+    const env = gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' })
+    const options = { cwd: top, env, encoding: 'utf8', maxBuffer: MAX_GIT_BYTES, stdio: ['ignore', 'pipe', 'ignore'] }
+    const ran = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], options)
+    return { status: ran.error ? null : ran.status, stdout: ran.stdout ?? '' }
+  },
+})
+
+// ── the shape ────────────────────────────────────────────────────────────────
+const isRelPath = (path) =>
+  typeof path === 'string' && path !== '' && path.length <= 4096 && !HIDDEN.test(path) && !isAbsolute(path) &&
+  path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+const isFileEntry = (entry) =>
+  entry !== null && typeof entry === 'object' && Object.keys(entry).join() === 'path,sha256' && isRelPath(entry.path) &&
+  HEX64.test(entry.sha256)
+const isText = (value, shape) => typeof value === 'string' && shape.test(value)
+const isOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0
+/** True when `value` is a record of the shape at the top of this file, with exactly its keys. */
+export function isRecord(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  if (Object.keys(value).length !== KEYS.length || !KEYS.every((key) => isOwn(value, key))) return false
+  const { v, time, kind, story, epic, commit, clean, files, exit, signal, ranS, lease, what, argv } = value
+  return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && KINDS.includes(kind) &&
+    (story === null || isText(story, STORY)) && (epic === null || isText(epic, FOLDER)) && isText(commit, COMMIT) &&
+    typeof clean === 'boolean' && Array.isArray(files) && files.length <= MAX_FILES && files.every(isFileEntry) &&
+    isCount(exit) && (signal === null || isText(signal, SIGNAL)) && typeof ranS === 'number' && Number.isFinite(ranS) &&
+    ranS >= 0 && (lease === null || isText(lease, UUID)) && isText(what, WHAT) && isText(argv, HEX64)
+}
+
+// ── the store ────────────────────────────────────────────────────────────────
+/** The store's name in the state folder, for the working folder's repo; throws outside a repo. */
+function storeName(system) {
+  const id = attempt(() => system.repo(system.cwd()).repo)
+  if (typeof id !== 'string' || id === '') throw new Error('the working folder is not in a git repo')
+  return `${FOLDER_NAME}/${id}.jsonl`
+}
+/** Adds a record of the working folder's repo. Throws why it cannot (a link, another user's file, a looser mode). */
+export function append(record, system = SYSTEM) {
+  if (!isRecord(record)) throw new Error('the record is not of the record shape')
+  const text = `${JSON.stringify(record)}\n`
+  const bytes = Buffer.byteLength(text)
+  if (bytes > MAX_LINE) throw new Error(`the record is over ${MAX_LINE / 1024} KiB (${record.files.length} files)`)
+  const [state, name] = [openState(system), storeName(system)]
+  const path = join(state.path, name)
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
+  // is never moved: appendLine refuses it below)
+  const full = stat?.isFile() && stat.size + bytes > (system.maxStoreBytes ?? MAX_STORE)
+  if (full && stat.uid === system.uid && (stat.mode & 0o177) === 0) {
+    renameSync(path, `${path}.1`)
+  }
+  appendLine(state, name, record)
+}
+/** The records of the working folder's repo, oldest first, that fit `filter`. See the top of this file. */
+export function read(filter = {}, system = SYSTEM) {
+  const state = openState(system)
+  const name = storeName(system)
+  const found = []
+  for (const one of [`${name}.1`, name]) {
+    const bytes = state.read(one) // null when missing; throws for a link, another user's file, a looser mode
+    if (bytes === null) continue
+    for (const line of bytes.toString('utf8').split('\n')) {
+      if (line === '' || Buffer.byteLength(line) > MAX_LINE) continue
+      const value = attempt(() => JSON.parse(line))
+      if (!isRecord(value)) continue
+      const fits = ['kind', 'story', 'epic'].every((key) => filter[key] === undefined || value[key] === filter[key])
+      if (fits) found.push(value)
+    }
+  }
+  return found
+}
+
+// ── the rules the gates share ────────────────────────────────────────────────
+/** True for a test or check file: the kit's rule, or one of `patterns` (checks.testFiles). */
+export function isTestFile(path, patterns = []) {
+  if (typeof path !== 'string') return false
+  return TEST_FILE.test(path) || (Array.isArray(patterns) && patterns.some((pattern) => matchesPath(pattern, path)))
+}
+/** True when the record's commit is `tip`, or an ancestor of `tip` and every path changed since is under allowPaths. */
+export function covers(record, tip, allowPaths, repo, system = SYSTEM) {
+  try {
+    if (!COMMIT.test(record?.commit ?? '') || typeof tip !== 'string' || !isCommitName(tip)) return false
+    const opened = openRepo(repo)
+    if (!opened.ok) return false
+    const git = (...args) => system.git(opened.top, args)
+    const resolved = git('rev-parse', '--verify', `${tip}^{commit}`)
+    const at = resolved.stdout.trim()
+    if (resolved.status !== 0 || !COMMIT.test(at)) return false
+    if (at === record.commit) return true
+    if (git('merge-base', '--is-ancestor', record.commit, at).status !== 0) return false
+    const diff = git('diff', '--name-only', '--no-renames', '-z', record.commit, at, '--')
+    if (diff.status !== 0) return false
+    const folders = (Array.isArray(allowPaths) ? allowPaths : []).filter((one) => typeof one === 'string' && one !== '')
+      .map((one) => (one.endsWith('/') ? one : `${one}/`))
+    return diff.stdout.split('\0').filter(Boolean).every((path) => folders.some((folder) => path.startsWith(folder)))
+  } catch {
+    return false
+  }
+}
+
+// ── writing a record (broker.mjs run --record) ───────────────────────────────
+/** null when --record, --story and --epic are good together, else what is wrong. */
+export function askProblem({ record, story, epic }) {
+  if (record === undefined) return story === undefined && epic === undefined ? null : '--story and --epic need --record'
+  if (!KINDS.includes(record)) return `--record must be ${KINDS.join(', ')}`
+  if (story !== undefined && !STORY.test(story)) return '--story must be a story id, <epic>.<n> with an optional letter'
+  if (epic !== undefined && !FOLDER.test(epic)) return '--epic must be an epic folder name: letters, digits, . _ and -'
+  if (NEEDS_STORY.includes(record) && story === undefined) return `--record ${record} needs --story`
+  if (!NEEDS_STORY.includes(record) && epic === undefined) return `--record ${record} needs --epic`
+  return null
+}
+/** The epic folder of a story: the one `docs/epics/<NN>-*` folder of its epic number, else null. */
+function epicOf(story, top) {
+  const number = Number(STORY.exec(story)[1])
+  const found = (attempt(() => readdirSync(join(top, 'docs', 'epics'), { withFileTypes: true }), []) ?? [])
+    .filter((entry) => entry.isDirectory() && FOLDER.test(entry.name))
+    .filter((entry) => Number(/^(\d+)-/.exec(entry.name)?.[1]) === number)
+  return found.length === 1 ? found[0].name : null
+}
+/** HEAD and whether the work tree is clean, or null when git cannot say. */
+function headState(top, system) {
+  const head = system.git(top, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  const status = system.git(top, ['status', '--porcelain', '--untracked-files=normal'])
+  const commit = head.stdout.trim()
+  if (head.status !== 0 || !COMMIT.test(commit)) return null
+  return { commit, clean: status.status === 0 && status.stdout === '' }
+}
+/** Each word that names a regular file inside `top` (no link on its path), relative, sorted, at most 2000. */
+export function filesOf(words, cwd, top) {
+  const [realTop, realCwd, out] = [realpathSync(top), realpathSync(cwd), new Map()]
+  for (const word of new Set(words)) {
+    if (typeof word !== 'string' || word === '' || word.length > 4096 || HIDDEN.test(word)) continue
+    const path = resolve(realCwd, word)
+    const stat = attempt(() => lstatSync(path))
+    if (!stat?.isFile() || attempt(() => realpathSync(path)) !== path) continue // a link, or a link on the way
+    const rel = relative(realTop, path)
+    if (rel === '' || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) continue
+    const posix = rel.split(sep).join('/')
+    if (!isRelPath(posix) || out.has(posix)) continue
+    const bytes = attempt(() => readFileSync(path))
+    if (bytes !== null) out.set(posix, sha256(bytes))
+  }
+  return [...out.keys()].sort().slice(0, MAX_FILES).map((path) => ({ path, sha256: out.get(path) }))
+}
+/** The facts at the start of a recorded run: { record, top } (all but exit, signal, ranS, lease), or { why }. */
+export function begin(asked, system = SYSTEM) {
+  try {
+    const opened = openRepo(system.cwd())
+    if (!opened.ok) return { why: 'the working folder is not in a git repo' }
+    const at = headState(opened.top, system)
+    if (at === null) return { why: 'git cannot read HEAD' }
+    const story = asked.story ?? null
+    const record = {
+      v: 1, time: new Date(system.wall()).toISOString(), kind: asked.record, story,
+      epic: asked.epic ?? (story === null ? null : epicOf(story, opened.top)), commit: at.commit, clean: at.clean,
+      files: filesOf(asked.command, system.cwd(), opened.top), exit: 0, signal: null, ranS: 0, lease: null,
+      what: asked.what,
+      argv: sha256(asked.command.join('\0')),
+    }
+    return { record, top: opened.top }
+  } catch (error) {
+    return { why: why(error) }
+  }
+}
+/** Writes the record of a run that ended. See the top of this file. */
+export function finish(started, code, ended, system = SYSTEM) {
+  const fail = (text) => system.err(`broker: check record not written (${safeText(text).slice(0, 300)})\n`)
+  if (started.why !== undefined) return fail(started.why)
+  if (ended === null) return fail('the command did not run')
+  try {
+    const now = headState(started.top, system)
+    const clean = started.record.clean && now !== null && now.clean && now.commit === started.record.commit
+    const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
+    const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
+    const ranS = Number.isFinite(ended.ranS) && ended.ranS >= 0 ? Math.round(ended.ranS) : 0
+    append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
+  } catch (error) {
+    fail(why(error))
+  }
+}
+/** begin, run(system with `ended`), finish; run's exit code. */
+export async function recorded(asked, given, run) {
+  const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
+  const started = begin(asked, system)
+  let ended = null
+  const off = system.env?.().SAEN_BROKER === 'off'
+  const code = await run({ ...given, ended: (facts) => (ended = { ...facts, ...(off ? { lease: null } : {}) }) })
+  finish(started, code, ended, system)
+  return code
+}
+
+// ── the command line ─────────────────────────────────────────────────────────
+/** Returns the exit code. A test passes its own system. */
+export async function main(args, system = SYSTEM) {
+  const [command, ...rest] = args
+  const filter = {}
+  const bad = (text) => (system.err(`${NAME}: ${text}\n${USAGE}\n`), 2)
+  if (command !== 'list') return bad('the command must be list')
+  const shapes = { '--kind': (v) => KINDS.includes(v), '--story': (v) => STORY.test(v),
+    '--epic': (v) => FOLDER.test(v) }
+  for (let at = 0; at < rest.length; at += 2) {
+    const [option, value] = [rest[at], rest[at + 1]]
+    const key = typeof option === 'string' ? option.slice(2) : ''
+    if (!Object.hasOwn(shapes, option) || value === undefined || filter[key] !== undefined || !shapes[option](value)) {
+      return bad('the arguments are missing, unknown, repeated or badly shaped')
+    }
+    filter[key] = value
+  }
+  let records
+  try {
+    records = read(filter, system)
+  } catch (error) {
+    system.err(`${NAME}: the check records cannot be read: ${safeText(why(error))}\n`)
+    return 1
+  }
+  for (const r of records) {
+    const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}`
+    system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts}\n`)
+  }
+  return 0
+}
+/** How node started this script: 'file', 'text', 'search', or null when imported. As workers.mjs. */
+function startedFrom() {
+  try {
+    const own = fileURLToPath(import.meta.url)
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    const [, arg] = process.argv
+    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
+    const script = realpathSync(own)
+    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
+    if (!isAbsolute(arg)) return null
+    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
+  } catch {
+    return null
+  }
+}
+
+const started = startedFrom()
+if (started === 'file') process.exitCode = await main(process.argv.slice(2))
+else if (started !== null) {
+  const how = 'start this script from its file, by its full name, not from a folder, through stdin or with -e'
+  process.exitCode = (process.stderr.write(`${NAME}: ${how}\n${USAGE}\n`), 2)
+}
