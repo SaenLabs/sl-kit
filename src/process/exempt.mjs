@@ -12,7 +12,8 @@ import { safeText } from './text.mjs'
 // `exemptLines(root, lock)`, for `check`. The dependency-free `.saen/process-kit-check.mjs` prints the same lines:
 //   - a lock at kit 1.8.1 or later (or not a version) that lists `.saen/approvals.mjs` and has no `approvalsExempt`
 //     is a problem: without the list the gate is off;
-//   - in a shallow clone, `approvalsExempt: not checked (shallow history)` is a problem, not silence;
+//   - in a shallow clone (a CI checkout at depth 1) the history is not there to read: a `note:` line says so and how to
+//     check it (`git fetch --unshallow`), and it is not a problem;
 //   - a name the list holds that the first commit holding the field did not, and that `approvalsExemptLog` does not
 //     hold, is a problem (`approvalsExempt grew`). The first commit is taken on HEAD's first-parent history with
 //     `--no-replace-objects`, so a side branch with old dates or `git replace` does not move it;
@@ -71,7 +72,7 @@ export function exemptLines(root, lock) {
   const shallow = git(root, ['rev-parse', '--is-shallow-repository'])
   if (shallow.status !== 0) return { problems, notes } // not a git repo: no history to compare with
   if (shallow.stdout.trim() === 'true') {
-    problems.push('approvalsExempt: not checked (shallow history)')
+    notes.push('note: approvalsExempt: not checked (shallow history); to check it, run git fetch --unshallow')
     return { problems, notes }
   }
   const was = firstList(root)

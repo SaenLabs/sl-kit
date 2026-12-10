@@ -37,7 +37,8 @@
 // --no-replace-objects:
 //   - a lock at kit 1.8.1 or later (or not a version) that lists
 //     .saen/approvals.mjs and has no approvalsExempt is a problem;
-//   - in a shallow clone, `approvalsExempt: not checked (shallow history)`;
+//   - in a shallow clone (a CI checkout at depth 1) the history is not there to
+//     read: a `note:` line says so and how to check it, and it is not a problem;
 //   - a name the list holds that the first commit on HEAD's first-parent
 //     history holding the field did not, and approvalsExemptLog does not, is an
 //     `approvalsExempt grew` problem;
@@ -321,7 +322,7 @@ function exemptLines(root, lock) {
   const shallow = gitIn(root, ['rev-parse', '--is-shallow-repository'])
   if (shallow.status !== 0) return { problems, notes } // not a git repo: no history to compare with
   if (shallow.stdout.trim() === 'true') {
-    problems.push('approvalsExempt: not checked (shallow history)')
+    notes.push('note: approvalsExempt: not checked (shallow history); to check it, run git fetch --unshallow')
     return { problems, notes }
   }
   const log = gitIn(root, ['log', '--first-parent', '--topo-order', '--reverse', '--format=%H',

@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.2
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.2.tgz`, sha256
-`9bf704fc4e475d3eb0b0eefeaaa75d8862009a911e67d08c8376fe7e48541854`.
+`27d9a7f6ca2557689d9160051a9aa5e6bb7968cfcb9b8d5ff9b3219af3df1565`.
 
 Enforced checks and real measurement. The check order of 1.8.1 was text; now each step leaves a record that a script
 reads, the full run's time limit follows the machine, and every epic can print its real time and tokens by stage. New
@@ -93,6 +93,10 @@ Fixes:
   `check-gate.mjs`'s reader, from the default branch's committed `.saen/process.json` as the gates do, and settings
   in error there print `checks: the default branch's .saen/process.json is in error: <why>`.
   (`docs/workflow/settings.md` and `docs/reference.md` say so.)
+- In a shallow clone, `process-kit-check.mjs` and `saenlabs-kit check` reported `approvalsExempt: not checked (shallow
+  history)` as a problem and exited 1, which failed every CI job that checks out at depth 1. It is now a `note:` line
+  that says how to check the list (`git fetch --unshallow`), and the exit is 0 when nothing else is wrong. A full clone
+  still reports a grown or missing list as a problem.
 
 Adopting:
 

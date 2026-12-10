@@ -54,7 +54,7 @@
     ".saen/opt-in.mjs": "sha256-514598e1577a586e9cf5e3ebc350476a2aa1af11fa6ee0f6bbaac21732877d4a",
     ".saen/parallel-suite.mjs": "sha256-bff533f3a89428258d6a962e4e7c4aa98b63fc0d16638021b08a9081caad6674",
     ".saen/plan-page.mjs": "sha256-497764e1d7d143ece951164645f9d0ea05c2fdeff82c31d29403f8cef3db2a50",
-    ".saen/process-kit-check.mjs": "sha256-790a0f4b312d30b2c8d51481933387f93b761351bd5d0757b140785fd7ef931c",
+    ".saen/process-kit-check.mjs": "sha256-d4cbcc2f258320c7193d840ea61ae92bd1826a73a6d309f794727e87a129f55b",
     ".saen/quality-floor.mjs": "sha256-114305fe3e6f924c5abfa8422e83644b58892b4e6a97e821082bb15ca09366ce",
     ".saen/ratchet.mjs": "sha256-d7c4930b589b57be1c68cbd0d534559c7a9c28bb4dacd54965f111499fb4a9e6",
     ".saen/read-process.mjs": "sha256-35ee251edd73a2554047fed86833e76b88cd510e90111d6feee1346f4d5fe34a",

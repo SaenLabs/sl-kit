@@ -2,7 +2,7 @@
  * process-kit-approvals-1-8-2.test.mjs: story 108.9, the exemption list and the approvals Lows of epic 107's reviews.
  *
  *   DW-1  review D M2: both checks report a grown list from HEAD's first-parent history, read with
- *         --no-replace-objects; a shallow clone and a 1.8.1 lock with no list are problem lines.
+ *         --no-replace-objects; a 1.8.1 lock with no list is a problem line; a shallow clone is a notice (R19).
  *   DW-2  review D M1: the list first seen on this computer; a name only the default ref's list holds is not exempt.
  *   DW-4  review D L1: story ids compared as numbers after lower-casing; full-width digits and look-alike dots are none.
  *   DW-5  review D L2: off the pattern an id counts at the start of a part or after a story word; chore/, deps/ ...
@@ -178,11 +178,33 @@ describe('DW-1 (review D M2): both checks read the list from history the same wa
     expect(both(root)).toEqual(same([GREW('12-demo')]))
   })
 
-  it('a shallow clone is a problem line, not silence', () => {
+  // R19: CI checks out at depth 1, so the line is a notice there; a full clone still reports a grown list.
+  it('a shallow clone (--depth 1) exits 0 with a notice; a full clone with a grown list exits 1', () => {
+    const exits = (root) => [
+      [join(root, '.saen', 'process-kit-check.mjs')],
+      [join(KIT, '..', 'bin', 'saenlabs-kit.mjs'), 'check', '--allow-version-mismatch'],
+    ].map((args) => {
+      const r = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', env: ENV })
+      return { status: r.status, lines: r.stdout.split('\n').filter((l) => l.includes('approvalsExempt')) }
+    })
     const root = checked(lockOf({ approvalsExempt: ['3-old'] }))
-    const clone = join(temp(), 'clone')
-    git(dirname(clone), ['clone', '-q', '--depth', '1', `file://${root}`, clone])
-    expect(both(clone)).toEqual(same(['approvalsExempt: not checked (shallow history)']))
+    const cloneOf = (...depth) => {
+      const clone = join(temp(), 'clone')
+      git(dirname(clone), ['clone', '-q', ...depth, `file://${root}`, clone])
+      return clone
+    }
+    const NOTICE = 'note: approvalsExempt: not checked (shallow history); to check it, run git fetch --unshallow'
+    const shallow = cloneOf('--depth', '1')
+    expect(exits(shallow)).toEqual(Array(2).fill({ status: 0, lines: [NOTICE] }))
+    expect(both(shallow)).toEqual(same([NOTICE]))
+
+    put(root, { [LOCK]: lockOf({ approvalsExempt: ['12-demo', '3-old'] }) })
+    commit(root, 'grow')
+    expect(exits(cloneOf())).toEqual(Array(2).fill({ status: 1, lines: [GREW('12-demo')] }))
+    // what the notice says to run finds the grown list
+    const deepened = cloneOf('--depth', '1')
+    git(deepened, ['fetch', '-q', '--unshallow'])
+    expect(exits(deepened)).toEqual(Array(2).fill({ status: 1, lines: [GREW('12-demo')] }))
   })
 
   it('a lock at 1.8.1 or later that lists .saen/approvals.mjs and has no list is a problem line', () => {
