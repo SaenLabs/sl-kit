@@ -41,7 +41,9 @@
 //   runCommand(argv, cpus, env, started, system)  broker.mjs run's command: system.spawn (its own process group, M2)
 //                                 with `{cpus}` replaced; signals passed on to its group (system.killGroup, else the
 //                                 child); started({ pgid, pgidStart }) once it runs; its exit code (128 + a signal;
-//                                 127 not found, 126 cannot start)
+//                                 127 not found, 126 cannot start). When the system has `ended` (check-records.mjs
+//                                 recorded), it calls ended({ signal, ranS, lease }) once the command is over: the
+//                                 signal's name or null, the command's seconds, and the SAEN_LEASE it ran with
 //   factsOf(what, who, system, settings)  { repo?, worktree?, expectedS?, pool? } a new lease records; pool:
 //                                 true when settings set commands.stackUp and broker-stacks.mjs is here (M1)
 //   tellWait(wait, me, got, hold, settings, system)  a look of a waiting run: the `wait` and `psi-hold` events and the
@@ -288,6 +290,10 @@ export async function runCommand([program, ...args], cpus, env, started, system 
   // to the command's group (as a terminal would), else the child alone; never PID 0 or -1 (a spawn that failed)
   const pass = (name) => live() && (attempt(() => (system.killGroup(child.pid, name), true)) ?? attempt(() => child.kill(name)))
   const off = system.onSignals(pass)
+  const since = system.ended ? system.wall() : 0
+  const lease = env.SAEN_LEASE ?? null
+  const facts = (signal) => ({ signal, ranS: Math.max(0, (system.wall() - since) / 1000), lease })
+  const over = (signal) => system.ended && attempt(() => system.ended(facts(signal)))
   try {
     const ended = await new Promise((done) => {
       child = attempt(() => system.spawn(program, args.map((arg) => arg.replaceAll('{cpus}', String(cpus))), env))
@@ -300,6 +306,7 @@ export async function runCommand([program, ...args], cpus, env, started, system 
     })
     const missing = ended.error?.code === 'ENOENT'
     const shown = safeText(String(ended.error?.code ?? 'an error')) // never the command's text
+    over(ended.error ? null : (ended.signal ?? null))
     if (ended.error) return system.err(`${NAME}: the command could not be ${missing ? 'found' : 'started'} (${shown})\n`), missing ? 127 : 126
     return ended.signal ? 128 + (osConstants.signals[ended.signal] ?? 0) : ended.code
   } finally {

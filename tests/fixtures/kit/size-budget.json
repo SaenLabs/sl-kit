@@ -70,7 +70,8 @@
       { "lines": 1048, "bytes": 57404, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
       { "lines": 1073, "bytes": 58895, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 1116, "bytes": 61849, "reason": "grown in kit 1.7.0 by 104.5: the broker group and the two database hooks" },
-      { "lines": 1544, "bytes": 86001, "reason": "kit 1.8.0 batch 1 (Epic 106)" }
+      { "lines": 1544, "bytes": 86001, "reason": "kit 1.8.0 batch 1 (Epic 106)" },
+      { "lines": 1709, "bytes": 95859, "reason": "kit 1.8.2 batch 1 (Epic 108)" }
     ],
     "core/.saen/run-ledger.mjs": [
       { "lines": 1391, "bytes": 70474, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -83,7 +84,8 @@
       { "lines": 1036, "bytes": 50495, "reason": "grown in kit 1.7.0 by 104.4: its final lease, queued runs (R11) and stop reading again" },
       { "lines": 1051, "bytes": 52047, "reason": "grown in kit 1.7.0 by R13: a full check inside a live lease runs within it" },
       { "lines": 1157, "bytes": 59459, "reason": "kit 1.8.0 batch 2 (Epic 106)" },
-      { "lines": 1218, "bytes": 62285, "reason": "kit 1.8.1 batch 3 (Epic 107)" }
+      { "lines": 1218, "bytes": 62285, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
+      { "lines": 1320, "bytes": 68401, "reason": "kit 1.8.2 batch 1 (Epic 108)" }
     ],
     "core/.saen/fix-lane-check.mjs": [
       { "lines": 544, "bytes": 28471, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -152,7 +154,8 @@
       { "lines": 1453, "bytes": 73120, "reason": "kit 1.8.0 PR review A fix: package-manager runners, broker variables, the epic PR head branch" },
       { "lines": 1549, "bytes": 79719, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 1682, "bytes": 87662, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
-      { "lines": 1750, "bytes": 93334, "reason": "kit 1.8.1 PR review C fix (R17): the logs rule reads writes only, a linear scan and a 64 KiB limit" }
+      { "lines": 1750, "bytes": 93334, "reason": "kit 1.8.1 PR review C fix (R17): the logs rule reads writes only, a linear scan and a 64 KiB limit" },
+      { "lines": 1645, "bytes": 86684, "reason": "kit 1.8.2 batch 1 (Epic 108)" }
     ],
     "core/docs/epics/_brief-template.md": [
       { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },
