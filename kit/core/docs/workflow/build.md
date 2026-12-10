@@ -28,10 +28,6 @@ count: every full check, every held turn, every run of `commands.verifyPr` by th
 `workers.mjs hold` takes its share off what the broker can grant. When it says no, the next builder starts when a
 running one ends; builders already running are not stopped.
 
-In `pair` mode (`docs/workflow/sessions.md`) the worker session runs every step of this file and starts the builders,
-mergers and reviewers; the lead starts none and runs no heavy check. At each stage the worker refreshes its handoff and
-writes a stage line (`node .saen/stage.mjs`), and a question for the owner goes to the lead as an escalation.
-
 Every heavy run (a test suite, a build, a browser run) starts through the broker:
 `node .saen/broker.mjs run --class <class> --what <label> -- <command>`. The full check takes its own `final` lease:
 start it with `node .saen/full-check.mjs start`, never through `broker.mjs run`. The classes, first served first, are
@@ -73,7 +69,8 @@ stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `comman
 Builders commit on their story branch and never push it. The lead merges each story locally into the epic branch;
 only the epic branch is pushed, once, when the PR opens. The agent lock refuses an agent's push of a story branch.
 
-The steps below keep their numbers: other files cite them.
+The steps below keep their numbers: other files cite them. In `pair` mode (`docs/workflow/sessions.md`) the worker
+session runs every step of this file and starts its agents; the lead starts none and runs no heavy check.
 
 ### Prepare (step 1)
 

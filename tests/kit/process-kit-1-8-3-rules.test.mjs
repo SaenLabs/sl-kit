@@ -108,7 +108,7 @@ const PINS = [
   ['O1', F.SESSIONS, 'on', '1. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch.'],
   ['O2', F.SESSIONS, 'on', 'a branch, or a work tree, cannot turn the split off.'],
   ['O3', F.SESSIONS, 'on', '`node .saen/opt-in.mjs show` prints `sessions.mode: pair (not enforced: no guard layer)`.'],
-  ['O4', F.SESSIONS, 'on', '2. Add the ask-guard hook entry to `.claude/settings.json`: `hooks.PreToolUse`, matcher `AskUserQuestion`, running `.saen/ask-guard.mjs`.'],
+  ['O4', F.SESSIONS, 'on', '2. Add the ask-guard hook entry to `.claude/settings.json`, under `hooks.PreToolUse`, running `.saen/ask-guard.mjs`.'],
   ['O5', F.SESSIONS, 'on', '3. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs its own copies, and they must include the session-role, stage and pair files.'],
   ['O6', F.SESSIONS, 'on', '4. `docs/epics/SESSION-ACTIVE.md` is never committed:'],
   ['O7', F.SESSIONS, 'on', '5. The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along and discussing. Whether an approval sent through Remote Control counts is not verified yet (untested), so do not rely on one: if the gate refuses it, type it again at the lead\'s terminal.'],
@@ -120,7 +120,7 @@ const PINS = [
   ['L4', F.SESSIONS, 'open', 'The claim passes only from that worktree, only while no `Worker:` is named, and never for the lead or a former lead.'],
   ['L5', F.SESSIONS, 'open', 'A held worker is never replaced: the worker or the lead releases it first.'],
   ['L6', F.SESSIONS, 'files', 'The only message the worker sends is the one line `escalate.mjs add` prints.'],
-  ['E1', F.SESSIONS, 'escalations', 'The worker never asks the owner: `AskUserQuestion` is refused in it.'],
+  ['E1', F.SESSIONS, 'escalations', 'The worker never asks the owner: its question to the owner is refused.'],
   ['E2', F.SESSIONS, 'escalations', 'node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text> ... escalation E<n> in docs/epics/<folder>/ESCALATIONS.md'],
   ['E3', F.SESSIONS, 'escalations', 'The second line is what `add` prints, and the one line the worker sends the lead.'],
   ['E4', F.SESSIONS, 'escalations', 'writes the answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n> --owner "<words>"` (the owner\'s own words) or `--lead "<text>"` (the lead\'s ruling);'],
@@ -146,8 +146,7 @@ const PINS = [
   ['W2', F.WORKFLOW, 'sessions', 'In `pair` mode the owner opens both (`docs/workflow/sessions.md`).'],
   ['W3', F.WORKFLOW, 'sessions', 'Building always happens in the coordinator session (in `pair` mode, the worker).'],
   ['W4', F.PLAN, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the lead asks each question and writes each record with `(session <the lead\'s id>)`; the worker never asks, and its log never counts as the owner\'s.'],
-  ['W5', F.BUILD, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the worker session runs every step of this file and starts the builders, mergers and reviewers; the lead starts none and runs no heavy check.'],
-  ['W6', F.BUILD, 'whole', 'and a question for the owner goes to the lead as an escalation.'],
+  ['W5', F.BUILD, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the worker session runs every step of this file and starts its agents; the lead starts none and runs no heavy check.'],
   ['W7', F.FINISH, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the worker runs these steps, from the final gate to the PR and the report, and the lead tells the owner.'],
   ['W8', F.FINISH, 'whole', 'After the report the worker releases its role (`node .saen/sessions.mjs release worker`) and is closed; the next epic gets a new worker session.'],
   // DW-3 and DW-4: the two skills
@@ -322,7 +321,7 @@ describe('sessions.md says what the code does (DW-1)', () => {
   })
 
   it('names no instruction that lets the worker ask the owner when it is urgent; the check fails on one', () => {
-    const pairTexts = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8', 'K1', 'K2', 'K3', 'K5', 'N1', 'O7'].map((id) => pin(id)[3])
+    const pairTexts = ['W1', 'W2', 'W3', 'W4', 'W5', 'W7', 'W8', 'K1', 'K2', 'K3', 'K5', 'N1', 'O7'].map((id) => pin(id)[3])
     expect(askLoopholeProblems([read(F.SESSIONS), ...pairTexts].join('\n'))).toEqual([])
     expect(askLoopholeProblems('The worker may ask the owner only when it is urgent.')).toHaveLength(1)
     expect(askLoopholeProblems('When a question is critical, the worker asks the owner.')).toHaveLength(1)
@@ -334,6 +333,10 @@ describe('sessions.md says what the code does (DW-1)', () => {
     expect(openingProblems(doc)).toEqual([])
     expect(openingProblems(doc.replace('begin the first batch', 'approve the plan'))).toHaveLength(1)
     expect(openingProblems(doc.replace('then read HANDOFF.md', 'ready to implement, then read HANDOFF.md'))).toHaveLength(1)
+  })
+
+  it('the page and the kit texts it touches keep the ask tool\'s name to /sl-epic-new alone (the 1.8.1 rule)', () => {
+    for (const file of [F.SESSIONS, F.WORKFLOW, F.PLAN, F.BUILD, F.FINISH, F.SETTINGS, F.HANDOFF, F.SYNC]) expect(read(file).includes('AskUserQuestion'), name(file)).toBe(false)
   })
 
   it('the stage and escalation lines it quotes are the scripts\' own', () => {
@@ -357,9 +360,10 @@ describe('the pointers and the settings row (DW-2)', () => {
     for (const where of ['roles', 'sessions']) expect(count(section(text, ...S[where]), 'docs/workflow/sessions.md'), where).toBeGreaterThanOrEqual(1)
   })
 
-  it('build.md grows by at most 6 lines', () => {
+  it('build.md grows by at most 6 lines and stays at 350 lines (the stage files\' cap in process-kit-workflow-split)', () => {
     const base = baseText(F.BUILD)
     if (base !== null) expect(lineCount(read(F.BUILD)) - lineCount(base)).toBeLessThanOrEqual(6)
+    expect(lineCount(read(F.BUILD))).toBeLessThanOrEqual(350)
     expect(read(F.BUILD)).toContain('`docs/workflow/sessions.md`')
   })
 

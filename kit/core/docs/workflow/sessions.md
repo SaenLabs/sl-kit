@@ -24,9 +24,9 @@ decision.
    them says so: a branch, or a work tree, cannot turn the split off. The guards need the `guard` layer; without it
    `node .saen/opt-in.mjs show` prints `sessions.mode: pair (not enforced: no guard layer)`. A bad value, an unknown key
    under `sessions` or no default ref is a refusal in the build guards, never `single`.
-2. Add the ask-guard hook entry to `.claude/settings.json`: `hooks.PreToolUse`, matcher `AskUserQuestion`, running
-   `.saen/ask-guard.mjs`. `node .saen/watchman.mjs hooks --print` prints it with the others. Without it the worker's
-   question is not refused; the watchman's hook check names the missing entry in `pair` mode only.
+2. Add the ask-guard hook entry to `.claude/settings.json`, under `hooks.PreToolUse`, running `.saen/ask-guard.mjs`.
+   `node .saen/watchman.mjs hooks --print` prints it with the others, and `docs/reference.md` shows it. Without it
+   the worker's question is not refused; the watchman's hook check names the missing entry in `pair` mode only.
 3. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs
    its own copies, and they must include the session-role, stage and pair files.
 4. `docs/epics/SESSION-ACTIVE.md` is never committed: `node .saen/sessions.mjs show` says when git tracks it or does not
@@ -87,8 +87,8 @@ prints.
 
 ## Escalations
 
-The worker never asks the owner: `AskUserQuestion` is refused in it. A question it cannot settle from the story files
-goes to the lead as an entry of `ESCALATIONS.md`:
+The worker never asks the owner: its question to the owner is refused. A question it cannot settle from the story
+files goes to the lead as an entry of `ESCALATIONS.md`:
 
 ```
 node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text> ...
