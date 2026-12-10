@@ -2424,7 +2424,7 @@ describe('contract C4 (DW-5)', () => {
     expect(printed).toHaveLength(63) // and 5 of 1.8.2 (story 108.1), 1 of 1.8.3 (109.1)
     // the contract also has a row for each 1.8 key that show does not print (story 106.5, DW-6)
     const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline', 'fullCheck.maxScale']
-    expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed.filter((key) => key !== 'sessions.mode')) // 1.8.3: its describe below pins it
+    expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed) // sessions.mode (1.8.3) has its row since story 109.7
     for (const key of NOT_PRINTED) expect(listed, key).toContain(key)
   })
 })

@@ -20,6 +20,8 @@ const DOCS = join(KIT, 'core', 'docs')
 const WORKFLOW = join(DOCS, 'WORKFLOW.md')
 const STAGE_DIR = join(DOCS, 'workflow')
 const STAGES = ['settings.md', 'plan.md', 'build.md', 'finish-and-release.md', 'bug-path.md']
+/** 1.8.3 (story 109.7): the pair's page, a file of `docs/workflow/` that is no stage file and has no index text. */
+const EXTRA_PAGES = new Set(['sessions.md'])
 const README = join(REPO, 'README.md')
 const REFERENCE_DOC = join(REPO, 'docs', 'reference.md')
 /** The story's start commit: the WORKFLOW.md the stage files were cut from. */
@@ -392,7 +394,7 @@ function citationProblems(texts, workflowFiles) {
   }
   for (const [path, text] of texts) {
     for (const m of text.matchAll(/docs\/workflow\/([A-Za-z0-9._-]+\.md)/g)) {
-      if (!workflowFiles.has(m[1])) problems.push(`${path}: names docs/workflow/${m[1]}, which does not exist`)
+      if (!workflowFiles.has(m[1]) && !(EXTRA_PAGES.has(m[1]) && existsSync(join(STAGE_DIR, m[1])))) problems.push(`${path}: names docs/workflow/${m[1]}, which does not exist`)
     }
   }
   return { problems, resolved }
@@ -404,7 +406,7 @@ function citationProblems(texts, workflowFiles) {
   const { describe, it, expect } = await import('vitest')
   // 1.8.0: `recipes/` (story 106.8) is the one folder `docs/workflow/` may hold, so it is not a stage file; any other
   // folder or file still counts, and the recipes themselves are checked by process-kit-recipes.test.mjs
-  const stageNames = () => readdirSync(STAGE_DIR, { withFileTypes: true }).filter((e) => e.isFile() || e.name !== 'recipes').map((e) => e.name)
+  const stageNames = () => readdirSync(STAGE_DIR, { withFileTypes: true }).filter((e) => !EXTRA_PAGES.has(e.name) && (e.isFile() || e.name !== 'recipes')).map((e) => e.name)
   /** The raw text of one sentence in a file, whatever its line breaks. */
   const rawOf = (text, sentence) => {
     const m = new RegExp(sentence.split(' ').map(escape).join('\\s+')).exec(text)

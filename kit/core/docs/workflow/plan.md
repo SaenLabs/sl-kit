@@ -173,3 +173,6 @@ approved` too.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.
+
+In `pair` mode (`docs/workflow/sessions.md`) the lead asks each question and writes each record with `(session <the
+lead's id>)`; the worker never asks, and its log never counts as the owner's.
