@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>How sl-kit works</title>
+<meta name="description" content="An interactive flowchart of how sl-kit runs a software epic with Claude Code, from idea to release.">
+<style>
+/* Layout: controls and the "now" panel on top; below, a scrollable flowchart with 5 swimlanes; loops return through a right-hand gutter. Light mode only. */
+:root{
+  color-scheme: light;
+  --paper:#f6f7f9; --card:#ffffff; --ink:#18202b; --muted:#5a6676; --line:#d9dee6;
+  --accent:#2747a8; --accent-soft:#e8edfb;
+  --hard:#b42318; --hard-soft:#fdecea;
+  --free:#16794a; --free-soft:#e6f4ec;
+  --you:#9a5b00; --you-soft:#fdf3e1;
+  --bug:#c2410c; --bug-soft:#fff1e8;
+  --loop:#c2410c;
+  --display:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --body:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--body);font-size:14.5px;line-height:1.45;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px));
+  padding-top:max(18px, env(safe-area-inset-top, 0px));padding-bottom:max(40px, env(safe-area-inset-bottom, 0px))}
+[hidden]{display:none!important}
+.wrap{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1,h2,h3{font-family:var(--display);margin:0;line-height:1.2;text-wrap:balance}
+h1{font-size:1.7rem;font-weight:600}
+p{margin:0}
+a{color:var(--accent)}
+code{font-family:var(--mono);font-size:.86em;background:#eef0f3;padding:0 4px;border-radius:4px}
+.lede{color:var(--muted);max-width:80ch}
+.toplinks{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.84rem}
+button{font:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.label{font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-right:2px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:6px}
+.seg button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:5px 11px;border-radius:999px;font-size:.86rem}
+.seg button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+.ctl{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ctl button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:5px 12px;border-radius:8px;font-size:.86rem}
+.ctl button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+.ctl select{font:inherit;font-size:.86rem;border:1px solid var(--line);border-radius:8px;padding:4px 8px;background:var(--card);color:var(--ink)}
+.top{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
+@media (max-width:900px){.top{grid-template-columns:1fr}}
+.now{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.now .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.8rem;color:var(--muted)}
+.now h2{font-size:1.1rem}
+.now p{font-size:.92rem}
+.choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.choices button{border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent);border-radius:8px;padding:5px 12px;font-size:.86rem;font-weight:500}
+.log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.82rem;min-width:0;display:flex;flex-direction:column;gap:6px}
+.log ol{margin:0;padding-left:22px;max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;font-variant-numeric:tabular-nums}
+.log li.loop{color:var(--loop)}
+.loops{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;font-size:.72rem;font-weight:500;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.k-hard{background:var(--hard-soft);color:var(--hard)}
+.k-free{background:var(--free-soft);color:var(--free)}
+.k-you{background:var(--you-soft);color:var(--you)}
+.k-model{background:var(--accent-soft);color:var(--accent)}
+.k-bug{background:var(--bug-soft);color:var(--bug)}
+.k-dec{background:#eef0f3;color:#3b4654}
+.k-work{background:#efe9fb;color:#5b34a8}
+.node.work{background:#f6f2fd;border-color:#cdbcf0}
+.k-opt{background:#ffffff;color:#3b4654;border:1px dashed #8f9aab}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:.8rem;color:var(--muted);align-items:center}
+
+.board{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:auto;height:min(72vh,860px)}
+.canvas{position:relative}
+svg.edges{position:absolute;left:0;top:0;overflow:visible}
+.edge{fill:none;stroke:#c3cad5;stroke-width:1.5}
+.edge.back{stroke:#efc3a7;stroke-dasharray:5 4}
+.edge.lit{stroke:var(--accent);stroke-width:2.2;stroke-dasharray:none}
+.edge.back.lit{stroke:var(--loop)}
+.elabel{font:500 10.5px var(--body);fill:#6b7684}
+.lanehead{position:absolute;top:0;height:34px;display:flex;align-items:center;padding:0 10px;font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);background:#fafbfc}
+.lanecol{position:absolute;top:34px;border-right:1px dashed #e3e7ed}
+.node{position:absolute;border:1px solid var(--line);border-radius:9px;background:var(--card);padding:5px 26px 5px 9px;display:flex;flex-direction:column;justify-content:center;gap:2px;cursor:pointer;transition:box-shadow .2s,border-color .2s,background .2s}
+.node h3{font:600 .8rem/1.2 var(--body)}
+.node .sub{font-size:.68rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node.l0{background:var(--you-soft);border-color:#efd9b0}
+.node.l3{background:var(--free-soft);border-color:#bfe0cc}
+.node.dec{border-style:dashed;border-color:#8f9aab}
+.node.dec::before{content:"◇";position:absolute;left:-7px;top:50%;transform:translateY(-50%);font-size:12px;color:#6b7684;background:var(--card);line-height:1}
+.node.hard{box-shadow:inset 3px 0 0 var(--hard)}
+.node.seen{border-color:#9db0e3}
+.node.active{border-color:var(--accent);box-shadow:0 0 0 3px rgba(39,71,168,.22)}
+.node.hard.active{box-shadow:inset 3px 0 0 var(--hard),0 0 0 3px rgba(39,71,168,.22)}
+.count{position:absolute;right:-8px;top:-8px;background:var(--loop);color:#fff;font:600 10px/1 var(--body);border-radius:999px;padding:3px 5px}
+.info{position:absolute;right:5px;top:5px;width:17px;height:17px;border-radius:50%;border:1px solid #9aa5b4;background:#fff;color:#4b5563;font:600 10.5px/15px var(--display);text-align:center;padding:0}
+.info:hover,.info:focus-visible{border-color:var(--accent);color:var(--accent)}
+.tip{position:absolute;z-index:20;width:300px;max-width:calc(100% - 16px);background:#ffffff;border:1px solid #c9d1dc;border-radius:10px;box-shadow:0 8px 24px rgba(24,32,43,.14);padding:10px 12px;font-size:.82rem;display:flex;flex-direction:column;gap:6px}
+.tip h4{margin:0;font:600 .9rem var(--display)}
+.tip .chips{display:flex;flex-wrap:wrap;gap:4px}
+.tip .src{color:var(--muted);font-size:.75rem}
+.tok{position:absolute;width:16px;height:16px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 5px rgba(39,71,168,.2);transform:translate(-50%,-50%);z-index:15;pointer-events:none}
+.tok.looping{background:var(--loop);box-shadow:0 0 0 5px rgba(194,65,12,.2)}
+.guard{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:.85rem}
+.guard .gk{color:var(--muted);font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;font-weight:600}
+.guard b{font-variant-numeric:tabular-nums}
+.verdict{padding:2px 10px;border-radius:999px;font-weight:600;font-size:.8rem}
+.v-safe{background:var(--free-soft);color:var(--free)}.v-compact{background:var(--you-soft);color:var(--you)}.v-block{background:var(--hard-soft);color:var(--hard)}.v-idle{background:#eef0f3;color:#3b4654}
+.log li.guard-line{color:var(--free)}
+.note{font-size:.8rem;color:var(--muted)}
+footer{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:6px;font-size:.85rem}
+footer ul{margin:0;padding-left:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px 18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header style="display:flex;flex-direction:column;gap:6px">
+    <h1>How sl-kit works</h1>
+    <p class="lede">sl-kit is a process kit for repos worked on with Claude Code. This page follows one epic from an idea to a release: where you decide, which model works at each step, and where a script stops an agent. The dot travels the real paths, loops included. Pick a scenario, or choose "You decide" and pick each outcome yourself. Every box has an <b>i</b> with the detail. It describes kit 1.8.3.</p>
+    <nav class="toplinks" aria-label="sl-kit links">
+      <a href="https://github.com/SaenLabs/sl-kit" target="_blank" rel="noopener">Repo</a>
+      <a href="https://github.com/SaenLabs/sl-kit#readme" target="_blank" rel="noopener">Install</a>
+      <a href="https://github.com/SaenLabs/sl-kit/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a>
+      <a href="https://github.com/SaenLabs/sl-kit/blob/main/kit/core/docs/WORKFLOW.md" target="_blank" rel="noopener">Workflow</a>
+      <a href="https://github.com/SaenLabs/sl-kit/issues" target="_blank" rel="noopener">Issues</a>
+    </nav>
+    <div class="legend">
+      <span class="chip k-you">You</span><span class="chip k-model">Model at work</span><span class="chip k-work" id="legWork" hidden>Worker session</span><span class="chip k-free">Script, no tokens</span><span class="chip k-hard">Hard stop</span><span class="chip k-dec">Decision ◇</span><span class="chip k-opt">Opt-in switch</span><span class="chip k-bug">Loop back</span>
+    </div>
+  </header>
+
+  <div class="row"><span class="label">Scenario</span><div class="seg" id="scen"></div></div>
+  <div class="row"><span class="label">Sessions</span><div class="seg" id="mode"><button type="button" data-m="single" aria-pressed="true">One session (default)</button><button type="button" data-m="pair" aria-pressed="false">Lead and worker</button></div><span class="note" id="modeNote"></span></div>
+  <div class="row" style="justify-content:space-between">
+    <div class="ctl">
+      <button id="play" class="primary" type="button">Play</button>
+      <button id="step" type="button">Next step</button>
+      <button id="restart" type="button">Restart</button>
+      <label class="ctl"><span class="label">Speed</span>
+        <select id="speed"><option value="1.6">Slow</option><option value="1" selected>Normal</option><option value="0.55">Fast</option></select></label>
+    </div>
+  </div>
+
+  <div class="top">
+    <div class="now" aria-live="polite">
+      <div class="meta" id="nowMeta"></div>
+      <h2 id="nowTitle"></h2>
+      <p id="nowText"></p>
+      <div class="choices" id="choices"></div>
+    </div>
+    <div class="log">
+      <div class="row" style="justify-content:space-between"><span class="label">Path so far</span><span class="loops" id="loopsSum"></span></div>
+      <ol id="log"></ol>
+    </div>
+  </div>
+
+  <div class="guard" aria-live="polite" title="The session guard hook (guard layer)">
+    <span class="gk">Session guard</span>
+    <span>Prompt <b id="gTurn">0</b></span>
+    <span>Handoff age <b id="gAge">0</b> min</span>
+    <span>Running now: <b id="gRun">nothing</b></span>
+    <span id="gVerdict" class="verdict v-idle">waiting</span>
+    <span class="note" id="gNote"></span>
+  </div>
+
+  <div class="board" id="board"><div class="canvas" id="canvas"><svg class="edges" id="svg"></svg></div></div>
+  <p class="note">You are asked at most three times before the build: the plan, the mockups when there are screens, and "Ready to implement?". With no screens it is one question. Steps marked "opt-in" run only where the repo turns that switch on in <code>.saen/process.json</code>. The guard hooks, and the check records by default, need the <code>guard</code> layer. Sources name the kit's docs and scripts as they sit in a repo after the sync.</p>
+
+  <footer>
+    <span class="label">Links</span>
+    <ul>
+      <li><a href="https://github.com/SaenLabs/sl-kit" target="_blank" rel="noopener">sl-kit on GitHub</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit#readme" target="_blank" rel="noopener">Install</a>: create <code>.saen/process.json</code>, check the release tarball, then run <code>saenlabs-kit sync</code> from it</li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/blob/main/docs/reference.md" target="_blank" rel="noopener">Full reference</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/blob/main/kit/core/docs/WORKFLOW.md" target="_blank" rel="noopener">The workflow (WORKFLOW.md)</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/issues" target="_blank" rel="noopener">Issues</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/security/advisories/new" target="_blank" rel="noopener">Report a security problem privately</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
+      <li><a href="https://github.com/SaenLabs/sl-kit/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
+      <li><a href="https://buymeacoffee.com/ravish049" target="_blank" rel="noopener">Buy me a coffee</a></li>
+    </ul>
+  </footer>
+</div>
+
+<script>
+const LANES=["You","Lead · main session, Opus medium","Agents","Checks · scripts, no tokens","GitHub and live"];
+const LW=212, NW=184, NH=48, RH=64, TOP=44, GUT=150;
+// n(id, lane, row, title, sub, info, opts). tags: "hard" = hard stop, "opt" = opt-in switch.
+const N={};
+function n(id,lane,row,t,sub,info,o){N[id]=Object.assign({id,lane,row,t,sub,info,tags:[],next:null,out:null},o||{});}
+
+// Plan
+n("idea",0,0,"Idea","You","You describe the goal and why now. The lead turns it into an epic. Nothing is built yet.",{next:"research"});
+n("research",2,1,"Research","Sonnet","Agents read the code, the docs and outside documentation, and return findings with paths and links. They draw no conclusions. The lead draws them and spot-checks one source per report. Findings are saved in the epic's _evidence folder.",{next:"brief",src:"docs/workflow/plan.md, Research before the plan"});
+n("brief",1,2,"Write the brief","lead","BRIEF.md, two pages at most: goal, users, scope, research conclusions, main choices, risks, open questions with a recommendation, story titles. It lists each new or changed screen and its states; when no user sees the work, a short spec takes their place. It is not shown alone: you see it with the stories and the batch plan.",{next:"plan",src:"docs/workflow/plan.md, The brief"});
+n("plan",1,3,"Epic folder","lead","README, STATUS and BATCHES from the templates. Each story names the brief items it covers.",{next:"stories",src:"docs/workflow/plan.md § 1"});
+n("stories",2,4,"Story files","Opus; short ones by the lead","One file per story: Goal, Done When (each provable by one command or check), Files (the only paths the worker may change), Model, Risk, and a break-it list for a risky story. Build model: Sonnet, or Opus for a risky story.",{next:"batchPlan",src:"docs/workflow/plan.md § 1; WORKFLOW.md, Which model runs each stage"});
+n("batchPlan",1,5,"Batch plan","BATCHES.md","Batches run in order; stories in one batch run side by side. No file in two stories of a batch; shared files have one owner per batch; dependencies point only to earlier batches. Also holds each story's model and the threat model line.",{next:"collision",src:"docs/workflow/plan.md § 1, rules 1 to 8"});
+n("collision",3,6,"Collision check","collision-check.mjs","Fails on a path in two stories of one batch, or a dependency that does not point backwards. Runs before the plan is shown.",{out:{"pass":"designQ","clash":"batchPlan"},tags:["hard"],src:"docs/workflow/plan.md § 1 rule 1"});
+n("designQ",1,7,"Sign-in, user data or money?","lead rules","A design attack runs only when a story's design touches sign-in, who can read or change user data, how saved data is stored or deleted, or money, and is new or changes.",{out:{"yes":"attack","no":"approve"},src:"WORKFLOW.md, The model follows the risk"});
+n("attack",2,8,"Design attack","Fable","One fresh agent attacks the design once, with the threat model and the break-it list. Its findings are written into the stories once.",{next:"approve",src:"WORKFLOW.md, The model follows the risk"});
+n("approve",0,9,"Approve the plan","You \u00b7 first answer","One answer covers the brief, the stories and the batch plan, shown as one page. It covers every batch, each story's model, the commits, the push and the PR. With no screens this is the only question: \"Approve the plan; ready to implement?\". After the last answer you are asked again only for a new cost or service, a step only you can do, weaker protection, or a cut to what the brief promised.",{out:{"yes, no screens":"gate","yes, has screens":"mockups","change it":"brief"},tags:["hard"],src:"docs/workflow/plan.md, Approvals"});
+n("mockups",2,10,"Mockups","Sonnet","Each new or changed screen in each state (empty, loading, error, success, no access) and the flow between them, drawn with the product's own theme and components.",{next:"uiOK",src:"docs/workflow/plan.md, UI and flow first"});
+n("uiOK",0,11,"Approve the mockups","You \u00b7 second answer","Asked only when a story has screens. No backend, API or data code is written before this.",{out:{"yes":"readyAsk","change it":"mockups"},tags:["hard"],src:"docs/workflow/plan.md, Approvals"});
+n("readyAsk",0,12,"Ready to implement?","You \u00b7 last answer","Always the last question. After it the kit finishes the epic, every batch, the PR and the report, and records its own rulings instead of asking.",{next:"gate",tags:["hard"],src:"docs/workflow/plan.md, Approvals"});
+n("gate",3,13,"Approvals in the log?","approvals.mjs","Each answer is written in the epic's README in your own words. It counts only when those words are found in a real message of yours in the session log. With the guard layer, a story branch, a builder's start and a code commit are refused until every answer the epic needs is found.",{out:{"found":"prepare","missing":"approve"},tags:["hard"],src:"docs/workflow/plan.md, Approvals; docs/reference.md, The approvals gate"});
+
+// Build
+n("prepare",1,14,"Worktree per story","lead","Each story gets a branch from the integration tip, its own git worktree and its own dev port. Builders start as the broker finds room, at most workers.max at once (4 by default).",{next:"frozenQ",src:"docs/workflow/build.md § 2, Prepare (step 1)"});
+n("frozenQ",1,15,"Frozen tests on?","optIn.frozenTests","Where the switch is on, the acceptance tests are written before the builder starts.",{out:{"yes":"tests","no":"build"},tags:["opt"],src:"docs/workflow/build.md, Frozen acceptance tests"});
+n("tests",2,16,"Acceptance tests first","Sonnet · test writer","A separate agent writes tests from each Done When, in the story's worktree. Each test must fail on the code as it is.",{next:"testsLock",tags:["opt"],src:"docs/workflow/build.md, Frozen acceptance tests"});
+n("testsLock",3,17,"Tests recorded by hash","frozen-tests.mjs","Each test file's SHA-256 is recorded in the story and merged into the integration branch. The builder never changes a frozen test; one it finds wrong is reported.",{next:"cover",tags:["opt"],src:"docs/workflow/build.md, Frozen acceptance tests"});
+n("cover",1,18,"Every Done When covered?","read without an agent","Each Done When item has a test that fails without it, or a line saying why none can. A gap goes back to the test writer once.",{out:{"yes":"build","gap":"tests"},tags:["opt"],src:"docs/workflow/build.md, Frozen acceptance tests"});
+n("build",2,19,"Build, side by side","Sonnet; Opus if risky","One builder per story, in its own worktree, on the story's model. It touches only its Files, its story file and companion files. It writes a test for every Done When and runs its own new or changed tests once, never the whole suite. It never changes a check to make it pass.",{next:"broker",src:"docs/workflow/build.md, Worker rules (step 3)"});
+n("broker",3,20,"Runs go via the broker","broker.mjs","Every test suite, build or browser run starts with broker.mjs run. It takes a CPU and memory lease and sizes its workers from it. With --record it also writes the check record a later gate reads: here own-tests, and live-call when the story names a live service.",{out:{"room now":"hooks","no room yet":"queue"},src:"docs/workflow/build.md § 2"});
+n("queue",3,21,"Wait in one queue","broker queue","Classes in order: release, final, builder, nightly; then arrival. A waiting run starts the moment room frees; nobody polls or sleeps. On Linux with user systemd, a lower class gives CPU and memory back while a higher class waits, never below its minimum and never stopped.",{next:"hooks",src:"docs/workflow/build.md § 2; .saen/broker.mjs"});
+n("hooks",3,22,"Commit hooks","local gate, agent lock","The pre-commit hook runs commands.verifyCommit (opt-in localGate). The agent lock (guard layer) refuses --no-verify, HUSKY=0, SKIP_*, merges, pushes to main, a push of a story branch, and edits to the files that judge the work.",{out:{"pass":"finish","fail":"build"},src:".saen/local-gate.mjs; RULES.md, commit rules 2, 5, 7"});
+n("finish",3,23,"Stop what it started","run-ledger.mjs","run-ledger.mjs finish --story stops every server, database or browser the story started. The story is not READY without \"0 left running\". Opt-in runLedger.",{next:"ready",tags:["opt"],src:"docs/workflow/build.md, Worker rules (step 3)"});
+n("ready",1,24,"READY check","story-ready.mjs, no agent","Every Done When has its evidence, the changed paths stay inside the story's Files, and one key test is read. With check records on, a story is refused without a passing own-tests record that covers its last commit. Not ready goes back to the same builder with the gap named. A Sonnet story that fails twice is rebuilt on Opus.",{out:{"ready":"batch","not ready":"build"},tags:["hard"],src:"docs/workflow/build.md, Merge (step 4)"});
+n("batch",3,25,"Merge, one light check","light-check record","Each READY story is merged into the epic branch. Then one light check for the whole batch: the sync check, a type check, the batch's new tests and the tests of the files it changed. The full suite only when a shared file changed. No reviewer. With check records on, the next story branch is refused until this has passed.",{out:{"green":"moreBatches","red":"build"},tags:["hard"],src:"docs/workflow/build.md, Batch gate (step 5)"});
+n("moreBatches",1,26,"More batches?","lead","The lead writes STATUS.md and the journal, then starts the next batch from the merged result.",{out:{"next batch":"prepare","all done":"finalChecks"},src:"docs/workflow/build.md, Clean up (step 6)"});
+
+// Finish
+n("finalChecks",3,27,"Fail-before and full run","once, final commit","Two runs, once per epic. The fail-before run puts the epic's new tests on the old code: each must fail there, or it proves nothing. The full run is the whole suite from a clean build. Its time limit follows the machine's load, and a file the limit cut is never a pass.",{out:{"green":"reviews","red":"fixes"},tags:["hard"],src:"docs/workflow/finish-and-release.md, Final gate"});
+n("reviews",2,28,"Walk and reviews","Sonnet walk \u00b7 Fable and Opus","Once per epic, on the same frozen commit, beside the full run. A walk of every touched screen, desktop and phone. A security review on Fable only where sign-in, user data or money changed, or something is published. The final review follows the PR's tier: on tier A, Fable reads the risky files and Opus the rest, then a second pass tries to disprove each finding.",{next:"findings",src:"docs/workflow/finish-and-release.md, Final gate"});
+n("findings",1,29,"Findings to fix?","lead rules","A finding stands only with an input, a path and a result. A Low goes to a follow-up story. A High or Medium is fixed, or you accept it in writing.",{out:{"fix":"fixes","none":"retro"},src:"docs/workflow/finish-and-release.md, After a final-gate finding"});
+n("fixes",2,30,"Fixes, built once","story's model; Opus for Sonnet","The finding is stated as a rule and fixed everywhere it applies, with a test that fails before and passes after. A Sonnet story with a High or Medium is fixed on Opus.",{next:"recheck",src:"docs/workflow/finish-and-release.md, After a final-gate finding"});
+n("recheck",3,31,"Re-run what was touched","rerun.mjs","Runs what failed and what the fixes touch. The full suite only when a fix touches a shared file. Nothing is reviewed or walked again.",{out:{"green":"retro","red":"attempts"},src:"docs/workflow/finish-and-release.md, After a final-gate finding"});
+n("attempts",1,32,"Two fix attempts used?","stronger model, new approach","After two failed fixes the model is escalated, then a different approach is tried. It goes to you only if it still blocks the epic. A test is never skipped or weakened.",{out:{"try again":"fixes","still blocked":"owner2"},src:"docs/workflow/finish-and-release.md, After a final-gate finding"});
+n("owner2",0,33,"A failure still blocks","You","You choose: change the plan, try a different fix, or accept it in writing.",{out:{"change the plan":"plan","different fix":"fixes","accept in writing":"retro"},tags:["hard"],src:"docs/workflow/plan.md, The approval gate"});
+n("retro",1,34,"Retro","RETRO.md","One row per repeat problem, each turned into the strongest fix: a new check, a skill, a template or workflow change, or a product rule. Plus the cost per stage. The rows go in the report and the PR, and you approve them after; they do not hold up the PR.",{next:"prGate",src:"docs/workflow/finish-and-release.md, The retro"});
+n("prGate",3,35,"Records cover the PR?","check-gate.mjs","With check records on, opening the PR is refused until there is a fail-before record, a passed full run that covers the final commit, and a re-run of every file a time limit cut.",{out:{"all there":"push","missing":"finalChecks"},tags:["hard"],src:"docs/workflow/finish-and-release.md, Final gate"});
+n("push",4,36,"Push, one PR, CI","GitHub","The lead pushes the epic branch and opens one PR to main. Hooks and CI run as usual; a failing check is fixed, never bypassed. Opt-in judgeFromMain loads the checks from main, so a PR cannot change its own judge.",{out:{"green":"checksRan","red":"fixes"},tags:["hard"],src:"docs/workflow/finish-and-release.md, The PR; RULES.md, commit rule 6"});
+n("checksRan",3,37,"Every expected check ran?","checks-ran.mjs","Reads GitHub for each check in ci.expectedChecks on the head commit. Missing, pending, cancelled or skipped counts as not passed. Opt-in checksRan.",{out:{"all ran and passed":"report","missing or cancelled":"push"},tags:["hard","opt"],src:"docs/reference.md, Switches"});
+n("report",1,38,"Report to you","lead","What was built, the evidence, each finding and what was done, the parked list, how many stories escalated to Opus, what could not be verified, and what to try first.",{next:"merge",src:"docs/workflow/finish-and-release.md, The report"});
+n("merge",0,39,"Try it, merge to main","You","You try it, approve or refuse the retro rows, and merge. Only you merge to main; the command guard refuses an agent's merge.",{next:"releaseQ",tags:["hard"],src:"docs/workflow/finish-and-release.md, The report; RULES.md, commit rule 7"});
+
+// Release
+n("releaseQ",0,40,"Release now?","You","Release now, or merge more epics first. A repo that ships every merge treats each epic's final gate as its release.",{out:{"release":"fullRun","next epic":"idea"},src:"docs/workflow/finish-and-release.md § 4"});
+n("fullRun",3,41,"Check what changed since","class release","The final gate's full run is the release run when that same commit ships. Otherwise only what changed since is run again, and the full suite only when a shared file changed. Risky code also gets mutation and property tests where the repo has the tools.",{out:{"green":"ship","red":"triage"},tags:["hard"],src:"docs/workflow/finish-and-release.md § 4"});
+n("triage",1,42,"Fix now or register?","lead","Each failure line is checked against known-failures.json. A failure not fixed the same day gets an entry with the failure line, the ruling and the story that fixes it.",{out:{"fix":"fixRel","ask to accept":"acceptQ"},src:"docs/workflow/finish-and-release.md, A red full run, known failures"});
+n("acceptQ",0,43,"Accept with a story","You","Only you rule an entry accepted, with its story. The full run passes only when every failure is on the register.",{next:"ship",tags:["hard"],src:"docs/workflow/finish-and-release.md, A red full run, known failures"});
+n("fixRel",2,44,"Fix with a regression test","story's model","The bug-fix loop on the release commit.",{next:"rerun",src:"RULES.md, Bug Fix Loop"});
+n("rerun",3,45,"Re-run what failed","rerun.mjs","Runs the checks that failed and the checks the fix touches. The full suite only when the fix touches a shared file.",{out:{"green":"ship","red":"fixRel"},src:"docs/workflow/finish-and-release.md § 4"});
+n("ship",0,46,"Ship it","You","Publish the version or deploy.",{next:"live",tags:["hard"],src:"docs/workflow/finish-and-release.md § 4"});
+n("live",4,47,"Live","published or deployed","The release is out.",{next:"releaseReport"});
+n("releaseReport",1,48,"Release report","release-report.mjs","Tokens per stage and model, the main session included; how often each loop ran; run times and CI minutes; open known failures and floor exceptions; proposed changes.",{next:"reportReview",src:"docs/workflow/finish-and-release.md, The release report"});
+n("reportReview",0,49,"Approve proposed changes","You","You approve or refuse each row. Approved rows become stories in the next epic.",{next:"watch",src:"docs/workflow/finish-and-release.md, The release report"});
+n("watch",3,50,"After live","nightly.mjs · users","Opt-in nightly: verifyPr on the default branch once a night, in its window, only while the load is low. A red nightly run gets a story or a register entry the next day.",{out:{"quiet":"idea","nightly red":"reproduce","user reports a bug":"reproduce"},src:"docs/workflow/finish-and-release.md § 4"});
+
+// Bug path
+n("reproduce",1,51,"Reproduce the bug","lead","Reproduce it and state the root cause before any code.",{next:"laneQ",src:"RULES.md, Bug Fix Loop"});
+n("laneQ",1,52,"Fits the fix lane?","lead rules","Fix lane switched on, not risky (unclear counts as risky), at most five files. Otherwise a bug-fix story.",{out:{"fits":"fixNote","story":"bugStory"},tags:["opt"],src:"docs/workflow/bug-path.md"});
+n("fixNote",1,53,"Fix note first","docs/fixes","One page before any code: the goal, the root cause, the failing test and the files.",{next:"fixBuild",tags:["opt"],src:"docs/workflow/bug-path.md, The fix lane"});
+n("bugStory",0,53,"Bug-fix story","no brief","A story from the template, in the open epic or a new one-story epic with a one-batch plan. You give one answer, on the plan.",{next:"approve",src:"docs/workflow/bug-path.md"});
+n("fixBuild",2,54,"Fix on a fix branch","Sonnet","On a fix/ branch, the bug-fix loop: reproduce, root cause, fix, reproduce again, regression test, search nearby.",{next:"laneCheck",tags:["opt"],src:"docs/workflow/bug-path.md, The fix lane"});
+n("laneCheck",3,55,"Fix-lane check","fix-lane-check.mjs","On the final commit: at most five files and no risky paths. Anything but a pass means stop and write a story.",{out:{"ok":"laneVerify","too big or risky":"bugStory"},tags:["hard","opt"],src:"docs/workflow/bug-path.md, The fix lane"});
+n("laneVerify",3,56,"Full check once","commands.verifyPr","The repo's whole PR chain, once, on that commit.",{next:"laneReview",tags:["opt"],src:"docs/workflow/bug-path.md, The fix lane"});
+n("laneReview",2,57,"One fresh review","Opus","Reviews the whole diff once, re-runs the lane check from the merge base, judges the risk; changed screens are walked. Findings are fixed once and only the checks run again.",{next:"laneMerge",tags:["opt"],src:"docs/workflow/bug-path.md, The fix lane"});
+n("laneMerge",0,58,"You merge the fix","You","No separate approval for the fix; only you merge.",{next:"releaseQ",tags:["hard"],src:"docs/workflow/bug-path.md, The fix lane"});
+
+const SCEN={
+  smooth:{label:"New feature, smooth",start:"idea",o:{collision:["pass"],designQ:["no"],approve:["yes, has screens"],uiOK:["yes"],frozenQ:["yes"],cover:["yes"],broker:["room now"],hooks:["pass"],ready:["ready"],batch:["green"],moreBatches:["all done"],finalChecks:["green"],gate:["found"],prGate:["all there"],findings:["fix"],recheck:["green"],push:["green"],checksRan:["all ran and passed"],releaseQ:["release"],fullRun:["green"],watch:["quiet"]}},
+  loops:{label:"New feature with loops",start:"idea",o:{collision:["clash","pass"],designQ:["yes"],approve:["change it","yes, has screens"],uiOK:["change it","yes"],frozenQ:["yes"],cover:["gap","yes"],broker:["no room yet","room now"],hooks:["fail","pass"],ready:["not ready","ready"],batch:["red","green"],moreBatches:["next batch","all done"],finalChecks:["green"],gate:["found"],prGate:["all there"],findings:["fix"],recheck:["red","red","green"],attempts:["try again","still blocked"],owner2:["different fix"],push:["green"],checksRan:["missing or cancelled","all ran and passed"],releaseQ:["release"],fullRun:["red"],triage:["fix"],rerun:["red","green"],watch:["quiet"]}},
+  prodSmall:{label:"Production bug, fix lane",start:"watch",o:{watch:["user reports a bug","quiet"],laneQ:["fits"],laneCheck:["ok"],releaseQ:["release"],fullRun:["green"]}},
+  prodRisky:{label:"Production bug, risky fix",start:"watch",o:{watch:["user reports a bug","quiet"],laneQ:["story"],approve:["yes, no screens"],frozenQ:["yes"],cover:["yes"],broker:["room now"],hooks:["pass"],ready:["ready"],batch:["green"],moreBatches:["all done"],finalChecks:["green"],gate:["found"],prGate:["all there"],findings:["fix"],recheck:["green"],push:["green"],checksRan:["all ran and passed"],releaseQ:["release"],fullRun:["green"]}},
+  nightly:{label:"Nightly run finds a bug",start:"watch",o:{watch:["nightly red","quiet"],laneQ:["fits"],laneCheck:["too big or risky"],approve:["yes, no screens"],frozenQ:["no"],broker:["room now"],hooks:["pass"],ready:["ready"],batch:["green"],moreBatches:["all done"],finalChecks:["green"],gate:["found"],prGate:["all there"],findings:["none"],push:["green"],checksRan:["all ran and passed"],releaseQ:["release"],fullRun:["red"],triage:["ask to accept"]}},
+  you:{label:"You decide",start:"idea",o:null}
+};
+
+// Lead and worker (sessions.mode "pair"): the worker session runs every lead step from the first worktree to the report.
+const WORK=new Set(["prepare","frozenQ","cover","ready","moreBatches","attempts","retro","report"]);
+const MODE_NOTE={single:"One main session plans, starts every agent and reports to you.",
+  pair:"You talk only to the lead: it plans, asks and rules. A second session, the worker, starts every build, merge, check, review and fix agent. It writes questions to a file for the lead and never asks you."};
+let mode="single";
+const isWork=x=>mode==="pair"&&WORK.has(x.id);
+const $=id=>document.getElementById(id);
+const canvas=$("canvas"), svg=$("svg"), board=$("board");
+const W=LANES.length*LW+GUT, maxRow=Math.max(...Object.values(N).map(x=>x.row)), H=TOP+(maxRow+1)*RH+20;
+canvas.style.width=W+"px"; canvas.style.height=H+"px"; svg.setAttribute("width",W); svg.setAttribute("height",H);
+const pos=id=>{const x=N[id];return {x:10+x.lane*LW+(LW-NW)/2-6, y:TOP+x.row*RH}};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+
+function chips(x){const o=[];
+  if(x.lane===0)o.push(["You","k-you"]); else if(x.lane===3)o.push([x.sub||"script","k-free"]); else if(x.sub)o.push([x.sub,"k-model"]);
+  if(x.lane===1&&mode==="pair")o.push(isWork(x)?["Worker session","k-work"]:["Lead session","k-dec"]);
+  if(x.out)o.push(["Decision","k-dec"]); if(x.tags.includes("hard"))o.push(["Hard stop","k-hard"]); if(x.tags.includes("opt"))o.push(["Opt-in","k-opt"]);
+  return o;}
+
+// draw lanes
+LANES.forEach((l,i)=>{const h=document.createElement("div");h.className="lanehead";h.style.left=(i*LW)+"px";h.style.width=LW+"px";h.textContent=l;canvas.appendChild(h);
+  const c=document.createElement("div");c.className="lanecol";c.style.left=(i*LW)+"px";c.style.width=LW+"px";c.style.height=(H-34)+"px";canvas.appendChild(c);});
+{const h=document.createElement("div");h.className="lanehead";h.style.left=(LANES.length*LW)+"px";h.style.width=GUT+"px";h.textContent="Loops back";canvas.appendChild(h);}
+
+// edges
+const E={}; let backIdx=0;
+const labIdx={};
+function addEdge(a,b,label){
+  const li=label?(labIdx[a]=(labIdx[a]||0)+1)-1:0;
+  const A=pos(a),B=pos(b); let d, back=false;
+  if(N[b].row>N[a].row){
+    const sx=A.x+NW/2, sy=A.y+NH, tx=B.x+NW/2, ty=B.y;
+    if(Math.abs(sx-tx)<2) d=`M ${sx} ${sy} V ${ty}`;
+    else { const my=sy+(RH-NH)/2; d=`M ${sx} ${sy} V ${my} H ${tx} V ${ty}`; }
+  } else {
+    back=true; const gx=LANES.length*LW+14+(backIdx++%9)*14;
+    const sx=A.x+NW, sy=A.y+NH/2+(label?4:0), tx=B.x+NW, ty=B.y+NH/2-6;
+    d=`M ${sx} ${sy} H ${gx} V ${ty} H ${tx}`;
+  }
+  const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d",d);p.setAttribute("class","edge"+(back?" back":""));p.setAttribute("marker-end","url(#ar)");svg.appendChild(p);
+  if(label){const t=document.createElementNS("http://www.w3.org/2000/svg","text");t.setAttribute("class","elabel");
+    if(back){t.setAttribute("x",A.x+NW+4);t.setAttribute("y",A.y+NH/2-2-li*11);} else {t.setAttribute("x",A.x+NW/2+5);t.setAttribute("y",A.y+NH+11+li*11);}
+    t.textContent=label;svg.appendChild(t);}
+  E[a+">"+b]={p,back};
+}
+svg.innerHTML=`<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9aa5b4"/></marker></defs>`;
+Object.values(N).forEach(x=>{ if(x.next) addEdge(x.id,x.next,""); if(x.out) Object.entries(x.out).forEach(([lab,to])=>addEdge(x.id,to,lab)); });
+
+// nodes
+Object.values(N).forEach(x=>{const P=pos(x.id);const el=document.createElement("div");
+  el.className="node l"+x.lane+(x.out?" dec":"")+(x.tags.includes("hard")?" hard":"");el.id="n_"+x.id;
+  el.style.left=P.x+"px";el.style.top=P.y+"px";el.style.width=NW+"px";el.style.height=NH+"px";
+  el.innerHTML=`<h3>${esc(x.t)}</h3><div class="sub">${esc(x.sub||"")}</div><button class="info" type="button" aria-label="About ${esc(x.t)}">i</button><span class="count" hidden></span>`;
+  el.addEventListener("click",e=>{ if(e.target.classList.contains("info"))return; showNow(x.id,true); });
+  const ib=el.querySelector(".info");
+  ib.addEventListener("mouseenter",()=>showTip(x.id)); ib.addEventListener("mouseleave",hideTipSoon);
+  ib.addEventListener("focus",()=>showTip(x.id)); ib.addEventListener("blur",hideTipSoon);
+  ib.addEventListener("click",e=>{e.stopPropagation(); tipFor===x.id?hideTip():showTip(x.id);});
+  canvas.appendChild(el);});
+
+// tooltip
+const tip=document.createElement("div");tip.className="tip";tip.hidden=true;tip.setAttribute("role","tooltip");canvas.appendChild(tip);
+let tipFor=null, tipTimer=null;
+function tipHTML(x){return `<h4>${esc(x.t)}</h4><div class="chips">${chips(x).map(([t,k])=>`<span class="chip ${k}">${esc(t)}</span>`).join("")}</div><div>${esc(x.info)}</div>`+
+  (x.out?`<div><b>Outcomes:</b> ${Object.entries(x.out).map(([l,t])=>esc(l)+" → "+esc(N[t].t)).join("; ")}</div>`:`<div><b>Next:</b> ${esc(N[x.next]?N[x.next].t:"")}</div>`)+
+  (x.src?`<div class="src">Source: ${esc(x.src)}</div>`:"");}
+function showTip(id){clearTimeout(tipTimer);const x=N[id],P=pos(id);tip.innerHTML=tipHTML(x);tip.hidden=false;tipFor=id;
+  let left=P.x+NW+8; if(left+300>W) left=P.x-308; if(left<4) left=4; tip.style.left=left+"px"; tip.style.top=Math.max(38,P.y-6)+"px";}
+function hideTip(){tip.hidden=true;tipFor=null}
+function hideTipSoon(){tipTimer=setTimeout(hideTip,250)}
+tip.addEventListener("mouseenter",()=>clearTimeout(tipTimer)); tip.addEventListener("mouseleave",hideTipSoon);
+
+// token
+const tok=document.createElement("div");tok.className="tok";canvas.appendChild(tok);
+
+const st={scen:"smooth",cur:null,visits:{},dec:{},playing:false,busy:false,steps:0,loops:0,waiting:false,started:false};
+function speed(){return parseFloat($("speed").value)}
+function setTok(id){const P=pos(id);tok.style.left=(P.x+NW/2)+"px";tok.style.top=(P.y+NH/2)+"px";}
+function follow(id){const P=pos(id);const bw=board.clientWidth,bh=board.clientHeight;
+  const tx=Math.max(0,P.x+NW/2-bw/2), ty=Math.max(0,P.y-bh/3);
+  board.scrollTo({left:tx,top:ty,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});}
+
+function showNow(id,preview){
+  const x=N[id];
+  $("nowMeta").innerHTML=`<span>${esc(LANES[x.lane])}</span>`+chips(x).map(([t,k])=>`<span class="chip ${k}">${esc(t)}</span>`).join("")+(preview?`<span>· preview, the dot has not moved</span>`:"");
+  $("nowTitle").textContent=x.t; $("nowText").textContent=x.info; if(!preview||!st.waiting) $("choices").innerHTML="";
+}
+function mark(id){
+  document.querySelectorAll(".node.active").forEach(e=>e.classList.remove("active"));
+  const el=$("n_"+id); el.classList.add("active","seen");
+  st.visits[id]=(st.visits[id]||0)+1; const c=el.querySelector(".count");
+  if(st.visits[id]>1){c.hidden=false;c.textContent="×"+st.visits[id];}
+}
+function logLine(text,loop){const li=document.createElement("li");li.textContent=text;if(loop)li.className="loop";$("log").appendChild(li);$("log").scrollTop=$("log").scrollHeight;
+  $("loopsSum").innerHTML=`<span class="chip k-model">${st.steps} steps</span><span class="chip k-bug">${st.loops} loops back</span>`;}
+
+function animateEdge(a,b){return new Promise(res=>{
+  const e=E[a+">"+b]; if(!e){res();return}
+  e.p.classList.add("lit"); tok.classList.toggle("looping",e.back);
+  const L=e.p.getTotalLength(), dur=(e.back?1100:650)*speed(), t0=performance.now();
+  const reduce=matchMedia("(prefers-reduced-motion:reduce)").matches;
+  if(reduce){const pt=e.p.getPointAtLength(L);tok.style.left=pt.x+"px";tok.style.top=pt.y+"px";res();return}
+  function f(now){const k=Math.min(1,(now-t0)/dur);const pt=e.p.getPointAtLength(L*k);tok.style.left=pt.x+"px";tok.style.top=pt.y+"px";
+    if(k<1)requestAnimationFrame(f);else res();}
+  requestAnimationFrame(f);
+});}
+
+function pickOutcome(id){
+  const sc=SCEN[st.scen].o; if(!sc) return null;
+  const arr=sc[id]; const k=st.dec[id]||0; st.dec[id]=k+1;
+  if(!arr) return Object.keys(N[id].out)[0];
+  return arr[Math.min(k,arr.length-1)];
+}
+
+// Session guard, simulated (guard layer). Clear points: after the plan approval, after each batch merge,
+// after the release run's fixes are checked, after a release report (WORKFLOW.md, Sessions).
+const CP={"gate>prepare":"the plan was approved","batch>moreBatches":"a batch was merged","rerun>ship":"the release run's fixes were checked","reportReview>watch":"the release report was approved"};
+const LONG=new Set(["broker","queue","finalChecks","fullRun","rerun","recheck","batch","laneVerify","push"]);
+const G={age:0,turn:0,quiet:0};
+const GUARD_NOTE="Simulated. Every fifth prompt it reminds when the handoff is over 30 minutes old. It holds a stop once, asking for /sl-sync-it, when the handoff is stale and files changed. It says \"safe to clear\" only at a clear point with nothing running. While work runs and you have heard nothing for 10 minutes, it asks the lead for a one-line status.";
+function running(id){const x=N[id]; if(x.lane===2) return "agent: "+x.t; if(LONG.has(id)) return "run: "+x.t; return "";}
+function verdict(cls,text,note){const v=$("gVerdict");v.className="verdict "+cls;v.textContent=text;if(note)$("gNote").textContent=note;}
+function guardStep(from,to){
+  G.turn++; G.age+=4; G.quiet+=4; const key=from+">"+to; const run=running(to);
+  if(N[to].lane===0) G.quiet=0;
+  $("gTurn").textContent=G.turn; $("gRun").textContent=run||"nothing";
+  if(CP[key]){ G.age=0; $("gAge").textContent=0;
+    verdict("v-safe","Safe to clear","Clear point: "+CP[key]+". /sl-sync-it wrote HANDOFF.md and nothing is running. Run /clear; the new session starts from HANDOFF.md, STATUS.md and BATCHES.md.");
+    guardLog("Session guard: clear point ("+CP[key]+"), safe to clear"); return; }
+  if(G.age>30){ verdict("v-block","Refresh handoff","The handoff is "+G.age+" minutes old and files changed: the stop is held once until /sl-sync-it refreshes it.");
+    guardLog("Session guard: handoff "+G.age+" min old, stop held once, handoff refreshed"); G.age=0; $("gAge").textContent=0; return; }
+  $("gAge").textContent=G.age;
+  if(run && G.quiet>10){ verdict("v-compact","Post a status","Work still runs and your last update is over 10 minutes old: the lead posts one line, what runs and what is next.");
+    guardLog("Session guard: status ping, lead posts what runs and what is next"); G.quiet=0; return; }
+  if(G.turn%5===0){ verdict(run?"v-compact":"v-idle",run?"Compact instead":"Not a clear point", run?("Reminder: "+run+" is still going, so do not clear; compact if the session fills up."):"Reminder: not a clear point yet; keep going.");
+    guardLog("Session guard reminder: "+(run?"compact instead ("+run+")":"not a clear point")); return; }
+  verdict(run?"v-compact":"v-idle",run?"Compact instead":"Not a clear point",null);
+}
+function guardLog(t){const li=document.createElement("li");li.textContent=t;li.className="guard-line";$("log").appendChild(li);$("log").scrollTop=$("log").scrollHeight;}
+function guardReset(){G.age=0;G.turn=0;G.quiet=0;$("gTurn").textContent=0;$("gAge").textContent=0;$("gRun").textContent="nothing";verdict("v-idle","waiting",GUARD_NOTE);}
+async function moveTo(to,label){
+  const from=st.cur; const e=E[from+">"+to];
+  st.busy=true; await animateEdge(from,to); st.busy=false;
+  st.cur=to; st.steps++; if(e&&e.back) st.loops++;
+  mark(to); showNow(to); follow(to);
+  logLine((label?`${N[from].t} → ${label}: `:"")+N[to].t, e&&e.back);
+  guardStep(from,to);
+  if(st.scen!=="you" && st.started && to===SCEN[st.scen].start && st.steps>1){ finish(); }
+}
+function finish(){stop();$("choices").innerHTML="";$("nowText").textContent=N[st.cur].info+"  This scenario is complete: press Restart or pick another.";st.done=true;}
+
+async function advance(){
+  if(st.busy||st.done) return;
+  const x=N[st.cur];
+  if(x.out){
+    if(st.scen==="you"){ askChoice(x); return; }
+    const lab=pickOutcome(x.id); await moveTo(x.out[lab],lab);
+  } else if(x.next){ await moveTo(x.next,""); }
+}
+function askChoice(x){
+  st.waiting=true; stopTimerOnly();
+  $("choices").innerHTML=Object.keys(x.out).map(l=>`<button type="button" data-l="${esc(l)}">${esc(l)} → ${esc(N[x.out[l]].t)}</button>`).join("");
+  $("choices").querySelectorAll("button").forEach(b=>b.addEventListener("click",async()=>{
+    st.waiting=false; $("choices").innerHTML=""; await moveTo(x.out[b.dataset.l],b.dataset.l); if(st.playing) loop(); }));
+}
+let timer=null;
+function stopTimerOnly(){clearTimeout(timer);timer=null}
+async function loop(){ if(!st.playing||st.done) return; await advance(); if(st.waiting||st.done) return; timer=setTimeout(loop,950*speed()); }
+function play(){ if(st.done) restart(); st.playing=true; $("play").textContent="Pause"; loop(); }
+function stop(){ st.playing=false; stopTimerOnly(); $("play").textContent="Play"; }
+function restart(){
+  stop(); st.cur=SCEN[st.scen].start; st.visits={}; st.dec={}; st.steps=0; st.loops=0; st.done=false; st.waiting=false; st.started=true;
+  document.querySelectorAll(".node").forEach(e=>{e.classList.remove("active","seen");e.querySelector(".count").hidden=true});
+  Object.values(E).forEach(e=>e.p.classList.remove("lit")); tok.classList.remove("looping");
+  $("log").innerHTML=""; guardReset(); setTok(st.cur); mark(st.cur); showNow(st.cur); follow(st.cur);
+  logLine("Start: "+N[st.cur].t,false); $("choices").innerHTML="";
+  if(st.scen==="you" && N[st.cur].out) askChoice(N[st.cur]);
+}
+$("scen").innerHTML=Object.entries(SCEN).map(([k,s])=>`<button type="button" data-s="${k}" aria-pressed="${k===st.scen}">${esc(s.label)}</button>`).join("");
+$("scen").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{st.scen=b.dataset.s;$("scen").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));restart();}));
+function setMode(m){mode=m;$("mode").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.m===m));
+  $("modeNote").textContent=MODE_NOTE[m];$("legWork").hidden=m!=="pair";hideTip();
+  Object.values(N).forEach(x=>$("n_"+x.id).classList.toggle("work",isWork(x)));
+  LANES[1]=m==="pair"?"Lead session · worker session":"Lead · main session, Opus medium";canvas.querySelectorAll(".lanehead")[1].textContent=LANES[1];
+  if(st.cur&&!st.waiting)showNow(st.cur);}
+$("mode").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>setMode(b.dataset.m)));
+$("play").addEventListener("click",()=>st.playing?stop():play());
+$("step").addEventListener("click",async()=>{stop(); if(st.done) return; await advance();});
+$("restart").addEventListener("click",restart);
+document.addEventListener("keydown",e=>{if(e.key==="Escape")hideTip();});
+restart(); setMode("single");
+</script>
+</body>
+</html>
