@@ -63,6 +63,8 @@
  *                     any other source.
  *   Any other event, or a payload it cannot read: nothing, exit 0.
  * PAIR MODE (kit 1.8.3), with session-roles.mjs beside it: its promptLine on a first prompt, startLine on a start.
+ * With session-pair.mjs: its leadLines last on each prompt of the lead, and the worker's Stop and reminder judge its
+ * workerHandoff, not the pointer's.
  *
  * THE WATCHMAN LINES (kit 1.8.0, story 106.18; R20, R23). On every UserPromptSubmit, from the state folder (`.saen-kit`
  * in the home folder of the user record, or SAEN_STATE_DIR when it is a full path):
@@ -187,6 +189,7 @@ const SAEN = fileURLToPath(new URL('.', import.meta.url))
 const ROOT = resolve(SAEN, '..')
 let SLOT = null // session-handoff.mjs, once loaded (THE HANDOFF SLOT)
 let PAIR = null // session-roles.mjs (PAIR MODE)
+let DUO = null // session-pair.mjs (PAIR MODE)
 let FIRST = null
 
 // ── reading files: lstat first, plain files only, capped ──
@@ -251,8 +254,10 @@ const hasEpics = () => {
 /** The first template placeholder the handoff's text still holds, or null. */
 const placeholder = (text) => PLACEHOLDERS.find((p) => text.includes(p)) ?? null
 
-/** { rel, path, mtimeMs } of the handoff, or { problem }. */
-function findHandoff() {
+/** { rel, path, mtimeMs } of the handoff (for a hook payload of the worker, its epic's), or { problem }. */
+function findHandoff(payload = null) {
+  const own = payload === null ? null : (DUO?.workerHandoff(ROOT, payload) ?? null)
+  if (own !== null) return own
   const pointer = readCapped(join(ROOT, POINTER), MAX_POINTER)
   const named = pointer?.text.match(/^Handoff:[ \t]*`?([^\s`]+)`?[ \t]*\r?$/m)?.[1]
   if (named !== undefined) {
@@ -377,7 +382,8 @@ function changedSince(since, here = null) {
 async function promptSubmit(payload) {
   const said = reminder(payload)
   const lines = await watchmanLines()
-  const out = [FIRST, said.out, ...lines].filter(Boolean).join('\n')
+  const pair = (await DUO?.leadLines(ROOT, payload)) ?? []
+  const out = [FIRST, said.out, ...lines, ...pair].filter(Boolean).join('\n')
   return out === '' ? { code: 0 } : { code: 0, out }
 }
 
@@ -385,7 +391,8 @@ function reminder(payload) {
   const count = bumpTurn(payload.session_id)
   if (count === 1) FIRST = PAIR?.promptLine(ROOT, payload) ?? null
   if (count === null || count % EVERY_TURNS !== 0) return { code: 0 }
-  const handoff = findHandoff()
+  const handoff = findHandoff(payload)
+  if (handoff.gone) return { code: 0, out: handoff.gone }
   if (handoff.problem) {
     if (!hasEpics()) return { code: 0 }
     return { code: 0, out: `session-guard: ${handoff.problem}; write it with /sl-sync-it, or by hand from docs/epics/_handoff-template.md.` }
@@ -519,8 +526,8 @@ const sessionHere = (payload) => (SLOT === null ? null : SLOT.sessionOf(ROOT, pa
 
 /** The handoff hold, or null when it does not hold. */
 function handoffHold(payload) {
-  const handoff = findHandoff()
-  if (handoff.problem) return null
+  const handoff = findHandoff(payload)
+  if (handoff.problem) return handoff.gone ? { code: 0, err: handoff.gone } : null
   const here = sessionHere(payload)
   const age = ageMinutes(handoff.mtimeMs)
   const lines = []
@@ -846,6 +853,7 @@ async function main(args) {
     (plainFile(join(SAEN, name)) === null ? null : import(new URL(name, import.meta.url)).catch(() => null))
   SLOT = await load('session-handoff.mjs')
   PAIR = await load('session-roles.mjs')
+  DUO = PAIR && (await load('session-pair.mjs'))
   if (args.length === 1 && args[0] === 'status') return status()
   if (args.length > 0) return { code: 2, err: 'usage: node .saen/session-guard.mjs [status]  (no argument: the hook, reading its JSON on stdin)' }
   const payload = await readPayload()

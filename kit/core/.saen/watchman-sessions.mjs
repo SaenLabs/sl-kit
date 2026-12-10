@@ -3,7 +3,8 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by watchman.mjs; it
 // has no command line, and importing it runs nothing. It uses Node built-ins and run-ledger.mjs's safeText; it reads
 // files and runs git only through the pass's system (system.git: rev-parse, symbolic-ref, status, worktree list;
-// system.settings: a folder's HEAD settings), and acts on nothing: every finding is a report.
+// system.settings: a folder's HEAD settings), and for PAIR MODE through session-roles.mjs, which only reads; it acts
+// on nothing: every finding is a report.
 //
 //   sessions(ctx, known)  for each known repo (watchman.mjs knownRepos: id -> its folders), the main session
 //                         transcripts of its folders: `<home>/.claude/projects/<folder, each character outside
@@ -33,15 +34,27 @@
 // found there, is older than the limit. So a lead that waits on builders in their own worktrees is not idle while
 // they work (R13 H). Subject: the session id; action:
 // `idle <m> min on <branch>: <in flight, joined by , >`, the branch escaped and cut to 200 (`detached` when HEAD is).
+//
+// PAIR MODE (kit 1.8.3), in a known repo whose session-roles.mjs pairMode is `pair`: the sessions that
+// docs/epics/SESSION-ACTIVE.md names as `Lead:` and `Worker:` are also found by id (findSessionLog), so one whose
+// worktree the watchman does not know yet is seen; their limit is then HEAD's of the main worktree. Their action starts
+// `lead idle` or `worker idle`, and a worker whose newest stage line (stage.mjs readStages of the last STATUS_BYTES of
+// the epic's STATUS.md) is `started` has work in flight `stage <stage>`. Without session-roles.mjs or stage.mjs
+// beside this file (an older installed copy), in `single` mode, or when the mode or the role file is in error: as in
+// 1.8.2.
 import { readdirSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { safeText } from './run-ledger.mjs'
 import { silentAfterTool } from './watchman-rules.mjs'
 
+const ROLES = await import('./session-roles.mjs').catch(() => null)
+const STAGES = await import('./stage.mjs').catch(() => null)
+
 const MIN = 60_000
 const DAY_MS = 24 * 60 * MIN
 const TAIL_BYTES = 256 * 1024
 const LEDGER_BYTES = 4 * 1024 * 1024
+const STATUS_BYTES = 1024 * 1024
 const MAX_LINE = 64 * 1024
 const MAX_CHANGED = 2000
 const MAX_FILES = 1000
@@ -114,8 +127,32 @@ function storyTrees(ctx, tree, entries) {
     .slice(0, MAX_TREES).map((one) => normalize(one.path))
 }
 
-/** One session: a finding, a note, or null. */
-function one(ctx, repo, path, name, stat, limitMs, ledger) {
+/** The lead and the worker of each known repo in pair mode: id -> { id, role, stage, repo, tree, log }. */
+function pairSessions(ctx, known) {
+  const found = new Map()
+  if (ROLES === null || STAGES === null) return found
+  const system = { ...ROLES.SYSTEM, home: () => ctx.system.home() }
+  const trees = new Set()
+  const read = (repo, folder) => {
+    const tree = ctx.system.lstat(folder)?.isDirectory() ? ROLES.mainTree(folder).path : undefined
+    if (tree === undefined || trees.has(tree)) return
+    trees.add(tree)
+    if (ROLES.pairMode(tree) !== 'pair') return
+    const { lead, worker } = ROLES.activeRoles(tree, system).active
+    const add = (id, role, stage) =>
+      found.set(id, { id, role, stage, repo, tree, log: ROLES.findSessionLog(id, tree, system).path })
+    if (lead !== null) add(lead.id, 'lead', null)
+    if (worker === null) return
+    const status = join(ROLES.epicTree(tree, worker.epic) ?? tree, 'docs', 'epics', worker.epic, 'STATUS.md')
+    const newest = STAGES.readStages(attempt(() => ctx.system.tail(status, STATUS_BYTES))).at(-1)
+    add(worker.id, 'worker', newest?.state === 'started' ? newest.stage : null)
+  }
+  for (const [repo, paths] of known) for (const folder of paths) attempt(() => read(repo, folder))
+  return found
+}
+
+/** One session: a finding, a note, or null. `pair` is its entry of pairSessions, when it has one. */
+function one(ctx, repo, path, name, stat, limitMs, ledger, pair) {
   const { system, now } = ctx
   const text = system.tail(path, TAIL_BYTES)
   if (typeof text !== 'string') return null
@@ -143,6 +180,7 @@ function one(ctx, repo, path, name, stat, limitMs, ledger) {
     mine = ledger.filter((entry) => shared !== null && normalize(entry.repo) === shared)
     flight.push(...mine.map((entry) => `run-ledger ${entry.story}`))
   }
+  if (pair?.stage) flight.push(`stage ${pair.stage}`)
   if (flight.length === 0) return null
   const changed = changedAt(ctx, tree)
   if (changed === null) return note('git status does not answer in its worktree')
@@ -154,7 +192,8 @@ function one(ctx, repo, path, name, stat, limitMs, ledger) {
   const branch = attempt(() => system.git(tree, ['symbolic-ref', '--short', '-q', 'HEAD']))
   const named = branch?.ok === true ? branch.text.trim() : ''
   const shown = named === '' ? 'detached' : safeText(named).slice(0, 200)
-  const action = `idle ${Math.floor((now - last) / MIN)} min on ${shown}: ${flight.join(', ')}`
+  const who = pair ? `${pair.role} ` : ''
+  const action = `${who}idle ${Math.floor((now - last) / MIN)} min on ${shown}: ${flight.join(', ')}`
   return { finding: { rule: 'session-idle', subject: id, repo, action } }
 }
 
@@ -166,24 +205,36 @@ export function sessions(ctx, known) {
   const projects = join(system.home(), '.claude', 'projects')
   const seen = new Set()
   let ledger = null
+  const pairs = attempt(() => pairSessions(ctx, known), new Map())
+  const judged = new Set()
+  // R13 M3: the limit of the session's own repo, at HEAD of the folder its transcripts are kept for
+  const limitOf = (folder) => {
+    const read = attempt(() => system.settings(folder))
+    return idleLimit(read?.ok === true ? read.settings : null) * MIN
+  }
+  const judge = (repo, path, limitMs) => {
+    judged.add(path)
+    const name = basename(path)
+    const stat = SESSION.test(name) ? system.lstat(path) : undefined
+    if (!stat?.isFile() || now - stat.mtimeMs > DAY_MS || now - stat.mtimeMs < limitMs) return
+    ledger ??= attempt(() => ledgerOpen(ctx), [])
+    const named = pairs.get(name.slice(0, -'.jsonl'.length))
+    const pair = named?.log === path ? named : undefined
+    const got = attempt(() => one(ctx, repo, path, name, stat, limitMs, ledger, pair))
+    if (got?.finding) found.push(got.finding)
+    if (got?.note) ctx.notes.push(got.note)
+  }
   for (const [repo, paths] of known) {
     for (const folder of paths) {
-      // R13 M3: the limit of the session's own repo, at HEAD of the folder its transcripts are kept for
-      const read = attempt(() => system.settings(folder))
-      const limitMs = idleLimit(read?.ok === true ? read.settings : null) * MIN
+      const limitMs = limitOf(folder)
       const dir = join(projects, folder.replace(/[^A-Za-z0-9]/g, '-'))
       if (seen.has(dir)) continue
       seen.add(dir)
-      for (const name of attempt(() => readdirSync(dir), []).slice(0, MAX_FILES)) {
-        const path = join(dir, name)
-        const stat = SESSION.test(name) ? system.lstat(path) : undefined
-        if (!stat?.isFile() || now - stat.mtimeMs > DAY_MS || now - stat.mtimeMs < limitMs) continue
-        ledger ??= attempt(() => ledgerOpen(ctx), [])
-        const got = attempt(() => one(ctx, repo, path, name, stat, limitMs, ledger))
-        if (got?.finding) found.push(got.finding)
-        if (got?.note) ctx.notes.push(got.note)
-      }
+      for (const name of attempt(() => readdirSync(dir), []).slice(0, MAX_FILES)) judge(repo, join(dir, name), limitMs)
     }
+  }
+  for (const { repo, tree, log } of pairs.values()) {
+    if (log !== undefined && !judged.has(log)) judge(repo, log, limitOf(tree))
   }
   ctx.find('session-idle', found)
 }
