@@ -73,7 +73,8 @@
       { "lines": 1073, "bytes": 58895, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 1116, "bytes": 61849, "reason": "grown in kit 1.7.0 by 104.5: the broker group and the two database hooks" },
       { "lines": 1544, "bytes": 86001, "reason": "kit 1.8.0 batch 1 (Epic 106)" },
-      { "lines": 1709, "bytes": 95859, "reason": "kit 1.8.2 batch 1 (Epic 108)" }
+      { "lines": 1709, "bytes": 95859, "reason": "kit 1.8.2 batch 1 (Epic 108)" },
+      { "lines": 1797, "bytes": 100631, "reason": "kit 1.8.3: sessions.mode (109.1) on the final 1.8.2" }
     ],
     "core/.saen/run-ledger.mjs": [
       { "lines": 1391, "bytes": 70474, "reason": "the size at kit 1.4.0 (4b1a12f)" },

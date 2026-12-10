@@ -19,8 +19,9 @@
 //
 // Exit codes: 0 done; 1 refused (a stale handoff, a busy, linked or missing file); 2 usage, nothing written; 3 no repo,
 // a sibling that cannot be loaded, or a system other than Linux and macOS. Importing this file runs nothing. It
-// exports SYSTEM, main and readStages(text) -> [{ time, stage, state, text }], oldest first; lines not of the shape
-// are skipped.
+// exports SYSTEM, main and readStages(text) -> [{ time, stage, state, text }], oldest first; only the
+// lines of the last `## Worker stages` section count (in a text with no such heading, as the end of a long file is,
+// those above its first heading), and one not of the shape is skipped.
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -90,10 +91,19 @@ const show = (text) =>
   })
 const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`
 
-/** The stage lines of a STATUS.md text, oldest first (file order); a line not of the shape is skipped. */
+/** Where the last `## Worker stages` section of `lines` starts (its heading, -1 when there is none) and ends. */
+function sectionOf(lines) {
+  const head = lines.findLastIndex((one) => HEADING.test(one))
+  const end = lines.findIndex((one, i) => i > head && /^#{1,2} /.test(one))
+  return { head, end: end < 0 ? lines.length : end }
+}
+
+/** The stage lines of a STATUS.md text, oldest first (file order). See the top of this file. */
 export function readStages(text) {
   const found = []
-  for (const line of (typeof text === 'string' ? text : '').split(/\r?\n/)) {
+  const lines = (typeof text === 'string' ? text : '').split(/\r?\n/)
+  const { head, end } = sectionOf(lines)
+  for (const line of lines.slice(head + 1, end)) {
     const m = LINE.exec(line)
     if (m === null || HIDDEN.test(m[4]) || [...m[4]].length > MAX_TEXT) continue
     const ms = Date.parse(m[1])
@@ -107,13 +117,11 @@ function insert(text, line) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
   const lines = text === '' ? [] : text.split(/\r?\n/)
   if (lines.at(-1) === '') lines.pop()
-  const head = lines.findLastIndex((one) => HEADING.test(one))
+  const { head, end } = sectionOf(lines)
   if (head < 0) {
     while (lines.length > 0 && lines.at(-1).trim() === '') lines.pop()
     lines.push(...(lines.length > 0 ? [''] : []), '## Worker stages', '', line)
   } else {
-    let end = head + 1
-    while (end < lines.length && !/^#{1,2} /.test(lines[end])) end += 1
     let last = end - 1
     while (last > head && lines[last].trim() === '') last -= 1
     lines.splice(last + 1, 0, ...(last === head ? ['', line] : [line]))

@@ -19,18 +19,36 @@ decision.
 
 ## Turn it on (once per repo)
 
-1. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch. The guards read the committed
+1. First, before `pair` is on: `docs/epics/SESSION-ACTIVE.md` is never committed. When `git ls-files
+   docs/epics/SESSION-ACTIVE.md` prints it, run this once, commit it and merge it to the default branch; else only add
+   the `.gitignore` line:
+
+   ```
+   git rm --cached docs/epics/SESSION-ACTIVE.md
+   echo docs/epics/SESSION-ACTIVE.md >> .gitignore
+   ```
+
+   While git tracks the file, `node .saen/sessions.mjs claim` refuses and no session can take a role. Where `pair` is
+   on already, the owner runs these lines in their own terminal, since the guards may refuse them in a session.
+2. Add every hook entry the pair needs to the committed `.claude/settings.json`; `node .saen/watchman.mjs hooks --print`
+   prints them all:
+   - `PreToolUse`, the command guard (`.saen/command-guard.mjs`), with its whole matcher
+     `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`: a repo that has it on `Bash` alone widens it, or a write of the
+     role file by the Write tool is not seen;
+   - `PreToolUse`, the agent-start guard (`.saen/agent-start-guard.mjs`), matcher `Agent|Task|Workflow|EnterWorktree`:
+     without it the lead's builders are not refused;
+   - `PreToolUse`, the ask guard (`.saen/ask-guard.mjs`): without it the worker's question is not refused;
+   - `UserPromptSubmit`, `Stop` and `SessionStart` (matcher `clear|compact`), the session guard
+     (`.saen/session-guard.mjs`): the id line, the stage lines and the notices.
+
+   In `pair` mode the watchman's daily hook check names each entry, and each tool of a matcher, that is missing.
+3. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch. The guards read the committed
    settings of every default ref (the remote's HEAD, `origin/main`, `origin/master`) and the mode is `pair` when any of
    them says so: a branch, or a work tree, cannot turn the split off. The guards need the `guard` layer; without it
    `node .saen/opt-in.mjs show` prints `sessions.mode: pair (not enforced: no guard layer)`. A bad value, an unknown key
    under `sessions` or no default ref is a refusal in the build guards, never `single`.
-2. Add the ask-guard hook entry to `.claude/settings.json`, under `hooks.PreToolUse`, running `.saen/ask-guard.mjs`.
-   `node .saen/watchman.mjs hooks --print` prints it with the others, and `docs/reference.md` shows it. Without it
-   the worker's question is not refused; the watchman's hook check names the missing entry in `pair` mode only.
-3. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs
-   its own copies, and they must include the session-role, stage and pair files.
-4. `docs/epics/SESSION-ACTIVE.md` is never committed: `node .saen/sessions.mjs show` says when git tracks it or does not
-   ignore it. Run `git rm --cached` on it, commit, and add it to `.gitignore`.
+4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs
+   its own copies, and they must include the session-role and stage files.
 5. The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along
    and discussing. Whether an approval sent through Remote Control counts is not verified yet (untested), so do not
    rely on one: if the gate refuses it, type it again at the lead's terminal.
@@ -51,7 +69,8 @@ node .saen/sessions.mjs claim lead --session <id>
 ```
 
 When the other role is held the line names only the free role. A session claims for itself only: the guard passes
-`claim` only when `--session` is a literal word equal to the session's own id.
+`claim` only when `--session` is a literal word equal to the session's own id. With both roles held the line says so and
+gives the claim of a lead after a clear ("The lead compacts or clears"); any other session needs no role.
 
 **The worker**, one per epic. The owner opens it in the worktree on the epic's integration branch (the lead may make
 that worktree: only story branches and worktrees are refused in the lead). Its first prompt prints the same id line,
@@ -70,7 +89,12 @@ You are the worker for epic <folder>. Claim the worker role, read docs/workflow/
 BATCHES.md of this worktree, and begin the first batch.
 ```
 
-`node .saen/sessions.mjs show` prints `sessions.mode:` and the roles: `lead:`, `former leads:` and `worker:`.
+`node .saen/sessions.mjs show` prints `sessions.mode:` and the roles: `lead:`, `former leads:` and `worker:`. For each
+hook entry the pair needs that is missing, or whose matcher leaves out a tool, it prints `not enforced: <entry> is
+missing`, and a session's first prompt says the same.
+
+A role counts only in its place: the lead is a session opened in the main worktree, the worker one opened in the
+worktree on its epic's integration branch. A session that the role file names anywhere else has no role.
 
 ## Files are the contract
 
@@ -82,8 +106,9 @@ BATCHES.md of this worktree, and begin the first batch.
 | `HANDOFF.md` of the epic | the worker at each stage; the lead at its clear points | the next session of either |
 
 An epic's `STATUS.md`, `HANDOFF.md` and `ESCALATIONS.md` are read and written in the worktree on the epic's
-integration branch, else in the main worktree. The only message the worker sends is the one line `escalate.mjs add`
-prints.
+integration branch, else in the main worktree; the guards read the lead's handoff there too, whatever checkout the lead
+is in. The lead edits a `HANDOFF.md` the worker wrote: it keeps the worker's "Stage line" and "Running now" lines. The
+only message the worker sends is the one line `escalate.mjs add` prints.
 
 ## Escalations
 
@@ -102,6 +127,13 @@ writes the answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n>
 words) or `--lead "<text>"` (the lead's ruling); `withdraw` closes an entry that no longer matters. An answer that
 changes a Done When needs the plan approved again, as before.
 
+The worker's session guard then prints `session-guard: answered: E1; read docs/epics/<folder>/ESCALATIONS.md`, once for
+each answer: on its next prompt, or when it ends its turn, which is held once so that it reads the answer. A worker
+whose turn has ended sees nothing until its next prompt, so the lead also sends it the line `answer` prints, `escalation
+E<n> answered in docs/epics/<folder>/ESCALATIONS.md`, which carries no decision. The lead's prompt names an entry that
+was edited by hand and cannot be read: `session-guard: <n> unreadable entries in docs/epics/<folder>/ESCALATIONS.md, the
+first at line <n>`.
+
 ## Stage lines and the handoff
 
 At each stage (`batch-1`, `merge-109.3`, `final`, `pr`) the worker writes one line to `STATUS.md`:
@@ -117,7 +149,16 @@ handoff, then the next stage line. The lead's prompt shows the new stage lines (
 `session-guard: the worker has written nothing for <m> min (stage <stage>)` when the worker is silent while its newest
 stage is `started`. With `watchman.enabled`, the rule `session-idle` also reads both sessions' logs: a lead or a worker
 with work in flight and no change for `watchman.sessionIdleMinutes` (20 when missing) is reported to the owner as `lead
-idle` or `worker idle`.
+idle` or `worker idle`. Neither is idle, and the lead's prompt does not call the worker silent, while a run of the
+repo is live: a broker lease or a waiting run in any of its worktrees, or an open run-ledger entry whose process
+runs. A server, browser or stack in the run ledger does not count, nor an entry with a port or one open for over 12
+hours: it would hide a stuck worker. The lead is not idle while the worker is active. A run that hangs or waits too long
+has its own watchman rules.
+
+## A fix outside the epic
+
+The worker runs a fix-lane fix, in a worktree of its own; with no worker open the lead tells the owner
+(`docs/workflow/bug-path.md`, "In `pair` mode").
 
 ## The lead compacts or clears
 
@@ -130,9 +171,15 @@ line again and the new lead claims the role, taking it from the old id:
 node .saen/sessions.mjs claim lead --session <id> --replace
 ```
 
-The old id stays as the top `Former lead:` (the last 20 are kept), so the records it wrote still name a lead; a former
-lead's owner line counts only when it was typed before its `Until:`. Claude Code deletes old logs after a while: a
-record that names a deleted former lead is refused, and the owner approves again. A suggested line for the new lead:
+It passes once the old lead's log has been still for 3 minutes, so a session opened for a side question does not take
+the role from a lead at work; before that the refusal says how long to wait. The owner can run it at once in a terminal
+outside Claude Code.
+
+A replaced lead that is still open is told on each prompt: `session-guard: this session was replaced as the lead by <id,
+8 characters>`. The old id stays as the top `Former lead:` (the last 20 are kept), so the records it wrote still name a
+lead; a former lead's owner line counts only when it was typed before its `Until:`. Claude Code deletes old logs after a
+while: a record that names a deleted former lead is refused, and the owner approves again. A suggested line for the new
+lead:
 
 ```
 This is the lead after a clear. Claim the lead with --replace, then read HANDOFF.md, STATUS.md, BATCHES.md and
@@ -142,9 +189,10 @@ ESCALATIONS.md.
 ## Approvals in pair mode
 
 The lead asks the owner each question of `docs/workflow/plan.md`, "Approvals", and writes each record with `(session
-<the lead's id>)`. The gate finds that session's log by its id among the project folders of this repo's worktrees and
-runs the checks it always ran on it: the owner's own line, the key words, not older than the epic, not reused. The id
-must be the `Lead:` or a `Former lead:`, never the `Worker:`:
+<the lead's id>)`. The gate finds that session's log by its id in the project folder of the main worktree, where the
+lead is opened, and runs the checks it always ran on it: the owner's own line, the key words, not older than the epic,
+not reused. A log in another worktree's folder never counts, whatever the role file says. The id must be the `Lead:` or
+a `Former lead:`, never the `Worker:`:
 
 ```
 approvals: pair mode: the <record> record names no session; add (session <the lead's id>)
@@ -153,6 +201,10 @@ approvals: pair mode: session <id 8> is not a lead session
 ```
 
 A message that another epic's record quotes fits no record, whichever session the two records name.
+
+The lead writes the records in the epic's `README.md`, in the main checkout or in the worktree on the epic's integration
+branch. The gate reads the first of them, in the order of `git worktree list`, that holds a dated record, so an empty
+`## Approvals` in one does not hide the records in the other.
 
 ## Close the worker
 
@@ -177,6 +229,7 @@ command-guard: in pair mode story branches and worktrees are made in the worker 
 command-guard: in pair mode heavy runs go in the worker session; <who>.
 command-guard: in pair mode sessions are opened by the owner.
 command-guard: in pair mode docs/epics/SESSION-ACTIVE.md is written by node .saen/sessions.mjs only
+command-guard: in pair mode this role command is refused: <why>.
 ask-guard: in pair mode the worker does not ask the owner. Write the question with node .saen/escalate.mjs add
 --epic <folder> ... and send the lead the line it prints.
 ask-guard: in pair mode only the lead asks the owner; this session has no role. If this is the lead after a clear,
@@ -188,29 +241,46 @@ claim the lead first (docs/workflow/sessions.md).
   `claude-code-guide`. Refused whatever the stage or type: any `isolation` value, a start the approvals gate reads as a
   story start, and every `Workflow` and `EnterWorktree`.
 - **Commits.** There, a commit, merge, cherry-pick, revert, am, rebase or pull on a story branch, in a story worktree
-  or on the epic's integration branch is refused, except a commit whose every path is under `docs/epics/`.
+  or on the epic's integration branch is refused, except a commit whose every path is under `docs/epics/`. An empty
+  commit is refused too.
 - **Heavy runs.** There, `node .saen/broker.mjs run ...`, `node .saen/full-check.mjs start`, `local-gate.mjs verify`,
   `parallel-suite.mjs`, `nightly.mjs run`, `rerun.mjs`, a command that matches `broker.commands` and one that matches
   the settings' own `commands.*` texts are refused.
 - **Sessions.** In every session in `pair` mode, a `claude` command that opens a session (no sub-command, `-p`, `-c`,
   `-r`, `--session-id`, `--fork-session`), also inside `tmux`, `screen`, `script`, `setsid` or `nohup`. `claude
   --version`, `--help` and `claude mcp ...` pass.
-- **The role file.** Only `sessions.mjs` writes it; a write by other means, `rm` or `mv`, and in the main worktree `git
-  stash -u`, `git clean` and `git add`, `rm`, `mv`, `checkout` or `restore` that name it or a folder above it are
-  refused.
+- **The role file.** Only `sessions.mjs` writes it; a write by other means, a copy or `rsync` that lands on it, a link
+  to it, `rm`, `mv` or `find -delete`, and in the main worktree `git stash -u`, `git clean` and `git add`, `rm`, `mv`,
+  `checkout` or `restore` that name it or a folder above it are refused. A `git add` without `--force` passes where the
+  file is ignored.
 - **Claims.** `claim lead` passes only from the main worktree and `claim worker` only from the epic's worktree; `release
-  worker` from the worker or the lead, `release lead` from the lead; `show` and `pointer` from any session.
-- **Questions.** With a readable role file that names a `Lead:`, only that lead may ask; with none named, any session
-  but the worker. A missing or broken role file passes, so the owner's questions in the lead are never blocked by it.
+  worker` from the worker or the lead, `release lead` from the lead; `show` and `pointer` from any session. The refusal
+  says why. Any script named `sessions.mjs` is read as the kit's, and a command that sets or unsets
+  `CLAUDE_CODE_SESSION_ID` is refused.
+- **Questions.** A session opened outside the main worktree never asks. In the main worktree, with a readable role file
+  that names a `Lead:`, only that lead may ask; with none named, any session but the worker. A missing or broken role
+  file passes there, so the owner's questions in the lead are never blocked by it.
 
 `SAEN_GUARD_OVERRIDE=<reason>` passes the agent, worktree, heavy-run and session refusals, and is logged as `pair
-<rule>`. The role-file and ask lines take no override. A setting that cannot be read, a git failure or a pair file the
-kit lock lists that cannot be loaded is a refusal in the build guards, never `single`; the line then reads
-`<guard>: sessions.mode cannot be read (<why>), so this is refused as in pair mode.`
+<rule>`. The role-file and ask lines take no override. The role-command line takes none either, and the session and
+agent lines take it only from the hook's environment, not from the command. A setting that cannot be read, a git failure
+or a pair file the kit lock lists that cannot be loaded is a refusal in the build guards, never `single`; the line then
+reads `<guard>: sessions.mode cannot be read (<why>), so this is refused as in pair mode.`
 
 ## What the guards do not stop
+
+- A code commit by the lead on a branch that is no story or integration branch, and an agent that starts with an allowed
+  `Stage:` line and is told to write code: the stage is the agent's own word.
+- `npm test` and other checks in the lead, where the settings have no `broker.commands` and no `commands.*` that name
+  them.
+- A turn of the worker that ends on a question in plain text.
+- A write of the role file by `tar`, `patch`, `git apply` or a script. It gives nobody a right: a role counts only in
+  its place, and the lead's words only from a log of the main worktree.
+
+A repo whose main folder is bare has no main worktree to open the lead in: it uses `single`.
 
 The pair rules are a mistake guard, as approvals are; branch protection and the owner's merge stay the boundary. Not
 analysed: an agent that rewrites `SESSION-ACTIVE.md` or a session log with a script it wrote; a forged transcript; tools
 that are not hooked; the owner typing approval words into the worker's terminal and naming the worker in a record by
-hand (refused, but not hidden).
+hand (refused, but not hidden); who runs `escalate.mjs answer`: that the worker never answers its own escalation, or
+quotes the owner in one, is a rule of this page only, and an answer unlocks no build.

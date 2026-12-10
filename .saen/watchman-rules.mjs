@@ -29,7 +29,8 @@
 //   isRule(id)                  whether id is a row of RULES
 //   HOOK_EVENTS, hookEntries()  the hook entries the kit expects in .claude/settings.json, and the same grouped by
 //                               event (an event can have more than one), each command built as session-guard.mjs's
-//                               GUARD text (R27). ask-guard.mjs's is needed only in pair mode (watchman-checks.mjs)
+//                               GUARD text (R27). ask-guard.mjs's, agent-start-guard.mjs's and the command guard's whole
+//                               matcher are asked for only in pair mode (watchman-checks.mjs)
 //   silentAfterTool(text)       whether a transcript's last assistant line has a tool_use with no tool_result after it
 //                               (lines that are not JSON, or lack the fields, are skipped)
 //   behind(version, versions)   whether `x.y.z` is older than the newest of versions; newest(versions) that newest
@@ -171,7 +172,9 @@ export function update(lines, outcomes, checked, nowMs) {
 }
 
 export const HOOK_EVENTS = Object.freeze([
-  ['PreToolUse', 'command-guard.mjs', 10, 'Bash'], ['PreToolUse', 'ask-guard.mjs', 10, 'AskUserQuestion'],
+  ['PreToolUse', 'command-guard.mjs', 10, 'Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit'],
+  ['PreToolUse', 'agent-start-guard.mjs', 10, 'Agent|Task|Workflow|EnterWorktree'],
+  ['PreToolUse', 'ask-guard.mjs', 10, 'AskUserQuestion'],
   ['UserPromptSubmit', 'session-guard.mjs', 10], ['Stop', 'session-guard.mjs', 10],
   ['SessionStart', 'session-guard.mjs', 10, 'clear|compact'], ['SubagentStop', 'agent-runs.mjs', 30], ['SessionEnd', 'agent-runs.mjs', 30],
 ])

@@ -11,20 +11,22 @@
 //   node .saen/sessions.mjs release lead|worker
 //   node .saen/sessions.mjs pointer --epic <dir> --branch <branch> --handoff <path>
 //
-// show prints `sessions.mode: <single|pair|error>` (from the default refs' committed settings), then `lead:`,
-// `former leads:` and `worker:`. claim writes the role's line, for the calling session only: Claude Code gives a
-// session's commands its id in CLAUDE_CODE_SESSION_ID, and a --session that is another id is refused. That variable is
-// not documented and a command can set it, so it stops a mistake only; in pair mode the command guard compares the id
-// with the hook call's own session. Without the variable (a terminal outside Claude Code) the claim is the owner's.
+// show prints `sessions.mode: <single|pair|error>` (from the default refs' committed settings), in pair mode a line
+// `not enforced: <entry> is missing` for each hook entry the pair rules need and do not have (session-roles.mjs), then
+// `lead:`, `former leads:` and `worker:`. claim writes the role's line, for the calling session only: Claude Code gives
+// a session's commands its id in CLAUDE_CODE_SESSION_ID, and a --session that is another id is refused. That variable
+// is not documented and a command can set it, so it stops a mistake only; in pair mode the command guard compares the
+// id with the hook call's own session. Without the variable (a terminal outside Claude Code) the claim is the owner's.
 // The lead is claimed in the main worktree, and the worker in the epic's own (session-roles.mjs epicTree), so a lead
 // that was cleared does not become the worker by mistake. This script sees the folder it runs in; the command guard
-// checks the session's project root, which a `cd` does not change.
-// Another session's lead role is taken only with --replace; the old lead becomes the top `Former lead:` line (at most
-// 20 kept, the oldest dropped). A held worker role is never replaced: it is released first. One id never holds two
-// roles, and a former lead is never the worker. A lead that claims again leaves the former leads' list. release removes
-// the role's line; a released lead becomes a former lead, so the records it wrote still name a lead. Each pointer value
-// is checked for its shape, so it cannot add a line. pointer rewrites the three pointer lines (`# Active Session`,
-// `Epic:`, `Handoff:`) and keeps every other line.
+// checks the session's project root, which a `cd` does not change. Another session's lead role is taken only with
+// --replace, and by a session only when the held lead's log was not written for 3 minutes (a clear stops it; the owner,
+// in a terminal outside Claude Code, need not wait). The old lead becomes the top `Former lead:` line (at most 20 kept,
+// the oldest dropped). A held worker role is never replaced: it is released first. One id never holds two roles, and a
+// former lead is never the worker. A lead that claims again leaves the former leads' list. release removes the role's
+// line; a released lead becomes a former lead, so the records it wrote still name a lead. Each pointer value is checked
+// for its shape, so it cannot add a line. pointer rewrites the three pointer lines (`# Active Session`, `Epic:`,
+// `Handoff:`) and keeps every other line.
 //
 // The file written is the main worktree's (session-roles.mjs activeFile), whichever worktree this runs in. Each write
 // holds <git common folder>/saen-sessions.lock (made with O_EXCL; waited on up to 2 s; one older than 30 s is taken
@@ -225,6 +227,7 @@ function exposed(main) {
 
 /** The lead is claimed in the main worktree, the worker in the epic's; else a Stop(1). */
 function checkPlace(got, main, cwd) {
+  if (main.bare) stop(1, 'sessions: the repo is bare, with no main worktree to open the lead in; pair mode needs one')
   const here = realpathSync(main.top)
   const first = realpathSync(main.path)
   if (got.role === 'lead') {
@@ -235,6 +238,14 @@ function checkPlace(got, main, cwd) {
   if (here === first || tree === null || here !== realpathSync(tree)) {
     stop(1, `sessions: the worker is claimed in the worktree on the integration branch of ${got.epic}`)
   }
+}
+
+/** A session replaces another lead only when that lead's log is quiet; else a Stop(1). */
+function checkQuiet(got, { lead }, system) {
+  if (got.role !== 'lead' || !got.replace || system.session() === null) return
+  if (lead === null || lead.id === got.session) return
+  const left = roles.busyMs(roles.findSessionLog(lead.id, system.cwd(), system).path, system.now())
+  if (left > 0) stop(1, `sessions: ${roles.heldLine(lead.id, left)}`)
 }
 
 /** Takes the lock; returns its release. A Stop(1) when another write holds it past system.lockMs. */
@@ -280,7 +291,8 @@ function write(got, system) {
   if (main.why) stop(1, `sessions: ${show(main.why)}`)
   if (got.command === 'claim') checkPlace(got, main, system.cwd())
   if (exposed(main.path) === 'tracked') {
-    stop(1, `sessions: ${roles.ACTIVE} is tracked by git; run git rm --cached on it, commit, and add it to .gitignore`)
+    stop(1, `sessions: ${roles.ACTIVE} is tracked by git; once: git rm --cached ${roles.ACTIVE}, add that path to ` +
+      '.gitignore, and commit both')
   }
   for (const folder of ['docs', 'docs/epics']) {
     const info = lstatSync(join(main.path, folder), { throwIfNoEntry: false })
@@ -295,6 +307,7 @@ function write(got, system) {
     if (active.problems.length > 0) {
       stop(1, `sessions: ${roles.ACTIVE} is in error: ${show(active.problems[0])}; fix or remove it by hand`)
     }
+    if (got.command === 'claim') checkQuiet(got, active, system)
     const now = system.now()
     const { next, said } = got.command === 'pointer' ? { next: active, said: null } : change(active, got, now)
     const pointer = got.command === 'pointer' ? pointerLines(got, now) : null
@@ -310,6 +323,9 @@ function showRoles(system) {
   const { mode, why: bad, notes } = roles.readMode(system.cwd())
   const lines = [`sessions.mode: ${mode}`, ...notes.map((note) => `note: ${show(note)}`)]
   if (mode === 'error') return { code: 3, lines: [...lines, `note: ${show(bad)}`] }
+  if (mode === 'pair') {
+    lines.push(...roles.missingHooks(system.cwd(), system).map((entry) => `not enforced: ${entry} is missing`))
+  }
   const main = roles.mainTree(system.cwd())
   const risk = main.why ? null : exposed(main.path)
   const what = { tracked: 'tracked by git', 'not ignored': 'not ignored; add it to .gitignore' }[risk]
