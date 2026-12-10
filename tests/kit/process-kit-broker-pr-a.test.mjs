@@ -86,3 +86,26 @@ describe('PR review A M2: the run gets a process group of its own; the reap ends
     process.kill(sibling.pid, 'SIGKILL')
   }, LONG)
 })
+
+describe('the command\'s group is recorded even when its leader has ended before the broker looks (CI, 7d65f92)', () => {
+  it('a leader that is already a zombie when runCommand reads it still gives started({ pgid, pgidStart })', async () => {
+    const log = await import(pathToFileURL(join(CORE, 'broker-log.mjs')).href)
+    const { SYSTEM } = await import(pathToFileURL(SCRIPT).href)
+    const here = temp('kit-broker-pr-a-zombie-')
+    const left = join(here, 'left.pid')
+    const state = (pid) => { try { return /\) ([A-Za-z]) /.exec(readFileSync(`/proc/${pid}/stat`, 'latin1'))?.[1] } catch { return null } }
+    // the broker taken off the CPU between the spawn and its look: the command has run and ended (a zombie node has not reaped)
+    const slow = { ...SYSTEM, spawn: (...args) => {
+      const child = SYSTEM.spawn(...args)
+      const end = Date.now() + 10_000
+      while (state(child.pid) !== 'Z' && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+      return child
+    } }
+    const seen = []
+    const code = await log.runCommand(['/bin/sh', '-c', `sleep 303 & echo $! > '${left}'`], 1, { PATH: process.env.PATH }, (group) => seen.push(group), slow)
+    const leftover = keep(Number(readFileSync(left, 'utf8')))
+    expect(code).toBe(0)
+    expect(seen).toEqual([{ pgid: leftover.group, pgidStart: expect.stringMatching(/^\d+$/) }])
+    process.kill(leftover.pid, 'SIGKILL')
+  }, LONG)
+})

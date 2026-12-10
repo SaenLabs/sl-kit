@@ -368,6 +368,22 @@ describe('break-it: the story branch, the records, the log', () => {
       expect(await results(repo, CREATE.slice(0, 1), { transcript })).toEqual(want(CREATE.slice(0, 1), 2, text))
     }
   }, 120_000)
+  it('a session log outside a projects folder makes no logs folder of its folders: a worktree beside it gets the approvals refusal', async () => {
+    // CI (TMPDIR=/tmp): a log at /tmp/<x>/link.jsonl made /tmp a logs folder and '' its parent, so any command under /tmp was a logs write
+    const repo = lab({ readme: R1 })
+    const link = join(repo.base, 'link.jsonl')
+    spawnSync('ln', ['-s', approved(repo), link])
+    const outside = join(repo.base, 'logs', 'here.jsonl') // its grandparent is the temp folder the repo is in
+    for (const transcript of [link, outside]) {
+      const create = [`git worktree add ${join(repo.base, 'wt', '12.1')} -b story/12.1-a`, `git worktree add ${join(dirname(repo.base), 'wt-12.1')} -b story/12.1-a`]
+      expect(await results(repo, create, { transcript })).toEqual(want(create, 2, gateText(repo, transcript)))
+    }
+    // a log in a projects folder still makes its folder a logs folder, with HOME elsewhere
+    const config = join(repo.base, 'config', 'projects', 'p')
+    const log = session(repo, [typed('Approve the demo plan; ready to implement.')], S1, config)
+    const writes = [`touch ${join(config, 'x.jsonl')}`, `cd ${config} && touch x.jsonl`]
+    expect(await results(repo, writes, { transcript: log })).toEqual(want(writes, 2, LOGS))
+  }, 120_000)
   it('two sessions: a record naming session B is read from B beside the hook session A; B elsewhere is refused', async () => {
     const tail = ` (session ${S2})`
     const repo = lab({ readme: approvals(ONE, tail) })

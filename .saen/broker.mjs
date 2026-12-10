@@ -77,7 +77,7 @@ import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import { statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
-import { identity, openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
+import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
 const NAME = 'broker'
 const CLASSES = ['release', 'final', 'builder', 'nightly']
@@ -116,6 +116,7 @@ export const SYSTEM = Object.freeze({
   loadavg: () => loadavg(),
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
+  leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even when it has already ended (CI, 7d65f92)
   spawn: (program, args, env) => spawn(program, args, { env, stdio: 'inherit', shell: false, detached: true }), // its own group (M2)
   killGroup: (pid, name) => process.kill(-pid, name),
   /** Calls onChange(name) when the folder changes; returns the function that stops it. */
@@ -393,7 +394,8 @@ async function run(asked, system) {
   LOG.kickWatchman(settings, system)
   const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
   let [code, watch, pressure, stack, idleMin, own, facts] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}]
-  const note = (more) => locked(where, lease, system, () => (Object.assign(facts, more), existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
+  // facts at once, the lease file under the lock: the reap at the run's end reads facts, even while the lock is held
+  const note = (more) => (Object.assign(facts, more), locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
   try {
     if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, (n) => note({ stack: n }), system)
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)

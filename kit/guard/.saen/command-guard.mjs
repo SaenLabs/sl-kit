@@ -1464,11 +1464,13 @@ const ANY_ORDER = /\(\s*\)|(?:^|[^a-z0-9_-])(function|while|until|for|select)(?:
 const MEMORY = /\/projects\/[^/]+\/memory(\/|$)/ // the auto-memory folder beside the logs is not a log
 let hookInput = {}
 
-/** The session logs' folders: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects, and the one the transcript is in. */
+/** The session logs' folders: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects, and the `projects` folder the transcript
+ * is in (`<config>/projects/<project>/<id>.jsonl`). A transcript elsewhere names no logs folder: its grandparent could be
+ * any folder (/tmp), and every command under it would count as a write to the logs. */
 function logFolders(input) {
   const env = process.env
   const main = typeof input.transcript_path === 'string' ? input.transcript_path.replace(/\/([^/]+)\/subagents\/[^/]+$/, '/$1.jsonl') : ''
-  const fromLog = /^(\/.+)\/[^/]+\/[^/]+$/.exec(main)?.[1]
+  const fromLog = /^(\/.*\/projects)\/[^/]+\/[^/]+$/.exec(main)?.[1]
   return [env.HOME && `${env.HOME}/.claude/projects`, env.CLAUDE_CONFIG_DIR && `${env.CLAUDE_CONFIG_DIR}/projects`, fromLog].filter((f) => f && f.length > 1)
 }
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1646,7 +1648,7 @@ async function checkApprovals(command, input) {
   const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
   const request = { kind: 'command', cwd, transcriptPath: input.transcript_path ?? null, gits: [], logs: [], dates: false, gitEnv: false, unreadable: false }
   const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
-  const parents = folders.map((f) => f.replace(/\/[^/]+$/, ''))
+  const parents = folders.map((f) => f.replace(/\/[^/]+$/, '')).filter((f) => f.length > 1) // '' would match every command
   const home = process.env.HOME ?? '/'
   // R17 (M1): the logs' parent named as a path (~/.claude, $HOME/.claude, its absolute path, CLAUDE_CONFIG_DIR, or a
   // bare .claude from the home folder): vague; the logs named (strong); a word a link may turn into one (weak)

@@ -293,8 +293,9 @@ export async function runCommand([program, ...args], cpus, env, started, system 
       child = attempt(() => system.spawn(program, args.map((arg) => arg.replaceAll('{cpus}', String(cpus))), env))
       if (child === null) return done({ error: {} })
       child.on('error', (error) => done({ error })).on('exit', (code, signal) => done({ code, signal }))
-      const leader = live() ? attempt(() => system.identity(child.pid)) : null
-      // a detached child leads its own group from its first instruction (setsid before exec)
+      // a detached child leads its own group from its first instruction (setsid before exec); a short command may have
+      // ended by now: until node sees its exit it is a zombie whose PID is not reused, so it still names its group
+      const leader = live() ? attempt(() => (system.leader ?? system.identity)(child.pid)) : null
       if (leader?.is === 'running') attempt(() => started?.({ pgid: child.pid, pgidStart: leader.start }))?.catch?.(() => {})
     })
     const missing = ended.error?.code === 'ENOENT'
