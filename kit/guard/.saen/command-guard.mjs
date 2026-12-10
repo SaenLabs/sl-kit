@@ -59,6 +59,10 @@
  * check is the kit's approvals-guard.mjs beside this file (its third import), run in a worker and given up after 8 s
  * with its own line; without it nothing of this applies. Only a text that holds `git` and a gate-point word, a date
  * variable, tmux or screen keys, `claude`, `projects`, `.jsonl` or the logs' parent as a path reads git.
+ *
+ * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
+ * point (a) (checks.batch on in the repo the git acts on; an override is logged as above), and the records folder
+ * guard (a write into <state folder>/check-records/ while any checks.* is on). The PR rule is release-report.mjs's.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -84,6 +88,7 @@ const REASONS = {
   shell: 'the text given to a shell cannot be read. Run the command directly.',
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
   slow: 'the approvals check took over 8 s, so the call is refused.',
+  records: 'the check records are written by the broker only',
 }
 class Refusal extends Error {
   constructor(key, text, before) {
@@ -1575,6 +1580,40 @@ async function checkApprovals(command, input) {
   if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)
 }
 
+// ── the check gates (kit 1.8.2, 108.5) ──────────────────────────────────────
+const BATCH_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout)(?:$|[^a-z0-9_-])/
+/** The records folder guard and the batch rule, from check-gate.mjs beside this file. See the top of this file. */
+async function checkGates(command, input) {
+  const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
+  const path = String(input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? '')
+  const texts = command === undefined ? [path] : [plain(command), plain(withoutSubstitutions(command))]
+  const batch = command !== undefined && texts.some((t) => t.includes('git') && BATCH_WORD.test(t))
+  const wrote = command !== undefined || WRITE_TOOLS.has(input.tool_name)
+  const records = wrote && texts.some((t) => /check-records|jsonl|saen/i.test(t))
+  const approvals = batch || records ? await approvalsHelper() : null // its kitModule loads the files beside it
+  const gate = (await approvals?.kitModule('./check-gate.mjs')) ?? null
+  if (gate === null) return
+  if (records && gate.recordsWrite({ command, input, cwd, logs: await logsHelper(approvals) })) refuse('records')
+  const git = batch ? await approvals.kitModule('./approvals-git.mjs') : null
+  if (git === null) return
+  const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, strictCd: true }
+  try {
+    brokerList(new Reader(command, 0, scan.budget).list(), null, { ...scan, holds: (text) => /git/i.test(text) })
+  } catch (error) {
+    if (error instanceof Refusal) return // a text the scan cannot read: the approvals gate's
+    throw error
+  }
+  const argsOf = (words) => words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) }))
+  const gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: argsOf(words) }))
+  const found = gate.guardBatch(gits, git.classify)
+  if (found === null) return
+  const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
+  const helper = await brokerHelper()
+  const reasons = found.overrides.map((o) => helper?.overrideReason(o ?? process.env.SAEN_GUARD_OVERRIDE) ?? null)
+  if (reasons.some((reason) => reason === null)) throw refusal // each is logged before the call passes, or refused
+  for (const reason of reasons) if (!(await helper.logOverride(found.pattern, reason))) throw refusal
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -1635,6 +1674,7 @@ if (!process.commandGuardLibrary) {
       if (command !== undefined) await checkBroker(command)
       if (command !== undefined) await checkEpicPr(command)
       await checkApprovals(command, hookInput)
+      await checkGates(command, hookInput)
     } catch (error) {
       reason = error instanceof Refusal ? error.key : 'internal'
       text = error instanceof Refusal ? error.text : undefined

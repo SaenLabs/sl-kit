@@ -128,6 +128,10 @@
 //
 // CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
 // `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
+//   - kit 1.8.2, with checks.pr on in HEAD's settings and check-gate.mjs beside this file: the PR rule's `checks:`
+//     lines (`node <that file> pr --epic <epic> [--head <branch>]`, run in the top folder: for prGate given a branch,
+//     that local branch's tip, else HEAD), printed first; HEAD's settings in error: `checks: HEAD's
+//     .saen/process.json is in error: <why>`;
 //   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
 //     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
 //   - a row of a table with an `Answer` column in the report has an Answer that is empty, spaces or a dash: `row <n>
@@ -1562,6 +1566,19 @@ function checkLines(system, top, asked) {
   if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
   for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return { lines: [`${NAME}: ${parts.join('/')} is not a real folder`] }
   for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return { lines: [`${NAME}: docs/epics/${epic} is not a real folder`] }
+  // the PR rule (kit 1.8.2): check-gate.mjs beside this file, with checks.pr on; its lines before this check's own
+  const gate = fileURLToPath(new URL('check-gate.mjs', import.meta.url))
+  const read = readRegular(gate, MAX_REPORT).bytes === undefined ? null : readCommitSettings(head, top)
+  if (read !== null && read.ok !== true) {
+    lines.push(`checks: HEAD's .saen/process.json is in error: ${escapeText(read.errors.join('; ')).slice(0, 300)}`)
+  }
+  for (const epic of read?.ok === true && read.settings.checks.pr ? asked.epics : []) {
+    const ran = system.runNode([gate, 'pr', '--epic', epic, ...(asked.head ? ['--head', asked.head] : [])], top)
+    if (ran.code === 0) continue
+    const said = `${ran.stdout}${ran.code === 1 ? '' : ran.stderr}`.split('\n').filter((line) => line.trim() !== '')
+    const none = `checks: check-gate.mjs pr --epic ${epic} ended with ${ran.code}`
+    lines.push(...(said.length > 0 ? said.map(escapeText) : [none]))
+  }
   // the report, and every Answer of its tables
   const all = reports(top)
   const named = (one) => {
@@ -1675,7 +1692,8 @@ export function prGate(system = SYSTEM, options = {}) {
   try {
     const epic = epicOfBranch(top, branch, prefix)
     if (epic === null) return { refused: true, lines: [`${NAME}: no epic folder under docs/epics for ${cell(branch)}`] }
-    const { lines } = checkLines(system, top, { version: null, epics: [epic] })
+    // the PR rule judges the branch the PR is for: its --head (an `owner:` form names a branch that must be here too)
+    const { lines } = checkLines(system, top, { version: null, epics: [epic], head: ran === null ? branch : undefined })
     return { refused: lines.length > 0, lines }
   } catch (error) {
     return { refused: true, lines: [`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}`] }
