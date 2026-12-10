@@ -4,6 +4,59 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.3
+
+Draft: not released yet.
+
+Lead and worker sessions. A repo can run each epic with two sessions: a lead the owner talks to, and a worker that runs
+every build, merge, check, review and fix agent. Files are the contract between them; a message carries no decision.
+`sessions.mode` in `.saen/process.json` is `single` (the default: nothing changes) or `pair`. New scripts in `core`:
+`.saen/session-roles.mjs`, `.saen/sessions.mjs`, `.saen/escalate.mjs`, `.saen/stage.mjs` and
+`.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs`, `.saen/ask-guard.mjs` and
+`.saen/session-pair.mjs`. Linux and macOS only, as before.
+
+What is new:
+
+- Roles: `docs/epics/SESSION-ACTIVE.md` of the main worktree names the lead, the former leads and the worker by session
+  id; `node .saen/sessions.mjs` claims, replaces and releases them and writes the pointer lines. A session claims only
+  for itself, the lead in the main worktree and the worker in the epic's. The session guard tells a session with no
+  role its id on its first prompt. The mode is read from the default refs' committed settings, so a branch cannot turn
+  the split off.
+- The lead does not build: in `pair` mode the lead, and a session with no role, start only research and drafting
+  agents, make no story branch or worktree, commit only under `docs/epics/`, and start no heavy run; nobody opens a
+  session with `claude` from a command.
+- The worker does not ask: the new ask guard (`AskUserQuestion`, a `PreToolUse` hook entry) refuses the worker's
+  question. The worker writes `node .saen/escalate.mjs add` and sends the lead the one line it prints; the lead answers
+  in `ESCALATIONS.md`.
+- Approvals: each record names the lead's session, `(session <id>)`; the gate finds that log by its id among the
+  project folders of the repo's worktrees and runs its usual checks on it. The worker's log never counts as the
+  owner's.
+- Stages and heartbeat: `node .saen/stage.mjs` writes the worker's stage lines to `STATUS.md` and refuses a new one
+  while the handoff is older; the lead's prompt shows the new lines, the open escalations and a released or silent
+  worker; the rule `session-idle` watches both sessions.
+- Texts: `docs/workflow/sessions.md` says who does what, how to open, hand over, compact or clear, and close each
+  session, and what the guards refuse; `/sl-sync-it` writes the pointer through `sessions.mjs` in `pair` mode and
+  `/sl-epic-new` asks the owner only in the lead; the handoff template has a "Stage line".
+
+Adopting:
+
+1. Run the sync. A repo that does not set `sessions.mode` reads exactly as on 1.8.2.
+2. To use a pair, commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch, with the
+   `guard` layer (without it `node .saen/opt-in.mjs show` prints `not enforced: no guard layer`). Switch between epics,
+   not in the middle of one: records written before the switch name no session, so the owner approves again.
+3. Add the ask-guard entry to the repo's committed `.claude/settings.json`: `hooks.PreToolUse`, matcher
+   `AskUserQuestion` (`node .saen/watchman.mjs hooks --print` prints it). The watchman names it as missing only in
+   `pair` mode.
+4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the
+   session-role, stage and pair files.
+5. `docs/epics/SESSION-ACTIVE.md` is never committed: if git tracks it, run `git rm --cached` on it, commit, and add it
+   to `.gitignore` (`node .saen/sessions.mjs show` says when it does).
+6. Open the lead in the main checkout and the worker in the epic's worktree; each claims its role with the id its first
+   prompt prints (`docs/workflow/sessions.md`). The owner types each approval in the lead session, at its terminal.
+   Remote Control on the lead is for following along; whether an approval sent through it counts is not verified yet.
+7. A worktree cut before the sync runs the older guards, with no pair rule: merge the default branch into it first. An
+   epic that changes two repos is out of scope: set `pair` in one of them only.
+
 ## 1.8.2
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.2.tgz`, sha256
