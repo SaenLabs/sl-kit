@@ -1129,7 +1129,8 @@ function stillRunning(run, system) {
       if (state === 'alive') found.push(one)
     }
   }
-  if (aliveness(record.runner, system) === 'alive') return found
+  // a runner that saved `left: null` could not list its group; until it has ended, nobody else has listed it either
+  if (aliveness(record.runner, system) === 'alive') return result?.left === null ? null : found
   const left = groupLeft(record.runner, system)
   if (left.is === 'cannot read') return null
   if (left.is === 'members') for (const member of left.members) if (!found.some((one) => sameProcess(one, member))) found.push(member)

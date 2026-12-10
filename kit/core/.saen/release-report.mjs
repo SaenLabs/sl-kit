@@ -128,8 +128,8 @@
 //
 // CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
 // `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
-//   - kit 1.8.2, with checks.pr on in the default branch's committed settings (R18: read by check-gate.mjs's
-//     settingsOf, never HEAD's) and check-gate.mjs beside this file: the PR rule's `checks:` lines (`node <that file>
+//   - kit 1.8.2, with checks.pr on in the default branch's committed settings (R18: read by opt-in.mjs's
+//     readDefaultChecks, never HEAD's) and check-gate.mjs beside this file: the PR rule's `checks:` lines (`node <that file>
 //     pr --epic <epic> [--head <branch>]`, run in the top folder: for prGate given a branch, that local branch's tip,
 //     else HEAD), printed first; those settings in error: `checks: the default branch's .saen/process.json is in
 //     error: <why>`;
@@ -167,9 +167,8 @@ import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { settingsOf } from './check-gate.mjs'
 import { githubRepo } from './local-gate.mjs'
-import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'release-report'
 const USAGE = [
@@ -1591,9 +1590,9 @@ function checkLines(system, top, asked) {
   for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return { lines: [`${NAME}: ${parts.join('/')} is not a real folder`] }
   for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return { lines: [`${NAME}: docs/epics/${epic} is not a real folder`] }
   // the PR rule (kit 1.8.2): check-gate.mjs beside this file, with checks.pr on; its lines before this check's own.
-  // checks.pr comes from the default branch's committed settings, read by check-gate.mjs (R18), never HEAD's.
+  // checks.pr comes from the default branch's committed settings, read by opt-in.mjs (R18), never HEAD's.
   const gate = fileURLToPath(new URL('check-gate.mjs', import.meta.url))
-  const read = settingsOf(top)
+  const read = readDefaultChecks(top)
   if (read.error !== undefined) {
     lines.push(`checks: the default branch's .saen/process.json is in error: ${escapeText(read.error).slice(0, 300)}`)
   }

@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.2
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.2.tgz`, sha256
-`27d9a7f6ca2557689d9160051a9aa5e6bb7968cfcb9b8d5ff9b3219af3df1565`.
+`72f2d568d755d1dff85a29e1c2ccd5e1bcc6c92302ae803eb0149e4d4b71a5d3`.
 
 Enforced checks and real measurement. The check order of 1.8.1 was text; now each step leaves a record that a script
 reads, the full run's time limit follows the machine, and every epic can print its real time and tokens by stage. New
@@ -90,13 +90,17 @@ Fixes:
   once per session and line are unchanged.
 - `story-ready.mjs` and `release-report.mjs check` read `checks.ready` and `checks.pr` from HEAD's committed settings,
   so a story branch that committed `checks.ready: false` skipped READY's records check. Both now read `checks.*` with
-  `check-gate.mjs`'s reader, from the default branch's committed `.saen/process.json` as the gates do, and settings
-  in error there print `checks: the default branch's .saen/process.json is in error: <why>`.
+  the gates' reader (`readDefaultChecks`, in `opt-in.mjs`), from the default branch's committed `.saen/process.json`,
+  and settings in error there print `checks: the default branch's .saen/process.json is in error: <why>`.
   (`docs/workflow/settings.md` and `docs/reference.md` say so.)
 - In a shallow clone, `process-kit-check.mjs` and `saenlabs-kit check` reported `approvalsExempt: not checked (shallow
   history)` as a problem and exited 1, which failed every CI job that checks out at depth 1. It is now a `note:` line
   that says how to check the list (`git fetch --unshallow`), and the exit is 0 when nothing else is wrong. A full clone
   still reports a grown or missing list as a problem.
+- `full-check.mjs wait` and `status`, read in the moment between a runner saving its result and ending, said nothing
+  about processes left when the runner could not list its group. They now print `still running: cannot be read`, as they
+  did once the runner had ended, and `stop` reads again until the runner has ended. A new test keeps every `core` script
+  to imports of Node built-ins and `core` files.
 
 Adopting:
 
