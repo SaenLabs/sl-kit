@@ -189,11 +189,13 @@ function rawOf(file, text) {
 
 // ── what the texts say about the scripts ─────────────────────────────────────────────────────────────────────────────────
 
-/** Every string a module exports (a string, or one inside an exported array or plain object), not a function. */
+/** Every string a module exports (a string, one inside an exported array or plain object, or a fixed line a function
+ * builds from at most one value, called with `<who>` as the doc writes it). */
 function exportedStrings(mod) {
   const out = []
   const walk = (v, depth) => {
     if (typeof v === 'string') out.push(v)
+    else if (typeof v === 'function' && depth > 0 && v.length <= 1) walk(v('<who>'), depth)
     else if (depth < 3 && v !== null && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1)
   }
   for (const v of Object.values(mod)) walk(v, 0)

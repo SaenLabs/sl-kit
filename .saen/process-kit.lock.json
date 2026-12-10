@@ -102,7 +102,7 @@
     "docs/workflow/recipes/progress-reporter.mjs": "sha256-3474acd965f8b8167af5e131400d37686ee2a864442096370b81052f5cb3c911",
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
-    "docs/workflow/sessions.md": "sha256-1bf0fe34739061dce8563fbc6e2db162d1d544e851322ada4e95dc2a8f6249fb",
+    "docs/workflow/sessions.md": "sha256-a201c404f1d9465a4cc2a0ee4093e1e19c45c6a628e5470737b4da40e0f5fb61",
     "docs/workflow/settings.md": "sha256-592cbe63db07318f2412e744829c24f27b5a36eeceb622031dbd4a8bb01c40ea"
   }
 }

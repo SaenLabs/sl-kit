@@ -205,7 +205,8 @@ claim the lead first (docs/workflow/sessions.md).
 
 `SAEN_GUARD_OVERRIDE=<reason>` passes the agent, worktree, heavy-run and session refusals, and is logged as `pair
 <rule>`. The role-file and ask lines take no override. A setting that cannot be read, a git failure or a pair file the
-kit lock lists that cannot be loaded is a refusal in the build guards, never `single`.
+kit lock lists that cannot be loaded is a refusal in the build guards, never `single`; the line then reads
+`<guard>: sessions.mode cannot be read (<why>), so this is refused as in pair mode.`
 
 ## What the guards do not stop
 
