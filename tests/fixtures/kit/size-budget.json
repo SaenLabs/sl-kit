@@ -114,7 +114,8 @@
     "checkpoint/.claude/skills/sl-sync-it/SKILL.md": [
       { "lines": 307, "bytes": 14525, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 354, "bytes": 17795, "reason": "grown in kit 1.5.0 by 101.17; the size on the batch 2 base e4bc4f8" },
-      { "lines": 355, "bytes": 17964, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" }
+      { "lines": 355, "bytes": 17964, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
+      { "lines": 369, "bytes": 19541, "reason": "kit 1.8.3 batch 2 (Epic 109)" }
     ],
     "skills/.claude/skills/sl-epic-new/SKILL.md": [
       { "lines": 391, "bytes": 21340, "reason": "the size at kit 1.4.0 (4b1a12f)" },
