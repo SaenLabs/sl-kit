@@ -20,13 +20,15 @@
  * Claude Code's own internal agents (prompt suggestions, side questions) may be the empty text, and is kept.
  *
  * THE LINE (one JSON object, one line):
- *   {time, agentId, agentType, stage, story?, branch?, model, inTokens, outTokens, cacheRead, cacheWrite, minutes}
+ *   {time, agentId, agentType, stage, story?, branch?, model, inTokens, outTokens, cacheRead, cacheWrite, minutes,
+ *    start?, end?}
  *   time      the hook's own time, ISO.   agentId  agent_id, or session_id for the main session.
  *   agentType agent_type, or `main` for the main session.
  *   stage     SubagentStop: from the agent type: sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger
  *             merge; for another type from a `Stage: <stage>` line of the agent's first user message, when it is one
- *             of the release report's stages or design-attack (R46); for sl-reviewer such a line also gives
- *             security-review (R26) or design-attack (R46). Otherwise null. SessionEnd: null.
+ *             of the release report's stages or design-attack (R46), or (kit 1.8.2) plan, batch-check, final or
+ *             release; for sl-reviewer such a line also gives security-review (R26) or design-attack (R46).
+ *             Otherwise null. SessionEnd: null.
  *   model     the last assistant message's `model` (a `<synthetic>` one, which Claude Code writes for an interrupted
  *             turn, is not a model), or null. branch: the last `gitBranch` of the transcript; left out when none.
  *   inTokens, outTokens, cacheRead, cacheWrite   the sums of the assistant messages' usage: input_tokens,
@@ -34,6 +36,8 @@
  *             several lines (one per content block, the same id) counts once, with the largest figure of each kind
  *             among its lines, as release-report.mjs counts a session; a line with no id counts as is.
  *   minutes   the last minus the first `timestamp` of the transcript, one decimal, never below 0.
+ *   start, end  (kit 1.8.2) the first and the last `timestamp` of the transcript, ISO; both left out when the
+ *             transcript has none. usage.mjs prints them per stage and per story.
  *   story     the first <digits>.<digits> that follows `story` or `STORY` (any case, then `-`, `/` or nothing, and not
  *             inside a longer word) in the branch, else in the last `cwd`; else a path part of the cwd that is
  *             <digits>.<digits>, alone or followed by `-` and more (the kit's worktrees are named by the story id).
@@ -83,7 +87,10 @@ import { fileURLToPath } from 'node:url'
 const MIB = 1024 * 1024
 const LIMITS = Object.freeze({ input: MIB, inputMs: 5000, transcript: 512 * MIB, line: 64 * MIB })
 const MAX_TEXT = 200
-const STAGES = ['research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
+const STAGES = [
+  'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review',
+  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
+]
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
 const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
 const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
@@ -268,6 +275,8 @@ function stageOf(agentType, brief) {
   return TYPE_STAGE.get(agentType) ?? fromBrief
 }
 
+const isoOf = (time) => new Date(time).toISOString()
+
 /** The line to write, from the facts of a transcript. */
 function lineOf(facts, who, now) {
   const story = storyOf(facts.branch, facts.cwd)
@@ -287,6 +296,7 @@ function lineOf(facts, who, now) {
     cacheRead: sums[2],
     cacheWrite: sums[3],
     minutes,
+    ...(facts.first === null ? {} : { start: isoOf(facts.first), end: isoOf(facts.last) }),
     epic: epicOf(story, facts.branch), // taken out before the line is written
   }
 }

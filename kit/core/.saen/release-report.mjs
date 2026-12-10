@@ -36,11 +36,13 @@
 //     real _evidence folder). Two kinds of line (R18):
 //       a 1.7.0 line: one JSON object with exactly the keys date (YYYY-MM-DD), story (XX.N or -), stage (research,
 //       stories, design-attack, tests, build, merge, checks, walk, security-review, final-review, fix, fix-review,
-//       other), model (1 to 64 of a-z 0-9 . -, the first a letter or a digit), tokens (a whole number from 0, or
-//       null), minutes (a number from 0, or null), kind (agent, loop, run) and note (text or null);
+//       other, and from kit 1.8.2 plan, batch-check, final, release), model (1 to 64 of a-z 0-9 . -, the first a
+//       letter or a digit), tokens (a whole number from 0, or null), minutes (a number from 0, or null), kind
+//       (agent, loop, run) and note (text or null);
 //       a hook line (agent-runs.mjs; it holds agentId): {time, agentId, agentType, stage, story?, branch?, model,
-//       inTokens, outTokens, cacheRead, cacheWrite, minutes}, read as {date: the date of time, story: story or -,
-//       stage: stage when a known stage, else other, model, tokens: inTokens + outTokens + cacheWrite, minutes,
+//       inTokens, outTokens, cacheRead, cacheWrite, minutes, start?, end?} (start and end ISO times, kit 1.8.2),
+//       read as {date: the date of time, story: story or -, stage: stage when a known stage, else other, model,
+//       tokens: inTokens + outTokens + cacheWrite, minutes,
 //       kind: agent, note: null}. cacheRead is never in a token total: it has its own table. A line with agentType
 //       `main` is the main session's: it counts in the main-session part, never in a stage.
 //     A line of any other shape, or longer than 64 KiB, is skipped and named by epic and line number; a blank line
@@ -90,8 +92,12 @@
 //     only: nothing is run;
 //   - the template, docs/epics/_release-report-template.md: a regular file of at most 64 KiB, UTF-8, holding each
 //     placeholder ({{version}}, {{date}}, {{epics}}, {{tokens}}, {{main-session}}, {{loops}}, {{runs}}, {{ci}},
-//     {{per-story}}, {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}) exactly once and no other, and
-//     one line `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, nothing written.
+//     {{per-story}}, {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}, {{usage}}) exactly once and no
+//     other, and one line `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, nothing
+//     written;
+//   - for {{usage}} (kit 1.8.2), what `node .saen/usage.mjs <epic>` prints, run in the top folder when that file is
+//     there (by the report only, never by prGate or check): each epic's "By stage", "By story" and "Check runs"
+//     tables. Without usage.mjs, or when it says an epic's log cannot be read, the section says so for that epic.
 //
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
@@ -171,14 +177,24 @@ const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
 const STORY = /^(?:\d{1,4}\.\d{1,4}|-)$/
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 const KNOWN_ID = /^[A-Za-z0-9._-]{1,64}$/
-const STAGES = ['research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix', 'fix-review', 'other']
+const STAGES = [
+  'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review',
+  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
+]
 const KINDS = ['agent', 'loop', 'run']
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
-const HOOK_KEYS = ['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes']
-const HOOK_NEEDED = HOOK_KEYS.filter((key) => key !== 'story' && key !== 'branch')
+const HOOK_KEYS = [
+  'time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead',
+  'cacheWrite', 'minutes', 'start', 'end',
+]
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end']
+const HOOK_NEEDED = HOOK_KEYS.filter((key) => !HOOK_OPTIONAL.includes(key))
 const FIGURES = { in: 'inTokens', out: 'outTokens', cacheRead: 'cacheRead', cacheWrite: 'cacheWrite' }
 const HOOK_EVENTS = ['SubagentStop', 'SessionEnd']
-const PLACEHOLDERS = ['version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures', 'exceptions', 'unread', 'proposals']
+const PLACEHOLDERS = [
+  'version', 'date', 'epics', 'tokens', 'main-session', 'loops', 'runs', 'ci', 'per-story', 'known-failures',
+  'exceptions', 'unread', 'proposals', 'usage',
+]
 const LIMITS_LINE = /^Limits: stage share (\d{1,3})%, loops (\d{1,4}), run minutes (\d{1,5})\.$/gm
 const FLOOR = ['lint', 'typecheck', 'secrets', 'deps']
 const TEMPLATE = ['docs', 'epics', '_release-report-template.md']
@@ -465,6 +481,31 @@ function readTemplate(top) {
 /** The report: each placeholder replaced once, in one pass, so no filled text is read again. */
 const fill = (template, values) => template.replace(/\{\{([a-z-]+)\}\}/g, (whole, name) => (Object.hasOwn(values, name) ? values[name] : whole))
 
+// ── usage by stage (kit 1.8.2) ───────────────────────────────────────────────
+
+/**
+ * The `## Usage by stage` section: for each epic, the text that `node .saen/usage.mjs <epic>` prints in the top folder
+ * (its own escaping; its `##` headings made `####`), or why not. Never run by prGate or check.
+ */
+function usagePart(system, top, epics) {
+  const script = join(top, '.saen', 'usage.mjs')
+  const there = readRegular(script, MAX_TEMPLATE * 16).bytes !== undefined
+  if (!there) return 'Not written: `.saen/usage.mjs` is not in this repo as a regular file.'
+  const parts = []
+  for (const epic of epics) {
+    const ran = system.runNode([script, epic], top)
+    const out = ran.stdout.toString('utf8').split('\n')
+    if (ran.code === 0 && out[0].startsWith('Usage of ')) {
+      const body = out.slice(1).join('\n').trim().replace(/^## /gm, '#### ')
+      parts.push(`### ${epic}\n\n${body}`)
+    } else {
+      const said = ran.stderr.toString('utf8').split('\n').find((line) => line.trim() !== '') ?? `exit ${ran.code}`
+      parts.push(`### ${epic}\n\nNot read: ${cell(said.replace(/^usage: /, ''))}`)
+    }
+  }
+  return parts.join('\n\n')
+}
+
 // ── the agent-run logs ───────────────────────────────────────────────────────
 
 /** A log line's entry, or the reason it is not one. */
@@ -496,13 +537,17 @@ function logEntry(bytes) {
 function hookEntry(value) {
   const keys = Object.keys(value)
   if (!HOOK_NEEDED.every((key) => Object.hasOwn(value, key)) || !keys.every((key) => HOOK_KEYS.includes(key))) {
-    return `a hook line holds exactly the keys ${HOOK_NEEDED.join(', ')}, and story and branch or not`
+    return `a hook line holds exactly the keys ${HOOK_NEEDED.join(', ')}, and story, branch, start and end or not`
   }
   if (typeof value.agentId !== 'string' || typeof value.agentType !== 'string') return 'agentId or agentType is not text'
   const date = typeof value.time === 'string' ? value.time.slice(0, 10) : ''
   if (!isDate(date) || Number.isNaN(Date.parse(value.time))) return 'time is not an ISO time'
   if (value.story !== undefined && (typeof value.story !== 'string' || !STORY.test(value.story) || value.story === '-')) return 'story is not XX.N'
   if (value.stage !== null && typeof value.stage !== 'string') return 'stage is not text or null'
+  for (const key of ['start', 'end']) {
+    const bad = value[key] !== undefined && (typeof value[key] !== 'string' || Number.isNaN(Date.parse(value[key])))
+    if (bad) return `${key} is not an ISO time`
+  }
   if (typeof value.model !== 'string' || !MODEL.test(value.model)) return 'model is not 1 to 64 of a-z 0-9 . -'
   const figures = {}
   for (const [type, key] of Object.entries(FIGURES)) {
@@ -1749,6 +1794,7 @@ export async function main(argv, system = SYSTEM) {
       'known-failures': knownPart(known),
       exceptions: exceptions.text,
       unread: unread.length === 0 ? 'Nothing: every input was read.' : unread.map((item) => `- ${item}`).join('\n'),
+      usage: usagePart(system, top, asked.epics),
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
     const report = fill(template, values)
