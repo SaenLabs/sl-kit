@@ -16,6 +16,7 @@ import { cleanup, makeRepo, put, scratch, sync } from '../fixtures/cli/helpers.m
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const SOURCE = join(KIT, 'guard', '.saen', 'session-guard.mjs')
+const SLOT_SOURCE = join(KIT, 'guard', '.saen', 'session-handoff.mjs') // kit 1.8.2 (story 108.6)
 const TEMPLATE = join(KIT, 'core', 'docs', 'epics', '_handoff-template.md')
 const HOLD = 'Refresh the handoff with /sl-sync-it before ending this turn'
 const HANDOFF = 'docs/epics/01-one/HANDOFF.md'
@@ -80,6 +81,7 @@ function guardRepo({ handoff = handoffText(), handoffAge = 1, pointer = true } =
   const synced = sync(repo, [], KIT)
   if (synced.code !== 0) throw new Error(synced.text)
   copyFileSync(SOURCE, join(repo, '.saen', 'session-guard.mjs')) // kit.json gets its line at the batch 2 merge
+  if (existsSync(SLOT_SOURCE)) copyFileSync(SLOT_SOURCE, join(repo, '.saen', 'session-handoff.mjs')) // and this one at 108's
   put(repo, 'src/a.ts', 'export {}\n')
   put(repo, 'docs/epics/01-one/STATUS.md', '# Status\n')
   if (pointer) put(repo, 'docs/epics/SESSION-ACTIVE.md', `# Active Session\nEpic: 01 | Dir: docs/epics/01-one/\nHandoff: ${HANDOFF}\n`)
@@ -849,5 +851,155 @@ describe('session guard: the watchman lines (story 106.18 DW-8)', () => {
     const r = await prompt(t)
     expect(r.stdout).toBe('watchman: 1 open; newest w-late: rule r, lead, open 4 min; see node .saen/watchman.mjs status\n')
     expect(r.ms).toBeLessThan(1500)
+  })
+})
+
+describe('session guard: the handoff slot (story 108.6)', () => {
+  const RELEASE = 'docs/releases/2026-12-x/HANDOFF.md'
+  const point = (t, rel) => put(t.repo, 'docs/epics/SESSION-ACTIVE.md', `# Active Session\nHandoff: ${rel}\n`)
+  /** A handoff at rel, `minutes` old, named by the pointer. */
+  function named(t, rel, minutes) {
+    put(t.repo, rel, handoffText())
+    age(join(t.repo, rel), minutes)
+    point(t, rel)
+    age(join(t.repo, 'docs/epics/SESSION-ACTIVE.md'), 180)
+  }
+  /** A linked worktree of the repo on a new branch, outside it. */
+  function worktree(t, branch) {
+    const wt = join(scratch('session-guard-wt-'), 'wt')
+    g(t.repo, 'worktree', 'add', '-q', '-b', branch, wt)
+    return wt
+  }
+  const stopAt = (t, cwd, session = 's1') => guard(t, { hook_event_name: 'Stop', session_id: session, cwd, stop_hook_active: false })
+  const otherLine = (folder, branch) =>
+    `session-guard: the handoff names ${folder}, but this session works on ${branch}; point docs/epics/SESSION-ACTIVE.md at this work's handoff`
+
+  it('DW-5: accepts a release handoff named by the pointer: a stale one with a change holds the stop with the 1.8.1 line', async () => {
+    const t = guardRepo({ handoff: null })
+    named(t, RELEASE, 45)
+    put(t.repo, 'src/b.ts', 'x\n')
+    const r = await stop(t)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toMatch(new RegExp(`^session-guard: ${HOLD.replace(/[/]/g, '\\/')} \\(docs/releases/2026-12-x/HANDOFF\\.md is 4\\d minutes old and files changed since\\)\\.\\n$`))
+  })
+
+  it('DW-5: a path outside the two patterns, with `..`, or through a link is refused as before: no hold, the pointer line', async () => {
+    for (const rel of ['docs/other/x/HANDOFF.md', 'docs/releases/../epics/01-one/HANDOFF.md', 'docs/releases/x/y/HANDOFF.md', 'docs/releases/x/NOTES.md']) {
+      const t = guardRepo({ handoffAge: 45 })
+      point(t, rel)
+      put(t.repo, 'src/b.ts', 'x\n')
+      expect(await stop(t), rel).toMatchObject({ status: 0, stdout: '', stderr: '' })
+      const said = (await fivePrompts(t))[4].stdout
+      expect(said, rel).toContain('names a handoff that is not docs/epics/<epic>/HANDOFF.md or docs/releases/<slug>/HANDOFF.md')
+    }
+    const folderLink = guardRepo({ handoffAge: 45 })
+    mkdirSync(join(folderLink.repo, 'docs', 'releases'), { recursive: true })
+    symlinkSync(join(folderLink.repo, 'docs', 'epics', '01-one'), join(folderLink.repo, 'docs', 'releases', 'r1'))
+    point(folderLink, 'docs/releases/r1/HANDOFF.md')
+    put(folderLink.repo, 'src/b.ts', 'x\n')
+    expect(await stop(folderLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    const fileLink = guardRepo({ handoffAge: 45 })
+    mkdirSync(join(fileLink.repo, 'docs', 'releases', 'r2'), { recursive: true })
+    symlinkSync(join(fileLink.repo, HANDOFF), join(fileLink.repo, 'docs', 'releases', 'r2', 'HANDOFF.md'))
+    point(fileLink, 'docs/releases/r2/HANDOFF.md')
+    put(fileLink.repo, 'src/b.ts', 'x\n')
+    expect(await stop(fileLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  })
+
+  it('break-it: a pointer naming a release handoff that does not exist: the no-handoff line, no hold', async () => {
+    const t = guardRepo({ handoffAge: 45 })
+    point(t, RELEASE)
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect((await fivePrompts(t))[4].stdout).toContain(`the handoff ${RELEASE} is missing or not a plain file`)
+  })
+
+  it('DW-6: a session in a worktree on release/x with commits newer than the handoff, the main checkout unchanged: held once', async () => {
+    const t = guardRepo({ handoff: null })
+    named(t, RELEASE, 45)
+    g(t.repo, 'add', '-A')
+    g(t.repo, 'commit', '-q', '-m', 'handoff')
+    for (const file of ['.git/logs/HEAD', '.git/index', RELEASE, 'docs/epics/SESSION-ACTIVE.md']) age(join(t.repo, file), 45)
+    const wt = worktree(t, 'release/x')
+    put(wt, 'src/r.ts', 'export const r = 1\n')
+    g(wt, 'add', '-A')
+    g(wt, 'commit', '-q', '-m', 'release work')
+    expect(await stopAt(t, t.repo)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // the main checkout: no change
+    const r = await stopAt(t, wt)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toMatch(new RegExp(`^session-guard: ${HOLD.replace(/[/]/g, '\\/')} \\(${RELEASE.replace(/[.]/g, '\\.')} is 4\\d minutes old and files changed since\\)\\.\\n$`))
+    expect((await guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd: wt, stop_hook_active: true })).status).toBe(0)
+  })
+
+  it('DW-6: the same with an epic handoff (the fail-before case): the 1.8.1 line, with the other-work line', async () => {
+    const t = guardRepo({ handoffAge: 45 })
+    const wt = worktree(t, 'release/x')
+    put(wt, 'src/r.ts', 'x\n')
+    expect((await stopAt(t, t.repo)).status).toBe(0)
+    const r = await stopAt(t, wt)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain(`session-guard: ${HOLD} (${HANDOFF} is 4`)
+    expect(r.stderr).toContain(otherLine('docs/epics/01-one/', 'release/x'))
+  })
+
+  it('DW-6: a cwd in another repo, a relative cwd or one that is gone is not the session\'s worktree', async () => {
+    const t = guardRepo({ handoffAge: 45 })
+    const other = guardRepo()
+    put(other.repo, 'src/z.ts', 'x\n')
+    for (const cwd of [other.repo, 'src', join(t.repo, 'nowhere'), 42]) expect((await stopAt(t, cwd)).status, String(cwd)).toBe(0)
+  })
+
+  for (const branch of ['feature/epic-09-y', 'release/z']) {
+    it(`DW-7: the handoff names docs/epics/11-x/ while the session works on ${branch}: the line on the 5th prompt and one Stop hold`, async () => {
+      const t = guardRepo({ handoff: null })
+      named(t, 'docs/epics/11-x/HANDOFF.md', 1)
+      const wt = worktree(t, branch)
+      const line = otherLine('docs/epics/11-x/', branch)
+      const said = await fivePrompts(t, { cwd: wt })
+      expect(said.slice(0, 4).map((r) => r.stdout)).toEqual(['', '', '', ''])
+      expect(said[4].stdout).toBe(`${line}\n`)
+      expect(await stopAt(t, wt)).toMatchObject({ status: 2, stdout: '', stderr: `${line}\n` })
+      expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // once per session and line
+      expect((await stopAt(t, wt, 's2')).status).toBe(2) // another session gets its own
+    })
+  }
+
+  it('DW-7: no line when the branch is that epic\'s, a story of it, or names no work; a release handoff on a feature branch has one', async () => {
+    for (const branch of ['feature/epic-11-z', 'story/11.4', 'fix/typo']) {
+      const t = guardRepo({ handoff: null })
+      named(t, 'docs/epics/11-x/HANDOFF.md', 1)
+      const wt = worktree(t, branch)
+      expect((await fivePrompts(t, { cwd: wt }))[4].stdout, branch).toBe('')
+      expect(await stopAt(t, wt), branch).toMatchObject({ status: 0, stderr: '' })
+    }
+    const t = guardRepo({ handoff: null })
+    named(t, RELEASE, 1)
+    const wt = worktree(t, 'feature/epic-09-y')
+    expect((await stopAt(t, wt)).stderr).toBe(`${otherLine('docs/releases/2026-12-x/', 'feature/epic-09-y')}\n`)
+  })
+
+  it('break-it: a 300-character branch is printed cut to 200', async () => {
+    const t = guardRepo({ handoff: null })
+    named(t, 'docs/epics/11-x/HANDOFF.md', 1)
+    const branch = `feature/epic-09-${'a'.repeat(200)}/${'b'.repeat(84)}`
+    const wt = worktree(t, branch)
+    expect((await stopAt(t, wt)).stderr).toBe(`${otherLine('docs/epics/11-x/', branch.slice(0, 200))}\n`)
+  })
+
+  it('DW-8: a session-handoff.mjs that fails to load is 1.8.1; one that throws is exit 0 and never a hold', async () => {
+    const broken = guardRepo({ handoffAge: 45 })
+    writeFileSync(join(broken.repo, '.saen', 'session-handoff.mjs'), "throw new Error('broken')\n")
+    put(broken.repo, 'src/b.ts', 'x\n')
+    expect((await stop(broken)).status).toBe(2)
+    const throws = guardRepo({ handoffAge: 1 })
+    writeFileSync(join(throws.repo, '.saen', 'session-handoff.mjs'),
+      "export const handoffPath = () => true\nexport const inside = () => true\nexport function sessionOf() { throw new Error('x') }\n")
+    expect(await stop(throws)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  })
+
+  it('DW-8: the one payload field session-handoff.mjs reads is `cwd`, which the guard\'s header names', () => {
+    const slot = readFileSync(SLOT_SOURCE, 'utf8')
+    expect([...new Set([...slot.matchAll(/payload\??\.([a-z_]+)/g)].map((m) => m[1]))]).toEqual(['cwd'])
+    expect(readFileSync(SOURCE, 'utf8').slice(0, 4000)).toMatch(/payload's `cwd`/)
   })
 })
