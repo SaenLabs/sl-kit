@@ -224,7 +224,8 @@
       { "lines": 517, "bytes": 25061, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
       { "lines": 520, "bytes": 25248, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 707, "bytes": 35256, "reason": "grown in kit 1.7.0 by 104.12: the status ping on Stop" },
-      { "lines": 838, "bytes": 41397, "reason": "kit 1.8.0 batch 3 (Epic 106)" }
+      { "lines": 838, "bytes": 41397, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
+      { "lines": 872, "bytes": 43964, "reason": "kit 1.8.2 R17: the stale-handoff hold once per session per handoff state" }
     ],
     "core/.saen/workers.mjs": [
       { "lines": 352, "bytes": 17069, "reason": "added in kit 1.6.0 (102.4); the size at the batch 2 merge" },

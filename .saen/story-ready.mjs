@@ -44,7 +44,8 @@
 //
 // --base <ref> is read and checked for its shape (a branch, tag or commit name); only the records rules use it.
 //
-// RECORDS (kit 1.8.2), with `checks.ready` on in HEAD's committed settings (by default with the guard layer):
+// RECORDS (kit 1.8.2), with `checks.ready` on in the default branch's committed settings (R18: check-gate.mjs's
+// reader, never HEAD's; by default with the guard layer):
 // story-ready-records.mjs's rules (see its top) add their findings after the ones above: an `own-tests` record of
 // the story's tip holding its new or changed test files, a `live-call` record for a `**Live service**:` story, and
 // each `DW-n` item's requirement text unchanged since --base. The committed story at HEAD is then the one judged.

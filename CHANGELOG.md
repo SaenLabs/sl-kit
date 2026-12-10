@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.2
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.2.tgz`, sha256
-`706ef906040961ead8becc2048359c679781abd7e58f5cf4f751e31943f144b7`.
+`9bf704fc4e475d3eb0b0eefeaaa75d8862009a911e67d08c8376fe7e48541854`.
 
 Enforced checks and real measurement. The check order of 1.8.1 was text; now each step leaves a record that a script
 reads, the full run's time limit follows the machine, and every epic can print its real time and tokens by stage. New
@@ -64,9 +64,9 @@ What is new:
   (`docs/workflow/build.md`, steps 3 to 5; `docs/workflow/finish-and-release.md`, "Final gate"); a builder never changes
   a contract value, a fixed name, a check's input, a test's expected value or a Done When line to make a check pass; the
   settings table has a row for each new setting; a test now keeps outside stacks and product files out of `core`.
-- Review fixes before the release. Gates: the command guard and `check-gate.mjs` read `checks.*` from the default
-  branch's committed settings, so a branch cannot turn a gate off (`story-ready.mjs` and `release-report.mjs check`
-  still read HEAD's, listed for 1.8.3). The batch rule counts every first-parent commit of the integration branch that
+- Review fixes before the release. Gates: the command guard, `check-gate.mjs`, `story-ready.mjs` and
+  `release-report.mjs check` read `checks.*` from the default branch's committed settings, so a branch cannot turn a
+  gate off. The batch rule counts every first-parent commit of the integration branch that
   changes a path outside the epic folder, whatever the merge style. The PR rule reads `gh pr new` and every head form
   gh accepts (`-H<b>`, `--head=<b>`; the last one wins), refuses a head it cannot read (a variable, a substitution),
   needs the last batch's `light-check` record, trusts only a `full-run` record of the epic (`node .saen/full-check.mjs
@@ -78,6 +78,21 @@ What is new:
   file with two `## Done When` sections is refused; a story with no live service whose diff adds a network call is
   named. Sessions: a lead waiting on builders is not idle (its subagents' transcripts and the worktrees its open
   run-ledger entries name count), and the idle limit is the session's own repo's. Usage counts a resumed agent once.
+
+Fixes:
+
+- The session guard held every stop while the handoff was stale, so a session waiting on the owner, or one whose
+  `SESSION-ACTIVE.md` named an old epic, saw "Stop hook reported a problem" at each turn end. It now holds a stale
+  handoff once per session per handoff state (the session id, the handoff's path and its file time; the mark
+  `<session id>.stale` sits beside the session's `.ping` mark in `<git folder>/saen-session-guard/`). Later stops in
+  the same state go through, exit 0, with one notice line on stderr; a new hold comes only when the handoff changes. A
+  mark that cannot be read or written is no hold and one notice line. `stop_hook_active` and the other-work line's
+  once per session and line are unchanged.
+- `story-ready.mjs` and `release-report.mjs check` read `checks.ready` and `checks.pr` from HEAD's committed settings,
+  so a story branch that committed `checks.ready: false` skipped READY's records check. Both now read `checks.*` with
+  `check-gate.mjs`'s reader, from the default branch's committed `.saen/process.json` as the gates do, and settings
+  in error there print `checks: the default branch's .saen/process.json is in error: <why>`.
+  (`docs/workflow/settings.md` and `docs/reference.md` say so.)
 
 Adopting:
 

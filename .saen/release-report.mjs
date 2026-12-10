@@ -128,10 +128,11 @@
 //
 // CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
 // `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
-//   - kit 1.8.2, with checks.pr on in HEAD's settings and check-gate.mjs beside this file: the PR rule's `checks:`
-//     lines (`node <that file> pr --epic <epic> [--head <branch>]`, run in the top folder: for prGate given a branch,
-//     that local branch's tip, else HEAD), printed first; HEAD's settings in error: `checks: HEAD's
-//     .saen/process.json is in error: <why>`;
+//   - kit 1.8.2, with checks.pr on in the default branch's committed settings (R18: read by check-gate.mjs's
+//     settingsOf, never HEAD's) and check-gate.mjs beside this file: the PR rule's `checks:` lines (`node <that file>
+//     pr --epic <epic> [--head <branch>]`, run in the top folder: for prGate given a branch, that local branch's tip,
+//     else HEAD), printed first; those settings in error: `checks: the default branch's .saen/process.json is in
+//     error: <why>`;
 //   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
 //     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
 //   - a row of a table with an `Answer` column in the report has an Answer that is empty, spaces or a dash: `row <n>
@@ -166,6 +167,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { settingsOf } from './check-gate.mjs'
 import { githubRepo } from './local-gate.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 
@@ -1588,13 +1590,14 @@ function checkLines(system, top, asked) {
   if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
   for (const parts of [['docs'], ['docs', 'epics']]) if (kindOf(join(top, ...parts)) !== 'folder') return { lines: [`${NAME}: ${parts.join('/')} is not a real folder`] }
   for (const epic of asked.epics) if (kindOf(join(top, 'docs', 'epics', epic)) !== 'folder') return { lines: [`${NAME}: docs/epics/${epic} is not a real folder`] }
-  // the PR rule (kit 1.8.2): check-gate.mjs beside this file, with checks.pr on; its lines before this check's own
+  // the PR rule (kit 1.8.2): check-gate.mjs beside this file, with checks.pr on; its lines before this check's own.
+  // checks.pr comes from the default branch's committed settings, read by check-gate.mjs (R18), never HEAD's.
   const gate = fileURLToPath(new URL('check-gate.mjs', import.meta.url))
-  const read = readRegular(gate, MAX_REPORT).bytes === undefined ? null : readCommitSettings(head, top)
-  if (read !== null && read.ok !== true) {
-    lines.push(`checks: HEAD's .saen/process.json is in error: ${escapeText(read.errors.join('; ')).slice(0, 300)}`)
+  const read = settingsOf(top)
+  if (read.error !== undefined) {
+    lines.push(`checks: the default branch's .saen/process.json is in error: ${escapeText(read.error).slice(0, 300)}`)
   }
-  for (const epic of read?.ok === true && read.settings.checks.pr ? asked.epics : []) {
+  for (const epic of read.checks?.pr === true ? asked.epics : []) {
     const ran = system.runNode([gate, 'pr', '--epic', epic, ...(asked.head ? ['--head', asked.head] : [])], top)
     if (ran.code === 0) continue
     const said = `${ran.stdout}${ran.code === 1 ? '' : ran.stderr}`.split('\n').filter((line) => line.trim() !== '')

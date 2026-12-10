@@ -623,7 +623,9 @@ It is a mistake guard, as the rest of this layer is, not a security boundary.
 `.saen/session-guard.mjs` (the `guard` layer) keeps the epic's `HANDOFF.md` fresh, the file `/sl-sync-it` writes so
 that a session after a `/clear` or a compaction starts from the facts and not from memory. Every fifth prompt it
 prints a reminder when the handoff is older than 30 minutes, the session log is large or an epic has no handoff. It
-holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written. After a
+holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written: once per
+session per handoff state (its path and file time), so later stops in that state go through with one notice line, and a
+new hold comes only when the handoff changes. After a
 clear or a compaction it prints the handoff's "Where we are", "Next steps" and "Open decisions". `node
 .saen/session-guard.mjs status` prints `safe to clear`, or `compact instead:` with the reasons (a stale handoff, an
 open entry in the run ledger, a full check or a turn still running).
@@ -663,10 +665,12 @@ boundary.
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
 the top-level `layers` holds `guard` and `false` otherwise, and `node .saen/opt-in.mjs show` prints `checks: ready on,
 batch on, pr on (default: guard layer)`. A repo without the `guard` layer that sets one to `true` gets the gate of its
-script (`story-ready.mjs`, `check-gate.mjs`); the command guard is the `guard` layer's. Every reader reads HEAD's
-committed `.saen/process.json`. `checks.testFiles` (up to 50 path patterns, none when missing) names files that count as
-test or check files beside the kit's rule: `*.test.<ext>`, `*.spec.<ext>`, `test_*.py`, `*_test.py`. A bad value is
-settings in error, exit 3.
+script (`story-ready.mjs`, `check-gate.mjs`); the command guard is the `guard` layer's. Every reader (the command
+guard, `story-ready.mjs`, `release-report.mjs check`, `check-gate.mjs`) reads them with `check-gate.mjs` from the
+default branch's committed `.saen/process.json` (every remote default ref; local `main` or `master` when none
+resolves), never HEAD or the work tree: a story branch cannot turn a check off. `checks.testFiles` (up to 50 path
+patterns, none when missing) names files that count as test or check files beside the kit's rule: `*.test.<ext>`,
+`*.spec.<ext>`, `test_*.py`, `*_test.py`. A bad value is settings in error, exit 3.
 
 **The record store.** `broker.mjs run --record <kind>` runs its command as usual and, after it ends, adds one line to
 `<state folder>/check-records/<repo id>.jsonl` (the kit's state folder; the folder 0700, the file 0600). The line holds
