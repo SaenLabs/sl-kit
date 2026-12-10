@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { cpus as osCpus, tmpdir } from 'node:os'
@@ -761,10 +761,10 @@ describe('DW-5: size, imports, no shell', () => {
     expect(text().split('\n').length - 1).toBeLessThanOrEqual(500)
     expect(Buffer.byteLength(text())).toBeLessThanOrEqual(40_960)
   })
-  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, and runs no shell', () => {
+  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, ./check-records.mjs (108.1), and runs no shell', () => {
     const from = [...text().matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs)$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/check-records\.mjs)$/)
     expect(text()).not.toMatch(/shell: true|\/bin\/bash|execSync/)
   })
   it('importing it runs nothing; the exports are the contract', () => {
@@ -1238,4 +1238,171 @@ describe('gate 1 R47: each run reviews its own lease (rule 6 without the watchma
     expect(run.err).not.toContain('broker: stopped')
     expect(run.err).toContain("broker: final 'idle-final' finished with exit 143\n")
   }, LONG)
+})
+
+// ── story 108.1: --record writes one check record ───────────────────────────
+
+describe('story 108.1: broker.mjs run --record', () => {
+  const REPO_ID = 'fixture-0123456789ab'
+  const STORE = (state) => join(state, 'check-records', `${REPO_ID}.jsonl`)
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  /** A clean git repo with a.test.mjs committed; the work tree is its top folder. */
+  function fixtureRepo() {
+    const dir = temp('kit-broker-record-')
+    const git = (...args) => {
+      const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env: BASE_ENV, encoding: 'utf8' })
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'a.test.mjs'), 'export {}\n')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'one')
+    return { dir, git, head: git('rev-parse', 'HEAD') }
+  }
+  const recordLab = (dir, more = {}) => {
+    const l = lab({ repo: { repo: REPO_ID, worktree: dir }, ...more })
+    l.system = { ...l.system, cwd: () => dir }
+    return l
+  }
+  const records = (state) => (existsSync(STORE(state)) ? readFileSync(STORE(state), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line)) : [])
+  /** Runs `node --test a.test.mjs` with --record; ends its fake child with `code` once `before()` ran. */
+  async function recordedRun(l, options, code = 0, before = () => {}) {
+    const done = l.run(['run', ...options, '--', 'node', '--test', 'a.test.mjs'])
+    await until(() => l.spawned.length === 1, 'the start')
+    before()
+    l.spawned[0].child.end(code)
+    return done
+  }
+
+  it('DW-1: own-tests with --story appends one line with every key of the contract, the file and its sha256, no argument text', async () => {
+    const { dir, head } = fixtureRepo()
+    const l = recordLab(dir)
+    expect(await recordedRun(l, ['--record', 'own-tests', '--story', '12.1', '--what', 'own tests'], 3)).toBe(3)
+    const [line, ...more] = readFileSync(STORE(l.state), 'utf8').split('\n')
+    expect(more).toEqual([''])
+    const record = JSON.parse(line)
+    // review A (R14): the stored line also carries prev, the chain hash (64 zeros for a store's first line)
+    expect(Object.keys(record)).toEqual(['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease', 'what', 'argv', 'prev'])
+    expect(record.prev).toBe('0'.repeat(64))
+    expect(record).toMatchObject({
+      v: 1, kind: 'own-tests', story: '12.1', epic: null, commit: head, clean: true, exit: 3, signal: null, what: 'own tests',
+      files: [{ path: 'a.test.mjs', sha256: sha('export {}\n') }], argv: sha(['node', '--test', 'a.test.mjs'].join('\0')),
+    })
+    expect(record.lease).toMatch(UUID)
+    expect(Number.isNaN(Date.parse(record.time))).toBe(false)
+    expect(record.ranS).toBeGreaterThanOrEqual(0)
+    expect(line).not.toContain('--test')
+    expect(statSync(STORE(l.state)).mode & 0o777).toBe(0o600)
+    expect(statSync(join(l.state, 'check-records')).mode & 0o777).toBe(0o700)
+  })
+
+  it('DW-1: the epic of a story is its docs/epics/<NN>-* folder when there is exactly one', async () => {
+    const { dir } = fixtureRepo()
+    mkdirSync(join(dir, 'docs', 'epics', '12-records'), { recursive: true })
+    const l = recordLab(dir, { env: { SAEN_BROKER: 'off' } })
+    await recordedRun(l, ['--record', 'own-tests', '--story', '12.1'])
+    mkdirSync(join(dir, 'docs', 'epics', '12-other'))
+    await (async () => { l.spawned.length = 0; await recordedRun(l, ['--record', 'live-call', '--story', '12.2a']) })()
+    expect(records(l.state).map((r) => [r.story, r.epic])).toEqual([['12.1', '12-records'], ['12.2a', null]])
+  })
+
+  it('DW-2: written with SAEN_BROKER=off (no lease) and inside a live lease (that lease)', async () => {
+    const off = fixtureRepo()
+    const l = recordLab(off.dir, { env: { SAEN_BROKER: 'off', SAEN_LEASE: randomUUID() } })
+    expect(await recordedRun(l, ['--record', 'light-check', '--epic', '12-records'])).toBe(0)
+    expect(records(l.state)).toEqual([expect.objectContaining({ kind: 'light-check', epic: '12-records', story: null, lease: null, clean: true })])
+    const inner = recordLab(off.dir)
+    const outer = writeLease(inner.state, { cpu: 3, mem: 2 })
+    inner.system = { ...inner.system, env: () => ({ ...BASE_ENV, SAEN_LEASE: outer }) }
+    expect(await recordedRun(inner, ['--record', 'fail-before', '--epic', '12-records'], 1)).toBe(1)
+    expect(inner.err).toContain(`inside lease ${outer}`)
+    expect(records(inner.state)).toEqual([expect.objectContaining({ kind: 'fail-before', lease: outer, exit: 1 })])
+  })
+
+  it('DW-2: a dirty work tree, or a HEAD that moves during the run, gives clean: false', async () => {
+    const dirty = fixtureRepo()
+    writeFileSync(join(dirty.dir, 'new.txt'), 'x')
+    const one = recordLab(dirty.dir)
+    await recordedRun(one, ['--record', 'own-tests', '--story', '12.1'])
+    expect(records(one.state)[0].clean).toBe(false)
+    const moved = fixtureRepo()
+    const two = recordLab(moved.dir)
+    await recordedRun(two, ['--record', 'own-tests', '--story', '12.1'], 0, () => moved.git('commit', '-q', '--allow-empty', '-m', 'two'))
+    expect(records(two.state)[0]).toMatchObject({ clean: false, commit: moved.head })
+    const changed = fixtureRepo()
+    const three = recordLab(changed.dir)
+    await recordedRun(three, ['--record', 'own-tests', '--story', '12.1'], 0, () => writeFileSync(join(changed.dir, 'a.test.mjs'), 'changed\n'))
+    expect(records(three.state)[0]).toMatchObject({ clean: false, files: [{ path: 'a.test.mjs', sha256: sha('export {}\n') }] }) // bytes at the start
+  })
+
+  it('DW-2: a signal that ends the command is recorded by name, the exit is 128 + its number', async () => {
+    const { dir } = fixtureRepo()
+    const l = recordLab(dir)
+    const done = l.run(['run', '--record', 'cut-rerun', '--epic', '12-records', '--', 'node', 'x'])
+    await until(() => l.spawned.length === 1, 'the start')
+    l.spawned[0].child.end(null, 'SIGTERM')
+    expect(await done).toBe(143)
+    expect(records(l.state)[0]).toMatchObject({ kind: 'cut-rerun', exit: 143, signal: 'SIGTERM', files: [] })
+  })
+
+  it.each([
+    ['an unknown kind', ['--record', 'own-test', '--story', '12.1'], '--record must be own-tests, light-check, fail-before, cut-rerun, live-call'],
+    ['own-tests without --story', ['--record', 'own-tests', '--epic', '12-records'], '--record own-tests needs --story'],
+    ['live-call without --story', ['--record', 'live-call'], '--record live-call needs --story'],
+    ['light-check without --epic', ['--record', 'light-check', '--story', '12.1'], '--record light-check needs --epic'],
+    ['fail-before without --epic', ['--record', 'fail-before'], '--record fail-before needs --epic'],
+    ['cut-rerun without --epic', ['--record', 'cut-rerun'], '--record cut-rerun needs --epic'],
+    ['a story with a command in it', ['--record', 'own-tests', '--story', '12.1; rm -rf x'], '--story must be a story id'],
+    ['an epic that climbs', ['--record', 'light-check', '--epic', '../..'], '--epic must be an epic folder name'],
+    ['--story without --record', ['--story', '12.1'], '--story and --epic need --record'],
+    ['--record twice', ['--record', 'own-tests', '--record', 'own-tests', '--story', '12.1'], 'the arguments are missing'],
+  ])('DW-3: %s exits 2 before the command starts', async (_what, options, needle) => {
+    const { dir } = fixtureRepo()
+    for (const env of [{}, { SAEN_BROKER: 'off' }]) {
+      const l = recordLab(dir, { env })
+      expect(await l.run(['run', ...options, '--', 'node', 'a.test.mjs'])).toBe(2)
+      expect(l.spawned).toHaveLength(0)
+      expect(l.err).toContain(`broker: ${needle}`)
+      expect(records(l.state)).toEqual([])
+    }
+  })
+
+  it('DW-5: a store that is a link, looser than 0600 or not this user\'s is not written: one line, the exit code kept', async () => {
+    const { dir } = fixtureRepo()
+    const cases = [
+      ['a link', (state) => { mkdirSync(join(state, 'check-records'), { mode: 0o700 }); symlinkSync(join(state, 'elsewhere'), STORE(state)) }, 'symbolic link'],
+      ['0644', (state) => { mkdirSync(join(state, 'check-records'), { mode: 0o700 }); writeFileSync(STORE(state), '', { mode: 0o644 }) }, 'looser mode'],
+    ]
+    for (const [what, make, needle] of cases) {
+      const l = recordLab(dir, { env: { SAEN_BROKER: 'off' } })
+      make(l.state)
+      expect(await recordedRun(l, ['--record', 'own-tests', '--story', '12.1'], 4), what).toBe(4)
+      const said = l.err.split('\n').filter((line) => line.startsWith('broker: check record not written ('))
+      expect(said, what).toHaveLength(1)
+      expect(said[0], what).toContain(needle)
+      expect(existsSync(join(l.state, 'elsewhere')), what).toBe(false)
+    }
+    const other = recordLab(dir, { env: { SAEN_BROKER: 'off' } })
+    other.system = { ...other.system, uid: other.system.uid + 1 } // every file of the state folder is another user's
+    expect(await recordedRun(other, ['--record', 'own-tests', '--story', '12.1'], 5)).toBe(5)
+    expect(other.err).toMatch(/^broker: check record not written \(.*belongs to another user\)$/m)
+  })
+
+  it('a run outside a git repo says the record is not written and keeps its exit code', async () => {
+    const l = lab({ env: { SAEN_BROKER: 'off' } })
+    const outside = temp('kit-broker-norepo-')
+    l.system = { ...l.system, cwd: () => outside }
+    const done = l.run(['run', '--record', 'own-tests', '--story', '12.1', '--', 'node', 'x'])
+    await until(() => l.spawned.length === 1, 'the start')
+    l.spawned[0].child.end(6)
+    expect(await done).toBe(6)
+    expect(l.err).toContain('broker: check record not written (the working folder is not in a git repo)\n')
+  })
+
+  it('DW-11: broker.mjs stays within 500 lines and 40,960 bytes', () => {
+    const text = readFileSync(SCRIPT, 'utf8')
+    expect(text.split('\n').length - 1).toBeLessThanOrEqual(500)
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_960)
+  })
 })

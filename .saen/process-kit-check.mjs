@@ -6,7 +6,7 @@
 //
 // It reads three things and nothing else: .saen/process.json, the lock at
 // .saen/process-kit.lock.json, and the files the lock lists. It needs no copy of
-// the kit, and no git of its own. It starts one more file: when the lock lists
+// the kit; it runs git only for the approvals exemption list (below). It starts one more file: when the lock lists
 // .saen/quality-floor.mjs (kit 1.5.0 on), and that file and .saen/opt-in.mjs both
 // match the lock, it runs `quality-floor.mjs check` (the copy next to itself, see
 // THE FLOOR IT STARTS) in the repo's top folder (that script starts git) and adds
@@ -32,6 +32,18 @@
 // gets the same `not in the lock` line.
 // The floor's notice lines (`quality floor: exception <key> added|changed on
 // this branch: ...`) are printed after the other lines and are not problems.
+// THE APPROVALS EXEMPTION LIST (kit 1.8.2, review D M2), in the words of
+// `saenlabs-kit check`; for it this script runs git (log, show, rev-parse) with
+// --no-replace-objects:
+//   - a lock at kit 1.8.1 or later (or not a version) that lists
+//     .saen/approvals.mjs and has no approvalsExempt is a problem;
+//   - in a shallow clone (a CI checkout at depth 1) the history is not there to
+//     read: a `note:` line says so and how to check it, and it is not a problem;
+//   - a name the list holds that the first commit on HEAD's first-parent
+//     history holding the field did not, and approvalsExemptLog does not, is an
+//     `approvalsExempt grew` problem;
+//   - each approvalsExemptLog entry (an owner's `saenlabs-kit exempt`) is a
+//     `note:` line; a list or log not of the kit's shape makes the lock invalid.
 // THE FLOOR IT STARTS is the quality-floor.mjs in this script's own folder, not
 // the repo's: run from the repo's .saen they are the same file, and a copy that
 // `judge-check.mjs run` starts from the base's scripts starts the base's floor
@@ -81,6 +93,8 @@ const FLOOR_CLAIMS = [
 const OWN_FLOOR = join(dirname(fileURLToPath(import.meta.url)), 'quality-floor.mjs')
 /** A line of the floor's that is a notice, not a problem. */
 const FLOOR_NOTICE = /^quality floor: exception [a-z]+ (?:added|changed) on this branch: it counts once the owner merges$/
+const EXEMPT_NAME = /^\d{1,4}-[^/\\\0-\x1f\x7f]{1,200}$/
+const APPROVALS_SCRIPT = '.saen/approvals.mjs'
 
 function findRoot(start) {
   let dir = resolve(start)
@@ -261,6 +275,74 @@ function qualityFloor(root, lock, layers, excluded, matched) {
   return notChecked(`${how}: ${firstLine(r.stderr) ?? 'no reason given'}`)
 }
 
+// The approvals exemption list and its log (see THE APPROVALS EXEMPTION LIST).
+const isExemptList = (v) =>
+  Array.isArray(v) && v.length <= 10000 && v.every((n) => typeof n === 'string' && EXEMPT_NAME.test(n))
+const isExemptLog = (v) => Array.isArray(v) && v.length <= 10000 && v.every((e) => e !== null &&
+  typeof e === 'object' && !Array.isArray(e) && Object.keys(e).length === 3 &&
+  typeof e.folder === 'string' && EXEMPT_NAME.test(e.folder) &&
+  typeof e.who === 'string' && /^[^\0-\x1f\x7f]{1,200}$/.test(e.who) && typeof e.when === 'string' &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(e.when) && Number.isFinite(Date.parse(e.when)))
+
+// True when a version is 1.8.1 or later, or not a version at all (so a made-up one cannot hide the list).
+function fromApprovals(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version))
+  if (!m) return true
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  if (a !== 1) return a > 1
+  if (b !== 8) return b > 8
+  return c > 1 || (c === 1 && !m[4])
+}
+
+function gitIn(root, args) {
+  return spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 10_000,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' },
+  })
+}
+
+function exemptLines(root, lock) {
+  const problems = []
+  const notes = []
+  const list = lock.approvalsExempt
+  if (list === undefined) {
+    if (fromApprovals(lock.kitVersion) && Object.prototype.hasOwnProperty.call(lock.files, APPROVALS_SCRIPT)) {
+      problems.push(`approvalsExempt: missing from ${LOCK} (kit ${lock.kitVersion} lists ${APPROVALS_SCRIPT}, ` +
+        'and without the list the approvals gate is off); restore it from git')
+    }
+    return { problems, notes }
+  }
+  const logged = lock.approvalsExemptLog ?? []
+  for (const e of logged) {
+    notes.push(`note: approvalsExempt: ${e.folder} added by ${e.who} on ${e.when} (saenlabs-kit exempt)`)
+  }
+  const shallow = gitIn(root, ['rev-parse', '--is-shallow-repository'])
+  if (shallow.status !== 0) return { problems, notes } // not a git repo: no history to compare with
+  if (shallow.stdout.trim() === 'true') {
+    notes.push('note: approvalsExempt: not checked (shallow history); to check it, run git fetch --unshallow')
+    return { problems, notes }
+  }
+  const log = gitIn(root, ['log', '--first-parent', '--topo-order', '--reverse', '--format=%H',
+    '-S', '"approvalsExempt"', 'HEAD', '--', LOCK])
+  const first = log.status === 0 ? /^[0-9a-f]{40,64}$/m.exec(log.stdout) : null
+  let was = null
+  try {
+    if (first) was = JSON.parse(gitIn(root, ['show', `${first[0]}:${LOCK}`]).stdout).approvalsExempt
+  } catch {
+    // not JSON then: nothing to compare with
+  }
+  if (!isExemptList(was)) return { problems, notes }
+  const added = list.filter((n) => !was.includes(n) && !logged.some((e) => e.folder === n))
+  if (added.length > 0) {
+    problems.push(`approvalsExempt grew: ${LOCK} lists ${added.join(', ')}, which the first sync at kit 1.8.1 ` +
+      'did not record; restore it from git')
+  }
+  return { problems, notes }
+}
+
 function check(root) {
   const problems = []
   const notices = []
@@ -350,6 +432,10 @@ function check(root) {
         reason = 'files must be an object'
       } else if (!Object.entries(data.files).every(([p, h]) => isSafeRelPath(p) && typeof h === 'string' && HASH_RE.test(h))) {
         reason = 'files must map relative paths to sha256 hashes'
+      } else if (data.approvalsExempt !== undefined && !isExemptList(data.approvalsExempt)) {
+        reason = 'approvalsExempt must be a list of epic folder names'
+      } else if (data.approvalsExemptLog !== undefined && !isExemptLog(data.approvalsExemptLog)) {
+        reason = 'approvalsExemptLog must be a list of { folder, who, when }'
       }
     }
     if (reason) problems.push(`invalid: ${LOCK} (${reason})`)
@@ -359,6 +445,9 @@ function check(root) {
   let checked = 0
   const matched = new Set()
   if (lock) {
+    const exempt = exemptLines(root, lock)
+    problems.push(...exempt.problems)
+    notices.push(...exempt.notes)
     if (layers && !sameSet(lock.layers, layers)) {
       problems.push(`layers differ: lock ${lock.layers.join(',')} process.json ${layers.join(',')}`)
     }

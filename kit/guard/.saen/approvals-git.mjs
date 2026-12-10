@@ -12,7 +12,11 @@
 //   { dirs, branch }     makes commits on the current branch: { verb, all, include, amend, unknown, pathspecs };
 //   { dirs, stage }      stages paths (R5): the paths as written, or null when they cannot be known;
 //   { dirs, move }       moves HEAD (H1): { names, head } (head: the branch before stays possible), or { unknown };
-//   { dirs, defaultRef } moves what the gate reads its settings from (origin/HEAD, refs/remotes/origin/...: M5).
+//   { dirs, defaultRef } moves what the gate reads its settings from (origin/HEAD, refs/remotes/origin/...: M5), or
+//                        changes origin itself: `git config` of remote.origin.*, `git remote add|remove|rename origin`
+//                        (review D M1).
+//   { dirs, tracking }   review D M1: a fetch, pull or push from this repo or a path (`.`, `/`, `~`, `file:`) whose
+//                        refspec writes under refs/remotes/origin/.
 //   { dirs, writes }     review D M1: the refs a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B,
 //                        update-ref or symbolic-ref writes, as written: [{ word, kind }] (word null: can't be known;
 //                        kind 'branch': a branch name, 'ref': a ref in any spelling). The guard says which of them is
@@ -102,7 +106,9 @@ export function classify(args, fromXargs = false) {
   const rest = args.slice(i + 1)
   const writes = refWrites(verb, rest, configs)
   const found = pointOf(verb, rest)
-  const point = writes.length > 0 ? { ...found, writes } : found
+  const tracking = fromHere(verb, rest)
+  const extra = { ...(writes.length > 0 ? { writes } : {}), ...(tracking ? { tracking } : {}) }
+  const point = writes.length > 0 || tracking ? { ...found, ...extra } : found
   if (point === null) return null
   return otherRepo || point.unreadable ? { unreadable: true } : { dirs, ...point }
 }
@@ -129,11 +135,44 @@ function pointOf(verb, rest) {
 /** M5: `git remote set-head`, and `symbolic-ref` or `update-ref` that writes under refs/remotes/ (or can't be read). */
 function defaultRefMoved(verb, rest) {
   const positionals = rest.filter((a) => !a.literal || !a.value.startsWith('-'))
+  if (verb === 'remote' && /^(add|remove|rm|rename)$/.test(rest[0]?.value ?? '')) {
+    return rest.slice(1).some((a) => !a.literal || a.value === 'origin')
+  }
   if (verb === 'remote') return rest[0]?.literal === false || rest[0]?.value === 'set-head'
+  if (verb === 'config') return originConfig(rest)
   const remote = (a) => !a.literal || a.value.startsWith('refs/remotes/')
   if (verb === 'symbolic-ref') return (positionals.length >= 2 || rest.some((a) => /^(-d|--delete)$/.test(a.value))) && positionals.some(remote)
   if (verb === 'update-ref') return rest.some((a) => a.literal && a.value === '--stdin') || positionals.some(remote)
   return false
+}
+
+const CONFIG_WRITE = /^--(add|unset|unset-all|replace-all|rename-section|remove-section)$/
+const CONFIG_VALUE = /^(-f|--file|--blob|--type|--default|--comment|--value)$/
+/** Review D M1: `git config` that writes a remote.origin key, or a key that can't be known (a get or a list passes). */
+function originConfig(rest) {
+  const words = []
+  let write = false
+  for (let j = 0; j < rest.length; j++) {
+    const a = rest[j]
+    if (a.literal && a.value.startsWith('-')) {
+      write ||= CONFIG_WRITE.test(a.value)
+      if (CONFIG_VALUE.test(a.value)) j++
+    } else words.push(a.literal ? a.value : null)
+  }
+  if (/^(set|unset|rename-section|remove-section)$/.test(words[0] ?? '')) write = Boolean(words.shift())
+  else if (/^(get|get-\w+|list|edit)$/.test(words[0] ?? '')) return false
+  if (words.length === 0) return false
+  return (write || words.length >= 2) && (words[0] === null || /^remote\.origin(\.|$)/i.test(words[0]))
+}
+
+/** Review D M1: a fetch, pull or push whose remote is this repo or a path, with a refspec into refs/remotes/origin/. */
+function fromHere(verb, rest) {
+  if (!['fetch', 'pull', 'push'].includes(verb)) return false
+  const words = rest.filter((a) => !a.literal || !a.value.startsWith('-') || a.value.startsWith('--repo='))
+  if (!words.some((a) => !a.literal || LOCAL_REMOTE.test(a.value.replace(/^--repo=/, '')))) return false
+  const tracking = /^(refs\/)?remotes\/origin(\/|$)|^origin\//i
+  const into = (v) => v.includes(':') && tracking.test(v.slice(v.lastIndexOf(':') + 1))
+  return words.some((a) => !a.literal || into(a.value))
 }
 
 /** Review D M1: the refs a command writes that the guard must check against the default branch, as written. */

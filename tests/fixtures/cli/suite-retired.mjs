@@ -469,7 +469,7 @@ export function registerRetiredSuite() {
 
     it('kit.json lists the sl- paths and retires the seven old-prefix paths', () => {
       const kit = JSON.parse(readFileSync(join(KIT_NOW, 'kit.json'), 'utf8'))
-      expect(kit.kitVersion).toBe('1.8.1')
+      expect(kit.kitVersion).toBe('1.8.2')
       for (const [layer, name] of RENAMED) {
         expect(kit.layers[layer].files, layer).toContain(newPath(name))
         expect(kit.retired).toContain(oldPath(name))

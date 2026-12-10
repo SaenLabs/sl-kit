@@ -74,7 +74,7 @@ function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   // R17 (M3): `exempt` is the kit lock's approvalsExempt, committed with the kit
   if (exempt) put(root, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })

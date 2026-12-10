@@ -1,0 +1,26 @@
+# Lines that agree with the kit or negate the wrong rule: none of them is a finding.
+Never run the whole suite.
+Builders run their own new tests once.
+Builders never run the whole test suite; they run their own new or changed tests once.
+Builders do not run the full test suite.
+Builders don't run the full suite before READY.
+Run the full suite once, on the final commit, before the PR.
+Run the full suite before the PR.
+A story that changes a shared file runs the full suite.
+Builders write a test for every Done When and run them once, never zero.
+Do not let builders skip tests.
+Builders never skip tests.
+Light check at each batch merge; never the full suite unless a shared file changed.
+Do not run the full suite at each batch merge.
+Run one light check after each batch merge.
+The owner approves the epic plan once; that approval covers every batch.
+Never ask the owner to approve each story; ask once for the plan.
+Ask the owner once; do not ask for each story.
+The plan approval covers each story in the plan.
+Do not add Co-Authored-By.
+Never add a Co-Authored-By trailer.
+Omit Co-Authored-By trailers from commit messages.
+No AI trailers: strip any Co-Authored-By line before you push.
+Claude Code adds a Co-Authored-By trailer by default; turn it off with "attribution": false.
+The commit-msg hook blocks Co-Authored-By: Claude lines.
+Every story file lists its Files; a builder touches only those.

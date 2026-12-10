@@ -1,0 +1,9 @@
+{
+  "stacks": ["doppler", "supabase", "stripe"],
+  "productFiles": ["requirePermission", "read-config.mjs", ".saen/product.json"],
+  "recipeFiles": [
+    "docs/workflow/recipes/story-database-supabase.md",
+    "docs/workflow/recipes/playwright-progress.md"
+  ],
+  "recipeVendor": "supabase"
+}

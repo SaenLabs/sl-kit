@@ -21,11 +21,13 @@
 //   killAt                  'record' | 'started' | 'after-started' | 'running' | 'result': the runner sends
 //                           itself SIGKILL there ('running': killDelayMs after the check starts)
 //   gitFailAfterStart       true: once `started` is saved, every git status fails
+//   lingerMs                a number: the runner stays alive this long after main has saved the result
 //   fastStart               true: start's 30-second wait passes ten times as fast
 //   allowKill               true: SIGKILL may be sent (only over the memory limit)
 //   inMemory                a list of paths: inMemory (tmpfs or ramfs) is true for these and false for any other
 //   cpus, loadavg, memory   the broker's view of the computer: its CPUs, the load averages ([1, 5, 15] minutes) and
 //                           { totalGb, availableGb }, so what a lease can be granted does not follow the machine's load
+// THE RECORD STORE: the full run's check record (check-records.mjs append) goes to full-run-records.jsonl instead.
 // THE SIGNAL GUARD: the script's `signal` reaches a process only when its command line holds the token, it is
 // not this process, and it is SIGTERM (or SIGKILL with allowKill). Every call is written to signals.jsonl,
 // sent or not. A refused one throws, as a failed signal does.
@@ -146,6 +148,8 @@ const system = {
     if (why !== null) throw new Error(`the guard refused: ${why}`)
     SYSTEM.signal(pid, name)
   },
+  // the check-record store stands in as full-run-records.jsonl beside the config: never the real store
+  appendRecord: (record) => note('full-run-records.jsonl', record),
   startRunner: (list, cwd) => {
     try {
       const child = spawn(process.execPath, [fileURLToPath(import.meta.url), configPath, token, '_runner', ...list], { cwd, detached: true, stdio: 'ignore' })
@@ -166,4 +170,5 @@ const system = {
 
 if (!existsSync(config.script)) throw new Error('no script')
 const code = await main(args, system)
+if (runner && config.lingerMs) await new Promise((done) => setTimeout(done, config.lingerMs))
 process.exit(code)

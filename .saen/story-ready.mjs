@@ -32,7 +32,9 @@
 // does not end it); a line at the left edge that is no box ends it. Its EVIDENCE is each indented line that starts
 // `- →`, with the lines under it that are indented deeper (a sibling note at the same depth is no evidence, and an
 // evidence line at the left edge is no evidence of any item). A path named in the item's own text is not read: a
-// story names the files it will create. A section with no item at all is exit 2, never `ready (0 items)`.
+// story names the files it will create. A section with no item at all is exit 2, never `ready (0 items)`. A story
+// with more than one `## Done When` section is a finding, `story-ready: more than one ## Done When section (<n>): a
+// story has one`, and never ready (kit 1.8.2, R14 M4): only the first is read here.
 //
 // THE PATHS. Each code span (`like this`) of an evidence line that holds a `/`, no whitespace and no `<`, `>`, `*` or
 // `://` is a path, with a trailing `:N` or `:N-M` dropped; a span that starts with `@` (a package name, `@scope/name`)
@@ -40,7 +42,15 @@
 // after following links, it is a file or a folder inside that folder. A path outside it, also an absolute one, is
 // missing, whatever is there. A path named twice by one item is listed once.
 //
-// --base <ref> is read and checked for its shape (a branch, tag or commit name); this check does not use it.
+// --base <ref> is read and checked for its shape (a branch, tag or commit name); only the records rules use it.
+//
+// RECORDS (kit 1.8.2), with `checks.ready` on in the default branch's committed settings (R18: opt-in.mjs's
+// reader, never HEAD's; by default with the guard layer):
+// story-ready-records.mjs's rules (see its top) add their findings after the ones above: an `own-tests` record of
+// the story's tip holding its new or changed test files, a `live-call` record for a `**Live service**:` story, and
+// each `DW-n` item's requirement text unchanged since --base. The committed story at HEAD is then the one judged.
+// Off, no record is read. Settings in error print `story-ready: settings in error: ...` (unless the approvals
+// lines say so) and exit 3, never ready.
 //
 // APPROVALS (kit 1.8.1), for repos without the guard layer. After the lines above it prints approvals.mjs's verdict
 // for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
@@ -72,6 +82,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
 import { gate, verdictLines } from './approvals.mjs'
+import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-ready-records.mjs'
 
 const NAME = 'story-ready'
 const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
@@ -94,6 +105,7 @@ export const SYSTEM = Object.freeze({
   cwd: () => process.cwd(),
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
+  records: RECORDS_SYSTEM, // story-ready-records.mjs's system: git, the state folder, the record reader
 })
 
 class CannotCheck extends Error {}
@@ -324,11 +336,23 @@ function parse(args) {
 function check(system, asked) {
   const { ok, error, top } = openRepo(system.cwd())
   if (ok !== true || typeof top !== 'string') cannot(error || 'the repo cannot be read')
-  const items = doneWhenItems(readStory(resolve(system.cwd(), asked.story)))
+  const storyPath = resolve(system.cwd(), asked.story)
+  let text = readStory(storyPath)
+  const root = realpathSync(top)
+  const records = { ...(system.records ?? RECORDS_SYSTEM), cwd: () => root }
+  const settings = readySettings(root, records) // in error: exit 3 below, after the approvals lines
+  const asks = { top: root, storyPath, base: asked.base, testFiles: settings.testFiles }
+  const found = settings.on ? readyFindings(asks, records) : null
+  if (found?.usage !== undefined) cannot(found.usage)
+  text = found?.text ?? text
+  const items = doneWhenItems(text)
   if (items === null) cannot('the story file has no ## Done When section')
   if (items.length === 0) cannot('the ## Done When section has no check boxes')
-  const root = realpathSync(top)
+  for (const line of found?.notes ?? []) system.out(`${line}\n`)
   const findings = []
+  // R14 M4: one section only, so no second `## Done When` can stand in for the planned one
+  const sections = text.split(/\r?\n/).filter((line) => /^## Done When\s*$/.test(line)).length
+  if (sections > 1) findings.push(`${NAME}: more than one ## Done When section (${sections}): a story has one`)
   let counted = 0
   for (const item of items) {
     const label = show(item.label)
@@ -343,11 +367,15 @@ function check(system, asked) {
       if (!isUnder(root, path)) findings.push(`${NAME}: missing: ${show(path)} (${label})`)
     }
   }
+  findings.push(...(found?.lines ?? []))
   const approved = approvals(system, asked, root)
-  if (findings.length === 0 && approved.allowed) system.out(`${NAME}: ready (${counted} items)\n`)
+  const blocked = settings.error !== undefined
+  if (findings.length === 0 && approved.allowed && !blocked) system.out(`${NAME}: ready (${counted} items)\n`)
   for (const line of findings) system.out(`${line}\n`)
   for (const line of approved.lines) system.out(`${line}\n`)
-  if (approved.settingsError) return 3
+  // the approvals lines already say when its settings are in error (the same file)
+  if (blocked && !approved.settingsError) system.out(`${NAME}: settings in error: ${show(settings.error)}\n`)
+  if (approved.settingsError || blocked) return 3
   return findings.length === 0 && approved.allowed ? 0 : 1
 }
 

@@ -60,7 +60,9 @@
 // A STOP. SIGTERM, SIGINT or SIGHUP to this script: no further group starts; every wait for a group's lease is
 // dropped; every running group's shell and the processes under it (read with /bin/ps, only those in this script's
 // process group) get SIGTERM; after up to 10 seconds any left get SIGKILL; every group lease is freed. It prints
-// `parallel-suite: stopped`, deletes the private folder and exits 1.
+// `parallel-suite: stopped`, deletes the private folder and exits 1. A TIME LIMIT (SAEN_DEADLINE with SAEN_CUT_FILE,
+// from full-check.mjs): cutMarginMs before it, the same stop, then `group:<name>` in the cut file for each group not
+// done; exit 0 when every group done passed and the lines were written. No SAEN_CUT_FILE: no time limit.
 //
 // WHAT THIS DOES NOT COVER. It writes no pass record: the local gate writes it from commands.verifyPr's exit code.
 // That the groups together run every test is the repo's to prove. A group's runner that does not read SAEN_CPUS
@@ -78,6 +80,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { acquire, grantOf, release, snapshot } from './broker.mjs'
+import { deadlineDelay, writeCut } from './full-check-time.mjs'
 import { gitEnv, openRepo, readWorkTreeSettings } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -111,6 +114,7 @@ export const SYSTEM = Object.freeze({
   out: (data) => process.stdout.write(data),
   err: (text) => process.stderr.write(text),
   stopWaitMs: 10_000,
+  cutMarginMs: 30_000, // the stop and the cut file are done before full-check.mjs's own time limit
   /** Calls `act` on SIGINT, SIGTERM and SIGHUP; returns a function that stops that. */
   onSignal: (act) => (SIGNALS.forEach((signal) => process.on(signal, act)), () => SIGNALS.forEach((signal) => process.off(signal, act))),
 })
@@ -358,6 +362,15 @@ async function runGroups(ctx) {
       abort.abort()
       wake?.()
     })
+    let cut = null // the groups not done at the time limit
+    const delay = deadlineDelay(system.env(), Date.now(), system.cutMarginMs)
+    const timer = delay === null ? null : setTimeout(() => {
+      const left = groups.filter((_, i) => results[i] === undefined)
+      if (left.length === 0) return
+      ;[cut, stopped] = [left, true]
+      abort.abort()
+      wake?.()
+    }, delay)
     const progress = () => {
       if (progressFile === null) return
       const done = results.filter((r) => r !== undefined)
@@ -442,11 +455,17 @@ async function runGroups(ctx) {
         await Promise.allSettled(asks)
         for (const index of [...held.keys()]) free(index)
         await Promise.allSettled(frees)
+        if (cut !== null) {
+          const wrote = writeCut(system.env().SAEN_CUT_FILE, cut.map((name) => `group:${name}`))
+          const note = wrote ? '' : ', the cut file not written'
+          system.out(`${NAME}: time limit: ${cut.length} of ${groups.length} groups cut${note}\n`)
+          return wrote && results.every((r, i) => cut.includes(groups[i]) || passedOf(r)) ? 0 : 1
+        }
         system.out(`${NAME}: stopped\n`)
         return 1
       }
     } finally {
-      stopOff()
+      stopOff(), clearTimeout(timer)
     }
     await Promise.allSettled([...asks, ...frees])
     const [passed, ran] = [results.filter(passedOf).length, results.filter(ranOf).length]

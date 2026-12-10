@@ -16,7 +16,9 @@
 //            text), gitEnv (GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text), unreadable (the text could not
 //            be read, or runs git where it can't be followed), keys (tmux send-keys or screen -X stuff: R7), anyOrder
 //            (a function or a loop: M2), logs: [{ writes, paths }] (each command's write into the logs' folder, and the
-//            paths it writes that a link may turn into a log's: R17, M1), big (a text over 64 KiB, not read: M2).
+//            paths it writes that a link may turn into a log's: R17, M1), big (a text over 64 KiB, not read: M2),
+//            refFiles (a write under .git/refs/remotes or to .git/packed-refs: review D M1), repos (plain absolute
+//            paths of the text, tried as repos when no folder is known: review C L11).
 //   agent    toolInput: the Agent or Task tool's input.
 // The verdict is {} (nothing to refuse), { key } (a fixed reason of the guard), { line } (a fixed line), { refusals:
 // [{ lines, pattern, override }] } (each epic not approved: 107.1's lines; the caller takes a logged override), or
@@ -38,14 +40,18 @@
 //       ambiguous `checkout <name>` keeps the branch before too); one that can't be known (`-`, a variable) refuses.
 //       H2: a commit word that can't be known (a glob, a variable) is code unless it is a value glued to its flag.
 //   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
-//       no default ref while the work tree's lock or settings hold a date is a settings error (the internal line).
+//       so do (review D M1) `git config` of remote.origin, `git remote add|remove|rename origin`, a fetch or push from
+//       this repo or a path into refs/remotes/origin/, and a Bash write under .git/refs/remotes or to .git/packed-refs;
+//       no default ref while the work tree's lock lists approvalsExempt or its settings set approvals.since is a
+//       settings error (the internal line).
 // The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`. The fixed refusals
 // (dates, logs, keys, an unreadable text, a text over 64 KiB) hold when the gate is on there, in any repo a git
-// command acts on, or in the repo whose .saen/ holds this file (L3).
+// command acts on, or in the repo whose .saen/ holds this file (L3); with no folder known, in a repo a plain absolute
+// path of the text is in (review C L11).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
@@ -86,6 +92,9 @@ export async function kitModule(name) {
   }
 }
 
+/** logs-guard.mjs beside this file (the session-logs scan, 1.8.2), or null: command-guard.mjs loads it through here. */
+export const logsGuard = () => kitModule('./logs-guard.mjs')
+
 /** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
 export async function available() {
   return (await kitModule('./approvals.mjs')) !== null
@@ -108,8 +117,8 @@ function settingsOf(ctx, dir) {
   else {
     const opened = ctx.O.openRepo(dir)
     found = opened.ok ? { ...ctx.A.readSettings(opened.top), top: opened.top } : { error: opened.error, top: dir }
-    // M5: no default ref to read, while the work tree's lock or settings hold a date: a settings error, not "off".
-    if (!found.error && found.ref === null && dated(found.top)) found = { error: 'no default ref', noRef: true, top: found.top }
+    // M5: no default ref to read, while the work tree's lock or settings turn the gate on: a settings error, not "off".
+    if (!found.error && found.ref === null && gateSet(found.top)) found = { error: 'no default ref', noRef: true, top: found.top }
   }
   ctx.settings.set(dir, found)
   return found
@@ -123,11 +132,12 @@ function jsonAt(path) {
     return null
   }
 }
-const dated = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
+const gateSet = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
 
 /** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
- * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". */
-export function kitListed(dir) {
+ * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". With
+ * `names` (1.8.2 review A M8: ['.saen/check-gate.mjs']), true when the lock lists one of those files instead. */
+export function kitListed(dir, names) {
   const run = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_MS })
   const top = existsSync(dir) ? run(['rev-parse', '--show-toplevel']) : { status: 1 }
   if (top.status !== 0 || realOf(resolve(top.stdout.trim(), '.saen')) !== realOf(fileURLToPath(new URL('.', import.meta.url)))) return false
@@ -139,7 +149,9 @@ export function kitListed(dir) {
       // not JSON: not a lock that lists it
     }
   }
-  return locks.some((l) => Array.isArray(l?.approvalsExempt) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
+  const listed = (l, files) => files.some((f) => Object.hasOwn(l?.files ?? {}, f))
+  if (names !== undefined) return locks.some((l) => listed(l, names))
+  return locks.some((l) => Array.isArray(l?.approvalsExempt) || listed(l, ['.saen/approvals.mjs', '.saen/approvals-guard.mjs']))
 }
 
 // ── the gate points ──────────────────────────────────────────────────────────
@@ -262,7 +274,7 @@ function anyOn(ctx, home) {
     const before = g.cwd === null ? { unreadable: true } : globals(g.args)
     const dir = before.unreadable ? null : before.dirs.reduce((at, d) => resolve(at, d), g.cwd)
     return dir !== null && existsSync(dir) && isOn(settingsOf(ctx, dir))
-  })
+  }) || (ctx.request.repos ?? []).some((dir) => existsSync(dir) && isOn(settingsOf(ctx, realOf(dir) ?? dir)))
 }
 
 function decideCommand(ctx, home) {
@@ -271,7 +283,10 @@ function decideCommand(ctx, home) {
   const homeOn = () => (on ??= anyOn(ctx, home))
   if (r.big && homeOn()) return { line: `command-guard: ${LINES.big}` }
   if (r.dates && r.gits.length > 0 && homeOn()) return { line: `command-guard: ${LINES.dates}` }
-  if ((r.logs.some((cmd) => cmd.writes) || linkedIn(r.logs.flatMap((cmd) => cmd.paths), r.folders)) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
+  const paths = r.logs.flatMap((cmd) => cmd.paths)
+  const linked = () => (ctx.L ? ctx.L.linkedIn(paths, r.folders) : paths.length > 0) // no logs-guard.mjs: fail closed
+  if ((r.logs.some((cmd) => cmd.writes) || linked()) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
+  if (r.refFiles && homeOn()) return { line: `command-guard: ${LINES.defaultRef}` }
   if (r.keys && homeOn()) return { line: `command-guard: ${LINES.keys}` }
   if (r.unreadable && homeOn()) return { key: 'unreadable' }
   const refusals = []
@@ -300,6 +315,7 @@ function decideCommand(ctx, home) {
     if (r.gitEnv) return { key: 'unreadable' }
     if (point.defaultRef) return { line: `command-guard: ${LINES.defaultRef}` }
     if (point.writes && writesDefault(ctx, s.top, point.writes)) return { line: `command-guard: ${LINES.defaultWrite}` }
+    if (point.tracking) return { line: `command-guard: ${LINES.defaultRef}` } // review D M1: from `.` or a path
     if (!point.create && !point.branch && !point.move) continue
     let targets = []
     if (point.create) targets = created(ctx, s, dir, point.create)
@@ -317,25 +333,6 @@ function decideCommand(ctx, home) {
     }
   }
   return { refusals }
-}
-
-/** L1: true when a path, its links followed as far as they exist, is in a logs folder (its memory folders aside). The
- * roots are found once and each path once (M2). */
-function linkedIn(all = [], folders = []) {
-  const paths = [...new Set(all)]
-  if (paths.length === 0) return false
-  const roots = [...new Set(folders.flatMap((f) => [f, realOf(f)]).filter(Boolean))]
-  const realUp = (p) => {
-    for (let head = p, tail = ''; ; tail = join(basename(head), tail), head = dirname(head)) {
-      const real = realOf(head)
-      if (real !== null) return join(real, tail)
-      if (dirname(head) === head) return p
-    }
-  }
-  return paths.some((path) => {
-    const real = realUp(path)
-    return roots.some((f) => (real === f || real.startsWith(`${f}/`)) && !/^\/[^/]+\/memory(\/|$)/.test(real.slice(f.length)))
-  })
 }
 
 // ── the agent start ──────────────────────────────────────────────────────────
@@ -396,7 +393,8 @@ export async function decide(request) {
   if (A === null) return kitListed(request.cwd) ? { failed: true } : {} // M6: a kit file the lock lists is missing
   const O = await kitModule('./opt-in.mjs')
   const T = await kitModule('./approvals-transcript.mjs')
-  const ctx = { A, O, request, settings: new Map(), transcript: T.mainTranscript(request.transcriptPath) }
+  const L = request.logs?.some((cmd) => cmd.paths.length > 0) ? await logsGuard() : null // linkedIn
+  const ctx = { A, O, L, request, settings: new Map(), transcript: T.mainTranscript(request.transcriptPath) }
   const home = settingsOf(ctx, request.cwd)
   if (request.kind === 'agent' && home.noRef) return { key: 'internal' }
   return request.kind === 'agent' ? decideAgent(ctx, home) : decideCommand(ctx, home)

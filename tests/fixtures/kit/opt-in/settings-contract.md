@@ -94,6 +94,12 @@ exceptions and the baselines with no switch, so a bad value in this file makes t
 | `watchman.everyMin` | a whole number from 1 to 1440: the minutes between two passes of the watchman | `10` |
 | `watchman.fix` | `kit-owned` (what the kit started), `off` (report only) or `all` | `kit-owned` |
 | `tokenWeights` | an object of at most 16 entries: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`) and exactly `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 | `{}` (weights not set) |
+| `checks` | an object with only `ready`, `batch` and `pr`, each `true` or `false`: the READY, batch-merge and PR gates that ask for check records (`.saen/check-records.mjs`) | each `true` when the top-level `layers` holds `guard`, else `false`; `show` adds "(default: guard layer)" |
+| `checks.testFiles` | 0 to 50 path patterns: files that also count as test or check files, beside the kit's rule (`*.test.<ext>`, `*.spec.<ext>`, `test_*.py`, `*_test.py`) | none (`[]`) |
+| `fullCheck.timeScale` | `load` (the full run's time limit grows with the machine's load) or `fixed` | `load` |
+| `fullCheck.maxScale` | a number from 1 to 4 with at most one decimal: the most the time limit grows by | `3` |
+| `watchman.sessionIdleMinutes` | a whole number from 5 to 240: the minutes a session with work in flight may show no change before the watchman reports it | `20` |
+| `drift.allow` | 0 to 100 texts `"<path>:<rule id>"`: one path (no `*`) and one of `builder-suite`, `builder-none`, `batch-full`, `approval-per-step`, `ai-trailer`, `attribution` | none (`[]`) |
 | `approvals` | an object with only `since` (a real date, `"YYYY-MM-DD"`) and `storyBranch` (a branch pattern that holds `{story}` exactly once and at most 3 `*`, no `**`, no white space): the day the approvals gate turns on and the pattern of a story's branch; read from the default branch's committed copy only | `since` not set: `show` prints "on when the kit lock holds approvalsExempt, off when it has none" and the gate is on when the kit lock holds `approvalsExempt`, or is off; `storyBranch` `story/{story}-*` |
 
 A bad value, an unknown key in one of these groups, a near miss at the top level, or a file that cannot be read is an
@@ -103,8 +109,10 @@ them, and only a near miss of one of the four floor commands or of the six hooks
 `stackUp`, `stackDown`, `stackReset`, `stackDoctor`) is an error there. Kit 1.8.0 adds the rows from
 `broker.stacks.min` down to `tokenWeights`: a repo that sets none of them reads exactly as on 1.7.0. Kit 1.8.1 adds the
 row `approvals`: with `since` not set the gate is on when the kit lock holds `approvalsExempt`, and with no list there
-either it is off. With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it
-refuses every build until the file is fixed (`approvals.mjs`, exit 3), while `opt-in` says every switch is off.
+either it is off. With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not
+off: it refuses every build until the file is fixed (`approvals.mjs`, exit 3), while `opt-in` says every switch is
+off. Kit 1.8.2 adds the rows from `checks` to `drift.allow`: in a repo whose `layers` hold `guard` the three `checks`
+gates are on until a key turns one off.
 
 Who approves an exception to the quality floor:
 

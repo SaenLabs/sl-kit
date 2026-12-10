@@ -1,9 +1,12 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readLock, serializeLock, lockFiles } from '../../src/process/lock.mjs'
-import { KIT_A, LOCK, check, cleanup, copyKit, deleteKey, installMjs, makeRepo, read, run, runMjs, sync } from '../fixtures/cli/helpers.mjs'
+import { checkRepo } from '../../src/process/check.mjs'
+import { exemptCommand } from '../../src/process/exempt.mjs'
+import { recordName } from '../../kit/core/.saen/approvals-exempt.mjs'
+import { KIT_A, LOCK, check, cleanup, copyKit, deleteKey, installMjs, makeRepo, read, run, runBin, runMjs, scratch, sync } from '../fixtures/cli/helpers.mjs'
 
 // R17 (review C M3, epic 107): the kit lock records `approvalsExempt`, the epic folders that exist at the repo's first
 // sync at kit 1.8.1 or later. `.saen/approvals.mjs` reads it from the default branch's committed lock: only those
@@ -199,5 +202,122 @@ describe('check reports a name added to approvalsExempt after the first sync rec
     expect(sync(fresh, [], kit).code).toBe(0)
     setList(fresh, ['12-demo'])
     expect(grew(fresh, kit)).toEqual([])
+  })
+})
+
+// ── story 108.9, DW-3 (review D L5): the owner's one way to change the list ─────────────────────────────────────────
+
+describe('108.9 DW-3: saenlabs-kit exempt <folder> adds to the list, the log and the record on this computer', () => {
+  const gitHere = (repo, args) => {
+    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    })
+    expect(r.status, r.stderr).toBe(0)
+    return r.stdout.trim()
+  }
+  /** A repo synced at 1.8.1 with epic 3-old, committed, with folder 13-new made after; git user.name `Owner Name`. */
+  const adopted = () => {
+    const repo = makeRepo(['core'])
+    epics(repo, ['3-old'])
+    gitHere(repo, ['config', 'user.name', 'Owner Name'])
+    gitHere(repo, ['config', 'user.email', 'owner@example.invalid'])
+    expect(sync(repo, [], kitAt('1.8.1')).code).toBe(0)
+    gitHere(repo, ['add', '-A'])
+    gitHere(repo, ['commit', '-q', '-m', 'sync 1.8.1'])
+    epics(repo, ['13-new'])
+    const state = scratch('saenlabs-kit-state-')
+    return { repo, state, stateSystem: { stateDir: () => state, repo: () => 'repo-0123456789ab' } }
+  }
+  const exempt = (t, argv, now = Date.parse('2026-12-10T04:00:00Z')) => {
+    const out = []
+    const err = []
+    return exemptCommand(argv, { cwd: t.repo, out: (l) => out.push(l), err: (l) => err.push(l), now, stateSystem: t.stateSystem })
+      .then((code) => ({ code, out, err }))
+  }
+  const record = (t) => join(t.state, ...recordName('repo-0123456789ab').split('/'))
+
+  it('adds the folder, writes who and when in approvalsExemptLog, and records it on this computer (0600)', async () => {
+    const t = adopted()
+    const r = await exempt(t, ['13-new'])
+    expect(r).toEqual({
+      code: 0,
+      out: [`exempt: docs/epics/13-new added to approvalsExempt by Owner Name at 2026-12-10T04:00:00.000Z; commit ${LOCK}`],
+      err: [],
+    })
+    expect(lockData(t.repo).approvalsExempt).toEqual(['13-new', '3-old'])
+    expect(lockData(t.repo).approvalsExemptLog).toEqual([{ folder: '13-new', who: 'Owner Name', when: '2026-12-10T04:00:00.000Z' }])
+    expect(JSON.parse(readFileSync(record(t), 'utf8')).names).toEqual(['13-new', '3-old'])
+    expect(statSync(record(t)).mode & 0o777).toBe(0o600)
+    expect(statSync(join(t.state, 'approvals')).mode & 0o777).toBe(0o700)
+    // `docs/epics/<folder>/` is the same folder; a second run changes nothing
+    expect((await exempt(t, ['docs/epics/13-new/'])).code).toBe(0)
+    expect(lockData(t.repo).approvalsExemptLog).toHaveLength(1)
+  })
+
+  it('check accepts a name the log holds and prints the entry as a note; a name added by hand is still reported', async () => {
+    const t = adopted()
+    expect((await exempt(t, ['13-new'])).code).toBe(0)
+    gitHere(t.repo, ['commit', '-q', '-am', 'exempt 13-new'])
+    const result = checkRepo(t.repo, null)
+    expect(result.problems.filter((p) => p.kind === 'exempt')).toEqual([])
+    expect(result.notes).toContain('note: approvalsExempt: 13-new added by Owner Name on 2026-12-10T04:00:00.000Z (saenlabs-kit exempt)')
+    writeFileSync(join(t.repo, LOCK), `${JSON.stringify({ ...lockData(t.repo), approvalsExempt: ['13-new', '14-x', '3-old'] }, null, 2)}\n`)
+    expect(checkRepo(t.repo, null).problems.filter((p) => p.kind === 'exempt').map((p) => p.line)).toEqual([
+      `approvalsExempt grew: ${LOCK} lists 14-x, which the first sync at kit 1.8.1 did not record; restore it from git`,
+    ])
+  })
+
+  it('a later sync keeps the log; readLock refuses a log that is not of its shape', async () => {
+    const t = adopted()
+    expect((await exempt(t, ['13-new'])).code).toBe(0)
+    const before = read(t.repo, LOCK)
+    expect(sync(t.repo, [], kitAt('1.8.1')).lines.at(-1)).toBe('0 changed')
+    expect(read(t.repo, LOCK)).toBe(before)
+    expect(sync(t.repo, [], kitAt('1.9.0')).code).toBe(0)
+    expect(lockData(t.repo).approvalsExemptLog).toEqual([{ folder: '13-new', who: 'Owner Name', when: '2026-12-10T04:00:00.000Z' }])
+    const good = { folder: '13-new', who: 'Owner Name', when: '2026-12-10T04:00:00.000Z' }
+    for (const bad of [{}, [{ ...good, extra: 1 }], [{ ...good, folder: '../x' }], [{ ...good, who: '' }], [{ ...good, who: 'a\nb' }], [{ ...good, when: 'today' }]]) {
+      writeFileSync(join(t.repo, LOCK), `${JSON.stringify({ ...lockData(t.repo), approvalsExemptLog: bad }, null, 2)}\n`)
+      expect(readLock(t.repo), JSON.stringify(bad)).toEqual({ state: 'invalid', reason: 'approvalsExemptLog must be a list of { folder, who, when }' })
+      writeFileSync(join(t.repo, LOCK), before)
+    }
+  })
+
+  it('a folder that is not a real folder under docs/epics/ exits 2 and changes nothing', async () => {
+    const t = adopted()
+    symlinkSync(join(t.repo, 'docs', 'epics', '13-new'), join(t.repo, 'docs', 'epics', '15-link'))
+    mkdirSync(join(t.repo, 'docs', 'x'), { recursive: true })
+    const before = read(t.repo, LOCK)
+    for (const argv of [['99-none'], ['../x'], ['13-new; rm'], ['15-link'], ['docs/epics/../x'], [], ['13-new', '3-old'], ['']]) {
+      const r = await exempt(t, argv)
+      expect(r.code, JSON.stringify(argv)).toBe(2)
+      expect(r.err.at(-1)).toMatch(/^usage: saenlabs-kit exempt /)
+    }
+    expect(read(t.repo, LOCK)).toBe(before)
+    expect(existsSync(record(t))).toBe(false)
+    // the command line routes `exempt` to it
+    const bin = runBin(['exempt', '../x'], t.repo)
+    expect(bin.code).toBe(2)
+    expect(bin.stderr).toContain('error: exempt: no epic folder docs/epics/../x')
+  })
+
+  it('a lock with no list, or no git user.name, is refused with exit 1', async () => {
+    const t = adopted()
+    gitHere(t.repo, ['config', '--unset', 'user.name'])
+    const saved = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null' // no user.name from this machine's own git settings
+    try {
+      expect(await exempt(t, ['13-new'])).toMatchObject({ code: 1, err: ['error: exempt: git user.name is not set (it is written as who added the folder)'] })
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = saved
+    }
+    expect(existsSync(record(t))).toBe(false)
+    const old = makeRepo(['core'])
+    epics(old, ['13-new'])
+    expect(sync(old, [], kitAt('1.8.0')).code).toBe(0)
+    const r = await exempt({ ...t, repo: old }, ['13-new'])
+    expect(r.code).toBe(1)
+    expect(r.err).toEqual([`error: exempt: ${LOCK} has no approvalsExempt (a kit below 1.8.1); run saenlabs-kit sync first`])
   })
 })

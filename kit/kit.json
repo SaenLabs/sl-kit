@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.1",
+  "kitVersion": "1.8.2",
   "layers": {
     "core": {
       "files": [
@@ -73,7 +73,14 @@
         ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
         ".saen/brief-warning.mjs",
-        ".saen/plan-page.mjs"
+        ".saen/plan-page.mjs",
+        ".saen/check-records.mjs",
+        ".saen/full-check-time.mjs",
+        ".saen/usage.mjs",
+        ".saen/watchman-sessions.mjs",
+        ".saen/approvals-exempt.mjs",
+        ".saen/check-gate.mjs",
+        ".saen/story-ready-records.mjs"
       ]
     },
     "checkpoint": {
@@ -105,7 +112,9 @@
         ".saen/agent-runs.mjs",
         ".saen/agent-start-guard.mjs",
         ".saen/approvals-guard.mjs",
-        ".saen/approvals-git.mjs"
+        ".saen/approvals-git.mjs",
+        ".saen/logs-guard.mjs",
+        ".saen/session-handoff.mjs"
       ]
     }
   },

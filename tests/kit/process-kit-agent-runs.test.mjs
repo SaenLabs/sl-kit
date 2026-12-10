@@ -124,7 +124,8 @@ describe('106.12 DW-1: the sums, the model and the minutes', () => {
       minutes: 6.5, // 10:00:00 to 10:06:30
     })
     expect(line.time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
-    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes'])
+    // 108.3: start and end added after the 1.7.0 keys
+    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end'])
   })
 
   it('skips a line that is not JSON, a blank line and a line that is not an assistant line', async () => {
@@ -290,6 +291,61 @@ describe('106.12 DW-2: branch, story and stage', () => {
     expect(await stageOf('general-purpose', 'Attack the design.\nStage: design-attack\n')).toBe('design-attack')
     expect(await stageOf('sl-reviewer', 'Stage: design-attack')).toBe('design-attack')
     expect(await stageOf('sl-builder', 'Stage: design-attack')).toBe('build')
+  })
+
+  it('108.3 DW-2: `plan`, `batch-check`, `final` and `release` are known stages; `banana` is still null', async () => {
+    expect(await stageOf('general-purpose', 'Plan the epic.\nStage: plan\n')).toBe('plan')
+    expect(await stageOf('general-purpose', 'Stage: batch-check')).toBe('batch-check')
+    expect(await stageOf('general-purpose', 'Stage: final')).toBe('final')
+    expect(await stageOf('general-purpose', '  Stage: Release  ')).toBe('release')
+    expect(await stageOf('general-purpose', 'Stage: banana')).toBeNull()
+    expect(await stageOf('sl-builder', 'Stage: release')).toBe('build') // a typed agent keeps its own stage
+    expect(await stageOf('sl-reviewer', 'Stage: final')).toBe('final-review')
+  })
+})
+
+describe('108.3 DW-1: start and end, the first and the last timestamp', () => {
+  it('a SubagentStop on the fixture writes start and end of its first and last timestamp, and the sums as before', () => {
+    const root = repo()
+    expect(hook(root, subagent(THREE))).toMatchObject({ code: 0, out: '' })
+    const [line] = lines(logIn(root))
+    expect(line).toMatchObject({ start: '2026-12-08T10:00:00.000Z', end: '2026-12-08T10:06:30.000Z', minutes: 6.5 })
+    expect(line).toMatchObject({ inTokens: 33, outTokens: 330, cacheRead: 3300, cacheWrite: 33000 })
+  })
+
+  it('takes the first and the last line that has a time, in file order, and skips a time that is not one', async () => {
+    const root = repo()
+    const at = (timestamp) => ({ ...assistant(), timestamp })
+    const path = transcript(root, 't.jsonl', [assistant(), at('nonsense'), at('2026-12-08T09:00:00Z'), at('2026-12-08T09:30:00.500Z'), assistant()])
+    const line = JSON.parse((await runMain(root, subagent(path))).appended[0].text)
+    expect(line).toMatchObject({ start: '2026-12-08T09:00:00.000Z', end: '2026-12-08T09:30:00.500Z', minutes: 30 })
+  })
+
+  it('one timestamp: start and end are equal', async () => {
+    const root = repo()
+    const path = transcript(root, 't.jsonl', [{ ...assistant(), timestamp: '2026-12-08T09:00:00Z' }])
+    const line = JSON.parse((await runMain(root, subagent(path))).appended[0].text)
+    expect(line).toMatchObject({ start: '2026-12-08T09:00:00.000Z', end: '2026-12-08T09:00:00.000Z', minutes: 0 })
+  })
+
+  it('a transcript with no timestamp leaves both out, for a SubagentStop and a SessionEnd', async () => {
+    const root = repo()
+    const path = transcript(root, 't.jsonl', [assistant(), assistant({ message: { id: 'n', model: 'model-x', usage: usage() } })])
+    for (const input of [subagent(path), sessionEnd(path)]) {
+      const line = JSON.parse((await runMain(root, input)).appended[0].text)
+      expect(line).not.toHaveProperty('start')
+      expect(line).not.toHaveProperty('end')
+      expect(line).toMatchObject({ inTokens: 2, outTokens: 4, minutes: 0 })
+    }
+  })
+
+  it('a SessionEnd line carries start and end too', () => {
+    const root = repo()
+    hook(root, sessionEnd(MAIN_SESSION))
+    const [line] = lines(logIn(root))
+    expect(line.agentType).toBe('main')
+    expect(typeof line.start).toBe('string')
+    expect(Date.parse(line.end)).toBeGreaterThanOrEqual(Date.parse(line.start))
   })
 })
 
@@ -603,7 +659,7 @@ describe('106.12 DW-6: SessionEnd, the main session', () => {
       cacheWrite: 3000,
       minutes: 90,
     })
-    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes'])
+    expect(Object.keys(line)).toEqual(['time', 'agentId', 'agentType', 'stage', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead', 'cacheWrite', 'minutes', 'start', 'end']) // 108.3
   })
 
   it('places a session line as DW-3 does, and reads transcript_path, not agent_transcript_path', () => {

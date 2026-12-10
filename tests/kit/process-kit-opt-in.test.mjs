@@ -193,6 +193,20 @@ const KIT18_DEFAULT_LINES = [
   'watchman.fix: kit-owned',
   'tokenWeights: none',
 ]
+/** The lines of the values that 1.8.2 adds, when none is set and the repo has no guard layer (story 108.1, DW-10). */
+const KIT182_DEFAULT_LINES = [
+  'checks: ready off, batch off, pr off (default: guard layer)',
+  'checks.testFiles: 0 patterns',
+  'fullCheck.timeScale: load (max 3)',
+  'watchman.sessionIdleMinutes: 20',
+  'drift.allow: 0 entries',
+]
+/** The checks line of a repo whose layers hold guard, with no checks key (story 108.1, DW-10). */
+const GUARD_CHECKS_LINE = 'checks: ready on, batch on, pr on (default: guard layer)'
+/** What show prints after broker.caps and before the approvals line, with nothing set. */
+const AFTER_17_LINES = [...KIT18_DEFAULT_LINES, ...KIT182_DEFAULT_LINES]
+/** The values that 1.8.2 adds, when none is set and the repo has no guard layer. */
+const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [] }, drift: { allow: [] } }
 /** The values that 1.8.0 adds, when none is set (the settings contract of epic 106, written out). */
 const KIT18_DEFAULTS = {
   broker: {
@@ -226,7 +240,7 @@ const LINES_17 = [
 ]
 /** The line of the approvals keys of 1.8.1 when none is set: printed last (story 107.1, DW-6). */
 const APPROVALS_DEFAULT_LINE = 'approvals: on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set); story branches story/{story}-*'
-const DEFAULT_LINES = [...LINES_17, ...KIT18_DEFAULT_LINES, APPROVALS_DEFAULT_LINE]
+const DEFAULT_LINES = [...LINES_17, ...AFTER_17_LINES, APPROVALS_DEFAULT_LINE]
 /** The settings of 1.7.0 when none is set: no 1.8.0 value in it, and every value of it still as it was. */
 const DEFAULTS_17 = {
   optIn: Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, false])),
@@ -251,10 +265,19 @@ const DEFAULTS = {
   reviewTiers: KIT18_DEFAULTS.reviewTiers,
   sizeLimit: KIT18_DEFAULTS.sizeLimit,
   kitFeedback: KIT18_DEFAULTS.kitFeedback,
-  watchman: KIT18_DEFAULTS.watchman,
+  watchman: { ...KIT18_DEFAULTS.watchman, sessionIdleMinutes: 20 },
   tokenWeights: KIT18_DEFAULTS.tokenWeights,
   approvals: { since: null, storyBranch: 'story/{story}-*' },
+  fullCheck: { ...DEFAULTS_17.fullCheck, timeScale: 'load', maxScale: 3 },
+  ...KIT182_DEFAULTS,
 }
+/** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
+const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
+/** The default lines of a fixture repo. */
+const linesFor = (name) => DEFAULT_LINES.map((line) => (hasGuard(name) && line === KIT182_DEFAULT_LINES[0] ? GUARD_CHECKS_LINE : line))
+/** The default settings of a fixture repo. */
+const defaultsFor = (name) =>
+  hasGuard(name) ? { ...DEFAULTS, checks: { ...DEFAULTS.checks, ready: true, batch: true, pr: true } } : DEFAULTS
 /** The text of contract C4 in the settings contract. */
 function c4() {
   const readme = readFileSync(CONTRACT, 'utf8')
@@ -278,7 +301,7 @@ const ALL_ON = Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) =
 const EXCEPTION = { reason: 'the linter is added in epic 102', approvedBy: 'the owner', date: '2026-12-04', reviewBy: '2027-01-04' }
 const EVERYTHING = {
   optIn: ALL_ON,
-  fullCheck: { timeoutMinutes: 30, memoryMaxGb: 16 },
+  fullCheck: { timeoutMinutes: 30, memoryMaxGb: 16, timeScale: 'fixed', maxScale: 2.5 }, // the last two: story 108.1
   fixLane: { riskPaths: ['src/auth/**', '**/*.sql'] },
   localGate: { lightBranches: ['docs/*', 'chore-*'], warnMinutes: 20 },
   standingServices: [{ port: 5432, name: 'database', stack: 'main-db' }, { port: 8080, name: 'proxy' }],
@@ -309,12 +332,14 @@ const EVERYTHING = {
   reviewTiers: { tierA: ['kit/**', 'src/auth/**'], rules: ['docs/**'] },
   sizeLimit: { lines: 500, warnAt: 0.8, include: ['src/**/*.{ts,tsx}', 'lib/*.py'], baseline: 'config/size.json' },
   kitFeedback: 'form',
-  watchman: { enabled: true, everyMin: 30, fix: 'all' },
+  watchman: { enabled: true, everyMin: 30, fix: 'all', sessionIdleMinutes: 45 },
   tokenWeights: {
     sonnet: { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 },
     'opus-4.5': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   },
   approvals: { since: '2026-12-01', storyBranch: 'build/{story}-*' }, // story 107.1
+  checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'] }, // story 108.1
+  drift: { allow: ['CLAUDE.md:ai-trailer'] },
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -340,7 +365,7 @@ function expectError(dir, args, needle, env = {}) {
   expect(shown.stdout.split('\n').slice(0, OFF_LINES.length)).toEqual(OFF_LINES)
   // every switch is off; broker.stacks.lean is a value, and its default is on (story 106.5)
   expect(shown.stdout).not.toMatch(/^(?:optIn|watchman\.enabled)[^:\n]*: on$/m)
-  expect(shown.stdout.trimEnd().split('\n').slice(-KIT18_DEFAULT_LINES.length - 1, -1)).toEqual(KIT18_DEFAULT_LINES)
+  expect(shown.stdout.trimEnd().split('\n').slice(-AFTER_17_LINES.length - 1, -1)).toEqual(AFTER_17_LINES)
   expect(shown.stderr).toContain(needle)
   expectCheckFails(dir, args, needle, env)
 }
@@ -358,7 +383,7 @@ describe('off by default (DW-1)', () => {
     const commit = commitAll(dir)
     for (const args of [[], ['--commit', commit]]) {
       const shown = optIn(dir, ['show', ...args])
-      expect(shown).toEqual({ status: 0, stdout: `${DEFAULT_LINES.join('\n')}\n`, stderr: '' })
+      expect(shown).toEqual({ status: 0, stdout: `${linesFor(name).join('\n')}\n`, stderr: '' })
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
   })
@@ -421,6 +446,11 @@ describe('off by default (DW-1)', () => {
         'watchman.everyMin: 30',
         'watchman.fix: all',
         `tokenWeights: ${JSON.stringify(EVERYTHING.tokenWeights)}`,
+        'checks: ready on, batch off, pr on',
+        'checks.testFiles: 1 patterns',
+        'fullCheck.timeScale: fixed (max 2.5)',
+        'watchman.sessionIdleMinutes: 45',
+        'drift.allow: 1 entries',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
       ].join('\n'),
@@ -440,7 +470,7 @@ describe('off by default (DW-1)', () => {
 
   it('a missing memoryMaxGb is null ("not set") beside a timeout that is set', () => {
     const dir = repo(withKeys({ fullCheck: { timeoutMinutes: 5 } }))
-    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null })
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null, timeScale: 'load', maxScale: 3 })
   })
 })
 
@@ -1411,6 +1441,7 @@ describe('the repo comes from the working folder', () => {
       'openRepo',
       'pathPatternProblem',
       'readCommitSettings',
+      'readDefaultChecks',
       'readWorkTreeSettings',
     ])
     const link = join(temp(), 'link.mjs')
@@ -2386,9 +2417,9 @@ describe('contract C4 (DW-5)', () => {
     const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0])
     // 10 of 1.4, 5 new switches and 13 new values (story 101.1), 2 of 1.6 (story 102.4), 3 of 1.7 (story 104.5),
     // story.companions (story 104.11), 22 of 1.8 (story 106.5), the approvals line of 1.8.1 (stories 107.1 and 107.5)
-    expect(printed).toHaveLength(57)
+    expect(printed).toHaveLength(62) // and 5 of 1.8.2 (story 108.1)
     // the contract also has a row for each 1.8 key that show does not print (story 106.5, DW-6)
-    const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline']
+    const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline', 'fullCheck.maxScale']
     expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed)
     for (const key of NOT_PRINTED) expect(listed, key).toContain(key)
   })
@@ -2404,15 +2435,15 @@ describe('story 101.1, DW-1: off by default', () => {
       const shown = optIn(dir, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(57) // story.companions added by story 104.11, 22 lines by story 106.5, 1 by 107.1
+      expect(lines).toHaveLength(62) // story.companions added by story 104.11, 22 lines by story 106.5, 1 by 107.1, 5 by 108.1
       expect(lines.slice(4, 9)).toEqual(NEW_SWITCHES.map((switchName) => `optIn.${switchName}: off`))
       expect(lines.slice(0, 34).slice(-19)).toEqual([...NEW_DEFAULT_LINES, ...STORY_DEFAULT_LINES, ...WORKERS_DEFAULT_LINES, ...BROKER_DEFAULT_LINES])
-      expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
+      expect(lines.slice(34, -1)).toEqual(linesFor(name).slice(34, -1))
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
     expect(api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)).toEqual([
-      { ok: true, errors: [], settings: DEFAULTS },
-      { ok: true, errors: [], settings: DEFAULTS },
+      { ok: true, errors: [], settings: defaultsFor(name) },
+      { ok: true, errors: [], settings: defaultsFor(name) },
     ])
   })
 })
@@ -2960,13 +2991,14 @@ describe('story 104.11, DW-2: story.companions, the extra companion patterns of 
 // ── story 106.5: the settings of kit 1.8.0 ───────────────────────────────────
 
 /** The keys 1.8.0 adds to the reader's settings, so a 1.7.0 reading can be cut out of a 1.8.0 one. */
-const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'approvals'] // approvals: 1.8.1
+const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'approvals', 'checks', 'drift'] // 1.8.1, 1.8.2
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
   ...Object.fromEntries(Object.entries(settings).filter(([key]) => !NEW_TOP.includes(key))),
   broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => !NEW_BROKER.includes(key))),
   commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => !STACK_HOOKS.includes(key))),
+  fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale'].includes(key))), // 1.8.2
 })
 /** The 1.7.0 part of EVERYTHING: every key of 1.7.0 set, none of 1.8.0. */
 const EVERYTHING_17 = without18(EVERYTHING)
@@ -3167,7 +3199,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
       expect(lines.slice(0, 34), 'the 1.7.0 lines, as they were').toEqual(LINES_17)
-      expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
+      expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length)).toEqual(KIT18_DEFAULT_LINES)
       expect(optIn(dir, ['check', ...args])).toMatchObject({ status: 0, stderr: '' })
     }
     for (const reading of api(dir, `[m.readWorkTreeSettings(), m.readCommitSettings("${commit}")]`)) {
@@ -3188,10 +3220,10 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
         baseline: '.saen/size-baseline.json',
       })
       expect(settings.kitFeedback).toBe('off')
-      expect(settings.watchman).toEqual({ enabled: false, everyMin: 10, fix: 'kit-owned' })
+      expect(settings.watchman).toEqual({ enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 })
       expect(settings.tokenWeights).toEqual({})
       expect(without18(settings), 'every 1.7.0 value').toEqual(DEFAULTS_17)
-      expect(settings).toEqual(DEFAULTS)
+      expect(settings).toEqual(defaultsFor(name))
     }
   })
 
@@ -3204,7 +3236,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
     const shown = optIn(dir, ['show'])
     expect(shown.status, shown.stderr).toBe(0)
     const lines = shown.stdout.trimEnd().split('\n')
-    expect(lines.slice(34, -1)).toEqual(KIT18_DEFAULT_LINES)
+    expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length)).toEqual(KIT18_DEFAULT_LINES)
     expect(lines.slice(0, 5)).toEqual(['optIn.runLedger: on', 'optIn.fixLane: on', 'optIn.agentLimits: on', 'optIn.localGate: on', 'optIn.checksRan: on'])
     expect(lines.slice(31, 34)).toEqual(['broker.reserveCpu: 0', 'broker.reserveMemGb: 0.5', 'broker.caps: off'])
   })
@@ -3297,7 +3329,7 @@ describe('story 106.5, DW-2: each wrong value is an error that names its key', (
     expect(read(tiers({ rules: [] })).reviewTiers).toEqual({ tierA: [], rules: [] })
     expect(read(size({ lines: 500 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, lines: 500 })
     expect(read(size({ lines: null, warnAt: 0.5 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, warnAt: 0.5 })
-    expect(read(watchman({ enabled: true })).watchman).toEqual({ enabled: true, everyMin: 10, fix: 'kit-owned' })
+    expect(read(watchman({ enabled: true })).watchman).toEqual({ enabled: true, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 })
     expect(read(feedback('draft-only')).kitFeedback).toBe('draft-only')
     expect(read(weights({ sonnet: WEIGHT })).tokenWeights).toEqual({ sonnet: WEIGHT })
   })
@@ -3452,9 +3484,9 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(57) // the last, approvals, by story 107.1
+      expect(lines).toHaveLength(62) // the last, approvals, by story 107.1; 5 before it by 108.1
       expect(lines[33]).toMatch(/^broker\.caps: /)
-      expect(lines.slice(34, -1).map((line) => line.split(':')[0])).toEqual(KEYS_18)
+      expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
         'broker.stacks.min', 'broker.stacks.max', 'broker.stacks.idleStopMin', 'broker.stacks.lean', 'broker.idle.reportMin', 'broker.idle.stopMin',
         'broker.maxWall', 'broker.psi.holdAvg10', 'broker.psi.disturbAvg10', 'broker.commands', 'commands.stackUp', 'commands.stackDown',
@@ -3465,7 +3497,7 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   })
 
   it('none, not set, on and off, as the 1.7.0 lines print them', () => {
-    const shown = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(34, -1)
+    const shown = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(34, 34 + KIT18_DEFAULT_LINES.length)
     expect(shown({})).toEqual(KIT18_DEFAULT_LINES)
     expect(shown({ ...stacks({ lean: false }), ...watchman({ enabled: true }), ...size({ lines: 450 }) })).toEqual(
       KIT18_DEFAULT_LINES.map((line) => ({
@@ -3715,5 +3747,130 @@ describe('story 107.1, DW-6: approvals.since and approvals.storyBranch', () => {
     }
     expect(api(dir, 'm.readWorkTreeSettings().settings.approvals')).toEqual({ since: '2026-12-08', storyBranch: 'work/{story}-*' })
     expect(optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').at(-1)).toBe(APPROVALS_DEFAULT_LINE)
+  })
+  it('108.9 DW-6 (review D L3): with a kit lock list, show says what the gate says: on, whatever approvals.since says', () => {
+    const LISTED = "approvals: on (the kit lock's list); story branches story/{story}-*"
+    const lock = (extra) => JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, ...extra })
+    for (const group of [{ since: '2027-06-01' }, { since: '2026-12-01' }, {}]) {
+      const dir = repo(approvals(group))
+      writeFileSync(join(dir, '.saen', 'process-kit.lock.json'), lock({ approvalsExempt: ['12-demo'] }))
+      commitAll(dir)
+      for (const args of [[], ['--commit', 'HEAD']]) {
+        const shown = optIn(dir, ['show', ...args])
+        expect(shown, JSON.stringify(group)).toMatchObject({ status: 0, stderr: '' })
+        expect(shown.stdout.trimEnd().split('\n').at(-1), JSON.stringify(group)).toBe(LISTED)
+      }
+    }
+    // a lock with no list: the date decides, as before
+    const dir = repo(approvals({ since: '2027-06-01' }))
+    writeFileSync(join(dir, '.saen', 'process-kit.lock.json'), lock({}))
+    expect(optIn(dir, ['show']).stdout.trimEnd().split('\n').at(-1)).toBe('approvals: on from 2027-06-01; story branches story/{story}-*')
+  })
+})
+
+// ── story 108.1: the settings of kit 1.8.2 ───────────────────────────────────
+
+describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchman.sessionIdleMinutes, drift.allow', () => {
+  const GUARD = ['core', 'checkpoint', 'skills', 'guard']
+  const reading = (keys) => api(repo(withKeys(keys)), 'm.readWorkTreeSettings()')
+  const lines182 = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(-6, -1)
+
+  it('no key and no guard layer: every checks gate off, the contract defaults, the five lines', () => {
+    const { ok, settings } = reading({})
+    expect(ok).toBe(true)
+    expect(settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [] })
+    expect(settings.fullCheck).toMatchObject({ timeScale: 'load', maxScale: 3 })
+    expect(settings.watchman.sessionIdleMinutes).toBe(20)
+    expect(settings.drift).toEqual({ allow: [] })
+    expect(lines182({})).toEqual(KIT182_DEFAULT_LINES)
+  })
+
+  it('the guard layer turns each unset checks gate on; a key set wins and show marks only the others', () => {
+    expect(reading({ layers: GUARD }).settings.checks).toEqual({ ready: true, batch: true, pr: true, testFiles: [] })
+    expect(lines182({ layers: GUARD })[0]).toBe(GUARD_CHECKS_LINE)
+    const mixed = { layers: GUARD, checks: { batch: false } }
+    expect(reading(mixed).settings.checks).toEqual({ ready: true, batch: false, pr: true, testFiles: [] })
+    expect(lines182(mixed)[0]).toBe('checks: ready on (default: guard layer), batch off, pr on (default: guard layer)')
+    const set = { checks: { ready: true, batch: true, pr: false } } // no guard layer: keys turn gates on
+    expect(lines182(set)[0]).toBe('checks: ready on, batch on, pr off')
+    // a layers key of another shape is another script's: no error, no guard
+    expect(reading({ layers: 'guard' })).toMatchObject({ ok: true, settings: { checks: { ready: false } } })
+  })
+
+  it('each good value is read and shown, at the edges of its range', () => {
+    const keys = {
+      checks: { testFiles: Array.from({ length: 50 }, (_, i) => `e2e/t${i}/**`) },
+      fullCheck: { timeScale: 'fixed', maxScale: 4 },
+      watchman: { sessionIdleMinutes: 240 },
+      drift: { allow: ['CLAUDE.md:builder-suite', 'docs/a b.md:attribution', ...Array.from({ length: 98 }, (_, i) => `x${i}.md:ai-trailer`)] },
+    }
+    const { ok, settings } = reading(keys)
+    expect(ok).toBe(true)
+    expect(settings.checks.testFiles).toHaveLength(50)
+    expect(settings.fullCheck).toMatchObject({ timeScale: 'fixed', maxScale: 4 })
+    expect(settings.watchman.sessionIdleMinutes).toBe(240)
+    expect(settings.drift.allow).toHaveLength(100)
+    expect(lines182(keys)).toEqual([
+      'checks: ready off, batch off, pr off (default: guard layer)', 'checks.testFiles: 50 patterns', 'fullCheck.timeScale: fixed (max 4)',
+      'watchman.sessionIdleMinutes: 240', 'drift.allow: 100 entries',
+    ])
+    for (const maxScale of [1, 1.5, 2.3, 3.9]) expect(reading({ fullCheck: { maxScale } }).settings.fullCheck.maxScale, String(maxScale)).toBe(maxScale)
+    expect(reading({ watchman: { sessionIdleMinutes: 5 } }).settings.watchman.sessionIdleMinutes).toBe(5)
+  })
+
+  it.each([
+    ['checks.ready "yes"', { checks: { ready: 'yes' } }, 'checks.ready: must be true or false, found "yes"'],
+    ['checks.pr 1', { checks: { pr: 1 } }, 'checks.pr: must be true or false'],
+    ['an unknown checks key', { checks: { merge: true } }, 'checks.merge: unknown key; checks can hold ready, batch, pr, testFiles'],
+    ['checks not an object', { checks: true }, 'checks: must be an object'],
+    ['51 test patterns', { checks: { testFiles: Array.from({ length: 51 }, (_, i) => `t${i}/**`) } }, 'checks.testFiles: must be a list of 0 to 50'],
+    ['a test pattern ../x', { checks: { testFiles: ['../x'] } }, 'checks.testFiles[0]: must not have an empty, . or .. part'],
+    ['fullCheck.timeScale "auto"', { fullCheck: { timeScale: 'auto' } }, 'fullCheck.timeScale: must be load or fixed'],
+    ['fullCheck.maxScale 4.25', { fullCheck: { maxScale: 4.25 } }, 'fullCheck.maxScale: must be a number from 1 to 4, one decimal at most, found 4.25'],
+    ['fullCheck.maxScale 0.9', { fullCheck: { maxScale: 0.9 } }, 'fullCheck.maxScale: must be a number from 1 to 4'],
+    ['fullCheck.maxScale 4.1', { fullCheck: { maxScale: 4.1 } }, 'fullCheck.maxScale: must be a number from 1 to 4'],
+    ['fullCheck.maxScale "2"', { fullCheck: { maxScale: '2' } }, 'fullCheck.maxScale: must be a number from 1 to 4'],
+    ['watchman.sessionIdleMinutes 4', { watchman: { sessionIdleMinutes: 4 } }, 'watchman.sessionIdleMinutes: must be a whole number from 5 to 240, found 4'],
+    ['watchman.sessionIdleMinutes 241', { watchman: { sessionIdleMinutes: 241 } }, 'watchman.sessionIdleMinutes: must be a whole number from 5 to 240'],
+    ['watchman.sessionIdleMinutes 20.5', { watchman: { sessionIdleMinutes: 20.5 } }, 'watchman.sessionIdleMinutes: must be a whole number'],
+    ['drift.allow ["CLAUDE.md"]', { drift: { allow: ['CLAUDE.md'] } }, 'drift.allow[0]: must be "<path>:<rule id>", found "CLAUDE.md"'],
+    ['drift.allow with an unknown rule', { drift: { allow: ['CLAUDE.md:other'] } }, 'drift.allow[0]: must end in a rule id'],
+    ['drift.allow with a * path', { drift: { allow: ['docs/*.md:ai-trailer'] } }, 'drift.allow[0]: its path must be one path, with no *'],
+    ['drift.allow not a list', { drift: { allow: 'CLAUDE.md:ai-trailer' } }, 'drift.allow: must be a list of 0 to 100'],
+    ['101 drift.allow entries', { drift: { allow: Array.from({ length: 101 }, (_, i) => `x${i}.md:ai-trailer`) } }, 'drift.allow: must be a list of 0 to 100'],
+    ['an unknown drift key', { drift: { deny: [] } }, 'drift.deny: unknown key; drift can hold allow'],
+  ])('%s is settings in error with one line naming the key', (_what, keys, needle) => {
+    const dir = repo(withKeys({ layers: GUARD, ...keys }))
+    expectError(dir, [], needle)
+    const { ok, errors, settings } = api(dir, 'm.readWorkTreeSettings()')
+    expect(ok).toBe(false)
+    expect(errors.filter((error) => error.startsWith(needle.split(':')[0]))).toHaveLength(1)
+    expect(settings).toEqual(DEFAULTS) // in error: every gate off, whatever the layers say
+  })
+
+  it('a near miss of the new names is an error; the one-word keys they share are not', () => {
+    for (const key of ['testfile', 'drifts', 'time-scale', 'max_scale', 'sessionIdleMinute']) expectError(repo(withKeys({ [key]: {} })), [], `${key}: unknown key`)
+    const harmless = Object.fromEntries(['check', 'checks', 'ready', 'batch', 'pr', 'allow', 'prs'].map((key) => [key, {}]))
+    expect(optIn(repo({ ...harmless, ...ON }), ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+
+  it('a commit is read as committed: the guard layer and the keys of HEAD, not of the work tree', () => {
+    const dir = repo(withKeys({ layers: GUARD, checks: { pr: false }, watchman: { sessionIdleMinutes: 30 } }))
+    const commit = commitAll(dir)
+    put(dir, withKeys({ checks: { pr: true } }))
+    const committed = api(dir, `m.readCommitSettings("${commit}")`).settings
+    expect(committed.checks).toEqual({ ready: true, batch: true, pr: false, testFiles: [] })
+    expect(committed.watchman.sessionIdleMinutes).toBe(30)
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks).toEqual({ ready: false, batch: false, pr: true, testFiles: [] })
+  })
+
+  it('the header of opt-in.mjs names each key of kit 1.8.2', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    for (const key of [
+      'The keys of kit 1.8.2', 'checks.ready, checks.batch, checks.pr', 'checks.testFiles', 'fullCheck.timeScale', 'fullCheck.maxScale',
+      'watchman.sessionIdleMinutes', 'drift.allow', 'checks: { ready, batch, pr, testFiles }', 'drift: { allow }',
+    ]) {
+      expect(header, key).toContain(key)
+    }
   })
 })

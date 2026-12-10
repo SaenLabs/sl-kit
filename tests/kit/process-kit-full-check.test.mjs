@@ -671,8 +671,11 @@ describe('killed', () => {
 })
 
 describe('time limit', () => {
+  // a quiet computer: since 1.8.2 the limit grows with the load (full-check-time.mjs scaleOf), and on a loaded one
+  // 2 x 3 seconds plus the 10-second stop wait outlives the 14-second check, which then ends on its own unnamed
+  const QUIET_TIME = { minuteMs: 1000, cpus: 4, loadavg: [0, 0, 0] }
   it('[real] a check that stops on SIGTERM is timed-out', async () => {
-    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, { minuteMs: 1000 })
+    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, QUIET_TIME)
     const { waited } = startAndWait(lab)
     expect(word(waited)).toBe('timed-out')
     expect(waited.status).toBe(1)
@@ -682,7 +685,7 @@ describe('time limit', () => {
   }, 60_000)
 
   it('[real] one that ignores SIGTERM is timed-out, named and left running, with no SIGKILL', async () => {
-    const lab = labWith({ life: 14_000, ignores: true }, { fullCheck: { timeoutMinutes: 2 } }, { minuteMs: 1000 })
+    const lab = labWith({ life: 14_000, ignores: true }, { fullCheck: { timeoutMinutes: 2 } }, QUIET_TIME)
     const { waited } = startAndWait(lab)
     expect(word(waited)).toBe('timed-out')
     const [check] = lab.reports()
@@ -1428,6 +1431,13 @@ describe('memory limit', () => {
     expect(await ended(long, check.pid)).toBe('life')
   }, 60_000)
 
+  it.skipIf(!LINUX)('[real] a group that cannot be listed (made-up), read while the runner that saved the result is still ending: `cannot be read`, not silence', () => {
+    const lab = labWith({ life: 100 }, {}, { failDir: '^/proc$', lingerMs: 5000 })
+    const { waited } = startAndWait(lab)
+    expect([word(waited), waited.status]).toEqual(['incomplete', 1])
+    expect(waited.stdout).toContain('still running: cannot be read')
+  }, 60_000)
+
   it.skipIf(!LINUX)('[real] the stand-in stops growing at 512 MB, even with no limit at all', async () => {
     const lab = new Lab()
     const path = join(lab.dir, 'big.json')
@@ -1810,7 +1820,19 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     await lab.reported(1)
     const [lease] = leasesOf(lab)
     expect(lease).toMatchObject({ class: 'final', what: runIdOf(started) })
-    expect(lab.one().files.started).toEqual({ id: runIdOf(started), at: expect.any(Number), lease: lease.id })
+    // 108.2: started also holds the time limit read at the start; the load is the machine's, so the scale is bounded
+    const { files } = lab.one()
+    expect(files.started).toEqual({
+      id: runIdOf(started),
+      at: expect.any(Number),
+      lease: lease.id,
+      scale: expect.any(Number),
+      limitMinutes: Math.min(720, Math.ceil(240 * files.started.scale)),
+      load: expect.any(Number),
+      grantCpus: lease.cpu.grant,
+    })
+    expect(files.started.scale).toBeGreaterThanOrEqual(1)
+    expect(files.started.scale).toBeLessThanOrEqual(3)
     expect(seen()[0]).toBe(lease.id)
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)

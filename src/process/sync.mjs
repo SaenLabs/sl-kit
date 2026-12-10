@@ -237,12 +237,16 @@ export const APPROVALS_EXEMPT_KIT = '1.8.1'
  * The lock's `approvalsExempt` (R17): kept from the lock when it has one; on the first sync at kit 1.8.1 or later, the
  * epic folders (`docs/epics/<NN>-*`) that git tracks then (R19, review D M3: a folder holding a file in git's index; an
  * untracked or empty folder is not listed, and outside a git repo nothing is), sorted; none for a kit below 1.8.1 (a
- * forced downgrade drops it) or one that is not a semver version.
+ * forced downgrade drops it) or one that is not a semver version. `approvalsExemptLog` is kept with a kept list.
  */
 function approvalsExempt(root, kit, lock) {
   const order = compareSemver(kit.kitVersion, APPROVALS_EXEMPT_KIT)
   if (order === null || order < 0) return {}
-  if (lock?.approvalsExempt !== undefined) return { approvalsExempt: lock.approvalsExempt }
+  if (lock?.approvalsExempt !== undefined) {
+    // the owner's additions (saenlabs-kit exempt, review D L5) stay with the list
+    const log = lock.approvalsExemptLog === undefined ? {} : { approvalsExemptLog: lock.approvalsExemptLog }
+    return { approvalsExempt: lock.approvalsExempt, ...log }
+  }
   return { approvalsExempt: trackedEpics(root) }
 }
 

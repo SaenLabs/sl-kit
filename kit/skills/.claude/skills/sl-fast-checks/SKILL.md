@@ -23,6 +23,12 @@ write the numbers down so the next run can be compared.
   never the whole suite, and never zero runs. It also runs a seconds-long compile check of the files it changed
   (`node --check`, `tsc --noEmit`), and records its build start and end times in the story evidence. Check lines
   nobody ran fail later, and batch checks that re-run them grow long: that is why each builder runs its own.
+- **Each step leaves a record** (kit 1.8.2). The builder's one run is `broker.mjs run --record own-tests --story <id>`,
+  the batch's light check `--record light-check --epic <folder>`, the fail-before run `--record fail-before --epic
+  <folder>`, and a re-run of a cut file `--record cut-rerun --epic <folder>`. A script refuses READY, the next batch
+  and the PR without them (`checks.ready`, `checks.batch`, `checks.pr`; `docs/workflow/build.md`, steps 4 and 5). A
+  record shows that a command ran on a commit and how it ended, not that it tested anything: name every test file in
+  the command.
 - **A shared risky file:** a fix or a story that changes a gate, a guard or another shared risky file (the command
   guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the
   router, the store, the app shell) runs its own tests once, through the broker, before it is merged. Every other
@@ -33,6 +39,11 @@ write the numbers down so the next run can be compared.
 - **End of the epic:** the fail-before run, once: the epic's new test files against the base commit, with only the
   tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on the
   final commit, from a clean build, with the reviews on the same frozen code beside it.
+- **A loaded machine cuts files, it does not pass them.** The full run's time limit grows with the load (the command
+  gets `SAEN_TIME_SCALE`, `SAEN_DEADLINE` and, over 1.2, `SAEN_LOADED=1`). A file or group the limit cuts goes to
+  `SAEN_CUT_FILE`; the run is then result `cut`, and each cut file is re-run with `--record cut-rerun` before the PR
+  (`docs/workflow/finish-and-release.md`, "Final gate"). A planner that saves times or a check map saves nothing from a
+  loaded or cut run, and writes its map for the files that did finish.
 - **Fix pass:** re-runs only the tests the fixes touch (`node .saen/rerun.mjs`), the full chain when a fix touches a
   shared file; no re-review.
 - **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per

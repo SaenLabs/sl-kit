@@ -31,7 +31,10 @@ function temp() {
   scratch.push(d)
   return d
 }
-const ENV = { PATH: process.env.PATH ?? '', HOME: temp(), TMPDIR: tmpdir(), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1' }
+// R10: the approvals gate records the exemption list it first sees for a repo in the state folder; this file's
+// in-process calls and the scripts it starts use a temp one, never the real ~/.saen-kit
+process.env.SAEN_STATE_DIR = temp()
+const ENV = { PATH: process.env.PATH ?? '', HOME: temp(), TMPDIR: tmpdir(), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', SAEN_STATE_DIR: process.env.SAEN_STATE_DIR }
 function git(dir, args, env = {}) {
   const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
     cwd: dir, encoding: 'utf8', env: { ...ENV, ...env },

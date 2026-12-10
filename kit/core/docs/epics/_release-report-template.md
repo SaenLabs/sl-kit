@@ -22,6 +22,14 @@ and of rule 6, because the agents' log figures hold none of this session's cache
 
 {{main-session}}
 
+## Usage by stage
+
+From each epic's `_evidence/agent-runs.jsonl` (the hook's lines, with their start and end times) and the broker's
+check records, as `node .saen/usage.mjs <epic>` prints them. New input is input + cache write; cache reads have their
+own column. A 1.7.0 line has no split by token type, so its tokens are in a note, never in a row.
+
+{{usage}}
+
 ## How often each loop ran
 
 The `kind: loop` lines of each log: a story sent back by the READY check, a fix attempt, a re-run.

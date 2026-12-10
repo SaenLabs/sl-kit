@@ -62,6 +62,7 @@ export const RULES = Object.freeze([
   row('wall', 'lead', 'a run past broker.maxWall for its class', 'report'),
   row('run-overtime', 'lead', 'a run past 1.5 times its expected time, with progress', 'report'),
   row('silent-agent', 'lead', 'an agent silent 15 minutes after a tool call with no result', 'report'),
+  row('session-idle', 'owner', 'a main session with work in flight idle past watchman.sessionIdleMinutes', 'report'),
   row('leftover-browser', 'lead', "browser processes of this user older than 10 minutes whose SAEN_LEASE names no live lease", 'one report with the count, never a signal'),
   row('drift-kit-check', 'lead', 'process-kit-check.mjs fails at HEAD', 'report'),
   row('drift-kit-behind', 'lead', 'the kit version is behind the newest seen on this machine', 'report'),

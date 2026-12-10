@@ -119,11 +119,27 @@
 // The keys of kit 1.8.1. Both are optional (approvals.mjs reads them from the default ref's committed copy only):
 //   approvals.since             a real date, "YYYY-MM-DD"; "not set". The day the approvals gate turns on; it exempts
 //                               no epic (the kit lock's approvalsExempt does). Not set: on when the kit lock holds
-//                               approvalsExempt, and with none the gate is off
+//                               approvalsExempt, and with none the gate is off. The date matters only in a repo whose
+//                               lock has no list: `show` prints `approvals: on (the kit lock's list)` when the lock
+//                               beside the settings it read holds one, whatever the date says (review D L3)
 //   approvals.storyBranch       a branch pattern (see branchPatternProblem) holding {story} exactly once, which
 //                               stands for a story id <epic>.<n>; "story/{story}-*"
 // With the approvals group in error (not an object, an unknown key, a bad value) the gate is not off: it refuses
 // every build (approvals.mjs, settings in error, exit 3), while `opt-in` reports every switch off.
+// The keys of kit 1.8.2. All are optional; the gates and scripts that read them read HEAD's committed copy:
+//   checks.ready, checks.batch, checks.pr
+//                               true or false; true when the top-level `layers` (another script's key, read here
+//                               only for this) is a list that holds "guard", else false. The READY, batch and PR
+//                               gates that ask for check records (check-records.mjs)
+//   checks.testFiles            0 to 50 path patterns (see pathPatternProblem); none. Files that count as test or
+//                               check files too, beside the kit's rule (check-records.mjs isTestFile)
+//   fullCheck.timeScale         load or fixed; load. With load, the full run's time limit grows with the machine's load
+//   fullCheck.maxScale          a number from 1 to 4 with at most one decimal; 3. The most that limit grows by
+//   watchman.sessionIdleMinutes a whole number from 5 to 240; 20. The minutes a session with work in flight may show
+//                               no change before the watchman reports it
+//   drift.allow                 0 to 100 texts "<path>:<rule id>"; none. path is one path (a path pattern with no
+//                               *), rule id one of builder-suite, builder-none, batch-full, approval-per-step,
+//                               ai-trailer, attribution: a line of an instruction file that may contradict the kit
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -141,6 +157,7 @@
 //     caught: a key such as `fullChek` counts as another script's, and the setting it was meant to change keeps
 //     its default. The plural `watchmen` is caught too, and five one-word keys inside the 1.8.0 groups (rules,
 //     lines, include, enabled, fix) are not names here, because a key of another script can be the same word;
+//     so are those of 1.8.2 (ready, batch, pr, allow) and the group name checks (1.4.0 took a top-level `check`);
 //   - one of these keys given twice in the same object, because JSON would keep only the last one. Under
 //     commands, only the four floor commands, the two database hooks and the four stack hooks count;
 //   - a file that is missing, larger than 1 MiB, not UTF-8, not valid JSON or not a JSON object, or that is,
@@ -198,7 +215,11 @@
 //   readWorkTreeSettings(cwd)          the settings on disk
 //   readCommitSettings(commit, cwd)    one commit's copy. A missing or bad commit is an error; it never
 //                                      falls back to the file on disk
-//   Both return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
+//   readDefaultChecks(top, run)        { checks: { ready, batch, pr, testFiles } } or { error }: checks.* from the
+//                                      default branch's committed settings, never HEAD's or the work tree's (THE
+//                                      SETTINGS in check-gate.mjs). `top` is openRepo's; run(...args), git there as
+//                                      { status, stdout: text }, is for tests
+//   The first two return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
 //     ok        true when the settings are good. A script that starts or stops anything checks it first,
 //               and refuses (exit 3) when it is false
 //     errors    texts with control characters already escaped; empty when ok
@@ -239,6 +260,10 @@
 //                 watchman: { enabled, everyMin, fix },          a boolean; a whole number; a text
 //                 tokenWeights,                                  an object, {} when none: model name part -> { in,
 //                                                                out, cacheRead, cacheWrite }, all numbers
+//                 checks: { ready, batch, pr, testFiles },       booleans; a list of patterns
+//                 fullCheck also has { timeScale, maxScale }: a text; a number
+//                 watchman also has { sessionIdleMinutes }:      a whole number
+//                 drift: { allow },                              a list of texts, [] when none
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
 //                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
@@ -282,13 +307,14 @@
 //     })
 //     if (head.status !== 0) throw new Error('git cannot read HEAD')
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const FILE = '.saen/process.json'
+const LOCK_FILE = '.saen/process-kit.lock.json'
 const MAX_BYTES = 1024 * 1024
 const MAX_GIT_FILE_BYTES = 8 * 1024 // a `.git` file holds one path, and no path is this long
 const GIT_TIMEOUT_MS = 30_000
@@ -300,7 +326,7 @@ const WARN_MINUTES = 720
 /** The groups whose every key is known: any other key in one is an error. */
 const GROUPS = {
   optIn: SWITCHES,
-  fullCheck: Object.keys(LIMITS),
+  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale'],
   fixLane: ['riskPaths'],
   localGate: ['lightBranches', 'warnMinutes'],
   ci: ['expectedChecks'],
@@ -312,8 +338,10 @@ const GROUPS = {
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
-  watchman: ['enabled', 'everyMin', 'fix'],
+  watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
   approvals: ['since', 'storyBranch'],
+  checks: ['ready', 'batch', 'pr', 'testFiles'],
+  drift: ['allow'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -321,10 +349,13 @@ const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'com
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
- * One-word keys inside the 1.8.0 groups that a key of another script can be as well: they are not near-miss names
- * (1.7.0 accepts a top-level `fix`). The plural `watchmen` is not an `s` at the end, so it is added by hand.
+ * One-word keys inside the 1.8.0 and 1.8.2 groups, and `checks`, that a key of another script can be as well: they
+ * are not near-miss names (1.7.0 accepts a top-level `fix`, 1.4.0 a top-level `check`). The plural `watchmen` is not
+ * an `s` at the end, so it is added by hand.
  */
-const SHARED_WORDS = new Set(['rules', 'lines', 'include', 'enabled', 'fix'].map(plainName))
+const SHARED_WORDS = new Set(
+  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks'].map(plainName),
+)
 const IRREGULAR_PLURALS = ['watchmen']
 const ALL_NAMES = new Set([
   ...[...TOP_KEYS, ...Object.values(GROUPS).flat()].map(plainName).filter((name) => !SHARED_WORDS.has(name)),
@@ -393,7 +424,7 @@ class SettingsError extends Error {}
 function defaults() {
   return {
     optIn: Object.fromEntries(SWITCHES.map((name) => [name, false])),
-    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null },
+    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null, timeScale: 'load', maxScale: 3 },
     fixLane: { riskPaths: [] },
     localGate: { lightBranches: [], warnMinutes: null },
     standingServices: [],
@@ -422,9 +453,11 @@ function defaults() {
     reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
-    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
+    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
+    checks: { ready: false, batch: false, pr: false, testFiles: [] },
+    drift: { allow: [] },
   }
 }
 
@@ -650,6 +683,7 @@ function readKeys(file, errors) {
 
   readNewKeys(file, groups, settings, wrong)
   readKeys18(file, groups, settings, wrong)
+  readKeys182(file, groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1154,6 +1188,78 @@ function readKeys18(file, groups, settings, wrong) {
   if (has(file, 'tokenWeights')) readTokenWeights(file.tokenWeights, settings, wrong)
 }
 
+// ── the keys of kit 1.8.2 (story 108.1) ──────────────────────────────────────
+
+const CHECK_GATES = ['ready', 'batch', 'pr']
+const MAX_TEST_PATTERNS = 50
+const TIME_SCALES = ['load', 'fixed']
+const MAX_SCALE = 4
+const IDLE_MINUTES = [5, 240]
+const MAX_DRIFT_ALLOW = 100
+/** settings.checks -> the names of the three whose value came from the layers rule (show says so); none: all three. */
+const FROM_LAYER = new WeakMap()
+const DRIFT_RULES = ['builder-suite', 'builder-none', 'batch-full', 'approval-per-step', 'ai-trailer', 'attribution']
+
+/** null when `value` is a drift.allow entry, "<path>:<rule id>", otherwise what is wrong with it. */
+function driftAllowProblem(value) {
+  if (typeof value !== 'string') return 'must be text'
+  const at = value.lastIndexOf(':')
+  if (at < 1) return 'must be "<path>:<rule id>"'
+  if (!DRIFT_RULES.includes(value.slice(at + 1))) return `must end in a rule id: ${DRIFT_RULES.join(', ')}`
+  const problem = onePathProblem(value.slice(0, at))
+  return problem === null ? null : `its path ${problem}`
+}
+
+/** Checks the keys of kit 1.8.2 (see the top of this file), and puts each good value in `settings`. */
+function readKeys182(file, groups, settings, wrong) {
+  const guard = Array.isArray(file.layers) && file.layers.includes('guard')
+  const checks = groups.checks
+  FROM_LAYER.set(settings.checks, CHECK_GATES.filter((key) => !has(checks, key)))
+  for (const key of CHECK_GATES) settings.checks[key] = guard
+  for (const key of CHECK_GATES) readFlag(checks, 'checks', key, settings.checks, wrong)
+  if (has(checks, 'testFiles')) {
+    const value = checks.testFiles
+    const good = patternList(value, 'checks.testFiles', [0, MAX_TEST_PATTERNS], pathPatternProblem, wrong)
+    if (good) settings.checks.testFiles = value
+  }
+
+  const full = groups.fullCheck
+  if (has(full, 'timeScale')) {
+    if (TIME_SCALES.includes(full.timeScale)) settings.fullCheck.timeScale = full.timeScale
+    else wrong('fullCheck.timeScale', `must be load or fixed, ${found(full.timeScale)}`)
+  }
+  if (has(full, 'maxScale')) {
+    const value = full.maxScale
+    const tenths = typeof value === 'number' ? value * 10 : NaN
+    const tenth = Math.abs(tenths - Math.round(tenths)) < 1e-9
+    if (Number.isFinite(tenths) && value >= 1 && value <= MAX_SCALE && tenth) settings.fullCheck.maxScale = value
+    else wrong('fullCheck.maxScale', `must be a number from 1 to ${MAX_SCALE}, one decimal at most, ${found(value)}`)
+  }
+
+  readWhole(groups.watchman, 'watchman', ['sessionIdleMinutes'], IDLE_MINUTES, settings.watchman, wrong)
+
+  if (has(groups.drift, 'allow')) {
+    const value = groups.drift.allow
+    if (!Array.isArray(value) || value.length > MAX_DRIFT_ALLOW) {
+      wrong('drift.allow', `must be a list of 0 to ${MAX_DRIFT_ALLOW} texts "<path>:<rule id>", ${sizeOf(value)}`)
+    } else {
+      const problems = value.map(driftAllowProblem)
+      problems.forEach((problem, i) => problem && wrong(`drift.allow[${i}]`, `${problem}, ${found(value[i])}`))
+      if (problems.every((problem) => problem === null)) settings.drift.allow = value
+    }
+  }
+}
+
+/** The line of `show` for checks.ready, checks.batch and checks.pr. */
+function checksLine(checks) {
+  const fromLayer = FROM_LAYER.get(checks) ?? CHECK_GATES
+  const said = ' (default: guard layer)'
+  const all = fromLayer.length === CHECK_GATES.length
+  const mark = (key) => (!all && fromLayer.includes(key) ? said : '')
+  const parts = CHECK_GATES.map((key) => `${key} ${checks[key] ? 'on' : 'off'}${mark(key)}`)
+  return `checks: ${parts.join(', ')}${all ? said : ''}`
+}
+
 // ── the keys of kit 1.8.1 (story 107.1) ──────────────────────────────────────
 
 const STORY_BRANCH = 'story/{story}-*'
@@ -1375,23 +1481,23 @@ function repoTop(cwd) {
 const isMissing = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR'
 
 /** The bytes of the file on disk. */
-function workTreeBytes(cwd) {
+function workTreeBytes(cwd, file = FILE) {
   const top = repoTop(cwd)
-  const path = join(top, FILE)
+  const path = join(top, file)
   let fd
   try {
-    if (lstatSync(join(top, '.saen')).isSymbolicLink()) throw new SettingsError(`${FILE} is behind a symbolic link`)
+    if (lstatSync(join(top, '.saen')).isSymbolicLink()) throw new SettingsError(`${file} is behind a symbolic link`)
     // O_NOFOLLOW refuses a link even when one takes the file's place now; O_NONBLOCK never waits on a pipe
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
-    if (!stat.isFile()) throw new SettingsError(`${FILE} is not a regular file`)
-    if (stat.size > MAX_BYTES) throw new SettingsError(`${FILE} is larger than ${MAX_BYTES} bytes`)
+    if (!stat.isFile()) throw new SettingsError(`${file} is not a regular file`)
+    if (stat.size > MAX_BYTES) throw new SettingsError(`${file} is larger than ${MAX_BYTES} bytes`)
     return readFileSync(fd)
   } catch (error) {
     if (error instanceof SettingsError) throw error
-    if (isMissing(error)) throw new SettingsError(`${FILE} is missing`)
-    if (error.code === 'ELOOP') throw new SettingsError(`${FILE} is a symbolic link`)
-    throw new SettingsError(`${FILE} cannot be read: ${error.message}`)
+    if (isMissing(error)) throw new SettingsError(`${file} is missing`)
+    if (error.code === 'ELOOP') throw new SettingsError(`${file} is a symbolic link`)
+    throw new SettingsError(`${file} cannot be read: ${error.message}`)
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
@@ -1413,7 +1519,7 @@ function fitsMore(commit, stderr, top) {
 }
 
 /** The bytes of one commit's copy of the file. */
-function commitBytes(commit, cwd) {
+function commitBytes(commit, cwd, file = FILE) {
   if (!isCommitName(commit)) throw new SettingsError('the commit name is missing or not safe to hand to git')
   const top = repoTop(cwd)
 
@@ -1428,19 +1534,21 @@ function commitBytes(commit, cwd) {
 
   const entry = (path) => {
     const listed = git(top, ['ls-tree', '-z', '--full-tree', id, '--', path])
-    if (!listed.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+    if (!listed.ok) throw new SettingsError(`${file} cannot be read in ${commit}`)
     const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([^\0]*)\0$/.exec(listed.stdout.toString('utf8'))
     return match && match[4] === path ? { mode: match[1], id: match[3] } : null
   }
   const folder = entry('.saen')
-  if (folder && folder.mode === '120000') throw new SettingsError(`${FILE} is behind a symbolic link in ${commit}`)
-  const file = entry(FILE)
-  if (!file) throw new SettingsError(`${FILE} is missing in ${commit}`)
-  if (file.mode === '120000') throw new SettingsError(`${FILE} is a symbolic link in ${commit}`)
-  if (file.mode !== '100644' && file.mode !== '100755') throw new SettingsError(`${FILE} is not a regular file in ${commit}`)
+  if (folder && folder.mode === '120000') throw new SettingsError(`${file} is behind a symbolic link in ${commit}`)
+  const found = entry(file)
+  if (!found) throw new SettingsError(`${file} is missing in ${commit}`)
+  if (found.mode === '120000') throw new SettingsError(`${file} is a symbolic link in ${commit}`)
+  if (found.mode !== '100644' && found.mode !== '100755') {
+    throw new SettingsError(`${file} is not a regular file in ${commit}`)
+  }
 
-  const blob = git(top, ['cat-file', 'blob', file.id])
-  if (!blob.ok) throw new SettingsError(`${FILE} cannot be read in ${commit}`)
+  const blob = git(top, ['cat-file', 'blob', found.id])
+  if (!blob.ok) throw new SettingsError(`${file} cannot be read in ${commit}`)
   return blob.stdout
 }
 
@@ -1488,9 +1596,52 @@ export function readCommitSettings(commit, cwd) {
   return read(() => commitBytes(commit, cwd))
 }
 
+/** git in `top` for readDefaultChecks: a git that cannot run is a failed command. */
+const gitText = (top) => (...args) => {
+  try {
+    const { ok, stdout } = git(top, args)
+    return { status: ok ? 0 : 1, stdout: stdout.toString('utf8') }
+  } catch {
+    return { status: null, stdout: '' }
+  }
+}
+
+/** The default refs' commits: every remote one that resolves, else local main or master. */
+function defaultRefCommits(run) {
+  const head = run('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
+  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
+  const resolved = (refs) => [...new Set(refs)].flatMap((ref) => {
+    const r = run('rev-parse', '--verify', '-q', `${ref}^{commit}`)
+    return r.status === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r.stdout.trim()) ? [r.stdout.trim()] : []
+  })
+  const remote = resolved([...named, 'refs/remotes/origin/main', 'refs/remotes/origin/master'])
+  return remote.length > 0 ? remote : resolved(['refs/heads/main', 'refs/heads/master'])
+}
+
+/** The checks.* settings of the default refs' committed copies. See THE READER. */
+export function readDefaultChecks(top, run = gitText(top)) {
+  const gates = ['ready', 'batch', 'pr']
+  const checks = { ready: false, batch: false, pr: false, testFiles: [] }
+  const commits = defaultRefCommits(run)
+  if (commits.length === 0) {
+    if (!existsSync(join(top, FILE))) return { checks } // no settings in the work tree either: off
+    const tree = readWorkTreeSettings(top)
+    const on = !tree.ok || gates.some((key) => tree.settings.checks[key])
+    return on ? { error: 'no default branch to read the checks settings from' } : { checks }
+  }
+  for (const commit of commits) {
+    if (run('cat-file', '-e', `${commit}:${FILE}`).status !== 0) continue // no settings there: off
+    const { ok, errors, settings } = readCommitSettings(commit, top)
+    if (!ok) return { error: errors.join('; ') }
+    for (const key of gates) checks[key] ||= settings.checks[key]
+    checks.testFiles = [...new Set([...checks.testFiles, ...settings.checks.testFiles])]
+  }
+  return { checks }
+}
+
 // ── the commands ─────────────────────────────────────────────────────────────
 
-function show(settings) {
+function show(settings, listed = false) {
   const list = (value) => (value.length === 0 ? 'none' : safeText(JSON.stringify(value)))
   const text = (value) => (value === null ? 'not set' : safeText(String(value)))
   const { optIn, fullCheck, fixLane, localGate, standingServices, ci, judgeFiles, commands, qualityFloor, deps, nightly, workers, broker, story } = settings
@@ -1540,12 +1691,32 @@ function show(settings) {
     `watchman.everyMin: ${watchman.everyMin}`,
     `watchman.fix: ${watchman.fix}`,
     `tokenWeights: ${object(tokenWeights)}`,
-    approvalsLine(settings.approvals),
+    checksLine(settings.checks),
+    `checks.testFiles: ${settings.checks.testFiles.length} patterns`,
+    `fullCheck.timeScale: ${fullCheck.timeScale} (max ${fullCheck.maxScale})`,
+    `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
+    `drift.allow: ${settings.drift.allow.length} entries`,
+    approvalsLine(settings.approvals, listed),
   ]
 }
 
-function approvalsLine({ since, storyBranch }) {
-  const from = since === null ? "on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)" : `on from ${since}`
+/** True when the kit lock beside the settings read (the work tree's, or the commit's) holds `approvalsExempt`. */
+function lockListed(commit) {
+  try {
+    const bytes = commit === null ? workTreeBytes(undefined, LOCK_FILE) : commitBytes(commit, undefined, LOCK_FILE)
+    return Array.isArray(JSON.parse(utf8(bytes))?.approvalsExempt)
+  } catch {
+    return false
+  }
+}
+
+function approvalsLine({ since, storyBranch }, listed) {
+  // L3: what the gate would say: with a list the gate is on, whatever approvals.since says
+  const from = listed
+    ? "on (the kit lock's list)"
+    : since === null
+      ? "on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set)"
+      : `on from ${since}`
   return `approvals: ${from}; story branches ${safeText(storyBranch)}`
 }
 
@@ -1569,7 +1740,8 @@ function main(args) {
   const { ok, errors, settings } = args.length > 1 ? readCommitSettings(commit) : readWorkTreeSettings()
   for (const error of errors) process.stderr.write(`opt-in: ${error}\n`)
   if (!ok) process.stderr.write('opt-in: the settings are in error, so every switch is off\n')
-  if (command === 'show') process.stdout.write(`${show(settings).join('\n')}\n`)
+  const listed = command === 'show' && lockListed(args.length > 1 ? commit : null)
+  if (command === 'show') process.stdout.write(`${show(settings, listed).join('\n')}\n`)
   else if (ok) process.stdout.write('ok: the settings are good\n')
   return ok ? 0 : 1
 }

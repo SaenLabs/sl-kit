@@ -48,6 +48,7 @@ import process from 'node:process'
 export const MAX_READ = 256 * 1024 * 1024
 export const MAX_LINE = 4 * 1024 * 1024
 const CHUNK = 1024 * 1024
+const FIRST_READ = 64 * 1024 // a candidate line is read this far first (L13)
 const MAX_CACHE = 16 * 1024 * 1024
 const MARK = 4096
 const DAY = 86_400_000
@@ -207,17 +208,22 @@ function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
   return start
 }
 
-/** The one line that starts at `offset` (a line start), or null. */
+/** The one line that starts at `offset` (a line start), or null. FIRST_READ bytes first, the rest only when no line
+ * break is in them (review C L13: a 4 MiB read for each candidate line made a later call of a long log slow). */
 function lineAt(fd, offset, size) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) return null
   if (offset > 0) {
     const before = Buffer.alloc(1)
     if (readSync(fd, before, 0, 1, offset - 1) !== 1 || before[0] !== NEWLINE) return null
   }
-  const buffer = Buffer.alloc(Math.min(MAX_LINE + 1, size - offset))
-  const got = readSync(fd, buffer, 0, buffer.length, offset)
-  const end = buffer.subarray(0, got).indexOf(NEWLINE)
-  return end === -1 ? null : buffer.subarray(0, end)
+  for (const length of [FIRST_READ, MAX_LINE + 1]) {
+    const buffer = Buffer.allocUnsafe(Math.min(length, size - offset))
+    const got = readSync(fd, buffer, 0, buffer.length, offset)
+    const end = buffer.subarray(0, got).indexOf(NEWLINE)
+    if (end !== -1) return buffer.subarray(0, end)
+    if (got < length) return null
+  }
+  return null
 }
 
 function parse(bytes) {

@@ -34,6 +34,11 @@
  * must fit HANDOFF_PATTERN below by matchesPath from opt-in.mjs, have no `.` or `..` part, and be a plain file, not
  * a link; this script has no matcher of its own.
  *
+ * THE HANDOFF SLOT (kit 1.8.2), when session-handoff.mjs is a plain file beside this one (else as in 1.8.1): the
+ * `Handoff:` line may also name docs/releases/<slug>/HANDOFF.md; the Stop hold also counts the changes of the
+ * session's own worktree (the payload's `cwd`, which session-handoff.mjs reads); and its otherWork line goes with the
+ * 5th-prompt reminder and holds a Stop once per session and line (its markOnce). See that file.
+ *
  * THE EVENTS
  *   UserPromptSubmit  counts the session's prompts (in <git folder>/saen-session-guard/<session_id>; a session_id
  *                     that is not 1 to 128 letters, digits, `-` or `_` is not counted, so it gets no reminder). On
@@ -46,8 +51,11 @@
  *                     exists and is stale, and files changed in the repo after the handoff was written (HEAD's
  *                     reflog is newer than it, or a file `git status` lists is). When stop_hook_active is true, the
  *                     stop was held already and goes through, so it is never held twice in a row. A deleted file
- *                     has no time and does not count. Otherwise it may hold the stop for a status ping (below).
- *                     Prints nothing otherwise.
+ *                     has no time and does not count. With the slot (R17, kit 1.8.2) it holds once per session per
+ *                     handoff state (path and file time; session-handoff.mjs staleOnce, the mark beside the .ping):
+ *                     later stops in that state go through with one notice line on stderr, exit 0, and a mark it
+ *                     cannot read or write is no hold and one notice line. Otherwise it may hold the stop for a
+ *                     status ping (below). Prints nothing otherwise.
  *   SessionStart      when `source` is "clear" or "compact": prints the handoff's path and its "Where we are", "Next
  *                     steps" and "Open decisions" sections (at most 8000 characters), between a begin and an end line
  *                     that carry a random token of this run and say the text is data from the handoff file, not
@@ -176,6 +184,7 @@ const PLACEHOLDERS = ['[branch]', '[N]', '[the next action, in order]', '[full i
 
 const SAEN = fileURLToPath(new URL('.', import.meta.url))
 const ROOT = resolve(SAEN, '..')
+let SLOT = null // session-handoff.mjs, once main loaded it (THE HANDOFF SLOT)
 
 // ── reading files: lstat first, plain files only, capped ──
 
@@ -218,6 +227,7 @@ function printable(text, lines = false) {
 
 /** True when `rel` may be a handoff path: it fits HANDOFF_PATTERN and has no empty, `.` or `..` part. */
 function handoffPath(rel) {
+  if (SLOT !== null) return SLOT.handoffPath(rel) && SLOT.inside(ROOT, rel)
   if (typeof rel !== 'string' || rel.length > 512) return false
   if (rel.split('/').some((part) => part === '' || part === '.' || part === '..')) return false
   return rel.endsWith('/HANDOFF.md') && matchesPath(HANDOFF_PATTERN, rel)
@@ -243,7 +253,8 @@ function findHandoff() {
   const pointer = readCapped(join(ROOT, POINTER), MAX_POINTER)
   const named = pointer?.text.match(/^Handoff:[ \t]*`?([^\s`]+)`?[ \t]*\r?$/m)?.[1]
   if (named !== undefined) {
-    if (!handoffPath(named)) return { problem: `${POINTER} names a handoff that is not docs/epics/<epic>/HANDOFF.md` }
+    const allowed = `docs/epics/<epic>/HANDOFF.md${SLOT === null ? '' : ' or docs/releases/<slug>/HANDOFF.md'}`
+    if (!handoffPath(named)) return { problem: `${POINTER} names a handoff that is not ${allowed}` }
     const info = plainFile(join(ROOT, named))
     if (info === null) return { problem: `the handoff ${printable(named)} is missing or not a plain file` }
     return { rel: named, path: join(ROOT, named), mtimeMs: info.mtimeMs }
@@ -338,8 +349,9 @@ function git(top, args) {
   return result.status === 0 && !result.error ? result.stdout : null
 }
 
-/** true when files changed in the repo after `since`; false when none did; null when that cannot be told. */
-function changedSince(since) {
+/** true when files changed in the repo or the session's worktree `here` after `since`; false: none; null: unknown. */
+function changedSince(since, here = null) {
+  if (here?.own === true && SLOT.changedIn(here, since) === true) return true
   const repo = findTop(ROOT)
   if (!repo.ok) return null
   const reflog = plainFile(join(repo.gitDir, 'logs', 'HEAD'))
@@ -375,16 +387,21 @@ function reminder(payload) {
     return { code: 0, out: `session-guard: ${handoff.problem}; write it with /sl-sync-it, or by hand from docs/epics/_handoff-template.md.` }
   }
   const reasons = []
+  const other = SLOT?.otherWork(handoff.rel, sessionHere(payload)?.branch) ?? null
   const age = ageMinutes(handoff.mtimeMs)
   if (age > MAX_AGE_MINUTES) reasons.push(`the handoff ${printable(handoff.rel)} is ${age} minutes old`)
   const unfilled = placeholder(readCapped(handoff.path, MAX_HANDOFF)?.text ?? '')
   if (unfilled !== null) reasons.push(`the handoff ${printable(handoff.rel)} is still the template (it holds ${unfilled})`)
   const log = typeof payload.transcript_path === 'string' ? plainFile(payload.transcript_path) : null
   if (log !== null && log.size > MAX_LOG_BYTES) reasons.push(`the session log is ${(log.size / 1024 / 1024).toFixed(1)} MB`)
-  if (reasons.length === 0) return { code: 0 }
+  if (reasons.length === 0) return other === null ? { code: 0 } : { code: 0, out: other }
   return {
     code: 0,
-    out: `session-guard: ${reasons.join('; ')}. Refresh the handoff with /sl-sync-it; at a clear point with nothing running it is safe to clear, otherwise compact.`,
+    out: [
+      `session-guard: ${reasons.join('; ')}. Refresh the handoff with /sl-sync-it; ` +
+        'at a clear point with nothing running it is safe to clear, otherwise compact.',
+      other,
+    ].filter(Boolean).join('\n'),
   }
 }
 
@@ -493,19 +510,34 @@ async function watchmanLines() {
   return lines.filter((line) => typeof line === 'string')
 }
 
+/** The session's own worktree (THE HANDOFF SLOT), or null. */
+const sessionHere = (payload) => (SLOT === null ? null : SLOT.sessionOf(ROOT, payload))
+
 /** The handoff hold, or null when it does not hold. */
-function handoffHold() {
+function handoffHold(payload) {
   const handoff = findHandoff()
   if (handoff.problem) return null
+  const here = sessionHere(payload)
   const age = ageMinutes(handoff.mtimeMs)
-  if (age <= MAX_AGE_MINUTES) return null
-  if (changedSince(handoff.mtimeMs) !== true) return null
-  return { code: 2, err: `session-guard: ${HOLD} (${printable(handoff.rel)} is ${age} minutes old and files changed since).` }
+  const lines = []
+  let notice = null
+  if (age > MAX_AGE_MINUTES && changedSince(handoff.mtimeMs, here) === true) {
+    const once = SLOT === null ? true : SLOT.staleOnce(pingMark(payload.session_id), `${handoff.rel}\n${handoff.mtimeMs}\n`)
+    if (once === true) lines.push(`session-guard: ${HOLD} (${printable(handoff.rel)} is ${age} minutes old and files changed since).`)
+    else notice = once === false ? `session-guard: ${printable(handoff.rel)} is still stale; held once for this state, so this stop goes through.`
+      : 'session-guard: the stale-handoff mark cannot be kept; nothing was held.'
+  }
+  const other = SLOT?.otherWork(handoff.rel, here?.branch) ?? null
+  if (other !== null && (SLOT.markOnce(pingMark(payload.session_id), other) || lines.length > 0)) lines.push(other)
+  return lines.length > 0 ? { code: 2, err: lines.join('\n') } : notice === null ? null : { code: 0, err: notice }
 }
 
 async function stop(payload) {
   if (payload.stop_hook_active !== false) return { code: 0 } // held once already, or not known: never hold
-  return handoffHold() ?? (await statusPing(payload))
+  const handoff = handoffHold(payload)
+  if (handoff?.code === 2) return handoff
+  const ping = await statusPing(payload)
+  return ping.code === 2 || handoff === null ? ping : { code: 0, err: [handoff.err, ping.err].filter(Boolean).join('\n') }
 }
 
 // ── the status ping ──
@@ -801,6 +833,8 @@ function readPayload() {
 const EVENTS = { UserPromptSubmit: promptSubmit, Stop: stop, SessionStart: sessionStart }
 
 async function main(args) {
+  const slot = plainFile(join(SAEN, 'session-handoff.mjs')) !== null
+  if (slot) SLOT = await import('./session-handoff.mjs').catch(() => null)
   if (args.length === 1 && args[0] === 'status') return status()
   if (args.length > 0) return { code: 2, err: 'usage: node .saen/session-guard.mjs [status]  (no argument: the hook, reading its JSON on stdin)' }
   const payload = await readPayload()

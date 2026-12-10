@@ -4,10 +4,11 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. A script: it spends no tokens.
 // It never starts an agent, never stops a `final` or `release` run, never signals a process it chose by its name, and
 // never deletes data, worktrees or code: it removes only its own files and the broker's dead lease files. It runs git
-// only to read (rev-parse, cat-file, ls-tree), its own copies of process-kit-check.mjs and stack-doctor.mjs (beside
-// this file, in a repo's top folder: watchman-checks.mjs drift; never a repo's own script, R56 H1) with node, and
-// through the broker modules what they start (broker-stacks.mjs sweep, broker-idle.mjs stop, broker-caps.mjs
-// give-back); never through a shell from here. --dry-run runs none of them.
+// only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks), its own copies of
+// process-kit-check.mjs and stack-doctor.mjs (beside this file, in a repo's top folder: watchman-checks.mjs drift;
+// never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
+// sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of
+// them.
 //
 //   node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed]  one pass; with watchman.enabled not true at HEAD of
 //                       the repo it runs in (--installed, the timer's: in settings.json beside this file, as
@@ -19,7 +20,8 @@
 //                       what it would do and changes nothing. --quick (the broker's) skips the daily drift, the
 //                       transcripts and the browsers. At the end: watchman-install.mjs escalate(incidents, system).
 //   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
-//                       subject and action are printed), then the timer from watchman-install.mjs timerState
+//                       subject and action are printed), the last full pass's notes (`watchman: note: <text>`, from
+//                       <state>/watchman/notes.json), then the timer from watchman-install.mjs timerState
 //   node .saen/watchman.mjs ack <id>     watchman-install.mjs ack(id, system) (R16)
 //   node .saen/watchman.mjs install | uninstall   watchman-install.mjs install(settings, system) | uninstall(system)
 //   node .saen/watchman.mjs hooks --print   the .claude/settings.json hook entries the kit expects, as JSON (R27)
@@ -33,10 +35,12 @@
 // broker-psi.mjs pressure(); the state folder's free disk; browsers of ended leases (report only, R15, R56 M6); the
 // installed timer against its installing repo's HEAD (R56 M2); agent transcripts silent 15 minutes after a tool call
 // with no result, read only under ~/.claude/projects/ for the known repos' folders (R24); once a day per known repo
-// with watchman.enabled at HEAD, the drift (R20, R22, R27); the last three in watchman-checks.mjs. RULE 6 AND THE
-// FIX MODE OF A LEASE are its own repo's: broker.idle and watchman.fix read at HEAD of the lease's worktree (a repo
-// whose watchman.enabled is not true there: report only; settings that cannot be read: the pass's, R56 M4). KNOWN REPOS: the repo and worktree of live leases and waits, the repos of
-// events.jsonl and the pools, and the folders seen before (<state>/watchman/repos.json).
+// with watchman.enabled at HEAD, the drift (R20, R22, R27); the last three in watchman-checks.mjs. Main sessions
+// idle with work in flight (kit 1.8.2, rule `session-idle`, notes kept for status): watchman-sessions.mjs, when beside.
+// RULE 6 AND THE FIX MODE OF A LEASE are its own repo's: broker.idle and watchman.fix read at HEAD of the lease's
+// worktree (a repo whose watchman.enabled is not true there: report only; settings that cannot be read: the pass's,
+// R56 M4). KNOWN REPOS: the repo and worktree of live leases and waits, the repos of events.jsonl and the pools, and
+// the folders seen before (<state>/watchman/repos.json).
 // INCIDENTS: `<state>/incidents/<repo>.jsonl` (run-ledger.mjs appendLine: 0600), as watchman-rules.mjs update() says.
 // A finding of no one repo (memory, disk, a browser, a dead lease with no repo) goes to `incidents/machine.jsonl`.
 //
@@ -56,7 +60,7 @@ import { browsers, drift, installStale, leftoverBrowsers } from './watchman-chec
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
-const READ_GIT = ['rev-parse', 'cat-file', 'ls-tree']
+const READ_GIT = ['rev-parse', 'cat-file', 'ls-tree', 'symbolic-ref', 'status']
 const [ENTRY, REPO_FILE] = [/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/, /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/]
 const [ID, INSTALL, FLAGS] = [/^[a-z0-9-]{1,64}$/, 'watchman-install.mjs', { '--dry-run': 'dryRun', '--quick': 'quick', '--installed': 'installed' }]
 const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed] | status | ack <id> | install | uninstall | hooks --print'
@@ -87,8 +91,11 @@ export const SYSTEM = Object.freeze({
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   /** git, to read only: { ok, text }. Any other git command throws. */
   git: (top, args) => {
-    if (!READ_GIT.includes(args[0])) throw new Error(`git ${String(args[0])} is not a command the watchman may run`)
-    const ran = spawnSync('git', [...SAFE_GIT, ...args], { cwd: top, env: gitEnv({}), encoding: 'utf8', timeout: 10_000, shell: false, stdio: ['ignore', 'pipe', 'ignore'] })
+    const reads = READ_GIT.includes(args[0]) || (args[0] === 'worktree' && args[1] === 'list') // the list only, never add or prune
+    if (!reads) throw new Error(`git ${String(args[0])} is not a command the watchman may run`)
+    const env = gitEnv({ GIT_OPTIONAL_LOCKS: '0' })
+    const ran = spawnSync('git', [...SAFE_GIT, ...args], { cwd: top, env, encoding: 'utf8',
+      timeout: 10_000, maxBuffer: 64 * 1024 * 1024, shell: false, stdio: ['ignore', 'pipe', 'ignore'] })
     return { ok: !ran.error && ran.status === 0, text: ran.stdout ?? '' }
   },
   /** A kit script of a repo, with this node: { status }. */
@@ -162,7 +169,8 @@ const openIncidents = (system) => incidentRepos(system).flatMap((repo) =>
 async function contextOf(system, settings, flags) {
   const mods = {}
   for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
-    ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL]]) {
+    ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL],
+    ['sessions', 'watchman-sessions.mjs']]) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
@@ -402,12 +410,13 @@ async function pass(flags, system) {
     const ctx = await contextOf(system, settings, flags)
     deadLeases(ctx), await runs(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
     const known = knownRepos(ctx)
-    if (!flags.quick) (transcripts(ctx, known), await drift(ctx, known))
+    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known))
     await settle(ctx, known)
     if (flags.dryRun) return 0
     const install = ctx.mods.install
     if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), forInstall(install, system))).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))
-    if (!flags.quick) attempt(() => writeOwn(ownDir(system, 'watchman', true), 'last-pass', new Date(ctx.now).toISOString()))
+    const own = [['notes.json', JSON.stringify(ctx.notes ?? [])], ['last-pass', new Date(ctx.now).toISOString()]]
+    if (!flags.quick) for (const [name, text] of own) attempt(() => writeOwn(ownDir(system, NAME, true), name, text))
     return 0
   } finally {
     lock.release()
@@ -426,6 +435,10 @@ async function withInstall(system, command, use, install = attempt(() => system.
 async function status(system) {
   const cut = (text) => String(text ?? '').slice(0, 200)
   for (const one of openIncidents(system)) system.out(`${safeText(`${one.repo}  ${one.id}  ${one.level}  ${one.rule}  ${one.state}  ${one.time}  ${cut(one.subject)}: ${cut(one.action)}`)}\n`)
+  const dir = attempt(() => ownDir(system, 'watchman', false))
+  const notes = dir === null ? [] : readJson(join(dir, 'notes.json'), [])
+  const shown = Array.isArray(notes) ? notes.slice(0, 50) : []
+  for (const note of shown) system.out(`${NAME}: note: ${cut(safeText(note))}\n`)
   return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
     system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, linger ${timer.linger ? 'on' : 'off'}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
   })

@@ -6,7 +6,7 @@
 // It uses Node built-ins. It starts only git, itself (the runner), /bin/bash with the check and, on macOS, the
 // tools run-ledger.mjs names. It changes no check, and decides nothing about a merge or a release.
 //
-//   node .saen/full-check.mjs start [--story S] [--port P] [--needs N] [--quiet N] [--changes N]
+//   node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--needs N] [--quiet N] [--changes N]
 //       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
 //       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, whatever the reason: room
 //       (`<n> CPUs / <m> GB short`), a name (`stack held by builder '<what>'`) or another; `status` shows the same line.
@@ -17,6 +17,9 @@
 //   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
 //   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
 //   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
+//   node .saen/full-check.mjs cut    [--run ID]    prints each line the run's cut list holds, escaped, then
+//       `cut: <m> files on <commit 12>`; exit 0 with none, 1 with any, or when the run has no result, its cut file was
+//       bad or it is another worktree's run (one line)
 // Without --run, a command uses this worktree's latest run: the newest one that saved `started` or `queued`.
 //
 // Exit codes (wait and status): 0 passed, for the commit HEAD is on now, with a clean work tree; 1 any other
@@ -29,17 +32,30 @@
 // detached, the work tree is not clean, or commands.verifyPr is missing; it then writes nothing.
 //
 // THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
-// failed, incomplete, changed, passed. Only the check's exit code says whether it passed: never its output.
+// failed, incomplete, changed, cut, passed (kit 1.8.2 R13: `cut` only for a run that would otherwise have passed). Only the check's exit code says whether it passed: never its output.
 //   refused      nothing ran: another run could still be going, the total memory limit would be too high, the
 //                memory could not be read, or the work tree changed before the command started
 //   cancelled    `stop`, or another SIGTERM, reached the runner
-//   timed-out    fullCheck.timeoutMinutes was reached
+//   timed-out    the time limit was reached: fullCheck.timeoutMinutes times the scale (full-check-time.mjs)
 //   over-memory  the memory limit was reached, or the memory could not be measured 5 times in a row
 //   failed       the command exited with another code than 0, was ended by a signal, or could not start
-//   incomplete   something was left running in its group, a git command failed at the end, or the runner is
-//                gone with no result
+//   incomplete   something was left running in its group, a git command failed at the end, the cut file is bad
+//                (full-check-time.mjs readCut), or the runner is gone with no result
 //   changed      the command exited 0, but HEAD, the tree or the clean state is not as it was at the start
-// The runner saves each result once (saveOnce), so a result is never replaced.
+//   cut          the command exited 0, nothing above fits, and it wrote lines to its cut file (SAEN_CUT_FILE): files
+//                or groups a time limit cut. wait and status name them: `cut: <m> files (node .saen/full-check.mjs
+//                cut --run <id>)`
+// THE CHECK RECORD (kit 1.8.2, R14 M2): before it saves the result, the runner appends the run's `full-run` record to
+// the check-record store (check-records.mjs append; appendRunRecord below): the only full-run evidence the PR rule
+// trusts. Its epic is --epic, else the one HEAD's branch names through integrationBranch; with none, or a store that
+// refuses it, no record is written, the result keeps why as `recordNotWritten`, and wait and status print
+// `check record: not written (<why>)`. A refused run ran nothing and writes none.
+// The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
+// the result as `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
+//
+// THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
+// saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
+// The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_CUT_FILE (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
 //
 // CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file
 // in `git ls-files -v` has the tag H (so none is assume-unchanged or skip-worktree, as a sparse checkout is), and
@@ -108,6 +124,8 @@ import { fileURLToPath } from 'node:url'
 import { progressFile } from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import { acquire, grantOf, release, reserveOf, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
+import { append as appendCheckRecord, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 
@@ -115,9 +133,14 @@ const NAME = 'full-check'
 // run-ledger.mjs's rule for a story id, which it does not export
 const STORY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const PORT = /^[1-9][0-9]{0,4}$/
+const EPIC_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // as check-records.mjs takes an epic folder
+const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const INTEGRATION = 'feature/epic-{NN}-{slug}'
+// the full run's record (R14 M2): its `what` for each result; refused ran nothing and writes none
+const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'incomplete', 'changed', 'passed']
+const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'cut', 'incomplete', 'changed', 'passed']
 const GIB = 2 ** 30
 const ANSWER_WAIT_MS = 30_000
 const STOP_WAIT_MS = 30_000
@@ -129,8 +152,8 @@ const MAX_GIT_BYTES = 256 * 1024 * 1024
 const MAX_LINES = 12
 const MAX_NAMED = 5
 const USAGE = [
-  'usage: node .saen/full-check.mjs start [--story S] [--port P] [--needs N] [--quiet N] [--changes N]',
-  '       node .saen/full-check.mjs wait|status|stop [--run ID]',
+  'usage: node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--needs N] [--quiet N] [--changes N]',
+  '       node .saen/full-check.mjs wait|status|stop|cut [--run ID]',
 ].join('\n')
 const KINDS = ['needs', 'quiet', 'changes']
 const MEMORY_FS = [0x01021994, 0x858458f6] // statfs types: tmpfs, ramfs
@@ -147,6 +170,8 @@ const SCRIPT = fileURLToPath(import.meta.url)
 export const SYSTEM = Object.freeze({
   ...BROKER_SYSTEM,
   minuteMs: 60_000, // the unit of fullCheck.timeoutMinutes
+  /** A test's { timeScale, maxScale } in place of HEAD's fullCheck values (full-check-time.mjs); null: HEAD's. */
+  fullCheckTime: null,
   gib: GIB, // the unit of fullCheck.memoryMaxGb
   wall: () => Date.now(),
   /** A file's or folder's last change, in ms, without following a link; null when it cannot be read. */
@@ -196,6 +221,8 @@ export const SYSTEM = Object.freeze({
     child.unref()
     return { pid: child.pid, ended }
   },
+  /** Adds the full run's record to the check-record store of the repo at `top` (check-records.mjs append); throws why not. */
+  appendRecord: (record, top, system) => appendCheckRecord(record, { ...RECORDS_SYSTEM, stateDir: system.stateDir, cwd: () => top }),
   /** Calls `act` on each SIGTERM that reaches this process. */
   onStop: (act) => process.on('SIGTERM', act),
   /** Whether a folder is on tmpfs or ramfs: true, false, or null when it cannot be read. False off Linux. */
@@ -457,7 +484,8 @@ const isResult = (value, runId) =>
   value?.id === runId &&
   RESULTS.includes(value.state) &&
   (value.left === null || (Array.isArray(value.left) && value.left.every(isIdentity))) &&
-  Number.isFinite(value.seconds ?? 0)
+  Number.isFinite(value.seconds ?? 0) &&
+  (value.cut === undefined || value.cut === null || (Array.isArray(value.cut) && value.cut.every(isText)))
 
 /** The run's files: { id, folder, path, record, started, result }, each 'missing', 'bad' or the value. */
 function readRun(state, repoId, runId) {
@@ -578,19 +606,77 @@ export function checksGoing(system = SYSTEM) {
   return going
 }
 
+// ── the full run's record (kit 1.8.2, R14 M2) ────────────────────────────────
+
+/**
+ * The epic folder of the run: --epic, else the one HEAD's branch names through the commit's integrationBranch
+ * (`feature/epic-{NN}-{slug}` when not set): `<NN>-<slug>`, or with no {slug} the one docs/epics/<NN>-* of the commit.
+ * { epic } or { why }.
+ */
+function epicOfRun(asked, top, commit, system) {
+  if (asked !== undefined) return { epic: asked }
+  const branch = system.git(top, ['symbolic-ref', '-q', '--short', 'HEAD'])
+  const name = branch.ok ? branch.stdout.toString('utf8').trim() : ''
+  const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+  const set = shown.ok ? attemptOr(() => JSON.parse(utf8(shown.stdout))?.integrationBranch, null) : null
+  const template = typeof set === 'string' && set.includes('{NN}') ? set : INTEGRATION
+  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+  const body = escaped.replace(/\{NN\}/, '(?<nn>\\d{1,4})').replace(/\{slug\}/, '(?<slug>[^/]+)')
+  const found = new RegExp(`^${body}$`).exec(name)
+  const none = { why: 'no epic: pass --epic <folder> to start, or run it on the epic\'s integration branch' }
+  if (found === null) return none
+  const { nn, slug } = found.groups
+  if (slug !== undefined) return EPIC_FOLDER.test(`${nn}-${slug}`) ? { epic: `${nn}-${slug}` } : none
+  const listed = system.git(top, ['ls-tree', '-d', '--name-only', `${commit}:docs/epics`])
+  const folders = listed.ok ? listed.stdout.toString('utf8').split('\n').filter((f) => EPIC_FOLDER.test(f) && Number(/^(\d+)-/.exec(f)?.[1]) === Number(nn)) : []
+  return folders.length === 1 ? { epic: folders[0] } : none
+}
+
+/**
+ * Appends the full run's record to the check-record store (check-records.mjs append), the only full-run evidence the
+ * PR rule trusts: { kind: 'full-run', epic, story: null, commit, clean, files (the cut files, with the sha256 of
+ * each one's bytes at the commit; a group line or a path the commit lacks: of the line), exit, signal, ranS, lease,
+ * what (pass, cut, changed, incomplete or fail), argv (the sha256 of the command) }. null when written, else why not.
+ */
+function appendRunRecord(facts, system) {
+  const { top, commit, epicAsked, result, same, exit, seconds, leaseId, cut, command } = facts
+  const what = RECORD_WHAT[result]
+  if (what === undefined) return null
+  const epic = epicOfRun(epicAsked, top, commit, system)
+  if (epic.why !== undefined) return epic.why
+  const files = [...new Set(cut ?? [])].sort().map((path) => {
+    const blob = path.startsWith('group:') ? null : system.git(top, ['cat-file', 'blob', `${commit}:${path}`])
+    return { path, sha256: blob?.ok ? sha256(blob.stdout) : sha256(path) }
+  })
+  const record = {
+    v: 1, time: new Date(system.wall()).toISOString(), kind: 'full-run', story: null, epic: epic.epic, commit,
+    clean: same === true, files, exit: Number.isSafeInteger(exit?.code) && exit.code >= 0 ? exit.code : 1,
+    signal: typeof exit?.signal === 'string' ? exit.signal : null, ranS: Math.max(0, Math.round(seconds * 1000) / 1000),
+    lease: typeof leaseId === 'string' && LEASE_ID.test(leaseId) ? leaseId : null, what, argv: sha256(command ?? ''),
+  }
+  try {
+    system.appendRecord(record, top, system)
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+
 // ── the result ───────────────────────────────────────────────────────────────
 
 /**
  * The result, from what happened. The first that fits, in the order at the top of this file.
  * `facts`: { refused, stop: 'cancelled'|'timed-out'|'over-memory'|null, exit: { code, signal, error } or null,
- * left: identities or null, gitFailed, same }.
+ * left: identities or null, gitFailed, same, cut: the cut file's lines, or null when it was bad }.
  */
-export function decide({ refused, stop, exit, left, gitFailed, same }) {
+export function decide({ refused, stop, exit, left, gitFailed, same, cut = [] }) {
   if (refused) return 'refused'
   if (stop === 'cancelled' || stop === 'timed-out' || stop === 'over-memory') return stop
   if (exit === null || exit.error || exit.signal !== null || exit.code !== 0) return 'failed'
-  if (left === null || left.length > 0 || gitFailed) return 'incomplete'
-  return same === true ? 'passed' : 'changed'
+  if (cut === null || left === null || left.length > 0 || gitFailed) return 'incomplete'
+  if (same !== true) return 'changed'
+  // R13 M1: `cut` only where the run would otherwise have passed, so it never hides `incomplete` or `changed`
+  return Array.isArray(cut) && cut.length > 0 ? 'cut' : 'passed'
 }
 
 const exitCodeOf = (state) => ({ passed: 0, refused: 3, running: 4, queued: 4 })[state] ?? 1
@@ -731,8 +817,23 @@ function removeTemp(path) {
   }
 }
 
+/** THE TIME LIMIT, read once with the lease granted: { scale, limitMinutes, load, grantCpus[, scaleWhy] }. */
+function timeOf(settings, lease, system) {
+  const own = lease !== null && !lease.within
+  const load = attemptOr(() => system.loadavg()[0], null)
+  const asked = own ? (lease.cpu?.max ?? null) : null
+  const time = timeSettingsOf(settings.fullCheck, system.fullCheckTime)
+  const cpus = attemptOr(() => system.cpus(), null)
+  const granted = own ? lease.cpu?.grant : null
+  const { scale, why } = scaleOf({ ...time, load, cpus, maxLoad: settings.workers?.maxLoad, asked, granted })
+  const limitMinutes = limitOf(settings.fullCheck.timeoutMinutes, scale)
+  const grantCpus = lease?.cpu?.grant ?? null
+  const read = { scale, limitMinutes, load: Number.isFinite(load) ? load : null, grantCpus }
+  return why === null ? read : { ...read, scaleWhy: why }
+}
+
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
-async function runner({ run: runId, commit, story, port, names }, system) {
+async function runner({ run: runId, commit, story, epic: epicAsked, port, names }, system) {
   const me = identity(system.pid, system)
   if (me.is !== 'running' || me.group !== system.pid) return 2 // only a runner that `start` started leads its group
   const top = findTop(system.cwd())
@@ -848,7 +949,9 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   const held = optionsOf(names).length > 0 ? { names } : {}
   const temp = diskTemp(state, runId, system.env(), system)
   const tmp = temp.path !== undefined ? { tmp: temp.path } : temp.kept !== undefined ? { tmpKept: temp.kept } : {}
-  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside, ...held, ...tmp })) {
+  const time = timeOf(settings, lease, system)
+  const leaseId = lease === null || lease.within ? null : lease.id
+  if (!save('started', { at: system.wall(), lease: leaseId, ...inside, ...held, ...tmp, ...time })) {
     removeTemp(temp.path)
     return 1
   }
@@ -863,10 +966,16 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   let exit = null
   let check
   let log
+  const cutFile = join(state.path, folder, 'cut.txt')
+  const deadline = at + time.limitMinutes * system.minuteMs
   try {
     log = openSync(join(state.path, folder, 'log'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    makeCut(cutFile)
     const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
-    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv, ...tempEnv })
+    const wallDeadline = system.wall() + (deadline - system.now())
+    const given = { ...system.env(), ...leaseEnv, ...tempEnv }
+    const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
+    check = system.startCheck(command, top, log, env)
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -876,7 +985,6 @@ async function runner({ run: runId, commit, story, port, names }, system) {
     exit = value
     wake()
   })
-  const deadline = at + settings.fullCheck.timeoutMinutes * system.minuteMs
   const page = system.platform === 'linux' ? pageSize(system) : 0
   let failures = 0
   let measuredOut = false
@@ -916,20 +1024,28 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   if (exit === null) await Promise.race([check.ended, system.sleep(POLL_MS)])
   if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {}) // else this process's end frees it
   const tempLeft = removeTemp(temp.path)
+  const cutRead = readCut(cutFile, state.uid) // after the group is stopped: nothing writes it any more
   const left = stopped.left === null ? null : stopped.left.map(({ pid, bootId, start, group, uid, name }) => ({ pid, bootId, start, group, uid, name: String(name ?? '') }))
   const end = snapshot(system, top)
   const same = end !== null && end.commit === commit && end.tree === record.tree && end.clean
-  const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same })
+  const cut = cutRead.lines ?? null
+  const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same, cut })
   const stoppedWhy = measuredOut ? 'memory could not be measured' : (stopped.why ?? (['still running', 'standing service', 'cannot read', 'cannot check ports', 'refused', 'leader gone'].includes(stopped.is) ? stopped.is : null))
   // a git failure is named, never git's own output
-  const reason = [stoppedWhy, end === null ? 'a git command failed at the end' : null, tempLeft].filter(Boolean).join('; ') || null
+  const gitWhy = end === null ? 'a git command failed at the end' : null
+  const seconds = (system.now() - at) / 1000
+  const recordFacts = { top, commit, epicAsked, result, same, exit, seconds, leaseId: lease?.id ?? null, cut, command }
+  const notWritten = appendRunRecord(recordFacts, system)
+  const reason = [stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
   return finish({
     state: result,
     why: lostLease ?? reason,
     exitCode: exit?.code ?? null,
     signal: exit?.signal ?? null,
-    seconds: (system.now() - at) / 1000,
+    seconds,
     left,
+    cut,
+    ...(notWritten === null ? {} : { recordNotWritten: safeText(notWritten).slice(0, 200) }),
   })
 }
 
@@ -938,15 +1054,17 @@ async function runner({ run: runId, commit, story, port, names }, system) {
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
   const allowed = {
-    start: ['--story', '--port', '--needs', '--quiet', '--changes'],
+    start: ['--story', '--epic', '--port', '--needs', '--quiet', '--changes'],
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
-    _runner: ['--run', '--commit', '--story', '--port', '--needs', '--quiet', '--changes'],
+    cut: ['--run'],
+    _runner: ['--run', '--commit', '--story', '--epic', '--port', '--needs', '--quiet', '--changes'],
   }[command]
   if (!Array.isArray(allowed)) return null
   const good = {
     '--story': (value) => STORY.test(value),
+    '--epic': (value) => EPIC_FOLDER.test(value),
     '--port': (value) => PORT.test(value) && Number(value) <= 65535,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
@@ -981,6 +1099,9 @@ function describe(run, word, overridden, extra = []) {
     const code = result.signal ? `signal ${result.signal}` : result.exitCode === null ? 'none' : String(result.exitCode)
     lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
     if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
+    const cutLine = `cut: ${result.cut?.length} files (node .saen/full-check.mjs cut --run ${run.id})`
+    if (result.cut?.length > 0) lines.push(cutLine)
+    if (typeof result.recordNotWritten === 'string') lines.push(`check record: not written (${result.recordNotWritten})`)
   }
   if (word === 'queued' && run.queued !== null) lines.push(waitsFor(run.queued))
   lines.push(`log: ${join(run.path, 'log')}`, ...extra)
@@ -1008,7 +1129,8 @@ function stillRunning(run, system) {
       if (state === 'alive') found.push(one)
     }
   }
-  if (aliveness(record.runner, system) === 'alive') return found
+  // a runner that saved `left: null` could not list its group; until it has ended, nobody else has listed it either
+  if (aliveness(record.runner, system) === 'alive') return result?.left === null ? null : found
   const left = groupLeft(record.runner, system)
   if (left.is === 'cannot read') return null
   if (left.is === 'members') for (const member of left.members) if (!found.some((one) => sameProcess(one, member))) found.push(member)
@@ -1078,6 +1200,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
   if (asked.story !== undefined) args.push('--story', asked.story)
+  if (asked.epic !== undefined) args.push('--epic', asked.epic)
   if (asked.port !== undefined) args.push('--port', String(asked.port))
   for (const kind of KINDS) if (asked.names[kind]?.length > 0) args.push(`--${kind}`, asked.names[kind].join(','))
   const pid = system.startRunner(args, top)
@@ -1171,6 +1294,31 @@ async function stopRun(asked, { top, state, repoId, out, err, system }) {
   return !going(word) && left !== null && left.length === 0 ? 0 : 1
 }
 
+/** `cut`: the run's cut list from its saved result (see the top of this file). */
+function cutList(asked, { top, state, repoId, out, err, system }) {
+  const run = chooseRun(state, system, repoId, top, asked.run)
+  if (run === null) {
+    err('there is no run to use')
+    return 3
+  }
+  const record = run.record !== 'bad' && run.record !== 'missing' ? run.record : null
+  const result = run.result !== 'bad' && run.result !== 'missing' ? run.result : null
+  const why =
+    record === null ? 'the run has no record that can be read' :
+    record.top !== top ? "the run is another worktree's: run cut in that worktree" :
+    result === null ? `the run has no result (${stateOf(run, system)})` :
+    result.cut === null ? `the run's cut file was bad: ${String(result.why ?? 'unknown').slice(0, 300)}` :
+    null // prettier-ignore
+  if (why !== null) {
+    err(why)
+    return 1
+  }
+  const lines = result.cut ?? [] // a run from before kit 1.8.2 has no cut list
+  for (const line of lines) out(line)
+  out(`cut: ${lines.length} files on ${record.commit.slice(0, 12)}`)
+  return lines.length === 0 ? 0 : 1
+}
+
 /** Returns the exit code. A test passes its own system; the command line cannot. */
 export async function main(args, system = SYSTEM) {
   const out = (text) => system.out(`${safeText(text)}\n`)
@@ -1202,6 +1350,7 @@ export async function main(args, system = SYSTEM) {
     const context = { top, state, repoId: sha256(repo.path), out, err, system }
     if (asked.command === 'start') return await start(asked, context)
     if (asked.command === 'stop') return await stopRun(asked, context)
+    if (asked.command === 'cut') return cutList(asked, context)
     return await waitOrStatus(asked, context)
   } catch (error) {
     if (error instanceof Refusal) {

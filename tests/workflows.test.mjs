@@ -1243,9 +1243,9 @@ describe('the package as released (DW-2)', () => {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const lifecycle = (scripts) => PUBLISH_LIFECYCLE.filter((name) => scripts && Object.hasOwn(scripts, name));
 
-  it('is public, at 1.8.1, with the repository npm checks provenance against', () => {
+  it('is public, at 1.8.2, with the repository npm checks provenance against', () => {
     expect(pkg.private).toBeUndefined();
-    expect(pkg.version).toBe('1.8.1');
+    expect(pkg.version).toBe('1.8.2');
     expect(pkg.repository?.url).toBe('git+https://github.com/SaenLabs/sl-kit.git');
     expect(pkg.publishConfig?.access).toBe('public');
   });

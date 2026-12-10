@@ -12,7 +12,8 @@
 // terminal stops (SIGTTIN).
 //
 //   node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G]
-//                             [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]
+//                             [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>]
+//                             [--record <kind> [--story <id>] [--epic <folder>]] -- <command> [args]
 //       waits for a lease of at least <min> CPUs and GB, runs the command with SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB,
 //       SAEN_PROGRESS_FILE (<state>/progress/<lease>.txt, the command's to write) and SAEN_STACK_ID (a pool stack it
 //       took) set and `{cpus}` in its arguments replaced by the CPUs granted, then frees the lease. Defaults: builder,
@@ -26,7 +27,9 @@
 //       writes nothing. INSIDE A LEASE (SAEN_LEASE names a live lease of this user, grantOf): no second lease; one line
 //       says so and the command runs directly within that grant (SAEN_CPUS and `{cpus}` the --cpu maximum, at most the
 //       grant's CPUs; SAEN_MEM_GB likewise; the rest as inherited). A SAEN_LEASE that names none is ignored with one
-//       line. --needs, --quiet, --changes: broker-names.mjs (NAMES).
+//       line. --needs, --quiet, --changes: broker-names.mjs (NAMES). --record: after the command ends, one check record
+//       (check-records.mjs: its kinds, which need --story or --epic, else exit 2 before the command), also when off or
+//       inside a lease; one that cannot be written says so on stderr and keeps the command's exit code.
 //   node .saen/broker.mjs status [<lease>] | release <id>   what runs, waits, is free (broker-status.mjs) | frees a lease
 // Exit codes (status, release, run before its command): 0 done; 1 no such lease, or this process cannot be read;
 // 2 bad arguments, an unknown class, a minimum above what the computer has beside the reserve, or not started from
@@ -75,6 +78,7 @@ import { fileURLToPath } from 'node:url'
 import { capsAvailable, machineCpus, rebalance, reserveOf as capped, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
+import * as RECORDS from './check-records.mjs'
 import { statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
@@ -95,6 +99,7 @@ const MEM_ARG = /^(\d{1,5}(?:\.\d)?)(?:-(\d{1,5}(?:\.\d)?))?G$/
 const BAD_CLASS = 'the class must be release, final, builder or nightly'
 const USAGE = [
   'usage: node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]',
+  '       (and [--record <kind> [--story <id>] [--epic <folder>]] before --)',
   '       node .saen/broker.mjs status [<lease>] | release <id>',
 ].join('\n')
 /** A refusal with its exit code; its message is safe to print. */
@@ -443,8 +448,11 @@ function parse([name, ...rest]) {
     else if (option === '--mem') asked.mem = range(MEM_ARG.exec(value))
     else if (option === '--what' && WHAT.test(value)) asked.what = value
     else if (['--needs', '--quiet', '--changes'].includes(option)) (asked.names ??= {})[option.slice(2)] = value
+    else if (['--record', '--story', '--epic'].includes(option)) asked[option.slice(2)] = value
     else throw bad()
   }
+  const problem = RECORDS.askProblem(asked)
+  if (problem !== null) throw bad(problem)
   ;[asked.names, asked.command] = [named(asked.names, bad), rest.slice(at + 1)]
   if (asked.command.length === 0 || asked.command[0] === '') throw bad()
   asked.what ??= basename(asked.command[0]).replace(/[^A-Za-z0-9 ._-]/g, '_').slice(0, 64) || 'a run'
@@ -457,7 +465,8 @@ export async function main(args, system = SYSTEM) {
   if (system.platform !== 'linux' && system.platform !== 'darwin') return report(new Refused(3, 'this runs on Linux and macOS only'), system)
   try {
     if (asked.name === 'status') return await status(asked.id, system)
-    if (asked.name === 'run') return await run(asked, system)
+    const runs = (own) => run(asked, own) // with --record, check-records.mjs runs it and writes the record after
+    if (asked.name === 'run') return await (asked.record ? RECORDS.recorded(asked, system, runs) : runs(system))
     const freed = await release(asked.id, system)
     return system.out(`${NAME}: ${freed ? 'released' : 'no lease'} ${asked.id}\n`), freed ? 0 : 1
   } catch (error) {
