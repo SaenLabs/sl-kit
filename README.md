@@ -3,7 +3,7 @@
 A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
 inside a plan the owner approved, and records that show each check ran. This README describes kit 1.8.3.
 
-[![The sl-kit flow page: swimlanes for the owner, the lead, agents and checks, from idea to release][flow-image]][flow]
+[![The sl-kit flow page: a column each for you, the main session, agents, scripts and GitHub][flow-image]][flow]
 
 [Open the interactive flow][flow]
 
