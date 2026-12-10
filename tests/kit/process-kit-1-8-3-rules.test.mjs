@@ -177,7 +177,7 @@ const PINS = [
   ['D2', F.REFERENCE, 'guardRef', 'Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after adopting 1.8.3: the timer runs its own copies of the scripts, and they must include the session-role and stage files.'],
   ['D3', F.REFERENCE, 'guardRef', 'Only where `sessions.mode` is `pair` does the watchman\'s hook check ask for the agent-start and ask guards and for every tool of these matchers'],
   ['D4', F.REFERENCE, 'guardRef', 'session-guard: the worker has written nothing for <m> min (stage <stage>)'],
-  ['G4', F.CHANGELOG, 'log', 'Draft: not released yet.'],
+  ['G4', F.CHANGELOG, 'log', 'Released 2026-12-10. Tarball `saenlabs-kit-1.8.3.tgz`, sha256'],
   ['G5', F.CHANGELOG, 'log', '5. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the session-role and stage files.'],
   ['G6', F.CHANGELOG, 'log', 'The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along; whether an approval sent through it counts is not verified yet.'],
   ['G7', F.CHANGELOG, 'log', 'Adopting:'],
@@ -430,7 +430,7 @@ describe('the skills and the template (DW-3, DW-4, DW-5)', () => {
   })
 })
 
-describe('the reference and the changelog draft (DW-5)', () => {
+describe('the reference and the changelog (DW-5)', () => {
   const ref = () => section(read(F.REFERENCE), ...S.guardRef)
   it('the reference lists the eight new scripts, each in the tree (the batch 2 ones once they are there), and the setting', () => {
     for (const [layer, file] of NEW_SCRIPTS) {

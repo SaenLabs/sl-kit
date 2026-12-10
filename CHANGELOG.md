@@ -6,12 +6,13 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.8.3
 
-Draft: not released yet.
+Released 2026-12-10. Tarball `saenlabs-kit-1.8.3.tgz`, sha256
+`9058f825a8996aa955e537d91dfdf78da3ad6b453bde6abbc60cf0a54a18fed9`.
 
 Lead and worker sessions. A repo can run each epic with two sessions: a lead the owner talks to, and a worker that runs
 every build, merge, check, review and fix agent. Files are the contract between them; a message carries no decision.
-`sessions.mode` in `.saen/process.json` is `single` (the default: nothing changes) or `pair`. New scripts in `core`:
-`.saen/session-roles.mjs`, `.saen/sessions.mjs`, `.saen/escalate.mjs`, `.saen/stage.mjs` and
+`sessions.mode` in `.saen/process.json` is `single` (the default: no pair rule applies) or `pair`. New scripts in
+`core`: `.saen/session-roles.mjs`, `.saen/sessions.mjs`, `.saen/escalate.mjs`, `.saen/stage.mjs` and
 `.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs`, `.saen/pair-files.mjs`, `.saen/ask-guard.mjs`
 and `.saen/session-pair.mjs`. Linux and macOS only, as before.
 
@@ -55,7 +56,10 @@ What is new:
 
 Adopting:
 
-1. Run the sync. A repo that does not set `sessions.mode` reads exactly as on 1.8.2.
+1. Run the sync. A repo that does not set `sessions.mode` stays on `single` and needs nothing else. Two things differ
+   from 1.8.2 there: the approvals gate passes over an empty `## Approvals` when another checkout of the epic holds the
+   records, and `node .saen/watchman.mjs hooks --print` prints more entries (the watchman does not ask for them in
+   `single`).
 2. To use a pair, first stop tracking `docs/epics/SESSION-ACTIVE.md`, before `pair` is on: if `git ls-files` prints it,
    run `git rm --cached docs/epics/SESSION-ACTIVE.md` once; add that path as a line of `.gitignore`; commit both. While
    git tracks it, `node .saen/sessions.mjs claim` refuses. With `pair` on already, the owner runs it in a terminal.
