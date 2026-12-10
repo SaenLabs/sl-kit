@@ -48,6 +48,10 @@
 // (dates, logs, keys, an unreadable text, a text over 64 KiB) hold when the gate is on there, in any repo a git
 // command acts on, or in the repo whose .saen/ holds this file (L3); with no folder known, in a repo a plain absolute
 // path of the text is in (review C L11).
+//
+// THE PAIR RULES (kit 1.8.3) are pair-guard.mjs's, beside this file. It reads a start and the gate points with this
+// file's startTargets and gatePoints. decide() asks it first for an agent start, and for a request of kind `pair`;
+// checkPair() is the command guard's call. A pair file the kit lock lists and that is not there is a refusal (M6).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -55,7 +59,7 @@ import { relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { classify, globals } from './approvals-git.mjs'
+import { classify, globals, writesOneOf } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
@@ -64,9 +68,15 @@ const GIT_MS = 5000
 const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
 /** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
-const KIT_TOP = fileURLToPath(new URL('..', import.meta.url))
+export const KIT_TOP = fileURLToPath(new URL('..', import.meta.url))
 const BUILDER = /(^|:)sl-builder$/i
 const LOCK = '.saen/process-kit.lock.json'
+/** The scripts the pair rules need (session-roles.mjs PAIR_FILES, which may be the one that is missing). */
+export const PAIR_FILES = ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions', 'ask-guard']
+  .map((n) => `.saen/${n}.mjs`)
+/** On lower-case text: what the pair rules may be about, read only when pair-guard.mjs is missing. */
+const PAIR_WORD = new RegExp('(broker|full-check|local-gate|parallel-suite|nightly|rerun|sessions)\\.mjs|session-active|' +
+  '\\b(claude|worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull)\\b')
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 
 export const LINES = Object.freeze({
@@ -109,16 +119,17 @@ function gitIn(top, args, gitEnv, safe) {
   return { ok: r.status === 0 && !r.error, out: r.stdout ? r.stdout.toString('utf8') : '' }
 }
 
-/** The settings of the repo `dir` is in: { top, on, exempt, ... }, { error, top } or { noRepo: true }; read once per folder. */
-function settingsOf(ctx, dir) {
+/** The settings of the repo `dir` is in: { top, on, exempt, ... }, { error, top } or { noRepo: true }; read once per work tree. */
+export function settingsOf(ctx, dir) {
   if (ctx.settings.has(dir)) return ctx.settings.get(dir)
-  let found
-  if (!ctx.O.findTop(dir).ok) found = { noRepo: true }
-  else {
+  const tree = ctx.O.findTop(dir)
+  let found = tree.ok ? ctx.settings.get(tree.top) : { noRepo: true }
+  if (found === undefined) {
     const opened = ctx.O.openRepo(dir)
     found = opened.ok ? { ...ctx.A.readSettings(opened.top), top: opened.top } : { error: opened.error, top: dir }
     // M5: no default ref to read, while the work tree's lock or settings turn the gate on: a settings error, not "off".
     if (!found.error && found.ref === null && gateSet(found.top)) found = { error: 'no default ref', noRef: true, top: found.top }
+    ctx.settings.set(tree.top, found)
   }
   ctx.settings.set(dir, found)
   return found
@@ -174,7 +185,8 @@ function onBranch(ctx, s, dir, point, stages, moved) {
   const head = moved && !moved.head ? null : gitIn(s.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
   const branches = [head?.ok ? head.out.trim() : '', ...(moved?.names ?? [])].filter(Boolean)
   const targets = unique([A.storyOf(s.top, s.top, s), ...branches.flatMap((b) => [A.storyOf(b, s.top, s), integrationEpic(s, b)])])
-  return point.verb === 'commit' ? targets.filter((t) => !docsOnly(ctx, s.top, dir, point, t.epic, stages)) : targets
+  const epicOf = (t) => (ctx.anyEpic ? null : t.epic) // the pair rules: any epic's docs
+  return point.verb === 'commit' ? targets.filter((t) => !docsOnly(ctx, s.top, dir, point, epicOf(t), stages)) : targets
 }
 
 /** Where HEAD may be after a move (H1), from where it may have been before. */
@@ -183,8 +195,9 @@ function moveTo(before = { head: true, names: [] }, move) {
   return move.head ? { head: before.head, names: [...before.names, ...move.names] } : { head: false, names: move.names }
 }
 
-/** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic` (stages: R5, earlier steps). */
-function docsOnly(ctx, top, dir, point, epic, stages) {
+/** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic` (stages: R5, earlier steps);
+ * with `epic` null, under docs/epics/ at all (the pair rules). */
+export function docsOnly(ctx, top, dir, point, epic, stages) {
   const run = (args) => {
     const r = gitIn(top, args, ctx.O.gitEnv, ctx.O.SAFE_GIT)
     return r.ok ? r.out.split('\0').filter(Boolean) : null
@@ -206,7 +219,9 @@ function docsOnly(ctx, top, dir, point, epic, stages) {
     if (point.include) paths.push(...(staged() ?? ['?']))
   } else paths.push(...(staged() ?? ['?']))
   if (point.amend) paths.push(...(run(['diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '-z', '--no-renames', 'HEAD']) ?? ['?']))
+  if (epic === null && paths.length === 0) return false // the pair rules: an empty commit is no commit of docs
   return paths.every((p) => {
+    if (epic === null) return p.startsWith('docs/epics/') && !p.split('/').includes('..')
     const m = /^docs\/epics\/(\d{1,4})-[^/]+(\/|$)/.exec(p)
     return m !== null && Number(m[1]) === epic && !p.split('/').includes('..')
   })
@@ -236,22 +251,6 @@ function defaultNames(ctx, top) {
   const target = head.ok ? /^refs\/remotes\/origin\/(\S+)$/.exec(head.out.trim())?.[1] : undefined
   const branches = ['main', 'master', ...(target ? [target] : [])]
   return new Set(['refs/remotes/origin/HEAD', ...branches.flatMap((b) => [`refs/remotes/origin/${b}`, `refs/heads/${b}`])].map((n) => n.toLowerCase()))
-}
-
-/** True when a ref a command writes (see approvals-git.mjs refWrites) may be one of defaultNames, in any spelling git
- * reads: `+` forced, `main`, `heads/main`, `origin/main`, `remotes/origin/main`, `refs/...`, a `*` pattern, any case. */
-function writesDefault(ctx, top, writes) {
-  if (writes.some((w) => w.word === null)) return true
-  const names = [...defaultNames(ctx, top)]
-  return writes.some(({ word, kind }) => {
-    const w = word.replace(/^\+/, '').toLowerCase()
-    if (w === '') return false
-    const forms = kind === 'branch' ? [`refs/heads/${w}`] : w.startsWith('refs/') ? [w] : [`refs/${w}`, `refs/heads/${w}`, `refs/remotes/${w}`]
-    return forms.some((f) => {
-      const fits = new RegExp(`^${f.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
-      return names.some((n) => fits.test(n))
-    })
-  })
 }
 
 /** (a): the stories a branch or worktree made by the command belongs to. */
@@ -289,6 +288,23 @@ function decideCommand(ctx, home) {
   if (r.refFiles && homeOn()) return { line: `command-guard: ${LINES.defaultRef}` }
   if (r.keys && homeOn()) return { line: `command-guard: ${LINES.keys}` }
   if (r.unreadable && homeOn()) return { key: 'unreadable' }
+  return gatePoints(ctx, {
+    any: homeOn,
+    on: isOn,
+    fixed: (s, point) => {
+      if (point.defaultRef) return LINES.defaultRef
+      if (point.writes && writesOneOf(point.writes, () => defaultNames(ctx, s.top))) return LINES.defaultWrite
+      return point.tracking ? LINES.defaultRef : null // review D M1: from `.` or a path
+    },
+    judge: (s, target, override) => refusalOf(ctx, s, target, 'command-guard', override),
+  })
+}
+
+/** Reads the git commands of ctx.request at gate points (a) and (b) and gives the verdict of a rule: any() (does it
+ * hold where a folder is not known), on(s) (does it hold in the repo of settings s), fixed(s, point) (a fixed line, or null)
+ * and judge(s, target, override) (a refusal for a story or epic, or null). */
+export function gatePoints(ctx, rule) {
+  const r = ctx.request
   const refusals = []
   const points = r.gits.map((g) => ({ g, point: classify(g.args, g.xargs) }))
   // M2: in a text that defines a function or loops, a staging step anywhere counts; else only those before the commit.
@@ -300,22 +316,21 @@ function decideCommand(ctx, home) {
     if (point.stage !== undefined && !r.anyOrder) stages.push({ g, point })
     if (point.stage !== undefined && !point.move) continue
     if (g.cwd === null || point.unreadable) {
-      if (homeOn()) return { key: 'unreadable' }
+      if (rule.any()) return { key: 'unreadable' }
       lost ||= Boolean(point.move)
       continue
     }
     const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
     if (!existsSync(dir)) {
-      if (homeOn()) return { key: 'unreadable' }
+      if (rule.any()) return { key: 'unreadable' }
       continue
     }
     const s = settingsOf(ctx, dir)
-    if (!isOn(s)) continue
+    if (!rule.on(s)) continue
     if (s.noRef) return { key: 'internal' }
     if (r.gitEnv) return { key: 'unreadable' }
-    if (point.defaultRef) return { line: `command-guard: ${LINES.defaultRef}` }
-    if (point.writes && writesDefault(ctx, s.top, point.writes)) return { line: `command-guard: ${LINES.defaultWrite}` }
-    if (point.tracking) return { line: `command-guard: ${LINES.defaultRef}` } // review D M1: from `.` or a path
+    const line = rule.fixed(s, point)
+    if (line !== null) return { line: `command-guard: ${line}` }
     if (!point.create && !point.branch && !point.move) continue
     let targets = []
     if (point.create) targets = created(ctx, s, dir, point.create)
@@ -328,7 +343,7 @@ function decideCommand(ctx, home) {
     }
     if (point.move && !s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move))
     for (const target of s.error ? [{}] : unique(targets)) {
-      const refusal = refusalOf(ctx, s, target, 'command-guard', g.override)
+      const refusal = rule.judge(s, target, g.override)
       if (refusal) refusals.push(refusal)
     }
   }
@@ -338,7 +353,7 @@ function decideCommand(ctx, home) {
 // ── the agent start ──────────────────────────────────────────────────────────
 
 /** The stories an Agent or Task start names (Gate points, in BATCHES): [{ story, epic }], or { line }. */
-function startTargets(ctx, s, input) {
+export function startTargets(ctx, s, input) {
   const { A } = ctx
   const texts = [input.prompt, input.description].filter((t) => typeof t === 'string')
   const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_WORD)].map((m) => m[1].toLowerCase())))]
@@ -387,23 +402,60 @@ function decideAgent(ctx, home) {
 
 // ── the verdict ──────────────────────────────────────────────────────────────
 
-/** The verdict for a request (see the top of this file). */
-export async function decide(request) {
+/** What every verdict reads with: the kit's files, the request, and the settings read so far. */
+async function contextOf(request, settings, A, L = null) {
+  const [O, T] = [await kitModule('./opt-in.mjs'), await kitModule('./approvals-transcript.mjs')]
+  return { A, O, L, request, settings, transcript: T.mainTranscript(request.transcriptPath) }
+}
+
+/** The pair rules' verdict (pair-guard.mjs); failed when a file it needs is gone and the kit lock lists it, or the mode
+ * is not single (review A M4: approvals.mjs moved away); without pair-guard.mjs or session-roles.mjs {}. */
+async function decidePair(request, settings) {
+  const pair = await kitModule('./pair-guard.mjs')
+  const gone = [...PAIR_FILES, '.saen/approvals.mjs'].filter((path) => !existsSync(resolve(KIT_TOP, path)))
+  if (gone.length > 0 && kitListed(KIT_TOP, gone)) return { failed: true }
+  const [A, roles] = [await kitModule('./approvals.mjs'), await kitModule('./session-roles.mjs')]
+  if (pair === null || roles === null) return {}
+  if (A === null) return roles.readMode(KIT_TOP).mode === 'single' ? {} : { failed: true }
+  return pair.decidePair(await contextOf(request, settings, A), roles)
+}
+
+/** The command guard's call for the pair rules: null, { key } or { text } (pair-guard.mjs checkCommand). */
+export async function checkPair(command, input, parser, lease) {
+  const pair = await kitModule('./pair-guard.mjs')
+  if (pair !== null) return pair.checkCommand(command, input, parser, lease)
+  const text = String(command ?? input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? '')
+  return PAIR_WORD.test(text.toLowerCase()) && kitListed(KIT_TOP, PAIR_FILES) ? { key: 'internal' } : null
+}
+
+/** The verdict for a request (see the top of this file). An agent start has the pair rules' refusals first. */
+export async function decide(request, settings = new Map()) {
+  if (request.kind === 'pair') return decidePair(request, settings)
+  if (request.kind !== 'agent') return decideGate(request, settings)
+  const pair = await decidePair(request, settings)
+  if (pair.failed) return pair
+  const gate = await decideGate(request, settings)
+  return pair.refusals?.length > 0 ? { ...gate, refusals: [...pair.refusals, ...(gate.refusals ?? [])] } : gate
+}
+
+async function decideGate(request, settings) {
   const A = await kitModule('./approvals.mjs')
   if (A === null) return kitListed(request.cwd) ? { failed: true } : {} // M6: a kit file the lock lists is missing
-  const O = await kitModule('./opt-in.mjs')
-  const T = await kitModule('./approvals-transcript.mjs')
   const L = request.logs?.some((cmd) => cmd.paths.length > 0) ? await logsGuard() : null // linkedIn
-  const ctx = { A, O, L, request, settings: new Map(), transcript: T.mainTranscript(request.transcriptPath) }
+  const ctx = await contextOf(request, settings, A, L)
   const home = settingsOf(ctx, request.cwd)
   if (request.kind === 'agent' && home.noRef) return { key: 'internal' }
   return request.kind === 'agent' ? decideAgent(ctx, home) : decideCommand(ctx, home)
 }
 
-/** The verdict from a worker thread, so a slow check can be given up (withLimit). */
-export function runWorker(request) {
+let kept = null
+/** The verdict from a worker thread, so a slow check can be given up (withLimit). With `keep` (the command guard, one
+ * hook call) the next request goes to the same worker, which reads each repo's settings once for both. */
+export function runWorker(request, keep = false) {
   return new Promise((done) => {
-    const worker = new Worker(kitUrl('approvals-guard.mjs'), { workerData: { approvalsGuard: request } })
+    const worker = (keep && kept) || new Worker(kitUrl('approvals-guard.mjs'), { workerData: { approvalsGuard: request, keep } })
+    if (worker === kept) worker.postMessage(request)
+    if (keep) kept = worker
     worker.unref()
     worker.once('message', done)
     worker.once('error', () => done({ failed: true }))
@@ -434,5 +486,8 @@ export async function settle(verdict, envOverride) {
 }
 
 if (!isMainThread && workerData?.approvalsGuard) {
-  decide(workerData.approvalsGuard).then((v) => parentPort.postMessage(v), () => parentPort.postMessage({ failed: true }))
+  const settings = new Map()
+  const answer = (request) => decide(request, settings).then((v) => parentPort.postMessage(v), () => parentPort.postMessage({ failed: true }))
+  if (workerData.keep) parentPort.on('message', answer)
+  answer(workerData.approvalsGuard)
 }

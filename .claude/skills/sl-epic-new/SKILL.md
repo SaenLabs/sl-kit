@@ -338,6 +338,10 @@ of it (`docs/WORKFLOW.md` § 1). Before asking:
 Ask each question with `AskUserQuestion`, one at a time, and word it so that it holds the key word the check looks
 for: `plan` in the plan question, `mockups` in the mockups question, `Ready to implement` in the last.
 
+In `pair` mode (`docs/workflow/sessions.md`) the lead asks the plan question and "Ready to implement?" (and the mockups
+question), and writes each record with its own session id. The worker never asks: it writes an escalation
+(`node .saen/escalate.mjs add`) and the lead decides.
+
 **With screens, ask 1, the plan:**
 
 > "The plan for epic NN is ready as one page: `docs/epics/NN-name/_evidence/plan.html` (the brief, the batch plan and

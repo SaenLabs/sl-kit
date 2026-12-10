@@ -203,8 +203,10 @@ const KIT182_DEFAULT_LINES = [
 ]
 /** The checks line of a repo whose layers hold guard, with no checks key (story 108.1, DW-10). */
 const GUARD_CHECKS_LINE = 'checks: ready on, batch on, pr on (default: guard layer)'
+/** The line of the value that 1.8.3 adds, when it is not set (story 109.1, DW-1). */
+const KIT183_DEFAULT_LINES = ['sessions.mode: single']
 /** What show prints after broker.caps and before the approvals line, with nothing set. */
-const AFTER_17_LINES = [...KIT18_DEFAULT_LINES, ...KIT182_DEFAULT_LINES]
+const AFTER_17_LINES = [...KIT18_DEFAULT_LINES, ...KIT182_DEFAULT_LINES, ...KIT183_DEFAULT_LINES]
 /** The values that 1.8.2 adds, when none is set and the repo has no guard layer. */
 const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [] }, drift: { allow: [] } }
 /** The values that 1.8.0 adds, when none is set (the settings contract of epic 106, written out). */
@@ -270,6 +272,7 @@ const DEFAULTS = {
   approvals: { since: null, storyBranch: 'story/{story}-*' },
   fullCheck: { ...DEFAULTS_17.fullCheck, timeScale: 'load', maxScale: 3 },
   ...KIT182_DEFAULTS,
+  sessions: { mode: 'single' }, // story 109.1
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
 const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
@@ -340,6 +343,7 @@ const EVERYTHING = {
   approvals: { since: '2026-12-01', storyBranch: 'build/{story}-*' }, // story 107.1
   checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'] }, // story 108.1
   drift: { allow: ['CLAUDE.md:ai-trailer'] },
+  sessions: { mode: 'pair' }, // story 109.1
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -451,6 +455,7 @@ describe('off by default (DW-1)', () => {
         'fullCheck.timeScale: fixed (max 2.5)',
         'watchman.sessionIdleMinutes: 45',
         'drift.allow: 1 entries',
+        'sessions.mode: pair (not enforced: no guard layer)',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
       ].join('\n'),
@@ -2417,10 +2422,10 @@ describe('contract C4 (DW-5)', () => {
     const printed = optIn(repo(withKeys()), ['show']).stdout.trimEnd().split('\n').map((line) => line.split(':')[0])
     // 10 of 1.4, 5 new switches and 13 new values (story 101.1), 2 of 1.6 (story 102.4), 3 of 1.7 (story 104.5),
     // story.companions (story 104.11), 22 of 1.8 (story 106.5), the approvals line of 1.8.1 (stories 107.1 and 107.5)
-    expect(printed).toHaveLength(62) // and 5 of 1.8.2 (story 108.1)
+    expect(printed).toHaveLength(63) // and 5 of 1.8.2 (story 108.1), 1 of 1.8.3 (109.1)
     // the contract also has a row for each 1.8 key that show does not print (story 106.5, DW-6)
     const NOT_PRINTED = ['broker.classCpu', 'sizeLimit.warnAt', 'sizeLimit.include', 'sizeLimit.baseline', 'fullCheck.maxScale']
-    expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed)
+    expect(listed.filter((key) => !NOT_PRINTED.includes(key))).toEqual(printed) // sessions.mode (1.8.3) has its row since story 109.7
     for (const key of NOT_PRINTED) expect(listed, key).toContain(key)
   })
 })
@@ -2435,7 +2440,7 @@ describe('story 101.1, DW-1: off by default', () => {
       const shown = optIn(dir, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
       const lines = shown.stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(62) // story.companions added by story 104.11, 22 lines by story 106.5, 1 by 107.1, 5 by 108.1
+      expect(lines).toHaveLength(63) // story.companions added by story 104.11, 22 lines by story 106.5, 1 by 107.1, 5 by 108.1
       expect(lines.slice(4, 9)).toEqual(NEW_SWITCHES.map((switchName) => `optIn.${switchName}: off`))
       expect(lines.slice(0, 34).slice(-19)).toEqual([...NEW_DEFAULT_LINES, ...STORY_DEFAULT_LINES, ...WORKERS_DEFAULT_LINES, ...BROKER_DEFAULT_LINES])
       expect(lines.slice(34, -1)).toEqual(linesFor(name).slice(34, -1))
@@ -2991,7 +2996,7 @@ describe('story 104.11, DW-2: story.companions, the extra companion patterns of 
 // ── story 106.5: the settings of kit 1.8.0 ───────────────────────────────────
 
 /** The keys 1.8.0 adds to the reader's settings, so a 1.7.0 reading can be cut out of a 1.8.0 one. */
-const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'approvals', 'checks', 'drift'] // 1.8.1, 1.8.2
+const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWeights', 'approvals', 'checks', 'drift', 'sessions'] // 1.8.1, 1.8.2
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
@@ -3484,7 +3489,7 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(62) // the last, approvals, by story 107.1; 5 before it by 108.1
+      expect(lines).toHaveLength(63) // the last, approvals, by story 107.1; 5 before it by 108.1
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
@@ -3773,7 +3778,7 @@ describe('story 107.1, DW-6: approvals.since and approvals.storyBranch', () => {
 describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchman.sessionIdleMinutes, drift.allow', () => {
   const GUARD = ['core', 'checkpoint', 'skills', 'guard']
   const reading = (keys) => api(repo(withKeys(keys)), 'm.readWorkTreeSettings()')
-  const lines182 = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(-6, -1)
+  const lines182 = (keys) => optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n').slice(-7, -2)
 
   it('no key and no guard layer: every checks gate off, the contract defaults, the five lines', () => {
     const { ok, settings } = reading({})
@@ -3872,5 +3877,61 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
     ]) {
       expect(header, key).toContain(key)
     }
+  })
+})
+
+describe('story 109.1, DW-1: sessions.mode, single or pair', () => {
+  const WITH = ['core', 'guard']
+  const WITHOUT = ['core']
+  const line = (dir) => {
+    const shown = optIn(dir, ['show'])
+    expect(shown.status, shown.stderr).toBe(0)
+    return shown.stdout.split('\n').filter((l) => l.startsWith('sessions.mode'))
+  }
+
+  it('a missing key is single; single and pair are read, and show prints the mode', () => {
+    for (const layers of [WITH, WITHOUT]) {
+      const none = repo(withKeys({ layers }))
+      expect(api(none, 'm.readWorkTreeSettings()').settings.sessions).toEqual({ mode: 'single' })
+      expect(line(none)).toEqual(['sessions.mode: single'])
+      expect(line(repo(withKeys({ layers, sessions: {} })))).toEqual(['sessions.mode: single'])
+      expect(line(repo(withKeys({ layers, sessions: { mode: 'single' } })))).toEqual(['sessions.mode: single'])
+      const pair = repo(withKeys({ layers, sessions: { mode: 'pair' } }))
+      expect(api(pair, 'm.readWorkTreeSettings()')).toMatchObject({ ok: true, errors: [], settings: { sessions: { mode: 'pair' } } })
+    }
+  })
+
+  it('pair without the guard layer is marked as not enforced', () => {
+    expect(line(repo(withKeys({ layers: WITH, sessions: { mode: 'pair' } })))).toEqual(['sessions.mode: pair'])
+    expect(line(repo(withKeys({ layers: WITHOUT, sessions: { mode: 'pair' } })))).toEqual(['sessions.mode: pair (not enforced: no guard layer)'])
+    const dir = repo(withKeys({ layers: WITHOUT, sessions: { mode: 'pair' } }))
+    const commit = commitAll(dir)
+    put(dir, withKeys({ layers: WITHOUT }))
+    expect(optIn(dir, ['show', '--commit', commit]).stdout).toContain('sessions.mode: pair (not enforced: no guard layer)\n')
+    expect(api(dir, `m.readCommitSettings("${commit}")`).settings.sessions).toEqual({ mode: 'pair' })
+  })
+
+  it.each([
+    ['"Pair"', { sessions: { mode: 'Pair' } }, 'sessions.mode: must be single or pair, found "Pair"'],
+    ['1', { sessions: { mode: 1 } }, 'sessions.mode: must be single or pair, found 1'],
+    ['null', { sessions: { mode: null } }, 'sessions.mode: must be single or pair, found null'],
+    ['an unknown key', { sessions: { mode: 'pair', lead: 'x' } }, 'sessions.lead: unknown key; sessions can hold mode'],
+    ['a text', { sessions: 'pair' }, 'sessions: must be an object, found "pair"'],
+  ])('%s is settings in error (opt-in exits 1, and a script that reads it exits 3)', (_what, keys, needle) => {
+    const dir = repo(withKeys({ layers: WITH, ...keys }))
+    expectError(dir, [], needle)
+    const { ok, settings } = api(dir, 'm.readWorkTreeSettings()')
+    expect(ok).toBe(false)
+    expect(settings.sessions).toEqual({ mode: 'single' })
+  })
+
+  it('a near miss of the group name is an error; a top-level mode belongs to another script', () => {
+    expectError(repo(withKeys({ session: { mode: 'pair' } })), [], 'session: unknown key')
+    expect(optIn(repo(withKeys({ mode: 'dark' })), ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+
+  it('the header of opt-in.mjs names the key of kit 1.8.3', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    for (const text of ['The key of kit 1.8.3', 'sessions.mode', 'sessions: { mode }']) expect(header, text).toContain(text)
   })
 })

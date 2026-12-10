@@ -10,7 +10,8 @@ allowed-tools: [Read, Glob, Grep, Bash, Write, Edit, Task]
 
 **Who runs it.** During batch work only the coordinator runs this skill: it writes the epic's
 `STATUS.md` and `DECISIONS.md`, which workers never edit (`docs/WORKFLOW.md` § 1). A worker that
-wants a checkpoint puts it in its report instead. Working alone, run it at any time.
+wants a checkpoint puts it in its report instead. Working alone, run it at any time. In `pair` mode
+(`docs/workflow/sessions.md`) the lead runs it at its clear points and the worker session at each stage.
 
 ## Step 0. Load the process settings (do this FIRST; never hardcode another repo's facts)
 
@@ -57,7 +58,10 @@ Use Read to check whether `docs/epics/SESSION-ACTIVE.md` exists.
 - If found: Read it. Read the epic's `HANDOFF.md` its `Handoff:` line names **first**, then the
   epic's `STATUS.md` and `BATCHES.md`, then print a **brief** resume summary (epic, story or batch,
   current phase; at most 3 lines). Do NOT print the full next-steps list here. What `HANDOFF.md`
-  records as checked is the starting point; do not re-derive or re-decide its settled facts.
+  records as checked is the starting point; do not re-derive or re-decide its settled facts. In `pair` mode
+  the file is the main worktree's, whichever worktree this is, and also holds the role lines (`Lead:`, `Former lead:`,
+  `Worker:`): `node .saen/sessions.mjs show` prints them. Say which role this session's id
+  (`echo "$CLAUDE_CODE_SESSION_ID"`) holds, or none.
 - If not found: skip. Fresh start.
 
 **CRITICAL**: Phase 0 is only context loading. Always proceed to Phase 1, whether or not a session
@@ -182,6 +186,10 @@ writes is newer than it.
 Epic: [N] | Dir: docs/epics/[dir]/ | Branch: [branch] | Synced: [date time]
 Handoff: docs/epics/[dir]/HANDOFF.md
 ```
+In `pair` mode the guard refuses any other write of this file: run `node .saen/sessions.mjs pointer --epic <dir>
+--branch <branch> --handoff docs/epics/<dir>/HANDOFF.md`. It rewrites these three lines and keeps the role lines.
+In `pair` mode files 2 and 4 are the ones in the worktree on the epic's integration branch (`git worktree list`), else
+in the main checkout: never write a second copy. The lead keeps the worker's "Stage line" and "Running now" lines.
 
 **File 2: the epic's `STATUS.md`** (`docs/epics/<epic-dir>/STATUS.md`), the full checkpoint.
 
@@ -266,6 +274,8 @@ holds the current state only, not a history: the session log stays in `STATUS.md
   lines in `STATUS.md`'s "Running now, and what waits on it" section. A run started through `node .saen/broker.mjs run`
   has a lease: `node .saen/broker.mjs status` lists it with its id, and a run that waits in line is listed too, so write
   both as running. Remove a line as soon as what it names has finished. Write `- none` only when nothing runs.
+- **Stage line.** In `pair` mode the worker fills the template's "Stage line" from its last `node .saen/stage.mjs` line;
+  otherwise write `none`.
 - **No opinions or narrative.** Open questions go under "Open decisions", rulings and facts the next
   session must not re-derive under "Settled facts", and the exact commands to resume under "Resume
   commands".

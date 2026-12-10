@@ -22,14 +22,14 @@
 // are a story's: approvals-exempt.mjs, STORY IDS IN A NAME (review D L1, L2).
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
 // carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
-// EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or
-// the default branch (never a story worktree), then the integration branch's committed tip: the first copy whose
-// README has `## Approvals`. The epic folder is the one `docs/epics/<NN>-*` with <NN> the story's epic number; none
-// or two is a refusal. EXEMPT (R17, M3): an epic whose folder name is in the lock's `approvalsExempt` on every default
-// ref that has one, and in the list first seen on this computer (approvals-exempt.mjs, review D M1); no date decides
-// it. The owner's words must be newer than the oldest commit adding a file in the
-// folder (the default ref and every local branch). The bug lane (no BRIEF.md, one batch, every story a fix) needs
-// `Plan approved`, and `UI approved` too when a story has screens.
+// EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or the
+// default branch (never a story worktree), then the integration branch's committed tip: the first copy whose README has
+// a dated record under `## Approvals`, else the first with that heading. The epic folder is the one `docs/epics/<NN>-*`
+// with <NN> the story's epic number; none or two is a refusal. EXEMPT (R17, M3): an epic whose folder name is in the
+// lock's `approvalsExempt` on every default ref that has one, and in the list first seen on this computer
+// (approvals-exempt.mjs, review D M1); no date decides it. The owner's words must be newer than the oldest commit
+// adding a file in the folder (the default ref and every local branch). The bug lane (no BRIEF.md, one batch, every
+// story a fix) needs `Plan approved`, and `UI approved` too when a story has screens.
 // OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
 // story's, at the default ref and at each local integration branch: an owner message one of them quotes fits no record.
 //
@@ -42,7 +42,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { approvalSettings, gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import * as log from './approvals-transcript.mjs'
-import { briefHash, commitReadmes, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
+import { briefHash, commitReadmes, hasRecord, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
 import * as ex from './approvals-exempt.mjs'
 
 export { briefHash, hasScreens, parseRecords }
@@ -151,12 +151,13 @@ export function readSettings(repo, system = SYSTEM) {
   const top = opened.top
   const refs = defaultRefs(top)
   const ref = refs[0] ?? null
-  const settings = { on: false, since: null, exempt: null, storyBranch: 'story/{story}-*', integrationBranch: INTEGRATION, ref, top }
+  const settings = { on: false, since: null, exempt: null, storyBranch: 'story/{story}-*', integrationBranch: INTEGRATION, ref, top, sessions: null }
   if (ref === null) return workTreeDated(top) ? { error: 'no default ref to read the settings from', noRef: true, ref, top } : settings
   const today = dayOf(system.now())
   for (const [i, at] of refs.entries()) {
     const one = settingsAt(top, at)
     if (one.error) return { error: one.error }
+    settings.sessions = [...(settings.sessions ?? []), { branch: at.branch, sessions: one.sessions }]
     if (i === 0) Object.assign(settings, { storyBranch: one.storyBranch, ...(one.integrationBranch ? { integrationBranch: one.integrationBranch } : {}) })
     if (one.since !== null && (settings.since === null || one.since < settings.since)) settings.since = one.since
     if (one.exempt !== null) settings.exempt = settings.exempt === null ? one.exempt : settings.exempt.filter((n) => one.exempt.includes(n))
@@ -179,7 +180,7 @@ function settingsAt(top, ref) {
     const lock = treeText(top, ref.commit, LOCK)
     const exempt = lock === null ? undefined : JSON.parse(lock)?.approvalsExempt
     if (exempt !== undefined && !isExemptList(exempt)) return { error: `${LOCK}: approvalsExempt must be a list of epic folder names` }
-    return { since: approvals.since, exempt: exempt ?? null, storyBranch: approvals.storyBranch, integrationBranch }
+    return { since: approvals.since, exempt: exempt ?? null, storyBranch: approvals.storyBranch, integrationBranch, sessions: file.sessions }
   } catch (error) {
     return { error: error instanceof Refusal ? error.message : `${SETTINGS} or ${LOCK} on ${ref.branch} is not valid JSON` }
   }
@@ -294,18 +295,17 @@ function folderIn(copy, epic) {
   return found[0]?.name ?? null
 }
 
-/** { copy, folder, readme } for epic `epic`: the first copy whose README has `## Approvals`, else the first with one. */
+/** { copy, folder, readme } for epic `epic` (EPIC COPIES above); with no such heading, the first copy with the folder. */
 function findEpic(settings, epic) {
-  let first = null
+  const others = [] // the copies with no record, one with the heading before one without
   for (const copy of copies(settings, epic)) {
     const folder = folderIn(copy, epic)
     if (folder === null) continue
     const readme = copy.read(`docs/epics/${folder}/README.md`) ?? ''
-    const found = { copy, folder, readme }
-    if (/^## Approvals[ \t]*\r?$/m.test(readme)) return found
-    first ??= found
+    others.push({ copy, folder, readme, headed: /^## Approvals[ \t]*\r?$/m.test(readme) })
+    if (hasRecord(readme)) return others.at(-1)
   }
-  return first ?? refuse(`approvals: no epic folder docs/epics/${epic}-* found`)
+  return others.find((one) => one.headed) ?? others[0] ?? refuse(`approvals: no epic folder docs/epics/${epic}-* found`)
 }
 
 /** The stories of the epic in its copy: [{ id, text }]. */
@@ -415,8 +415,8 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   if (!bugLane && noSection) states.ui = `story ${show(noSection.id)} has no "Screens and flow" section`
   else if (records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
-  const tsys = { uid: system.uid, cacheDir: cacheDirOf(settings.top), maxRead: system.maxRead }
-  if (words) log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope)
+  const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top) }
+  const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); if (stop) return stop
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {

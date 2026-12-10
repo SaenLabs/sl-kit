@@ -100,6 +100,7 @@ exceptions and the baselines with no switch, so a bad value in this file makes t
 | `fullCheck.maxScale` | a number from 1 to 4 with at most one decimal: the most the time limit grows by | `3` |
 | `watchman.sessionIdleMinutes` | a whole number from 5 to 240: the minutes a session with work in flight may show no change before the watchman reports it | `20` |
 | `drift.allow` | 0 to 100 texts `"<path>:<rule id>"`: one path (no `*`) and one of `builder-suite`, `builder-none`, `batch-full`, `approval-per-step`, `ai-trailer`, `attribution` | none (`[]`) |
+| `sessions.mode` | `single` or `pair`: `pair` splits an epic between a lead session and a worker session; read from the committed copy of every default ref, and `pair` when any of them says so | `single`; `show` adds "(not enforced: no guard layer)" to `pair` when `layers` has no `guard` |
 | `approvals` | an object with only `since` (a real date, `"YYYY-MM-DD"`) and `storyBranch` (a branch pattern that holds `{story}` exactly once and at most 3 `*`, no `**`, no white space): the day the approvals gate turns on and the pattern of a story's branch; read from the default branch's committed copy only | `since` not set: `show` prints "on when the kit lock holds approvalsExempt, off when it has none" and the gate is on when the kit lock holds `approvalsExempt`, or is off; `storyBranch` `story/{story}-*` |
 
 A bad value, an unknown key in one of these groups, a near miss at the top level, or a file that cannot be read is an
@@ -113,6 +114,8 @@ either it is off. With the `approvals` group in error (not an object, an unknown
 off: it refuses every build until the file is fixed (`approvals.mjs`, exit 3), while `opt-in` says every switch is
 off. Kit 1.8.2 adds the rows from `checks` to `drift.allow`: in a repo whose `layers` hold `guard` the three `checks`
 gates are on until a key turns one off.
+Kit 1.8.3 adds the row `sessions.mode`: a repo that does not set it reads exactly as on 1.8.2, and any value but `single`
+or `pair`, or another key under `sessions`, is an error.
 
 Who approves an exception to the quality floor:
 

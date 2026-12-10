@@ -13,6 +13,7 @@
 
 - Epic: [XX — name] | Batch: [N] | Stage: [planning / building / batch merge / final gate / release]
 - Branch: [branch] | Commit: [full id from `git rev-parse HEAD`] | Written: [YYYY-MM-DD HH:MM]
+- Stage line (`pair` mode, the worker fills it at each stage; else none): [stage] [started / done / blocked / failed]
 
 ## Running now
 

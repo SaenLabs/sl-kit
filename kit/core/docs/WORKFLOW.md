@@ -37,7 +37,7 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 | Role | Who | Does | Never does |
 |------|-----|------|------------|
 | **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
-| **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
+| **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below); with `sessions.mode: pair` the lead, and the worker session does the building (`docs/workflow/sessions.md`) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
 | **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests, runs its own new or changed test files once (never the suite, never zero), records its build start and end times in the story evidence, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
 
@@ -244,7 +244,7 @@ release report names and skips a line whose `model` has any other character, suc
   session starts by reading `HANDOFF.md`, `STATUS.md` and `BATCHES.md`, never from memory. It suggests a clear point
   early when its context is large, or when it notices itself repeating or contradicting an earlier fact.
 - The owner opens another session only for an interactive login the coordinator cannot do, or to watch a worker live.
-  The coordinator says exactly which command to run.
+  The coordinator says exactly which command to run. In `pair` mode the owner opens both (`docs/workflow/sessions.md`).
 - If the owner has opened other sessions, the coordinator hands work to them in the same roles (`ListAgents`,
   `SendMessage`) instead of waiting for them.
-- Planning can happen elsewhere. Building always happens in the coordinator session.
+- Planning can happen elsewhere. Building always happens in the coordinator session (in `pair` mode, the worker).

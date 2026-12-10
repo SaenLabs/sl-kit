@@ -1243,9 +1243,9 @@ describe('the package as released (DW-2)', () => {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const lifecycle = (scripts) => PUBLISH_LIFECYCLE.filter((name) => scripts && Object.hasOwn(scripts, name));
 
-  it('is public, at 1.8.2, with the repository npm checks provenance against', () => {
+  it('is public, at 1.8.3, with the repository npm checks provenance against', () => {
     expect(pkg.private).toBeUndefined();
-    expect(pkg.version).toBe('1.8.2');
+    expect(pkg.version).toBe('1.8.3');
     expect(pkg.repository?.url).toBe('git+https://github.com/SaenLabs/sl-kit.git');
     expect(pkg.publishConfig?.access).toBe('public');
   });
@@ -1295,9 +1295,10 @@ describe('the 1.6.0 notes in docs/reference.md (moved from the README in 105.2) 
   });
 
   it('DW-15: the five stage files the reference names are the five the kit ships', () => {
-    // 1.8.0: the `recipes/` folder (story 106.8) is not a stage file; any other folder or file still counts
+    // 1.8.0: the `recipes/` folder (story 106.8) is not a stage file; any other folder or file still counts.
+    // 1.8.3: nor is `sessions.md` (story 109.7), the page for the lead and the worker.
     const shipped = readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'), { withFileTypes: true })
-      .filter((e) => e.isFile() || e.name !== 'recipes').map((e) => e.name).sort();
+      .filter((e) => e.name !== 'sessions.md' && (e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
     expect(shipped).toEqual([...stageFiles].sort());
     for (const file of stageFiles) expect(readme, file).toContain(`\`${file}\``);
   });

@@ -4,11 +4,14 @@
  * Pure functions only: the table (DW-5, a test per row), watchman.fix (DW-10), the waiting-run ladder (DW-6), the
  * queue estimate, and the incident lines (DW-7, R38). No file, process or timer. KIT_WATCHMAN_RULES_SCRIPT can name
  * another copy of the script.
+ * Story 109.4: the hook entries grouped by event, and the hook check of `watchman-checks.mjs` (its drift(), a dry run
+ * with a fake git that answers from a table).
  */
 import { describe, it, expect, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { drift } from '../../kit/core/.saen/watchman-checks.mjs'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_WATCHMAN_RULES_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'watchman-rules.mjs')
@@ -164,5 +167,108 @@ describe('DW-9 size', () => {
     const text = readFileSync(SCRIPT)
     expect(text.length).toBeLessThanOrEqual(40_960)
     expect(text.toString().split('\n').length).toBeLessThanOrEqual(500)
+  })
+})
+
+describe('109.4 DW-4 hookEntries() keeps every entry of an event', () => {
+  it('PreToolUse holds the command guard with its whole matcher, the agent-start guard and the ask guard (109 R9 M7)', () => {
+    const entries = R.hookEntries()
+    expect(entries.PreToolUse.map((one) => [one.matcher, one.hooks.length, one.hooks[0].timeout])).toEqual([
+      ['Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit', 1, 10], ['Agent|Task|Workflow|EnterWorktree', 1, 10],
+      ['AskUserQuestion', 1, 10],
+    ])
+    expect(entries.PreToolUse[0].hooks[0].command).toContain('exec node "$d/.saen/command-guard.mjs"')
+    expect(entries.PreToolUse[1].hooks[0].command).toContain('exec node "$d/.saen/agent-start-guard.mjs"')
+    expect(entries.PreToolUse[2].hooks[0].command).toContain('exec node "$d/.saen/ask-guard.mjs"')
+  })
+  it('HOOK_EVENTS has the contract row, and no row is lost in the grouping', () => {
+    expect(R.HOOK_EVENTS).toContainEqual(['PreToolUse', 'ask-guard.mjs', 10, 'AskUserQuestion'])
+    expect(Object.values(R.hookEntries()).flat()).toHaveLength(R.HOOK_EVENTS.length)
+    expect(Object.keys(R.hookEntries())).toEqual(
+      ['PreToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart', 'SubagentStop', 'SessionEnd'])
+  })
+})
+
+describe('109.4 DW-5 the hook check asks for the ask guard only in pair mode', () => {
+  const ORIGIN = 'refs/remotes/origin'
+  const mode = (name) => JSON.stringify({ layers: ['core', 'guard'], sessions: { mode: name } })
+  /** The hook entries of a 1.8.2 repo: every one but the ask guard's. */
+  const old = () => {
+    const entries = R.hookEntries()
+    const pre = entries.PreToolUse.filter((one) => !JSON.stringify(one).includes('ask-guard'))
+    return { ...entries, PreToolUse: pre }
+  }
+  /** The hooks-missing actions of a drift dry run. refs: ref name -> its process.json text. */
+  async function missing({ refs, hooks = old(), head = 'single' }) {
+    const files = { 'HEAD:.saen/process.json': mode(head), 'HEAD:.claude/settings.json': JSON.stringify({ hooks }) }
+    for (const [ref, text] of Object.entries(refs)) files[`${ref}:.saen/process.json`] = text
+    const git = (_top, args) => {
+      if (args[0] === 'rev-parse') return { ok: Object.hasOwn(refs, args.at(-1).replace('^{commit}', '')), text: '' }
+      const text = files[args[2]]
+      return { ok: text !== undefined, text: text ?? '' }
+    }
+    const settings = { watchman: { enabled: true }, broker: { commands: [{ pattern: 'x' }] }, commands: {} }
+    const found = []
+    await drift({
+      system: { exists: () => true, err: () => {}, settings: () => ({ ok: true, settings }), git },
+      now: NOW, flags: { dryRun: true }, state: '/nowhere/state', io: { readJson: (_path, otherwise) => otherwise },
+      call: async () => [], find: (_rules, list) => found.push(...list),
+    }, new Map([['app', new Set(['/work/app'])]]))
+    return found.filter((one) => one.rule === 'hooks-missing').map((one) => one.action)
+  }
+  const ASK = 'missing: PreToolUse (ask-guard.mjs)'
+
+  it('a pair repo with the 1.8.2 entries: one finding that names the ask guard', async () => {
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('pair') } })).toEqual([ASK])
+  })
+  it('a single repo with the 1.8.2 entries: no finding, also with no sessions group or default ref', async () => {
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('single') } })).toEqual([])
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: '{}' } })).toEqual([])
+    expect(await missing({ refs: {}, head: 'pair' })).toEqual([])
+  })
+  it('a pair repo with every entry: no finding', async () => {
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('pair') }, hooks: R.hookEntries() })).toEqual([])
+  })
+  it('the mode is the default refs\': any that says pair; local main only when origin has none', async () => {
+    const two = { [`${ORIGIN}/HEAD`]: mode('single'), [`${ORIGIN}/master`]: mode('pair') }
+    expect(await missing({ refs: two })).toEqual([ASK])
+    expect(await missing({ refs: { 'refs/heads/main': mode('pair') } })).toEqual([ASK])
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('single'), 'refs/heads/main': mode('pair') } })).toEqual([])
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('single') }, head: 'pair' })).toEqual([])
+  })
+  it('a missing command guard is still named by its event alone', async () => {
+    const hooks = { ...old(), PreToolUse: [] }
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('single') }, hooks })).toEqual(['missing: PreToolUse'])
+    expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('pair') }, hooks }))
+      .toEqual(['missing: PreToolUse, PreToolUse (agent-start-guard.mjs), PreToolUse (ask-guard.mjs)'])
+  })
+
+  // review A M5: the entry a repo adopted before kit 1.8.1 names the command guard on Bash alone
+  const PAIR = { [`${ORIGIN}/main`]: mode('pair') }
+  const SINGLE = { [`${ORIGIN}/main`]: mode('single') }
+  const form = (matcher, script) => ({ ...(matcher === undefined ? {} : { matcher }),
+    hooks: [{ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/.saen/${script}`] }] })
+  const withPre = (...pre) => ({ ...R.hookEntries(), PreToolUse: pre })
+  const AGENT = form('Agent|Task|Workflow|EnterWorktree', 'agent-start-guard.mjs')
+  const ASKS = form('AskUserQuestion', 'ask-guard.mjs')
+  it('pair: a command guard on Bash alone and no agent-start entry are both named; single: neither', async () => {
+    const hooks = withPre(form('Bash', 'command-guard.mjs'), ASKS)
+    expect(await missing({ refs: PAIR, hooks })).toEqual([
+      'missing: PreToolUse (command-guard.mjs: Monitor, Write, Edit, MultiEdit, NotebookEdit), PreToolUse (agent-start-guard.mjs)'])
+    expect(await missing({ refs: SINGLE, hooks })).toEqual([])
+  })
+  it('pair: no matcher, "", "*", a pattern and two entries that share the tools all count; a part of a name does not', async () => {
+    for (const matcher of [undefined, '', '*', '.*', 'Bash|Monitor|.*Edit|Write']) {
+      expect(await missing({ refs: PAIR, hooks: withPre(form(matcher, 'command-guard.mjs'), AGENT, ASKS) }), String(matcher)).toEqual([])
+    }
+    const split = [form('Bash|Monitor', 'command-guard.mjs'), form('Write|Edit|MultiEdit|NotebookEdit', 'command-guard.mjs')]
+    expect(await missing({ refs: PAIR, hooks: withPre(...split, AGENT, ASKS) })).toEqual([])
+    const part = form('Bash|Monitor|Write|MultiEdit|NotebookEdit', 'command-guard.mjs')
+    expect(await missing({ refs: PAIR, hooks: withPre(part, AGENT, ASKS) })).toEqual(['missing: PreToolUse (command-guard.mjs: Edit)'])
+  })
+  it('pair: a matcher that is no pattern or no text, and entries that are not objects, are missing, never a crash', async () => {
+    for (const matcher of ['(', 7, null]) {
+      expect((await missing({ refs: PAIR, hooks: withPre(null, 'x', form(matcher, 'command-guard.mjs'), AGENT, ASKS) }))[0]).toContain('command-guard.mjs: Bash, ')
+    }
   })
 })

@@ -1,7 +1,7 @@
 # sl-kit
 
 A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
-inside a plan the owner approved, and records that show each check ran. This README describes kit 1.8.2.
+inside a plan the owner approved, and records that show each check ran. This README describes kit 1.8.3.
 
 [![The sl-kit flow page: swimlanes for the owner, the lead, agents and checks, from idea to release][flow-image]][flow]
 
@@ -90,6 +90,35 @@ Each check runs once, at one place, and leaves a record that a script reads befo
 Records guard against mistakes, not against an agent that sets out to forge them: branch protection and the owner's
 merge stay the boundary ([check records and the gates](docs/reference.md#check-records-and-the-gates)).
 
+## Lead and worker sessions
+
+By default one session leads the epic and starts every agent: `sessions.mode` is `single`, and a repo that keeps it
+needs nothing from this section. With `pair`, two sessions share an epic:
+
+| Session | Opened in | Does | Is refused |
+|---|---|---|---|
+| Lead | the main checkout, across epics | plans, asks the owner, records approvals, rules | builds, heavy runs |
+| Worker | the epic's worktree, one per epic | runs every build, merge, check, review and fix agent | asking the owner |
+
+- The owner opens both sessions. Each claims its own role with the id its first prompt prints
+  (`node .saen/sessions.mjs claim lead|worker --session <id> [--epic <folder>]`).
+- Files are the contract between them. The worker writes its questions with `node .saen/escalate.mjs add` and its
+  progress with `node .saen/stage.mjs`; the lead sees both on its next prompt. A message carries no decision.
+- The owner types each approval at the lead's terminal. Words typed in the worker never count.
+
+To turn it on, with the `guard` layer:
+
+1. Stop tracking `docs/epics/SESSION-ACTIVE.md` if git tracks it, and add that path to `.gitignore`.
+2. Add the hook entries that `node .saen/watchman.mjs hooks --print` prints to the committed `.claude/settings.json`:
+   the command guard with its whole matcher, the agent-start guard, the ask guard (`AskUserQuestion`) and the session
+   guard.
+3. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch, between epics. A branch cannot
+   turn it on or off.
+4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again.
+
+`node .saen/sessions.mjs show` prints the mode, the roles and each hook entry that is missing. The pair rules guard
+against mistakes, as the approvals gate does. The whole page: [sessions](kit/core/docs/workflow/sessions.md).
+
 ## Time and tokens per stage
 
 `node .saen/usage.mjs <epic folder>` prints real figures from the token hook's log: by stage (plan, build, batch check,
@@ -130,8 +159,8 @@ minutes; a `final` or `release` run is only reported ([after the sync](docs/refe
 ## Install
 
 You need Node 22.12 or later and a git repo. The package and the command are called `saenlabs-kit`. It is not on npm
-yet, so install it from the release tarball, `saenlabs-kit-1.8.2.tgz`, and check the tarball's sha256 against the one
-`CHANGELOG.md` gives under `## 1.8.2` before you run it.
+yet, so install it from the release tarball, `saenlabs-kit-1.8.3.tgz`, and check the tarball's sha256 against the one
+`CHANGELOG.md` gives under `## 1.8.3` before you run it.
 
 1. Create `.saen/process.json` with your own commands in place of the examples
    ([each key explained](docs/reference.md#add-it-to-a-repo)):
@@ -151,7 +180,7 @@ yet, so install it from the release tarball, `saenlabs-kit-1.8.2.tgz`, and check
    is replaced without asking, so move it first or list it under `exclude`:
 
    ```sh
-   K="$HOME/Downloads/saenlabs-kit-1.8.2.tgz"    # where you saved the tarball
+   K="$HOME/Downloads/saenlabs-kit-1.8.3.tgz"    # where you saved the tarball
    sha256sum "$K"                                 # on macOS: shasum -a 256 "$K"
    npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```

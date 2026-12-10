@@ -1874,7 +1874,10 @@ describe('quick and quiet', () => {
     // 107.2: the one load of the kit's own approvals-guard.mjs, beside it, for the approvals gate; the same rule.
     const APPROVALS_LOAD = ['import', "(new URL('approvals-guard.mjs', import.meta.url).href)"].join('')
     expect(source.split(APPROVALS_LOAD).length - 1).toBe(1)
-    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(HELPER_LOAD, '').replace(RELEASE_LOAD, '').replace(APPROVALS_LOAD, '')
+    // 1.8.3: the one read of the kit lock beside it, as JSON, when approvals-guard.mjs is missing; the same rule.
+    const LOCK_LOAD = ['import', "(new URL('process-kit.lock.json', import.meta.url).href, { with: { type: 'json' } })"].join('')
+    expect(source.split(LOCK_LOAD).length - 1).toBe(1)
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(HELPER_LOAD, '').replace(RELEASE_LOAD, '').replace(APPROVALS_LOAD, '').replace(LOCK_LOAD, '')
     // Names in code, not the same words in the rule tables ('fetch origin …', --require).
     expect(code.match(/(?<![-'\w])(require|getBuiltinModule|binding|dlopen|fetch|WebSocket|EventSource|XMLHttpRequest|child_process|worker_threads|writeFile\w*|appendFile\w*|createWriteStream|mkdir\w*|globalThis|Function)\b|\bimport\s*\(|\beval\s*\(|process\.kill|process\[|\bfs\b|node:(fs|net|http|https|dns|tls|dgram)/g)).toBeNull()
   })

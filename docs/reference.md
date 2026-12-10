@@ -247,9 +247,10 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   nothing, `--quick` skips the daily drift, the transcripts and the browsers, and the timer runs `pass --installed`.
   Where `watchman.enabled` is not `true` it prints `watchman: off in this repo (watchman.enabled)` and does nothing.
 - Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
-  command guard, the session guard, and the `SubagentStop` and `SessionEnd` entries that run `node .saen/agent-runs.mjs`.
-  The repo's committed `.claude/settings.json` is the place for them; `node .saen/release-report.mjs check` also accepts
-  `.claude/settings.local.json` or the user's `~/.claude/settings.json`.
+  command guard, the agent-start guard, the ask guard, the session guard, and the `SubagentStop` and `SessionEnd`
+  entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;
+  `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
+  `~/.claude/settings.json`.
 - Kit 1.8.1 adds three scripts to `core`: `node .saen/plan-page.mjs <epic folder> [--out <file>]` writes the plan page,
   `_evidence/plan.html` or the `.html` file `--out` names, from the brief, `BATCHES.md` and the stories (no tokens,
   light colours only, no script); `node .saen/approvals.mjs check <epic folder> [--transcript <file>]` prints whether
@@ -804,6 +805,88 @@ list, whatever `approvals.since` says.
 `approvals.storyBranch` pattern is a story's only where an id stands at the start of a path part or after a story word
 (`feat/12.1-x`, `12.1/impl`, `story-12.1`), and a branch that starts `chore/`, `deps/`, `docs/`, `dependabot/`, `fix-`
 or `release-` is never one: `chore/bump-node-13.1` and `deps/react-13.1` pass, and `feat/login-13.1` is gated.
+
+### Lead and worker sessions (kit 1.8.3)
+
+`sessions.mode` in `.saen/process.json` is `single` (the default: nothing changes) or `pair`: a lead session and a
+worker session split an epic (`docs/workflow/sessions.md` is the page for the owner and both sessions). It is read from
+the committed `.saen/process.json` of every default ref (the remote's HEAD, `origin/main`, `origin/master`), and is
+`pair` when any says so, so a branch cannot turn it off. A bad value, another key under `sessions`, a git failure or
+no default ref while the work tree says `pair` is a refusal in the build guards, never `single`. `node .saen/opt-in.mjs
+show` prints `sessions.mode: <single|pair>`, with ` (not enforced: no guard layer)` for `pair` without the `guard`
+layer.
+
+New scripts in `core`: `.saen/session-roles.mjs` (the mode and the role file; it has no command), `.saen/sessions.mjs`,
+`.saen/escalate.mjs`, `.saen/stage.mjs` and `.saen/approvals-sessions.mjs`. New in `guard`: `.saen/pair-guard.mjs` (the
+rules the command guard and the agent-start guard load), `.saen/pair-files.mjs` (its reader of what writes the role
+file), `.saen/ask-guard.mjs` and `.saen/session-pair.mjs` (the lead's lines in the session guard). They are plain Node,
+Linux and macOS; exit 0 done, 1 refused, 2 usage, 3 settings in error.
+
+```
+node .saen/sessions.mjs show
+node .saen/sessions.mjs claim lead --session <id> [--replace]
+node .saen/sessions.mjs claim worker --session <id> --epic <folder>
+node .saen/sessions.mjs release lead|worker
+node .saen/sessions.mjs pointer --epic <dir> --branch <branch> --handoff <path>
+node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text> ...
+node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")
+node .saen/escalate.mjs withdraw|list --epic <folder> ...
+node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"
+```
+
+`docs/epics/SESSION-ACTIVE.md` of the main worktree is never committed; in `pair` mode only `sessions.mjs` writes it. It
+holds the three pointer lines of `/sl-sync-it` and the role lines, each at most once except `Former lead:` (newest
+first, at most 20):
+
+```
+Lead: <id> | Since: <YYYY-MM-DDTHH:MM:SSZ>
+Former lead: <id> | Until: <YYYY-MM-DDTHH:MM:SSZ>
+Worker: <id> | Since: <YYYY-MM-DDTHH:MM:SSZ> | Epic: <epic folder>
+```
+
+`<id>` is a lower-case session id. A line that starts with a role word and has another shape, a role twice, or a file
+over 64 KiB, a link or another user's file puts the file in error, and then no session has a role. A hook call's role
+is the role of its session id (the main log's name; a subagent has its session's role); a former lead has none. It
+counts only for a session opened in the main worktree (the lead) or in the epic's (the worker).
+
+A pair needs these hook entries in the repo's committed `.claude/settings.json`; `node .saen/watchman.mjs hooks --print`
+prints them all: under `PreToolUse` the command guard (`Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`), the
+agent-start guard (`Agent|Task|Workflow|EnterWorktree`) and the ask guard; and the session guard under
+`UserPromptSubmit`, `Stop` and `SessionStart`. Only where `sessions.mode` is `pair` does the watchman's hook check ask
+for the agent-start and ask guards and for every tool of these matchers (`missing: PreToolUse (command-guard.mjs: Write,
+Edit)`). The ask guard's entry:
+
+```json
+{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "timeout": 10,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/ask-guard.mjs\" || exit 0; exec node \"$d/.saen/ask-guard.mjs\"" }] }
+```
+
+Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after adopting 1.8.3: the timer runs
+its own copies of the scripts, and they must include the session-role and stage files.
+
+In `pair` mode the session guard adds these lines to each prompt of the lead, after its own (each cut to 160
+characters, its text escaped):
+
+```
+session-guard: worker: <time> <stage> <state> <text>
+session-guard: and <n> more in docs/epics/<folder>/STATUS.md
+session-guard: <n> open escalations in docs/epics/<folder>/ESCALATIONS.md: E1, E3
+session-guard: <n> unreadable entries in docs/epics/<folder>/ESCALATIONS.md, the first at line <n>
+session-guard: the worker is released
+session-guard: the worker has written nothing for <m> min (stage <stage>)
+```
+
+The worker gets one notice for each answered escalation, on a prompt or as one held Stop: `session-guard: answered: E1;
+read docs/epics/<folder>/ESCALATIONS.md`. The guard reads the handoff of either session in the worktree on the epic's
+integration branch, else in the main checkout. A lead that another session replaced gets `session-guard: this session
+was replaced as the lead by <id, 8 characters>` on each prompt.
+
+The rule `session-idle` also reads the logs of the `Lead:` and `Worker:` sessions: its action starts `lead idle` or
+`worker idle`, and a worker whose newest stage line is `started` has work in flight (`stage <stage>`). Neither is idle
+while a run of the repo is live (a lease, a waiting run, or an open run-ledger entry whose process runs and that is no
+server, browser or stack, has no port and is at most 12 hours old), nor the lead
+while the worker is active; the lead's prompt line about a silent worker uses the same test. The guards'
+refusal lines are word for word in `docs/workflow/sessions.md`, "What the guards refuse".
 
 ## Switches
 

@@ -7,6 +7,10 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 
 ## 3. Finish an epic
 
+In `pair` mode (`docs/workflow/sessions.md`) the worker runs these steps, from the final gate to the PR and the report,
+and the lead tells the owner. After the report the worker releases its role (`node .saen/sessions.mjs release worker`)
+and is closed; the next epic gets a new worker session.
+
 ### Final gate
 
 The final gate runs once, on the final commit of the finished integration branch, before anything is pushed and

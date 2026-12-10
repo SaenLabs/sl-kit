@@ -1,6 +1,6 @@
 {
   "name": "saenlabs-kit",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Rules, templates, scripts and skills for repos worked on with Claude Code.",
   "license": "MIT",
   "repository": {

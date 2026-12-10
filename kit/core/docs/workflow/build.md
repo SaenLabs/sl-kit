@@ -69,7 +69,8 @@ stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `comman
 Builders commit on their story branch and never push it. The lead merges each story locally into the epic branch;
 only the epic branch is pushed, once, when the PR opens. The agent lock refuses an agent's push of a story branch.
 
-The steps below keep their numbers: other files cite them.
+The steps below keep their numbers: other files cite them. In `pair` mode (`docs/workflow/sessions.md`) the worker
+session runs every step of this file and starts its agents; the lead starts none and runs no heavy check.
 
 ### Prepare (step 1)
 

@@ -11,8 +11,9 @@
 // line's end, ` (brief` or ` (session`. ` (brief <hex>)` is the Plan record's only: the first 8 hex digits of the
 // SHA-256 of BRIEF.md's text (UTF-8, a leading byte-order mark left out), written when the owner approved the plan.
 //
-// Exports: RECORDS, BUG_WORDS, parseRecords(readme), hasScreens(story), isBugLane(copy, folder, stories),
-// briefHash(text), commitReadmes(top, commit) -> [{ folder, text }]. Importing this file runs nothing.
+// Exports: RECORDS, BUG_WORDS, parseRecords(readme), hasRecord(readme), hasScreens(story),
+// isBugLane(copy, folder, stories), briefHash(text), commitReadmes(top, commit) -> [{ folder, text }].
+// Importing this file runs nothing.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { approvalSettings, gitEnv, SAFE_GIT } from './opt-in.mjs'
@@ -46,6 +47,12 @@ export function parseRecords(readme) {
   }
   for (const [key] of RECORDS) if (!seen.has(key)) out.problems[key] = 'missing'
   return out
+}
+
+/** True when a README holds a dated record of good shape. */
+export const hasRecord = (readme) => {
+  const records = parseRecords(readme)
+  return RECORDS.some(([key]) => Boolean(records[key]?.words))
 }
 
 /** One record's value: { date, words, session, brief? }, { notNeeded: true }, or null for a bad line. */

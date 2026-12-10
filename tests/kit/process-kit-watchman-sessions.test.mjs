@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { MAX_LIMIT_MINUTES } from '../../kit/core/.saen/full-check-time.mjs'
 
 const REPO = join(__dirname, '..', '..')
 const CORE = join(REPO, 'kit', 'core', '.saen')
@@ -75,6 +76,7 @@ function world(o = {}) {
     tail: (p, max) => (w.tails.push(p), W.SYSTEM.tail(p, max)),
     git: o.git ?? ((cwd, args) => W.SYSTEM.git(cwd, args)),
     // HEAD's settings of a folder: the session's own repo (R13 M3); o.own names them per folder
+    identity: (pid) => (o.live?.includes(pid) ? { is: 'running', pid, bootId: 'boot', start: 's' } : { is: 'gone' }),
     settings: (folder) => ({ ok: true, settings: o.own?.[folder] ?? o.settings ?? {} }),
   }
   w.ctx = () => ({
@@ -363,6 +365,191 @@ describe('in a watchman pass', () => {
     p.out.length = 0
     await p.run('status')
     expect(p.out.join('')).toContain(`watchman: note: session sess-1: its folder ${join(w.top, 'gone')} is gone\n`)
+  })
+})
+
+describe('story 109.6: the lead and the worker in pair mode', () => {
+  const LEAD = '11111111-2222-4333-8444-555555555555'
+  const WORKER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const SINCE = '2026-12-10T06:00:00Z'
+  /** A world whose repo is in pair mode, with the epic's worktree, which the watchman does not know. */
+  function pairWorld({ mode = 'pair', stage = 'started', worker = true, settings = {}, ...more } = {}) {
+    const top = gitRepo()
+    mkdirSync(join(top, '.saen'))
+    mkdirSync(join(top, 'docs', 'epics', '07-seven'), { recursive: true })
+    writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ sessions: { mode } }))
+    writeFileSync(join(top, '.gitignore'), 'docs/epics/SESSION-ACTIVE.md\n')
+    const lines = ['- 2026-12-10T05:00:00Z batch-1 done merged', ...(stage ? [`- 2026-12-10T05:30:00Z batch-2 ${stage} four builders`] : [])]
+    writeFileSync(join(top, 'docs/epics/07-seven/STATUS.md'), `# Status\n\n## Worker stages\n\n${lines.join('\n')}\n`)
+    g(top, 'add', '-A')
+    g(top, 'commit', '-q', '-m', 'pair')
+    const tree = join(temp('kit-sessions-epic-'), 'tree')
+    g(top, 'worktree', 'add', '-q', '-b', 'feature/epic-07-seven', tree)
+    const roles = [`Lead: ${LEAD} | Since: ${SINCE}`, ...(worker ? [`Worker: ${WORKER} | Since: ${SINCE} | Epic: 07-seven`] : [])]
+    writeFileSync(join(top, 'docs/epics/SESSION-ACTIVE.md'), `${roles.join('\n')}\n`)
+    for (const file of ['.gitignore', '.saen/process.json', 'docs/epics/07-seven/STATUS.md']) at(join(tree, file), 600)
+    const w = world({ top, settings, ...more })
+    w.tree = tree
+    w.treeProject = join(w.home, '.claude', 'projects', tree.replace(/[^A-Za-z0-9]/g, '-'))
+    return w
+  }
+
+  it('DW-5 a worker in a worktree the watchman does not know, stage started, 21 minutes: one finding', () => {
+    const w = pairWorld()
+    w.session(WORKER, ANSWERED(w.tree), 21, w.treeProject)
+    expect(w.run()).toEqual([
+      { rule: 'session-idle', subject: WORKER, repo: 'app', action: 'worker idle 21 min on feature/epic-07-seven: stage batch-2' },
+    ])
+  })
+  it('DW-5 19 minutes: none; the fake clock 2 minutes on: one', () => {
+    const w = pairWorld()
+    w.session(WORKER, ANSWERED(w.tree), 19, w.treeProject)
+    expect(w.run()).toEqual([])
+    w.now = NOW + 2 * MIN
+    expect(w.run().map((f) => f.action)).toEqual(['worker idle 21 min on feature/epic-07-seven: stage batch-2'])
+  })
+  it('DW-5 the setting moves the limit of a session found by id', () => {
+    const w = pairWorld({ settings: { watchman: { sessionIdleMinutes: 45 } } })
+    w.session(WORKER, ANSWERED(w.tree), 44, w.treeProject)
+    expect(w.run()).toEqual([])
+    w.now = NOW + 2 * MIN
+    expect(w.run()).toHaveLength(1)
+  })
+  it('DW-5 the lead is named, in a known folder and found by id, and judged once', () => {
+    for (const known of [true, false]) {
+      const w = pairWorld()
+      const cwd = known ? w.top : w.tree
+      w.session(LEAD, PENDING(cwd), 25, known ? w.project : w.treeProject)
+      const branch = known ? 'main' : 'feature/epic-07-seven'
+      expect(w.run().map((f) => f.action)).toEqual([`lead idle 25 min on ${branch}: a tool call with no result`])
+    }
+  })
+  it('a worker whose own subagent wrote a minute ago is not idle', () => {
+    const w = pairWorld()
+    w.session(WORKER, ANSWERED(w.tree), 40, w.treeProject)
+    w.session('agent-a', ANSWERED(w.tree), 1, join(w.treeProject, WORKER, 'subagents'))
+    expect(w.run()).toEqual([])
+  })
+  describe('109 R9 M1 and M2: active while a run of the repo is live', () => {
+    /** An epic worktree and a story worktree beside it; `runs(tree, story)` gives the snapshot's leases and queue. */
+    function running(runs, o = {}) {
+      const snap = { leases: [], queue: [] }
+      const w = pairWorld({ ...snap, ...o })
+      w.story = join(temp('kit-sessions-story-'), 'story')
+      g(w.top, 'worktree', 'add', '-q', '-b', 'story/7.1-x', w.story)
+      const ctx = w.ctx
+      w.ctx = () => ({ ...ctx(), snap: { ...snap, ...runs(w) } })
+      return w
+    }
+    const idle = (w) => (w.session(WORKER, ANSWERED(w.tree), 25, w.treeProject), w.run().map((f) => f.action))
+    const STUCK = ['worker idle 25 min on feature/epic-07-seven: stage batch-2']
+    const ago = (minutes) => new Date(NOW - minutes * MIN).toISOString()
+    const ledger = (w, over = {}) => writeFileSync(join(w.state, 'run-ledger.jsonl'), `${JSON.stringify({
+      id: 'e1', story: 'final', kind: 'tests', pid: 77, start: 's', bootId: 'boot', at: ago(25), ports: [], stack: null,
+      repo: g(w.top, 'rev-parse', '--path-format=absolute', '--git-common-dir'), ...over })}\n`)
+
+    it('a worker that waits for a broker slot is not idle', () => {
+      expect(idle(running((w) => ({ queue: [{ id: 'W1', what: 'full', worktree: w.tree }] })))).toEqual([])
+    })
+    it('a worker whose builder has a lease in a story worktree is not idle', () => {
+      expect(idle(running((w) => ({ leases: [{ id: 'L1', what: 'tests', worktree: join(w.story, 'sub') }] })))).toEqual([])
+    })
+    it('a stuck worker is still reported: no run, or a run of another repo', () => {
+      expect(idle(running(() => ({})))).toEqual(STUCK)
+      expect(idle(running((w) => ({ leases: [{ id: 'L1', what: 'x', worktree: `${w.tree}-other` }] })))).toEqual(STUCK)
+    })
+    it('an open run-ledger entry counts while its process runs, not when it is gone or another process', () => {
+      const live = running(() => ({}), { live: [77] })
+      ledger(live)
+      expect(idle(live)).toEqual([])
+      for (const [o, over] of [[{}, {}], [{ live: [77] }, { start: 'other' }], [{ live: [77] }, { pid: undefined, stack: 'db' }]]) {
+        const w = running(() => ({}), o)
+        ledger(w, over)
+        expect(idle(w), JSON.stringify(over)).toEqual(['worker idle 25 min on feature/epic-07-seven: run-ledger final, stage batch-2'])
+      }
+    })
+    it('R12: a live server beside a stuck worker does not hide it; a running check does, up to the full run\'s cap', () => {
+      const found = (over) => {
+        const w = running(() => ({}), { live: [77] })
+        ledger(w, over)
+        return idle(w)
+      }
+      const told = ['worker idle 25 min on feature/epic-07-seven: run-ledger final, stage batch-2']
+      for (const over of [{ kind: 'server', at: ago(1500) }, { kind: 'dev-server' }, { kind: 'browser' }, { kind: 'web', ports: [5173] },
+        { at: ago(MAX_LIMIT_MINUTES + 1) }, { at: 'x' }, { at: undefined }]) expect(found(over), JSON.stringify(over)).toEqual(told)
+      for (const over of [{}, { kind: 'e2e' }, { at: ago(MAX_LIMIT_MINUTES - 1) }]) expect(found(over), JSON.stringify(over)).toEqual([])
+    })
+    it('a lead that waits for an active worker is not idle, with a dead run-ledger entry or an open tool call', () => {
+      for (const lines of [ANSWERED, PENDING]) {
+        const w = pairWorld()
+        ledger(w)
+        w.session(LEAD, lines(w.top), 25)
+        w.session(WORKER, ANSWERED(w.tree), 0, w.treeProject)
+        expect(w.run()).toEqual([])
+      }
+    })
+    it('a worker active only through its subagent keeps the lead from being idle; a silent one does not', () => {
+      const w = pairWorld({ stage: 'done' })
+      w.session(LEAD, PENDING(w.top), 25)
+      w.session(WORKER, ANSWERED(w.tree), 40, w.treeProject)
+      const agent = w.session('agent-a', ANSWERED(w.tree), 1, join(w.treeProject, WORKER, 'subagents'))
+      expect(w.run()).toEqual([])
+      at(agent, 40)
+      expect(w.run().map((f) => f.action)).toEqual(['lead idle 25 min on main: a tool call with no result'])
+    })
+    it('the run-ledger entries are the worker\'s work in flight, never the lead\'s', () => {
+      const w = pairWorld({ worker: false })
+      ledger(w)
+      w.session(LEAD, ANSWERED(w.top), 25)
+      expect(w.run()).toEqual([])
+    })
+    it('single mode is as in 1.8.2: a lease in the session\'s worktree is work in flight', () => {
+      const w = running((one) => ({ leases: [{ id: 'L1', what: 'tests', worktree: one.top }] }), { mode: 'single' })
+      w.session(LEAD, ANSWERED(w.top), 25)
+      expect(w.run().map((f) => f.action)).toEqual(['idle 25 min on main: lease tests'])
+    })
+  })
+  it('DW-6 a released worker, or a newest stage done, blocked, failed or none: no finding', () => {
+    for (const o of [{ worker: false }, { stage: 'done' }, { stage: 'blocked' }, { stage: 'failed' }, { stage: null }]) {
+      const w = pairWorld(o)
+      w.session(WORKER, ANSWERED(w.tree), 40, w.treeProject)
+      expect(w.run(), JSON.stringify(o)).toEqual([])
+    }
+  })
+  it('DW-6 a newest stage done with a tool call open is still a finding, with no stage', () => {
+    const w = pairWorld({ stage: 'done' })
+    w.session(WORKER, PENDING(w.tree), 40, w.treeProject)
+    expect(w.run().map((f) => f.action)).toEqual(['worker idle 40 min on feature/epic-07-seven: a tool call with no result'])
+  })
+  it('DW-6 single mode: the role file changes nothing', () => {
+    const w = pairWorld({ mode: 'single' })
+    w.session(WORKER, PENDING(w.tree), 40, w.treeProject)
+    w.session(LEAD, PENDING(w.top), 40)
+    expect(w.run().map((f) => f.action)).toEqual(['idle 40 min on main: a tool call with no result'])
+  })
+  it('a log of that id in another repo\'s folder is not taken', () => {
+    const w = pairWorld()
+    w.session(WORKER, ANSWERED(w.tree), 40, join(w.home, '.claude', 'projects', '-another-repo'))
+    expect(w.run()).toEqual([])
+  })
+  it('two passes give the same rule, repo and subject, so one incident id', () => {
+    const w = pairWorld()
+    w.session(WORKER, ANSWERED(w.tree), 25, w.treeProject)
+    w.run()
+    w.now = NOW + 10 * MIN
+    const ids = w.run().map((f) => R.incidentId(f.rule, f.repo, f.subject))
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(1)
+  })
+  it('a copy without session-roles.mjs and stage.mjs loads, and judges as 1.8.2', () => {
+    const dir = temp('kit-sessions-old-')
+    for (const name of ['watchman-sessions', 'watchman-rules', 'run-ledger', 'opt-in']) {
+      writeFileSync(join(dir, `${name}.mjs`), readFileSync(join(CORE, `${name}.mjs`)))
+    }
+    const code = `const s = await import(${JSON.stringify(pathToFileURL(join(dir, 'watchman-sessions.mjs')).href)});` +
+      "s.sessions({ system: { home: () => '/nowhere' }, find: (rule, list) => console.log(rule, list.length) }, new Map())"
+    const ran = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' })
+    expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, 'session-idle 0\n', ''])
   })
 })
 

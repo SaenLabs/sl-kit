@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.2",
+  "kitVersion": "1.8.3",
   "layers": {
     "core": {
       "files": [
@@ -80,7 +80,13 @@
         ".saen/watchman-sessions.mjs",
         ".saen/approvals-exempt.mjs",
         ".saen/check-gate.mjs",
-        ".saen/story-ready-records.mjs"
+        ".saen/story-ready-records.mjs",
+        ".saen/escalate.mjs",
+        ".saen/session-roles.mjs",
+        ".saen/sessions.mjs",
+        ".saen/stage.mjs",
+        ".saen/approvals-sessions.mjs",
+        "docs/workflow/sessions.md"
       ]
     },
     "checkpoint": {
@@ -114,7 +120,11 @@
         ".saen/approvals-guard.mjs",
         ".saen/approvals-git.mjs",
         ".saen/logs-guard.mjs",
-        ".saen/session-handoff.mjs"
+        ".saen/session-handoff.mjs",
+        ".saen/ask-guard.mjs",
+        ".saen/pair-guard.mjs",
+        ".saen/session-pair.mjs",
+        ".saen/pair-files.mjs"
       ]
     }
   },
