@@ -116,6 +116,9 @@ the owner; the lead wakes on those and on nothing else. Each brief carries a wal
 writes what it has and stops. Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder
 says.
 
+Every agent prompt carries one line `Stage: <stage>` (the words are in `docs/reference.md`, "Usage and the token hook");
+the token hook logs it with the agent's real totals, and `node .saen/usage.mjs <epic folder>` prints them by stage.
+
 Start an agent of the kit's type for its stage: `sl-builder` builds, `sl-reviewer` reviews, `sl-walker` walks and
 `sl-merger` merges; each pins its model and tools. `sl-reviewer` and `sl-walker` keep Bash to run checks, so their tool
 list stops the edit tools and not a shell write; the release report's model check and the READY check of the diff
@@ -148,6 +151,15 @@ review and the final review, and for a missing or unreadable token log.
   `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a
   file you changed), so the end run knows what to run. Record there too your build start and end times (UTC, from
   `date -u`) and the result of your one run of your own test files.
+- **Your one run is a record.** Commit your code and tests, keep the work tree clean, then run your own test files as
+  `node .saen/broker.mjs run --record own-tests --story XX.N --class builder --what <label> -- <command>`, naming each
+  test file you added or changed. `node .saen/story-ready.mjs` refuses READY without that `own-tests` record, passing,
+  clean and covering your last commit (`checks.ready`); only the story's evidence may change after it.
+- A story whose header has `**Live service**: <name>` (not `none`) makes one real call to it through `node
+  .saen/broker.mjs run --record live-call --story XX.N -- <command>` before READY; `story-ready.mjs` refuses it without
+  that record (`checks.ready`).
+- **Never change a check to pass it.** A builder never changes a contract value, a fixed name, a check's input, a test's
+  expected value or a Done When line to make a check pass: it stops and reports, and the lead rules.
 - Start each heavy run (a build, a browser run) as
   `node .saen/broker.mjs run --class builder --what <label> -- <command>`, and give its workers `{cpus}`
   (`pytest -n {cpus}`). It waits for its grant by itself: never check the load, sleep or ask again.
@@ -220,6 +232,12 @@ ready (<n> items)`, and a story with a finding is not READY. An item marked `**F
 ticked at the final gate. A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what
 the builder staged is not swept in.
 
+Where `checks.ready` is on (the default with the `guard` layer; `docs/workflow/settings.md`), run it as `node
+.saen/story-ready.mjs --story <story file> --base <integration branch>`. It then also refuses a story with no passing,
+clean `own-tests` record that covers its tip and holds each new or changed test file, a named live service with no
+`live-call` record, or a Done When requirement whose text differs from its copy on the integration branch
+(`docs/reference.md`, "Check records and the gates", lists its lines).
+
 Where `optIn.frozenTests` is on, the READY check also runs
 `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge
 base of the integration branch and the story branch, so the other stories' tests merged since do not count. It fails
@@ -275,6 +293,14 @@ parts:
 4. The coordinator writes the journal entries and `STATUS.md`, and checks that each document describing code the
    batch changed was updated.
 
+The light check is a record: run it as `node .saen/broker.mjs run --record light-check --epic <epic folder> --what
+<batch>-check -- <command>` on the merged tip with a clean work tree (commit the regenerated files first). Where
+`checks.batch` is on, the command guard refuses the next story branch or worktree while a merge commit of the
+integration branch has no passing, clean `light-check` record on it or after it: `checks: batch merge <sha 12>
+(<subject, 60 chars>) has no light-check record; ...`, then the last line `command-guard: epic <folder> waits for its
+batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused. `node
+.saen/check-gate.mjs batch --epic <folder>` prints the same lines for a repo without the `guard` layer.
+
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
 `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not
 the same text as a command that already ran, and the first that fails stops the push, so a lint or type error does not
@@ -319,4 +345,5 @@ no tokens while all is well: it checks leases, waits, stacks, memory, disk and s
 the session guard prints `watchman: <n> open; newest <id>: rule <rule>, <level>, open <m> min; see node
 .saen/watchman.mjs status`. The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`;
 an incident open 30 minutes and not acknowledged goes to the owner. `node .saen/watchman.mjs hooks --print` prints the
-hook entries a repo's `.claude/settings.json` needs.
+hook entries a repo's `.claude/settings.json` needs. It also reports a main session with work in flight and no change
+for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`.
