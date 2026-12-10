@@ -79,6 +79,8 @@ export const COPIES = Object.freeze([
   'check-records.mjs',
   'opt-in.mjs',
   'run-ledger.mjs',
+  'session-roles.mjs',
+  'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs',
   'stack-doctor.mjs',
