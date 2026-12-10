@@ -62,6 +62,7 @@
  *                     instructions; or one line when a repo with an epic folder has no handoff. Prints nothing for
  *                     any other source.
  *   Any other event, or a payload it cannot read: nothing, exit 0.
+ * PAIR MODE (kit 1.8.3), with session-roles.mjs beside it: its promptLine on a first prompt, startLine on a start.
  *
  * THE WATCHMAN LINES (kit 1.8.0, story 106.18; R20, R23). On every UserPromptSubmit, from the state folder (`.saen-kit`
  * in the home folder of the user record, or SAEN_STATE_DIR when it is a full path):
@@ -184,7 +185,9 @@ const PLACEHOLDERS = ['[branch]', '[N]', '[the next action, in order]', '[full i
 
 const SAEN = fileURLToPath(new URL('.', import.meta.url))
 const ROOT = resolve(SAEN, '..')
-let SLOT = null // session-handoff.mjs, once main loaded it (THE HANDOFF SLOT)
+let SLOT = null // session-handoff.mjs, once loaded (THE HANDOFF SLOT)
+let PAIR = null // session-roles.mjs (PAIR MODE)
+let FIRST = null
 
 // ── reading files: lstat first, plain files only, capped ──
 
@@ -374,12 +377,13 @@ function changedSince(since, here = null) {
 async function promptSubmit(payload) {
   const said = reminder(payload)
   const lines = await watchmanLines()
-  const out = [said.out, ...lines].filter(Boolean).join('\n')
+  const out = [FIRST, said.out, ...lines].filter(Boolean).join('\n')
   return out === '' ? { code: 0 } : { code: 0, out }
 }
 
 function reminder(payload) {
   const count = bumpTurn(payload.session_id)
+  if (count === 1) FIRST = PAIR?.promptLine(ROOT, payload) ?? null
   if (count === null || count % EVERY_TURNS !== 0) return { code: 0 }
   const handoff = findHandoff()
   if (handoff.problem) {
@@ -686,6 +690,12 @@ async function statusPing(payload) {
 }
 
 function sessionStart(payload) {
+  const said = handoffStart(payload)
+  const role = /^(clear|compact)$/.test(payload.source) ? PAIR?.startLine(ROOT, payload) : null
+  return role ? { code: 0, out: [role, said.out].filter(Boolean).join('\n') } : said
+}
+
+function handoffStart(payload) {
   if (payload.source !== 'clear' && payload.source !== 'compact') return { code: 0 }
   const handoff = findHandoff()
   if (handoff.problem) {
@@ -704,8 +714,7 @@ function sessionStart(payload) {
   }
   let text = printable(lines.join('\n'), true)
   if (text.length > MAX_OUT) text = `${text.slice(0, MAX_OUT)}\n(cut here: read the handoff itself)`
-  // The handoff's words enter the next session's context: mark them as data, between lines with a token of this run
-  // that the file cannot know, so a line in it cannot end the marked text early (L10).
+  // The handoff's words are marked as data, between lines with a token of this run the file cannot know (L10).
   const token = randomBytes(8).toString('hex')
   const rel = printable(handoff.rel)
   return {
@@ -833,8 +842,10 @@ function readPayload() {
 const EVENTS = { UserPromptSubmit: promptSubmit, Stop: stop, SessionStart: sessionStart }
 
 async function main(args) {
-  const slot = plainFile(join(SAEN, 'session-handoff.mjs')) !== null
-  if (slot) SLOT = await import('./session-handoff.mjs').catch(() => null)
+  const load = (name) =>
+    (plainFile(join(SAEN, name)) === null ? null : import(new URL(name, import.meta.url)).catch(() => null))
+  SLOT = await load('session-handoff.mjs')
+  PAIR = await load('session-roles.mjs')
   if (args.length === 1 && args[0] === 'status') return status()
   if (args.length > 0) return { code: 2, err: 'usage: node .saen/session-guard.mjs [status]  (no argument: the hook, reading its JSON on stdin)' }
   const payload = await readPayload()

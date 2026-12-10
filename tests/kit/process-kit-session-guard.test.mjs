@@ -17,6 +17,7 @@ import { cleanup, makeRepo, put, scratch, sync } from '../fixtures/cli/helpers.m
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const SOURCE = join(KIT, 'guard', '.saen', 'session-guard.mjs')
 const SLOT_SOURCE = join(KIT, 'guard', '.saen', 'session-handoff.mjs') // kit 1.8.2 (story 108.6)
+const ROLES_SOURCE = join(KIT, 'core', '.saen', 'session-roles.mjs') // kit 1.8.3 (story 109.1)
 const TEMPLATE = join(KIT, 'core', 'docs', 'epics', '_handoff-template.md')
 const HOLD = 'Refresh the handoff with /sl-sync-it before ending this turn'
 const HANDOFF = 'docs/epics/01-one/HANDOFF.md'
@@ -76,12 +77,13 @@ function age(path, minutes) {
  * A repo with the kit's core and guard layers synced in, the guard beside them, committed, a handoff in place and
  * its own state folder for the kit's run records. Every file is dated 3 hours ago, the handoff `handoffAge` minutes.
  */
-function guardRepo({ handoff = handoffText(), handoffAge = 1, pointer = true } = {}) {
-  const repo = makeRepo(['core', 'guard'])
+function guardRepo({ handoff = handoffText(), handoffAge = 1, pointer = true, patch } = {}) {
+  const repo = makeRepo(['core', 'guard'], patch)
   const synced = sync(repo, [], KIT)
   if (synced.code !== 0) throw new Error(synced.text)
   copyFileSync(SOURCE, join(repo, '.saen', 'session-guard.mjs')) // kit.json gets its line at the batch 2 merge
   if (existsSync(SLOT_SOURCE)) copyFileSync(SLOT_SOURCE, join(repo, '.saen', 'session-handoff.mjs')) // and this one at 108's
+  if (existsSync(ROLES_SOURCE)) copyFileSync(ROLES_SOURCE, join(repo, '.saen', 'session-roles.mjs')) // and this at 109's
   put(repo, 'src/a.ts', 'export {}\n')
   put(repo, 'docs/epics/01-one/STATUS.md', '# Status\n')
   if (pointer) put(repo, 'docs/epics/SESSION-ACTIVE.md', `# Active Session\nEpic: 01 | Dir: docs/epics/01-one/\nHandoff: ${HANDOFF}\n`)
@@ -1095,5 +1097,87 @@ describe('session guard: a stale handoff is held once per session per state (R17
     const second = await at()
     expect(second.status).toBe(0)
     expect(second.stderr).toBe('session-guard: docs/epics/11-x/HANDOFF.md is still stale; held once for this state, so this stop goes through.\n')
+  })
+})
+
+describe('session guard: pair mode (story 109.1 DW-9)', () => {
+  const ID = '0f0e0d0c-0b0a-4909-8807-060504030201'
+  const OTHER = '12345678-90ab-4cde-8f01-23456789abcd'
+  const ID_LINE = `session-guard: pair mode: this session's id is ${ID}; claim a role: node .saen/sessions.mjs claim ` +
+    `lead|worker --session ${ID} [--epic <folder>]`
+  const pairRepo = (roles = []) => {
+    const t = guardRepo({ handoffAge: 3, patch: (c) => { c.sessions = { mode: 'pair' } } })
+    if (roles.length > 0) appendFileSync(join(t.repo, 'docs/epics/SESSION-ACTIVE.md'), `${roles.join('\n')}\n`)
+    return t
+  }
+  const LEAD = `Lead: ${ID} | Since: 2026-12-10T06:00:00Z`
+  const WORKER = `Worker: ${ID} | Since: 2026-12-10T06:00:00Z | Epic: 01-one`
+  const startAs = (t, source, extra = {}) => guard(t, { hook_event_name: 'SessionStart', session_id: ID, cwd: t.repo, source, ...extra })
+
+  it('a session with no role gets its id and the claim command on its first prompt only', async () => {
+    const t = pairRepo()
+    const first = await prompt(t, { session_id: ID })
+    expect(first).toMatchObject({ status: 0, stdout: `${ID_LINE}\n`, stderr: '' })
+    const second = await prompt(t, { session_id: ID })
+    expect(second.stdout).toBe('')
+  })
+
+  it('a subagent\'s transcript_path names its main session', async () => {
+    const t = pairRepo()
+    const r = await prompt(t, { session_id: ID, transcript_path: `/nowhere/p/${ID}/subagents/agent-a1.jsonl` })
+    expect(r.stdout).toBe(`${ID_LINE}\n`)
+    const differ = await prompt(pairRepo(), { session_id: OTHER, transcript_path: `/nowhere/p/${ID}.jsonl` })
+    expect(differ.stdout).toBe('')
+  })
+
+  it('a session that holds a role, or one with no usable id, gets no line', async () => {
+    for (const roles of [[LEAD], [WORKER]]) {
+      expect((await prompt(pairRepo(roles), { session_id: ID })).stdout).toBe('')
+    }
+    expect((await prompt(pairRepo(), { session_id: 's1' })).stdout).toBe('')
+  })
+
+  it('a former lead, or a file in error, holds no role: the id line', async () => {
+    expect((await prompt(pairRepo([`Former lead: ${ID} | Until: 2026-12-10T06:00:00Z`]), { session_id: ID })).stdout).toBe(`${ID_LINE}\n`)
+    expect((await prompt(pairRepo([LEAD, LEAD]), { session_id: ID })).stdout).toBe(`${ID_LINE}\n`)
+  })
+
+  it('M1: the id line names only the role that is free; with both held, the lead with --replace', async () => {
+    const lead = LEAD.replace(ID, OTHER)
+    const worker = WORKER.replace(ID, '99999999-90ab-4cde-8f01-23456789abcd')
+    const claim = async (...roles) => (await prompt(pairRepo(roles), { session_id: ID })).stdout.trimEnd().split('sessions.mjs claim ')[1]
+    expect(await claim(lead)).toBe(`worker --session ${ID} --epic <folder>`)
+    expect(await claim(worker)).toBe(`lead --session ${ID}`)
+    expect(await claim(lead, worker)).toBe(`lead --session ${ID} --replace`)
+  })
+
+  it('single mode: no new line, on a prompt or a start', async () => {
+    const t = guardRepo({ handoffAge: 3 })
+    appendFileSync(join(t.repo, 'docs/epics/SESSION-ACTIVE.md'), `${LEAD}\n`)
+    expect((await prompt(t, { session_id: ID })).stdout).toBe('')
+    const r = await startAs(t, 'clear')
+    expect(r.stdout.split('\n')[0]).toMatch(/^session-guard: the handoff is /)
+  })
+
+  it('pair only in the work tree is single mode', async () => {
+    const t = guardRepo({ handoffAge: 3 })
+    writeFileSync(join(t.repo, '.saen/process.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(t.repo, '.saen/process.json'), 'utf8')), sessions: { mode: 'pair' } }))
+    expect((await prompt(t, { session_id: ID })).stdout).toBe('')
+  })
+
+  for (const [source, roles, role] of [['clear', [LEAD], 'lead'], ['compact', [WORKER], 'worker']]) {
+    it(`after ${source}, the ${role} is named before the handoff text`, async () => {
+      const r = await startAs(pairRepo(roles), source)
+      const lines = r.stdout.split('\n')
+      expect(r.status).toBe(0)
+      expect(lines[0]).toBe(`session-guard: this session is the ${role} (docs/workflow/sessions.md)`)
+      expect(lines[1]).toMatch(/^session-guard: the handoff is docs\/epics\/01-one\/HANDOFF.md/)
+      expect(lines[2]).toBe(begin(tokenOf(r.stdout)))
+    })
+  }
+
+  it('a start with no role (a clear can start a new id) gets the id line; startup and resume get nothing', async () => {
+    expect((await startAs(pairRepo(), 'clear')).stdout.split('\n')[0]).toBe(ID_LINE)
+    for (const source of ['startup', 'resume']) expect((await startAs(pairRepo([LEAD]), source)).stdout).toBe('')
   })
 })
