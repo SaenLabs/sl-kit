@@ -29,6 +29,14 @@ How you work:
 - Record under the Done When the new test files, the result of your one run of them, your build start and end times
   (UTC, from `date -u`), and the output of `node .saen/affected-tests.mjs --base <integration branch>`, so the end
   run knows what to run.
+- Make that one run a record: commit your code and tests first and keep the work tree clean, then run
+  `node .saen/broker.mjs run --record own-tests --story <id> --class builder --what <story>-tests -- <command>`, with
+  each test file you added or changed named in the command. `node .saen/story-ready.mjs` refuses READY without that
+  `own-tests` record, passing, clean and covering your last commit (`docs/workflow/build.md`, worker rules).
+- A story whose header has `**Live service**: <name>` (not `none`) needs one real call to it before READY:
+  `node .saen/broker.mjs run --record live-call --story <id> -- <command>`.
+- Never change a contract value, a fixed name, a check's input, a test's expected value or a Done When line to make a
+  check pass. Stop and report it; the lead rules.
 - You cannot start agents: you have no `Agent` tool. Do the work yourself.
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.

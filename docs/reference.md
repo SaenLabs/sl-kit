@@ -536,8 +536,9 @@ list (one that vendors the kit with its own tool) has no exempt epic: once `appr
 epic is gated, the ones in flight too. Such a repo syncs once with `saenlabs-kit sync`, or writes `approvalsExempt` into
 its kit lock, before it sets the date; `check` reports a name added to the list after the first commit that held it.
 `approvals.storyBranch` is the branch pattern of a story (`story/{story}-*` when missing); a branch whose name holds a
-story id with a `STORY-<id>-*` file is a story's too, wherever the id is (`feat/login-12.1`, `12.1/impl`), except
-`fix/`, `hotfix/`, `review/` and `release/` branches.
+story id with a `STORY-<id>-*` file is a story's too, under the rules of "Story ids and branch names" below
+(`feat/login-12.1`, `12.1/impl`), except `fix/`, `hotfix/`, `review/` and `release/` branches and the other names that
+paragraph lists.
 
 **Gate points.** With the gate on and the epic not approved, `command-guard.mjs` refuses creating a story branch or
 worktree (`git worktree add`, `git branch <name>`, `git switch -c`, `git checkout -b`). On a story branch, in a story
@@ -641,6 +642,160 @@ repo has `.saen/session-guard.mjs`:
 
 The guard never traps a session: anything it cannot read is a plain exit 0. It was tested with scripted hook input,
 not yet in a live Claude Code session.
+
+### Check records and the gates
+
+Kit 1.8.2. The check order of `docs/WORKFLOW.md` was text: a builder could skip its own run, a batch could go unchecked,
+and a PR could open with the fail-before run missing or a full run that cut files. Now each step leaves a record, and a
+script refuses the next step without it. A record shows that a command ran on a commit and how it ended, not that it
+tested anything, and an agent with your rights can write the file itself: name every test file in the command, and read
+the diff. Records guard against mistakes, as the approvals gate does; branch protection and your own merge stay the
+boundary.
+
+| Record | Made by | Refused without it by | Setting |
+|---|---|---|---|
+| `own-tests` | `node .saen/broker.mjs run --record own-tests --story <id> -- <test command>` | `story-ready.mjs`, at READY | `checks.ready` |
+| `live-call` | `node .saen/broker.mjs run --record live-call --story <id> -- <command>` | `story-ready.mjs`, for a story with `**Live service**: <name>` | `checks.ready` |
+| `light-check` | `node .saen/broker.mjs run --record light-check --epic <folder> -- <check command>` | the command guard, at the next story branch or worktree; `check-gate.mjs batch` | `checks.batch` |
+| `fail-before` | `node .saen/broker.mjs run --record fail-before --epic <folder> -- <command>` | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
+| `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
+
+**The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
+the top-level `layers` holds `guard` and `false` otherwise, and `node .saen/opt-in.mjs show` prints `checks: ready on,
+batch on, pr on (default: guard layer)`. A repo without the `guard` layer that sets one to `true` gets the gate of its
+script (`story-ready.mjs`, `check-gate.mjs`); the command guard is the `guard` layer's. Every reader reads HEAD's
+committed `.saen/process.json`. `checks.testFiles` (up to 50 path patterns, none when missing) names files that count as
+test or check files beside the kit's rule: `*.test.<ext>`, `*.spec.<ext>`, `test_*.py`, `*_test.py`. A bad value is
+settings in error, exit 3.
+
+**The record store.** `broker.mjs run --record <kind>` runs its command as usual and, after it ends, adds one line to
+`<state folder>/check-records/<repo id>.jsonl` (the kit's state folder; the folder 0700, the file 0600). The line holds
+the kind, the story or the epic, the commit the command started on, `clean` (no change in the work tree at the start or
+the end, and HEAD did not move), the exit code, the signal, the seconds, the lease, the `--what` label, a hash of the
+arguments (never the arguments) and each argument that names a regular file in the repo (at most 2000), with the hash of
+its bytes. `own-tests` and `live-call` need `--story <epic>.<n>`; the other kinds need `--epic <folder>`; without it the
+command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` and inside a lease. When it cannot be
+written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit code. At 16 MiB
+the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped when read. `node
+.saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
+<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`.
+
+**READY** (`checks.ready`). `node .saen/story-ready.mjs --story <story file> --base <ref>` also needs, for the story's
+tip: an `own-tests` record of the story, exit 0 and clean, on that commit or on an ancestor with only
+`docs/epics/<folder>/` changed since, holding each test file the story added or changed since the merge base; a
+`live-call` record of exit 0 when the story's header has `**Live service**: <name>` (a story with `none` or no such line
+asks for none); and, for each `DW-n` item, the requirement text of the copy at `--base` (the item's first line and its
+indented lines up to the first `- →` line, without the box, whitespace made one space). Its lines: `story-ready: no
+own-tests record covering <sha 12> (node .saen/broker.mjs run --record own-tests --story <id> -- <the test command>)`,
+`story-ready: test file not in the own-tests run: <path>`, `story-ready: no live-call record: <name>`, `story-ready:
+Done When changed: DW-n`, `... removed: DW-n`, `... added: DW-n`, `story-ready: Done When id twice: DW-n` and
+`story-ready: check records cannot be read: <why>`. A story file that is missing at `--base`, or a `--base` that is no
+commit, is one finding, never a pass.
+
+**The batch** (`checks.batch`). At the next story branch or worktree of an epic, every merge commit on the integration
+branch's first-parent history since the default branch must be an ancestor of, or equal to, a passing, clean
+`light-check` record of the epic. Otherwise the command guard refuses with `checks: batch merge <sha 12> (<subject, 60
+chars>) has no light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic
+<folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
+SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
+
+**The PR** (`checks.pr`). For the epic branch at head H the PR needs: a `fail-before` record of the epic on exactly the
+merge base of H and the default ref, holding every test file added since with the hash it has at H, and with a non-zero
+exit; and the repo's newest full run, on H or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
+changed since, with result `passed`, or result `cut` and every cut file cleared by a `cut-rerun` record. Otherwise the
+lines are `checks: no fail-before record for <sha 12>`, `checks: fail-before run passed on the base: every new test
+passed there`, `checks: fail-before run misses <path>`, `checks: no full run covering <sha 12> (node
+.saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>` and `checks: cut file not cleared: <path>`;
+`gh pr create` on the epic branch is refused with them, and `release-report.mjs check` prints them before its own lines.
+`SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
+cannot be logged is refused.
+
+`node .saen/check-gate.mjs batch|pr --epic <folder>` prints the same lines and exits 0 or 1, in a repo without the
+`guard` layer too; 2 for a bad folder name and 3 for settings in error. **The records folder.** While any `checks.*` is
+on, the command guard refuses a write into `<state folder>/check-records/` (a redirection, `tee`, `cp`, `sed -i` and the
+other write targets its logs scan reads; the Write, Edit, MultiEdit and NotebookEdit tools): `command-guard: the check
+records are written by the broker only`. Reading passes.
+
+**The full run's time and the cut list.** `fullCheck.timeScale` is `"load"` (default) or `"fixed"`, and
+`fullCheck.maxScale` is a number from 1 to 4 with at most one decimal (3 when missing). With `"load"`, `full-check.mjs`
+reads the load and the lease grant once and scales the time limit by them, at most `maxScale` and at most 720 minutes:
+`scale` = max(1, load per CPU ÷ `workers.maxLoad`) × max(1, CPUs asked ÷ CPUs granted). The check command gets
+`SAEN_TIME_SCALE`, `SAEN_DEADLINE`, `SAEN_LOADED=1` when the scale is over 1.2, and `SAEN_CUT_FILE`, a file in the run
+folder where a runner writes one line (a relative path, or `group:<name>`) for each file or group the time limit cut. A
+run that exits 0 with cut lines has result `cut`, never `passed`; `node .saen/full-check.mjs cut [--run ID]` prints each
+line, then `cut: <m> files on <commit 12>`, and exits 1 with any. A repo's own planner or time file saves no times from
+a loaded or cut run. `docs/workflow/finish-and-release.md`, "Final gate", has the rest.
+
+### Usage and the token hook
+
+`node .saen/usage.mjs <epic folder> [--json]` reads the epic's `_evidence/agent-runs.jsonl` and the record store and
+prints three tables: "By stage" (the rows plan, build, batch check, final, review, fix, release, other, lead and total,
+with the agents, minutes, first start, last end, output tokens, new input (input plus cache write), cache read and
+models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has no token split: its tokens go to a note
+under the first table. With no token log it prints `usage: no token log for <folder> (turn the hook on: node
+.saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5 MiB. The
+release report carries the same tables under `## Usage by stage`.
+
+The log is written by the token hook: two entries in the repo's committed `.claude/settings.json` (`node
+.saen/watchman.mjs hooks --print` prints them with the guard layer's others; `release-report.mjs check` also accepts
+`.claude/settings.local.json` or `~/.claude/settings.json`). Add them to `hooks`, keeping what is there; the hook does
+nothing until they are there:
+
+```json
+"SubagentStop": [{ "hooks": [{ "type": "command", "timeout": 30,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-runs.mjs\" || exit 0; exec node \"$d/.saen/agent-runs.mjs\"" }] }],
+"SessionEnd": [{ "hooks": [{ "type": "command", "timeout": 30,
+  "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-runs.mjs\" || exit 0; exec node \"$d/.saen/agent-runs.mjs\"" }] }]
+```
+
+Each line holds the agent's real totals (output, input, cache read and cache write tokens, never a context size), its
+model, its minutes, `start` and `end` (the first and last time of its transcript) and its stage. The stage comes from
+the kit agent's type (`sl-builder` build, `sl-reviewer` final-review, `sl-walker` walk, `sl-merger` merge) or from a
+`Stage: <stage>` line of the agent's first message, with the stage one of `research`, `stories`, `plan`,
+`design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`,
+`fix`, `fix-review` or `release`; any other word is no stage.
+
+### Idle sessions, handoffs, repo drift and the exemption list
+
+**Idle sessions.** With `watchman.enabled`, the watchman reports a main session (not a subagent's) of a known repo,
+written to in the last 24 hours, that has work in flight and no change for `watchman.sessionIdleMinutes` minutes (5 to
+240; 20 when missing). Work in flight is a last assistant line with a tool call and no result, a live or waiting broker
+lease in the session's worktree, or an open run-ledger entry. No change means the transcript, the files `git status`
+lists in the worktree and the leases' progress files are all older than the limit. The finding is rule `session-idle`,
+level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.
+
+**The handoff slot.** The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or
+`docs/releases/<slug>/HANDOFF.md`. The session guard judges "stale" against the session's own worktree and branch, not
+only the main checkout. When the handoff names other work than the session's branch, it prints `session-guard: the
+handoff names <folder>/, but this session works on <branch>; point docs/epics/SESSION-ACTIVE.md at this work's handoff`
+with the 5th-prompt reminder and holds the Stop once for that line.
+
+**Repo drift.** `saenlabs-kit check` reads `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/CLAUDE.md` and
+`.github/copilot-instructions.md` (each a regular file of at most 1 MiB, not a link) and prints a problem line, and
+exits 1, for each line that contradicts a kit rule it knows: `drift: <path>:<line>: <rule id>: contradicts the kit (<kit
+file, section>): <text>`, with the rule id `builder-suite` (builders run the full suite), `builder-none` (builders run
+no tests), `batch-full` (every check at each batch merge), `approval-per-step` (an owner approval for each story) or
+`ai-trailer` (an AI trailer in commits). The id `attribution` is the committed `.claude/settings.json` without
+`"attribution": false`. A line that agrees with the kit ("never run the whole suite") is not flagged. An owner who
+accepts a line lists `"<path>:<rule id>"` in `drift.allow` (up to 100 entries), and the check prints `note: drift
+allowed: <path>:<rule id>` instead.
+
+**The exemption list** (kit 1.8.2; "The approvals gate" above). `saenlabs-kit exempt <folder>` is the owner's one way to
+change `approvalsExempt`: it adds an existing folder of `docs/epics/` to the kit lock's list and to the record the gate
+keeps for this computer (`<state folder>/approvals/<repo id>.json`, written the first time the gate reads a list), and
+writes who (git `user.name`) and when in the lock's `approvalsExemptLog`; `check` accepts a name that log holds and
+prints each log entry as a note. A name the default ref's list holds that the record of this computer does not is not
+exempt: `approvals: <folder> is in approvalsExempt but not in the list first seen on this computer; the owner adds it
+with saenlabs-kit exempt`. The plain `.saen/process-kit-check.mjs` reports a name added to the list after the first
+commit that held it, as the CLI's `check` does, and a shallow clone prints `approvalsExempt: not checked (shallow
+history)` as a problem. `node .saen/opt-in.mjs show` prints what the gate would say: `approvals: on (the kit lock's
+list)` when the lock holds a list, whatever `approvals.since` says.
+
+**Story ids and branch names** (kit 1.8.2). Story ids are compared as numbers after lower-casing: `013.1`, `13.01` and
+`feat/x-13.2A` find 13.1, 13.1 and 13.2a. Full-width digits and look-alike dots are not ids. A branch off the
+`approvals.storyBranch` pattern is a story's only where an id stands at the start of a path part or after a story word
+(`feat/12.1-x`, `12.1/impl`, `story-12.1`), and a branch that starts `chore/`, `deps/`, `docs/`, `dependabot/`, `fix-`
+or `release-` is never one: `chore/bump-node-13.1` and `deps/react-13.1` pass, and `feat/login-13.1` is gated.
 
 ## Switches
 

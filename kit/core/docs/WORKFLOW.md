@@ -77,15 +77,16 @@ The model names in the kit are tiers. Use the closest model you have:
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
-  the whole suite, never zero) and a compile check of the files they changed, and record their build start and end
-  times in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the
-  sync check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run
-  the files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run
-  of the epic's new test files against the base commit (only the tests checked out), and one full run, from a clean
-  build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or per
-  batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
-  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
-  guard or hook changes. What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+  the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times
+  in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the sync
+  check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run the
+  files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run of the
+  epic's new test files against the base commit (only the tests checked out), and one full run, from a clean build, on
+  the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or per batch); the
+  fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later
+  re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook
+  changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still guards
+  quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.
@@ -108,8 +109,7 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").
 - Build: **Sonnet**; **Opus** for a risky story.
 - The design attack: **Fable** ("The model follows the risk").
-- Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a
-  script.
+- Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
 - At the PR (§ 3): the fail-before run and the full run as scripts; the walk on **Sonnet**; the security review on
   **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a
   security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,

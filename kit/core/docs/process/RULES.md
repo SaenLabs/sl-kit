@@ -174,3 +174,7 @@ step.
 9. **Not run is not passed.** A check that was cancelled, skipped or never started has not passed. Read each expected
    check's result; never read "nothing failed" as "everything passed". Where `optIn.checksRan` is on,
    `node .saen/checks-ran.mjs` fails a PR unless every check in `ci.expectedChecks` ran on its head commit and passed.
+10. **A check is never changed to pass it.** A builder never changes a contract value, a fixed name, a check's input,
+    a test's expected value or a Done When line to make a check pass: it stops and reports (`docs/workflow/build.md`,
+    worker rules). Each step of the check order leaves a record that a script reads before the next step
+    (`docs/WORKFLOW.md`, "Check order").

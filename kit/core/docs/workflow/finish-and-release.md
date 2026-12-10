@@ -40,6 +40,50 @@ before the one PR:
   per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
+**Each final-gate step leaves a record, and a script refuses the PR without it.** Where `checks.pr` is on (the default
+where the repo takes the `guard` layer; `docs/workflow/settings.md`), the command guard refuses `gh pr create` on the
+epic branch, `node .saen/release-report.mjs check` fails, and `node .saen/check-gate.mjs pr --epic <folder>` prints the
+same lines (for a repo without the `guard` layer), until:
+
+- the fail-before run is a record: start it as `node .saen/broker.mjs run --record fail-before --epic <epic folder>
+  --class final --what <label> -- <command>` in the detached base worktree, with each new test file named in the
+  command. The record is on the base commit (the merge base of the branch and the default branch), holds every test
+  file the epic added with the hash it has on the branch, and has a non-zero exit: `checks: no fail-before record for
+  <sha 12>`, `checks: fail-before run passed on the base: every new test passed there`, `checks: fail-before run
+  misses <path>`;
+- a full run covers the final commit: `node .saen/full-check.mjs start` is its record. The repo's newest full run is
+  result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
+  changed since: `checks: no full run covering <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on
+  <sha 12> is <result>`;
+- every cut file is cleared (below): `checks: cut file not cleared: <path>`.
+
+These lines print before `release-report.mjs`'s own. `SAEN_GUARD_OVERRIDE=<reason>` passes them and is logged, as for
+the approvals gate. A record is the proof that a command ran on a commit and how it ended, not that it tested anything:
+name every test file in the command. Records are a guard against mistakes, not a security boundary.
+
+**The full run's time follows the machine.** With `fullCheck.timeScale` `"load"` (the default; `"fixed"` keeps the
+1.8.1 limit), `full-check.mjs` reads the load and the lease grant once, when the lease is granted, and sets
+`scale` = max(1, load per CPU ÷ `workers.maxLoad`) × max(1, CPUs asked ÷ CPUs granted), at most `fullCheck.maxScale` (3
+when missing), to two decimals. The time limit is `min(720, ceil(fullCheck.timeoutMinutes × scale))` minutes, and
+`started` records `scale`, `limitMinutes`, `load` and `grantCpus`. The command's environment holds
+`SAEN_TIME_SCALE=<scale>`, `SAEN_DEADLINE=<epoch ms>`, `SAEN_LOADED=1` when the scale is over 1.2, and
+`SAEN_CUT_FILE`, an empty file in the run folder.
+
+**A time limit cuts files, and a cut file is never a pass.** A runner that did not finish a file or a group because of
+the time limit writes one line for it to the file named by `SAEN_CUT_FILE`: a relative path, or `group:<name>`
+(`parallel-suite.mjs` does this for each group it did not run). A run that exits 0 with lines in that file has result
+`cut`, not `passed`: `wait` and `status` exit 1 and print `cut: <m> files (node .saen/full-check.mjs cut --run <id>)`,
+and `node .saen/full-check.mjs cut [--run ID]` prints each line, then `cut: <m> files on <commit 12>`. Before the PR,
+every cut file is cleared by a `cut-rerun` record: run it as `node .saen/broker.mjs run --record cut-rerun --epic <epic
+folder> --class final --what <label> -- <command>`, with the cut file named in the command (for a `group:<name>` line,
+`--what <name>`), on a commit that covers the run's. A cut file that is bad (over 1 MiB or 10,000 lines, or a line
+that is no safe path) makes the result `incomplete`.
+
+**A repo's own planner follows the same signals.** A repo's own planner or time file (a `--save-times` option, a check
+map) must not save times from a loaded or cut run: no times are saved when `SAEN_LOADED=1` or the cut file holds a
+line, and the map data is written for the files that did finish. The kit sets the variables and states the rule; the
+repo's own script applies it.
+
 **What still guards quality** when builders run only their own tests:
 
 1. Every Done When item still has a test, written by the builder; a builder runs its own new or changed test and
@@ -233,6 +277,10 @@ where the tokens went, per stage and model, the main session included; how often
 minutes; the open known failures and the floor's exceptions; and proposed changes. The coordinator adds its own
 proposals. The owner approves or refuses each row. Each approved row becomes a story in the next epic: in the kit's
 repo when it changes a kit file, else in this repo.
+
+The report's `## Usage by stage` section holds, for each epic, the tables `node .saen/usage.mjs <epic folder>` prints
+(`--json` prints the same figures as one object): the real time and tokens (output, new input, cache read) by stage and
+by story, and the epic's check runs. The retro's `## Cost` table is filled from them. They need the token hook below.
 
 Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node
 .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when
