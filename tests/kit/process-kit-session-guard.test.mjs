@@ -523,7 +523,12 @@ describe('session guard: the settings text (story 102.7)', () => {
 
   it('DW-4: each README session-guard command equals the header GUARD text byte for byte, and one changed character fails', () => {
     const commandsOf = (text) => {
-      const section = text.slice(text.indexOf('### The session guard'), text.indexOf('\n## ', text.indexOf('### The session guard')))
+      // the section ends at the next heading of level 2 or 3: since 1.8.2 other `###` sections (the token hook's
+      // agent-runs.mjs entries) follow it under the same `##`
+      const start = text.indexOf('### The session guard')
+      const next = /\n#{2,3} /g
+      next.lastIndex = start + 1
+      const section = text.slice(start, next.exec(text)?.index ?? text.length)
       return [...section.matchAll(/"command": ("(?:[^"\\]|\\.)*")/g)].map((m) => m[1])
     }
     const readme = readFileSync(README, 'utf8')
