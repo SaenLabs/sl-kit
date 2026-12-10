@@ -25,7 +25,8 @@ const L = `Lead: ${LEAD} | Since: ${TIME}`
 const F = `Former lead: ${FORMER} | Until: ${TIME}`
 const W = `Worker: ${WORKER} | Since: ${TIME} | Epic: 12-demo`
 const ROLES = `${L}\n${F}\n${W}\n`
-const PAIR_FILES = ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions'].map((n) => `.saen/${n}.mjs`)
+const PAIR_FILES = ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions', 'ask-guard']
+  .map((n) => `.saen/${n}.mjs`)
 
 const IS_LEAD = 'this session is the lead'
 const NO_ROLE = 'this session has no role'
@@ -35,6 +36,9 @@ const tree = (who) =>
   `command-guard: in pair mode story branches and worktrees are made in the worker session; ${who}.\n`
 const heavy = (who) => `command-guard: in pair mode heavy runs go in the worker session; ${who}.\n`
 const OPENED = 'command-guard: in pair mode sessions are opened by the owner.\n'
+/** The line of a refused sessions.mjs command, with the reason. */
+const claim = (why) => `command-guard: in pair mode this role command is refused: ${why}.\n`
+const PLAIN = claim('write it alone, with literal words: node .saen/sessions.mjs <command>')
 const FILE = `command-guard: in pair mode ${ACTIVE} is written by node .saen/sessions.mjs only\n`
 const UNREADABLE = 'command-guard: this command holds something the guard cannot read with certainty. ' +
   'Write it more simply, or split it.\n'
@@ -111,8 +115,10 @@ function lab({ settings = { sessions: { mode: 'pair' } }, roles = ROLES, lock, w
   return { base, root, epic, story }
 }
 
-/** Runs a guard of the project root `top` (the repo by default) for session `session`. */
-function hook(repo, script, tool, input, { session = LEAD, top = repo.root, cwd = top, env = {}, extra = {} } = {}) {
+/** Where a session is opened: the worker in the epic's worktree, any other in the main one. */
+const topOf = (repo, session) => (session === WORKER && existsSync(repo.epic) ? repo.epic : repo.root)
+/** Runs a guard of the project root `top` for session `session`. */
+function hook(repo, script, tool, input, { session = LEAD, top = topOf(repo, session), cwd = top, env = {}, extra = {} } = {}) {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [join(top, '.saen', script)], {
       cwd: existsSync(cwd) ? cwd : top, stdio: ['pipe', 'pipe', 'pipe'],
@@ -299,7 +305,7 @@ describe('DW-5: heavy runs and sessions', () => {
 
 describe('DW-6: SESSION-ACTIVE.md is written by sessions.mjs only', () => {
   const both = async (commands, want, o = {}) => {
-    await all(bash, pair, commands, want, { session: WORKER, ...o })
+    await all(bash, pair, commands, want, { session: WORKER, top: pair.root, ...o })
   }
   it('refuses a Bash write, a removal and a link, in every session', async () => {
     symlinkSync(join(pair.root, ACTIVE), join(pair.base, 'link.md'))
@@ -351,8 +357,9 @@ describe('DW-7: the override', () => {
     for (const c of [MAKE, 'node .saen/broker.mjs run -- x', 'claude -p x']) await all(bash, repo, [c], PASS, { env })
     await all(bash, repo, ['SAEN_GUARD_OVERRIDE="my reason" node .saen/rerun.mjs'], PASS)
     expect(logged(repo)).toEqual(['pair agent', 'pair worktree', 'pair heavy run', 'pair session', 'pair heavy run'])
-    const claim = `node .saen/sessions.mjs claim lead --session ${NONE}`
-    await all(bash, repo, [`echo x > ${ACTIVE}`, 'git clean -fd', claim,
+    const own = `node .saen/sessions.mjs claim lead --session ${NONE}`
+    await all(bash, repo, [own], [2, claim(`--session must be this session's own id, ${LEAD}`)], { env })
+    await all(bash, repo, [`echo x > ${ACTIVE}`, 'git clean -fd',
       `SAEN_GUARD_OVERRIDE="my reason" cp x ${ACTIVE}`], [2, FILE], { env })
     expect(logged(repo)).toHaveLength(5)
     const unlogged = { env: { ...env, SAEN_STATE_DIR: join(repo.root, 'src', 'a.js') } }
@@ -391,7 +398,7 @@ describe('DW-8: single mode, missing files and a mode that cannot be read', () =
     expect(counts[0]).toEqual(counts[1])
   }, 60_000)
   it('a pair file that is missing: refused when the lock lists it, else 1.8.2', async () => {
-    for (const name of ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions'].map((n) => `${n}.mjs`)) {
+    for (const name of PAIR_FILES.map((path) => path.slice('.saen/'.length))) {
       const listed = lab({ without: [name], lock: [`.saen/${name}`], trees: false })
       await all(start, listed, [BUILD], [2, INTERNAL.agent], { session: WORKER })
       await all(bash, listed, [MAKE, 'node .saen/broker.mjs run -- x'], [2, INTERNAL.command], { session: WORKER })
@@ -421,59 +428,77 @@ describe('DW-8: single mode, missing files and a mode that cannot be read', () =
 
 describe('DW-9: sizes', () => {
   it('pair-guard.mjs and approvals-guard.mjs fit a new file, and name no product', () => {
-    for (const name of ['pair-guard.mjs', 'approvals-guard.mjs']) {
+    for (const name of ['pair-guard.mjs', 'pair-files.mjs', 'approvals-guard.mjs']) {
       const text = readFileSync(join(GUARD_DIR, name), 'utf8')
       expect(text.split('\n').length - 1).toBeLessThanOrEqual(500)
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40960)
     }
-    const text = readFileSync(join(GUARD_DIR, 'pair-guard.mjs'), 'utf8')
-    expect(text.split('\n').filter((l) => l.length > 120)).toEqual([])
-    expect(text).not.toMatch(PRODUCTS)
+    for (const name of ['pair-guard.mjs', 'pair-files.mjs']) {
+      const text = readFileSync(join(GUARD_DIR, name), 'utf8')
+      expect(text.split('\n').filter((l) => l.length > 120)).toEqual([])
+      expect(text).not.toMatch(PRODUCTS)
+    }
   })
 })
 
-describe('DW-10: who may claim a role', () => {
+describe('DW-10: who may claim a role, and the reason a refusal gives', () => {
   const run = (rest) => `node .saen/sessions.mjs ${rest}`
   const claimLead = (who, more = '') => run(`claim lead --session ${who}${more}`)
   const claimWorker = (who, more = '') => run(`claim worker --session ${who} --epic 12-demo${more}`)
+  const ownId = (who) => claim(`--session must be this session's own id, ${who}`)
+  const NOT_MAIN = claim('the lead is a session opened in the main worktree, and this one was not')
+  const NOT_EPIC = claim("the worker is a session opened in the worktree on the epic's integration branch, and this " +
+    'one was not')
+  const HELD = claim('the worker is aaaaaaaa; it is released first')
+  const NEVER = claim('a lead or a former lead is never the worker')
+  const OPTIONS = claim('claim worker takes --session and --epic only')
   it('while both roles are held', async () => {
-    const inEpic = { session: WORKER, top: pair.epic }
-    await all(bash, pair, [claimLead(NONE, ' --replace'), claimLead(WORKER, ' --replace'), claimWorker(WORKER),
-      claimWorker(WORKER, ' --replace'), run('release lead')], [2, FILE], inEpic)
+    const worker = { session: WORKER }
+    await all(bash, pair, [claimLead(NONE, ' --replace')], [2, ownId(WORKER)], worker)
+    await all(bash, pair, [claimLead(WORKER, ' --replace')], [2, NOT_MAIN], worker)
+    await all(bash, pair, [claimWorker(WORKER)], [2, HELD], worker)
+    await all(bash, pair, [claimWorker(WORKER, ' --replace')], [2, OPTIONS], worker)
+    await all(bash, pair, [run('release lead')], [2, claim('only the lead releases the lead')], worker)
     await all(bash, pair, [run('release worker'), run('show'),
-      run('pointer --epic 12-demo --branch "$B" --handoff x')], PASS, inEpic)
-    await all(bash, pair, [claimWorker(NONE)], [2, FILE], { session: NONE, top: pair.epic })
+      run('pointer --epic 12-demo --branch "$B" --handoff x')], PASS, worker)
+    await all(bash, pair, [claimWorker(NONE)], [2, HELD], { session: NONE, top: pair.epic })
     await all(bash, pair, [run('release worker'), run('release lead'), claimLead(LEAD)], PASS)
-    await all(bash, pair, [run('release worker'), run('release lead')], [2, FILE], { session: NONE })
+    await all(bash, pair, [run('release worker')], [2, claim('only the worker or the lead releases the worker')],
+      { session: NONE })
+    await all(bash, pair, [run('release lead')], [2, claim('only the lead releases the lead')], { session: NONE })
     await all(bash, pair, [claimLead(NONE, ' --replace'), run(`claim lead --replace --session ${NONE}`)], PASS,
       { session: NONE })
     await all(bash, pair, [claimLead(FORMER, ' --replace')], PASS, { session: FORMER })
   }, 60_000)
   it('while no worker is named', async () => {
     const repo = lab({ roles: `${L}\n${F}\n` })
-    await all(bash, repo, [claimWorker(NONE)], PASS, { session: NONE, top: repo.epic })
-    await all(bash, repo, [claimWorker(NONE, ' --replace'), run(`claim worker --session ${NONE}`),
-      run(`claim worker --session ${NONE} --epic 13-other`), `cd ${repo.root} && ${claimLead(NONE, ' --replace')}`],
-      [2, FILE],
-    { session: NONE, top: repo.epic })
+    const inEpic = { session: NONE, top: repo.epic }
+    await all(bash, repo, [claimWorker(NONE)], PASS, inEpic)
+    await all(bash, repo, [claimWorker(NONE, ' --replace'), run(`claim worker --session ${NONE}`)], [2, OPTIONS],
+      inEpic)
+    await all(bash, repo, [run(`claim worker --session ${NONE} --epic 13-other`)], [2, NOT_EPIC], inEpic)
+    await all(bash, repo, [`cd ${repo.root} && ${claimLead(NONE, ' --replace')}`], [2, NOT_MAIN], inEpic)
     // a cleared lead: its project root is the main worktree, whatever folder it goes to
-    await all(bash, repo, [claimWorker(NONE), `cd ${repo.epic} && ${claimWorker(NONE)}`], [2, FILE], { session: NONE })
+    await all(bash, repo, [claimWorker(NONE), `cd ${repo.epic} && ${claimWorker(NONE)}`], [2, NOT_EPIC],
+      { session: NONE })
     await all(bash, repo, [claimLead(NONE, ' --replace')], PASS, { session: NONE })
-    for (const session of [LEAD, FORMER]) await all(bash, repo, [claimWorker(session)], [2, FILE], { session,
-      top: repo.epic })
+    for (const session of [LEAD, FORMER]) {
+      await all(bash, repo, [claimWorker(session)], [2, NEVER], { session, top: repo.epic })
+    }
   }, 60_000)
   it('any other form is refused', async () => {
-    const claim = claimLead(NONE, ' --replace')
+    const own = claimLead(NONE, ' --replace')
     await all(bash, pair, [
-      run('claim lead --session "$ID"'), `echo ${NONE} | xargs node .saen/sessions.mjs claim lead --session`,
-      `bash -c "${claim}"`,
-      `eval "${claim}"`, `echo "${claim}" | bash`, `bash <<'E'\n${claim}\nE`,
-      `node -e "require('child_process').execSync('${claim}')"`,
-      `python3 -c "import os; os.system('${claim}')"`, run('"$V" lead'), run(''), `${claim} # ${'x'.repeat(66_000)}`,
-      `cd "$D" && ${claim}`, run(`claim lead --session ${NONE} --session ${NONE}`),
-    ], [2, FILE], { session: NONE })
+      `echo ${NONE} | xargs node .saen/sessions.mjs claim lead --session`, `echo "${own}" | bash`,
+      `node -e "require('child_process').execSync('${own}')"`, `python3 -c "import os; os.system('${own}')"`,
+      run('"$V" lead'), run(''), `${own} # ${'x'.repeat(66_000)}`, `cd "$D" && ${own}`,
+      run(`claim lead --session ${NONE} --session ${NONE}`),
+    ], [2, PLAIN], { session: NONE })
+    await all(bash, pair, [run('claim lead --session "$ID"')], [2, ownId(NONE)], { session: NONE })
+    for (const c of [`bash -c "${own}"`, `eval "${own}"`, `bash <<'E'\n${own}\nE`]) {
+      expect(await bash(pair, c, { session: NONE })).toEqual([2, expect.stringMatching(/this role command is refused/)])
+    }
     await all(bash, pair, ['cat .saen/sessions.mjs', 'git log -- .saen/sessions.mjs',
-      'node src/sessions.mjs claim lead',
       'git commit -m "fix .saen/sessions.mjs"', 'node --check .saen/sessions.mjs'], PASS, { session: NONE })
   }, 60_000)
 })

@@ -9,16 +9,18 @@
 //     a mode that cannot be read is settings in error, never "single";
 //   - each dated record names one session, ` (session <id>)`; a record with two such parts names none;
 //   - the worker's session never counts as the owner, and this is tested before every other role; the caller's own
-//     session counts only when the caller is the lead;
+//     session counts only when the caller is the lead or a former lead;
 //   - any other session must be the `Lead:` or a `Former lead:` of SESSION-ACTIVE. An owner message of a former lead
 //     counts only when it is timed before that line's `Until:`;
 //   - a role file in error, or one that cannot be read, refuses every dated record;
-//   - the log is the one session-roles.mjs findSessionLog finds in the project folders of this repo's worktrees.
+//   - the log is the one session-roles.mjs findSessionLog finds in the project folder of this repo's main worktree: the
+//     lead is opened there, and the worker never is, so a role file that names the worker the lead approves nothing.
+// `tsys.sessions`, the groups approvals.mjs read with its settings, spares readMode's git in single mode.
 // The checks of the records (not of the log) also run when no log is read (`words: false`).
 //
 // Exports: pairOf(tsys, transcriptPath) -> null in single mode, { error } or { stateOf(title, record), logOf(id),
 // untilOf(id) }; pairVerdict(keys, states, titles, tsys) -> the refusal when a record breaks a pair rule, else null.
-import { activeRoles, findSessionLog, readMode, sessionOfHook, SYSTEM } from './session-roles.mjs'
+import { activeRoles, findSessionLog, modeOf, readMode, sessionOfHook, SYSTEM } from './session-roles.mjs'
 
 const PAIR = 'pair mode: '
 const WORKER = `${PAIR}the worker's log never counts as the owner`
@@ -29,6 +31,7 @@ const twoSessions = (readme, title) => readme.split('\n').some((line) =>
 
 /** The pair rules of the repo `tsys.top` for this caller (THE RULES above). */
 export function pairOf(tsys, transcriptPath) {
+  if (tsys.sessions && modeOf(tsys.sessions) === 'single') return null
   const { mode, why: error } = readMode(tsys.top)
   if (mode === 'single') return null
   if (mode !== 'pair') return { error }
@@ -44,12 +47,16 @@ export function pairOf(tsys, transcriptPath) {
     }
     if (session === worker?.id) return WORKER
     if (session === lead?.id) return null
-    if (session === caller) return WORKER
-    return former(session) ? null : `${PAIR}session ${session.slice(0, 8)} is not a lead session`
+    if (former(session)) return null
+    return session === caller ? WORKER : `${PAIR}session ${session.slice(0, 8)} is not a lead session`
+  }
+  const logOf = (id) => {
+    const log = findSessionLog(id, tsys.top, system)
+    return log.why || log.main ? log : { why: 'it is not a session of the main worktree, where the lead is opened' }
   }
   return {
     stateOf,
-    logOf: (id) => findSessionLog(id, tsys.top, system),
+    logOf,
     untilOf: (id) => (former(id) ? Date.parse(former(id).until) : null),
   }
 }

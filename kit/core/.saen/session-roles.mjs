@@ -13,6 +13,8 @@
 //   - when git fails, or a default ref's settings are no JSON object or have a bad `sessions` group;
 //   - with no default ref, when the work tree's settings say "pair" (or cannot be read);
 //   - in pair mode, when the kit lock of the work tree or of a default ref lists one of PAIR_FILES and it is not there.
+// modeOf gives the mode of settings approvals.mjs has read already, with no git: a caller asks readMode only when that
+// is not "single".
 // When this file is the missing one, the script that loads it must refuse (the lock lists it).
 //
 // THE FILE. `docs/epics/SESSION-ACTIVE.md` of the main worktree (the first entry of `git worktree list --porcelain`),
@@ -28,20 +30,30 @@
 // THE ROLE OF A HOOK CALL. The session is the name, without `.jsonl`, of the main log of the payload's
 // transcript_path (a path below `<dir>/<id>/subagents/` is session <id>'s), else its session_id; anything that is not
 // a lower-case UUID is no session, and neither are two ids that differ. A subagent has its main session's role; a
-// former lead has none.
+// former lead has none. The file alone gives no right (roleIn): the lead is a session opened in the main worktree, and
+// the worker one opened in the worktree on the integration branch of its `Worker:` line's epic; else it has no role.
 //
 // A SESSION'S LOG counts only in a project folder of this repo: <home>/.claude/projects/<name>, <name> the path of one
-// of the repo's worktrees with every character but A-Z, a-z and 0-9 as `-`. A folder that is a link is not read.
+// of the repo's worktrees with every character but A-Z, a-z and 0-9 as `-`. A folder that is a link is not read. `main`
+// is true for the main worktree's folder, when no other worktree has the same folder name: only there is a lead's log.
+// A lead is replaced by another session only when its log was not written for QUIET_MS (a clear stops it).
+//
+// THE HOOK ENTRIES the pair rules need are HOOKS, in `.claude/settings.json` or `settings.local.json` of the worktree
+// or the user's `~/.claude/settings.json`; missingHooks names each one that is not there, with the tools
+// that no matcher of it sends.
 //
 // Exports: SYSTEM, ID, MAX_ACTIVE, MAX_FORMER, ACTIVE, readActive(text) -> { lead: { id, since } | null, formerLeads:
 // [{ id, until }], worker: { id, since, epic } | null, problems }; activeFile(repo, system) -> { path, text, missing }
-// or { why }; readMode(repo) -> { mode, why, notes }; pairMode(repo) -> 'pair' | 'single' | 'error';
-// sessionOfHook(payload); roleOf(active, id) -> 'lead' | 'worker' | null; findSessionLog(id, repo, system) -> { path }
-// or { why }; epicTree(repo, folder, system) -> the worktree path, or null; mainTree(repo) -> { path } or { why };
-// promptLine(repo, payload, system) and startLine(repo, payload, system), the session guard's lines (null for none).
+// or { why }; readMode(repo) -> { mode, why, notes }; pairMode(repo) -> 'pair' | 'single' | 'error'; modeOf(refs);
+// sessionOfHook(payload); roleOf(active, id) -> 'lead' | 'worker' | null; roleIn(repo, root, active, id) -> the same,
+// for a session opened in `root`; findSessionLog(id, repo, system) -> { path, main } or { why };
+// busyMs(path, now); epicTree(repo, folder, system) -> the worktree path, or null; mainTree(repo) -> { path, top,
+// bare } or { why }; isIgnored(main); missingHooks(repo, system); the session guard's lines (null for none):
+// promptLine(repo, payload, system), startLine(repo, payload, system), and
+// replacedLine(active, id) for a lead that was replaced.
 import { spawnSync } from 'node:child_process'
 import {
-  closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync,
+  closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync,
 } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
@@ -51,6 +63,8 @@ import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const MAX_ACTIVE = 64 * 1024
 export const MAX_FORMER = 20
+/** How long a held lead's log must be still before another session may replace it. */
+export const QUIET_MS = 3 * 60_000
 export const ACTIVE = 'docs/epics/SESSION-ACTIVE.md'
 const MAX_FOLDERS = 1000
 const MAX_SETTINGS = 1024 * 1024
@@ -59,8 +73,13 @@ const SETTINGS = '.saen/process.json'
 const LOCK = '.saen/process-kit.lock.json'
 /** The scripts the pair rules need: one the kit lock lists and that is missing is an error, not "single". */
 export const PAIR_FILES = Object.freeze(
-  ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions'].map((name) => `.saen/${name}.mjs`),
+  ['session-roles', 'sessions', 'pair-guard', 'approvals-sessions', 'ask-guard'].map((name) => `.saen/${name}.mjs`),
 )
+/** The PreToolUse entries the pair rules need, and the tools each must be sent. */
+const HOOKS = [
+  ['command-guard.mjs', ['Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']],
+  ['agent-start-guard.mjs', ['Agent', 'Task', 'Workflow', 'EnterWorktree']], ['ask-guard.mjs', ['AskUserQuestion']],
+]
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const TIME = '(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z)'
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
@@ -133,18 +152,22 @@ export function readActive(text) {
   return problems.length > 0 ? none(problems) : { lead, formerLeads, worker, problems }
 }
 
-/** The main worktree of the repo `repo` is in: { path, top } or { why }. */
+/** The main worktree of the repo `repo` is in: { path, top, bare } or { why }. */
 export function mainTree(repo) {
   const opened = openRepo(repo ?? process.cwd())
   if (!opened.ok) return { why: opened.error }
   const listed = git(opened.top, ['worktree', 'list', '--porcelain', '-z'])
-  const first = listed.ok ? listed.out.split('\0').find((field) => field.startsWith('worktree ')) : undefined
+  const fields = listed.ok ? listed.out.split('\0') : []
+  const first = fields.find((field) => field.startsWith('worktree '))
   if (first === undefined) return { why: 'git worktree list did not answer' }
   const path = first.slice('worktree '.length)
   const gone = lstatSync(path, { throwIfNoEntry: false })?.isDirectory() !== true
   if (gone) return { why: `the main worktree ${path} is gone` }
-  return { path, top: opened.top }
+  return { path, top: opened.top, bare: fields.slice(0, fields.indexOf('')).includes('bare') }
 }
+
+/** True when git ignores the role file of the main worktree `main` (a tracked file is not ignored). */
+export const isIgnored = (main) => git(main, ['check-ignore', '-q', '--', ACTIVE]).ok
 
 /** The SESSION-ACTIVE file of the main worktree: { path, text, missing } (text '' when there is none) or { why }. */
 export function activeFile(repo, system = SYSTEM) {
@@ -257,6 +280,15 @@ function modeIn(file, where) {
   return mode
 }
 
+/** The mode of the refs' `sessions` groups, [{ branch, sessions }]; no kit file is looked for. */
+export function modeOf(refs) {
+  try {
+    return refs.map((ref) => modeIn(ref, `on ${ref.branch}`)).includes('pair') ? 'pair' : 'single'
+  } catch {
+    return 'error'
+  }
+}
+
 /** The sessions mode (THE MODE above): { mode, why, notes }; why is null unless the mode is 'error'. */
 export function readMode(repo) {
   try {
@@ -306,6 +338,28 @@ export function roleOf(active, id) {
   return null
 }
 
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const realOf = (path) => attempt(() => realpathSync(path))
+
+/** roleOf in the repo `repo`, for a session opened in the folder `root` (THE ROLE OF A HOOK CALL above). */
+export function roleIn(repo, root, active, id) {
+  const role = roleOf(active, id)
+  const [here, main] = role === null ? [null, null] : [realOf(root), realOf(mainTree(repo).path ?? '')]
+  if (here === null || main === null) return null
+  if (role === 'lead') return here === main ? role : null
+  return here !== main && here === realOf(epicTree(repo, active.worker.epic) ?? '') ? role : null
+}
+
+/** The ms until the log at `path` was still for QUIET_MS; 0 when it is, or when there is no log. */
+export function busyMs(path, now = Date.now()) {
+  const info = typeof path === 'string' ? lstatSync(path, { throwIfNoEntry: false }) : undefined
+  return info === undefined ? 0 : Math.max(0, Math.ceil(info.mtimeMs + QUIET_MS - now))
+}
+
+/** Why a held lead is not replaced yet (busyMs `left`). */
+export const heldLine = (id, left) => `the lead ${short(id)} is in use: its log was written in the last ` +
+  `${QUIET_MS / 60_000} minutes; after a clear try again in ${Math.ceil(left / 1000)} s`
+
 /** The paths of the repo's worktrees, the main one first; null when git does not say. */
 function treePaths(repo) {
   const main = mainTree(repo)
@@ -326,9 +380,10 @@ export function findSessionLog(id, repo, system = SYSTEM) {
       const info = isFolder(join(projects, name)) ? lstatSync(path, { throwIfNoEntry: false }) : undefined
       return info?.isFile() && (uid === null || info.uid === uid) ? [path] : []
     }
-    const own = [...new Set(trees.map((path) => path.replace(/[^A-Za-z0-9]/g, '-')))]
-    const found = own.flatMap(logIn)
-    if (found.length > 0) return found.length === 1 ? { path: found[0] } : { why: 'found twice' }
+    const names = trees.map((path) => path.replace(/[^A-Za-z0-9]/g, '-'))
+    const found = [...new Set(names)].flatMap(logIn)
+    const main = names.lastIndexOf(names[0]) === 0 && found[0] === join(projects, names[0], `${id}.jsonl`)
+    if (found.length > 0) return found.length === 1 ? { path: found[0], main } : { why: 'found twice' }
     // not in this repo's folders: the others are read only to say why
     const others = readdirSync(projects)
     if (others.length > MAX_FOLDERS) return { why: `not found in this repo's folders; over ${MAX_FOLDERS} others` }
@@ -365,6 +420,29 @@ export function epicTree(repo, folder) {
 
 // ── the session guard's lines ────────────────────────────────────────────────
 
+/** THE HOOK ENTRIES above that are missing: ['command-guard.mjs (Write|Edit)', ...]. */
+export function missingHooks(repo, system = SYSTEM) {
+  const entries = (folder, name) => attempt(() => {
+    const list = JSON.parse(readFileSync(join(folder(), '.claude', name), 'utf8')).hooks.PreToolUse
+    return Array.isArray(list) ? list : []
+  }, [])
+  const top = () => openRepo(repo).top
+  const all = [...entries(top, 'settings.json'), ...entries(top, 'settings.local.json'),
+    ...entries(system.home, 'settings.json')]
+  const sends = ({ matcher = '' }, tool) =>
+    matcher === '' || matcher === '*' || attempt(() => new RegExp(`^(?:${matcher})$`).test(tool), false)
+  return HOOKS.flatMap(([script, tools]) => {
+    const own = all.filter((entry) => JSON.stringify(entry?.hooks ?? '').includes(`.saen/${script}`))
+    const unsent = tools.filter((tool) => !own.some((entry) => sends(entry, tool)))
+    return unsent.length > 0 ? [`${script} (${unsent.join('|')})`] : []
+  })
+}
+
+/** What a lead that another session replaced is told on its prompt; null for any other session. */
+export const replacedLine = (active, id) =>
+  (active.lead !== null && active.formerLeads.some((former) => former.id === id)
+    ? `session-guard: this session was replaced as the lead by ${short(active.lead.id)}` : null)
+
 /** In pair mode, what the hook call's session is: { id, role, active }; null in another mode or for no session. */
 function inPair(repo, payload, system) {
   const id = sessionOfHook(payload)
@@ -373,21 +451,28 @@ function inPair(repo, payload, system) {
   return { id, role: roleOf(active, id), active }
 }
 
-/** The id line: the claim of a role that is free; with both held, the lead's, which --replace can take. */
+/** The id line: the claim of a role that is free; with both held, when the lead's may be taken. */
 function idLine({ id, active: { lead, worker } }) {
+  const start = `session-guard: pair mode: this session's id is ${id}; `
+  if (lead !== null && worker !== null) {
+    return `${start}both roles are held; only if this session replaces the lead after a clear: ` +
+      `node .saen/sessions.mjs claim lead --session ${id} --replace`
+  }
   const claim = lead === null && worker === null
     ? `lead|worker --session ${id} [--epic <folder>]`
-    : lead === null
-      ? `lead --session ${id}`
-      : worker === null ? `worker --session ${id} --epic <folder>` : `lead --session ${id} --replace`
-  return `session-guard: pair mode: this session's id is ${id}; claim a role: node .saen/sessions.mjs claim ${claim}`
+    : lead === null ? `lead --session ${id}` : `worker --session ${id} --epic <folder>`
+  return `${start}claim a role: node .saen/sessions.mjs claim ${claim}`
 }
 
-/** The first-prompt line of a session with no role in pair mode, or null. Never throws. */
+/** The first-prompt text in pair mode: the id line of a session with no role, and the missing hook entries; or null.
+ * Never throws. */
 export function promptLine(repo, payload, system = SYSTEM) {
   try {
     const at = inPair(repo, payload, system)
-    return at === null || at.role !== null ? null : idLine(at)
+    if (at === null) return null
+    const gone = missingHooks(repo, system).map((entry) => `${entry} is missing`).join('; ')
+    const lines = [at.role === null ? idLine(at) : '', gone && `session-guard: pair mode: not enforced: ${gone}`]
+    return lines.filter(Boolean).join('\n') || null
   } catch {
     return null
   }

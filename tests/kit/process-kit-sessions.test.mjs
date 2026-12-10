@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readActive } from '../../kit/core/.saen/session-roles.mjs'
+import { main, SYSTEM } from '../../kit/core/.saen/sessions.mjs'
 
 const SCRIPT = fileURLToPath(new URL('../../kit/core/.saen/sessions.mjs', import.meta.url))
 const ACTIVE = 'docs/epics/SESSION-ACTIVE.md'
@@ -180,6 +181,14 @@ describe('story 109.1 DW-8: release, pointer and show', () => {
     const { dir, tree } = repo()
     run(dir, 'claim', 'lead', '--session', A)
     run(tree, 'claim', 'worker', '--session', B, '--epic', '07-seven')
+    const entry = (script, matcher) => ({ matcher, hooks: [{ type: 'command', command: `node .saen/${script}.mjs` }] })
+    const wire = (matcher) => put(tree, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [
+      entry('command-guard', matcher), entry('agent-start-guard', 'Agent|Task|Workflow|EnterWorktree'), entry('ask-guard', 'AskUserQuestion'),
+    ] } }))
+    wire('Bash') // review A M5: a repo wired before 1.8.1
+    expect(run(tree, 'show').out.split('\n')[1]).toBe(
+      'not enforced: command-guard.mjs (Monitor|Write|Edit|MultiEdit|NotebookEdit) is missing')
+    wire('Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit')
     const shown = run(tree, 'show')
     expect(shown.code).toBe(0)
     expect(shown.out.split('\n')).toEqual([
@@ -197,6 +206,37 @@ describe('story 109.1 DW-8: release, pointer and show', () => {
     expect(run(dir, 'show')).toMatchObject({ code: 3, out: expect.stringMatching(/^sessions.mode: error\nnote: .*no default ref/) })
     expect(run(dir, 'claim', 'lead', '--session', A)).toMatchObject({ code: 3, err: expect.stringMatching(/no default ref/) })
     expect(existsSync(join(dir, ACTIVE))).toBe(false)
+  })
+})
+
+describe('109 review A: who replaces a lead, and where', () => {
+  it('M6: a session replaces a lead only when its log was still for 3 minutes; the owner at a terminal need not wait', () => {
+    const { dir } = repo()
+    const home = temp('sessions-home-')
+    const log = join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), `${A}.jsonl`)
+    run(dir, 'claim', 'lead', '--session', A)
+    put(join(log, '..'), `${A}.jsonl`, '{}\n')
+    const claim = (session, after) => {
+      let text = ''
+      const system = { ...SYSTEM, cwd: () => dir, home: () => home, session: () => session, out: (t) => (text += t),
+        err: (t) => (text += t), now: () => statSync(log).mtimeMs + after }
+      return [main(['claim', 'lead', '--session', C, '--replace'], system), text]
+    }
+    expect(claim(C, 60_000)).toEqual([1, 'sessions: the lead 11111111 is in use: its log was written in the last 3 ' +
+      'minutes; after a clear try again in 120 s\n'])
+    expect(rolesOf(dir).lead.id).toBe(A)
+    expect(claim(C, 180_000)[0]).toBe(0)
+    expect(rolesOf(dir)).toMatchObject({ lead: { id: C }, formerLeads: [{ id: A }] })
+    run(dir, 'claim', 'lead', '--session', A, '--replace')
+    expect(claim(null, 1000)[0]).toBe(0)
+  })
+  it('L11: a bare repo has no main worktree for the lead, and the claim says so', () => {
+    const { dir } = repo()
+    const bare = join(temp('sessions-bare-'), 'bare.git')
+    git(dir, 'clone', '-q', '--bare', dir, bare)
+    const tree = join(bare, '..', 'tree')
+    git(bare, 'worktree', 'add', '-q', tree, 'main')
+    expect(run(tree, 'claim', 'lead', '--session', A)).toMatchObject({ code: 1, err: expect.stringMatching(/repo is bare/) })
   })
 })
 

@@ -58,6 +58,8 @@ function pairRepo({ mode = 'pair', idle } = {}) {
   put(repo, `${DIR}/STATUS.md`, '# Status\n')
   put(repo, `${DIR}/HANDOFF.md`, '# Handoff\n')
   put(repo, 'docs/epics/08-eight/HANDOFF.md', '# Handoff\n')
+  const entries = ['command', 'agent-start', 'ask'].map((n) => ({ hooks: [{ command: `node .saen/${n}-guard.mjs` }] }))
+  put(repo, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: entries } })) // else "not enforced" is said
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'init')
