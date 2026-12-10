@@ -123,8 +123,9 @@ describe('M1: a copy of sessions.mjs is a sessions.mjs command', () => {
     await all(pair, [at(NONE)], claim(`--session must be this session's own id, ${WORKER}`), worker)
     const sets = claim('a command does not set or unset CLAUDE_CODE_SESSION_ID')
     await all(pair, [at(WORKER, `CLAUDE_CODE_SESSION_ID=${WORKER} `), `export CLAUDE_CODE_SESSION_ID=${LEAD}`,
-      'env -u CLAUDE_CODE_SESSION_ID node x.mjs', 'unset CLAUDE_CODE_SESSION_ID; ls'], sets, worker)
-    await all(pair, ['echo $CLAUDE_CODE_SESSION_ID', `node ${pair.k}/sessions.mjs show`], PASS, worker)
+      'env -u CLAUDE_CODE_SESSION_ID node x.mjs', 'unset CLAUDE_CODE_SESSION_ID; ls',
+      'ls; env A=1 -u CLAUDE_CODE_SESSION_ID ls'], sets, worker)
+    await all(pair, ['echo $CLAUDE_CODE_SESSION_ID', 'env A=1 ls; echo CLAUDE_CODE_SESSION_ID', `node ${pair.k}/sessions.mjs show`], PASS, worker)
   }, 60_000)
 })
 

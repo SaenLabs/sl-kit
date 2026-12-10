@@ -65,8 +65,20 @@ const MAX_TEXT = 64 * 1024
 const MAX_DEPTH = 20
 const RUNNER = /(?<![\w-])(broker|full-check|local-gate|parallel-suite|nightly|rerun)\.mjs/
 const SESSIONS = /(?<![\w-])sessions\.mjs/
-/** On plain() text: the variable that names the session to sessions.mjs is set or unset. */
-const SETS_ID = /(?:^|[^a-z0-9_$])claude_code_session_id\+?=|\b(unset|env)\b[^\n;|&]*\sclaude_code_session_id/
+const SETS_ID = /(?:^|[^a-z0-9_$])claude_code_session_id\+?=/
+const ID_WORDS = /\sclaude_code_session_id|[\n;|&]|\b(?:unset|env)\b/g
+/** On plain() text: the variable that names the session to sessions.mjs is set, or named after unset or env in the same
+ * command. One pass: a single pattern read the rest of the command again from each env (quadratic). */
+function setsId(text) {
+  if (SETS_ID.test(text)) return true
+  let after = false
+  for (const [found] of text.matchAll(ID_WORDS)) {
+    if (found === 'unset' || found === 'env') after = true
+    else if (found.length === 1) after = false
+    else if (after) return true
+  }
+  return false
+}
 const OPENS = /(?:^|[\s;&|(])claude(?:$|[\s;&|)])/
 const RUNTIME = /^(node|nodejs|bun|deno|tsx)$/
 const RUNTIME_VALUE = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--env-file)$/
@@ -220,7 +232,7 @@ async function readText(command, cwd, found, file, P, lease, logs) {
   const gated = texts.some((t) => t.includes('git') && P.GATE_WORD.test(t))
   found.runner = inKit && has(RUNNER)
   Object.assign(found, { gitEnv: has(P.OTHER_REPO_SET), anyOrder: has(P.ANY_ORDER), claude: has(OPENS) })
-  if (has(SETS_ID)) found.sessions.push({ setsId: true })
+  if (texts.some(setsId)) found.sessions.push({ setsId: true })
   const unread = () => {
     if (named) found.sessions.push({ other: true })
     if (gated || found.runner || found.claude) found.unreadable = true
