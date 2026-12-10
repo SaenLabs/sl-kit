@@ -57,3 +57,8 @@ stop and write the story. No fix needs its own approval; only the owner merges.
 A fix that changes a screen also follows "UI and flow first" (§ 1). Where `optIn.fixLane` is on, a fix-lane fix that
 changes a screen shows the planned change in its fix note, before any code (a mockup or a screenshot of the planned
 change), and before/after in the PR; it needs no separate approval, as the lane says.
+
+**In `pair` mode** (`docs/workflow/sessions.md`) the worker makes the `fix/<slug>` branch, in a worktree of its own and
+never in its epic's, and runs the fix's checks and review; the lead does not. With no worker open the pair has no path
+of its own for a fix: the lead tells the owner, and uses the logged `SAEN_GUARD_OVERRIDE` only when the owner says so in
+the lead. An agent start takes it only from the environment the session was opened with.

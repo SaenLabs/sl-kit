@@ -16,6 +16,9 @@
 //                         settings; none that can be read: the default): see below.
 //                         Notes (a folder that is gone, git that does not answer) go to ctx.notes, not findings.
 //   idleLimit(settings)   that limit in minutes
+//   activeAt(ctx, one)    when the pair session `one` ({ id, log, tree }: its log or null, its worktree) was last
+//                         active (ACTIVE below), in ms: ctx.now while a run of its repo is live. ctx: { system, state,
+//                         now, me, snap }. The lead's prompt line (session-pair.mjs) asks the same function
 //
 // A SESSION. Only the transcript's last TAIL_BYTES are read, and only when its own time is past the limit; a line
 // that is not JSON, or longer than MAX_LINE, is skipped. Its folder is the newest `cwd` of its lines (a full path),
@@ -42,6 +45,14 @@
 // the epic's STATUS.md) is `started` has work in flight `stage <stage>`. Without session-roles.mjs or stage.mjs
 // beside this file (an older installed copy), in `single` mode, or when the mode or the role file is in error: as in
 // 1.8.2.
+// ACTIVE, for those two sessions only (R9): while a run of the repo is live (a broker lease or a waiting run in any
+// worktree of it, or an open run-ledger entry of it that may be a check and whose process runs), neither is idle: a run
+// that hangs or waits too long has its own rules. Else a session was last active when its log, a log of its subagents
+// or a changed file of its worktree was written. The lead is not idle while the worker is active, and run-ledger
+// entries are the worker's work in flight, never the lead's.
+// An entry that keeps a server up is no activity, or it would hide a stuck worker (R12): a stack, one with a port, and
+// one whose kind (the caller's own word) says server, browser or stack. The ledger cannot tell for the rest, so each
+// counts for RUN_MAX_MS from its `at`, the longest a full run may take, and not at all with no readable `at`.
 import { readdirSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { safeText } from './run-ledger.mjs'
@@ -60,6 +71,8 @@ const MAX_CHANGED = 2000
 const MAX_FILES = 1000
 const MAX_AGENTS = 200
 const MAX_TREES = 20
+const RUN_MAX_MS = 720 * MIN // full-check-time.mjs MAX_LIMIT_MINUTES, not in the timer's copy (a test compares them)
+const SERVER = /server|browser|stack/i
 const [DEFAULT_IDLE, LOWEST, HIGHEST] = [20, 5, 240]
 const SESSION = /^([A-Za-z0-9_-]{1,128})\.jsonl$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -110,24 +123,63 @@ function agentsAt(ctx, path, id) {
   return newest
 }
 
-/** The worktrees of the repo at `tree` (not `tree` itself) that the open entries' stories name. */
-function storyTrees(ctx, tree, entries) {
+/** The worktrees of the repo at `tree`: [{ path, branch }], none when git does not answer. */
+function treesOf(ctx, tree) {
   const listed = attempt(() => ctx.system.git(tree, ['worktree', 'list', '--porcelain', '-z']))
-  if (listed?.ok !== true || entries.length === 0) return []
   const trees = []
+  if (listed?.ok !== true) return trees
   let current = null
   for (const field of listed.text.split('\0')) {
     if (field.startsWith('worktree ')) trees.push((current = { path: field.slice(9), branch: '' }))
     else if (current !== null && field.startsWith('branch refs/heads/')) current.branch = field.slice(18)
   }
+  return trees.filter((one) => isAbsolute(one.path))
+}
+
+const inside = (folder, tree) => typeof folder === 'string' && isAbsolute(folder) &&
+  (normalize(folder) === tree || normalize(folder).startsWith(`${tree}/`))
+
+/** The open run-ledger entries of the repo at `tree` (its git common folder). */
+function ledgerOf(ctx, tree, ledger) {
+  if (ledger.length === 0) return []
+  const common = attempt(() => ctx.system.git(tree, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+  const shared = common?.ok === true ? normalize(common.text.trim()) : null
+  return ledger.filter((entry) => shared !== null && normalize(entry.repo) === shared)
+}
+
+/** Whether a run of the repo at `tree` is live (ACTIVE above). The broker's snapshot holds live entries only. */
+function runsLive(ctx, tree) {
+  const runs = [...ctx.snap.leases, ...ctx.snap.queue]
+  const trees = runs.length === 0 ? [] : treesOf(ctx, tree).map((one) => normalize(one.path))
+  if (runs.some((run) => trees.some((one) => inside(run.worktree, one)))) return true
+  const mayCheck = ({ stack, ports, kind, at }) => !stack && !(ports?.length > 0) && !SERVER.test(kind) &&
+    ctx.now - Date.parse(at) <= RUN_MAX_MS
+  return ledgerOf(ctx, tree, attempt(() => ledgerOpen(ctx), [])).filter(mayCheck).some((entry) => {
+    const seen = Number.isSafeInteger(entry.pid) ? attempt(() => ctx.system.identity(entry.pid)) : null
+    return seen?.is === 'cannot read' ||
+      (seen?.is === 'running' && seen.bootId === entry.bootId && seen.start === entry.start)
+  })
+}
+
+/** See the top of this file. */
+export function activeAt(ctx, { id, log, tree }) {
+  if (runsLive(ctx, tree)) return ctx.now
+  const written = log ? [ctx.system.lstat(log)?.mtimeMs ?? 0, agentsAt(ctx, log, id)] : []
+  return Math.max(0, ...written, changedAt(ctx, tree) ?? 0)
+}
+
+/** The worktrees of the repo at `tree` (not `tree` itself) that the open entries' stories name. */
+function storyTrees(ctx, tree, entries) {
+  if (entries.length === 0) return []
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const names = (story) => new RegExp(`(?:^|[-_/])${escape(story)}(?![0-9]|\\.[0-9])`)
-  return trees.filter((one) => isAbsolute(one.path) && normalize(one.path) !== tree && entries.some((entry) =>
+  return treesOf(ctx, tree).filter((one) => normalize(one.path) !== tree && entries.some((entry) =>
     typeof entry.story === 'string' && (basename(one.path) === entry.story || names(entry.story).test(one.branch))))
     .slice(0, MAX_TREES).map((one) => normalize(one.path))
 }
 
-/** The lead and the worker of each known repo in pair mode: id -> { id, role, stage, repo, tree, log }. */
+/** The lead and the worker of each known repo in pair mode: id -> { id, role, stage, repo, tree, log, worker }; worker,
+ * of a lead: the worker as activeAt takes it, or null. */
 function pairSessions(ctx, known) {
   const found = new Map()
   if (ROLES === null || STAGES === null) return found
@@ -139,13 +191,17 @@ function pairSessions(ctx, known) {
     trees.add(tree)
     if (ROLES.pairMode(tree) !== 'pair') return
     const { lead, worker } = ROLES.activeRoles(tree, system).active
-    const add = (id, role, stage) =>
-      found.set(id, { id, role, stage, repo, tree, log: ROLES.findSessionLog(id, tree, system).path })
-    if (lead !== null) add(lead.id, 'lead', null)
+    const logOf = (id) => ROLES.findSessionLog(id, tree, system).path
+    const epic = worker === null ? null : (ROLES.epicTree(tree, worker.epic) ?? tree)
+    const other = worker === null ? null : { id: worker.id, log: logOf(worker.id), tree: epic }
+    if (lead !== null) {
+      found.set(lead.id, { id: lead.id, role: 'lead', stage: null, repo, tree, log: logOf(lead.id), worker: other })
+    }
     if (worker === null) return
-    const status = join(ROLES.epicTree(tree, worker.epic) ?? tree, 'docs', 'epics', worker.epic, 'STATUS.md')
+    const status = join(epic, 'docs', 'epics', worker.epic, 'STATUS.md')
     const newest = STAGES.readStages(attempt(() => ctx.system.tail(status, STATUS_BYTES))).at(-1)
-    add(worker.id, 'worker', newest?.state === 'started' ? newest.stage : null)
+    const stage = newest?.state === 'started' ? newest.stage : null
+    found.set(worker.id, { id: worker.id, role: 'worker', stage, repo, tree, log: other.log, worker: null })
   }
   for (const [repo, paths] of known) for (const folder of paths) attempt(() => read(repo, folder))
   return found
@@ -166,22 +222,18 @@ function one(ctx, repo, path, name, stat, limitMs, ledger, pair) {
   const top = attempt(() => system.git(cwd, ['rev-parse', '--show-toplevel']))
   if (top?.ok !== true || !isAbsolute(top.text.trim())) return note('git does not answer in its folder')
   const tree = normalize(top.text.trim())
-  const within = (folder) => typeof folder === 'string' && isAbsolute(folder) &&
-    (normalize(folder) === tree || normalize(folder).startsWith(`${tree}/`))
+  const within = (folder) => inside(folder, tree)
   const flight = []
-  let mine = []
   if (silentAfterTool(text)) flight.push('a tool call with no result')
   const leases = ctx.snap.leases.filter((lease) => within(lease.worktree))
   flight.push(...leases.map((lease) => `lease ${lease.what}`))
   flight.push(...ctx.snap.queue.filter((wait) => within(wait.worktree)).map((wait) => `waiting ${wait.what}`))
-  if (ledger.length > 0) {
-    const common = attempt(() => system.git(tree, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
-    const shared = common?.ok === true ? normalize(common.text.trim()) : null
-    mine = ledger.filter((entry) => shared !== null && normalize(entry.repo) === shared)
-    flight.push(...mine.map((entry) => `run-ledger ${entry.story}`))
-  }
+  const mine = pair?.role === 'lead' ? [] : ledgerOf(ctx, tree, ledger)
+  flight.push(...mine.map((entry) => `run-ledger ${entry.story}`))
   if (pair?.stage) flight.push(`stage ${pair.stage}`)
   if (flight.length === 0) return null
+  if (pair && runsLive(ctx, tree)) return null
+  if (pair?.worker && now - activeAt(ctx, pair.worker) < limitMs) return null
   const changed = changedAt(ctx, tree)
   if (changed === null) return note('git status does not answer in its worktree')
   const progressAt = (lease) => system.lstat(join(ctx.state, 'progress', `${lease.id}.txt`))?.mtimeMs

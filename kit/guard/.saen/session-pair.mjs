@@ -1,11 +1,11 @@
 // session-pair.mjs: what the session guard says and reads in pair mode (kit 1.8.3): the lead's lines about the worker,
-// and the worker's own handoff.
+// the worker's notice of an answer, and the handoff of either.
 //
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo. session-guard.mjs loads it
 // (await import) only when it is a plain file beside it; without it, or when it fails to load, the guard is as in
-// 1.8.2. Importing it runs nothing. It uses Node built-ins, opt-in.mjs and session-roles.mjs, and loads stage.mjs,
-// escalate.mjs and watchman-sessions.mjs only for a prompt of the lead. It runs git only through those files, to read.
-// It writes one file, the lead's mark. Nothing here throws, and nothing here holds a Stop.
+// 1.8.2. Importing it runs nothing. It uses Node built-ins, opt-in.mjs and session-roles.mjs, and loads stage.mjs and
+// escalate.mjs for a prompt of either session, and watchman.mjs, watchman-sessions.mjs and broker.mjs only for a worker
+// whose log is old. It runs git only through those files, to read. It writes only the marks. Nothing here throws.
 //
 //   leadLines(root, payload, system)      a promise of the lines for a prompt of the lead in pair mode; [] for any
 //                                         other session or mode, and on any failure. In this order, when they apply:
@@ -13,16 +13,31 @@
 //                                         the newest MAX_STAGES of them, oldest first
 //     session-guard: and <n> more in docs/epics/<folder>/STATUS.md
 //     session-guard: <n> open escalations in docs/epics/<folder>/ESCALATIONS.md: E1, E3     at most MAX_IDS ids
+//     session-guard: <n> unreadable entries in docs/epics/<folder>/ESCALATIONS.md, the first at line <n>
 //     session-guard: the worker is released       once: the mark names a worker and SESSION-ACTIVE.md has none
 //     session-guard: the worker has written nothing for <m> min (stage <stage>)
 //                                         its newest stage is `started`, and its log is not found (m counts from that
-//                                         stage line) or is past watchman.sessionIdleMinutes (HEAD's settings; 20). The
-//                                         logs of the worker's own subagents count as its writing, as the watchman
-//                                         counts them: a worker that waits on its builders is not silent
+//                                         stage line) or is past watchman.sessionIdleMinutes (HEAD's settings; 20). Not
+//                                         while the worker is active as the watchman judges it (its subagents' logs,
+//                                         changed files, a live or waiting run of the repo: watchman-sessions.mjs
+//                                         activeAt)
 //     session-guard: the worker's epic worktree is gone: <folder>     instead of all but `released`
-//   workerHandoff(root, payload, system)  for the worker in pair mode, docs/epics/<epic>/HANDOFF.md of epicTree, the
-//                                         epic from its `Worker:` line: { rel, path, mtimeMs }, or { problem }, or
-//                                         { problem, gone: <the line above> }. null for any other session or mode
+//                                         For a former lead, on each prompt and alone, while another session leads:
+//     session-guard: this session was replaced as the lead by <id 8>
+//   answerLine(root, payload, system, must)  for the worker in pair mode, a promise of the notice of the escalations
+//                                         answered since the last one, each named once; null for none. The guard
+//                                         prints it on a prompt, and holds a Stop once with it (a line on a Stop that
+//                                         goes through never reaches the session). must: null when the mark cannot be
+//                                         kept, so a Stop is never held twice for one answer
+//     session-guard: answered: E1, E3; read docs/epics/<folder>/ESCALATIONS.md
+//   pairHandoff(root, payload, system)    docs/epics/<epic>/HANDOFF.md in the worktree on the epic's integration
+//                                         branch, else in the main worktree: { rel, path, mtimeMs } or { problem }.
+//                                         The epic is the `Worker:` line's for the worker (a payload of it), else the
+//                                         one on the pointer's `Handoff:` line; for the worker a worktree that is gone
+//                                         is { problem, gone: <the line above> }, else the main worktree stands in.
+//                                         null when the guard reads its own: not pair mode, no role line in
+//                                         SESSION-ACTIVE.md, a root that is not the main worktree, or a pointer
+//                                         that names no docs/epics/<epic>/HANDOFF.md
 //
 // THE EPIC of the lead's lines is the `Worker:` line's; with no worker named, the mark's, else the one on the `Dir:`
 // pointer line: a question the worker left open is still shown after it is released.
@@ -30,7 +45,8 @@
 // THE MARK is <git folder>/saen-session-guard/<session>.pair: JSON { worker, epic, time, line }, the worker last seen
 // and the newest stage line shown. New lines are those after that line in the file; when it is not there any more,
 // those with a later time. A mark that is a link, is too large or is not of this shape is no mark. It is written as a
-// new file and a rename, so a link there is replaced, never followed.
+// new file and a rename, so a link there is replaced, never followed. The worker's is <session>.answers: JSON { epic,
+// ids }, the answered entries it was told of.
 //
 // UNTRUSTED TEXT. STATUS.md and ESCALATIONS.md are read only as plain files with no link on the way from the epic's
 // tree, and only their last MAX_BYTES. Each line printed starts with a fixed text, has its control and direction
@@ -43,8 +59,8 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { findTop, readCommitSettings } from './opt-in.mjs'
 import {
-  ACTIVE, activeFile, EPIC, epicTree, findSessionLog, ID, MAX_ACTIVE, pairMode, readActive, roleOf, sessionOfHook,
-  SYSTEM as ROLES_SYSTEM,
+  ACTIVE, activeFile, EPIC, epicTree, findSessionLog, ID, mainTree, MAX_ACTIVE, pairMode, readActive,
+  replacedLine, roleOf, sessionOfHook, SYSTEM as ROLES_SYSTEM,
 } from './session-roles.mjs'
 
 export const MAX_STAGES = 5
@@ -54,6 +70,7 @@ export const MAX_BYTES = 1024 * 1024
 const MAX_MARK = 4096
 const MAX_AGENTS = 200
 const MIN = 60_000
+const GIT_MS = 3000
 const PREFIX = 'session-guard: '
 const HIDDEN = new RegExp(
   '[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]', 'g',
@@ -84,36 +101,44 @@ function tail(path, max) {
   }
 }
 
-/** False when SESSION-ACTIVE.md surely does not name `id`. It starts no process, so a repo with no roles pays none. */
-function mayHoldRole(root, id) {
+/** False when SESSION-ACTIVE.md surely does not fit `test`. It starts no process, so a repo with no roles pays none. */
+function mayHold(root, test) {
   const repo = findTop(root)
   if (!repo.ok) return false
   const shared = tail(join(repo.gitDir, 'commondir'), MAX_MARK)
   const common = shared === null ? repo.gitDir : resolve(repo.gitDir, shared.trim())
   if (basename(common) !== '.git') return true // the main worktree is not beside it: git is asked
-  return tail(join(dirname(common), ACTIVE), MAX_ACTIVE)?.includes(id) === true
+  return test.test(tail(join(dirname(common), ACTIVE), MAX_ACTIVE) ?? '')
 }
 
-/** The session of a hook call that has `role` in pair mode: { id, active, text }, or null. */
-function holding(role, root, payload, system) {
+/** The session of a hook call that fits(active, id), in pair mode: { id, active, text }, or null. */
+function named(fits, root, payload, system) {
   const id = sessionOfHook(payload)
-  if (id === null || !mayHoldRole(root, id)) return null
+  if (id === null || !mayHold(root, new RegExp(id))) return null
   const file = activeFile(root, system)
   if (file.why) return null
   const active = readActive(file.text)
-  return roleOf(active, id) === role && pairMode(root) === 'pair' ? { id, active, text: file.text } : null
+  return fits(active, id) && pairMode(root) === 'pair' ? { id, active, text: file.text } : null
 }
 
-/** The epic's folder in its tree: { rel, path, safe } (safe: no link on the way), or { gone: the line }. */
+/** The same for a session that has `role`. */
+const holding = (role, ...call) => named((active, id) => roleOf(active, id) === role, ...call)
+
+/** docs/epics/<epic> of a worktree; safe: no link on the way. */
+function folderIn(tree, epic) {
+  const rel = `docs/epics/${epic}`
+  const path = join(tree, rel)
+  return { tree, rel, path, safe: attempt(() => realpathSync(path) === join(realpathSync(tree), rel), false) }
+}
+
+/** The epic's folder in its tree: { tree, rel, path, safe } (folderIn), or { gone: the line }. */
 function epicFolder(root, epic, system) {
   const tree = epicTree(root, epic, system)
   if (tree === null) return null
   if (attempt(() => lstatSync(tree).isDirectory(), false) !== true) {
     return { gone: say(`the worker's epic worktree is gone: ${tree}`) }
   }
-  const rel = `docs/epics/${epic}`
-  const path = join(tree, rel)
-  return { rel, path, safe: attempt(() => realpathSync(path) === join(realpathSync(tree), rel), false) }
+  return folderIn(tree, epic)
 }
 
 // ── the mark ─────────────────────────────────────────────────────────────────
@@ -137,8 +162,10 @@ function writeMark(path, mark) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     writeFileSync(draft, `${JSON.stringify(mark)}\n`, { flag: 'wx', mode: 0o600 })
     renameSync(draft, path)
+    return true
   } catch {
     attempt(() => rmSync(draft, { force: true })) // a mark that cannot be kept: the lines come again
+    return false
   }
 }
 
@@ -163,16 +190,35 @@ function writtenAt(id, root, system) {
   return Math.max(...times)
 }
 
-/** The silent-worker line, or null. `newest` is the epic's newest stage line. */
-async function silentLine(worker, newest, root, system) {
-  if (newest?.state !== 'started') return null
-  const written = writtenAt(worker.id, root, system)
-  const since = system.now() - (written ?? Date.parse(newest.time))
-  if (written !== null) {
-    const { idleLimit } = await import('./watchman-sessions.mjs')
-    const read = attempt(() => readCommitSettings('HEAD', root))
-    if (since < idleLimit(read?.ok === true ? read.settings : null) * MIN) return null
+/** When the watchman counts the worker as last active, its epic's worktree `tree`; 0 when that cannot be told. */
+async function watchedAt(worker, tree, root, system) {
+  try {
+    const load = [import('./watchman.mjs'), import('./broker.mjs'), import('./watchman-sessions.mjs')]
+    const [{ SYSTEM: watch }, broker, { activeAt }] = await Promise.all(load)
+    const { openState } = await import('./run-ledger.mjs')
+    const own = { home: system.home, ...(system.stateDir ? { stateDir: system.stateDir } : {}) }
+    const sys = { ...watch, ...own, git: (top, args) => watch.git(top, args, GIT_MS) }
+    const { path: state } = openState(sys)
+    const snap = attempt(() => broker.snapshot({ ...broker.SYSTEM, ...own }), { leases: [], queue: [] })
+    const ctx = { system: sys, state, now: system.now(), me: sys.identity(process.pid), snap }
+    return activeAt(ctx, { id: worker.id, log: findSessionLog(worker.id, root, system).path, tree })
+  } catch {
+    return 0
   }
+}
+
+/** The silent-worker line, or null. `newest` is the epic's newest stage line. */
+async function silentLine(worker, newest, tree, root, system) {
+  if (newest?.state !== 'started') return null
+  const now = system.now()
+  const written = writtenAt(worker.id, root, system)
+  const { idleLimit } = await import('./watchman-sessions.mjs')
+  const read = attempt(() => readCommitSettings('HEAD', root))
+  const limit = idleLimit(read?.ok === true ? read.settings : null) * MIN
+  if (written !== null && now - written < limit) return null
+  const active = await watchedAt(worker, tree, root, system)
+  if (active >= now || (written !== null && now - active < limit)) return null
+  const since = now - (written === null ? Date.parse(newest.time) : Math.max(written, active))
   return say(`the worker has written nothing for ${Math.max(0, Math.floor(since / MIN))} min (stage ${newest.stage})`)
 }
 
@@ -185,12 +231,16 @@ async function epicLines(folder, worker, mark, root, system) {
   const fresh = newStages(stages, mark)
   const lines = fresh.slice(-MAX_STAGES).map((one) => say(`worker: ${lineOf(one)}`))
   if (fresh.length > MAX_STAGES) lines.push(say(`and ${fresh.length - MAX_STAGES} more in ${folder.rel}/STATUS.md`))
-  const open = readEscalations(read('ESCALATIONS.md')).filter((one) => one.status === 'open').map((one) => one.id)
+  const entries = readEscalations(read('ESCALATIONS.md'))
+  const open = entries.filter((one) => one.status === 'open').map((one) => one.id)
   if (open.length > 0) {
     const ids = open.slice(0, MAX_IDS).join(', ')
     lines.push(say(`${open.length} open escalations in ${folder.rel}/ESCALATIONS.md: ${ids}`))
   }
-  const silent = worker === null ? null : await silentLine(worker, stages.at(-1), root, system)
+  const { length: bad, 0: first } = entries.problems
+  const where = `${folder.rel}/ESCALATIONS.md`
+  if (bad > 0) lines.push(say(`${bad} unreadable entries in ${where}, the first at line ${first.line}`))
+  const silent = worker === null ? null : await silentLine(worker, stages.at(-1), folder.tree, root, system)
   if (silent !== null) lines.push(silent)
   return { lines, shown: fresh.at(-1) ?? null }
 }
@@ -198,8 +248,11 @@ async function epicLines(folder, worker, mark, root, system) {
 /** See the top of this file. */
 export async function leadLines(root, payload, system = SYSTEM) {
   try {
-    const lead = holding('lead', root, payload, system)
+    const leads = (active, id) => roleOf(active, id) === 'lead' || replacedLine(active, id) !== null
+    const lead = named(leads, root, payload, system)
     if (lead === null) return []
+    const replaced = replacedLine(lead.active, lead.id)
+    if (replaced !== null) return [replaced]
     const path = join(findTop(root).gitDir, 'saen-session-guard', `${lead.id}.pair`)
     const before = readMark(path)
     const { worker } = lead.active
@@ -222,20 +275,55 @@ export async function leadLines(root, payload, system = SYSTEM) {
   }
 }
 
-// ── the worker's handoff ─────────────────────────────────────────────────────
+// ── the worker's notice ──────────────────────────────────────────────────────
 
 /** See the top of this file. */
-export function workerHandoff(root, payload, system = SYSTEM) {
+export async function answerLine(root, payload, system = SYSTEM, must = false) {
   try {
     const held = holding('worker', root, payload, system)
-    const folder = held === null ? null : epicFolder(root, held.active.worker.epic, system)
+    const epic = held?.active.worker.epic
+    const folder = held === null ? null : epicFolder(root, epic, system)
+    const text = folder?.safe ? tail(join(folder.path, 'ESCALATIONS.md'), MAX_BYTES) : null
+    if (text === null) return null
+    const { readEscalations } = await import('./escalate.mjs')
+    const answered = readEscalations(text).filter((one) => one.status === 'answered').map((one) => one.id)
+    const path = join(findTop(root).gitDir, 'saen-session-guard', `${held.id}.answers`)
+    const before = attempt(() => JSON.parse(tail(path, MAX_MARK)))
+    const told = before?.epic === epic && Array.isArray(before.ids) ? before.ids : []
+    const fresh = answered.filter((id) => !told.includes(id))
+    if (fresh.length === 0 || (!writeMark(path, { epic, ids: answered }) && must)) return null
+    const more = fresh.length > MAX_IDS ? ` and ${fresh.length - MAX_IDS} more` : ''
+    return say(`answered: ${fresh.slice(0, MAX_IDS).join(', ')}${more}; read ${folder.rel}/ESCALATIONS.md`)
+  } catch {
+    return null
+  }
+}
+
+// ── the handoff ──────────────────────────────────────────────────────────────
+
+/** The epic the pointer's `Handoff:` line names, for a root that holds the file, in pair mode; else null. */
+function pointedEpic(root, system) {
+  if (!mayHold(root, /^(?:Lead|Former lead|Worker):/m) || pairMode(root) !== 'pair') return null
+  const file = activeFile(root, system)
+  if (file.why || attempt(() => realpathSync(file.path) !== realpathSync(join(root, ACTIVE)), true)) return null
+  const named = /^Handoff:[ \t]*`?docs\/epics\/([^/\s`]+)\/HANDOFF\.md`?[ \t]*\r?$/m.exec(file.text)?.[1]
+  return EPIC.test(named ?? '') ? named : null
+}
+
+/** See the top of this file. */
+export function pairHandoff(root, payload, system = SYSTEM) {
+  try {
+    const worker = holding('worker', root, payload, system)?.active.worker ?? null
+    const epic = worker?.epic ?? pointedEpic(root, system)
+    let folder = epic === null ? null : epicFolder(root, epic, system)
     if (folder === null) return null
-    if (folder.gone) return { problem: folder.gone.slice(PREFIX.length), gone: folder.gone }
+    if (folder.gone && worker !== null) return { problem: folder.gone.slice(PREFIX.length), gone: folder.gone }
+    if (folder.gone) folder = folderIn(mainTree(root).path, epic)
     const rel = `${folder.rel}/HANDOFF.md`
     const path = join(folder.path, 'HANDOFF.md')
     const info = folder.safe ? attempt(() => lstatSync(path)) : null
     return info?.isFile() ? { rel, path, mtimeMs: info.mtimeMs }
-      : { problem: `the handoff ${rel} is missing or not a plain file` }
+      : { problem: `the handoff ${rel} is missing or not a plain file in ${escaped(folder.tree)}` }
   } catch {
     return null
   }

@@ -188,6 +188,8 @@ Handoff: docs/epics/[dir]/HANDOFF.md
 ```
 In `pair` mode the guard refuses any other write of this file: run `node .saen/sessions.mjs pointer --epic <dir>
 --branch <branch> --handoff docs/epics/<dir>/HANDOFF.md`. It rewrites these three lines and keeps the role lines.
+In `pair` mode files 2 and 4 are the ones in the worktree on the epic's integration branch (`git worktree list`), else
+in the main checkout: never write a second copy. The lead keeps the worker's "Stage line" and "Running now" lines.
 
 **File 2: the epic's `STATUS.md`** (`docs/epics/<epic-dir>/STATUS.md`), the full checkpoint.
 

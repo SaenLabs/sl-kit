@@ -320,8 +320,8 @@ describe('story 109.1 DW-6: findSessionLog', () => {
     const t = setUp()
     expect(t.find()).toEqual({ why: 'not found' })
     writeFileSync(t.log(t.names.main), '{}\n')
-    expect(t.find()).toEqual({ path: t.log(t.names.main) })
-    expect(roles.findSessionLog(A, t.dir, t.system)).toEqual({ path: t.log(t.names.main) })
+    expect(t.find()).toEqual({ path: t.log(t.names.main), main: true })
+    expect(roles.findSessionLog(A, t.dir, t.system)).toEqual({ path: t.log(t.names.main), main: true })
     writeFileSync(t.log(t.names.tree), '{}\n')
     expect(t.find()).toEqual({ why: 'found twice' })
   })
@@ -331,7 +331,7 @@ describe('story 109.1 DW-6: findSessionLog', () => {
     writeFileSync(t.log(t.names.other), '{}\n')
     expect(t.find()).toEqual({ why: 'not a session of this repo' })
     writeFileSync(t.log(t.names.tree), '{}\n')
-    expect(t.find()).toEqual({ path: t.log(t.names.tree) })
+    expect(t.find()).toEqual({ path: t.log(t.names.tree), main: false })
   })
 
   it('a link, a folder of the name, another user\'s file or a project folder that is a link does not count', () => {
@@ -346,7 +346,7 @@ describe('story 109.1 DW-6: findSessionLog', () => {
     expect(t.find()).toEqual({ why: 'not found' })
     rmSync(t.log(t.names.main))
     writeFileSync(t.log(t.names.main), '{}\n')
-    expect(t.find()).toEqual({ path: t.log(t.names.main) })
+    expect(t.find()).toEqual({ path: t.log(t.names.main), main: true })
     expect(t.find(A, { ...t.system, uid: () => 4242 })).toEqual({ why: 'not found' })
   })
 
@@ -363,7 +363,74 @@ describe('story 109.1 DW-6: findSessionLog', () => {
     writeFileSync(t.log('-p7'), '{}\n')
     expect(t.find()).toEqual({ why: expect.stringMatching(/over 1000/) })
     writeFileSync(t.log(t.names.main), '{}\n')
-    expect(t.find()).toEqual({ path: t.log(t.names.main) })
+    expect(t.find()).toEqual({ path: t.log(t.names.main), main: true })
+  })
+})
+
+describe('109 review A: where a role and a log count', () => {
+  const active = (...lines) => roles.readActive(file(...lines))
+  it('M3: the lead only in the main worktree, the worker only in the one of its epic', () => {
+    const { dir, tree } = repoWithTree({ branch: 'feature/epic-07-seven' })
+    const both = active(`Lead: ${A} | Since: ${T}`, `Worker: ${B} | Since: ${T} | Epic: 07-seven`)
+    expect([dir, tree].map((root) => roles.roleIn(dir, root, both, A))).toEqual(['lead', null])
+    expect([dir, tree].map((root) => roles.roleIn(tree, root, both, B))).toEqual([null, 'worker'])
+    const other = active(`Worker: ${B} | Since: ${T} | Epic: 08-eight`)
+    expect([dir, tree].map((root) => roles.roleIn(dir, root, other, B))).toEqual([null, null])
+    expect(roles.roleIn(dir, join(dir, 'gone'), both, A)).toBeNull()
+  })
+  it('L8: a worktree whose folder name reads like the main one: its log is not the main worktree\'s', () => {
+    const base = temp('roles-twins-')
+    const [dir, twin] = [join(base, 'my-repo'), join(base, 'my.repo')]
+    mkdirSync(dir)
+    git(dir, 'init', '-q', '-b', 'main')
+    put(dir, 'a', 'a')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'a')
+    const projects = join(base, 'home', '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'))
+    put(projects, `${A}.jsonl`, '{}\n')
+    const system = { ...roles.SYSTEM, home: () => join(base, 'home') }
+    expect(roles.findSessionLog(A, dir, system)).toMatchObject({ main: true })
+    git(dir, 'worktree', 'add', '-q', '-b', 'x', twin)
+    expect(roles.findSessionLog(A, dir, system)).toMatchObject({ main: false })
+  })
+  it('M6: both roles held is said as a fact with a condition; a replaced lead is told by whom', () => {
+    const { dir } = repoWithTree({ sessions: { mode: 'pair' } })
+    const [X, T2] = ['12345678-90ab-4cde-8f01-23456789abcd', T]
+    put(dir, roles.ACTIVE, file(`Lead: ${A} | Since: ${T2}`, `Former lead: ${C} | Until: ${T2}`,
+      `Worker: ${B} | Since: ${T2} | Epic: 07`))
+    const system = { ...roles.SYSTEM, home: () => temp('roles-home-') }
+    expect(roles.promptLine(dir, { session_id: X }, system).split('\n')[0]).toBe(
+      `session-guard: pair mode: this session's id is ${X}; both roles are held; only if this session replaces the ` +
+      `lead after a clear: node .saen/sessions.mjs claim lead --session ${X} --replace`)
+    const { active: now } = roles.activeRoles(dir)
+    expect(roles.replacedLine(now, C)).toBe('session-guard: this session was replaced as the lead by 11111111')
+    for (const id of [A, B, X]) expect(roles.replacedLine(now, id)).toBeNull()
+  })
+  it('M5: the missing hook entries: none wired, the matcher Bash alone, all wired, and the user\'s settings', () => {
+    const { dir } = repoWithTree({ sessions: { mode: 'pair' } })
+    const home = temp('roles-home-')
+    const system = { ...roles.SYSTEM, home: () => home }
+    const entry = (script, matcher) => ({ matcher, hooks: [{ type: 'command', command: `node "$d/.saen/${script}.mjs"` }] })
+    const wire = (root, name, ...entries) =>
+      put(root, `.claude/${name}`, JSON.stringify({ hooks: { PreToolUse: entries } }))
+    const REST = 'Monitor|Write|Edit|MultiEdit|NotebookEdit'
+    const [AGENT, ASK] = ['agent-start-guard.mjs (Agent|Task|Workflow|EnterWorktree)', 'ask-guard.mjs (AskUserQuestion)']
+    expect(roles.missingHooks(dir, system)).toEqual([`command-guard.mjs (Bash|${REST})`, AGENT, ASK])
+    wire(dir, 'settings.json', entry('command-guard', 'Bash'), entry('ask-guard', 'AskUserQuestion'))
+    expect(roles.missingHooks(dir, system)).toEqual([`command-guard.mjs (${REST})`, AGENT])
+    const lead = `Lead: ${A} | Since: ${T}`
+    put(dir, roles.ACTIVE, file(lead)) // a session that has a role is told too
+    expect(roles.promptLine(dir, { session_id: A }, system)).toBe('session-guard: pair mode: not enforced: ' +
+      `command-guard.mjs (${REST}) is missing; ${AGENT} is missing`)
+    wire(dir, 'settings.local.json', entry('command-guard', REST))
+    wire(home, 'settings.json', entry('agent-start-guard', '*'))
+    expect(roles.missingHooks(dir, system)).toEqual([])
+    expect(roles.promptLine(dir, { session_id: A }, system)).toBeNull()
+    wire(dir, 'settings.local.json', entry('command-guard', `Bash|${REST}`))
+    for (const bad of ['{', 'null', '{"hooks":{"PreToolUse":{}}}', '{"hooks":{"PreToolUse":[null,{"matcher":"("}]}}']) {
+      put(dir, '.claude/settings.json', bad)
+      expect(roles.missingHooks(dir, system)).toEqual([ASK])
+    }
   })
 })
 

@@ -10,13 +10,16 @@
 //
 // WHO MAY ASK, in pair mode (session-roles.mjs THE MODE), read from the repo whose `.saen/` holds this file, whatever
 // the payload's `cwd`. A subagent counts as its main session:
-//   - the `Worker:` of docs/epics/SESSION-ACTIVE.md never asks: it writes an escalation and tells the lead;
+//   - a session opened outside the main worktree never asks, whatever docs/epics/SESSION-ACTIVE.md says, and also when
+//     it is missing or in error: the lead is always opened in the main worktree;
+//   - the `Worker:` of that file never asks: it writes an escalation and tells the lead;
 //   - while a `Lead:` is named, only that lead asks. A session with no role, a former lead or a call whose session is
 //     not known is refused, so a worker that releases its role gains nothing;
-//   - while no `Lead:` is named, every session but the worker asks.
+//   - while no `Lead:` is named, every session of the main worktree but the worker asks.
 // ANY DOUBT PASSES, so that a broken file never blocks the owner's questions in the lead (the other pair guards refuse
-// on doubt): single mode, a mode that cannot be read, a role file that is missing or in error, session-roles.mjs
-// missing, a payload that is not JSON or not PreToolUse, stdin over 1 MiB or not ended within 5 s, a failure here.
+// on doubt): single mode, a mode that cannot be read, in the main worktree a role file that is missing or in error, a
+// repo with no main worktree to open (bare) or whose worktrees cannot be read, session-roles.mjs missing, a payload
+// that is not JSON or not PreToolUse, stdin over 1 MiB or not ended within 5 s, a failure here.
 //
 // The hook entry is printed by `node .saen/watchman.mjs hooks --print`.
 //
@@ -75,9 +78,12 @@ async function refusal(payload, system) {
   const repo = system.repo()
   if (roles.pairMode(repo) !== 'pair') return null
   const { active, why } = roles.activeRoles(repo)
-  if (why !== null) return null
   const role = roles.roleOf(active, roles.sessionOfHook(payload))
   if (role === 'worker') return askLine(active.worker.epic)
+  const main = roles.mainTree(repo)
+  if (main.why || main.bare) return null
+  if (realpathSync(main.path) !== realpathSync(repo)) return NO_ROLE
+  if (why !== null) return null
   return role === 'lead' || active.lead === null ? null : NO_ROLE
 }
 

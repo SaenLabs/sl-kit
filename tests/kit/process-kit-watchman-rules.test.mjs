@@ -171,13 +171,15 @@ describe('DW-9 size', () => {
 })
 
 describe('109.4 DW-4 hookEntries() keeps every entry of an event', () => {
-  it('PreToolUse holds the command guard (Bash) and the ask guard (AskUserQuestion)', () => {
+  it('PreToolUse holds the command guard with its whole matcher, the agent-start guard and the ask guard (109 R9 M7)', () => {
     const entries = R.hookEntries()
     expect(entries.PreToolUse.map((one) => [one.matcher, one.hooks.length, one.hooks[0].timeout])).toEqual([
-      ['Bash', 1, 10], ['AskUserQuestion', 1, 10],
+      ['Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit', 1, 10], ['Agent|Task|Workflow|EnterWorktree', 1, 10],
+      ['AskUserQuestion', 1, 10],
     ])
     expect(entries.PreToolUse[0].hooks[0].command).toContain('exec node "$d/.saen/command-guard.mjs"')
-    expect(entries.PreToolUse[1].hooks[0].command).toContain('exec node "$d/.saen/ask-guard.mjs"')
+    expect(entries.PreToolUse[1].hooks[0].command).toContain('exec node "$d/.saen/agent-start-guard.mjs"')
+    expect(entries.PreToolUse[2].hooks[0].command).toContain('exec node "$d/.saen/ask-guard.mjs"')
   })
   it('HOOK_EVENTS has the contract row, and no row is lost in the grouping', () => {
     expect(R.HOOK_EVENTS).toContainEqual(['PreToolUse', 'ask-guard.mjs', 10, 'AskUserQuestion'])
@@ -238,6 +240,35 @@ describe('109.4 DW-5 the hook check asks for the ask guard only in pair mode', (
     const hooks = { ...old(), PreToolUse: [] }
     expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('single') }, hooks })).toEqual(['missing: PreToolUse'])
     expect(await missing({ refs: { [`${ORIGIN}/main`]: mode('pair') }, hooks }))
-      .toEqual(['missing: PreToolUse, PreToolUse (ask-guard.mjs)'])
+      .toEqual(['missing: PreToolUse, PreToolUse (agent-start-guard.mjs), PreToolUse (ask-guard.mjs)'])
+  })
+
+  // review A M5: the entry a repo adopted before kit 1.8.1 names the command guard on Bash alone
+  const PAIR = { [`${ORIGIN}/main`]: mode('pair') }
+  const SINGLE = { [`${ORIGIN}/main`]: mode('single') }
+  const form = (matcher, script) => ({ ...(matcher === undefined ? {} : { matcher }),
+    hooks: [{ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/.saen/${script}`] }] })
+  const withPre = (...pre) => ({ ...R.hookEntries(), PreToolUse: pre })
+  const AGENT = form('Agent|Task|Workflow|EnterWorktree', 'agent-start-guard.mjs')
+  const ASKS = form('AskUserQuestion', 'ask-guard.mjs')
+  it('pair: a command guard on Bash alone and no agent-start entry are both named; single: neither', async () => {
+    const hooks = withPre(form('Bash', 'command-guard.mjs'), ASKS)
+    expect(await missing({ refs: PAIR, hooks })).toEqual([
+      'missing: PreToolUse (command-guard.mjs: Monitor, Write, Edit, MultiEdit, NotebookEdit), PreToolUse (agent-start-guard.mjs)'])
+    expect(await missing({ refs: SINGLE, hooks })).toEqual([])
+  })
+  it('pair: no matcher, "", "*", a pattern and two entries that share the tools all count; a part of a name does not', async () => {
+    for (const matcher of [undefined, '', '*', '.*', 'Bash|Monitor|.*Edit|Write']) {
+      expect(await missing({ refs: PAIR, hooks: withPre(form(matcher, 'command-guard.mjs'), AGENT, ASKS) }), String(matcher)).toEqual([])
+    }
+    const split = [form('Bash|Monitor', 'command-guard.mjs'), form('Write|Edit|MultiEdit|NotebookEdit', 'command-guard.mjs')]
+    expect(await missing({ refs: PAIR, hooks: withPre(...split, AGENT, ASKS) })).toEqual([])
+    const part = form('Bash|Monitor|Write|MultiEdit|NotebookEdit', 'command-guard.mjs')
+    expect(await missing({ refs: PAIR, hooks: withPre(part, AGENT, ASKS) })).toEqual(['missing: PreToolUse (command-guard.mjs: Edit)'])
+  })
+  it('pair: a matcher that is no pattern or no text, and entries that are not objects, are missing, never a crash', async () => {
+    for (const matcher of ['(', 7, null]) {
+      expect((await missing({ refs: PAIR, hooks: withPre(null, 'x', form(matcher, 'command-guard.mjs'), AGENT, ASKS) }))[0]).toContain('command-guard.mjs: Bash, ')
+    }
   })
 })

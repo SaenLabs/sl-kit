@@ -1434,9 +1434,13 @@ async function checkEpicPr(command) {
 
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
 
-/** approvals-guard.mjs, beside this file in a repo's .saen/, or null when it is not there. */
-const approvalsHelper = () => import(new URL('approvals-guard.mjs', import.meta.url).href)
-  .catch((error) => nullIfMissing(error, 'approvals-guard.mjs'))
+/** approvals-guard.mjs beside this file; when missing: refused if the kit lock lists it (1.8.3), else null. */
+const kitLock = () => import(new URL('process-kit.lock.json', import.meta.url).href, { with: { type: 'json' } })
+const approvalsHelper = () => import(new URL('approvals-guard.mjs', import.meta.url).href).catch(async (error) => {
+  nullIfMissing(error, 'approvals-guard.mjs')
+  const lock = await kitLock().catch((e) => nullIfMissing(e, 'process-kit.lock.json'))
+  return lock?.default?.files?.['.saen/approvals-guard.mjs'] ? refuse('internal') : null
+})
 
 const GATE_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout|commit|merge|cherry-pick|revert|am|rebase|pull|set-head|symbolic-ref|update-ref)(?:$|[^a-z0-9_-])/
 // Review D M1: a fetch or push is read only when it may write a ref by name (a refspec's colon, --refmap, --stdin, a
@@ -1560,7 +1564,7 @@ async function checkApprovals(command, input) {
     const logWrite = request.logs.some((c) => c.writes || c.paths.length > 0)
     if (!gated && !other && !request.unreadable && !request.refFiles && !logWrite) return
   }
-  const verdict = await helper.withLimit(helper.runWorker(request))
+  const verdict = await helper.withLimit(helper.runWorker(request, true))
   if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
   const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
   if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)

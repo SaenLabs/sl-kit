@@ -183,6 +183,28 @@ describe('109.4 DW-2 who may ask', () => {
   })
 })
 
+describe('109 review A M2, M3: a session opened outside the main worktree never asks', () => {
+  const inTree = (options) => {
+    const dir = lab(options)
+    const tree = join(dirname(dir), 'tree')
+    git(dir, 'worktree', 'add', '-q', '-b', 'feature/epic-07-seven', tree)
+    return { dir, tree }
+  }
+  it.each([
+    ['the role file is gone', null],
+    ['it holds one bad role line', [...ALL, `Lead: ${OTHER} | Since: ${T}`]],
+    ['it names the worker the lead', [`Lead: ${WORKER} | Since: ${T}`]],
+    ['it names nobody', []],
+  ])('%s', (_what, active) => {
+    const { dir, tree } = inTree({ active })
+    expect(hook(tree, payload(WORKER))).toEqual(REFUSED_NO_ROLE)
+    if (active?.length !== 1) expect(hook(dir, payload(LEAD))).toEqual(PASS) // the lead is never blocked by the file
+  })
+  it('single mode and a mode that cannot be read pass there too', () => {
+    for (const mode of ['single', 'both']) expect(hook(inTree({ mode }).tree, payload(WORKER))).toEqual(PASS)
+  })
+})
+
 describe('109.4 DW-3 what it prints and how long it takes', () => {
   it('never the question; under 2 s for a refusal', () => {
     const started = performance.now()
