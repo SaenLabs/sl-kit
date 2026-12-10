@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.7.0",
+  "kitVersion": "1.8.1",
   "layers": {
     "core": {
       "files": [
@@ -44,8 +44,36 @@
         ".saen/broker.mjs",
         ".saen/broker-caps.mjs",
         ".saen/story-scope.mjs",
+        ".saen/story-scope-split.mjs",
         ".saen/broker-names.mjs",
-        ".saen/broker-watch.mjs"
+        ".saen/broker-watch.mjs",
+        ".saen/broker-idle.mjs",
+        ".saen/broker-log.mjs",
+        ".saen/broker-psi.mjs",
+        ".saen/broker-stacks.mjs",
+        ".saen/broker-status.mjs",
+        ".saen/story-ready.mjs",
+        ".saen/watch-agent.mjs",
+        ".saen/kit-feedback.mjs",
+        ".saen/model-check.mjs",
+        ".saen/require-lease.mjs",
+        ".saen/review-tier.mjs",
+        ".saen/stack-doctor.mjs",
+        "docs/epics/_pr-template.md",
+        "docs/workflow/recipes/playwright-progress.md",
+        "docs/workflow/recipes/progress-reporter.mjs",
+        "docs/workflow/recipes/stack-port-check.md",
+        "docs/workflow/recipes/story-database-supabase.md",
+        ".saen/size-check.mjs",
+        ".saen/watchman-install.mjs",
+        ".saen/watchman-rules.mjs",
+        ".saen/watchman.mjs",
+        ".saen/watchman-checks.mjs",
+        ".saen/approvals-transcript.mjs",
+        ".saen/approvals-records.mjs",
+        ".saen/approvals.mjs",
+        ".saen/brief-warning.mjs",
+        ".saen/plan-page.mjs"
       ]
     },
     "checkpoint": {
@@ -62,14 +90,22 @@
         ".claude/skills/sl-next/SKILL.md",
         ".claude/skills/sl-pr-review/SKILL.md",
         ".claude/skills/sl-quality/SKILL.md",
-        ".claude/skills/sl-verify-story/SKILL.md"
+        ".claude/skills/sl-verify-story/SKILL.md",
+        ".claude/agents/sl-builder.md",
+        ".claude/agents/sl-merger.md",
+        ".claude/agents/sl-reviewer.md",
+        ".claude/agents/sl-walker.md"
       ]
     },
     "guard": {
       "files": [
         ".saen/command-guard.mjs",
         ".saen/agent-lock.mjs",
-        ".saen/session-guard.mjs"
+        ".saen/session-guard.mjs",
+        ".saen/agent-runs.mjs",
+        ".saen/agent-start-guard.mjs",
+        ".saen/approvals-guard.mjs",
+        ".saen/approvals-git.mjs"
       ]
     }
   },

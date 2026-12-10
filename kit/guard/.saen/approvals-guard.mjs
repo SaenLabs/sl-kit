@@ -1,0 +1,440 @@
+#!/usr/bin/env node
+// approvals-guard.mjs: the approval gate of the command guard and of the agent-start guard (kit 1.8.1).
+//
+// Part of the process kit (guard layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins, git, approvals-git.mjs (how the words after `git` are read) and the core layer's
+// approvals.mjs, approvals-transcript.mjs and opt-in.mjs beside it. Without approvals.mjs nothing of this applies,
+// unless the repo's kit lock lists it (M6: then every check fails closed). Importing this file runs nothing, except in
+// the worker it starts.
+//
+// decide(request) gives the verdict; runWorker(request) gives it from a worker thread, so withLimit(promise, ms) can
+// give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read.
+//
+// A request is { kind, cwd, transcriptPath, ... }:
+//   command  gits: [{ cwd, args: [{ value, literal }], override, xargs }] (the words after `git`; cwd null when a
+//            `cd` before it cannot be read; xargs: run by xargs), dates (GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= in the
+//            text), gitEnv (GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR= in the text), unreadable (the text could not
+//            be read, or runs git where it can't be followed), keys (tmux send-keys or screen -X stuff: R7), anyOrder
+//            (a function or a loop: M2), logs: [{ writes, paths }] (each command's write into the logs' folder, and the
+//            paths it writes that a link may turn into a log's: R17, M1), big (a text over 64 KiB, not read: M2).
+//   agent    toolInput: the Agent or Task tool's input.
+// The verdict is {} (nothing to refuse), { key } (a fixed reason of the guard), { line } (a fixed line), { refusals:
+// [{ lines, pattern, override }] } (each epic not approved: 107.1's lines; the caller takes a logged override), or
+// { failed: true }.
+//
+// GATE POINTS, with the gate on (the kit lock's approvalsExempt, or approvals.since) in the repo the git command runs
+// in:
+//   (a) a story branch or story worktree made: `git worktree add` (-b, -B, --orphan, the commit-ish, the path),
+//       `git branch <name>` (also -c, -C, -m, -M: the new name), `git switch -c|-C|--create|--force-create|--orphan`,
+//       `git checkout -b|-B|--orphan`; short flags in a group and long ones by a unique prefix (M3);
+//   (b) on a story branch, in a story worktree, or on the epic's integration branch (R-Q1): `git commit` unless every
+//       path it commits (staged, pathspecs, --amend's commit) is under docs/epics/<NN>-*/ of that epic; merge,
+//       cherry-pick, revert, am, rebase and pull, except --abort and --quit.
+//       R5: the index is read before the command runs, so a staging step earlier in the same text (`git add`, `rm`,
+//       `mv`, `checkout <paths>`, `restore --staged`) adds the paths it names; one whose paths can't be known (`.` and
+//       other folders outside the epic's, globs, `-A`, `-u`, no path, a variable; `reset`, `stash pop|apply`, `apply
+//       --cached|--index`, `update-index`, `read-tree`; `commit -a|--all`) makes the commit count as code.
+//       H1: a `git switch` or `git checkout <branch>` earlier in the text is the branch the commit is judged on (an
+//       ambiguous `checkout <name>` keeps the branch before too); one that can't be known (`-`, a variable) refuses.
+//       H2: a commit word that can't be known (a glob, a variable) is code unless it is a value glued to its flag.
+//   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
+//       no default ref while the work tree's lock or settings hold a date is a settings error (the internal line).
+// The repo and branch are those of the hook's cwd, then each `cd <dir>`, then each `git -C <dir>`. The fixed refusals
+// (dates, logs, keys, an unreadable text, a text over 64 KiB) hold when the gate is on there, in any repo a git
+// command acts on, or in the repo whose .saen/ holds this file (L3).
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
+import { classify, globals } from './approvals-git.mjs'
+
+export const LIMIT_MS = 8000
+const GIT_MS = 5000
+/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case; review C L10: 12.2A is
+ * 12.2a). */
+const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
+const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
+/** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
+const KIT_TOP = fileURLToPath(new URL('..', import.meta.url))
+const BUILDER = /(^|:)sl-builder$/i
+const LOCK = '.saen/process-kit.lock.json'
+const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+
+export const LINES = Object.freeze({
+  dates: 'GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.',
+  logs: 'the session logs (~/.claude/projects) are not written or edited while approvals are on: the approvals check reads them.',
+  defaultRef: "the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.",
+  defaultWrite: 'the default branch and its remote-tracking ref (main, master, origin/HEAD and its branch) are not written by a fetch or push refspec, branch -f/-m/-c, switch -C, checkout -B, update-ref or symbolic-ref while approvals are on: the approvals check reads its settings there. A plain git fetch or git pull is fine.',
+  keys: "keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.",
+  builder: 'agent-start-guard: a builder start must name its story (STORY-<id>)',
+  big: 'a command over 64 KiB is not read for the approvals check while approvals are on: split it into smaller commands.',
+})
+
+const kitUrl = (name) => new URL(name, import.meta.url)
+/** A kit file beside this one, or null when it is not there (the guard layer without the core layer). */
+export async function kitModule(name) {
+  const url = kitUrl(name)
+  try {
+    return await import(url.href)
+  } catch (error) {
+    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' && (error.url === url.href || String(error.message).includes(decodeURIComponent(url.pathname)))
+    if (missing) return null
+    throw error
+  }
+}
+
+/** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
+export async function available() {
+  return (await kitModule('./approvals.mjs')) !== null
+}
+
+// ── the repo ─────────────────────────────────────────────────────────────────
+
+function gitIn(top, args, gitEnv, safe) {
+  const r = spawnSync('git', ['--no-replace-objects', ...safe, ...args], {
+    cwd: top, env: gitEnv({ LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }), stdio: ['ignore', 'pipe', 'pipe'], timeout: GIT_MS, maxBuffer: 16 * 1024 * 1024,
+  })
+  return { ok: r.status === 0 && !r.error, out: r.stdout ? r.stdout.toString('utf8') : '' }
+}
+
+/** The settings of the repo `dir` is in: { top, on, exempt, ... }, { error, top } or { noRepo: true }; read once per folder. */
+function settingsOf(ctx, dir) {
+  if (ctx.settings.has(dir)) return ctx.settings.get(dir)
+  let found
+  if (!ctx.O.findTop(dir).ok) found = { noRepo: true }
+  else {
+    const opened = ctx.O.openRepo(dir)
+    found = opened.ok ? { ...ctx.A.readSettings(opened.top), top: opened.top } : { error: opened.error, top: dir }
+    // M5: no default ref to read, while the work tree's lock or settings hold a date: a settings error, not "off".
+    if (!found.error && found.ref === null && dated(found.top)) found = { error: 'no default ref', noRef: true, top: found.top }
+  }
+  ctx.settings.set(dir, found)
+  return found
+}
+const isOn = (s) => !s.noRepo && (Boolean(s.error) || s.on)
+
+function jsonAt(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+const dated = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
+
+/** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
+ * a default ref's) lists the approvals gate: a missing approvals.mjs is then an error, not "nothing applies". */
+export function kitListed(dir) {
+  const run = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_MS })
+  const top = existsSync(dir) ? run(['rev-parse', '--show-toplevel']) : { status: 1 }
+  if (top.status !== 0 || realOf(resolve(top.stdout.trim(), '.saen')) !== realOf(fileURLToPath(new URL('.', import.meta.url)))) return false
+  const locks = [jsonAt(resolve(top.stdout.trim(), LOCK))]
+  for (const ref of DEFAULT_REFS) {
+    try {
+      locks.push(JSON.parse(run(['show', `${ref}:${LOCK}`]).stdout || 'null'))
+    } catch {
+      // not JSON: not a lock that lists it
+    }
+  }
+  return locks.some((l) => Array.isArray(l?.approvalsExempt) || ['.saen/approvals.mjs', '.saen/approvals-guard.mjs'].some((f) => Object.hasOwn(l?.files ?? {}, f)))
+}
+
+// ── the gate points ──────────────────────────────────────────────────────────
+
+const unique = (targets) => [...new Map(targets.filter(Boolean).map((t) => [t.story ?? `epic ${t.epic}`, t])).values()]
+
+/** The epic of an integration branch, or null. */
+function integrationEpic(s, branch) {
+  const template = s.integrationBranch ?? 'feature/epic-{NN}-{slug}'
+  if (!template.includes('{NN}')) return null
+  const body = template.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{NN\\}', '(\\d{1,4})').replace('\\{slug\\}', '[^/]+')
+  const m = new RegExp(`^${body}$`).exec(branch)
+  return m ? { epic: Number(m[1]) } : null
+}
+
+/** (b): the stories or epics whose branch or worktree `top` is on, when the command makes a commit that counts. moved
+ * (H1): where an earlier switch or checkout in the text left HEAD: { names, head } (head: the branch now stays possible). */
+function onBranch(ctx, s, dir, point, stages, moved) {
+  const { A } = ctx
+  const head = moved && !moved.head ? null : gitIn(s.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
+  const branches = [head?.ok ? head.out.trim() : '', ...(moved?.names ?? [])].filter(Boolean)
+  const targets = unique([A.storyOf(s.top, s.top, s), ...branches.flatMap((b) => [A.storyOf(b, s.top, s), integrationEpic(s, b)])])
+  return point.verb === 'commit' ? targets.filter((t) => !docsOnly(ctx, s.top, dir, point, t.epic, stages)) : targets
+}
+
+/** Where HEAD may be after a move (H1), from where it may have been before. */
+function moveTo(before = { head: true, names: [] }, move) {
+  if (move.unknown || before.unknown) return { unknown: true }
+  return move.head ? { head: before.head, names: [...before.names, ...move.names] } : { head: false, names: move.names }
+}
+
+/** True when every path the commit may hold is under docs/epics/<NN>-*\/ of epic `epic` (stages: R5, earlier steps). */
+function docsOnly(ctx, top, dir, point, epic, stages) {
+  const run = (args) => {
+    const r = gitIn(top, args, ctx.O.gitEnv, ctx.O.SAFE_GIT)
+    return r.ok ? r.out.split('\0').filter(Boolean) : null
+  }
+  const paths = []
+  const staged = () => run(['diff', '--cached', '--name-only', '-z', '--no-renames'])
+  const named = (here, specs) => {
+    for (const spec of specs) {
+      if (/^:|[*?[\]]/.test(spec)) return false
+      paths.push(relative(top, resolve(here, spec)))
+    }
+    return true
+  }
+  const here = realOf(dir)
+  if (point.all || point.unknown || here === null) return false
+  for (const step of stages) if (step.top === null || (step.top === top && (step.specs === null || !named(step.here, step.specs)))) return false
+  if (point.pathspecs.length > 0) {
+    if (!named(here, point.pathspecs)) return false
+    if (point.include) paths.push(...(staged() ?? ['?']))
+  } else paths.push(...(staged() ?? ['?']))
+  if (point.amend) paths.push(...(run(['diff-tree', '-r', '--root', '--no-commit-id', '--name-only', '-z', '--no-renames', 'HEAD']) ?? ['?']))
+  return paths.every((p) => {
+    const m = /^docs\/epics\/(\d{1,4})-[^/]+(\/|$)/.exec(p)
+    return m !== null && Number(m[1]) === epic && !p.split('/').includes('..')
+  })
+}
+
+function realOf(dir) {
+  try {
+    return realpathSync(dir)
+  } catch {
+    return null
+  }
+}
+
+/** A staging step's repo and paths: { top: null } when its repo can't be known (it then counts for every commit). */
+function stageOf(ctx, g, point) {
+  const dir = g.cwd === null ? null : point.dirs.reduce((at, d) => resolve(at, d), g.cwd)
+  const s = dir !== null && existsSync(dir) ? settingsOf(ctx, dir) : { error: true }
+  if (s.noRepo) return null
+  const here = s.error ? null : realOf(dir)
+  return here === null ? { top: null } : { top: s.top, here, specs: point.stage }
+}
+
+/** Review D M1: the refs the gate reads its settings from, or would fall back to, in lower case: origin/HEAD, its
+ * target, origin/main and origin/master, and the local branches of the same names. */
+function defaultNames(ctx, top) {
+  const head = gitIn(top, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], ctx.O.gitEnv, ctx.O.SAFE_GIT)
+  const target = head.ok ? /^refs\/remotes\/origin\/(\S+)$/.exec(head.out.trim())?.[1] : undefined
+  const branches = ['main', 'master', ...(target ? [target] : [])]
+  return new Set(['refs/remotes/origin/HEAD', ...branches.flatMap((b) => [`refs/remotes/origin/${b}`, `refs/heads/${b}`])].map((n) => n.toLowerCase()))
+}
+
+/** True when a ref a command writes (see approvals-git.mjs refWrites) may be one of defaultNames, in any spelling git
+ * reads: `+` forced, `main`, `heads/main`, `origin/main`, `remotes/origin/main`, `refs/...`, a `*` pattern, any case. */
+function writesDefault(ctx, top, writes) {
+  if (writes.some((w) => w.word === null)) return true
+  const names = [...defaultNames(ctx, top)]
+  return writes.some(({ word, kind }) => {
+    const w = word.replace(/^\+/, '').toLowerCase()
+    if (w === '') return false
+    const forms = kind === 'branch' ? [`refs/heads/${w}`] : w.startsWith('refs/') ? [w] : [`refs/${w}`, `refs/heads/${w}`, `refs/remotes/${w}`]
+    return forms.some((f) => {
+      const fits = new RegExp(`^${f.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+      return names.some((n) => fits.test(n))
+    })
+  })
+}
+
+/** (a): the stories a branch or worktree made by the command belongs to. */
+function created(ctx, s, dir, point) {
+  const { A } = ctx
+  return [...point.names.map((name) => A.storyOf(name, s.top, s)), ...point.paths.map((path) => A.storyOf(resolve(dir, path), s.top, s))]
+}
+
+function refusalOf(ctx, s, target, prefix, override) {
+  const result = ctx.A.gate({ repo: s.top, story: target.story, epic: target.story ? undefined : target.epic, transcriptPath: ctx.transcript })
+  if (result.allowed) return null
+  return { lines: ctx.A.refusalLines(result, prefix), pattern: `approvals ${result.epic ?? `epic ${target.epic ?? '?'}`}`, override }
+}
+
+/** L3: true when the gate is on where the hook runs, in the repo whose kit runs this guard, or in a repo a git command
+ * of the text acts on (its folder, then each -C); read only when a fixed refusal is in question. */
+function anyOn(ctx, home) {
+  if (isOn(home) || (existsSync(KIT_TOP) && isOn(settingsOf(ctx, realOf(KIT_TOP) ?? KIT_TOP)))) return true
+  return ctx.request.gits.some((g) => {
+    const before = g.cwd === null ? { unreadable: true } : globals(g.args)
+    const dir = before.unreadable ? null : before.dirs.reduce((at, d) => resolve(at, d), g.cwd)
+    return dir !== null && existsSync(dir) && isOn(settingsOf(ctx, dir))
+  })
+}
+
+function decideCommand(ctx, home) {
+  const r = ctx.request
+  let on = null
+  const homeOn = () => (on ??= anyOn(ctx, home))
+  if (r.big && homeOn()) return { line: `command-guard: ${LINES.big}` }
+  if (r.dates && r.gits.length > 0 && homeOn()) return { line: `command-guard: ${LINES.dates}` }
+  if ((r.logs.some((cmd) => cmd.writes) || linkedIn(r.logs.flatMap((cmd) => cmd.paths), r.folders)) && homeOn()) return { line: `command-guard: ${LINES.logs}` }
+  if (r.keys && homeOn()) return { line: `command-guard: ${LINES.keys}` }
+  if (r.unreadable && homeOn()) return { key: 'unreadable' }
+  const refusals = []
+  const points = r.gits.map((g) => ({ g, point: classify(g.args, g.xargs) }))
+  // M2: in a text that defines a function or loops, a staging step anywhere counts; else only those before the commit.
+  const stages = r.anyOrder ? points.filter((e) => e.point?.stage !== undefined) : []
+  const moves = new Map()
+  let lost = false // a move in a folder that can't be known
+  for (const { g, point } of points) {
+    if (point === null) continue
+    if (point.stage !== undefined && !r.anyOrder) stages.push({ g, point })
+    if (point.stage !== undefined && !point.move) continue
+    if (g.cwd === null || point.unreadable) {
+      if (homeOn()) return { key: 'unreadable' }
+      lost ||= Boolean(point.move)
+      continue
+    }
+    const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
+    if (!existsSync(dir)) {
+      if (homeOn()) return { key: 'unreadable' }
+      continue
+    }
+    const s = settingsOf(ctx, dir)
+    if (!isOn(s)) continue
+    if (s.noRef) return { key: 'internal' }
+    if (r.gitEnv) return { key: 'unreadable' }
+    if (point.defaultRef) return { line: `command-guard: ${LINES.defaultRef}` }
+    if (point.writes && writesDefault(ctx, s.top, point.writes)) return { line: `command-guard: ${LINES.defaultWrite}` }
+    if (!point.create && !point.branch && !point.move) continue
+    let targets = []
+    if (point.create) targets = created(ctx, s, dir, point.create)
+    else if (point.branch) {
+      if (lost || moves.get(s.top)?.unknown) return { key: 'unreadable' }
+      targets = onBranch(ctx, s, dir, point.branch, stages.map((e) => stageOf(ctx, e.g, e.point)).filter(Boolean), moves.get(s.top))
+    } else {
+      if (!s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move)) // a switch only: nothing to refuse
+      continue
+    }
+    if (point.move && !s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move))
+    for (const target of s.error ? [{}] : unique(targets)) {
+      const refusal = refusalOf(ctx, s, target, 'command-guard', g.override)
+      if (refusal) refusals.push(refusal)
+    }
+  }
+  return { refusals }
+}
+
+/** L1: true when a path, its links followed as far as they exist, is in a logs folder (its memory folders aside). The
+ * roots are found once and each path once (M2). */
+function linkedIn(all = [], folders = []) {
+  const paths = [...new Set(all)]
+  if (paths.length === 0) return false
+  const roots = [...new Set(folders.flatMap((f) => [f, realOf(f)]).filter(Boolean))]
+  const realUp = (p) => {
+    for (let head = p, tail = ''; ; tail = join(basename(head), tail), head = dirname(head)) {
+      const real = realOf(head)
+      if (real !== null) return join(real, tail)
+      if (dirname(head) === head) return p
+    }
+  }
+  return paths.some((path) => {
+    const real = realUp(path)
+    return roots.some((f) => (real === f || real.startsWith(`${f}/`)) && !/^\/[^/]+\/memory(\/|$)/.test(real.slice(f.length)))
+  })
+}
+
+// ── the agent start ──────────────────────────────────────────────────────────
+
+/** The stories an Agent or Task start names (Gate points, in BATCHES): [{ story, epic }], or { line }. */
+function startTargets(ctx, s, input) {
+  const { A } = ctx
+  const texts = [input.prompt, input.description].filter((t) => typeof t === 'string')
+  const named = [...new Set(texts.flatMap((t) => [...t.matchAll(STORY_WORD)].map((m) => m[1].toLowerCase())))]
+  const byName = named.map((story) => ({ story, epic: Number(story.split('.')[0]) }))
+  const targets = []
+  if (BUILDER.test(typeof input.subagent_type === 'string' ? input.subagent_type : '')) {
+    if (byName.length === 0) return { line: LINES.builder }
+    targets.push(...byName)
+  }
+  if (input.isolation === 'worktree' || texts.some((t) => /\bimplement/i.test(t))) targets.push(...byName)
+  // M9: branches and paths in the description too; a path is tested with each folder above it (a file in a worktree).
+  for (const raw of texts.join('\n').split(/[\s`"'()<>[\]{},;|*]+/)) {
+    const token = raw.replace(/[.:!?]+$/, '').replace(/\/+$/, '')
+    if (!token || token.includes('://')) continue
+    if (!token.includes('/')) {
+      if (fitsPattern(s, token)) targets.push(A.storyOf(token, s.top, s))
+      continue
+    }
+    const parts = token.split('/')
+    for (let n = parts.length; n > 0; n--) {
+      const path = parts.slice(0, n).join('/')
+      const last = parts[n - 1]
+      if (!path || !HAS_ID.test(path) || /^STORY-/i.test(last) || /\.[A-Za-z]\w*$/.test(last)) continue
+      if (/^(\.{0,2}\/|~\/|\/)/.test(path)) {
+        targets.push(A.storyOf(path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(ctx.request.cwd, path), s.top, s))
+      } else targets.push(A.storyOf(path, s.top, s))
+    }
+  }
+  return unique(targets)
+}
+
+/** True when a name fits approvals.storyBranch itself (a name with no slash is a branch only then). */
+function fitsPattern(s, name) {
+  const body = s.storyBranch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{story\\}', '\\d{1,4}\\.\\d{1,3}[a-z]?').replaceAll('\\*', '[^/]*')
+  return new RegExp(`^${body}$`).test(name)
+}
+
+function decideAgent(ctx, home) {
+  if (!isOn(home)) return {}
+  const input = ctx.request.toolInput
+  if (home.error) return { refusals: [refusalOf(ctx, home, {}, 'agent-start-guard')] }
+  const targets = startTargets(ctx, home, input)
+  if (targets.line) return { line: targets.line }
+  return { refusals: targets.map((t) => refusalOf(ctx, home, t, 'agent-start-guard')).filter(Boolean) }
+}
+
+// ── the verdict ──────────────────────────────────────────────────────────────
+
+/** The verdict for a request (see the top of this file). */
+export async function decide(request) {
+  const A = await kitModule('./approvals.mjs')
+  if (A === null) return kitListed(request.cwd) ? { failed: true } : {} // M6: a kit file the lock lists is missing
+  const O = await kitModule('./opt-in.mjs')
+  const T = await kitModule('./approvals-transcript.mjs')
+  const ctx = { A, O, request, settings: new Map(), transcript: T.mainTranscript(request.transcriptPath) }
+  const home = settingsOf(ctx, request.cwd)
+  if (request.kind === 'agent' && home.noRef) return { key: 'internal' }
+  return request.kind === 'agent' ? decideAgent(ctx, home) : decideCommand(ctx, home)
+}
+
+/** The verdict from a worker thread, so a slow check can be given up (withLimit). */
+export function runWorker(request) {
+  return new Promise((done) => {
+    const worker = new Worker(kitUrl('approvals-guard.mjs'), { workerData: { approvalsGuard: request } })
+    worker.unref()
+    worker.once('message', done)
+    worker.once('error', () => done({ failed: true }))
+    worker.once('exit', () => done({ failed: true }))
+  })
+}
+
+/** The promise's value, or { slow: true } after `ms`. */
+export function withLimit(promise, ms = LIMIT_MS) {
+  let timer
+  const late = new Promise((done) => {
+    timer = setTimeout(() => done({ slow: true }), ms)
+  })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
+/** Each refusal passes only with a good override, logged with the pattern `approvals <folder>`; else its lines. */
+export async function settle(verdict, envOverride) {
+  const refusals = verdict.refusals ?? []
+  if (refusals.length === 0) return null
+  const lease = await kitModule('./require-lease.mjs')
+  const reasons = refusals.map((r) => lease?.overrideReason(r.override === undefined ? envOverride : r.override) ?? null)
+  const unmet = reasons.findIndex((reason) => reason === null)
+  if (unmet >= 0) return refusals[unmet].lines
+  // Every override is logged before the call passes; one that cannot be is a refusal.
+  for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return refusal.lines
+  return null
+}
+
+if (!isMainThread && workerData?.approvalsGuard) {
+  decide(workerData.approvalsGuard).then((v) => parentPort.postMessage(v), () => parentPort.postMessage({ failed: true }))
+}

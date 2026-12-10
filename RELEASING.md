@@ -20,12 +20,12 @@ Only the maintainer releases. A release is a version tag pushed to a commit on `
 
 ## The first release, once, in this order
 
-Do these after the epic's final gate, once the work is merged to `main`. Version 1.7.0 is the first version published to
+Do these after the epic's final gate, once the work is merged to `main`. Version 1.8.0 is the first version published to
 npm (no earlier version was tagged or published), and only after the owner has read the public-readiness report and
 decided. The repo stays private until step 4: the name `saenlabs-kit` must be taken on npm before anyone can read a
 README that tells them to run it.
 
-1. **Run the public-readiness check, then publish 1.7.0 from your own machine**, once, from a clean checkout of `main`
+1. **Run the public-readiness check, then publish 1.8.0 from your own machine**, once, from a clean checkout of `main`
    that has fetched every branch, tag and pull request head, signed in to `gh` and to npm with two-factor
    authentication. First run `PUBLIC_SAFE_NAMES_FILE=<your names file> node scripts/public-readiness.mjs`; it only
    reads and changes nothing. Read its report: publish only when it finds nothing private and the only problems left
@@ -39,11 +39,11 @@ README that tells them to run it.
    npm ci
    npm test
    npm pack
-   npm publish saenlabs-kit-1.7.0.tgz
+   npm publish saenlabs-kit-1.8.0.tgz
    ```
 
-   npm asks for your two-factor code. Check: `npm view saenlabs-kit version` prints `1.7.0`. Make the tag
-   (`git tag -a v1.7.0 -m v1.7.0`) but do not push it yet: until step 2, GitHub would create the `npm` environment
+   npm asks for your two-factor code. Check: `npm view saenlabs-kit version` prints `1.8.0`. Make the tag
+   (`git tag -a v1.8.0 -m v1.8.0`) but do not push it yet: until step 2, GitHub would create the `npm` environment
    on its own, with no reviewer.
 2. **Create the `npm` environment and the trusted publisher.**
    - On GitHub, in the repo's Settings, Environments: create `npm`. Required reviewers: the maintainer. Deployment
@@ -54,11 +54,11 @@ README that tells them to run it.
      See <https://docs.npmjs.com/trusted-publishers>.
    - In the same settings, turn on "Require two-factor authentication and disallow tokens". From then on only the
      workflow can publish.
-   - Now push the 1.7.0 tag: `git push origin v1.7.0`. Its run waits for your approval in the `npm` environment;
-     reject it, because 1.7.0 is already published.
-3. **Release 1.7.1 with the workflow**, within the 2 days, as "Every later release" below describes, approving the
-   run in the `npm` environment. Check: `npm view saenlabs-kit version` prints `1.7.1`. The repo is still private,
-   so npm adds no provenance to 1.7.1; versions published after step 4 have it.
+   - Now push the 1.8.0 tag: `git push origin v1.8.0`. Its run waits for your approval in the `npm` environment;
+     reject it, because 1.8.0 is already published.
+3. **Release 1.8.1 with the workflow**, within the 2 days, as "Every later release" below describes, approving the
+   run in the `npm` environment. Check: `npm view saenlabs-kit version` prints `1.8.1`. The repo is still private,
+   so npm adds no provenance to 1.8.1; versions published after step 4 have it.
 4. **Only then make the repo public**, after the settings checklist below is done.
 
 ## Settings checklist before the repo is public

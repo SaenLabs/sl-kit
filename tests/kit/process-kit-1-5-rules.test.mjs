@@ -76,33 +76,40 @@ const W = {
   W2a: '- Coordinator: **Opus**, at medium effort, for every epic.',
   W2b: '- The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").',
   W3: 'The coordinator adds one line to `docs/epics/XX-epic-name/_evidence/agent-runs.jsonl` when an agent finishes, each time a step repeats, and when a check run ends. Each line is one JSON object with eight keys: `date` (`YYYY-MM-DD`), `story` (`XX.N`, or `-` for the whole epic), `stage`, `model`, `tokens`, `minutes`, `kind` and `note`. `kind` is `agent` for an agent\'s run, `loop` for a repeated step (a story sent back by the READY check, a fix attempt, a re-run), and `run` for a check run. `stage` is one of `research`, `stories`, `tests`, `build`, `merge`, `checks`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` and `other`. `model` is the agent\'s model, or `script` for a check run. `tokens` and `minutes` are the agent\'s own completion figures; a figure nobody reported is `null`, never estimated. The retro\'s `## Cost` table and the release report are made from this file.',
-  W4: 'Where `optIn.frozenTests` is on: before a story\'s builder starts, a separate **Sonnet** agent, the test writer, writes the story\'s acceptance tests from its Done When. It works in the story\'s worktree, reads only the story and the code as it is, and commits the tests on the story branch. Each test fails on the code as it is. The coordinator records each test file, its SHA-256 and the Done When items it covers in the story\'s `## Acceptance tests`, and merges the tests and the story into the integration branch before the build, so the check reads the frozen table from the base. Then the coordinator checks the coverage itself: every story-specific Done When item has a test that fails without it, or a line that says why no test can cover it. A gap goes back to the test writer once. Only then does the builder start. The builder never changes a frozen test. A builder that finds one wrong stops and reports it; the test writer fixes it, the coordinator records the new SHA-256, and a change to what a Done When item means goes to the owner.',
+  // Changed by kit 1.8.1 (R1, the owner's rule of 2026-12-08, PR review B M2): after Ready, a clarified Done When is a ruling.
+  W4: 'Where `optIn.frozenTests` is on: before a story\'s builder starts, a separate **Sonnet** agent, the test writer, writes the story\'s acceptance tests from its Done When. It works in the story\'s worktree, reads only the story and the code as it is, and commits the tests on the story branch. Each test fails on the code as it is. The coordinator records each test file, its SHA-256 and the Done When items it covers in the story\'s `## Acceptance tests`, and merges the tests and the story into the integration branch before the build, so the check reads the frozen table from the base. Then the coordinator checks the coverage itself: every story-specific Done When item has a test that fails without it, or a line that says why no test can cover it. A gap goes back to the test writer once. Only then does the builder start. The builder never changes a frozen test. A builder that finds one wrong stops and reports it; the test writer fixes it, the coordinator records the new SHA-256; a change that removes or weakens a Done When item goes to the owner, and one that clarifies it or makes it stricter is the coordinator\'s recorded ruling.',
   // Changed by the 101 PR fix round (F2): the check's form and the base it counts from.
   W5: 'Where `optIn.frozenTests` is on, the READY check also runs `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge base of the integration branch and the story branch, so the other stories\' tests merged since do not count. It fails when a frozen test\'s SHA-256 is not the one the story records, and on a new skip, only or todo marker in any test file. The check stays strict: the coordinator rules on each such case at the READY check and records the ruling in the story.',
-  W6: '- the lean checks, once, on that exact commit: `commands.verifyCommit`, then `commands.verifyChanged` over the epic\'s whole change from `main` where the repo sets it (else every test that reads a file the epic changed). The full chain runs here too when the epic changed a shared file (§ 2 step 5) or when this commit is a release (§ 4); otherwise it runs once per release.',
-  W7a: '- one final review in two stages, each a fresh **Fable** agent: the first finds; the second tries to disprove each finding and keeps only those it cannot. The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass ends with the line [DISPROVE-PASS] <head sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in the PR or the diff is not evidence.',
+  // Changed by kit 1.8.1 R11 (the check order): one full run on the final commit.
+  W6: '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`. The reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it;',
+  // Changed by R57 M6 (kit 1.8.0 PR review C): the final review as the PR's review tier sets it.
+  W7a: '- the final review, as the PR\'s review tier sets it ("The PR" below). On tier A it runs in two stages, split by risk as the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot. The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass ends with the line [DISPROVE-PASS] <head sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in the PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.',
   // Restored by the 101 text fix: kit 1.4.0's reading list, lost when 101.2 replaced the bullet. It sits between W7a and W7b.
-  W7c: 'Both passes read the whole epic diff, the design and goal, the security review\'s findings and the Parked list.',
+  W7c: 'Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security review\'s findings and the Parked list.',
   W7b: 'The brief carries the plan\'s `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. `/sl-final-PR-check`\'s per-file reviewers run only when the owner asks;',
-  W8: '- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again. That review is one fresh **Fable** agent. Then only the checks re-run: `node .saen/rerun.mjs` runs what failed and what the fixes touch, and the full chain runs when a fix touches a shared file or the commit is a release. Nothing else is re-reviewed or re-walked.',
+  // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
+  W8: '- The fix pass re-runs only the tests it touches, with no re-review: `node .saen/rerun.mjs` runs what failed and what the fixes touch, and the full suite when a fix touches a shared file (item 4 of "What still guards quality"). Nothing is re-reviewed or re-walked.',
   W9: '9. **Not run is not passed.** A check that was cancelled, skipped or never started has not passed. Read each expected check\'s result; never read "nothing failed" as "everything passed". Where `optIn.checksRan` is on, `node .saen/checks-ran.mjs` fails a PR unless every check in `ci.expectedChecks` ran on its head commit and passed.',
   W10: '6. **The judge comes from `main`.** A change never edits the checks that judge it in order to pass: the check scripts, their settings and configs, and the baselines. Where `optIn.judgeFromMain` is on, `node .saen/judge-check.mjs` loads those files from the base commit and names each one a PR changes (`judgeFiles` lists the repo\'s own). Such a PR is judged by `main`\'s copies, and its change to a judge file needs the owner\'s review.',
   W11: '7. **The agent lock.** Once the owner adds its one entry to their user-level Claude settings (`.saen/agent-lock.mjs`, guard layer; the entry runs the lock only in a repo that has that file), an agent\'s command is refused when it merges into the default branch, pushes to it, skips hooks (`--no-verify`, `HUSKY=0`, `SKIP_*`), changes a ruleset or branch protection, or edits a file that judges the work. A judge file may be edited only in a story worktree whose approved story lists that path in its `## Files`, as the story file is committed on the integration branch: the owner\'s approval of the plan is the permission. The coordinator never edits a judge file itself. The owner does the rest. A refused agent stops and asks; it never looks for another way round.',
   // Changed by the 101 PR fix round (F1, owner decision 2026-12-04): an exception counts from the settings on disk.
   W12: 'Every repo on kit 1.5.0 runs four checks: lint (`commands.lint`), type-check (`commands.typecheck`), a secret scan (`commands.secrets`) and a dependency scan (`commands.deps`). A repo that cannot run one records an exception under `qualityFloor.exceptions`: the reason, who approved it, the date and the date to review it by (`reviewBy`). Only the owner approves an exception. It is read from the settings on disk, and the floor check prints "exception <key> added on this branch: it counts once the owner merges" for each one a branch adds or changes, when `origin/HEAD` or `origin/main` is known locally (with neither, it prints no line: run `git fetch` first): the owner\'s merge is the approval, and the agent lock stops agents merging. The kit check (`node .saen/process-kit-check.mjs`) fails while a floor check has neither a command nor an exception. It cannot prove who approved an exception: the merged PR that added it is the record. A baseline of known problems only shrinks: `node .saen/ratchet.mjs` reads the baselines `qualityFloor.baselines` lists, as `main` has them, and fails a change that adds to one; only the owner raises one. Where `optIn.depsGate` is on: a change that adds a package fails unless the package is on the approved list in the file `deps.approvedFile` names, as `main` has it. Only the owner adds a package to that list. `sl-quality` names the free tools for each language, where each check runs, and how to bring in a strict rule step by step.',
-  W13: 'A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge to `main` treats each epic\'s final gate as its release. - **One full run.** `commands.verifyPr` runs once on the release commit, from a clean build: no build output or cache from an earlier run. A fix after it re-runs only what failed or changed (`node .saen/rerun.mjs`); the full chain runs again when a fix touches a shared file. - **Harder tests for risky code.** In the same run, each risky story\'s changed code gets mutation tests and property tests, where the repo has the tools (`sl-quality`). They run once, here. - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night, inside `nightly.window`, and only while the computer\'s load per CPU is under `nightly.maxLoad`. A red nightly run gets a story or a register entry the next day.',
+  // Changed by kit 1.8.1 R11 (the check order): a later release re-runs only what changed.
+  W13: 'A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge to `main` treats each epic\'s final gate as its release. - **One full run per epic.** The final gate\'s full run, on the final commit from a clean build, is the release run when that commit is released. A later release or re-vendor re-runs only what changed since it (`node .saen/rerun.mjs`), and the full suite only when a shared file changed. - **Harder tests for risky code.** In the same run, each risky story\'s changed code gets mutation tests and property tests, where the repo has the tools (`sl-quality`). They run once, here. - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night, inside `nightly.window`, and only while the computer\'s load per CPU is under `nightly.maxLoad`. A red nightly run gets a story or a register entry the next day.',
   W14: 'After each release, the coordinator runs `node .saen/release-report.mjs`. It writes `docs/releases/<version>.md`: where the tokens went, per stage and model, the main session included; how often each loop ran; the run times and CI minutes; the open known failures and the floor\'s exceptions; and proposed changes. The coordinator adds its own proposals. The owner approves or refuses each row. Each approved row becomes a story in the next epic: in the kit\'s repo when it changes a kit file, else in this repo.',
   W15a: 'Where `optIn.frozenTests` is on: the test writer\'s frozen tests, recorded by the coordinator before the build (`docs/WORKFLOW.md` § 2, "Frozen acceptance tests"). The builder never changes them. Where it is off, write the line `Not used`.',
   W15b: '| Test file | SHA-256 | Covers |',
   W15c: '| `path/to/acceptance.test.ts` | `sha256-<64 lower-case hex digits>` | DW-1, DW-2 |',
   W15d: 'A story-specific Done When item that no test can cover gets a line under the table: `- DW-N: no test, because <reason>`.',
-  W16: '- [ ] The epic\'s lean checks pass on the integration branch at the final gate, and `commands.verifyPr` at the release run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, and the PR report and the release report record the results)',
+  // Changed by kit 1.8.1 R11 (the check order): the fail-before run and the full run.
+  W16: '- [ ] **Final gate:** This story\'s new tests fail on the base commit in the fail-before run, and the full run passes on the final commit (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and the PR report records the results; `story-ready.mjs --story` skips it at READY)',
   W17a: 'For each kit rule, script or step this epic used or paid for: keep, simplify, revert or stop, with one line why. A kit that only grows gets slower. The owner approves each line with the rows above.',
-  W17b: '| Rule, script or step | Keep, simplify, revert or stop | Why |',
+  W17b: '| Rule, script or step | Keep, simplify, revert or stop | Why | Answer |',
   W17c: 'Filled by the coordinator before the PR (`docs/WORKFLOW.md` § 3) from `_evidence/agent-runs.jsonl`: one row per stage, and one row for the main session. A figure nobody reported is written `not reported`, never estimated.',
-  W17d: '| the main session | Opus | 1 | [total] | [total] |',
+  W17d: '| the main session | Opus | 1 | [total] | [total] | |',
   W18a: 'The checks that judge a change do not come from that change. A check that did not run has not passed.',
-  W18b: '`commands.verifyCommit` before a commit, the lean checks before a PR, and `commands.verifyPr` once per release, as `docs/WORKFLOW.md` §§ 2 to 4 describe; the quality floor (`docs/process/RULES.md`, "The quality floor").',
+  // Changed by kit 1.8.1 R11 (the check order): the check order.
+  W18b: '`commands.verifyCommit` before a commit, a builder\'s one run of its own new or changed test files, one light check per batch merge, and before the PR the fail-before run and one full run (`commands.verifyPr`) on the final commit, as `docs/WORKFLOW.md`, "Check order", describes; the quality floor (`docs/process/RULES.md`, "The quality floor").',
   W18c: 'Editing a check, its settings, its config or its baseline in the change it judges, to make it pass.',
   W18d: 'An agent merging into the default branch or pushing to it.',
   W19: '- **Clear points.** The coordinator has four: after the owner approves the plan, after each batch merge, after the release run\'s fixes are checked, and after a release report. At each one it first writes the epic\'s `HANDOFF.md` with `/sl-sync-it`, where the repo takes the checkpoint layer; without it, the coordinator writes `HANDOFF.md` by hand from `docs/epics/_handoff-template.md`. Then it tells the owner it is safe to run `/clear`, and that the new session starts by reading `HANDOFF.md`, `STATUS.md` and `BATCHES.md`, never from memory. It suggests a clear point early when its context is large, or when it notices itself repeating or contradicting an earlier fact.',
@@ -166,7 +173,7 @@ const ROWS = {
   ci: '| `ci` | `expectedChecks`: 1 to 100 checks, as GitHub shows them: a check run\'s name, `{ "name", "appId" }` for one app\'s check run, or `{ "context" }` for a commit status; required when `optIn.checksRan` is on |',
   judgeFiles: '| `judgeFiles` | 1 to 100 path patterns of the repo\'s own judge files; required when `optIn.judgeFromMain` is on |',
   deps: '| `deps` | `approvedFile`: the path of the approved package list; required when `optIn.depsGate` is on |',
-  nightly: '| `nightly` | `window`, `"HH:MM-HH:MM"` on this computer\'s clock, which may cross midnight, required when `optIn.nightly` is on; `maxLoad`, the highest one-minute load average per CPU at which a run starts, above 0 and at most 1024 (0.5 when missing); `turn`, the `turn.mjs` turn it waits for (`full-run` when missing); `branch`, the branch it runs on (the remote\'s HEAD when missing) |',
+  nightly: '| `nightly` | `window`, `"HH:MM-HH:MM"` on this computer\'s clock, which may cross midnight, required when `optIn.nightly` is on; `maxLoad`, the highest one-minute load average per CPU at which a run starts, above 0 and at most 1024 (0.5 when missing); `turn`, the `turn.mjs` turn it waits for (`full-run` when missing); `branch`, the branch it runs on (the remote\'s HEAD when missing, falling back to `main`) |',
 }
 /** Runs of keys that must stand next to each other in the table, in this order. */
 const ROW_RUNS = [
@@ -313,7 +320,7 @@ function blueprintProblems(blueprint) {
   if (!section(blueprint, /^## `_evidence\/`/, H2).includes('agent-runs.jsonl')) problems.push('EPIC-BLUEPRINT.md: the `_evidence/` section does not name agent-runs.jsonl')
   if (!/^├── HANDOFF\.md /m.test(section(blueprint, /^## Folder structure$/, H2))) problems.push('EPIC-BLUEPRINT.md: the folder structure does not list HANDOFF.md')
   const checks = blueprint.split('\n').filter((l) => l.startsWith('| Automated checks |'))
-  if (checks.length !== 1 || !checks[0].includes('the lean checks before a PR, `commands.verifyPr` at a release') || !checks[0].includes('the release run')) problems.push('EPIC-BLUEPRINT.md: the "Who does what" checks row does not name the lean checks and the release run')
+  if (checks.length !== 1 || !checks[0].includes('one light check per batch merge, the fail-before run and one full run on the final commit before the PR') || !checks[0].includes('"Check order"')) problems.push('EPIC-BLUEPRINT.md: the "Who does what" checks row does not name the lean checks and the release run')
   return problems
 }
 
@@ -573,26 +580,22 @@ describe('F1: an exception is read from disk, the floor check names it, the owne
   })
 })
 
-/** W23: the small-epic exception, word for word, in the four places that state the brief's rule. */
-const SMALL_EPIC =
-  "In an epic of three stories or fewer the stories may be drafted before the brief is approved; the owner's one answer approves the brief and the plan together."
+/**
+ * W23 (changed by story 107.5, ruling R1 of kit 1.8.1): the small-epic exception is gone. The brief is written first and
+ * approved with the plan in every epic, so no kit text says the stories may be drafted before the brief is approved.
+ */
+const SMALL_EPIC = 'the stories may be drafted before the brief is approved'
 function smallEpicProblems(texts) {
-  const places = [
-    [PLAN, section(texts.get(PLAN), /^## The brief /, H2)],
-    [RULES, section(texts.get(RULES), /^## Story-first gate$/, H2)],
-    [BRIEF_TEMPLATE, texts.get(BRIEF_TEMPLATE)],
-    [EPIC_NEW, section(texts.get(EPIC_NEW), /^## Phase 2\.2: /, /^## Phase/)],
-  ]
-  return places.filter(([, text]) => !joined(text).includes(SMALL_EPIC)).map(([file]) => `${name(file)}: no small-epic sentence`)
+  return [...texts].filter(([, text]) => joined(text).includes(SMALL_EPIC)).map(([file]) => `${name(file)}: still has the small-epic sentence`)
 }
 
-/** W22: the owner gives two answers; no text says one approval or "once" for the whole plan. */
+/** W22 (changed by story 107.5): the owner gives at most three answers; no text says one approval or "once" for the whole plan. */
 const ONE_APPROVAL = ['Approves the epic plan once', '(one owner approval', 'then one owner approval)', "the owner's one approval", 'one owner approval of the epic plan', 'and asks once']
 function twoAnswerProblems(texts) {
   const problems = []
   for (const [file, text] of texts) for (const phrase of ONE_APPROVAL) if (joined(text).includes(phrase)) problems.push(`${name(file)}: still says "${phrase}"`)
   const owner = texts.get(WORKFLOW).split('\n').find((l) => l.startsWith('| **Owner** |')) || ''
-  if (!owner.includes('Gives two answers before the build: the brief, then the epic plan')) problems.push('WORKFLOW.md: the Owner row does not give the two answers')
+  if (!owner.includes('Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together)')) problems.push('WORKFLOW.md: the Owner row does not give the three answers')
   return problems
 }
 
@@ -611,18 +614,17 @@ function tierProblems(texts) {
 }
 
 describe('the walk\'s planning findings (W22, W23, W26)', () => {
-  it('W23: the small-epic sentence is in WORKFLOW, RULES, the brief template and sl-epic-new', () => {
+  it('W23: no kit text has the small-epic sentence any more', () => {
     const problems = smallEpicProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
-    const broken = read(BRIEF_TEMPLATE).replace('the stories may be drafted', 'the stories may be written')
-    expect(broken).not.toBe(read(BRIEF_TEMPLATE))
+    const broken = `${read(BRIEF_TEMPLATE)}\nIn an epic of three stories or fewer the stories may be drafted before the brief is approved.\n`
     expect(smallEpicProblems(corpus({ [BRIEF_TEMPLATE]: broken }))).not.toEqual([])
   })
 
-  it('W22: the owner gives two answers, and no kit text claims one approval', () => {
+  it('W22: the owner gives at most three answers, and no kit text claims one approval', () => {
     const problems = twoAnswerProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
-    const broken = read(WORKFLOW).replace("## 1. Plan (coordinator, then the owner's second answer)", '## 1. Plan (coordinator, then one owner approval)')
+    const broken = read(WORKFLOW).replace("## 1. Plan (coordinator, then the owner's answers)", '## 1. Plan (coordinator, then one owner approval)')
     expect(broken).not.toBe(read(WORKFLOW))
     expect(twoAnswerProblems(corpus({ [WORKFLOW]: broken }))).not.toEqual([])
   })

@@ -28,6 +28,8 @@
 // labelled `saen.lease=<id>` get `docker update --cpus <CPUs>`: CPU only, never --memory (a container's use is not
 // in the lease, and a memory limit below it would kill the container). Docker missing or not answering is said once
 // and not asked again.
+// THE RESERVE (reserveOf, for broker.mjs and broker-stacks.mjs alike): broker.reserveCpu and reserveMemGb, each at
+// most a quarter of the computer.
 import { spawnSync } from 'node:child_process'
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
 import process from 'node:process'
@@ -50,6 +52,12 @@ const rank = (entry) => CLASSES.indexOf(entry.class)
 
 /** The machine's CPUs, which the broker shares: os.cpus(), never availableParallelism(), which inside a lease's scope
  * is the scope's CPUQuota (R12); availableParallelism() only when os.cpus() lists none. os: for tests. */
+/** broker.mjs's reserve (and the stack pool's, M5): the set one (defaults 4 CPUs, 8 GB), at most a quarter of the
+ * computer (CPUs: at least 1, at most all but 1). */
+export function reserveOf(settings, cpus, totalGb) {
+  const { reserveCpu = 4, reserveMemGb = 8 } = settings?.broker ?? {}
+  return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
+}
 export function machineCpus(os = { cpus, availableParallelism }) {
   const listed = attempt(() => os.cpus().length, 0)
   return listed > 0 ? listed : os.availableParallelism()

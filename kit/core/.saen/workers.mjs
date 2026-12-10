@@ -23,6 +23,8 @@
 // leases and holds added back: `yes: builder <n+1> of <max>; the broker has <c> CPUs and <m> GB free; ...` or `no: the
 // broker cannot give builder <n+1> its minimum ...`, then a line per lease (`lease: <class> '<what>', <c> CPUs, <m>
 // GB, for <m> min`), per live hold, and for the runs in line. Each hold takes its CPU off what the broker can grant.
+// Before that, a run of class release, final or builder in the broker's queue that `--own` does not name (by lease id
+// or label) comes first: `no: <n> runs wait ahead`, whatever is free; `nightly` waits do not count.
 // Without the broker (SAEN_BROKER=off; or it throws or cannot read its settings or this computer: one line on stderr
 // says so), kit 1.6's rule: up to four, `yes: within four`; above four, yes only when the one-minute load average
 // per CPU (the machine's, os.cpus()) is under workers.maxLoad and no hold counts, else `no: ...` and a line per
@@ -76,6 +78,7 @@ import { appendLine, identity, openState, safeText } from './run-ledger.mjs'
 const NAME = 'workers'
 const HOLDS = 'holds.jsonl'
 const WITHIN = 4
+const AHEAD = ['release', 'final', 'builder'] // the classes whose waits come before one more builder
 const MAX_RUNNING = 64
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -184,6 +187,8 @@ function holdLines(own, system) {
 function brokerAnswer(asked, next, max, system) {
   const { leases, queue, free } = snapshot(system)
   if (free === null) throw new Error('its settings or this computer cannot be read')
+  const ahead = queue.filter((run) => AHEAD.includes(run.class) && !asked.own.has(run.id) && !asked.own.has(run.what)).length
+  if (ahead > 0) return { yes: false, lines: [`no: ${ahead} runs wait ahead`], bad: 0 }
   const { lines: held, bad, ownCpu } = holdLines(asked.own, system)
   const [lines, room] = [[], { cpu: free.cpu + ownCpu, mem: free.mem }]
   for (const lease of leases) {

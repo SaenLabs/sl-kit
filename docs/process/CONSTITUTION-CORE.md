@@ -66,8 +66,9 @@ tempted to "just make this small fix" without writing a story first.
   first.
 - "I'll write the story afterward." No. The story is the spec, not the receipt.
 - Plan approval ≠ implementation approval. The approval unit is the **epic plan** (the stories plus
-  `BATCHES.md`): once it is written, ask the owner once and **wait**. That approval covers every batch in the plan;
-  ask again only on the triggers listed in `docs/WORKFLOW.md` § 1.
+  `BATCHES.md`): once it is written, ask the owner (at most three asks, `docs/workflow/plan.md`, "Approvals") and
+  **wait**. That approval covers every batch in the plan; after "Ready to implement?", stop and ask only for the urgent
+  or critical cases of `docs/workflow/plan.md`, "The approval gate"; every other decision is a recorded ruling.
 
 ---
 
@@ -161,8 +162,9 @@ Committed `.env` files leak secrets.
 
 **Verification**:
 - The repo's git hooks and its CI workflow gates.
-- `commands.verifyCommit` before a commit, the lean checks before a PR, and `commands.verifyPr` once per release, as
-  `docs/WORKFLOW.md` §§ 2 to 4 describe; the quality floor (`docs/process/RULES.md`, "The quality floor").
+- `commands.verifyCommit` before a commit, a builder's one run of its own new or changed test files, one light check
+  per batch merge, and before the PR the fail-before run and one full run (`commands.verifyPr`) on the final commit,
+  as `docs/WORKFLOW.md`, "Check order", describes; the quality floor (`docs/process/RULES.md`, "The quality floor").
 
 **Banned bypasses**:
 - `git commit --no-verify` / `git push --no-verify`, `HUSKY=0` or `SKIP_*` without the owner's explicit request. Fix

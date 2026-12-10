@@ -25,6 +25,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -32,7 +33,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
-import { cpus as osCpus, tmpdir, totalmem } from 'node:os'
+import { cpus as osCpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import nodeProcess from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -1721,17 +1722,20 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(leasesOf(lab)).toEqual([])
   }, 60_000)
 
-  it('[real] break-it: a broker that refuses (the memory limit is more than it has beside the reserve): the check still runs, without a lease', async () => {
-    // R12: a reserve of all the memory is lowered to leave 1 GB, never refused; one that leaves 0.5 GB refuses a 1 GB minimum
-    const reserveMemGb = Math.floor((totalmem() / 1024 ** 3 - 0.5) * 10) / 10
-    const { lab, seen } = leaseLab({ fullCheck: { memoryMaxGb: 1 }, broker: { reserveMemGb } })
+  it('[real] break-it: a broker that refuses (its leases folder is not this user\'s own 0700 folder): the check still runs, without a lease', async () => {
+    // 1.7.0 made the broker refuse with a reserve that left 0.5 GB; from 1.8.0 (106.1 DW-7) a reserve is at most a
+    // quarter of the memory, so no reserve refuses the check's minimum. A leases folder of mode 0755 makes it refuse.
+    const { lab, seen } = leaseLab({ fullCheck: { memoryMaxGb: 1 } })
+    mkdirSync(join(lab.state, 'leases'), { recursive: true, mode: 0o700 })
+    chmodSync(lab.state, 0o700)
+    chmodSync(join(lab.state, 'leases'), 0o755)
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
     // F12: start says why there is no lease, and `started` keeps it
-    expect(started.stderr).toMatch(/^full-check: no broker lease \(the minimum \(\d+ CPUs, 1 GB\) is more than this computer has beside the reserve [^\n]*\): the check runs outside the broker\n$/)
+    expect(started.stderr).toMatch(/^full-check: no broker lease \([^\n]*\/leases must be this user's own folder \(mode 0700\)\): the check runs outside the broker\n$/)
     expect(word(lab.run(['wait']))).toBe('passed')
     expect(lab.one().files.started.lease).toBe(null)
-    expect(lab.one().files.started.noLease).toMatch(/^the minimum /)
+    expect(lab.one().files.started.noLease).toMatch(/^\/[^\n]*\/leases must be this user's own folder \(mode 0700\)$/)
     expect(seen()).toEqual(['', '', ''])
   }, 60_000)
 
@@ -1840,11 +1844,13 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     const second = b.run(['start'])
     expect(second.status, second.stderr).toBe(0)
     const id = runIdOf(second)
-    expect(second.stdout).toMatch(new RegExp(`^queued: ${id} waits for the broker \\(queue 1\\)$`, 'm'))
+    // 1.8.0 (106.7 DW-2): the line names what it waits for, here room, and keeps its place in the line
+    expect(second.stdout).toMatch(new RegExp(`^queued: ${id} waits for the broker \\(1 CPUs / 0 GB short\\) \\(queue 1\\)$`, 'm'))
     const filesOf = (runId) => a.runs().find((one) => one.id === runId).files // one state folder for both labs
     expect(filesOf(id).queued).toMatchObject({ id, queue: 1 })
     const shown = b.run(['status'])
     expect([word(shown), shown.status]).toEqual(['queued', 4])
+    expect(shown.stdout).toMatch(/^waits for the broker \(1 CPUs \/ 0 GB short\) \(queue 1\)$/m) // status shows the same reason
     expect(word(a.run(['wait']))).toBe('passed')
     const waited = b.run(['wait'])
     expect([word(waited), waited.status]).toEqual(['passed', 0])
@@ -1937,4 +1943,322 @@ describe('stays in its window', () => {
     for (const report of reports) expect(report.cgroup).toBe(own)
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
+})
+
+describe('names, N5 and progress (story 106.7)', () => {
+  /** The broker settings of a lab whose final lease must be granted on any machine (as OWN_ROOM above). */
+  const ROOM = { reserveCpu: 0, reserveMemGb: 0, caps: 'off' }
+  /** broker.mjs in this process, on the lab's state folder, with a computer of 32 CPUs and room to spare. */
+  const brokerOf = async (lab) => {
+    const broker = await import(/* @vite-ignore */ pathToFileURL(join(SCRIPT, '..', 'broker.mjs')).href)
+    const lines = []
+    const view = { ...broker.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, cpus: () => 32, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0, err: (text) => lines.push(text) }
+    view.settings = () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: ROOM } })
+    /** A builder lease with these names; `ms`: give up waiting after that long (a rejection). */
+    const builder = (what, names, ms) => broker.acquire({ class: 'builder', what, names, ...(ms ? { abort: AbortSignal.timeout(ms) } : {}) }, view)
+    return { broker, view, builder, lines }
+  }
+  /** A lab whose check writes $SAEN_PROGRESS_FILE and what that file holds when the check starts, then runs the stand-in. */
+  const progressLab = (life, settings = { fullCheck: { memoryMaxGb: 1 }, broker: ROOM }) => {
+    const lab = new Lab(settings)
+    const [path, seen] = [join(lab.dir, 'progress-path.txt'), join(lab.dir, 'progress-seen.txt')]
+    lab.settings(settings, `printf '%s' "$SAEN_PROGRESS_FILE" > '${path}'; cat "$SAEN_PROGRESS_FILE" > '${seen}' 2>/dev/null; ${lab.check({ life })}`)
+    return { lab, path: () => readFileSync(path, 'utf8'), seen: () => readFileSync(seen, 'utf8') }
+  }
+
+  it('[real] DW-1: start --needs stack holds stack in its final lease for the whole check: a --needs stack builder waits while it runs', async () => {
+    const settings = { fullCheck: { memoryMaxGb: 1 }, broker: ROOM }
+    const lab = labWith({ life: 4000 }, settings)
+    const started = lab.run(['start', '--needs', 'stack'])
+    expect(started.status, started.stderr).toBe(0)
+    expect(started.stdout).toMatch(/^started: /m)
+    await lab.reported(1)
+    const [final] = leasesOf(lab)
+    expect(final).toMatchObject({ class: 'final', what: runIdOf(started), needs: ['stack'] })
+    expect(lab.one().files.started).toMatchObject({ lease: final.id, names: { needs: ['stack'] } })
+    const { builder, lines } = await brokerOf(lab)
+    await expect(builder('needs-stack', { needs: 'stack' }, 1500)).rejects.toThrow('stopped while it waited')
+    expect(lines.join('')).toContain(`stack held by final '${runIdOf(started)}'`)
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(leasesOf(lab)).toEqual([])
+  }, 60_000)
+
+  it('[real] DW-1 break-it: --needs twice, or a bad name, exits 2 and writes nothing; --needs a,a is held once', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    for (const args of [['--needs', 'stack', '--needs', 'stack'], ['--needs', 'Stack!'], ['--quiet', 'docker', '--changes', 'docker'], ['--needs', '']]) {
+      const ran = lab.run(['start', ...args])
+      expect(ran.status, args.join(' ')).toBe(2)
+      expect(ran.stderr).toMatch(/^full-check: the arguments are missing, unknown or badly shaped\nusage: /)
+    }
+    expect(lab.runs()).toEqual([])
+    const started = lab.run(['start', '--needs', 'a,a'])
+    expect(started.status, started.stderr).toBe(0)
+    await lab.reported(1)
+    expect(leasesOf(lab)).toMatchObject([{ class: 'final', needs: ['a'] }])
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+
+  it('[real] DW-2: a final lease blocked by stack: start prints queued with the reason and exits 0 at once; status shows the same reason', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    const { broker, view, builder } = await brokerOf(lab)
+    const holder = await builder('holder', { needs: 'stack' })
+    let id
+    try {
+      const t0 = Date.now()
+      const started = lab.run(['start', '--needs', 'stack'])
+      expect(started.status, started.stderr).toBe(0)
+      expect(Date.now() - t0, 'at once, not after 30 seconds').toBeLessThan(15_000)
+      id = runIdOf(started)
+      expect(started.stdout).toMatch(new RegExp(`^queued: ${id} waits for the broker \\(stack held by builder 'holder'\\) \\(queue 1\\)$`, 'm'))
+      const shown = lab.run(['status'])
+      expect([word(shown), shown.status]).toEqual(['queued', 4])
+      expect(shown.stdout).toMatch(/^waits for the broker \(stack held by builder 'holder'\) \(queue 1\)$/m)
+    } finally {
+      await broker.release(holder.id, view)
+    }
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(lab.one().files.queued).toMatchObject({ id, queue: 1, why: "stack held by builder 'holder'" })
+  }, 60_000)
+
+  it('[real] DW-2 break-it: --changes docker while a quiet run lives is queued with the reason, not an error', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    const { broker, view, builder } = await brokerOf(lab)
+    const quiet = await builder('quiet-run', { quiet: 'docker' })
+    try {
+      const started = lab.run(['start', '--changes', 'docker'])
+      expect(started.status, started.stderr).toBe(0)
+      expect(started.stdout).toMatch(/^queued: \S+ waits for the broker \(docker held by builder 'quiet-run'\) \(queue 1\)$/m)
+    } finally {
+      await broker.release(quiet.id, view)
+    }
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+
+  it('[fixture] DW-2 break-it: a queued run whose runner is gone is no longer queued: incomplete', async () => {
+    const lab = new Lab()
+    forge(lab, { record: recordOf(lab, deadIdentity()), queued: { at: Date.now(), queue: 1, why: "stack held by builder 'x'" } })
+    const shown = await inProcess(lab, ['status'])
+    expect([word(shown), shown.status]).toEqual(['incomplete', 1])
+  })
+
+  it('[real] DW-3: inside a live lease that does not hold a name, start refuses with exit 3 and writes nothing', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    const { broker, view, builder } = await brokerOf(lab)
+    const outer = await builder('outer', {})
+    try {
+      const ran = lab.run(['start', '--needs', 'stack'], { SAEN_LEASE: outer.id })
+      expect(ran.status, ran.stderr).toBe(3)
+      expect(ran.stderr).toBe(`full-check: refused: inside lease ${outer.id}, which does not hold --needs stack: pass the names to the outer run\n`)
+      expect(lab.runs()).toEqual([])
+      expect(lab.reports()).toEqual([])
+    } finally {
+      await broker.release(outer.id, view)
+    }
+  }, 60_000)
+
+  it('[real] DW-3: SAEN_BROKER=off says in one stderr line which names it does not hold, and the check runs', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 } })
+    const started = lab.run(['start', '--needs', 'stack', '--quiet', 'docker'], { SAEN_BROKER: 'off' })
+    expect(started.status, started.stderr).toBe(0)
+    expect(started.stderr).toBe('full-check: off (SAEN_BROKER=off), no lease; not held: --needs stack, --quiet docker\n')
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(leasesOf(lab)).toEqual([])
+  }, 60_000)
+
+  it('[real] DW-4: with --quiet docker, the runner starts the docker watch for its lease once and stops it at the end (a stub docker)', async () => {
+    const lab = labWith({ life: 2000 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    const bin = join(lab.dir, 'bin')
+    mkdirSync(bin)
+    const [calls, ended] = [join(lab.dir, 'docker-calls.txt'), join(lab.dir, 'docker-ended.txt')]
+    const event = JSON.stringify({ Type: 'container', Action: 'start', Actor: { Attributes: { name: 'other' } }, time: 1 })
+    // the stub ends by itself after 30 s; the watch's stop() ends it sooner (SIGTERM)
+    writeFileSync(join(bin, 'docker'), [
+      '#!/bin/sh',
+      `echo "$1" >> '${calls}'`,
+      'if [ "$1" = version ]; then echo 27.0; exit 0; fi',
+      `trap 'echo stopped > "${ended}"; exit 0' TERM`,
+      `echo '${event}'`,
+      'i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done',
+    ].join('\n'), { mode: 0o755 })
+    const started = lab.run(['start', '--quiet', 'docker'], { PATH: `${bin}:${ENV.PATH}` })
+    expect(started.status, started.stderr).toBe(0)
+    await lab.reported(1)
+    const [final] = leasesOf(lab)
+    expect(final).toMatchObject({ class: 'final', quiet: ['docker'] })
+    expect(word(lab.run(['wait']))).toBe('passed')
+    const end = Date.now() + 5000
+    while (!existsSync(ended) && Date.now() < end) await sleep(50)
+    expect(readFileSync(calls, 'utf8').split('\n').filter(Boolean).sort()).toEqual(['events', 'version'])
+    expect(readFileSync(ended, 'utf8')).toBe('stopped\n')
+    expect(readJsonLines(join(lab.state, 'quiet', `${final.id}.jsonl`))).toMatchObject([{ type: 'container', action: 'start', name: 'other' }])
+  }, 60_000)
+
+  it('[fixture] DW-5 N5: within a lease, one failed grantOf read goes on; two, one second apart, mean it ended', async () => {
+    const lab = new Lab()
+    const { broker, view, builder } = await brokerOf(lab)
+    const outer = await builder('outer', {})
+    const file = join(lab.state, 'leases', `${outer.id}.json`)
+    const aside = `${file}.aside`
+    const sleeps = []
+    const system = { ...api.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, sleep: async (ms) => { sleeps.push(ms); if (existsSync(aside)) renameSync(aside, file) } }
+    try {
+      expect(await api.outerEnded(outer.id, system), 'a good read').toBe(false)
+      expect(sleeps).toEqual([])
+      renameSync(file, aside) // one failed read (a read race); the file is back for the second
+      expect(await api.outerEnded(outer.id, system), 'one failed read').toBe(false)
+      expect(sleeps).toEqual([1000])
+      const gone = { ...system, sleep: async (ms) => { sleeps.push(ms) } }
+      renameSync(file, aside) // two failed reads
+      expect(await api.outerEnded(outer.id, gone), 'two failed reads').toBe(true)
+      expect(sleeps).toEqual([1000, 1000])
+      renameSync(aside, file)
+    } finally {
+      await broker.release(outer.id, view)
+    }
+  })
+
+  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-2 CPUs and 2-4 GB, which the room allows', async () => {
+    const files = { '/proc/meminfo': `MemTotal:       ${8 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
+    const lab = labWith({ life: 300 }, {}, { cpus: 4, loadavg: [0, 0, 0], memory: { totalGb: 8, availableGb: 8 }, files })
+    const started = lab.run(['start'])
+    expect(started.status, started.stderr).toBe(0)
+    expect(started.stdout).toMatch(/^started: /m)
+    expect(started.stderr).toBe('')
+    const lease = lab.one().files.started.lease
+    expect(lease).toMatch(/^[0-9a-f-]{36}$/)
+    expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 1, max: 2 }, mem: { min: 2, max: 4 } })
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+
+  it('[real] DW-7: the check gets SAEN_PROGRESS_FILE of its lease; the runner writes running, then the result, and never on a timer', async () => {
+    const { lab, path, seen } = progressLab(4000)
+    const started = lab.run(['start'])
+    expect(started.status, started.stderr).toBe(0)
+    const id = runIdOf(started)
+    await lab.reported(1)
+    const lease = lab.one().files.started.lease
+    const file = join(lab.state, 'progress', `${lease}.txt`)
+    expect(path()).toBe(file)
+    expect(seen()).toBe(`full check ${id}: running\n`)
+    // a check that does nothing for a while: its progress line stops changing (106.3 sees it idle)
+    const before = statSync(file).mtimeMs
+    await sleep(2500)
+    expect(statSync(file).mtimeMs).toBe(before)
+    expect(readFileSync(file, 'utf8')).toBe(`full check ${id}: running\n`)
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(readFileSync(file, 'utf8')).toBe(`full check ${id}: passed\n`)
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+  }, 60_000)
+
+  it('[real] DW-7: a queued run writes queued to the progress file of its place in the line, once', async () => {
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: ROOM })
+    const { broker, view, builder } = await brokerOf(lab)
+    const holder = await builder('holder', { needs: 'stack' })
+    try {
+      const started = lab.run(['start', '--needs', 'stack'])
+      expect(started.status, started.stderr).toBe(0)
+      const [wait] = readdirSync(join(lab.state, 'leases')).filter((name) => name.endsWith('.wait'))
+      const file = join(lab.state, 'progress', wait.replace(/\.wait$/, '.txt'))
+      expect(readFileSync(file, 'utf8')).toBe(`full check ${runIdOf(started)}: queued\n`)
+    } finally {
+      await broker.release(holder.id, view)
+    }
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+})
+
+describe('the temp folder on disk (story 107.8 DW-2; ruling R18: the cache folder, never the state folder)', () => {
+  // with no XDG_CACHE_HOME, the cache folder is $HOME/.cache; HOME is this file's own temp folder
+  const CACHE_TMP = join(HOME, '.cache', 'saen-kit', 'tmp')
+
+  it('[real] a temp folder on tmpfs: TMPDIR is <cache>/saen-kit/tmp/<run id>, made before, removed after', async () => {
+    const lab = labWith({ life: 200 }, {}, { inMemory: [ENV.TMPDIR] })
+    const { started, waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    const id = runIdOf(started)
+    const moved = join(CACHE_TMP, id)
+    const [report] = lab.reports()
+    expect(report.tmpdir).toBe(moved)
+    expect(report.tmpReady, 'the folder is there while the check runs').toBe(true)
+    expect(existsSync(moved), 'the folder is removed after the run').toBe(false)
+    expect(lab.one().files.started.tmp).toBe(moved)
+    expect(existsSync(join(lab.state, 'tmp')), 'nothing is made in the state folder').toBe(false)
+  }, 60_000)
+
+  it('[real] a temp folder on disk: TMPDIR is left as it was, and nothing is made', async () => {
+    const lab = labWith({ life: 200 }, {}, { inMemory: [] })
+    const { started, waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    const [report] = lab.reports()
+    expect(report.tmpdir).toBe(ENV.TMPDIR)
+    expect(existsSync(join(lab.state, 'tmp'))).toBe(false)
+    expect(existsSync(join(CACHE_TMP, runIdOf(started)))).toBe(false)
+    expect(lab.one().files.started.tmp).toBeUndefined()
+  }, 60_000)
+
+  it('[real] the cache folder on tmpfs too: TMPDIR is kept, and `started` says why', async () => {
+    const lab = new Lab({}, null, {})
+    lab.settings({}, lab.check({ life: 200 }))
+    const cachePlaces = [HOME, join(HOME, '.cache'), join(HOME, '.cache', 'saen-kit'), CACHE_TMP]
+    lab.config({ inMemory: [ENV.TMPDIR, ...cachePlaces] })
+    const { waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    expect(lab.reports()[0].tmpdir).toBe(ENV.TMPDIR)
+    expect(lab.one().files.started.tmpKept).toBe('the cache folder is not known to be on disk')
+  }, 60_000)
+
+  it('[fixture] diskTemp: no TMPDIR means /tmp; XDG_CACHE_HOME, else HOME/.cache; a parent not this user\'s own keeps it', () => {
+    const [home, stateDir] = [temp(), temp()]
+    const state = { path: stateDir, uid: nodeProcess.getuid() }
+    const asked = []
+    const system = { inMemory: (path) => (asked.push(path), path === '/tmp') }
+    const moved = api.diskTemp(state, 'run-a', { HOME: home }, system)
+    expect(asked[0]).toBe('/tmp')
+    const parent = join(home, '.cache', 'saen-kit', 'tmp')
+    expect(moved).toEqual({ path: join(parent, 'run-a') })
+    expect(statSync(moved.path).mode & 0o777).toBe(0o700)
+    expect(api.diskTemp(state, 'run-b', { HOME: home, TMPDIR: '/disk' }, system)).toEqual({})
+    const xdg = join(temp(), 'cache')
+    expect(api.diskTemp(state, 'run-x', { HOME: home, XDG_CACHE_HOME: xdg }, system)).toEqual({ path: join(xdg, 'saen-kit', 'tmp', 'run-x') })
+    const relative = api.diskTemp(state, 'run-r', { HOME: home, XDG_CACHE_HOME: 'cache' }, system)
+    expect(relative, 'an XDG_CACHE_HOME that is not a full path is ignored').toEqual({ path: join(parent, 'run-r') })
+    const unknown = { inMemory: (path) => (path === '/tmp' ? true : null) }
+    expect(api.diskTemp(state, 'run-c', { HOME: home }, unknown)).toEqual({ kept: 'the cache folder is not known to be on disk' })
+    expect(api.diskTemp(state, 'run-n', {}, system)).toEqual({ kept: 'the cache folder is not known (no XDG_CACHE_HOME or HOME)' })
+    chmodSync(parent, 0o755)
+    const loose = { kept: `${parent} is not this user's own folder` }
+    expect(api.diskTemp(state, 'run-d', { HOME: home }, system)).toEqual(loose)
+    expect(existsSync(join(parent, 'run-d'))).toBe(false)
+    expect(existsSync(join(stateDir, 'tmp')), 'nothing is made in the state folder').toBe(false)
+  })
+
+  it('[fixture] R18: the chosen folder is never inside the kit\'s state folder, also through a link', () => {
+    const home = temp()
+    const stateDir = join(home, '.saen-kit')
+    mkdirSync(stateDir, { mode: 0o700 })
+    const state = { path: stateDir, uid: nodeProcess.getuid() }
+    const system = { inMemory: (path) => path === '/tmp' }
+    const link = join(temp(), 'cache-link')
+    symlinkSync(stateDir, link)
+    const envs = [
+      { HOME: home },
+      { HOME: stateDir },
+      { HOME: home, XDG_CACHE_HOME: stateDir },
+      { HOME: home, XDG_CACHE_HOME: join(stateDir, 'cache') },
+      { HOME: home, XDG_CACHE_HOME: link },
+      { HOME: home, XDG_CACHE_HOME: `${stateDir}/` },
+    ]
+    envs.forEach((env, n) => {
+      const got = api.diskTemp(state, `run-${n}`, env, system)
+      if (got.path !== undefined) {
+        expect(api.insideFolder(got.path, stateDir), JSON.stringify(env)).toBe(false)
+        expect(got.path.startsWith(`${stateDir}/`), JSON.stringify(env)).toBe(false)
+      } else expect(got.kept, JSON.stringify(env)).toMatch(/is inside the kit's state folder$/)
+    })
+    // the first env (HOME's own .cache) moved the folder: the cache folder, outside the state folder
+    expect(api.diskTemp(state, 'run-z', { HOME: home }, system)).toEqual({ path: join(home, '.cache', 'saen-kit', 'tmp', 'run-z') })
+    expect(readdirSync(stateDir), 'nothing is made in the state folder').toEqual([])
+    expect(api.insideFolder(join(home, '.cache'), stateDir)).toBe(false)
+    expect(api.insideFolder(`${stateDir}-other`, stateDir), 'a sibling with the same start is not inside').toBe(false)
+  })
 })

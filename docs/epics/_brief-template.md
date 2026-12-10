@@ -1,17 +1,13 @@
 # Epic XX brief: [Name]
 
-**Approved**: [YYYY-MM-DD, the owner's words] — empty until the owner approves; no story file is written before then,
-except in an epic of three stories or fewer (below)
-
-> Copy to `docs/epics/XX-epic-name/BRIEF.md`. The coordinator writes it after the research and shows it to the owner
-> before any story file is drafted (`docs/WORKFLOW.md`, "The brief"). Work with screens fills `## Mockups` and
-> deletes `## Spec`; work no user sees fills `## Spec` and deletes `## Mockups`. A bug needs no brief. In an epic of
-> three stories or fewer the stories may be drafted before the brief is approved; the owner's one answer approves the
-> brief and the plan together.
+> Copy to `docs/epics/XX-epic-name/BRIEF.md`. The coordinator writes it after the research, then drafts the stories from
+> it, and shows the owner all of it as the plan page (`docs/WORKFLOW.md`, "The brief"). The brief has no approval line
+> of its own: the owner's one plan answer covers it, the stories and the batch plan, and is recorded under
+> `## Approvals` in the epic's README (`docs/workflow/plan.md`, "Approvals"). Work with screens fills `## Mockups` and
+> deletes `## Spec`; work no user sees fills `## Spec` and deletes `## Mockups`. A bug needs no brief.
 >
-> After the approval, each story's `## Goal` names the brief items it covers (for example "Covers: In scope 2, Spec
-> contract 1"). A change to the goal, the scope, the mockups or the spec goes back to the owner before any story
-> changes.
+> Each story's `## Goal` names the brief items it covers (for example "Covers: In scope 2, Spec contract 1"). A change
+> after the plan answer that drops or shrinks what the brief promised goes back to the owner before any story changes.
 
 ## Summary
 
@@ -57,7 +53,8 @@ except in an epic of three stories or fewer (below)
 
 ## Mockups
 
-<!-- For work that adds or changes a screen. Drawn with the product's existing theme and components. -->
+<!-- For work that adds or changes a screen. At plan time, list each screen and its states; the drawn mockups are the
+second ask, shown after the plan answer, with the product's existing theme and components. -->
 
 - Each new or changed screen, in each state (empty, loading, error, success, no access), linked from here and kept
   under `_evidence/mockups/`: [`_evidence/mockups/<screen>-<state>.png`]. A screenshot of a quick build, an image or

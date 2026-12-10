@@ -14,7 +14,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { cpus as osCpus, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -63,7 +63,7 @@ async function until(test, what, limit = 30_000) {
 const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
 
 /** A fake child process: the test ends it with end(code, signal). */
-let nextPid = 900_000
+let nextPid = 2_147_000_000 // above any real PID: a signal to its group (M2) reaches no process
 function fakeChild() {
   const child = new EventEmitter()
   Object.assign(child, { pid: nextPid++, exitCode: null, signalCode: null, signals: [] })
@@ -76,10 +76,10 @@ function fakeChild() {
 }
 
 /**
- * A test system: 12 CPUs, reserve 4 (room for 8), no load, 64 GB with 32 available. `fake: true` gives fake
+ * A test system: 10 CPUs, reserve 4 capped to 2 by 106.1's quarter rule (room for 8), no load, 64 GB with 32 available. `fake: true` gives fake
  * children (lab.spawned), otherwise commands really run. lab.out and lab.err collect what is printed.
  */
-function lab({ state = newState(), cpus = 12, load = 0, total = 64, available = 32, settings = SETTINGS, fake = true, env = {}, system = {} } = {}) {
+function lab({ state = newState(), cpus = 10, load = 0, total = 64, available = 32, settings = SETTINGS, fake = true, env = {}, here = temp('kit-broker-here-'), repo = {}, system = {} } = {}) {
   const l = { state, out: '', err: '', spawned: [], signalHandlers: [] }
   l.system = {
     ...broker.SYSTEM,
@@ -91,6 +91,8 @@ function lab({ state = newState(), cpus = 12, load = 0, total = 64, available = 
     memoryUse: () => 0,
     settings: () => (settings === null ? { ok: false, errors: ['a bad key'], settings: SETTINGS } : { ok: true, errors: [], settings }),
     env: () => ({ ...BASE_ENV, ...env }),
+    here: () => here, // no optional modules unless a test writes them (106.1)
+    repo: () => repo,
     out: (text) => (l.out += text),
     err: (text) => (l.err += text),
     onSignals: (handler) => {
@@ -152,7 +154,8 @@ describe('DW-1: run grants from free CPU and memory, runs the command, frees the
     expect(seen.env.slice(1)).toEqual(['6', '4'])
     expect([seen.a, seen.b]).toEqual(['6', '$(echo hi);x'])
     expect(seen.mode).toBe(0o600)
-    expect(Object.keys(seen.lease).sort()).toEqual(['bootId', 'class', 'cpu', 'id', 'mem', 'pid', 'since', 'start', 'what'])
+    expect(Object.keys(seen.lease).sort()).toEqual(['bootId', 'class', 'cpu', 'id', 'mem', 'pgid', 'pgidStart', 'pid', 'since', 'start', 'what'])
+    expect(seen.lease.pgid).not.toBe(process.pid) // the command's own group (M2), never the broker's
     expect(seen.lease).toMatchObject({ id: seen.env[0], pid: process.pid, class: 'builder', what: 'unit', cpu: { min: 2, max: 6, grant: 6 }, mem: { min: 1, max: 4, grant: 4 } })
     expect(entries(l.state, '.json')).toEqual([])
     expect(l.err).toContain("broker: builder 'unit' starts with 6 CPUs, 4 GB\n")
@@ -172,19 +175,19 @@ describe('DW-1: run grants from free CPU and memory, runs the command, frees the
   })
 
   it('a load per CPU over workers.maxLoad lowers free CPU by the load beyond the grants and the reserve, at most half the room', async () => {
-    const high = lab({ load: 7 }) // 7/12 > 0.5: lowered by 7-0-4 = 3, so 8-3 = 5
-    const one = runFake(high, '--cpu', '1-8')
+    const high = lab({ cpus: 20, load: 11 }) // 11/20 > 0.5: lowered by 11-0-4 = 7, so 16-7 = 9
+    const one = runFake(high, '--cpu', '1-16')
     await until(() => high.spawned.length === 1, 'the start')
-    expect(high.spawned[0].env.SAEN_CPUS).toBe('5')
+    expect(high.spawned[0].env.SAEN_CPUS).toBe('9')
     high.spawned[0].child.end(0)
     await one
-    const capped = lab({ load: 10 }) // lowered by 10-0-4 = 6, but at most (12-4)/2 = 4: 8-4 = 4
+    const capped = lab({ load: 10 }) // lowered by 10-0-2 = 8, but at most (10-2)/2 = 4: 8-4 = 4
     const three = runFake(capped, '--cpu', '1-8')
     await until(() => capped.spawned.length === 1, 'the start')
     expect(capped.spawned[0].env.SAEN_CPUS).toBe('4')
     capped.spawned[0].child.end(0)
     await three
-    const low = lab({ load: 5 }) // 5/12 < 0.5: not lowered
+    const low = lab({ load: 5 }) // 5/10 is not over 0.5: not lowered
     const two = runFake(low, '--cpu', '1-8')
     await until(() => low.spawned.length === 1, 'the start')
     expect(low.spawned[0].env.SAEN_CPUS).toBe('8')
@@ -210,7 +213,7 @@ describe('DW-1: run grants from free CPU and memory, runs the command, frees the
 
 describe('DW-2: the queue waits in class order and is woken within 2 s', () => {
   it('starts the waiting runs in class order (release, final, builder, nightly), then arrival', async () => {
-    const l = lab({ cpus: 6 }) // room for 2
+    const l = lab({ cpus: 3 }) // room for 2 (reserve 1)
     const first = runFake(l, '--cpu', '2-2', '--what', 'A')
     await until(() => l.spawned.length === 1, 'A')
     const waiting = []
@@ -226,14 +229,14 @@ describe('DW-2: the queue waits in class order and is woken within 2 s', () => {
     expect(await Promise.all([first, ...waiting])).toEqual([0, 0, 0, 0, 0])
     const order = l.err.split('\n').filter((line) => line.includes('starts with')).map((line) => /'(\w)'/.exec(line)[1])
     expect(order).toEqual(['A', 'D', 'C', 'E', 'B'])
-    expect(l.err).toContain("broker: nightly 'B' waits for 2 CPUs and 1 GB (queue 1)\n")
-    expect(l.err).toContain("broker: builder 'E' waits for 2 CPUs and 1 GB (queue 3)\n")
-    expect(entries(l.state, '')).toEqual([])
+    expect(l.err).toContain("broker: nightly 'B' waits 0 min: 2 CPUs / 0 GB short (queue 1)\n")
+    expect(l.err).toContain("broker: builder 'E' waits 0 min: 2 CPUs / 0 GB short (queue 3)\n")
+    expect(entries(l.state, '').filter((n) => !n.startsWith('events.jsonl'))).toEqual([]) // the event log stays (106.1)
   }, LONG)
 
   for (const watched of [true, false]) {
     it(`a waiting run starts within 2 s of a release (${watched ? 'the folder watch' : 'the timer alone'})`, async () => {
-      const l = lab({ cpus: 6, system: watched ? {} : { watch: () => () => {} } })
+      const l = lab({ cpus: 3, system: watched ? {} : { watch: () => () => {} } })
       const a = runFake(l, '--cpu', '2-2', '--what', 'A')
       await until(() => l.spawned.length === 1, 'A')
       const b = runFake(l, '--cpu', '2-2', '--what', 'B')
@@ -259,7 +262,7 @@ describe('DW-2: the queue waits in class order and is woken within 2 s', () => {
     await until(() => entries(l.state, '.wait').length === 2, 'B2 waits')
     await sleep(300)
     expect(l.spawned.length).toBe(0)
-    expect(l.err).toContain("broker: builder 'B2' waits for 4 CPUs and 1 GB (queue 2)\n")
+    expect(l.err).toContain("broker: builder 'B2' waits 0 min: behind final 'FINAL' (queue 2)\n")
     expect(await broker.release(b1, l.system)).toBe(true)
     await until(() => l.spawned.length === 2, 'both start')
     expect(l.err.split('\n').filter((line) => line.includes('starts with'))).toEqual(["broker: final 'FINAL' starts with 16 CPUs, 4 GB", "broker: builder 'B2' starts with 8 CPUs, 4 GB"])
@@ -269,7 +272,7 @@ describe('DW-2: the queue waits in class order and is woken within 2 s', () => {
   }, LONG)
 
   it('a signal while waiting leaves the queue and returns 128 + the signal', async () => {
-    const l = lab({ cpus: 6 })
+    const l = lab({ cpus: 3 })
     const a = runFake(l, '--cpu', '2-2')
     await until(() => l.spawned.length === 1, 'A')
     const b = runFake(l, '--cpu', '2-2')
@@ -465,12 +468,12 @@ describe('DW-3: one lock with a stale rule; holds take their share', () => {
 
 describe('DW-4: status, release, the off switch, exit codes and exports', () => {
   it('status prints the leases with their grants, the queue and caps', async () => {
-    const l = lab({ cpus: 6 })
+    const l = lab({ cpus: 3 })
     const a = runFake(l, '--cpu', '2-2', '--what', 'suite one')
     await until(() => l.spawned.length === 1, 'A')
     const b = runFake(l, '--class', 'final', '--cpu', '2', '--mem', '3G', '--what', 'final gate')
     await until(() => entries(l.state, '.wait').length === 1, 'B waits')
-    const s = lab({ cpus: 6, state: l.state })
+    const s = lab({ cpus: 3, state: l.state })
     expect(await s.run(['status'])).toBe(0)
     const id = l.spawned[0].env.SAEN_LEASE
     expect(s.out).toMatch(/^caps: off \(/m)
@@ -555,9 +558,9 @@ describe('DW-4: status, release, the off switch, exit codes and exports', () => 
     writeFileSync(join(dir, '.saen', 'process.json'), '{ "schemaVersion": 1 }\n')
     git('add', '-A')
     git('commit', '-qm', 'settings')
-    const l = lab({ cpus: 6 })
+    const l = lab({ cpus: 24 })
     l.system = { ...l.system, cwd: () => dir, settings: broker.SYSTEM.settings }
-    expect(await runFake(l, '--cpu', '3')).toBe(2) // 6 - 4 = 2 CPUs of room
+    expect(await runFake(l, '--cpu', '21')).toBe(2) // 24 - 4 = 20 CPUs of room
     const done = runFake(l, '--cpu', '2')
     await until(() => l.spawned.length === 1, 'the start')
     l.spawned[0].child.end(0)
@@ -605,8 +608,8 @@ describe('break-it', () => {
     expect(codes).toEqual(Array(20).fill(0))
     expect(l.spawned.length).toBe(20)
     expect(most).toBe(4)
-    expect(l.err.split('\n').filter((line) => line.includes(' waits for ')).length).toBeGreaterThanOrEqual(16)
-    expect(entries(l.state, '')).toEqual([])
+    expect(l.err.split('\n').filter((line) => / waits \d+ min: .* \(queue \d+\)$/.test(line)).length).toBeGreaterThanOrEqual(16)
+    expect(entries(l.state, '').filter((n) => !n.startsWith('events.jsonl'))).toEqual([]) // the event log stays (106.1)
   }, LONG)
 
   it('a broker killed with SIGKILL leaves a lease that is free for the next run', async () => {
@@ -694,15 +697,21 @@ describe('R12: a run inside a lease, the machine CPUs and a reserve that leaves 
     }
   })
 
-  it('a reserve that leaves nothing of this computer is lowered to leave 1 CPU and 1 GB, with one line each, never exit 3', async () => {
+  it('106.1 DW-7: reserveOf caps the reserve at a quarter of the computer; limitsOf uses it, with no line', async () => {
+    const rows = [
+      [{}, 2, 7.7, { reserveCpu: 1, reserveMemGb: 1.9 }],
+      [{}, 4, 8, { reserveCpu: 1, reserveMemGb: 2 }],
+      [{ broker: { reserveCpu: 4, reserveMemGb: 8 } }, 8, 16, { reserveCpu: 2, reserveMemGb: 4 }],
+      [{ broker: { reserveCpu: 6, reserveMemGb: 12 } }, 32, 59, { reserveCpu: 6, reserveMemGb: 12 }],
+      [{ broker: { reserveCpu: 9, reserveMemGb: 8 } }, 1, 2, { reserveCpu: 0, reserveMemGb: 0.5 }],
+    ]
+    for (const [settings, cpus, totalGb, want] of rows) expect(broker.reserveOf(settings, cpus, totalGb), `${cpus} / ${totalGb}`).toEqual(want)
+    expect(broker.reserveOf({}, { cpus: () => 8, memory: () => ({ total: 16 * GIB, available: 0 }) })).toEqual({ reserveCpu: 2, reserveMemGb: 4 })
     const l = lab({ cpus: 4, total: 8, available: 8, settings: { ...SETTINGS, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } } })
     const done = runFake(l, '--cpu', '1-4', '--mem', '1-4G')
     await until(() => l.spawned.length === 1, 'the start')
-    expect(l.spawned[0].env).toMatchObject({ SAEN_CPUS: '1', SAEN_MEM_GB: '1' })
-    expect(l.err.split('\n').filter((line) => line.includes('leaves'))).toEqual([
-      "broker: broker.reserveCpu 4 leaves none of this computer's 4 CPUs; 3 are kept free",
-      "broker: broker.reserveMemGb 8 leaves none of this computer's 8 GB; 7 are kept free",
-    ])
+    expect(l.spawned[0].env).toMatchObject({ SAEN_CPUS: '3', SAEN_MEM_GB: '4' }) // reserve 1 CPU and 2 GB
+    expect(l.err).not.toContain('leaves none')
     l.spawned[0].child.end(0)
     expect(await done).toBe(0)
     const status = lab({ cpus: 2, settings: { ...SETTINGS, broker: { reserveCpu: 9, reserveMemGb: 8, caps: 'off' } } })
@@ -752,10 +761,10 @@ describe('DW-5: size, imports, no shell', () => {
     expect(text().split('\n').length - 1).toBeLessThanOrEqual(500)
     expect(Buffer.byteLength(text())).toBeLessThanOrEqual(40_960)
   })
-  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./opt-in.mjs and ./run-ledger.mjs, and runs no shell', () => {
+  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, and runs no shell', () => {
     const from = [...text().matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-caps\.mjs|\.\/broker-names\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs)$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs)$/)
     expect(text()).not.toMatch(/shell: true|\/bin\/bash|execSync/)
   })
   it('importing it runs nothing; the exports are the contract', () => {
@@ -764,7 +773,7 @@ describe('DW-5: size, imports, no shell', () => {
       env: { ...BASE_ENV, SAEN_STATE_DIR: newState() },
       encoding: 'utf8',
     })
-    expect(r.stdout.trim()).toBe('SYSTEM,acquire,grantOf,main,release,snapshot')
+    expect(r.stdout.trim()).toBe('SYSTEM,acquire,grantOf,main,release,reserveOf,snapshot')
     expect(r.stderr).toBe('')
   })
   it('the lease folder is 0700 and a lease file 0600', async () => {
@@ -774,4 +783,459 @@ describe('DW-5: size, imports, no shell', () => {
     expect(statSync(join(leasesDir(l.state), `${lease.id}.json`)).mode & 0o777).toBe(0o600)
     await broker.release(lease.id, l.system)
   })
+})
+
+// ── story 106.1: event log, wait reasons, progress, status, class CPUs, modules, lease end, rule 6 ──────────────
+
+/**
+ * A folder of stub modules. Each stub records its calls in globalThis.__brokerStub.calls and answers with
+ * globalThis.__brokerStub.answer[fn](...args) (null when none).
+ */
+const STUB = (fns) =>
+  fns.map((fn) => `export async function ${fn}(...args) { const s = globalThis.__brokerStub; s.calls.push({ fn, args }); return s.answer.${fn} ? s.answer.${fn}(...args) : null }`.replace('{ fn,', `{ fn: '${fn}',`)).join('\n') +
+  '\nexport const SYSTEM = Object.freeze({ stub: true })\n'
+function stubs(files) {
+  const dir = temp('kit-broker-stubs-')
+  for (const [name, fns] of Object.entries(files)) writeFileSync(join(dir, name), typeof fns === 'string' ? fns : STUB(fns))
+  globalThis.__brokerStub = { calls: [], answer: {} }
+  return { dir, stub: globalThis.__brokerStub }
+}
+const ALL = { 'broker-psi.mjs': ['pressure', 'holdNew', 'watchPressure'], 'broker-idle.mjs': ['idleOf', 'review', 'stop', 'reap'], 'broker-stacks.mjs': ['take', 'give', 'sweep', 'list'] }
+const events = (state) => (existsSync(join(state, 'leases', 'events.jsonl')) ? readFileSync(join(state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)) : [])
+
+describe('106.1 DW-1, DW-2: the run logs wait, grant and end', () => {
+  it('a run that waits logs wait (its reason), grant (waitedS) and end (ranS), with the repo', async () => {
+    const l = lab({ cpus: 3, repo: { repo: 'kit', worktree: '/w/kit' } })
+    const a = runFake(l, '--cpu', '2-2', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A')
+    const b = runFake(l, '--cpu', '2-2', '--what', 'B')
+    await until(() => entries(l.state, '.wait').length === 1, 'B waits')
+    l.spawned[0].child.end(0)
+    await until(() => l.spawned.length === 2, 'B starts')
+    l.spawned[1].child.end(3)
+    expect(await Promise.all([a, b])).toEqual([0, 3])
+    const got = events(l.state)
+    expect(got.map((x) => `${x.type} ${x.what}`)).toEqual(['grant A', 'wait B', 'end A', 'grant B', 'end B'])
+    expect(got[1]).toMatchObject({ type: 'wait', class: 'builder', repo: 'kit', reason: '2 CPUs / 0 GB short' })
+    expect(got[3].waitedS).toBeGreaterThanOrEqual(0)
+    expect(got[4].ranS).toBeGreaterThanOrEqual(0)
+    expect(statSync(join(l.state, 'leases', 'events.jsonl')).mode & 0o777).toBe(0o600)
+  }, LONG)
+
+  it('a lease records expectedS: the median of the last ended runs of that what and repo', async () => {
+    const l = lab({ repo: { repo: 'kit', worktree: '/w/kit' } })
+    mkdirSync(leasesDir(l.state), { mode: 0o700 })
+    writeFileSync(join(leasesDir(l.state), 'events.jsonl'), [40, 10, 20].map((ranS) => JSON.stringify({ type: 'end', what: 'node', repo: 'kit', ranS })).join('\n') + '\n', { mode: 0o600 })
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    expect(leases(l.state)[0]).toMatchObject({ repo: 'kit', worktree: '/w/kit', expectedS: 20 })
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+
+  it('a failing event write never fails a run (the disk is full)', async () => {
+    const l = lab()
+    mkdirSync(leasesDir(l.state), { mode: 0o700 })
+    mkdirSync(join(leasesDir(l.state), 'events.jsonl')) // every write fails
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    expect(l.err).toMatch(/broker: an event could not be logged/)
+  })
+})
+
+describe('106.1 DW-3: the wait line and its reasons', () => {
+  it('says each reason with the queue tail, when it starts to wait and when the reason changes', async () => {
+    const { dir, stub } = stubs({ 'broker-psi.mjs': ALL['broker-psi.mjs'] })
+    const l = lab({ cpus: 4, here: dir }) // room for 3
+    const holder = writeLease(l.state, { cpu: 1 }) // a lease stays live: memory pressure never holds the only run
+    const a = runFake(l, '--cpu', '2-2', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A')
+    const b = runFake(l, '--cpu', '2-2', '--what', 'B')
+    await until(() => l.err.includes("broker: builder 'B' waits 0 min: 2 CPUs / 0 GB short (queue 1)\n"), 'short')
+    stub.answer.holdNew = () => 'memory pressure 12.5%'
+    l.spawned[0].child.end(0) // B fits now, but the pressure holds it
+    await until(() => l.err.includes("broker: builder 'B' waits 0 min: memory pressure 12.5% (queue 1)\n"), 'pressure')
+    expect(l.spawned.length).toBe(1)
+    stub.answer.holdNew = () => null
+    await until(() => l.spawned.length === 2, 'B starts')
+    l.spawned[1].child.end(0)
+    expect(await Promise.all([a, b])).toEqual([0, 0])
+    expect(l.err.split('\n').filter((x) => x.includes("'B' waits"))).toHaveLength(2)
+    expect(events(l.state).filter((x) => x.type === 'psi-hold')).toMatchObject([{ what: 'B', reason: 'memory pressure 12.5%' }])
+    await broker.release(holder, l.system)
+  }, LONG)
+
+  it('memory pressure never holds the only run: with no lease live it starts', async () => {
+    const { dir, stub } = stubs({ 'broker-psi.mjs': ALL['broker-psi.mjs'] })
+    stub.answer.holdNew = () => 'memory pressure 50%'
+    const l = lab({ here: dir })
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+
+  it("a name: canTake's text; a run behind the head: behind <class> '<what>'", async () => {
+    const l = lab({ cpus: 32 })
+    const holder = runFake(l, '--cpu', '20', '--needs', 'db', '--what', 'H')
+    await until(() => l.spawned.length === 1, 'H')
+    const named = runFake(l, '--cpu', '1', '--needs', 'db', '--what', 'N')
+    const fin = runFake(l, '--class', 'final', '--cpu', '16', '--what', 'F')
+    await until(() => entries(l.state, '.wait').length === 2, 'two wait')
+    const behind = runFake(l, '--cpu', '2', '--what', 'Late')
+    await until(() => l.err.includes("broker: builder 'Late' waits 0 min: behind final 'F' (queue 3)\n"), 'behind')
+    expect(l.err).toMatch(/broker: builder 'N' waits 0 min: .*db.*'H'.* \(queue \d\)\n/)
+    for (const one of l.spawned) one.child.end(0)
+    await until(() => l.spawned.length === 4, 'all start')
+    for (const one of l.spawned) if (one.child.exitCode === null) one.child.end(0)
+    expect(await Promise.all([holder, named, fin, behind])).toEqual([0, 0, 0, 0])
+  }, LONG)
+
+  it("a --needs stack run waits with take's reason, then runs with SAEN_STACK_ID; the lease records the stack; give at its end", async () => {
+    const { dir, stub } = stubs(ALL)
+    let tries = 0
+    stub.answer.take = () => (++tries < 3 ? { wait: 'stack: 2 of 2 busy; one more needs 1.5 GB, 0.4 GB free' } : { stack: 3 })
+    const l = lab({ here: dir, system: { timer: (ms, done) => clearTimeout.bind(null, setTimeout(done, ms === 1_000 ? ms : 5)) } })
+    const done = runFake(l, '--needs', 'stack', '--what', 'S')
+    await until(() => l.spawned.length === 1, 'the start')
+    expect(l.err.split('\n').filter((x) => x.includes("'S' waits"))).toEqual(["broker: builder 'S' waits 0 min: stack: 2 of 2 busy; one more needs 1.5 GB, 0.4 GB free (queue 1)"])
+    expect(l.spawned[0].env.SAEN_STACK_ID).toBe('3')
+    expect(leases(l.state)[0].stack).toBe(3)
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    const order = stub.calls.map((x) => x.fn).filter((fn) => ['take', 'give', 'reap', 'sweep'].includes(fn))
+    expect(order).toEqual(['take', 'take', 'take', 'give', 'reap', 'sweep'])
+    expect(stub.calls.find((x) => x.fn === 'give').args[0]).toMatchObject({ stack: 3, what: 'S' })
+    expect(stub.calls.find((x) => x.fn === 'take').args[2]).toMatchObject({ stub: true })
+    expect(typeof stub.calls.find((x) => x.fn === 'take').args[2].log).toBe('function')
+  })
+
+  it('a stack that cannot start ends the run with its message, before the command', async () => {
+    const { dir, stub } = stubs(ALL)
+    stub.answer.take = () => { throw new Error('stack 1 could not start: commands.stackUp exit 4') }
+    const l = lab({ here: dir })
+    expect(await runFake(l, '--needs', 'stack')).toBe(1)
+    expect(l.spawned).toEqual([])
+    expect(l.err).toContain('broker: stack 1 could not start: commands.stackUp exit 4\n')
+    expect(entries(l.state, '.json')).toEqual([])
+  })
+})
+
+describe('106.1 DW-4, DW-5: the lease file and the run environment', () => {
+  it('a lease adds repo and worktree, never the group its process leads (M2); a 1.7.0 lease still reads', async () => {
+    const l = lab({ repo: { repo: 'kit', worktree: '/w/kit' }, system: { identity: (pid) => ({ ...broker.SYSTEM.identity(pid), ...(pid === process.pid ? { group: process.pid } : {}) }) } })
+    const old = writeLease(l.state, { cpu: 1, what: 'old one' }) // 1.7.0: none of the new keys
+    const done = runFake(l, '--cpu', '1')
+    await until(() => l.spawned.length === 1, 'the start')
+    const mine = leases(l.state).find((x) => x.id !== old)
+    expect(mine).toMatchObject({ repo: 'kit', worktree: '/w/kit' })
+    expect(mine.pgid).toBeUndefined()
+    expect(mine.stack).toBeUndefined()
+    const s = lab({ state: l.state })
+    expect(await s.run(['status'])).toBe(0)
+    expect(s.out).toMatch(new RegExp(`^  ${old}  builder  'old one' .* repo \\?  ends \\?$`, 'm'))
+    expect(s.out).toMatch(new RegExp(`^  ${mine.id}  builder  'node' .* repo kit  ends \\?$`, 'm'))
+    expect(leases(l.state).find((x) => x.id === old)).not.toHaveProperty('repo') // never rewritten
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+
+  it('SAEN_PROGRESS_FILE is <state>/progress/<lease>.txt (folder 0700), removed at the end; none for off; inherited inside a lease', async () => {
+    const l = lab()
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    const { SAEN_PROGRESS_FILE: file, SAEN_LEASE: id } = l.spawned[0].env
+    expect(file).toBe(join(l.state, 'progress', `${id}.txt`))
+    expect(statSync(join(l.state, 'progress')).mode & 0o777).toBe(0o700)
+    expect(l.spawned[0].env.SAEN_STACK_ID).toBeUndefined()
+    writeFileSync(file, 'step 1 of 2\n')
+    const inner = lab({ state: l.state, env: { SAEN_LEASE: id, SAEN_PROGRESS_FILE: file, SAEN_STACK_ID: '7' } })
+    const nested = runFake(inner)
+    await until(() => inner.spawned.length === 1, 'the inner start')
+    expect(inner.spawned[0].env).toMatchObject({ SAEN_PROGRESS_FILE: file, SAEN_STACK_ID: '7' })
+    inner.spawned[0].child.end(0)
+    expect(await nested).toBe(0)
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    expect(existsSync(file)).toBe(false)
+    const off = lab({ env: { SAEN_BROKER: 'off' } })
+    const direct = runFake(off)
+    await until(() => off.spawned.length === 1, 'the direct start')
+    expect(off.spawned[0].env.SAEN_PROGRESS_FILE).toBeUndefined()
+    expect(off.spawned[0].env.SAEN_STACK_ID).toBeUndefined()
+    off.spawned[0].child.end(0)
+    expect(await direct).toBe(0)
+  })
+
+  it('break-it: a progress folder that is a link: no SAEN_PROGRESS_FILE, one line, the run goes on', async () => {
+    const l = lab()
+    symlinkSync(temp(), join(l.state, 'progress'))
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    expect(l.spawned[0].env.SAEN_PROGRESS_FILE).toBeUndefined()
+    expect(l.err.split('\n').filter((x) => x.includes('no progress file'))).toHaveLength(1)
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+})
+
+describe('106.1 DW-6, DW-9: status', () => {
+  it('status <id> prints that lease only (its progress line), exit 1 for none; pool, review and watchman lines', async () => {
+    const { dir, stub } = stubs({ ...ALL, 'watchman.mjs': '' })
+    stub.answer.list = () => [{ stack: 1, repo: 'kit', state: 'free', idleMin: 4 }]
+    const l = lab({ here: dir, repo: { repo: 'kit', worktree: '/w' } })
+    const done = runFake(l, '--what', 'suite')
+    await until(() => l.spawned.length === 1, 'the start')
+    const id = l.spawned[0].env.SAEN_LEASE
+    stub.answer.review = () => [{ lease: id, act: 'report', why: 'idle 16 min: no CPU, progress or output' }, { lease: id, act: 'stop', why: 'x' }]
+    writeFileSync(l.spawned[0].env.SAEN_PROGRESS_FILE, 'shard 2 of 4\n')
+    mkdirSync(join(l.state, 'incidents'), { mode: 0o700 })
+    writeFileSync(join(l.state, 'incidents', 'kit.jsonl'), '{"id":"a","state":"open"}\n{"id":"b","state":"open"}\n{"id":"b","state":"acked"}\n', { mode: 0o600 })
+    const s = lab({ state: l.state, here: dir, repo: { repo: 'kit' } })
+    expect(await s.run(['status'])).toBe(0)
+    expect(s.out).toContain('    progress: shard 2 of 4 (0 min ago)\n')
+    expect(s.out).toContain('stacks: 1\n  stack 1  kit  free  idle 4 min\n')
+    expect(s.out).toContain("report: builder 'suite' idle 16 min: no CPU, progress or output\n")
+    expect(s.out).not.toContain('stop:')
+    expect(s.out).toContain('watchman: 1 open\n')
+    const one = lab({ state: l.state, here: dir })
+    expect(await one.run(['status', id])).toBe(0)
+    expect(one.out.split('\n').filter(Boolean)).toHaveLength(2)
+    expect(one.out).toMatch(new RegExp(`^  ${id}  builder  'suite' `))
+    const none = lab({ state: l.state })
+    expect(await none.run(['status', randomUUID()])).toBe(1)
+    expect(none.out).toBe('')
+    expect(stub.calls.filter((x) => x.fn === 'stop')).toEqual([]) // status never stops anything
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+
+  it('DW-9: on each lease start, wait and end a quick watchman pass starts detached when watchman.enabled', async () => {
+    const { dir } = stubs({ 'watchman.mjs': '' })
+    const kicks = []
+    const on = { ...SETTINGS, watchman: { enabled: true } }
+    const l = lab({ cpus: 3, here: dir, settings: on, system: { detach: (program, args) => kicks.push(args.slice(1)) } })
+    const a = runFake(l, '--cpu', '2-2')
+    await until(() => l.spawned.length === 1, 'A')
+    const b = runFake(l, '--cpu', '2-2')
+    await until(() => entries(l.state, '.wait').length === 1, 'B waits')
+    l.spawned[0].child.end(0)
+    await until(() => l.spawned.length === 2, 'B')
+    l.spawned[1].child.end(0)
+    expect(await Promise.all([a, b])).toEqual([0, 0])
+    expect(kicks.length).toBe(5) // A start, B wait, A end, B start, B end
+    expect(kicks.every((x) => x.join(' ') === 'pass --quick')).toBe(true)
+    const offKicks = []
+    const off = lab({ here: dir, system: { detach: () => offKicks.push(1) } })
+    const c = runFake(off)
+    await until(() => off.spawned.length === 1, 'C')
+    off.spawned[0].child.end(0)
+    expect(await c).toBe(0)
+    expect(offKicks).toEqual([])
+    const throwing = lab({ here: dir, settings: on, system: { detach: () => { throw new Error('no node') } } })
+    const d = runFake(throwing)
+    await until(() => throwing.spawned.length === 1, 'D')
+    throwing.spawned[0].child.end(0)
+    expect(await d).toBe(0)
+  }, LONG)
+})
+
+describe('106.1 DW-8, DW-12: module call points and the lease end', () => {
+  it('with none of the module files a run behaves as 1.7.0 (only the 1.7.0 siblings beside it)', async () => {
+    const l = lab() // its `here` holds nothing
+    const done = runFake(l)
+    await until(() => l.spawned.length === 1, 'the start')
+    l.spawned[0].child.end(4)
+    expect(await done).toBe(4)
+    expect(l.err.split('\n').filter(Boolean)).toEqual(["broker: builder 'node' starts with 4 CPUs, 4 GB", "broker: builder 'node' finished with exit 4"])
+  })
+
+  it('a module that cannot be loaded is said once and the run goes on', async () => {
+    const { dir } = stubs({ 'broker-idle.mjs': 'export const = 1\n', 'broker-psi.mjs': 'export const = 1\n' })
+    const l = lab({ here: dir })
+    for (let at = 0; at < 2; at += 1) {
+      const done = runFake(l)
+      await until(() => l.spawned.length === at + 1, 'a start')
+      l.spawned[at].child.end(0)
+      expect(await done).toBe(0)
+    }
+    expect(l.err.match(/broker-idle\.mjs could not be loaded/g)).toHaveLength(1)
+    expect(l.err.match(/broker-psi\.mjs could not be loaded/g)).toHaveLength(1)
+  })
+
+  for (const cls of ['release', 'final', 'builder', 'nightly']) {
+    it(`a ${cls} lease end calls reap(lease, system) before the lease file goes, then sweep; watchPressure only for final and release`, async () => {
+      const { dir, stub } = stubs(ALL)
+      let leaseThere = null
+      let stopped = 0
+      stub.answer.reap = (lease) => { leaseThere = existsSync(join(leasesDir(l.state), `${lease.id}.json`)) }
+      stub.answer.watchPressure = () => ({ stop: () => (stopped += 1) })
+      const l = lab({ here: dir })
+      const done = runFake(l, '--class', cls, '--cpu', '1')
+      await until(() => l.spawned.length === 1, 'the start')
+      l.spawned[0].child.end(0)
+      expect(await done).toBe(0)
+      const reap = stub.calls.filter((x) => x.fn === 'reap')
+      expect(reap).toHaveLength(1)
+      expect(reap[0].args[0]).toMatchObject({ class: cls, id: l.spawned[0].env.SAEN_LEASE })
+      expect(typeof reap[0].args[1].log).toBe('function')
+      expect(leaseThere).toBe(true)
+      expect(stub.calls.filter((x) => x.fn === 'sweep')).toHaveLength(1)
+      expect(stub.calls.some((x) => x.fn === 'holdNew')).toBe(true)
+      const watched = ['final', 'release'].includes(cls)
+      expect(stub.calls.filter((x) => x.fn === 'watchPressure')).toHaveLength(watched ? 1 : 0)
+      expect(stopped).toBe(watched ? 1 : 0)
+      expect(stub.calls.some((x) => x.fn === 'take')).toBe(false) // no --needs stack
+    })
+  }
+
+  it('break-it: a child left running after the command exits is reaped by its group; a same-named process outside is untouched', async () => {
+    const { dir, stub } = stubs(ALL)
+    const outside = spawn('sleep', ['300'], { stdio: 'ignore' })
+    started.push(outside)
+    let left = null
+    // the stub reap does what broker-idle.mjs reap does to the lease's own group: here the command's own group
+    stub.answer.reap = () => { if (left) process.kill(-left.pid, 'SIGKILL') }
+    const l = lab({ here: dir, fake: false, system: { spawn: (program, args, env) => (left = spawn(program, args, { env, stdio: 'ignore', detached: true })) } })
+    expect(await l.run(['run', '--', '/bin/sh', '-c', 'sleep 300 & exit 0'])).toBe(0)
+    await until(() => spawnSync('pgrep', ['-g', String(left.pid)]).status === 1, 'the group gone', 10_000)
+    expect(outside.exitCode).toBeNull()
+    expect(outside.signalCode).toBeNull()
+    outside.kill('SIGKILL')
+  }, LONG)
+
+  it('no code in broker.mjs signals a process chosen by its name', () => {
+    const text = readFileSync(SCRIPT, 'utf8')
+    expect(text).not.toMatch(/pkill|killall|pgrep|chrome|chromium|firefox|\/proc\/\d*\/comm/)
+  })
+})
+
+describe('106.1 DW-11: class defaults', () => {
+  it('final and release with no --cpu ask for half to three quarters of the CPUs less the reserve; builder keeps 1-4', async () => {
+    for (const [cls, cpus, want] of [['final', 32, [14, 21]], ['release', 32, [14, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 2]]]) {
+      const l = lab({ cpus })
+      const lease = await broker.acquire({ class: cls, what: 'x' }, l.system)
+      expect([lease.cpu.min, lease.cpu.max], `${cls} on ${cpus}`).toEqual(want)
+      await broker.release(lease.id, l.system)
+    }
+    const set = lab({ cpus: 32, settings: { ...SETTINGS, broker: { ...SETTINGS.broker, classCpu: { final: '2-3' } } } })
+    const lease = await broker.acquire({ class: 'final', what: 'x' }, set.system)
+    expect([lease.cpu.min, lease.cpu.max]).toEqual([2, 3])
+    await broker.release(lease.id, set.system)
+  })
+})
+
+describe('106.1 DW-13: the rule 6 stop line', () => {
+  it("a run whose lease has idle/<lease>.stopped prints the fixed line and exits 75, whatever the command's exit; the marker goes", async () => {
+    const l = lab()
+    const done = runFake(l, '--what', 'idle one')
+    await until(() => l.spawned.length === 1, 'the start')
+    const id = l.spawned[0].env.SAEN_LEASE
+    mkdirSync(join(l.state, 'idle'), { mode: 0o700 })
+    writeFileSync(join(l.state, 'idle', `${id}.stopped`), JSON.stringify({ idleS: 1900 }), { mode: 0o600 })
+    l.spawned[0].child.end(null, 'SIGTERM')
+    expect(await done).toBe(75)
+    expect(l.err).toContain("broker: stopped 'idle one' after 31 min idle (rule 6); do not retry, report it\n")
+    expect(l.err).not.toContain('finished with exit')
+    expect(existsSync(join(l.state, 'idle', `${id}.stopped`))).toBe(false)
+    const other = lab({ state: l.state })
+    const fine = runFake(other)
+    await until(() => other.spawned.length === 1, 'the next')
+    other.spawned[0].child.end(0)
+    expect(await fine).toBe(0)
+  })
+})
+
+describe('106.1 DW-10 and break-it: the header, the size, no wake storm', () => {
+  it('the header says a SIGKILL of broker.mjs run leaves its command running', () => {
+    expect(readFileSync(SCRIPT, 'utf8')).toMatch(/A SIGKILL of `broker\.mjs run` leaves its command running \(in its scope when it has one\)/)
+  })
+
+  it('20 waiting runs: writing events.jsonl never wakes a waiter', async () => {
+    const watchers = []
+    let looks = 0
+    const l = lab({ cpus: 3, system: { watch: (dir, onChange) => (watchers.push(onChange), () => {}), timer: () => () => {}, loadavg: () => ((looks += 1), [0, 0, 0]) } })
+    const holder = writeLease(l.state, { cpu: 2 })
+    const runs = Array.from({ length: 20 }, (_, at) => runFake(l, '--cpu', '2-2', '--what', `w${at}`))
+    await until(() => entries(l.state, '.wait').length === 20 && watchers.length === 20, 'all wait')
+    await sleep(200)
+    const before = looks
+    for (let at = 0; at < 50; at += 1) for (const onChange of watchers) onChange(at % 2 ? 'events.jsonl' : 'events.jsonl.1')
+    await sleep(200)
+    expect(looks).toBe(before)
+    for (const onChange of watchers) onChange(`${holder}.json`)
+    await until(() => looks > before, 'a real change wakes them')
+    await broker.release(holder, l.system)
+    for (const onChange of watchers) onChange(`${holder}.json`)
+    // let them finish: each start frees room for the next
+    l.system.spawn = l.system.spawn
+    const ender = setInterval(() => { for (const one of l.spawned) if (one.child.exitCode === null) one.child.end(0); for (const onChange of watchers) onChange('x.json') }, 20)
+    expect(await Promise.all(runs)).toEqual(Array(20).fill(0))
+    clearInterval(ender)
+  }, LONG)
+})
+
+describe('gate 1 R47: each run reviews its own lease (rule 6 without the watchman)', () => {
+  const IDLE = join(REPO, 'kit', 'core', '.saen', 'broker-idle.mjs')
+  /**
+   * `broker.mjs run` as its own node process (a runner file passes a test system), with broker-idle.mjs beside it
+   * through a wrapper whose test clock runs 60 times as fast (a test minute is a second) and whose timer passes every
+   * 100 ms. Real processes: the broker, its `sleep 600`.
+   */
+  function idleRun(cls) {
+    const state = newState()
+    const here = temp('kit-broker-r47-')
+    const settings = { ...SETTINGS, broker: { ...SETTINGS.broker, caps: 'off', idle: { reportMin: 1, stopMin: 2 } } }
+    writeFileSync(join(here, 'broker-idle.mjs'), [
+      `import * as real from ${JSON.stringify(pathToFileURL(process.env.KIT_BROKER_IDLE_SCRIPT ?? IDLE).href)}`,
+      'const T0 = Date.now()',
+      'export const SYSTEM = Object.freeze({ ...real.SYSTEM, wall: () => T0 + (Date.now() - T0) * 60,',
+      '  every: (ms, fn) => real.SYSTEM.every(100, fn), sleep: (ms) => new Promise((done) => setTimeout(done, ms / 60)) })',
+      'export const { idleOf, review, stop, reap, watchOwn } = real',
+      '',
+    ].join('\n'))
+    const runner = join(here, 'runner.mjs')
+    writeFileSync(runner,
+      `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
+      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
+    const child = spawn(process.execPath, [runner, 'run', '--class', cls, '--cpu', '1', '--what', `idle-${cls}`, '--', 'sleep', '600'], {
+      cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: state }, stdio: ['ignore', 'ignore', 'pipe'], detached: true,
+    })
+    started.push(child)
+    const run = { state, child, err: '' }
+    child.stderr.on('data', (data) => (run.err += data))
+    run.ended = new Promise((done) => child.on('exit', (code, signal) => done({ code, signal })))
+    return run
+  }
+  const rule6 = (run) => run.err.split('\n').filter((one) => one.startsWith('broker: rule 6: '))
+
+  it('a sleeping builder is reported once at reportMin, stops itself at stopMin: the fixed line, exit 75, its files gone', async () => {
+    const run = idleRun('builder')
+    const { code, signal } = await Promise.race([run.ended, sleep(20_000).then(() => ({ code: 'still running' }))])
+    expect({ code, signal }, run.err).toEqual({ code: 75, signal: null })
+    expect(rule6(run)).toEqual(["broker: rule 6: builder 'idle-builder' idle 1 min: no CPU, progress or output"])
+    expect(run.err).toContain("broker: stopped 'idle-builder' after 2 min idle (rule 6); do not retry, report it\n")
+    expect(run.err).not.toContain('finished with exit')
+    expect(entries(run.state, '.json')).toEqual([])
+    expect(existsSync(join(run.state, 'idle')) ? readdirSync(join(run.state, 'idle')) : []).toEqual([])
+    await until(() => events(run.state).some((e) => e.type === 'stop'), 'the stop event', 5_000)
+    expect(events(run.state).map((e) => e.type)).toEqual(expect.arrayContaining(['grant', 'end', 'stop']))
+  }, LONG)
+
+  it('a sleeping final is reported at both marks and never stopped', async () => {
+    const run = idleRun('final')
+    await until(() => rule6(run).length === 2, 'two reports', 20_000)
+    await sleep(1_500) // well past stopMin on the test clock
+    expect(run.child.exitCode).toBeNull()
+    expect(rule6(run)).toEqual([
+      "broker: rule 6: final 'idle-final' idle 1 min: no CPU, progress or output",
+      "broker: rule 6: final 'idle-final' idle 2 min: no CPU, progress or output",
+    ])
+    process.kill(run.child.pid, 'SIGTERM') // the broker passes it on to its sleep
+    expect(await run.ended).toEqual({ code: 128 + 15, signal: null })
+    expect(run.err).not.toContain('broker: stopped')
+    expect(run.err).toContain("broker: final 'idle-final' finished with exit 143\n")
+  }, LONG)
 })

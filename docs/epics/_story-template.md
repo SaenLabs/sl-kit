@@ -37,10 +37,13 @@ Optional: the exact words this story puts in front of a user, for the owner to a
 ## Screens and flow
 
 When the story adds or changes anything a user sees, the owner approves this before any backend, API, data or
-middle-layer code is written (`docs/WORKFLOW.md` § 1, "UI and flow first"). In an epic, the brief's approval is this
-approval: link the brief's mockups here. A mockup is, for example, a plain HTML file that opens in a browser or a
-screenshot, kept under the epic's `_evidence/mockups/`. An existing design system is used as it is.
-When the story changes nothing a user sees, write the line `No UI` in place of the list.
+middle-layer code is written (`docs/WORKFLOW.md` § 1, "UI and flow first"). In an epic, the owner approves the
+mockups as the second ask, after the plan answer: link them here. A mockup is, for example, a plain HTML file that
+opens in a browser or a screenshot, kept under the epic's `_evidence/mockups/`. An existing design system is used as
+it is. When the story changes nothing a user sees, write the line `No UI` in place of the list.
+
+The approvals gate reads this section: a line that is exactly `No UI` and no list item means the story has no screens;
+anything else means it has screens, and the epic needs a `UI approved` record (`docs/workflow/plan.md`, "Approvals").
 
 - The approved mockup or storyboard: [a link or a file]
 - Each screen and each state (empty, loading, error, success, no access): [screen: its states]
@@ -56,14 +59,15 @@ indented `- → …` line. **Never reword a requirement to match what was built.
 
 - [ ] `commands.verifyCommit` passes in the story's worktree (read the command with
       `node .saen/read-process.mjs commands.verifyCommit`)
-- [ ] The story's own tests pass, each new test shown failing on the code before the change and passing after
-      (both runs recorded beneath its item), and so do the tests `node .saen/affected-tests.mjs --base <integration
-      branch>` lists (its output recorded beneath this item); only the checks for the files the story touched run
-      (`commands.verifyChanged` when the repo sets it), never the full chain
+- [ ] Each Done When item has a test, written and committed by the builder, who runs its own new or changed test
+      files once (never the suite, never zero) and a compile check of the changed files; the new test files, the
+      result of that run, the build start and end times and the output of `node .saen/affected-tests.mjs --base
+      <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`,
+      "Check order")
 - [ ] No new console errors on any page this story touches
-- [ ] The epic's lean checks pass on the integration branch at the final gate, and `commands.verifyPr` at the release
-      run (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs them, and the PR report and the release report record
-      the results)
+- [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run, and the full run passes
+      on the final commit (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and
+      the PR report records the results; `story-ready.mjs --story` skips it at READY)
 - [ ] **Test catalogue updated**: if this story created or deleted a test file, record it in
       whatever test catalogue this repo declares. If it declares none, say so here rather than
       inventing one.
@@ -179,6 +183,9 @@ line's entry file when a flag or a help line changes. Generated files the coordi
 The list is a boundary. If the implementation genuinely needs a file that is not listed, stop and
 say so; do not widen it silently mid-implementation. Companion files (`docs/workflow/build.md`, worker rules) may
 change without stopping; the worker reports each one.
+
+An item that starts `Sync` lists the kit paths a sync changed; an item that starts `Changed test` names a test file and
+quotes the `old:` and `new:` lines (`docs/workflow/build.md`, worker rules).
 
 ## Test Evidence
 

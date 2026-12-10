@@ -1,0 +1,5 @@
+{"time":"2026-12-08T10:00:00.000Z","agentId":"a1","agentType":"sl-builder","stage":"build","story":"9.1","branch":"story/9.1","model":"claude-sonnet-x","inTokens":10,"outTokens":5,"cacheRead":0,"cacheWrite":0,"minutes":3}
+{"time":"2026-12-08T10:05:00.000Z","agentId":"a2","agentType":"sl-builder","stage":"build","story":"9.2","model":"claude-opus-x","inTokens":10,"outTokens":5,"cacheRead":0,"cacheWrite":0,"minutes":4}
+{"time":"2026-12-08T10:10:00.000Z","agentId":"a3","agentType":"sl-reviewer","stage":"final-review","model":"claude-fable-x","inTokens":10,"outTokens":5,"cacheRead":0,"cacheWrite":0,"minutes":9}
+{"time":"2026-12-08T10:15:00.000Z","agentId":"s1","agentType":"main","stage":null,"model":"claude-opus-x","inTokens":10,"outTokens":5,"cacheRead":0,"cacheWrite":0,"minutes":60}
+{"date":"2026-12-08","story":"-","stage":"security-review","model":"fable","tokens":1000,"minutes":5,"kind":"agent","note":null}

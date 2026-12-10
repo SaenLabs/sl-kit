@@ -14,6 +14,9 @@
 // network's) in `<state folder>/quiet/<lease id>.jsonl`, mode 0600 (run-ledger.mjs's appendLine), and one line on
 // stderr: `broker: docker changed during quiet run '<what>': <type> <action> <name>`. At most PRINT_MAX lines in
 // each window of WINDOW_MS; the rest are recorded and summed up in one line when the window ends.
+// OLD QUIET FILES: when a watch starts, each `quiet/<uuid>.jsonl` older than KEEP_DAYS (7) days whose lease is not
+// live (no `leases/<uuid>.json` of a process that still runs, identity as broker.mjs) is removed. A live lease's file
+// stays at any age; a link (never followed), a file of another user and any other name are left alone.
 // DOCKER MISSING, THE DAEMON DOWN, OR NO ANSWER: `docker version` must answer within START_MS; otherwise, or when
 // `docker events` ends before stop(), one line says the watch is off or stopped and why, and the run goes on: the
 // watch never fails a run and never throws.
@@ -23,12 +26,15 @@
 //   eventsOf(leaseId, system)    the events recorded for a lease, oldest first ([] when none or unreadable)
 //   statusLines(leases, system)  one line per lease with `quiet` holding docker: how many events and the last one,
 //                                for `broker.mjs status`
-//   SYSTEM                       broker-caps.mjs's system and what the watch needs besides. A system without some of
-//                                these (broker.mjs's own) gets them from here
+//   SYSTEM                       broker-caps.mjs's system and what the watch needs besides (identity(pid) as
+//                                run-ledger.mjs, lstat(path)). A system without some of these (broker.mjs's own) gets
+//                                them from here
 import { spawn } from 'node:child_process'
+import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import process from 'node:process'
 import { SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
-import { appendLine, openState, safeText } from './run-ledger.mjs'
+import { appendLine, identity, openState, safeText } from './run-ledger.mjs'
 
 const NAME = 'broker'
 const START_MS = 10_000
@@ -41,6 +47,8 @@ const VERSION = ['version', '--format', '{{.Server.Version}}']
 // the environment broker-caps.mjs gives systemctl and docker (its toolEnv)
 const TOOL_ENV = ['PATH', 'HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT']
 const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const QUIET_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
+const KEEP_MS = 7 * 24 * 3600 * 1000
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const recordOf = (id) => `quiet/${id}.jsonl`
@@ -54,6 +62,8 @@ const endLive = () => live.forEach(endChild)
 export const SYSTEM = Object.freeze({
   ...CAPS_SYSTEM,
   wall: () => Date.now(),
+  identity: (pid) => identity(pid, CAPS_SYSTEM),
+  lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
   timer: (ms, done) => clearTimeout.bind(null, setTimeout(done, ms).unref()),
   /** docker with a list of arguments, no shell, stdout piped: a child (stdout, kill, 'error' and 'exit' events). */
   dockerChild: (args, env, timeout) => {
@@ -71,6 +81,28 @@ const withDefaults = (system) => (system === SYSTEM ? SYSTEM : { ...SYSTEM, ...s
 function toolEnv(system) {
   const env = attempt(() => system.env(), {}) ?? {}
   return Object.fromEntries([...TOOL_ENV.filter((key) => typeof env[key] === 'string').map((key) => [key, env[key]]), ['LC_ALL', 'C']])
+}
+
+/** Whether a lease is live: its lease file names a process that still runs (or cannot be read), as broker.mjs says. */
+function leaseLive(state, id, system) {
+  const entry = attempt(() => JSON.parse(state.read(`leases/${id}.json`)?.toString() ?? 'null'))
+  if (entry?.id !== id || !Number.isSafeInteger(entry.pid) || entry.pid <= 0) return false
+  const now = attempt(() => system.identity(entry.pid), { is: 'cannot read' })
+  return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
+}
+/** Removes the old quiet files of leases that are not live. See the top of this file. Never throws. */
+function sweepQuiet(state, own, system) {
+  const folder = join(state.path, 'quiet')
+  const stat = attempt(() => system.lstat(folder))
+  if (!stat?.isDirectory?.() || stat.uid !== state.uid) return // missing, a link or another's: left alone
+  for (const name of attempt(() => readdirSync(folder), [])) {
+    const id = name.match(QUIET_FILE)?.[1]
+    if (id === undefined || id === own) continue
+    const path = join(folder, name)
+    const file = attempt(() => system.lstat(path))
+    if (!file?.isFile?.() || file.uid !== state.uid || !(system.wall() - file.mtimeMs > KEEP_MS)) continue
+    if (!leaseLive(state, id, system)) attempt(() => unlinkSync(path))
+  }
 }
 
 /** A kept event of one `docker events` line as { time, type, action, name }, or null. */
@@ -114,6 +146,7 @@ export function watchDocker(lease, given = SYSTEM) {
     if (!LEASE_ID.test(String(lease?.id))) throw new Error('the lease has no id')
     state = openState(system)
     record = `${state.path}/${recordOf(lease.id)}`
+    sweepQuiet(state, lease.id, system)
   } catch (error) {
     unrecorded = why(error)
   }

@@ -28,6 +28,20 @@ const RUN_LEDGER = join(SAEN, 'run-ledger.mjs')
 const OPT_IN = join(SAEN, 'opt-in.mjs')
 const STORY = '104.5'
 const BROKER_DEFAULTS = { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' }
+/** The broker values that kit 1.8.0 adds (story 106.5), as the reader returns them when none is set. */
+const BROKER_18_DEFAULTS = {
+  stacks: { min: 0, max: 'auto', idleStopMin: 20, lean: true },
+  idle: { reportMin: 15, stopMin: 30 },
+  maxWall: {},
+  psi: { holdAvg10: 10, disturbAvg10: 25 },
+  commands: [],
+  classCpu: { final: 'half-3/4', release: 'half-3/4' },
+}
+/** The lines of `show` up to and including broker.caps, the last broker line of 1.7.0: the 1.8.0 lines follow it (story 106.5). */
+const upToCaps = (stdout) => {
+  const lines = stdout.trimEnd().split('\n')
+  return lines.slice(0, lines.findIndex((line) => line.startsWith('broker.caps:')) + 1)
+}
 
 const made = []
 afterAll(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })))
@@ -96,20 +110,19 @@ describe('story 104.5, DW-1 and DW-4: the broker group', () => {
     expect(readWorkTreeSettings(l.dir)).toMatchObject({ ok: true, errors: [], settings: { broker: BROKER_DEFAULTS } })
     const shown = node(l, OPT_IN, ['show'])
     expect(shown).toMatchObject({ status: 0, stderr: '' })
-    const lines = shown.stdout.trimEnd().split('\n')
-    expect(lines.slice(-5)).toEqual(['workers.max: 4', 'workers.maxLoad: 0.5', 'broker.reserveCpu: 4', 'broker.reserveMemGb: 8', 'broker.caps: auto'])
+    expect(upToCaps(shown.stdout).slice(-5)).toEqual(['workers.max: 4', 'workers.maxLoad: 0.5', 'broker.reserveCpu: 4', 'broker.reserveMemGb: 8', 'broker.caps: auto'])
   })
 
   it('set: each value is read, on disk and from a commit, and show prints it', () => {
     const broker = { reserveCpu: 0, reserveMemGb: 2.5, caps: 'off' }
     const l = lab({ broker })
     const commit = l.commit()
-    expect(readWorkTreeSettings(l.dir).settings.broker).toEqual(broker)
+    expect(readWorkTreeSettings(l.dir).settings.broker).toEqual({ ...broker, ...BROKER_18_DEFAULTS })
     expect(readCommitSettings(commit, l.dir)).toMatchObject({ ok: true, settings: { broker } })
     for (const args of [[], ['--commit', commit]]) {
       const shown = node(l, OPT_IN, ['show', ...args])
       expect(shown).toMatchObject({ status: 0, stderr: '' })
-      expect(shown.stdout.trimEnd().split('\n').slice(-3)).toEqual(['broker.reserveCpu: 0', 'broker.reserveMemGb: 2.5', 'broker.caps: off'])
+      expect(upToCaps(shown.stdout).slice(-3)).toEqual(['broker.reserveCpu: 0', 'broker.reserveMemGb: 2.5', 'broker.caps: off'])
     }
   })
 
@@ -138,11 +151,11 @@ describe('story 104.5, DW-1 and DW-4: the broker group', () => {
     const reading = readWorkTreeSettings(l.dir)
     expect(reading.ok).toBe(false)
     expect(reading.errors.join('\n')).toContain(`${key}: `)
-    expect(reading.settings.broker).toEqual(BROKER_DEFAULTS)
+    expect(reading.settings.broker).toEqual({ ...BROKER_DEFAULTS, ...BROKER_18_DEFAULTS })
     const shown = node(l, OPT_IN, ['show'])
     expect(shown.status).toBe(1)
     expect(shown.stderr).toContain(`opt-in: ${key}: `)
-    expect(shown.stdout.trimEnd().split('\n').slice(-3)).toEqual(['broker.reserveCpu: 4', 'broker.reserveMemGb: 8', 'broker.caps: auto'])
+    expect(upToCaps(shown.stdout).slice(-3)).toEqual(['broker.reserveCpu: 4', 'broker.reserveMemGb: 8', 'broker.caps: auto'])
     const finish = ledger(l, ['finish', '--story', STORY])
     expect(finish.status).toBe(3)
     expect(finish.stderr).toContain('the settings are in error, so nothing was done')

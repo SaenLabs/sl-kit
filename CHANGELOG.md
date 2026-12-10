@@ -4,7 +4,227 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.1
+
+Released 2026-12-08.
+
+Approvals before any build, enforced. An epic asks the owner at most three times, and a script, not a text rule,
+refuses to build until each answer is recorded, with the owner's own words found in the session log. New scripts in
+`core`: `.saen/approvals.mjs`, `.saen/approvals-transcript.mjs`, `.saen/approvals-records.mjs`,
+`.saen/brief-warning.mjs` and `.saen/plan-page.mjs`. New in `guard`: `.saen/agent-start-guard.mjs`,
+`.saen/approvals-guard.mjs` (the gate's checks, which both guards use) and `.saen/approvals-git.mjs` (how it reads the
+words after `git`). Linux and macOS only, as before.
+
+What is new:
+
+- The order of asks: one plan answer for the brief, the stories and the batch plan together, shown as a page; the
+  mockups only when a story has screens; "Ready to implement?" last. With no screens there is one question,
+  "Approve the plan; ready to implement?". There is no separate brief approval before the stories any more, and the
+  brief template has no `**Approved**:` line. Each answer is recorded under `## Approvals` in the epic's `README.md`
+  (`docs/workflow/plan.md`, "Approvals"). `/sl-epic-new`, `docs/WORKFLOW.md`, the templates and the bug path follow it.
+- `node .saen/plan-page.mjs <epic folder>` writes `_evidence/plan.html` from the brief, `BATCHES.md` and the stories,
+  with no tokens and no script in the page; `/sl-epic-new` links it in the plan question.
+- `node .saen/approvals.mjs check <epic folder> [--transcript <file>]` prints whether the epic's records hold. A record
+  counts only when its words are in a real message of the owner in the session log; a record whose words are not
+  found counts as missing. `node .saen/story-ready.mjs` prints the same verdict.
+- The guard layer's gate (`docs/reference.md`, "The approvals gate"): `command-guard.mjs` refuses a story branch or
+  worktree, and on a story branch, in a story worktree or on the epic's integration branch a code commit and a `merge`,
+  `cherry-pick`, `revert`, `am`, `rebase` or `pull` (not with `--abort` or `--quit`), for an epic that is not approved,
+  and `.saen/agent-start-guard.mjs` (`PreToolUse` on `Agent|Task|Workflow|EnterWorktree`) refuses a builder's start.
+  The last line of a refusal ends with `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`; the override is logged to
+  `guard-overrides.jsonl`. Review, fix and release branches, the bug lane (one answer, `Plan approved`) and the epics
+  the kit lock lists in `approvalsExempt` are left alone. A story branch is one whose name fits
+  `approvals.storyBranch`, or holds a story id with a `STORY-<id>-*` file anywhere in the name (`feat/login-12.1`,
+  `12.1/impl`). With the gate on, the command guard also refuses, with one fixed line each, a command that sets
+  `GIT_COMMITTER_DATE` or `GIT_AUTHOR_DATE` for `git`, a command that writes into the session logs
+  (`~/.claude/projects`; a mention of `.claude` or a read passes), a command over 64 KiB that the check would read,
+  and a write to the default branch or its remote-tracking ref (a `fetch` or `pull` refspec whose target is one of
+  them, a `push` to `.` or a path, `branch -f`/`-m`/`-c`, `switch -C`, `checkout -B`, `update-ref`, `symbolic-ref`;
+  a plain `git fetch`, `git pull` or `git fetch origin main` passes; review D M1); a check that takes over 8 seconds
+  is refused too (`docs/reference.md`, "The approvals gate").
+- `node .saen/brief-warning.mjs` (a `PostToolUse` hook, `core` layer) prints one line, once for each session and
+  folder, when a story file is written into an epic folder that has no `BRIEF.md`, unless the story is a bug-fix story.
+  It never refuses anything.
+- Settings: `approvals.since` and `approvals.storyBranch` (`docs/workflow/settings.md`). The kit lock records
+  `approvalsExempt`, the epic folders git tracks at the repo's first sync at 1.8.1 or later (an untracked or empty
+  folder is not listed). An `approvals` group that
+  is not an object, or holds a key other than these two, is a settings error: the gate refuses every build, it does not
+  read the group as empty (and so does not turn off).
+- `node .saen/story-ready.mjs` prints `ready (<n> items)` only when the epic is approved too, offers no override (only
+  the guard reads `SAEN_GUARD_OVERRIDE`) and exits 3 when the approvals settings are in error. `brief-warning.mjs`
+  counts a story as a fix by the gate's own test (a word that starts with fix, bug or regression), so the warning and
+  the bug lane agree.
+- The gate is on once the lock's `approvalsExempt` is on the default branch, or from `approvals.since` when a repo
+  sets it: a repo that syncs 1.8.1 has the gate on once the sync's commit is on the default branch (the gate reads the
+  settings and the lock committed there). With neither the gate is off. Only the epics in `approvalsExempt`, the epic
+  folders there at the first 1.8.1 sync, are exempt, so work in flight is not blocked; no date exempts an epic, and
+  `check` reports a name added to the list after that sync. An exempt epic stays exempt for all its stories, a story
+  added later too. A repo whose sync tool writes no list has no exempt epic: once `approvals.since` turns the gate on,
+  every epic is gated, the ones in flight too.
+- The agent-start guard also reads `Workflow` and `EnterWorktree` calls (review A M9): every string in the input counts
+  as the prompt, `EnterWorktree` as a worktree start, and a workflow script that names `sl-builder` as a builder start.
+- The settings are read from every remote default ref (`origin/HEAD`'s target, `origin/main`, `origin/master`; local
+  `main` or `master` only when none resolves), and the gate is on when any says so (review A M5): moving `origin/HEAD`
+  no longer turns it off. No default ref while the work tree holds a date is a settings error, not "off".
+
+Checks run at the end:
+
+- Builders write and commit their tests and run their own new or changed test and check files once: never the whole
+  suite, and never zero runs. The seconds-long compile check of the files they changed stays. They record their build
+  start and end times in the story evidence, and the READY check reads that evidence. Check lines nobody ran failed
+  later, and batch checks that re-ran them grew long. Every Done When item still has a test.
+- Batches are as big as file independence allows, usually 2 or 3 per epic. Each batch merge gets one light check, run
+  once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch's
+  new tests with the existing tests that run the files it changed. Never the full suite, unless a shared file changed.
+- At the end: one fail-before run of the epic's new test files against the base commit, with only the tests checked
+  out, and one full run on the final commit from a clean build, with the reviews on the frozen code beside it.
+- The fix pass re-runs only the tests it touches, with no re-review; a later re-vendor or release re-runs only what
+  changed; the live-session gate runs once per epic, only for guard or hook changes.
+- Text tests pin key lines (the asks, the check order, exact refusal lines), not whole paragraphs.
+- Four check guards (`docs/workflow/finish-and-release.md`, "What still guards quality", items 7 to 10): a timing
+  failure is compared with the last release (the same command at the previous release tag, the median of three runs)
+  before it may be called load; a fix or a story that changes a shared risky file (the command guard, the approvals
+  scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the router, the store,
+  the app shell) runs its own tests once before it is merged; the final run's temp folder is on the real disk; one
+  pack and one vendor at the end, and a later re-pack only after a fix to a packed file.
+- `full-check.mjs`: when the system temp folder is tmpfs or ramfs, the check gets
+  `TMPDIR=$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`; 0700), recorded as `tmp`
+  in `started`, and the folder is removed after the run. It is never inside the kit's state folder (`~/.saen-kit`),
+  whose temp-path checks would fail the run's tests. When the cache folder is not known to be on disk, or is inside
+  the state folder, the temp folder is kept and `started` says why (`tmpKept`).
+- What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): each builder runs its own new or
+  changed test files once; the fail-before run is a gate (a new test that passes on the base commit is fixed or
+  replaced, never accepted); the full run is from a clean build; a fix that touches a shared file re-runs the full
+  suite; the security review and the final review are unchanged, and their findings are fixed with tests; a failure
+  that survives two fixes is escalated, never skipped, and no test is weakened.
+
+Adopting:
+
+1. Run the sync. It writes `approvalsExempt` (the epic folders there now) into the kit lock; commit it to the default
+   branch, and the gate is on. Every epic folder made after that sync is gated; the ones in flight stay exempt. Only
+   folders git tracks are listed: commit the epics in flight first. A repo that syncs with another tool, one that
+   writes no list, syncs once with `saenlabs-kit sync` or writes `approvalsExempt` into its kit lock before it sets
+   `approvals.since`; else every epic in flight is gated.
+2. Add the two hook entries to the repo's `.claude/settings.json` (`docs/reference.md`, "The approvals gate"):
+   `agent-start-guard.mjs` under `hooks.PreToolUse` with the matcher `Agent|Task|Workflow|EnterWorktree`, and
+   `brief-warning.mjs` under
+   `hooks.PostToolUse` with the matcher `Write|Edit|MultiEdit`. The sync never edits that file. Widen the command
+   guard's `hooks.PreToolUse` matcher from `Bash` to `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`
+   (`docs/reference.md`, "Using the guard"), so a write to the session logs through a file tool is refused too.
+3. Without the guard layer a repo gets only the warning and the `story-ready` check: nothing blocks a worktree, a
+   builder or a commit.
+
+The transcript format is Claude Code's own and not a documented contract (read against 2.1.331 and 2.1.332). If it
+changes and no owner message is found, the refusal says so, and `SAEN_GUARD_OVERRIDE=<reason>` passes, logged.
+
+## 1.8.0
+
+A repo that syncs 1.8.0 changes no setting by surprise: every new setting is off or harmless until it is set, and the
+new scripts do nothing until a repo calls them. One behaviour changes, rule 6 (below).
+
+New scripts in `core`: `.saen/broker-idle.mjs`, `.saen/broker-log.mjs`, `.saen/broker-psi.mjs`,
+`.saen/broker-stacks.mjs`, `.saen/broker-status.mjs`, `.saen/kit-feedback.mjs`, `.saen/model-check.mjs`,
+`.saen/require-lease.mjs`, `.saen/review-tier.mjs`, `.saen/size-check.mjs`, `.saen/stack-doctor.mjs`,
+`.saen/story-ready.mjs`, `.saen/watch-agent.mjs`, `.saen/watchman.mjs`, `.saen/watchman-install.mjs` and
+`.saen/watchman-rules.mjs`. New texts in `core`: the PR template `docs/epics/_pr-template.md` and the recipes in
+`docs/workflow/recipes/` (a story database, a progress reporter, a port check). New in `guard`: `.saen/agent-runs.mjs`.
+New in `skills`: the agent roles `sl-builder`, `sl-reviewer`, `sl-walker` and `sl-merger` (`.claude/agents/`). Linux
+and macOS only, as before.
+
+Behaviour change:
+
+- Rule 6: a `builder` or `nightly` run that gains no CPU time and shows no change in its progress file or output for
+  `broker.idle.stopMin` minutes (30 when missing) is stopped, and `broker.mjs run` prints
+  `broker: stopped '<what>' after <m> min idle (rule 6); do not retry, report it` and exits 75. A run that is idle for
+  `broker.idle.reportMin` minutes (15 when missing) is reported first. A `final` or `release` run is only reported,
+  never stopped.
+
+The broker:
+
+- A run that waits says why: `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`, and `node .saen/broker.mjs
+  status [<lease>]` shows each lease's class, what it runs, its repo and age, its progress line and its expected end,
+  and each wait's age and reason. A run stopped with Ctrl-Z that still waits is freed with `node .saen/broker.mjs
+  release <id>`.
+- The reserve is capped: `broker.reserveCpu` and `broker.reserveMemGb` keep at most a quarter of the computer.
+- A stack pool, where a repo sets `commands.stackUp`: a run that names `--needs stack` takes a stack the broker
+  starts, resets and stops with the repo's own `commands.stackUp`, `commands.stackReset` and `commands.stackDown`,
+  within `broker.stacks`. `node .saen/stack-doctor.mjs` runs the repo's `commands.stackDoctor`.
+- Memory pressure (`broker.psi`), a wall-time report (`broker.maxWall`), the CPUs of a `final` or `release` run
+  (`broker.classCpu`), an event log of the broker, and a progress file a run writes through `SAEN_PROGRESS_FILE`.
+- `node .saen/require-lease.mjs [--needs <name>[,<name>]]` refuses a run that holds no lease, for a repo's browser setup
+  and `commands.stackUp`; `broker.commands` lists heavy commands the command guard then refuses outside the broker, with
+  `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`. A task runner with a
+  strict environment must pass `SAEN_*` through.
+- `node .saen/parallel-suite.mjs` run without a lease takes a `builder` lease for each group; the repo id of a lease, a
+  container label and the broker's files is `<folder name>-<12 hex>`, the hex from the real path of the shared git
+  folder, so two repos with one folder name differ and a linked worktree gets its repo's id.
+- A command run by `broker.mjs run` has its own process group, so a command that reads the terminal stops; run
+  interactive commands outside the broker.
+
+Agents and reviews:
+
+- `node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]`: a watchdog the lead arms in the turn it starts a
+  background agent or a long run. It prints one line, `STALE`, `DONE` or `INCIDENT <id>`, and ends. WORKFLOW's "no watch
+  loops" now reads "no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are
+  allowed".
+- Review tiers: `node .saen/review-tier.mjs --base <ref>` prints `tier: A`, `B` or `C` and why; the PR text carries
+  `Review tier: <A|B|C> — <reason>`, which `node .saen/local-gate.mjs pr-check` checks; setting `reviewTiers`. A tier-A
+  PR is read by a Fable agent with a security lens (risky stories and shared files) and an Opus agent (the rest).
+- `node .saen/story-ready.mjs`: the READY check of a story's Done When with no agent, and `open-questions` for the
+  final gate. The scope check reads `Sync` and `Changed test` items of `## Files`.
+- `node .saen/model-check.mjs --epic <folder>` checks each token line's model against the stage; the guard layer's
+  `.saen/agent-runs.mjs` adds a token-log line for each stopped agent (`SubagentStop`) and for the session
+  (`SessionEnd`; the repo's committed `.claude/settings.json` is the place for the entries, and the check also accepts
+  `.claude/settings.local.json` or the user's `~/.claude/settings.json`); setting `tokenWeights`.
+  `node .saen/release-report.mjs check` must print `release-report: ready` before the epic PR opens.
+- `node .saen/kit-feedback.mjs new <slug>` and `send`: a lesson about the kit as a draft a person reads and submits
+  through GitHub's issue form; setting `kitFeedback` (`off` when missing, `draft-only`, `form`).
+- `node .saen/size-check.mjs` and the setting `sizeLimit`: a file may not grow past a line limit; files already over
+  it may only shrink.
+- `node .saen/watchman.mjs`: one script for the whole computer that checks leases, waits, stacks, memory, disk and
+  silent agents with no tokens, and fixes what `watchman.fix` allows. It is off until a repo sets `watchman.enabled` and
+  runs `node .saen/watchman.mjs install`, once per computer (a user systemd timer, Linux only for now). The install
+  keeps a copy of the watchman scripts and the installing repo's settings in the state folder, so the timer depends on
+  no checkout.
+  `watchman.mjs hooks --print` prints the hook entries a repo needs.
+
+Hardened after the PR review:
+
+- The broker's idle watch, `status` and the watchman count only the command's own process group and its stack's
+  containers; `status` only reads. A sweep never resets or frees a stack a live lease holds, and the pool uses the
+  broker's capped reserve.
+- The reap and the rule 6 stop signal only the command's process group, never the broker's.
+- `require-lease.mjs` accepts only a lease of this repo held by the caller or a parent, and a waiting run only with the
+  pool's start record; `SAEN_BROKER=off` is an override and is logged.
+- The command guard's broker check also catches package-manager runners (`pnpm`, `npm`, `yarn`, `bun`, `exec`, `dlx`,
+  `run <script>` through `package.json`) and a command that sets `SAEN_BROKER`, `SAEN_STATE_DIR` or `SAEN_LEASE`.
+- The epic PR gate reads the branch the command names (`--head`, a leading `cd`) and the repo's `integrationBranch`.
+- The watchman runs only its own installed copies, never a repo's script; it installs the scripts as committed at HEAD,
+  reads rule 6 and `watchman.fix` from each lease's own repo, reports an installed copy that is out of date, re-enables
+  a disabled or failed timer, and flags only browsers of a lease that is gone.
+- `model-check.mjs` fails a Fable line with no stage. `review-tier.mjs --paths <file>` writes every path that set the
+  tier, and the default `reviewTiers.rules` also hold `docs/workflow/**`, `CLAUDE.md` and `.claude/agents/**`.
+- The pre-push size check measures the pushed commits; `story-ready.mjs` leaves the story's `**Final gate:**` box to the
+  final gate; a split file's new sibling must hold the text moved out of the listed file. New helpers in `core`:
+  `.saen/story-scope-split.mjs`, `.saen/watchman-checks.mjs`.
+- `docs/workflow/settings.md` has rows for `commands.sqlCheck` and `commands.docCurrency`.
+
+Texts:
+
+- The status ping fires at the end of a turn that held no message for 10 minutes. A `catch` that returns a default says
+  so on stderr; a selector that selects nothing fails; browser tests wait for a navigation with `toHaveURL`; a lead that
+  commits in a builder's worktree names the file; each brief carries a wall-clock budget and says that the commit-msg
+  hook rejects AI trailers.
+- `_batches-template.md` has a "Limits shared across stories" block, and EPIC-BLUEPRINT says a story that changes a limit
+  names the test that pins it.
+- Settings added to `docs/workflow/settings.md`: `broker.stacks`, `broker.idle`, `broker.maxWall`, `broker.psi`,
+  `broker.commands`, `broker.classCpu`, `commands.stackUp`, `commands.stackDown`, `commands.stackReset`,
+  `commands.stackDoctor`, `reviewTiers`, `sizeLimit`, `kitFeedback`, `watchman` and `tokenWeights`. The rows of
+  `commands.testGroup`, `commands.storyDbDown`, `workers`, `broker.reserveCpu` and `broker.reserveMemGb` changed.
+
 ## 1.7.0
+
+Not tagged and not published to npm: npm publishing waits for the owner (`RELEASING.md`, "The first release").
 
 Runs on a shared computer now share its CPUs and memory through a broker instead of a load check. Nothing is switched on
 by surprise: a repo that syncs 1.7.0 changes no setting, the broker's defaults keep 4 CPUs and 8 GB for the owner's own

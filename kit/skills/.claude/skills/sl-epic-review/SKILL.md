@@ -19,13 +19,13 @@ Then a disprove pass by a second fresh agent keeps only the findings it cannot d
 |---|---|---|
 | `plan` | § 1, only at the owner's explicit request: no plan review is a step of § 1 | the epic `README.md`, `BATCHES.md` and every story file: are the stories buildable as written, in parallel, without collisions? |
 | `batch` | § 2, only at the owner's explicit request: the batch gate has no reviewer (§ 2 step 5) | the batch diff on the integration branch only. B1 reviews it, and when the batch adds a migration (extra layer) its prompt also carries B2's checks; A1 runs for each risky story the owner names (`docs/WORKFLOW.md`, "The model follows the risk"). Every other agent is skipped, and the report says so |
-| `PR#<n>` | after the PR exists | the PR diff (`gh pr diff <n>`, read through `LC_ALL=C cat -v`); the epic PR's final review is `docs/WORKFLOW.md` § 3's two fresh **Fable** agents, one finding and one disproving (their brief carrying the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines, which join the Parked list), and `/sl-final-PR-check` runs when the owner asks |
+| `PR#<n>` | after the PR exists | the PR diff (`gh pr diff <n>`, read through `LC_ALL=C cat -v`); the epic PR's final review is the one `docs/WORKFLOW.md` § 3's review tier sets (tier A: a find stage split between one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest, then a disprove stage on **Opus**; their brief carrying the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines, which join the Parked list), and `/sl-final-PR-check` runs when the owner asks |
 
 The coordinator runs this skill and starts every reviewer as a subagent with a fresh context
 (`CONST-PHASE-ISOLATION`). Reviewers report; they never edit code. Start every Phase A and Phase B
 agent on **Opus**, or on **Fable** where sign-in, user data or money is in scope (`docs/WORKFLOW.md`
-§ 2 step 5). Phase B is not re-run after fixes; at the final gate one short review of only the fix diff runs
-(`## Find, then disprove`).
+§ 2 step 5). Phase B is not re-run after fixes; at the final gate the fixes get no review, only the tests they
+touch re-run (`## Find, then disprove`).
 
 ---
 
@@ -622,8 +622,7 @@ marker itself.
 
 **The fixes.** Each fix is built once. Then:
 
-- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
-- That review is one fresh **Fable** agent (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Phase B is not re-run.
+- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
 
 ## Phase 5: Reconciliation and report
 
@@ -634,7 +633,7 @@ Use only the findings the disprove pass kept.
 3. **Reconciled confidence = Phase A claim − penalty.** This is the published number.
 4. Reconciled below 80%: not ready. For a plan, fix the stories (a Done When change after approval
    needs the owner, `docs/WORKFLOW.md` § 1); for a batch, fix it. Phase B is not re-run after fixes; at the final
-   gate one short review of only the fix diff runs (`## Find, then disprove`).
+   gate the fixes get no review, only the tests they touch re-run (`## Find, then disprove`).
 5. Zero new criticals: publish Phase A's claim and say "Phase B blind pass confirmed no new
    criticals."
 

@@ -111,6 +111,8 @@ const leases = (state) => entries(state, '.json').map((n) => attempt(() => JSON.
 const runFake = (l, ...args) => l.run(['run', ...args, '--', 'node', 'x'])
 /** The spawned child of the run labelled what. */
 const childOf = (l, what) => l.spawned.find((one) => one.env.SAEN_LEASE && leases(l.state).some((x) => x.id === one.env.SAEN_LEASE && x.what === what))?.child
+/** The wait line of 106.1 (R8): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`, at 0 minutes. */
+const waitLine = (cls, what, reason) => new RegExp(`broker: ${cls} '${what}' waits 0 min: ${reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(queue \\d+\\)\\n`)
 const startsOf = (l) => l.err.split('\n').filter((line) => line.includes(' starts with ')).map((line) => /'([^']+)'/.exec(line)[1])
 
 function idOf(pid) {
@@ -143,22 +145,22 @@ describe('DW-1: --needs holds a name alone; the queue goes by class, then arriva
     await until(() => entries(l.state, '.wait').length === 2, 'F waits')
     const c = runFake(l, '--what', 'C')
     await until(() => l.spawned.length === 2, 'C starts while stack is held')
-    expect(l.err).toContain("broker: builder 'B' waits for stack (held by builder 'A')\n")
-    expect(l.err).toContain("broker: final 'F' waits for stack (held by builder 'A')\n")
+    expect(l.err).toMatch(waitLine('builder', 'B', "stack held by builder 'A'"))
+    expect(l.err).toMatch(waitLine('final', 'F', "stack held by builder 'A'"))
     expect(leases(l.state).filter((x) => x.needs?.includes('stack')).map((x) => x.what)).toEqual(['A'])
     childOf(l, 'A').end(0)
     await until(() => startsOf(l).includes('F'), 'F starts')
     await sleep(300)
     expect(startsOf(l)).toEqual(['A', 'C', 'F'])
     expect(leases(l.state).filter((x) => x.needs?.includes('stack')).map((x) => x.what)).toEqual(['F'])
-    expect(l.err).toContain("broker: builder 'B' waits for stack (held by final 'F')\n")
+    expect(l.err).toMatch(waitLine('builder', 'B', "stack held by final 'F'"))
     childOf(l, 'F').end(0)
     await until(() => startsOf(l).includes('B'), 'B starts')
     childOf(l, 'B').end(0)
     childOf(l, 'C').end(0)
     expect(await Promise.all([a, b, f, c])).toEqual([0, 0, 0, 0])
     expect(startsOf(l)).toEqual(['A', 'C', 'F', 'B'])
-    expect(entries(l.state, '')).toEqual([])
+    expect(entries(l.state, '')).toEqual(['events.jsonl']) // only the event log stays (106.1 DW-1)
   }, LONG)
 })
 
@@ -166,17 +168,19 @@ describe('DW-1: --needs holds a name alone; the queue goes by class, then arriva
 
 describe('DW-2: quiet runs share a name; --changes waits for them, and a running --changes holds new quiet runs', () => {
   it('two final --quiet docker runs run at once; a --changes docker run waits until both end, and says so', async () => {
-    const l = lab()
+    // from 1.8.0 a final run given no --cpu asks for half to three quarters of the room (106.1 DW-11), so two never
+    // fit at once; broker.classCpu gives final runs 1.7.0's 1-4 here, as this test is about the names
+    const l = lab({ system: { settings: () => ({ ok: true, errors: [], settings: { ...SETTINGS, broker: { ...SETTINGS.broker, classCpu: { final: '1-4' } } } }) } })
     const q1 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q1')
     const q2 = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q2')
     await until(() => l.spawned.length === 2, 'both quiet runs start')
     const c = runFake(l, '--changes', 'docker', '--what', 'C')
     await until(() => entries(l.state, '.wait').length === 1, 'C waits')
-    expect(l.err).toMatch(/broker: builder 'C' waits for docker to be quiet \(held by final 'Q[12]'\)\n/)
+    expect(l.err).toMatch(/broker: builder 'C' waits 0 min: docker held by final 'Q[12]' \(queue \d+\)\n/)
     childOf(l, 'Q1').end(0)
     await sleep(1_500)
     expect(l.spawned.length).toBe(2)
-    expect(l.err).toContain("broker: builder 'C' waits for docker to be quiet (held by final 'Q2')\n")
+    expect(l.err).toMatch(waitLine('builder', 'C', "docker held by final 'Q2'"))
     childOf(l, 'Q2').end(0)
     await until(() => l.spawned.length === 3, 'C starts')
     childOf(l, 'C').end(0)
@@ -189,7 +193,7 @@ describe('DW-2: quiet runs share a name; --changes waits for them, and a running
     await until(() => l.spawned.length === 1, 'C')
     const q = runFake(l, '--class', 'final', '--quiet', 'docker', '--what', 'Q')
     await until(() => entries(l.state, '.wait').length === 1, 'Q waits')
-    expect(l.err).toContain("broker: final 'Q' waits for docker (held by builder 'C')\n")
+    expect(l.err).toMatch(waitLine('final', 'Q', "docker held by builder 'C'"))
     await sleep(1_200)
     expect(l.spawned.length).toBe(1)
     childOf(l, 'C').end(0)
@@ -248,7 +252,7 @@ describe('DW-3: names are [a-z0-9-]{1,32}, at most 8 a run; they live in the lea
     const a = runFake(l, '--needs', 'stack', '--changes', 'docker', '--what', 'A')
     await until(() => l.spawned.length === 1, 'A', 5_000)
     expect(entries(l.state, '.json')).not.toContain(`${dead}.json`)
-    expect(l.err).not.toContain('waits for')
+    expect(l.err).not.toMatch(/ waits /)
     l.spawned[0].child.end(0)
     expect(await a).toBe(0)
   })
@@ -512,4 +516,177 @@ describe('break-it', () => {
     l.spawned.slice(1).forEach((one) => one.child.end(0))
     expect(await Promise.all(waiting)).toEqual(Array(10).fill(0))
   }, LONG)
+})
+
+// ── story 106.2: the name reason and the lock fixes ─────────────────────────
+
+/**
+ * A node process that runs withLock of NAMES_SCRIPT. Before it imports the file it slows node:fs's readFileSync of a
+ * `.lock` (0 to 6 ms after the read) and renameSync of one (0 to 4 ms after the move), so the steps of take-overs
+ * meet in many orders, as they can on a loaded machine; `fail-write` makes the first writeSync throw ENOSPC.
+ *   race <base> <rounds> <n>: in each round <base>/r<i> (a stale lock made by the test) the three runs meet, run
+ *     n = 2 arriving 4 ms late, and each takes the lock once; work() prints a line each time it finds another inside,
+ *     and the run prints { overlaps, done } at its end
+ *   fail-write <dir>: withLock fails, then withLock again; prints { failed, left, got, ms }
+ */
+const LOCK_RUNNER = `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [script, mode, base, rounds, n] = process.argv.slice(2)
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const { readFileSync, renameSync, writeSync } = fs
+const some = (ms) => pause(Math.floor(Math.random() * (ms + 1)))
+fs.readFileSync = (path, ...rest) => { const out = readFileSync(path, ...rest); if (String(path).endsWith('/.lock')) some(6); return out }
+fs.renameSync = (from, to) => { renameSync(from, to); if (String(from).endsWith('/.lock')) some(4) }
+let failOnce = mode === 'fail-write'
+fs.writeSync = (...args) => { if (failOnce) { failOnce = false; throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }) } return writeSync(...args) }
+syncBuiltinESMExports()
+const { withLock } = await import(pathToFileURL(script).href)
+const system = { sleep: (ms) => new Promise((done) => setTimeout(done, ms)), wall: () => Date.now(), err: () => {} }
+const me = { pid: process.pid, bootId: 'b', start: 's' }
+const alive = (holder) => holder.pid !== 4194303
+if (mode === 'race') {
+  let overlaps = 0
+  for (let i = 0; i < Number(rounds); i += 1) {
+    const dir = join(base, 'r' + i)
+    fs.writeFileSync(join(dir, 'arrive-' + n), '')
+    while (fs.readdirSync(dir).filter((name) => name.startsWith('arrive-')).length < 3) await system.sleep(1)
+    if (n === '2') pause(4)
+    await withLock(dir, me, system, alive, () => {
+      let mine = false
+      try { fs.closeSync(fs.openSync(join(dir, 'inside'), 'wx')); mine = true } catch { overlaps += 1; fs.writeSync(1, 'overlap in round ' + i + '\\n') }
+      pause(3)
+      if (mine) fs.unlinkSync(join(dir, 'inside'))
+    })
+  }
+  console.log(JSON.stringify({ overlaps, done: true }))
+} else {
+  let failed = null
+  try { await withLock(base, me, system, alive, () => 'first') } catch (error) { failed = error.code }
+  const left = fs.existsSync(join(base, '.lock'))
+  const t = Date.now()
+  const got = await withLock(base, me, system, alive, () => 'second')
+  console.log(JSON.stringify({ failed, left, got, ms: Date.now() - t }))
+}
+`
+function lockRunner() {
+  const file = join(temp('kit-names-runner-'), 'runner.mjs')
+  writeFileSync(file, LOCK_RUNNER)
+  return file
+}
+const runNode = (args, limit = 90_000) =>
+  new Promise((done) => {
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: limit })
+    let [out, err] = ['', '']
+    child.stdout.on('data', (chunk) => (out += chunk))
+    child.stderr.on('data', (chunk) => (err += chunk))
+    child.on('exit', (code) => done({ code, out, err }))
+  })
+const staleLock = (dir) => writeFileSync(join(dir, '.lock'), JSON.stringify({ pid: 4194303, bootId: 'b', start: 's', at: Date.now(), token: 'stale' }), { mode: 0o600 })
+const lockSystem = (wall = () => Date.now()) => ({ sleep, wall, err: () => {} })
+
+describe('106.2 DW-4: one robber at a time through .lock.steal', () => {
+  it('a stale lock and three runs, one arriving between the rename and the link, 200 rounds: never two inside', async () => {
+    const base = temp('kit-names-race-')
+    const rounds = 200
+    for (let i = 0; i < rounds; i += 1) {
+      mkdirSync(join(base, `r${i}`), { mode: 0o700 })
+      staleLock(join(base, `r${i}`))
+    }
+    const runner = lockRunner()
+    const runs = await Promise.all([0, 1, 2].map((n) => runNode([runner, NAMES_SCRIPT, 'race', base, String(rounds), String(n)])))
+    // a run that did not finish in 90 s was killed: a lock moved aside while held and given back after its holder left
+    // blocks a round for LIVE_STALE_MS (60 s); its overlaps so far are counted all the same
+    const overlaps = runs.flatMap((run) => run.out.split('\n').filter((line) => line.startsWith('overlap')))
+    expect(overlaps).toEqual([])
+    for (const run of runs) expect(run, run.err).toMatchObject({ code: 0 })
+    for (const run of runs) expect(JSON.parse(run.out.trim().split('\n').at(-1))).toEqual({ overlaps: 0, done: true })
+    for (let i = 0; i < rounds; i += 1) expect(readdirSync(join(base, `r${i}`)).filter((name) => name.startsWith('.lock'))).toEqual([])
+  }, LONG)
+
+  it('a stale .lock.steal left by a killed robber is taken over after LOCK_STALE_MS, never blocking every run', async () => {
+    const dir = temp('kit-names-steal-')
+    staleLock(dir)
+    writeFileSync(join(dir, '.lock.steal'), JSON.stringify({ pid: 4194303, token: 'killed' }), { mode: 0o600 })
+    let offset = 0
+    const ran = names.withLock(dir, { pid: process.pid, bootId: 'b', start: 's' }, lockSystem(() => Date.now() + offset), (h) => h.pid !== 4194303, () => 'in')
+    let settled = false
+    ran.then(() => (settled = true), () => (settled = true))
+    await sleep(500)
+    expect(settled).toBe(false) // a robber's steal younger than LOCK_STALE_MS is waited for
+    offset = 10_001
+    expect(await ran).toBe('in')
+    expect(readdirSync(dir).filter((name) => name.startsWith('.lock'))).toEqual([])
+  }, LONG)
+})
+
+describe('106.2 DW-5: a lock whose text could not be written is removed at once', () => {
+  it('a failing write: withLock throws, no lock is left, and the next run takes the lock at once (not after 10 s)', async () => {
+    const dir = temp('kit-names-write-')
+    const run = await runNode([lockRunner(), NAMES_SCRIPT, 'fail-write', dir])
+    expect(run, run.err).toMatchObject({ code: 0 })
+    const got = JSON.parse(run.out)
+    expect(got).toMatchObject({ failed: 'ENOSPC', left: false, got: 'second' })
+    expect(got.ms).toBeLessThan(2_000)
+  }, LONG)
+})
+
+describe("106.2 DW-6: canTake's text is `<name> held by <class> '<what>'`", () => {
+  it('for --needs, --quiet and --changes', () => {
+    const holder = (kind) => ({ id: 'h', class: 'builder', what: 'A', since: 1, [kind]: ['stack'] })
+    const me = (kind) => ({ id: 'm', [kind]: ['stack'] })
+    expect(names.canTake(me('needs'), { leases: [holder('needs')] })).toMatchObject({ ok: false, name: 'stack', text: "stack held by builder 'A'" })
+    expect(names.canTake(me('changes'), { leases: [holder('quiet')] })).toMatchObject({ ok: false, name: 'stack', text: "stack held by builder 'A'" })
+    expect(names.canTake(me('quiet'), { leases: [holder('changes')] })).toMatchObject({ ok: false, name: 'stack', text: "stack held by builder 'A'" })
+    expect(names.canTake(me('quiet'), { leases: [holder('quiet')] })).toEqual({ ok: true })
+  })
+  it('the header comment says so', () => {
+    const header = readFileSync(NAMES_SCRIPT, 'utf8').split('\nimport ')[0].replace(/\n\/\/\s+/g, ' ')
+    expect(header).toContain("text is `<name> held by <class> '<what>'`")
+    expect(header).not.toContain('to be quiet]')
+  })
+})
+
+describe('gate 1 D1: the readers of the leases folder skip what is not a lease', () => {
+  it('with events.jsonl, events.jsonl.1, a stray .json and an idle/ folder there: snapshot, status, waitQuiet and a run work', async () => {
+    const l = lab()
+    const held = writeLease(l.state, { quiet: ['docker'], what: 'held' })
+    const dir = leasesDir(l.state)
+    writeFileSync(join(dir, 'events.jsonl'), '{"time":"2026-12-08T10:00:00.000Z","type":"grant"}\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'events.jsonl.1'), 'null\n', { mode: 0o600 })
+    writeFileSync(join(dir, 'notes.json'), 'null', { mode: 0o600 })
+    mkdirSync(join(dir, 'idle'), { mode: 0o700 })
+    writeFileSync(join(dir, 'idle', `${held}.json`), '{}', { mode: 0o600 })
+    expect(broker.snapshot(l.system).leases.map((x) => x.id)).toEqual([held])
+    expect(await l.run(['status'])).toBe(0)
+    expect(l.out).toContain('leases: 1\n')
+    let quiet = false
+    const waiting = names.waitQuiet('docker', l.system).then(() => (quiet = true))
+    await sleep(300)
+    expect(quiet).toBe(false) // the live quiet lease is still seen beside the clutter
+    dropLease(l.state, held)
+    await waiting
+    const done = runFake(l, '--what', 'after')
+    await until(() => l.spawned.length === 1, 'the run')
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    expect(l.err).not.toMatch(/failed|Cannot read/)
+    expect(existsSync(join(dir, 'events.jsonl'))).toBe(true)
+  }, LONG)
+})
+
+describe('PR review A M1: with a pool, `stack` is not an exclusive name (R31)', () => {
+  const run = (id, pool, extra = {}) => ({ id, class: 'builder', what: id, since: 1, needs: ['stack'], ...(pool ? { pool: true } : {}), ...extra })
+  it('two runs that take pool stacks never block each other on `stack`; either one with a pool does not block', () => {
+    expect(names.canTake(run('B', true), { leases: [run('A', true)] })).toEqual({ ok: true })
+    expect(names.canTake(run('B', false), { leases: [run('A', true)] })).toEqual({ ok: true })
+    expect(names.canTake(run('B', true), { leases: [run('A', false)] })).toEqual({ ok: true })
+  })
+  it('without a pool `stack` stays exclusive, and every other name stays as it was', () => {
+    expect(names.canTake(run('B', false), { leases: [run('A', false)] })).toMatchObject({ ok: false, name: 'stack' })
+    expect(names.canTake(run('B', true, { needs: ['port', 'stack'] }), { leases: [run('A', true, { needs: ['port'] })] })).toMatchObject({ ok: false, name: 'port' })
+    expect(names.canTake(run('B', true, { needs: [], quiet: ['stack'] }), { leases: [run('A', true, { needs: [], changes: ['stack'] })] })).toMatchObject({ ok: false, name: 'stack' })
+  })
 })

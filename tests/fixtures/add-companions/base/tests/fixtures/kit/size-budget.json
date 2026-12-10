@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "margin": { "percent": 10, "minLines": 2, "minBytes": 20, "why": "a small margin so that small files can show it" },
+  "newFile": {
+    ".md": { "lines": 40, "bytes": 800, "why": "a small budget so that small files can show it" }
+  },
+  "files": {
+    "core/docs/over.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "core/docs/under.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "core/docs/within.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "core/docs/gone.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "core/docs/moved.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "core/docs/history.md": [
+      { "lines": 60, "bytes": 1200, "reason": "the first size" },
+      { "lines": 20, "bytes": 400, "reason": "the latest size" }
+    ],
+    "core/.saen/turn.mjs": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ],
+    "extra/docs/x.md": [
+      { "lines": 20, "bytes": 400, "reason": "the size at the start" }
+    ]
+  }
+}

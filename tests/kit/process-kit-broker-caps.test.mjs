@@ -407,8 +407,8 @@ describe('DW-4: containers labelled saen.lease=<id> follow the grant; Docker mis
 
 // ── through broker.mjs, with a fake system ──────────────────────────────────
 
-const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
-/** broker.mjs's test system (12 CPUs, reserve 4, 32 GB free) on top of a caps fake; commands do not really run. */
+const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 2, reserveMemGb: 8, caps: 'auto' } }
+/** broker.mjs's test system (10 CPUs, reserve 2: the set reserve and 106.1's quarter cap agree; room 8, 32 GB free) on top of a caps fake; commands do not really run. */
 function brokerLab(f, settings = SETTINGS) {
   const l = { state: newState(), out: '', err: '', spawned: [] }
   l.system = {
@@ -416,7 +416,7 @@ function brokerLab(f, settings = SETTINGS) {
     ...f.system,
     cwd: () => REPO,
     stateDir: () => l.state,
-    cpus: () => 12,
+    cpus: () => 10,
     loadavg: () => [0, 0, 0],
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     settings: () => ({ ok: true, errors: [], settings }),
@@ -625,7 +625,7 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'scopeOf', 'settle', 'startArgs', 'useOf'])
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
   })
 })
 

@@ -17,7 +17,7 @@ that stage starts:
 
 | When this starts | Read |
 |---|---|
-| Research, the brief and the plan (the owner's two answers) | `docs/workflow/plan.md` |
+| Research, the brief, the plan and the owner's approvals (at most three asks) | `docs/workflow/plan.md` |
 | A batch: prepare, the workers, the merge, the batch gate, clean-up | `docs/workflow/build.md` |
 | The final gate, the retro, the PR, the report and the release | `docs/workflow/finish-and-release.md` |
 | A bug, or a fix in the fix lane | `docs/workflow/bug-path.md` |
@@ -36,9 +36,9 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 
 | Role | Who | Does | Never does |
 |------|-----|------|------------|
-| **Owner** | Human | Gives two answers before the build: the brief, then the epic plan; one answer for both in an epic of three stories or fewer. Tries the result. Says "merge". Runs logins and credential commands. | — |
+| **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
-| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, runs its checks, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
+| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests, runs its own new or changed test files once (never the suite, never zero), records its build start and end times in the story evidence, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
 
 Workers and reviewers start with a fresh context by construction, which is how this workflow satisfies
@@ -59,9 +59,8 @@ The model names in the kit are tiers. Use the closest model you have:
 - One coordinator per repo, on **Opus** at medium effort, in one main session. A session handles one repo: its epic
   work, its workflow and its worktrees. The coordinator never builds, reviews, or settles a risky design alone. Its
   own tokens are counted in the release report (§ 4).
-- **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration,
-  untrusted input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared
-  file.
+- **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted
+  input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file.
 - **Design attack**: only when a story's design touches sign-in (auth, sessions, tokens, secrets), who can read
   or change user data (permissions/RLS), how saved user data is stored, migrated or deleted, or money, and is
   new or changes, one fresh **Fable** agent attacks it once before the approval, briefed with the plan's
@@ -71,21 +70,25 @@ The model names in the kit are tiers. Use the closest model you have:
 - **Break-it list**: each risky story lists its attack cases at plan time; the worker proves every one.
 - Build: **Sonnet**; risky **Opus**. A merge: **Opus** when it conflicts, else **Sonnet** or a script. Research,
   check runs, the walk, mock-ups: **Sonnet** or a script.
-- **Reviews come last: none per story or per batch.** The PR's security review, final review and walk run
-  once, on the final commit (§ 3); the fix-diff review runs once after their fixes.
 - **Security review**: one separate **Fable** security review runs at the final gate when the epic changes sign-in,
   who can read or change user data, how saved user data is stored, migrated or deleted, or money (the design
   attack's list above), and also when the epic publishes something (a package, a release, a site) or makes
   something public (a repo, a page, a file). An epic that does none of these gets none.
-- Agents are fresh and single-job. At each batch boundary the coordinator writes `STATUS.md` and its Next Session
-  Notes, so a fresh session could resume, and goes on ("Sessions").
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
-- Never cut: the fail-before/pass-after proof of each new test; the lean checks on the final commit, and the full
-  run at each release; the final review of every changed line; the security review where triggered; no loosened
-  check.
-- Nothing runs in the background except builds, the one final check, and, where agent limits are on,
-  `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+- **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
+  the whole suite, never zero) and a compile check of the files they changed, and record their build start and end
+  times in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the
+  sync check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run
+  the files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run
+  of the epic's new test files against the base commit (only the tests checked out), and one full run, from a clean
+  build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or per
+  batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
+  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
+  guard or hook changes. What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+- Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
+  replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
+  security review where triggered; no loosened check; a selector that selects nothing fails.
 
 A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is
 built on **Opus** when the story was built on Sonnet.
@@ -104,18 +107,17 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
   coordinator's own model.
 - The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").
 - Build: **Sonnet**; **Opus** for a risky story.
-- The READY check: by the coordinator, no agent (§ 2 step 4).
-- Batch merge: **Opus** when it conflicts, else **Sonnet** or a script; no reviewer.
 - The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a
   script.
-- At the PR (§ 3): the lean checks as a script; the walk on **Sonnet**; the security review on **Fable**, where
-  triggered; the final review in two stages, each a fresh **Fable** agent, and after its fixes the one fix-diff
-  review, one fresh **Fable** agent (§ 3, "Final gate" and "After a final-gate finding"); `/sl-final-PR-check`'s
-  per-file reviewers, on **Opus**, only when the owner asks.
-- At a release (§ 4): `commands.verifyPr` as a script, with the harder tests for risky code where the repo has the
-  tools.
-- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the **Fable**
+- At the PR (§ 3): the fail-before run and the full run as scripts; the walk on **Sonnet**; the security review on
+  **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a
+  security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,
+  and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
+  **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
+- At a release (§ 4): a re-run of what changed since the final run, as a script, with the harder tests for risky
+  code where the repo has the tools.
+- The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's
   final review ("The bug path").
 - A fix from the PR: on the story's model; **Opus** for a Sonnet story with a High or Medium.
 
@@ -124,14 +126,14 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 
 In `docs/workflow/plan.md`, under the same heading.
 
-## The brief (the owner's first answer, before the stories)
+## The brief (written first, approved with the plan)
 
 In `docs/workflow/plan.md`, under the same heading.
 
-## 1. Plan (coordinator, then the owner's second answer)
+## 1. Plan (coordinator, then the owner's answers)
 
-In `docs/workflow/plan.md`, under the same heading: "UI and flow first", the batch rules 1 to 8 and "The approval
-gate".
+In `docs/workflow/plan.md`, under the same heading: "UI and flow first", the batch rules 1 to 8, "The approval
+gate" and "Approvals".
 
 ## 2. Run a batch
 
@@ -202,12 +204,13 @@ release report names and skips a line whose `model` has any other character, suc
 1. Brief each agent with the goal, file paths and any break-it list; ask for 200 words, Highs and Mediums
    one line each, details in a file.
 2. Use a fresh agent per job; never message one with a long history.
-3. Do not poll; check a silent agent once at 40 minutes, or at a long review's expected time.
+3. Do not poll: arm the watchdog (`docs/workflow/build.md`, step 2) in the turn an agent or a long run starts.
 4. Run one-command checks as scripts; read the exit code and tail.
 5. At each batch boundary, write `STATUS.md` and its Next Session Notes, then go on; if the session has grown
    long, tell the owner, who opens the next one.
 6. Nothing runs in the background except builds, the one final check, and, where agent limits are on,
-   `full-check.mjs wait`: no re-verification agents, no watch loops; idle local stacks are stopped.
+   `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
+   watchman, both scripts, are allowed; idle local stacks are stopped.
 7. **Agent limits (opt-in, a trial).** Where `optIn.agentLimits` is on, an agent writes a short handoff at about 150k
    tokens. This is a trial: the token saving is modelled on one run, not measured, and its effect on quality is
    untested. For a worker or reviewer, the coordinator starts a fresh agent that continues the same job. This is not a
@@ -221,10 +224,10 @@ release report names and skips a line whose `model` has any other character, suc
    own check block runs exactly as that skill says; this rule never replaces it. The check itself, and when it runs,
    do not change.
 8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what
-   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it
-   holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what
-   is next) before waiting again`, when work still runs and the last message to the owner is more than 10 minutes old;
-   the status line answers it.
+   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds
+   a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next)
+   before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line
+   answers it.
 
 ## Sessions
 

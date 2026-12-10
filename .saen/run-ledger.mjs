@@ -100,6 +100,8 @@
 // an answer with the exact word you need.
 //   identity(pid)          { is: 'running', pid, bootId, start, group, uid }, { is: 'gone' } or
 //                          { is: 'cannot read', why }. uid is -1 when its real and effective users differ
+//   startedIdentity(pid)   as identity, but a process that has ended and is not yet reaped (a zombie) is 'running':
+//                          for the caller's own child, read before node sees it end, so its PID is not yet reused
 //   groupMembers(group)    { is: 'read', members: [identity...] } or { is: 'cannot read', why }
 //   groupEmpty(group)      'yes', 'no' or 'cannot read', leaving the caller out
 //   listeners(pid)         { is: 'read', ports: [number...] }, { is: 'gone' } or { is: 'cannot read', why }: the
@@ -377,6 +379,11 @@ function identify(pid, system, ended = false) {
 /** A process's identity. See the top of this file. */
 export function identity(pid, system = SYSTEM) {
   return identify(pid, system)
+}
+
+/** The identity of a child just started that the caller has not yet seen end. See the top of this file. */
+export function startedIdentity(pid, system = SYSTEM) {
+  return identify(pid, system, true)
 }
 
 /** The members of a group as they are now, as readProcess gives them, or null when any process cannot be read. */

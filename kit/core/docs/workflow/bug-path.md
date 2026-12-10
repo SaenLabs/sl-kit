@@ -17,18 +17,21 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
   (`CONST-STORY-FIRST`), written from the story template (its title or Goal says fix, bug or regression). The
   story goes in the epic the code belongs to when that epic is still open; otherwise in a new epic folder, which
   may hold that one story and a one-batch plan. It needs no brief, and the owner gives one answer, on the plan
-  (the table below).
+  (the table below), recorded as `Plan approved` under `## Approvals` in the folder's README; with no `BRIEF.md`, one
+  batch and only bug-fix stories, no other record is needed (`docs/workflow/plan.md`, "Approvals"). A bug-fix story
+  with screens also needs the `UI approved` record.
 - Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix,
   re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
   regression test with its failing and passing runs.
 - A Sonnet-built story with a High or Medium from the PR's reviews is fixed on Opus (see "The model follows the
-  risk"). A failure that survives two fix attempts goes to the owner, as § 1 says.
+  risk"). A failure that survives two fix attempts escalates the model, then tries a different approach, and goes to
+  the owner only if it still blocks the epic, as § 1 says.
 
 | The bug | What is written | The owner's answer |
 |---|---|---|
 | In a story's own work, before the story reports | nothing new: the story's worker fixes it within its `## Files` | none |
 | Found at a batch gate or at the final gate | the fix, under the story that caused it | none, unless a Done When or the Goal changes |
-| Outside an epic, fix lane off (the default) | a bug-fix story and a one-batch plan, no brief | one answer, on the plan |
+| Outside an epic, fix lane off (the default) | a bug-fix story and a one-batch plan, no brief | one answer, on the plan, recorded as `Plan approved` |
 | Outside an epic, fix lane on, not risky, at most five files | a fix note | none; the owner merges the PR |
 | One that changes a screen | the planned screen in the story's `## Screens and flow`, or in the fix note | approved with the plan; in the fix lane, shown, not approved |
 
@@ -47,7 +50,8 @@ the merge base's copies of `fix-lane-check.mjs` and `opt-in.mjs` together from a
 as the working folder (`git show <merge base>:.saen/<name>` into that folder; if the merge base has no copy of
 either script, the lane is off: stop and write the story), and judges the risk itself, and the changed screens are
 walked (none: the PR says so). Findings are fixed once, and only the checks, this script included, run again; a
-failure that survives two fix attempts goes to the owner. If the fix turns out to be risky, or needs a sixth file,
+failure that survives two fix attempts escalates the model, then tries a different approach, and goes to the owner
+only if it still blocks. If the fix turns out to be risky, or needs a sixth file,
 stop and write the story. No fix needs its own approval; only the owner merges.
 
 A fix that changes a screen also follows "UI and flow first" (§ 1). Where `optIn.fixLane` is on, a fix-lane fix that

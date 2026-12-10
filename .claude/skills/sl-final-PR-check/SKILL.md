@@ -7,15 +7,16 @@ allowed-tools: [Bash, Read, Grep, Glob, Agent, Task]
 Final review of the epic's integration branch (`$ARGUMENTS`: the branch, default the current one;
 or `PR#<n>` once the PR exists). `PR#<n>` mode is for the coordinator's own epic PR, never an
 outside PR, which goes to `/sl-pr-review` or `/sl-epic-review PR#<n>` (both check who wrote it).
-It runs only when the owner asks for it; the final gate's final review is otherwise two fresh **Fable** agents over
-the whole diff, the first finding and the second trying to disprove (`docs/WORKFLOW.md` § 3). Their brief carries
+It runs only when the owner asks for it; the final gate's final review is otherwise the one the PR's review tier
+sets: on tier A, a find stage split between one **Fable** agent with a security lens over the risky files and one
+**Opus** agent over the rest of the diff, then a disprove stage on **Opus** (`docs/WORKFLOW.md` § 3). Their brief carries
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. When it runs, it
 runs **last**, in that final gate, on the exact commit that will be pushed. Its job is to find what the automated PR
 reviewers would find, before they do, and to report only what survives `## Find, then disprove`.
 
 **Report-only.** It never edits files or commits. It returns a severity-ranked findings table and a
-verdict; the coordinator builds each fix once, has the fix diff reviewed once, and re-runs the checks
+verdict; the coordinator builds each fix once, with no re-review, and re-runs only the tests it touches
 (`docs/WORKFLOW.md` § 3, "After a final-gate finding").
 
 ---
@@ -34,8 +35,8 @@ misses things for three structural reasons; this pass, run on the owner's reques
 3. **The coordinator's own commits are never read as code.** In this workflow the coordinator
    commits directly on the integration branch (catalogue regenerations, conflict resolutions,
    integration fixes), and no worker built them. → **Phase 2 reads them once, in this run, as
-   untrusted new code.** It is not a review of a fix: the fixes get the short fix-diff review
-   of `## Find, then disprove`, then the checks (`docs/WORKFLOW.md` § 3).
+   untrusted new code.** It is not a review of a fix: the fixes are not re-reviewed; only the
+   tests they touch re-run (`docs/WORKFLOW.md` § 3).
 
 If you only remember one thing: **grade the diff, not the story; cover every file; read the coordinator's own commits.**
 
@@ -269,9 +270,8 @@ marker itself.
 
 **The fixes.** Each fix is built once. Then:
 
-- After the final-gate fixes, one short review of only the fix diff runs, once, under the same rules; its own fixes are checked, not reviewed again.
-- That review is one fresh **Fable** agent (`docs/WORKFLOW.md` § 3, "After a final-gate finding"). Then only the checks
-  re-run; Phases 1 to 3 do not run again.
+- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
+- Phases 1 to 3 do not run again.
 
 ## Phase 4: Reconcile and report (report-only; never edit)
 
@@ -307,8 +307,8 @@ which.
 SHIP (zero open Crit/High) / FIX-FIRST (N Crit + M High open: each fix built once, docs/WORKFLOW.md § 3) / review incomplete (no marker for <head sha>: no verdict)
 ```
 
-After a fix: the fix-diff review of `## Find, then disprove`, then the checks (`docs/WORKFLOW.md` § 3, "After a
-final-gate finding").
+After a fix: no re-review; only the tests the fix touches re-run (`docs/WORKFLOW.md` § 3, "After a final-gate
+finding").
 
 ## Hard rules
 
@@ -320,8 +320,8 @@ final-gate finding").
    body.
 3. **Every changed file gets a reviewer.** No representative sample.
 4. **Phase 2 is not optional** in a run of this skill. It reads the coordinator's commits made
-   before this review, once; the fixes made after it get the short fix-diff review, not a second
-   Phase 2 (`docs/WORKFLOW.md` § 3).
+   before this review, once; the fixes made after it are not reviewed again, and there is no
+   second Phase 2 (`docs/WORKFLOW.md` § 3).
 5. **Build-and-run beats reading** for SQL and TS: run it.
 6. **Run it last, once, and only when the owner asks**, on the commit that will be pushed. There
    are no earlier review rounds to replace: the reviews come last (`docs/WORKFLOW.md` § 3).

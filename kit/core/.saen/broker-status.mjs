@@ -1,0 +1,151 @@
+// broker-status.mjs: the `status` output of broker.mjs, and why a run waits.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs, which
+// always ships with it; it has no command line. It uses Node built-ins and starts nothing. Importing it runs nothing;
+// the system argument of each function is for tests.
+//
+// WHY A RUN WAITS (waitReason), the first that holds:
+//   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack)
+//   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text)
+//   `memory pressure <p>%`                                    it fits, but broker-psi.mjs holdNew() holds new runs
+//   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue
+//   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
+// THE WAIT LINE (waitLine): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`; full-check.mjs reads the
+// ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
+//
+//   waitReason(look, system)  look: { me (the waiting entry), free ({ cpu, mem }), blocked (canTake's answer), head
+//                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait) }
+//   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
+//   statusLines(snapshot, settings, system)  the lines of `broker.mjs status [<lease>]`. snapshot: broker.mjs's view
+//                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
+//                             (broker-stacks.mjs list(), or null), actions (broker-idle.mjs review(), or null),
+//                             watchman (open incidents, or null), only (a lease id, or undefined) }
+//   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
+//                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
+//                             user's own
+//   openIncidents(repo, system)  how many incidents of `incidents/<repo>.jsonl` are open (the last line of each id)
+//   statusOf(look, limits, on, only, system)  a promise of statusLines for broker.mjs's view: it asks the modules
+//                             (broker-log.mjs modules' on) for holdNew, list and review, and counts the incidents
+//                             when watchman.mjs is beside broker.mjs
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
+import { join } from 'node:path'
+import { canTake, statusOf as namesStatus } from './broker-names.mjs'
+import { openState, safeText } from './run-ledger.mjs'
+
+const READ_MAX = 4096
+const SHOWN_MAX = 200
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
+const gb = (n) => String(tenth(n))
+const minutes = (ms) => Math.max(0, Math.floor(ms / 60_000))
+const age = (ms) => `${minutes(ms)} min`
+
+/** Why a waiting run waits. See the top of this file. */
+export function waitReason(look, system) {
+  const { me, free, blocked, head, hold, stack } = look
+  if (typeof stack === 'string') return stack
+  if (blocked && blocked.ok === false) return blocked.text
+  const fits = me.cpu.min <= free.cpu && me.mem.min <= free.mem
+  if (fits && hold) return hold
+  if (fits && head && head.id !== me.id) return `behind ${head.class} '${head.what}'`
+  return `${Math.max(0, me.cpu.min - free.cpu)} CPUs / ${gb(Math.max(0, me.mem.min - free.mem))} GB short`
+}
+
+/** The line a waiting run prints. See the top of this file. */
+export function waitLine(wait, system) {
+  return safeText(`broker: ${wait.class} '${wait.what}' waits ${minutes(system.wall() - wait.since)} min: ${wait.reason} (queue ${wait.place})`)
+}
+
+/** The first line of a lease's progress file, and its age. See the top of this file. */
+export function progressOf(id, system) {
+  const state = attempt(() => openState(system))
+  if (state === null) return null
+  const folder = join(state.path, 'progress')
+  const dir = lstatSync(folder, { throwIfNoEntry: false })
+  if (!dir?.isDirectory() || dir.uid !== system.uid || (dir.mode & 0o077) !== 0) return null
+  let fd = null
+  try {
+    // never a link, never a pipe that would make this wait
+    fd = openSync(join(folder, `${id}.txt`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.uid !== system.uid) return null
+    const bytes = Buffer.alloc(READ_MAX)
+    const read = readSync(fd, bytes, 0, READ_MAX, 0)
+    const line = bytes.subarray(0, read).toString('utf8').split('\n')[0].slice(0, SHOWN_MAX)
+    return { line: safeText(line), ageS: Math.max(0, Math.floor((system.wall() - stat.mtimeMs) / 1000)) }
+  } catch {
+    return null
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+}
+
+/** How many incidents of the repo are open now. See the top of this file. */
+export function openIncidents(repo, system) {
+  const text = attempt(() => openState(system).read(`incidents/${repo}.jsonl`)?.toString() ?? '', '')
+  const last = new Map()
+  for (const line of text.split('\n')) {
+    const value = attempt(() => JSON.parse(line))
+    if (typeof value?.id === 'string' && typeof value.state === 'string') last.set(value.id, value.state)
+  }
+  return [...last.values()].filter((state) => state === 'open').length
+}
+
+/** When a lease should end: `ends ~HH:MM UTC` from its expected time, or `ends ?`. */
+const endsOf = (lease) =>
+  Number.isFinite(lease.expectedS) && Number.isFinite(lease.since) ? `ends ~${new Date(lease.since + lease.expectedS * 1000).toISOString().slice(11, 16)} UTC` : 'ends ?'
+
+function leaseLines(one, system) {
+  const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`
+  const stack = Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
+  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}  ${endsOf(one)}`]
+  const progress = progressOf(one.id, system)
+  if (progress !== null) lines.push(`    progress: ${progress.line} (${Math.floor(progress.ageS / 60)} min ago)`)
+  return lines
+}
+
+/** The lines of `broker.mjs status [<lease>]`. See the top of this file. */
+export function statusLines(snapshot, settings, system) {
+  const { leases, queue, free, caps, head = null, limits = null, hold = null } = snapshot
+  if (snapshot.only !== undefined) return leases.filter((one) => one.id === snapshot.only).flatMap((one) => leaseLines(one, system)).map(safeText)
+  const lines = [`caps: ${caps.on ? 'on' : 'off'} (${caps.reason})`]
+  if (free !== null && limits !== null) {
+    const load = system.loadavg()[0] / limits.cpus
+    const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`
+    lines.push(`free: ${free.cpu} CPUs and ${gb(free.mem)} GB (of ${of}; load ${Number.isFinite(load) ? load.toFixed(2) : '?'} per CPU)`)
+  }
+  lines.push(`leases: ${leases.length}`, ...leases.flatMap((one) => leaseLines(one, system)))
+  lines.push(`queue: ${queue.length}`)
+  queue.forEach((one, at) => {
+    const reason = free === null ? '?' : waitReason({ me: one, free, blocked: canTake(one, { leases }), head, hold }, system)
+    lines.push(`  ${at + 1}. ${one.id}  ${one.class}  '${one.what}'  needs ${one.cpu.min} CPUs and ${gb(one.mem.min)} GB  for ${age(system.wall() - one.arrival)}: ${reason}`)
+  })
+  lines.push(...(snapshot.names ?? []))
+  if (Array.isArray(snapshot.pool)) {
+    lines.push(`stacks: ${snapshot.pool.length}`)
+    for (const one of snapshot.pool) {
+      const lease = typeof one?.lease === 'string' ? `  lease ${one.lease}` : ''
+      const idle = Number.isFinite(one?.idleMin) ? `  idle ${one.idleMin} min` : ''
+      lines.push(`  stack ${one?.stack}  ${one?.repo ?? '?'}  ${one?.state ?? '?'}${lease}${idle}`)
+    }
+  }
+  const named = new Map(leases.map((one) => [one.id, `${one.class} '${one.what}'`]))
+  for (const action of Array.isArray(snapshot.actions) ? snapshot.actions : []) {
+    if (action?.act !== 'report' && action?.act !== 'wall') continue // status only shows; a stop is the watchman's
+    const id = typeof action.lease === 'object' ? action.lease?.id : action.lease
+    lines.push(`${action.act}: ${named.get(id) ?? id} ${String(action.why ?? '').slice(0, SHOWN_MAX)}`)
+  }
+  if (Number.isInteger(snapshot.watchman)) lines.push(`watchman: ${snapshot.watchman} open`)
+  return lines.map(safeText)
+}
+
+/** The status lines for broker.mjs's view. See the top of this file. */
+export async function statusOf(look, limits, on, only, system) {
+  const settings = limits?.settings ?? {}
+  const repo = attempt(() => system.repo(system.cwd()).repo)
+  const watchman = typeof repo === 'string' && system.exists(join(system.here(), 'watchman.mjs')) ? openIncidents(repo, system) : null
+  const [hold, pool] = [await on('psi', 'holdNew', settings), await on('stacks', 'list')]
+  const actions = await on('idle', 'review', { leases: look.leases, queue: look.queue, free: look.free, caps: look.caps, readOnly: true }, settings) // H2
+  const names = await namesStatus(look.leases, system)
+  return statusLines({ ...look, limits, hold: typeof hold === 'string' ? hold : null, names, pool, actions, watchman, only }, settings, system)
+}

@@ -1,0 +1,413 @@
+/**
+ * process-kit-release-report-check.test.mjs — story 106.22: the release report and the token log as gates before the
+ * epic PR (`release-report.mjs check`), the hook's token-log schema beside the 1.7.0 lines, the per-story table and
+ * the cost-weighted column.
+ *
+ * Each test makes a throwaway git repo (an empty home folder, so no real git config is read) with the kit's template,
+ * committed `.saen/process.json` and `.claude/settings.json`, and each epic's files on disk. A stub `model-check.mjs`
+ * stands in for the real one where a test needs it. The broker's event log is written to a state folder of the test's.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+const REPO = join(__dirname, '..', '..')
+const SCRIPT = process.env.KIT_RELEASE_REPORT_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'release-report.mjs')
+const KIT_TEMPLATE = join(REPO, 'kit', 'core', 'docs', 'epics', '_release-report-template.md')
+const EPIC = '106-kit'
+
+const scratch = []
+afterAll(() => {
+  for (const d of scratch) rmSync(d, { recursive: true, force: true })
+})
+function temp(prefix = 'kit-release-check-') {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  scratch.push(d)
+  return d
+}
+const HOME = temp('kit-release-check-home-')
+const GIT_PATH = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+const GIT_BIN = temp('kit-release-check-git-')
+symlinkSync(GIT_PATH, join(GIT_BIN, 'git'))
+const BASE_ENV = { HOME, XDG_CONFIG_HOME: HOME, GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }
+function git(dir, ...args) {
+  const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { PATH: GIT_BIN, ...BASE_ENV },
+  })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`)
+  return r.stdout.trim()
+}
+
+const RUNS = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/agent-runs.mjs" || exit 0; exec node "$d/.saen/agent-runs.mjs"'
+const HOOKS = { hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: RUNS, timeout: 30 }] }], SessionEnd: [{ hooks: [{ type: 'command', command: RUNS, timeout: 30 }] }] } }
+/** A hook line (agent-runs.mjs, 106.12); `over` replaces fields. */
+const hookLine = (over = {}) => ({
+  time: '2026-12-08T10:00:00.000Z', agentId: 'a1', agentType: 'sl-builder', stage: 'build', story: '106.1', model: 'claude-sonnet-4',
+  inTokens: 10, outTokens: 20, cacheRead: 1000, cacheWrite: 5, minutes: 3, ...over,
+})
+const mainLine = (over = {}) => hookLine({ agentId: 's1', agentType: 'main', stage: null, story: undefined, model: 'claude-opus-4', inTokens: 7, outTokens: 3, cacheRead: 500, cacheWrite: 0, ...over })
+/** A 1.7.0 line of exactly the 8 keys. */
+const oldLine = (over = {}) => ({ date: '2026-12-01', story: '106.2', stage: 'build', model: 'sonnet', tokens: 100, minutes: 5, kind: 'agent', note: null, ...over })
+const jsonl = (lines) => lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n'
+const STUB_PASS = "process.stdout.write('model-check: 2 lines read, 0 skipped, 0 findings, 0 stage unknown, 0 on fable outside its stages\\n')\n"
+const STUB_FAIL =
+  "process.stdout.write('model-check: 1 lines read, 0 skipped, 1 findings, 0 stage unknown, 1 on fable outside its stages\\n" +
+  "model-check: a9 ran build on fable: fable runs only the design attack, the security review and the final review\\n'); process.exitCode = 1\n"
+
+class Lab {
+  constructor({ settings = {}, claude = HOOKS, stub = STUB_PASS } = {}) {
+    this.dir = temp()
+    this.repo = join(this.dir, 'repo')
+    this.state = join(this.dir, 'state')
+    this.home = join(this.dir, 'home')
+    mkdirSync(this.home)
+    mkdirSync(join(this.state, 'leases'), { recursive: true, mode: 0o700 })
+    mkdirSync(join(this.repo, 'docs', 'epics', EPIC, 'stories'), { recursive: true })
+    git(this.repo, 'init', '-q', '-b', 'main')
+    this.write('docs/epics/_release-report-template.md', readFileSync(KIT_TEMPLATE, 'utf8'))
+    this.write('.saen/process.json', `${JSON.stringify({ schemaVersion: 1, ...settings }, null, 2)}\n`)
+    if (claude !== null) this.write('.claude/settings.json', JSON.stringify(claude))
+    if (stub !== null) this.write('.saen/model-check.mjs', stub)
+    this.commit()
+  }
+  write(path, text) {
+    mkdirSync(dirname(join(this.repo, path)), { recursive: true })
+    writeFileSync(join(this.repo, path), text)
+  }
+  commit() {
+    git(this.repo, 'add', '-A')
+    git(this.repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+  }
+  log(lines, epic = EPIC) {
+    this.write(`docs/epics/${epic}/_evidence/agent-runs.jsonl`, typeof lines === 'string' ? lines : jsonl(lines))
+  }
+  story(id, status = 'Done', epic = EPIC) {
+    this.write(`docs/epics/${epic}/stories/STORY-${id}-thing.md`, `# Story ${id}: thing\n\n**Status**: ${status}\n**Model**: sonnet\n`)
+  }
+  events(lines, name = 'events.jsonl') {
+    writeFileSync(join(this.state, 'leases', name), jsonl(lines), { mode: 0o600 })
+  }
+  /** A report at docs/releases/<v>.md: a proposals table of [proposal, answer] rows. */
+  report(version, rows, extra = '') {
+    const body = rows.map(([proposal, answer], i) => `| ${i + 1} | ${proposal} | e | repo workflow | ${answer} |`).join('\n')
+    this.write(`docs/releases/${version}.md`, `# Release report: ${version}\n\n**Epics in this release:** \`${EPIC}\`\n\n${extra}## Proposed changes\n\n| # | Proposal | Evidence | Where (kit, repo workflow, skill, check) | Answer |\n|---|---|---|---|---|\n${body}\n`)
+  }
+  run(args, env = {}) {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd: this.repo,
+      encoding: 'utf8',
+      env: { PATH: GIT_BIN, ...BASE_ENV, HOME: this.home, XDG_CONFIG_HOME: this.home, SAEN_STATE_DIR: this.state, ...env },
+      timeout: 60_000,
+    })
+    expect(r.error).toBeUndefined()
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr }
+  }
+  check(version = '1.8.0') {
+    return this.run(['check', ...(version === null ? [] : ['--version', version]), '--epic', EPIC])
+  }
+  write1(version = '1.8.0') {
+    const r = this.run(['--version', version, '--epic', EPIC, '--print'])
+    return { ...r, report: r.stdout }
+  }
+}
+/** A lab whose check passes: a report with every row answered, a build line for each Done story, a main line, the hooks. */
+function readyLab(options) {
+  const lab = new Lab(options)
+  lab.story('106.1')
+  lab.log([hookLine(), mainLine()])
+  lab.report('1.8.0', [['a', 'approve STORY-106.1'], ['b', 'refuse']])
+  return lab
+}
+const lines = (r) => r.stdout.split('\n').filter(Boolean)
+// R53: the ready line names the file that held the hook entries
+const READY = 'release-report: ready (hook entries in .claude/settings.json at HEAD)\n'
+const WHERE = '.claude/settings.json at HEAD, .claude/settings.local.json or ~/.claude/settings.json'
+function section(report, heading) {
+  const all = report.split('\n')
+  const from = all.findIndex((l) => l === `## ${heading}` || l === `### ${heading}` || l === `#### ${heading}`)
+  if (from === -1) return ''
+  const level = all[from].split(' ')[0]
+  const rest = all.slice(from + 1)
+  const to = rest.findIndex((l) => /^#{2,4} /.test(l) && l.split(' ')[0].length <= level.length)
+  return (to === -1 ? rest : rest.slice(0, to)).join('\n')
+}
+const rows = (text, ...first) =>
+  text
+    .split('\n')
+    .filter((l) => l.startsWith('| '))
+    .map((l) => l.slice(2, -2).split(/ (?<!\\)\| /).map((c) => c.trim()))
+    .filter((cells) => first.every((f, i) => cells[i] === f))
+
+// ── DW-1 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-1: check: the report and every Answer cell', () => {
+  it('a ready repo: `release-report: ready`, exit 0', () => {
+    const r = readyLab().check()
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, READY, ''])
+  })
+  it('no report for the version: exit 1, one line', () => {
+    const lab = readyLab()
+    rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, ['release-report: no report for 1.8.0: run release-report.mjs first']])
+  })
+  it('break-it: a report for another version present, none for this one: fails', () => {
+    const lab = readyLab()
+    rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
+    lab.report('1.9.0', [['a', 'approve STORY-106.1']])
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, ['release-report: no report for 1.8.0: run release-report.mjs first']])
+  })
+  it('a row with an empty Answer, or only spaces or a dash: one line each with its number', () => {
+    const lab = readyLab()
+    lab.report('1.8.0', [['a', 'approve STORY-106.1'], ['b', ''], ['c', '   '], ['d', '-'], ['e', '—'], ['f', 'refuse']])
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, [2, 3, 4, 5].map((n) => `release-report: row ${n} has no owner answer`)])
+  })
+  it("a row of the epic's RETRO.md with an empty Answer does not block: the owner answers the retro after the PR (owner, 2026-12-08)", () => {
+    const lab = readyLab()
+    lab.write(
+      `docs/epics/${EPIC}/RETRO.md`,
+      '# retro\n\n| Lesson | Source | Action | Where / why | Answer |\n|---|---|---|---|---|\n| l1 | s | check | p | approve |\n| l2 | s | check | p | |\n\n' +
+        '## Cost\n\n| Stage | Model | Agents | Tokens | Minutes | Answer |\n|---|---|---|---|---|---|\n| build | sonnet | 1 | 10 | 1 | - |\n\n' +
+        '| Rule | Keep | Why |\n|---|---|---|\n| x | keep | y |\n',
+    )
+    const r = lab.check()
+    expect([r.status, r.stdout]).toEqual([0, READY])
+  })
+  it('without --version: the newest report naming the epic is the one checked; none: one line naming the epic', () => {
+    const lab = readyLab()
+    expect(lab.check(null).stdout).toBe(READY)
+    rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
+    const r = lab.check(null)
+    expect([r.status, lines(r)]).toEqual([1, [`release-report: no report for ${EPIC}: run release-report.mjs first`]])
+  })
+  it('bad arguments: exit 2', () => {
+    const lab = readyLab()
+    for (const args of [['check'], ['check', '--epic', EPIC, '--print'], ['check', '--version', 'x', '--epic', EPIC], ['check', '--epic', EPIC, '--session', 'a']]) {
+      expect(lab.run(args).status, args.join(' ')).toBe(2)
+    }
+  })
+  it('the check reads only: the repo and the state folder are unchanged', () => {
+    const lab = readyLab()
+    const before = git(lab.repo, 'status', '--porcelain', '--ignored')
+    lab.check()
+    expect(git(lab.repo, 'status', '--porcelain', '--ignored')).toBe(before)
+  })
+})
+
+// ── DW-2 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-2: the hook lines and the 1.7.0 lines', () => {
+  it('a file mixing both schemas gives the hand sums; cache reads are never in the total; the main line is not a stage', () => {
+    const lab = new Lab()
+    lab.log([
+      hookLine(), // 10 + 20 + 5 = 35, cache read 1000
+      hookLine({ agentId: 'a2', inTokens: 100, outTokens: 200, cacheRead: 9000, cacheWrite: 50, story: '106.3' }), // 350
+      oldLine(), // 100
+      oldLine({ stage: 'research', model: 'opus', tokens: 40 }),
+      mainLine(), // 7 + 3 + 0 = 10, main session
+    ])
+    const r = lab.write1()
+    expect(r.status, r.stderr).toBe(0)
+    const tokens = section(r.report, 'Where the tokens went')
+    expect(rows(tokens, EPIC, 'build', 'claude-sonnet-4')).toEqual([[EPIC, 'build', 'claude-sonnet-4', '2', '385', '0', '6']])
+    expect(rows(tokens, EPIC, 'build', 'sonnet')).toEqual([[EPIC, 'build', 'sonnet', '1', '100', '0', '5']])
+    expect(tokens).toContain('Release total: **525** tokens reported on 4 lines; 0 lines not reported (left out of the sums).')
+    expect(rows(tokens, 'build', 'claude-sonnet-4', '10000')).toHaveLength(1) // its own column
+    expect(rows(tokens, EPIC).some((cells) => cells[1] === 'other')).toBe(false)
+    const main = section(r.report, 'The main session')
+    expect(rows(main, '**all**')).toContainEqual(['**all**', '1', '10', '500'])
+  })
+  it('a hook line with an unknown stage counts under other; a null stage too', () => {
+    const lab = new Lab()
+    lab.log([hookLine({ stage: 'lunch' }), hookLine({ stage: null })])
+    const r = lab.write1()
+    expect(rows(section(r.report, 'Where the tokens went'), EPIC, 'other', 'claude-sonnet-4')).toEqual([[EPIC, 'other', 'claude-sonnet-4', '2', '70', '0', '6']])
+  })
+  it('design-attack is a known stage, for both schemas', () => {
+    const lab = new Lab()
+    lab.log([hookLine({ stage: 'design-attack', model: 'fable' }), oldLine({ stage: 'design-attack', model: 'fable' })])
+    const r = lab.write1()
+    expect(r.status, r.stderr).toBe(0)
+    expect(rows(section(r.report, 'Where the tokens went'), EPIC, 'design-attack', 'fable')).toEqual([[EPIC, 'design-attack', 'fable', '2', '135', '0', '8']])
+  })
+  it('break-it: a model id with upper case, a ninth 1.7.0 key, a hook line with a token count not a whole number: skipped and named', () => {
+    const lab = new Lab()
+    lab.log([hookLine(), hookLine({ model: 'Claude-Opus' }), { ...oldLine(), extra: 1 }, hookLine({ inTokens: -1 }), hookLine({ extra: 1 })])
+    const r = lab.write1()
+    expect(r.status).toBe(1)
+    const unread = section(r.report, 'What could not be read')
+    for (const n of [2, 3, 4, 5]) expect(unread).toContain(`agent-runs.jsonl line ${n}: `)
+    expect(section(r.report, 'Where the tokens went')).toContain('Release total: **35** tokens')
+  })
+})
+
+// ── DW-3 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-3: check: the token lines and the hook entries', () => {
+  it('no token log, or an empty one: one line', () => {
+    const lab = readyLab()
+    rmSync(join(lab.repo, 'docs', 'epics', EPIC, '_evidence', 'agent-runs.jsonl'))
+    expect(lines(lab.check())).toEqual([`release-report: no token lines for ${EPIC}`])
+    lab.log('\n')
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, [`release-report: no token lines for ${EPIC}`]])
+  })
+  it('break-it: one line for a ten-story epic names each Done story with no build line', () => {
+    const lab = readyLab()
+    for (let n = 1; n <= 10; n++) lab.story(`106.${n}`, n === 10 ? 'In Progress' : 'Done')
+    lab.log([hookLine({ agentType: 'main', stage: null, story: undefined })])
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `release-report: 106.${n} has no build line`)])
+  })
+  it('a build line of a 1.7.0 line counts; a line of another stage does not', () => {
+    const lab = readyLab()
+    lab.story('106.2')
+    lab.story('106.4')
+    lab.log([hookLine(), mainLine(), oldLine({ story: '106.2', note: 'x' }), hookLine({ story: '106.4', stage: 'walk' })])
+    expect(lines(lab.check())).toEqual(['release-report: 106.4 has no build line'])
+  })
+  it('no main-session line: one line', () => {
+    const lab = readyLab()
+    lab.log([hookLine()])
+    expect(lines(lab.check())).toEqual([`release-report: no main-session line for ${EPIC}`])
+  })
+  it('a 1.7.0 line with null tokens and a null note fails; with a note it passes', () => {
+    const lab = readyLab()
+    lab.log([hookLine(), mainLine(), oldLine({ tokens: null, note: null }), oldLine({ tokens: null, note: 'not reported by the tool' })])
+    expect(lines(lab.check())).toEqual(['release-report: line 3 has no tokens and no note'])
+  })
+  const missing = (event) => `release-report: hook entry missing: ${event} (not in ${WHERE}); see node .saen/watchman.mjs hooks --print`
+  it("in none of the three files: one line per event naming all three; HEAD's settings.json uncommitted does not count", () => {
+    const lab = readyLab({ claude: { hooks: { SubagentStop: HOOKS.hooks.SubagentStop, SessionEnd: [{ hooks: [{ type: 'command', command: 'node other.mjs' }] }] } } })
+    expect(lines(lab.check())).toEqual([missing('SessionEnd')])
+    lab.write('.claude/settings.json', JSON.stringify(HOOKS)) // uncommitted
+    expect(lines(lab.check())).toEqual([missing('SessionEnd')])
+    const none = readyLab({ claude: null })
+    expect(lines(none.check())).toEqual([missing('SubagentStop'), missing('SessionEnd')])
+  })
+  it('R53: the repo\'s .claude/settings.local.json holds them: ready, naming it', () => {
+    const lab = readyLab({ claude: null })
+    lab.write('.claude/settings.local.json', JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (hook entries in .claude/settings.local.json)\n')
+  })
+  it("R53: the user's ~/.claude/settings.json holds them: ready, naming it", () => {
+    const lab = readyLab({ claude: null })
+    mkdirSync(join(lab.home, '.claude'))
+    writeFileSync(join(lab.home, '.claude', 'settings.json'), JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (hook entries in ~/.claude/settings.json)\n')
+  })
+  it('R53: each event in a different file: ready, naming each; HEAD comes first', () => {
+    const lab = readyLab({ claude: { hooks: { SubagentStop: HOOKS.hooks.SubagentStop } } })
+    lab.write('.claude/settings.local.json', JSON.stringify(HOOKS))
+    expect(lab.check().stdout).toBe('release-report: ready (SubagentStop in .claude/settings.json at HEAD; SessionEnd in .claude/settings.local.json)\n')
+  })
+})
+
+// ── DW-4 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-4: check runs model-check.mjs', () => {
+  it('a model check that exits 1 fails the check with its lines; one that exits 0 passes; no file: not run', () => {
+    const failing = readyLab({ stub: STUB_FAIL })
+    const r = failing.check()
+    expect(r.status).toBe(1)
+    expect(lines(r)).toEqual([
+      'model-check: 1 lines read, 0 skipped, 1 findings, 0 stage unknown, 1 on fable outside its stages',
+      'model-check: a9 ran build on fable: fable runs only the design attack, the security review and the final review',
+    ])
+    expect(readyLab({ stub: STUB_PASS }).check().stdout).toBe(READY)
+    expect(readyLab({ stub: null }).check().stdout).toBe(READY)
+  })
+  it('it is given --epic <folder>, in the top folder', () => {
+    const lab = readyLab({ stub: "process.stdout.write(JSON.stringify([process.argv.slice(2), process.cwd()]) + '\\n'); process.exitCode = 1\n" })
+    expect(lines(lab.check())).toEqual([JSON.stringify([['--epic', EPIC], lab.repo])])
+  })
+})
+
+// ── DW-5 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-5: approved rows of the previous report name a story file', () => {
+  it('an approved row of the newest report below --version with no story file fails; a refused one does not', () => {
+    const lab = readyLab()
+    lab.report('1.7.0', [['x', 'approve'], ['y', 'refuse'], ['z STORY-106.1', 'approve'], ['w', 'approve STORY-999.9']])
+    lab.report('1.6.0', [['old', 'approve']]) // not the previous one
+    lab.report('1.10.0', [['later', 'approve']]) // above the version
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, ['release-report: row 1 of 1.7.0 approved with no story', 'release-report: row 4 of 1.7.0 approved with no story']])
+  })
+  it('version order, not text order: 1.7.10 is above 1.7.9; a label is below its release', () => {
+    const lab = readyLab()
+    lab.report('1.7.9', [['x', 'approve']])
+    lab.report('1.7.10', [['y', 'approve STORY-106.1']])
+    lab.report('1.8.0-rc.1', [['z', 'approve']])
+    expect(lines(lab.check())).toEqual(['release-report: row 1 of 1.8.0-rc.1 approved with no story'])
+  })
+  it('no previous report: nothing to check', () => {
+    expect(readyLab().check().stdout).toBe(READY)
+  })
+})
+
+// ── DW-6 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-6: per story: wait minutes, builder stops and tokens, this release and the previous', () => {
+  it('sums waitedS of grant events whose what holds the story id, counts stop events, both files, a lease once', () => {
+    const lab = new Lab()
+    lab.story('106.2')
+    lab.log([hookLine({ story: '106.2' }), hookLine({ story: '106.22', agentId: 'b' })])
+    lab.events([{ time: 't', type: 'grant', lease: 'L1', what: '106.2-test', waitedS: 120 }, { time: 't', type: 'stop', lease: 'L1', what: '106.2-test' }], 'events.jsonl.1')
+    lab.events([
+      { time: 't', type: 'grant', lease: 'L1', what: '106.2-test', waitedS: 120 }, // the same lease again: counted once
+      { time: 't', type: 'grant', lease: 'L2', what: 'final 106.2', waitedS: 60 },
+      { time: 't', type: 'grant', lease: 'L3', what: '106.22-test', waitedS: 600 },
+      { time: 't', type: 'wait', lease: 'L4', what: '106.2-test', waitedS: 999 },
+      { time: 't', type: 'stop', lease: 'L3', what: '106.22-test' },
+    ])
+    const r = lab.write1()
+    expect(r.status, r.stderr).toBe(0)
+    const part = section(r.report, 'Per story')
+    expect(rows(part, '106.2')).toEqual([['106.2', '3', '1', '35', 'not recorded', 'not recorded', 'not recorded']])
+    expect(rows(part, '106.22')).toEqual([['106.22', '10', '1', '35', 'not recorded', 'not recorded', 'not recorded']])
+  })
+  it("the previous report's table gives the before figures", () => {
+    const lab = new Lab()
+    lab.log([hookLine({ story: '106.2' })])
+    lab.report('1.7.0', [], '## Per story\n\n| Story | Wait minutes | Builder stops | Tokens | Before: wait minutes | Before: builder stops | Before: tokens |\n|---|---|---|---|---|---|---|\n| 106.2 | 4 | 2 | 900 | not recorded | not recorded | not recorded |\n\n')
+    const r = lab.write1()
+    expect(rows(section(r.report, 'Per story'), '106.2')).toEqual([['106.2', '0', '0', '35', '4', '2', '900']])
+  })
+  it('the template holds {{per-story}} once', () => {
+    expect(readFileSync(KIT_TEMPLATE, 'utf8').split('{{per-story}}').length - 1).toBe(1)
+  })
+})
+
+// ── DW-7 ─────────────────────────────────────────────────────────────────────
+
+describe('DW-7: the cost-weighted column', () => {
+  const weights = { sonnet: { in: 3, out: 15, cacheRead: 0.3, cacheWrite: 3.75 }, 'claude-sonnet': { in: 1, out: 2, cacheRead: 0, cacheWrite: 4 } }
+  it('tokens x the weight of the longest model name part; a model with no weight says weights not set, never 0', () => {
+    const lab = new Lab({ settings: { tokenWeights: weights } })
+    lab.log([hookLine(), hookLine({ model: 'gpt-x' })])
+    const r = lab.write1()
+    expect(r.status, r.stderr).toBe(0)
+    const part = section(r.report, 'Cost-weighted, by model and token type')
+    expect(rows(part, 'claude-sonnet-4')).toEqual([
+      ['claude-sonnet-4', 'in', '10', '1', '10'],
+      ['claude-sonnet-4', 'out', '20', '2', '40'],
+      ['claude-sonnet-4', 'cacheRead', '1000', '0', '0'],
+      ['claude-sonnet-4', 'cacheWrite', '5', '4', '20'],
+    ])
+    expect(rows(part, 'gpt-x').map((cells) => cells.slice(3))).toEqual(Array(4).fill(['weights not set', 'weights not set']))
+  })
+  it('with tokenWeights {} the column says weights not set once', () => {
+    const lab = new Lab()
+    lab.log([hookLine(), hookLine({ model: 'gpt-x' })])
+    const r = lab.write1()
+    expect(r.report.split('weights not set').length - 1).toBe(1)
+    expect(section(r.report, 'Cost-weighted, by model and token type')).toContain('weights not set')
+  })
+})

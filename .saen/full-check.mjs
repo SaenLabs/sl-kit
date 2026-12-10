@@ -6,9 +6,14 @@
 // It uses Node built-ins. It starts only git, itself (the runner), /bin/bash with the check and, on macOS, the
 // tools run-ledger.mjs names. It changes no check, and decides nothing about a merge or a release.
 //
-//   node .saen/full-check.mjs start [--story S] [--port P]
+//   node .saen/full-check.mjs start [--story S] [--port P] [--needs N] [--quiet N] [--changes N]
 //       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
-//       for the broker (queue <k>)` when its lease waits in the broker's line
+//       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, whatever the reason: room
+//       (`<n> CPUs / <m> GB short`), a name (`stack held by builder '<what>'`) or another; `status` shows the same line.
+//       --needs, --quiet, --changes: comma lists of names, as broker.mjs run takes them (broker-names.mjs parseNames);
+//       the final lease holds them for the whole check, and `started` records them as `names`. Inside a live lease
+//       that does not hold one, start refuses (exit 3) and writes nothing; with SAEN_BROKER=off one stderr line names
+//       the names not held. With --quiet docker the runner runs broker-names.mjs watchQuiet while it holds the lease
 //   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
 //   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
 //   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
@@ -49,11 +54,16 @@
 // with its reason saved as `noLease` in `started` and printed by `start`; a
 // SIGTERM while it waits leaves the line and saves `cancelled`; INSIDE A LEASE, SAEN_LEASE naming a live lease of this
 // user, it takes none and runs within that grant, as broker.mjs run does, and `start` says so in one line on stderr; when
-// that lease ends while the check runs, the check is stopped as `cancelled`: start it outside `broker.mjs run`),
+// that lease ends while the check runs (two failed reads of its grant, a second apart (N5); one alone is a read race),
+// the check is stopped as `cancelled`: start it outside `broker.mjs run`),
 // checks again that the work tree is clean and on the same commit, saves `started` (with the lease id, or null;
 // inside a lease, `within` with that lease's id), and only then runs the command with /bin/bash -c in the top folder,
-// in its own group, with the environment `start` was given, SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB, and no input. It
-// frees its own lease once the group is stopped. The environment is never saved. The
+// in its own group, with the environment `start` was given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and SAEN_PROGRESS_FILE
+// (<state>/progress/<lease>.txt, broker-log.mjs progressFile, as broker.mjs run gives it), and no input. It
+// frees its own lease once the group is stopped. PROGRESS: the runner itself writes one line to that file,
+// `full check <run id>: <state>`, only when the state changes: `queued` (the file of its waiting entry, whose id the
+// lease takes), `running`, then the result; never on a timer, so a hung check's line stops changing. The
+// environment is never saved. The
 // check's output goes to the run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers
 // stops what is left in the group, the runner excepted: SIGTERM, up to 10 seconds, never a standing service, and
 // SIGKILL only over the memory limit (`force`).
@@ -70,22 +80,34 @@
 // safe-file functions. The repo id is a hash of run-ledger.mjs's repoPath. A run id starts with a hash of the
 // worktree's top folder. Nothing here deletes a run.
 //
+// THE TEMP FOLDER. When the temp folder the check would get ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory, so a
+// big suite can fill it or slow down), the check gets TMPDIR=saen-kit/tmp/<run id> in the user's cache folder
+// ($XDG_CACHE_HOME when it is a full path, else $HOME/.cache, else the user record's home/.cache; 0700), made just
+// before `started` is saved, which records it as `tmp`. Never in the kit's state folder: run-ledger.mjs refuses temp
+// paths inside it, so a suite run with TMPDIR there fails. Only when the cache folder is known to be on disk and is
+// not inside the state folder; else the check keeps its temp folder and `started` says why in `tmpKept`. The runner
+// removes that folder once the group is stopped, before the result is saved; a folder it cannot remove is named in
+// the result's why. parallel-suite.mjs's groups and its private folder follow TMPDIR, so they move with it.
+//
 // The runner calls saveOnce, which reads the umask; node's manual says that sets it to 0 for a moment. So this
 // script uses only node's sync file functions, and starts nothing while one runs (run-ledger.mjs, checkUmask).
 //
-// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit and decide, for its tests, and
-// checksGoing(system), read-only, for workers.mjs: every run of every repo that could still be going ('yes') or
-// cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the time in ms its runner saved
-// (`started`, else its record), or null. It throws when the state folder or a list of runs cannot be read.
+// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide, outerEnded, diskTemp, cacheFolder
+// and insideFolder, for its tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that
+// could still be going ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the
+// time in ms its runner saved (`started`, else its record), or null. It throws when the state folder or a list of
+// runs cannot be read.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, constants, existsSync, lstatSync, openSync, realpathSync } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, statfsSync, writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { devNull } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { acquire, grantOf, release, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
+import { progressFile } from './broker-log.mjs'
+import * as NAMES from './broker-names.mjs'
+import { acquire, grantOf, release, reserveOf, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 
@@ -107,9 +129,11 @@ const MAX_GIT_BYTES = 256 * 1024 * 1024
 const MAX_LINES = 12
 const MAX_NAMED = 5
 const USAGE = [
-  'usage: node .saen/full-check.mjs start [--story S] [--port P]',
+  'usage: node .saen/full-check.mjs start [--story S] [--port P] [--needs N] [--quiet N] [--changes N]',
   '       node .saen/full-check.mjs wait|status|stop [--run ID]',
 ].join('\n')
+const KINDS = ['needs', 'quiet', 'changes']
+const MEMORY_FS = [0x01021994, 0x858458f6] // statfs types: tmpfs, ramfs
 const GIT_CONFIG = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false', 'core.untrackedCache=false'].flatMap((c) => ['-c', c])
 
 // ── the system ───────────────────────────────────────────────────────────────
@@ -174,6 +198,15 @@ export const SYSTEM = Object.freeze({
   },
   /** Calls `act` on each SIGTERM that reaches this process. */
   onStop: (act) => process.on('SIGTERM', act),
+  /** Whether a folder is on tmpfs or ramfs: true, false, or null when it cannot be read. False off Linux. */
+  inMemory: (path) => {
+    if (process.platform !== 'linux') return false
+    try {
+      return MEMORY_FS.includes(statfsSync(path).type)
+    } catch {
+      return null
+    }
+  },
 })
 
 // ── small helpers ────────────────────────────────────────────────────────────
@@ -440,7 +473,7 @@ function readRun(state, repoId, runId) {
     record: record === 'missing' || isRecord(record, repoId, runId) ? record : 'bad',
     started: started === 'missing' || (started?.id === runId && Number.isFinite(started.at)) ? started : 'bad',
     result: result === 'missing' || isResult(result, runId) ? result : 'bad',
-    queued: queued?.id === runId && Number.isFinite(queued.at) && Number.isSafeInteger(queued.queue) ? queued : null,
+    queued: queued?.id === runId && Number.isFinite(queued.at) && Number.isSafeInteger(queued.queue) && (queued.why === undefined || isText(queued.why)) ? queued : null,
   }
 }
 
@@ -562,6 +595,41 @@ export function decide({ refused, stop, exit, left, gitFailed, same }) {
 
 const exitCodeOf = (state) => ({ passed: 0, refused: 3, running: 4, queued: 4 })[state] ?? 1
 const going = (word) => word === 'running' || word === 'queued'
+/** What a queued run waits for, as start prints it and status shows it. */
+const waitsFor = (queued) => `waits for the broker${queued.why === undefined ? '' : ` (${queued.why})`} (queue ${queued.queue})`
+/** The names as options: `--needs stack, --quiet docker`. */
+const optionsOf = (names) => KINDS.flatMap((kind) => (names?.[kind] ?? []).map((name) => `--${kind} ${name}`))
+
+/**
+ * N5: whether the lease a check runs within has ended: two failed grantOf reads READ_EVERY_MS apart. One failed read
+ * alone (a read race with a lease file being rewritten) is not enough.
+ */
+export async function outerEnded(id, system) {
+  for (let read = 0; read < 2; read += 1) {
+    if (read > 0) await system.sleep(READ_EVERY_MS)
+    if (attemptOr(() => grantOf(id, system), null) !== null) return false
+  }
+  return true
+}
+
+/** The runner's progress: writes `full check <run id>: <state>` to the file, only when the state changes; never throws. */
+function progressOf(runId) {
+  let [path, last] = [null, null]
+  const write = (state) => {
+    if (path === null || state === last) return
+    last = state
+    let fd
+    try {
+      fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600)
+      writeSync(fd, `full check ${runId}: ${state}\n`)
+    } catch {
+      // progress is a help to the idle watch, never a reason to fail the check
+    } finally {
+      if (fd !== undefined) attemptOr(() => closeSync(fd), null)
+    }
+  }
+  return { write, to: (id, system) => { path = id === null ? null : attemptOr(() => progressFile(id, system), null) }, path: () => path } // prettier-ignore
+}
 
 // ── the runner ───────────────────────────────────────────────────────────────
 
@@ -573,24 +641,98 @@ const going = (word) => word === 'running' || word === 'queued'
  * (and `noLease`). Inside a live lease of this user (SAEN_LEASE): no second lease; the
  * outer one's id and grant, its memory at most the memory limit, marked `within` (never freed here).
  */
-async function finalLease(runId, bytes, abort, onWait, broker, system) {
+async function finalLease(runId, bytes, abort, onWait, settings, names, system) {
   const env = system.env()
   if (env.SAEN_BROKER === 'off') return null
   const gb = bytes / GIB
   const outer = env.SAEN_LEASE === undefined ? null : attemptOr(() => grantOf(env.SAEN_LEASE, system), null)
+  const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, names, system) // the names: the outer lease's only
+  if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 } }
   const cpus = Math.max(1, system.cpus())
-  const room = Math.max(1, cpus - Math.min(broker?.reserveCpu ?? 4, cpus - 1))
+  const room = Math.max(1, cpus - reserveOf(settings, cpus, (attemptOr(() => system.memory(), null)?.total ?? 0) / GIB).reserveCpu)
   const [cpu, tenth] = [Math.max(1, Math.floor(room / 4)), (n) => Math.floor(n * 10 + 1e-9) / 10]
   const mem = tenth(Math.min(2, gb))
-  const spec = { class: 'final', what: runId, cpu: { min: cpu, max: Math.max(cpu, Math.floor((3 * room) / 4)) }, mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, abort }
-  // the broker's one wait line (`... (queue <k>)`) is when this run is queued
-  const err = (text) => { const k = /\(queue (\d+)\)\n?$/.exec(String(text))?.[1]; if (k !== undefined) onWait(Number(k)) } // prettier-ignore
+  const spec = { class: 'final', what: runId, cpu: { min: cpu, max: Math.max(cpu, Math.floor((3 * room) / 4)) }, mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, names, abort }
+  // the broker's wait line (`broker: final '<what>' waits <m> min: <reason> (queue <k>)`) is when this run is queued,
+  // whatever it waits for: its place and its reason
+  const err = (text) => {
+    const line = String(text)
+    const k = /\(queue (\d+)\)\n?$/.exec(line)?.[1]
+    const why = / waits \d+ min: (.+) \(queue \d+\)\n?$/.exec(line)?.[1]
+    if (k !== undefined) onWait(Number(k), why === undefined ? undefined : safeText(why).slice(0, 200))
+  }
   return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
 }
 
+/** The user's cache folder (THE TEMP FOLDER, top of this file), or null when no full path is known. */
+export function cacheFolder(env, system) {
+  if (isText(env.XDG_CACHE_HOME) && isAbsolute(env.XDG_CACHE_HOME)) return resolve(env.XDG_CACHE_HOME)
+  const home = isText(env.HOME) && isAbsolute(env.HOME) ? env.HOME : attemptOr(() => system.home(), null)
+  return isText(home) && isAbsolute(home) ? resolve(home, '.cache') : null
+}
+
+/** A path with its nearest folder that is there resolved through links, so `inside` compares real places. */
+function realPlace(path) {
+  let there = resolve(path)
+  const rest = []
+  while (!existsSync(there) && dirname(there) !== there) {
+    rest.unshift(basename(there))
+    there = dirname(there)
+  }
+  return { there, real: join(attemptOr(() => realpathSync(there), there), ...rest) }
+}
+
+/** Whether `path` is `folder` or inside it, as real places. */
+export function insideFolder(path, folder) {
+  const [p, f] = [realPlace(path).real, realPlace(folder).real]
+  return p === f || p.startsWith(f.endsWith('/') ? f : `${f}/`)
+}
+
+/**
+ * THE TEMP FOLDER (top of this file): { path } when the check's temp folder moves to the cache folder, { kept: why }
+ * when it is in memory and cannot move, or {} when it is not in memory. `env` is the check's environment.
+ */
+export function diskTemp(state, runId, env, system) {
+  const given = env.TMPDIR || '/tmp'
+  if (system.inMemory(given) !== true) return {}
+  const cache = cacheFolder(env, system)
+  if (cache === null) return { kept: 'the cache folder is not known (no XDG_CACHE_HOME or HOME)' }
+  const parent = join(cache, 'saen-kit', 'tmp')
+  if (insideFolder(parent, state.path)) return { kept: `${parent} is inside the kit's state folder` }
+  if (system.inMemory(realPlace(parent).there) !== false) return { kept: 'the cache folder is not known to be on disk' }
+  try {
+    mkdirSync(dirname(parent), { recursive: true, mode: 0o700 })
+    try {
+      mkdirSync(parent, { mode: 0o700 })
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+    const stat = lstatSync(parent)
+    const own = stat.isDirectory() && stat.uid === state.uid && (stat.mode & 0o077) === 0
+    if (!own) return { kept: `${parent} is not this user's own folder` }
+    if (insideFolder(parent, state.path)) return { kept: `${parent} is inside the kit's state folder` }
+    const path = join(parent, runId)
+    mkdirSync(path, { mode: 0o700 })
+    return { path }
+  } catch (error) {
+    return { kept: `the folder cannot be made (${error.code ?? 'error'})` }
+  }
+}
+
+/** Removes the check's temp folder: null, or why it is left. */
+function removeTemp(path) {
+  if (path === undefined) return null
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 2 })
+    return null
+  } catch (error) {
+    return `the temp folder ${path} is left (${error.code ?? 'error'})`
+  }
+}
+
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
-async function runner({ run: runId, commit, story, port }, system) {
+async function runner({ run: runId, commit, story, port, names }, system) {
   const me = identity(system.pid, system)
   if (me.is !== 'running' || me.group !== system.pid) return 2 // only a runner that `start` started leads its group
   const top = findTop(system.cwd())
@@ -634,7 +776,12 @@ async function runner({ run: runId, commit, story, port }, system) {
     at: system.wall(),
   }
   if (!save('record', record)) return 1
-  const finish = (value) => (save('result', { seconds: (system.now() - t0) / 1000, left: [], ...value }) ? exitCodeOf(value.state) : 1)
+  const progress = progressOf(runId)
+  const finish = (value) => {
+    const saved = save('result', { seconds: (system.now() - t0) / 1000, left: [], ...value })
+    if (saved) progress.write(value.state)
+    return saved ? exitCodeOf(value.state) : 1
+  }
   const refused = (reason) => finish({ state: 'refused', why: reason, exitCode: null, signal: null })
 
   // a SIGTERM from here on (stop) cancels the run: while it waits for the broker, it leaves the line
@@ -679,8 +826,13 @@ async function runner({ run: runId, commit, story, port }, system) {
     if (total > Math.floor((usable * 3) / 4)) {
       refuse(`the total memory limit would be too high${halves.length > 0 ? `; counted as half: ${halves.join(', ')}` : ''}`)
     }
-    const queue = (k) => save('queued', { at: system.wall(), queue: k })
-    lease = stop === null ? await finalLease(runId, limit.bytes, waiting.signal, queue, settings.broker, system) : null
+    // queued: its waiting entry's id is the id its lease will have, so the progress file stays the same
+    const queue = (k, reason) => {
+      if (progress.path() === null) progress.to(attemptOr(() => brokerSnapshot(system).queue.find((one) => one.what === runId && one.pid === system.pid)?.id, null) ?? null, system)
+      progress.write('queued')
+      save('queued', { at: system.wall(), queue: k, ...(reason === undefined ? {} : { why: reason }) })
+    }
+    lease = stop === null ? await finalLease(runId, limit.bytes, waiting.signal, queue, settings, names, system) : null
     if (lease?.noLease !== undefined) [noLease, lease] = [lease.noLease, null]
     if (stop !== null) {
       if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {})
@@ -693,8 +845,18 @@ async function runner({ run: runId, commit, story, port }, system) {
     return refused(error.message)
   }
   const inside = lease?.within ? { within: lease.id, cpus: lease.cpu.grant, memGb: lease.mem.grant } : noLease === null ? {} : { noLease }
-  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside })) return 1
-  const leaseEnv = lease === null ? {} : { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: String(lease.mem.grant) }
+  const held = optionsOf(names).length > 0 ? { names } : {}
+  const temp = diskTemp(state, runId, system.env(), system)
+  const tmp = temp.path !== undefined ? { tmp: temp.path } : temp.kept !== undefined ? { tmpKept: temp.kept } : {}
+  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside, ...held, ...tmp })) {
+    removeTemp(temp.path)
+    return 1
+  }
+  progress.to(lease?.id ?? null, system)
+  progress.write('running')
+  const leaseEnv = lease === null ? {} : { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: String(lease.mem.grant), ...(progress.path() === null ? {} : { SAEN_PROGRESS_FILE: progress.path() }) }
+  // --quiet docker: the docker watch for as long as this run holds its own lease (inside a lease, the outer run's)
+  const watch = lease === null || lease.within ? null : await NAMES.watchQuiet(lease, system).catch(() => null)
 
   // the check
   const at = system.now()
@@ -703,7 +865,8 @@ async function runner({ run: runId, commit, story, port }, system) {
   let log
   try {
     log = openSync(join(state.path, folder, 'log'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv })
+    const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
+    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv, ...tempEnv })
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -724,7 +887,7 @@ async function runner({ run: runId, commit, story, port }, system) {
       break
     }
     // within a lease that has ended (its `broker.mjs run` returned): no lease holds this check's room any more
-    if (lease?.within && attemptOr(() => grantOf(lease.id, system), null) === null) {
+    if (lease?.within && (await outerEnded(lease.id, system))) {
       ;[stop, lostLease] = ['cancelled', 'the lease it ran within ended: start the full check outside broker.mjs run']
       break
     }
@@ -748,16 +911,18 @@ async function runner({ run: runId, commit, story, port }, system) {
 
   // the end: stop what is left, then save the result
   const force = stop === 'over-memory' && !measuredOut
+  attemptOr(() => watch?.stop(), null) // first: its docker child is in the runner's group
   const stopped = await stopMembers(me, { standingServices: settings.standingServices, force }, system)
   if (exit === null) await Promise.race([check.ended, system.sleep(POLL_MS)])
   if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {}) // else this process's end frees it
+  const tempLeft = removeTemp(temp.path)
   const left = stopped.left === null ? null : stopped.left.map(({ pid, bootId, start, group, uid, name }) => ({ pid, bootId, start, group, uid, name: String(name ?? '') }))
   const end = snapshot(system, top)
   const same = end !== null && end.commit === commit && end.tree === record.tree && end.clean
   const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same })
   const stoppedWhy = measuredOut ? 'memory could not be measured' : (stopped.why ?? (['still running', 'standing service', 'cannot read', 'cannot check ports', 'refused', 'leader gone'].includes(stopped.is) ? stopped.is : null))
   // a git failure is named, never git's own output
-  const reason = end === null ? [stoppedWhy, 'a git command failed at the end'].filter(Boolean).join('; ') : stoppedWhy
+  const reason = [stoppedWhy, end === null ? 'a git command failed at the end' : null, tempLeft].filter(Boolean).join('; ') || null
   return finish({
     state: result,
     why: lostLease ?? reason,
@@ -773,11 +938,11 @@ async function runner({ run: runId, commit, story, port }, system) {
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
   const allowed = {
-    start: ['--story', '--port'],
+    start: ['--story', '--port', '--needs', '--quiet', '--changes'],
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
-    _runner: ['--run', '--commit', '--story', '--port'],
+    _runner: ['--run', '--commit', '--story', '--port', '--needs', '--quiet', '--changes'],
   }[command]
   if (!Array.isArray(allowed)) return null
   const good = {
@@ -785,6 +950,7 @@ function parse([command, ...args]) {
     '--port': (value) => PORT.test(value) && Number(value) <= 65535,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
+    ...Object.fromEntries(KINDS.map((kind) => [`--${kind}`, (value) => value !== ''])),
   }
   const options = { command }
   for (let i = 0; i < args.length; i += 2) {
@@ -795,6 +961,13 @@ function parse([command, ...args]) {
     options[key] = name === '--port' ? Number(value) : value
   }
   if (command === '_runner' && (!options.run || !options.commit)) return null
+  // the names, checked as broker.mjs run checks them; a bad one is bad arguments
+  try {
+    options.names = NAMES.parseNames(Object.fromEntries(KINDS.map((kind) => [kind, options[kind]])))
+  } catch {
+    return null
+  }
+  for (const kind of KINDS) delete options[kind]
   return options
 }
 
@@ -809,6 +982,7 @@ function describe(run, word, overridden, extra = []) {
     lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
     if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
   }
+  if (word === 'queued' && run.queued !== null) lines.push(waitsFor(run.queued))
   lines.push(`log: ${join(run.path, 'log')}`, ...extra)
   return lines
 }
@@ -893,14 +1067,22 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   const command = readCommand(system, top, head.commit)
   if (command === null) refuse('commands.verifyPr is missing in HEAD')
   fill(command, asked)
+  const env = system.env()
+  const listed = optionsOf(asked.names)
+  if (env.SAEN_BROKER === 'off' && listed.length > 0) err(`off (SAEN_BROKER=off), no lease; not held: ${listed.join(', ')}`)
+  if (env.SAEN_BROKER !== 'off' && env.SAEN_LEASE !== undefined && listed.length > 0 && attemptOr(() => grantOf(env.SAEN_LEASE, system), null) !== null) {
+    const missing = await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // nothing is written when it refuses
+    if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
+  }
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
   if (asked.story !== undefined) args.push('--story', asked.story)
   if (asked.port !== undefined) args.push('--port', String(asked.port))
+  for (const kind of KINDS) if (asked.names[kind]?.length > 0) args.push(`--${kind}`, asked.names[kind].join(','))
   const pid = system.startRunner(args, top)
   if (pid === undefined) throw new Error('the runner could not be started')
-  const outerLease = system.env().SAEN_BROKER === 'off' ? undefined : system.env().SAEN_LEASE
+  const outerLease = env.SAEN_BROKER === 'off' ? undefined : env.SAEN_LEASE
 
   const end = system.now() + ANSWER_WAIT_MS
   for (;;) {
@@ -912,7 +1094,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     const record = run.record !== 'missing' && run.record !== 'bad'
     if (record && run.started === 'missing' && run.queued !== null) {
       if (outerLease !== undefined) err(ignoredLease)
-      out(`queued: ${runId} waits for the broker (queue ${run.queued.queue})`)
+      out(`queued: ${runId} ${waitsFor(run.queued)}`)
       out(`memory limit: ${(run.record.memoryLimit / system.gib).toFixed(2)} GB${run.record.lowered ? ' (memory limit lowered)' : ''}`)
       return 0
     }

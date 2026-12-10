@@ -23,6 +23,7 @@
 //   gitFailAfterStart       true: once `started` is saved, every git status fails
 //   fastStart               true: start's 30-second wait passes ten times as fast
 //   allowKill               true: SIGKILL may be sent (only over the memory limit)
+//   inMemory                a list of paths: inMemory (tmpfs or ramfs) is true for these and false for any other
 //   cpus, loadavg, memory   the broker's view of the computer: its CPUs, the load averages ([1, 5, 15] minutes) and
 //                           { totalGb, availableGb }, so what a lease can be granted does not follow the machine's load
 // THE SIGNAL GUARD: the script's `signal` reaches a process only when its command line holds the token, it is
@@ -96,6 +97,7 @@ const system = {
   ...(config.fastStart && args[0] === 'start' && { now: () => performance.now() * 10 }),
   ...(config.cpus && { cpus: () => config.cpus }),
   ...(config.loadavg && { loadavg: () => config.loadavg }),
+  ...(config.inMemory && { inMemory: (path) => config.inMemory.includes(path) }),
   ...(config.memory && { memory: () => ({ total: config.memory.totalGb * 1024 ** 3, available: config.memory.availableGb * 1024 ** 3 }) }),
   readFile: (path) => {
     if (/\/smaps_rollup$/.test(path)) {

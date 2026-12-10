@@ -78,16 +78,21 @@ const name = (p) => relative(REPO, p)
 
 const W = {
   W2: 'One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts with that batch and works against the integration branch\'s latest commit; once the story it follows has merged, it re-vendors once from that tip, reaches READY, and is merged after it. The two may share no file. The collision check accepts the marker only in that case.',
-  W3: '- Run only the checks for the files you touched: `commands.verifyChanged` when the repo sets it, else the story\'s own tests; and in both cases every test that `node .saen/affected-tests.mjs --base <integration branch>` lists (the tests of every file that imports, runs or copies a file you changed); then `commands.verifyCommit`. Record its output and the run of the tests it lists under the Done When item for the story\'s own tests. Never the full chain: it runs once per release (§ 4).',
+  // Changed by kit 1.8.1 R11 and R20 (the check order): builders run their own tests once and record their times.
+  W3: '- Record under the Done When item for the story\'s own tests the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a file you changed), so the end run knows what to run. Record there too your build start and end times (UTC, from `date -u`) and the result of your one run of your own test files.',
   W4: '- A builder\'s or fixer\'s commit carries no AI trailer (`Co-Authored-By:` or a session link): `docs/process/RULES.md`, commit rule 1.',
-  W5: '1. every ticked Done When item has its evidence, each new test with its failing and passing runs, and the output of `node .saen/affected-tests.mjs --base <integration branch>` with the run of the tests it lists;',
+  // Changed by kit 1.8.1 R11 and R20 (the check order): the builder's one run and its times are READY evidence; the coordinator asks for no run.
+  W5: '1. every ticked Done When item has its evidence, each new test named and committed with the result of the builder\'s one run, the builder\'s build start and end times, and the output of `node .saen/affected-tests.mjs --base <integration branch>`; the coordinator asks for no run (the fail-before and full runs come at the end);',
   W6: 'A story that follows the tip (§ 1 rule 6) is merged after the story it follows, once it has re-vendored from the tip that merge made.',
   W7: 'The agent lock refuses moving an integration branch to another commit (`git branch -f`, `git update-ref`, `git checkout -B`, `git switch -C`, or a fetch or push into it), the coordinator\'s own commands too. A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.',
-  W8: 'The next batch does not wait for that run: it branches once parts 1 and 2 pass (step 8). A red run stops new merges: its fix lands before any story of the next batch merges.',
-  W10: 'A full check (`commands.verifyPr`, `full-check.mjs`, the local gate\'s `verify`, or CI on a pushed branch) never holds the coordinator. Before it starts one, it writes in the handoff\'s "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that caused it, and only what the fix changes is redone: the final-gate fixes get the one fix-diff review (§ 3), and a later story merges the fix when it touches the same files. A red batch-gate run stops new merges until its fix has merged (step 5). Nothing else is redone.',
+  // Changed by kit 1.8.1 R11 (the check order): one light check per batch merge.
+  W8: 'The next batch branches once parts 1 and 2 pass.',
+  // Changed by kit 1.8.1 R11 (the check order): no fix-diff review, no batch-gate run.
+  W10: 'A full check (`commands.verifyPr`, `full-check.mjs`, the local gate\'s `verify`, or CI on a pushed branch) never holds the coordinator. Before it starts one, it writes in the handoff\'s "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch, with no re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.',
   W11: 'The fixer also runs every test that `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix\'s evidence holds that list and its result.',
   W13: 'An older version rejects `false` and skips the whole settings file that holds it, the agent lock\'s entry with it: run `claude --version` before adding it.',
-  W14: '- [ ] The story\'s own tests pass, each new test shown failing on the code before the change and passing after (both runs recorded beneath its item), and so do the tests `node .saen/affected-tests.mjs --base <integration branch>` lists (its output recorded beneath this item); only the checks for the files the story touched run (`commands.verifyChanged` when the repo sets it), never the full chain',
+  // Changed by kit 1.8.1 R20 (the check order): builders run their own new or changed test files once.
+  W14: '- [ ] Each Done When item has a test, written and committed by the builder, who runs its own new or changed test files once (never the suite, never zero) and a compile check of the changed files; the new test files, the result of that run, the build start and end times and the output of `node .saen/affected-tests.mjs --base <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`, "Check order")',
   W15: '**Depends on**: none | STORY-XX.M (earlier batches only) | STORY-XX.M (follows the tip): a story of the same batch that shares no file with this one (`docs/WORKFLOW.md` § 1 rule 6)',
   W16: 'dependencies point only to earlier batches, except a `(follows the tip)` dependency on a story of the same batch that shares no path with it;',
   W17: 'XX.2; XX.3 (follows the tip)',
@@ -116,9 +121,9 @@ const PLACED = [
   { id: 'W6', file: BUILD, start: /goes back to the worker with the conflict attached\.$/, end: NEXT },
   { id: 'W7', file: BUILD, start: /goes back to the worker with the conflict attached\.$/, end: NEXT },
   // part 3 of the batch gate
-  { id: 'W8', file: BUILD, start: /^3\. When the batch changed one of the five files/, end: /^4\. / },
+  { id: 'W8', file: BUILD, start: /^3\. Never the full suite at a batch merge/, end: /^4\. / },
   { id: 'W10', file: BUILD, start: /^### While a check runs \(step 8\)$/, end: NEXT },
-  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- After the final-gate fixes/ },
+  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- The fix pass re-runs only/ },
   { id: 'W13', file: RULES, start: /^1\. \*\*No AI authorship in commits\*\*/, end: /^2\. / },
   { id: 'W14', file: STORY_TEMPLATE, start: /^\*\*Must pass \(all stories\):\*\*$/, end: /^\*\*Story-specific\*\*/ },
   { id: 'W15', file: STORY_TEMPLATE, start: /^\*\*Batch\*\*:/, end: /^\*\*Model\*\*:/ },
@@ -181,7 +186,7 @@ function orderProblems(texts) {
   const merge = joined(section(texts.get(BUILD), /^### Merge \(step 4\)$/, NEXT))
   if (!merge.includes(`the conflict attached. ${W.W6} ${W.W7}`)) problems.push('WORKFLOW.md: W6 and W7 do not follow the conflict paragraph, in that order')
   const part3 = joined(section(texts.get(BUILD), /^### Batch gate \(step 5\)$/, NEXT))
-  if (!part3.includes(`it does not trigger the full chain. ${W.W8}`)) problems.push('WORKFLOW.md: W8 does not follow "it does not trigger the full chain."')
+  if (!part3.includes(`"Check order"). ${W.W8}`)) problems.push('WORKFLOW.md: W8 does not follow the batch merge\'s "Check order" sentence')
   const rule1 = joined(section(texts.get(RULES), /^## Commit rules$/, /^2\. /)).trim()
   if (!rule1.endsWith(`2026-12-04. ${W.W13}`)) problems.push('RULES.md: W13 does not follow "as Claude Code\'s settings reference said on 2026-12-04."')
   const sync = joined(section(texts.get(SYNC_IT), /^- \*\*Running now\.\*\*/, /^- \*\*/))
@@ -348,7 +353,7 @@ describe('each placement check fails on a broken copy (DW-5)', () => {
   })
 
   it('a text one character off', () => {
-    const broken = read(BUILD).replace('Never the full chain: it runs', 'Never the full chain, it runs')
+    const broken = read(BUILD).replace('so the end run knows what to run.', 'so the end run knows what to run;')
     expect(broken).not.toBe(read(BUILD))
     expect(placedProblems(corpus({ [BUILD]: broken })).some((p) => p.startsWith('W3:'))).toBe(true)
   })

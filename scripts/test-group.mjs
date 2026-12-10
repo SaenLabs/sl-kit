@@ -11,8 +11,16 @@
 // selects and fails unless every test file runs in exactly one group, and unless the test matrix of ci.yml and of
 // release.yml lists exactly these groups.
 //
-// Exit codes: vitest's own; 1 when vitest could not start or was stopped by a signal; 2 for a missing or unknown
-// group, or vitest not installed.
+// A named group that lists a file that is not on disk stops before vitest starts: `test-group: <group> lists <file>,
+// which does not exist` for each such file, exit 1 (vitest would run the files that are there and exit 0, so a typo
+// or a deleted file would drop its tests from the group without a word). A run of `rest` that selects no file ends
+// with vitest's own "No test files found", exit 1; the script adds nothing to that.
+//
+// Exit codes: vitest's own; 1 when a named group lists a file that does not exist, or vitest could not start or was
+// stopped by a signal; 2 for a missing or unknown group, or vitest not installed.
+//
+// Importing this file runs nothing. It exports main and SYSTEM too (the root, the groups, vitest's path, the output
+// and the spawn), for tests/workflows.test.mjs, which runs main on a throwaway root.
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -31,6 +39,16 @@ export const GROUPS = {
 // The group that runs every test file the named groups do not list.
 export const CATCH_ALL = 'rest';
 
+// Everything main asks of the system. A test passes its own.
+export const SYSTEM = Object.freeze({
+  root: repoRoot,
+  groups: GROUPS,
+  vitest: join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'),
+  out: (text) => process.stdout.write(text),
+  err: (text) => process.stderr.write(text),
+  spawn: (command, args, options) => spawnSync(command, args, options),
+});
+
 export function groupNames(groups = GROUPS) {
   return [...Object.keys(groups), CATCH_ALL];
 }
@@ -41,28 +59,35 @@ export function vitestArgs(name, groups = GROUPS) {
   return Object.hasOwn(groups, name) ? [...groups[name]] : undefined;
 }
 
-function main(argv) {
+// The files a named group lists that are not on disk under `root`, in the group's order; none for `rest`.
+export function missingFiles(name, groups = GROUPS, root = repoRoot) {
+  return Object.hasOwn(groups, name) ? groups[name].filter((file) => !existsSync(join(root, file))) : [];
+}
+
+export function main(argv, system = SYSTEM) {
   if (argv.length === 1 && argv[0] === '--list') {
-    process.stdout.write(`${groupNames().join('\n')}\n`);
+    system.out(`${groupNames(system.groups).join('\n')}\n`);
     return 0;
   }
-  const args = argv.length === 1 ? vitestArgs(argv[0]) : undefined;
+  const args = argv.length === 1 ? vitestArgs(argv[0], system.groups) : undefined;
   if (!args) {
-    process.stderr.write(`usage: node scripts/test-group.mjs <group> | --list\ngroups: ${groupNames().join(', ')}\n`);
+    system.err(`usage: node scripts/test-group.mjs <group> | --list\ngroups: ${groupNames(system.groups).join(', ')}\n`);
     return 2;
   }
-  const vitest = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
-  if (!existsSync(vitest)) {
-    process.stderr.write('test-group: vitest is not installed; run npm ci first\n');
+  const missing = missingFiles(argv[0], system.groups, system.root);
+  for (const file of missing) system.err(`test-group: ${argv[0]} lists ${file}, which does not exist\n`);
+  if (missing.length > 0) return 1;
+  if (!existsSync(system.vitest)) {
+    system.err('test-group: vitest is not installed; run npm ci first\n');
     return 2;
   }
-  const r = spawnSync(process.execPath, [vitest, 'run', ...args], { cwd: repoRoot, stdio: 'inherit' });
+  const r = system.spawn(process.execPath, [system.vitest, 'run', ...args], { cwd: system.root, stdio: 'inherit' });
   if (r.error) {
-    process.stderr.write(`test-group: vitest could not start: ${r.error.message}\n`);
+    system.err(`test-group: vitest could not start: ${r.error.message}\n`);
     return 1;
   }
   if (r.status === null) {
-    process.stderr.write(`test-group: vitest was stopped by ${r.signal}\n`);
+    system.err(`test-group: vitest was stopped by ${r.signal}\n`);
     return 1;
   }
   return r.status;
