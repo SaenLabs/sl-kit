@@ -17,6 +17,9 @@
 //   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
 //   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
 //   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
+//   node .saen/full-check.mjs cut    [--run ID]    prints each line the run's cut list holds, escaped, then
+//       `cut: <m> files on <commit 12>`; exit 0 with none, 1 with any, or when the run has no result, its cut file was
+//       bad or it is another worktree's run (one line)
 // Without --run, a command uses this worktree's latest run: the newest one that saved `started` or `queued`.
 //
 // Exit codes (wait and status): 0 passed, for the commit HEAD is on now, with a clean work tree; 1 any other
@@ -29,17 +32,24 @@
 // detached, the work tree is not clean, or commands.verifyPr is missing; it then writes nothing.
 //
 // THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
-// failed, incomplete, changed, passed. Only the check's exit code says whether it passed: never its output.
+// failed, cut, incomplete, changed, passed. Only the check's exit code says whether it passed: never its output.
 //   refused      nothing ran: another run could still be going, the total memory limit would be too high, the
 //                memory could not be read, or the work tree changed before the command started
 //   cancelled    `stop`, or another SIGTERM, reached the runner
-//   timed-out    fullCheck.timeoutMinutes was reached
+//   timed-out    the time limit was reached: fullCheck.timeoutMinutes times the scale (full-check-time.mjs)
 //   over-memory  the memory limit was reached, or the memory could not be measured 5 times in a row
 //   failed       the command exited with another code than 0, was ended by a signal, or could not start
-//   incomplete   something was left running in its group, a git command failed at the end, or the runner is
-//                gone with no result
+//   cut          the command exited 0 and wrote lines to its cut file (SAEN_CUT_FILE): files or groups a time
+//                limit cut. wait and status name them: `cut: <m> files (node .saen/full-check.mjs cut --run <id>)`
+//   incomplete   something was left running in its group, a git command failed at the end, the cut file is bad
+//                (full-check-time.mjs readCut), or the runner is gone with no result
 //   changed      the command exited 0, but HEAD, the tree or the clean state is not as it was at the start
-// The runner saves each result once (saveOnce), so a result is never replaced.
+// The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
+// the result as `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
+//
+// THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
+// saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
+// The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_CUT_FILE (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
 //
 // CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file
 // in `git ls-files -v` has the tag H (so none is assume-unchanged or skip-worktree, as a sparse checkout is), and
@@ -108,6 +118,7 @@ import { fileURLToPath } from 'node:url'
 import { progressFile } from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import { acquire, grantOf, release, reserveOf, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
+import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 
@@ -117,7 +128,7 @@ const STORY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const PORT = /^[1-9][0-9]{0,4}$/
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'incomplete', 'changed', 'passed']
+const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'cut', 'incomplete', 'changed', 'passed']
 const GIB = 2 ** 30
 const ANSWER_WAIT_MS = 30_000
 const STOP_WAIT_MS = 30_000
@@ -130,7 +141,7 @@ const MAX_LINES = 12
 const MAX_NAMED = 5
 const USAGE = [
   'usage: node .saen/full-check.mjs start [--story S] [--port P] [--needs N] [--quiet N] [--changes N]',
-  '       node .saen/full-check.mjs wait|status|stop [--run ID]',
+  '       node .saen/full-check.mjs wait|status|stop|cut [--run ID]',
 ].join('\n')
 const KINDS = ['needs', 'quiet', 'changes']
 const MEMORY_FS = [0x01021994, 0x858458f6] // statfs types: tmpfs, ramfs
@@ -147,6 +158,8 @@ const SCRIPT = fileURLToPath(import.meta.url)
 export const SYSTEM = Object.freeze({
   ...BROKER_SYSTEM,
   minuteMs: 60_000, // the unit of fullCheck.timeoutMinutes
+  /** A test's { timeScale, maxScale } in place of HEAD's fullCheck values (full-check-time.mjs); null: HEAD's. */
+  fullCheckTime: null,
   gib: GIB, // the unit of fullCheck.memoryMaxGb
   wall: () => Date.now(),
   /** A file's or folder's last change, in ms, without following a link; null when it cannot be read. */
@@ -457,7 +470,8 @@ const isResult = (value, runId) =>
   value?.id === runId &&
   RESULTS.includes(value.state) &&
   (value.left === null || (Array.isArray(value.left) && value.left.every(isIdentity))) &&
-  Number.isFinite(value.seconds ?? 0)
+  Number.isFinite(value.seconds ?? 0) &&
+  (value.cut === undefined || value.cut === null || (Array.isArray(value.cut) && value.cut.every(isText)))
 
 /** The run's files: { id, folder, path, record, started, result }, each 'missing', 'bad' or the value. */
 function readRun(state, repoId, runId) {
@@ -583,13 +597,14 @@ export function checksGoing(system = SYSTEM) {
 /**
  * The result, from what happened. The first that fits, in the order at the top of this file.
  * `facts`: { refused, stop: 'cancelled'|'timed-out'|'over-memory'|null, exit: { code, signal, error } or null,
- * left: identities or null, gitFailed, same }.
+ * left: identities or null, gitFailed, same, cut: the cut file's lines, or null when it was bad }.
  */
-export function decide({ refused, stop, exit, left, gitFailed, same }) {
+export function decide({ refused, stop, exit, left, gitFailed, same, cut = [] }) {
   if (refused) return 'refused'
   if (stop === 'cancelled' || stop === 'timed-out' || stop === 'over-memory') return stop
   if (exit === null || exit.error || exit.signal !== null || exit.code !== 0) return 'failed'
-  if (left === null || left.length > 0 || gitFailed) return 'incomplete'
+  if (Array.isArray(cut) && cut.length > 0) return 'cut'
+  if (cut === null || left === null || left.length > 0 || gitFailed) return 'incomplete'
   return same === true ? 'passed' : 'changed'
 }
 
@@ -731,6 +746,21 @@ function removeTemp(path) {
   }
 }
 
+/** THE TIME LIMIT, read once with the lease granted: { scale, limitMinutes, load, grantCpus[, scaleWhy] }. */
+function timeOf(settings, lease, system) {
+  const own = lease !== null && !lease.within
+  const load = attemptOr(() => system.loadavg()[0], null)
+  const asked = own ? (lease.cpu?.max ?? null) : null
+  const time = timeSettingsOf(settings.fullCheck, system.fullCheckTime)
+  const cpus = attemptOr(() => system.cpus(), null)
+  const granted = own ? lease.cpu?.grant : null
+  const { scale, why } = scaleOf({ ...time, load, cpus, maxLoad: settings.workers?.maxLoad, asked, granted })
+  const limitMinutes = limitOf(settings.fullCheck.timeoutMinutes, scale)
+  const grantCpus = lease?.cpu?.grant ?? null
+  const read = { scale, limitMinutes, load: Number.isFinite(load) ? load : null, grantCpus }
+  return why === null ? read : { ...read, scaleWhy: why }
+}
+
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
 async function runner({ run: runId, commit, story, port, names }, system) {
   const me = identity(system.pid, system)
@@ -848,7 +878,9 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   const held = optionsOf(names).length > 0 ? { names } : {}
   const temp = diskTemp(state, runId, system.env(), system)
   const tmp = temp.path !== undefined ? { tmp: temp.path } : temp.kept !== undefined ? { tmpKept: temp.kept } : {}
-  if (!save('started', { at: system.wall(), lease: lease === null || lease.within ? null : lease.id, ...inside, ...held, ...tmp })) {
+  const time = timeOf(settings, lease, system)
+  const leaseId = lease === null || lease.within ? null : lease.id
+  if (!save('started', { at: system.wall(), lease: leaseId, ...inside, ...held, ...tmp, ...time })) {
     removeTemp(temp.path)
     return 1
   }
@@ -863,10 +895,16 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   let exit = null
   let check
   let log
+  const cutFile = join(state.path, folder, 'cut.txt')
+  const deadline = at + time.limitMinutes * system.minuteMs
   try {
     log = openSync(join(state.path, folder, 'log'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    makeCut(cutFile)
     const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
-    check = system.startCheck(command, top, log, { ...system.env(), ...leaseEnv, ...tempEnv })
+    const wallDeadline = system.wall() + (deadline - system.now())
+    const given = { ...system.env(), ...leaseEnv, ...tempEnv }
+    const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
+    check = system.startCheck(command, top, log, env)
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -876,7 +914,6 @@ async function runner({ run: runId, commit, story, port, names }, system) {
     exit = value
     wake()
   })
-  const deadline = at + settings.fullCheck.timeoutMinutes * system.minuteMs
   const page = system.platform === 'linux' ? pageSize(system) : 0
   let failures = 0
   let measuredOut = false
@@ -916,13 +953,16 @@ async function runner({ run: runId, commit, story, port, names }, system) {
   if (exit === null) await Promise.race([check.ended, system.sleep(POLL_MS)])
   if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {}) // else this process's end frees it
   const tempLeft = removeTemp(temp.path)
+  const cutRead = readCut(cutFile, state.uid) // after the group is stopped: nothing writes it any more
   const left = stopped.left === null ? null : stopped.left.map(({ pid, bootId, start, group, uid, name }) => ({ pid, bootId, start, group, uid, name: String(name ?? '') }))
   const end = snapshot(system, top)
   const same = end !== null && end.commit === commit && end.tree === record.tree && end.clean
-  const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same })
+  const cut = cutRead.lines ?? null
+  const result = decide({ refused: false, stop, exit, left, gitFailed: end === null, same, cut })
   const stoppedWhy = measuredOut ? 'memory could not be measured' : (stopped.why ?? (['still running', 'standing service', 'cannot read', 'cannot check ports', 'refused', 'leader gone'].includes(stopped.is) ? stopped.is : null))
   // a git failure is named, never git's own output
-  const reason = [stoppedWhy, end === null ? 'a git command failed at the end' : null, tempLeft].filter(Boolean).join('; ') || null
+  const gitWhy = end === null ? 'a git command failed at the end' : null
+  const reason = [stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
   return finish({
     state: result,
     why: lostLease ?? reason,
@@ -930,6 +970,7 @@ async function runner({ run: runId, commit, story, port, names }, system) {
     signal: exit?.signal ?? null,
     seconds: (system.now() - at) / 1000,
     left,
+    cut,
   })
 }
 
@@ -942,6 +983,7 @@ function parse([command, ...args]) {
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
+    cut: ['--run'],
     _runner: ['--run', '--commit', '--story', '--port', '--needs', '--quiet', '--changes'],
   }[command]
   if (!Array.isArray(allowed)) return null
@@ -981,6 +1023,8 @@ function describe(run, word, overridden, extra = []) {
     const code = result.signal ? `signal ${result.signal}` : result.exitCode === null ? 'none' : String(result.exitCode)
     lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
     if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
+    const cutLine = `cut: ${result.cut?.length} files (node .saen/full-check.mjs cut --run ${run.id})`
+    if (result.cut?.length > 0) lines.push(cutLine)
   }
   if (word === 'queued' && run.queued !== null) lines.push(waitsFor(run.queued))
   lines.push(`log: ${join(run.path, 'log')}`, ...extra)
@@ -1171,6 +1215,31 @@ async function stopRun(asked, { top, state, repoId, out, err, system }) {
   return !going(word) && left !== null && left.length === 0 ? 0 : 1
 }
 
+/** `cut`: the run's cut list from its saved result (see the top of this file). */
+function cutList(asked, { top, state, repoId, out, err, system }) {
+  const run = chooseRun(state, system, repoId, top, asked.run)
+  if (run === null) {
+    err('there is no run to use')
+    return 3
+  }
+  const record = run.record !== 'bad' && run.record !== 'missing' ? run.record : null
+  const result = run.result !== 'bad' && run.result !== 'missing' ? run.result : null
+  const why =
+    record === null ? 'the run has no record that can be read' :
+    record.top !== top ? "the run is another worktree's: run cut in that worktree" :
+    result === null ? `the run has no result (${stateOf(run, system)})` :
+    result.cut === null ? `the run's cut file was bad: ${String(result.why ?? 'unknown').slice(0, 300)}` :
+    null // prettier-ignore
+  if (why !== null) {
+    err(why)
+    return 1
+  }
+  const lines = result.cut ?? [] // a run from before kit 1.8.2 has no cut list
+  for (const line of lines) out(line)
+  out(`cut: ${lines.length} files on ${record.commit.slice(0, 12)}`)
+  return lines.length === 0 ? 0 : 1
+}
+
 /** Returns the exit code. A test passes its own system; the command line cannot. */
 export async function main(args, system = SYSTEM) {
   const out = (text) => system.out(`${safeText(text)}\n`)
@@ -1202,6 +1271,7 @@ export async function main(args, system = SYSTEM) {
     const context = { top, state, repoId: sha256(repo.path), out, err, system }
     if (asked.command === 'start') return await start(asked, context)
     if (asked.command === 'stop') return await stopRun(asked, context)
+    if (asked.command === 'cut') return cutList(asked, context)
     return await waitOrStatus(asked, context)
   } catch (error) {
     if (error instanceof Refusal) {
