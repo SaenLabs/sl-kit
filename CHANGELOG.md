@@ -6,7 +6,8 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.8.2
 
-Draft: not released yet.
+Released 2026-12-10. Tarball `saenlabs-kit-1.8.2.tgz`, sha256
+`706ef906040961ead8becc2048359c679781abd7e58f5cf4f751e31943f144b7`.
 
 Enforced checks and real measurement. The check order of 1.8.1 was text; now each step leaves a record that a script
 reads, the full run's time limit follows the machine, and every epic can print its real time and tokens by stage. New
@@ -22,7 +23,10 @@ What is new:
   `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic`. A line holds the commit,
   whether the work tree was clean, the exit code and each named file with its hash, never the arguments. `node
   .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints them (`docs/reference.md`, "Check records and
-  the gates").
+  the gates"). The store is a chain: each line carries `prev`, the sha256 of the line before it, and appends take a
+  lock file. A line added or changed by hand breaks the chain, and every check that reads the store then prints its
+  "cannot be read" line instead of passing. `full-check.mjs` adds a sixth kind, `full-run`, after each run; it is
+  never written through `--record`.
 - READY: with `checks.ready` on, `node .saen/story-ready.mjs --story <file> --base <ref>` also refuses a story with no
   passing, clean `own-tests` record that covers its tip and holds each new or changed test file (`checks.testFiles` adds
   patterns), a story whose header names a live service (`**Live service**: <name>`, new in the story template) with no
@@ -60,14 +64,30 @@ What is new:
   (`docs/workflow/build.md`, steps 3 to 5; `docs/workflow/finish-and-release.md`, "Final gate"); a builder never changes
   a contract value, a fixed name, a check's input, a test's expected value or a Done When line to make a check pass; the
   settings table has a row for each new setting; a test now keeps outside stacks and product files out of `core`.
+- Review fixes before the release. Gates: the command guard and `check-gate.mjs` read `checks.*` from the default
+  branch's committed settings, so a branch cannot turn a gate off (`story-ready.mjs` and `release-report.mjs check`
+  still read HEAD's, listed for 1.8.3). The batch rule counts every first-parent commit of the integration branch that
+  changes a path outside the epic folder, whatever the merge style. The PR rule reads `gh pr new` and every head form
+  gh accepts (`-H<b>`, `--head=<b>`; the last one wins), refuses a head it cannot read (a variable, a substitution),
+  needs the last batch's `light-check` record, trusts only a `full-run` record of the epic (`node .saen/full-check.mjs
+  start --epic <folder>`; result `pass`, or `cut` with each cut file cleared by a later clean `cut-rerun` at the same
+  commit with the same sha256; `changed`, `incomplete` and `fail` never pass), and counts a `fail-before` run only with
+  an exit from 1 to 125 and no signal. With any `checks.*` on, a missing `check-gate.mjs` that the kit lock lists is
+  refused. The records folder is guarded as the session logs are: globs, links, `cp`, `mv`, `tar -C` and a working
+  folder inside it. READY: `--base` must be the epic's integration branch or its merge base with the story; a story
+  file with two `## Done When` sections is refused; a story with no live service whose diff adds a network call is
+  named. Sessions: a lead waiting on builders is not idle (its subagents' transcripts and the worktrees its open
+  run-ledger entries name count), and the idle limit is the session's own repo's. Usage counts a resumed agent once.
 
 Adopting:
 
 1. Run the sync. Where the repo takes the `guard` layer, `checks.ready`, `checks.batch` and `checks.pr` are on by
    default: READY needs an `own-tests` record, a new story branch needs the previous batch's `light-check` record and
-   the epic PR needs a `fail-before` record and a full run. Set one to `false` in `.saen/process.json` to keep the 1.8.1
-   behaviour for it; a repo without the `guard` layer has all three off until it sets them. Builders and the merger run
-   their one check as `broker.mjs run --record ...` (`docs/workflow/build.md`).
+   the epic PR needs a `fail-before` record, the last batch's `light-check` record and a full run of the epic
+   (`node .saen/full-check.mjs start --epic <folder>`, or started on the integration branch). Set one to `false` in
+   `.saen/process.json` to keep the 1.8.1 behaviour for it; a repo without the `guard` layer has all three off until
+   it sets them. Builders and the merger run their one check as `broker.mjs run --record ...`
+   (`docs/workflow/build.md`).
 2. Add the token hook's two entries, `SubagentStop` and `SessionEnd`, to the repo's committed `.claude/settings.json`
    (`docs/reference.md`, "Usage and the token hook"; `node .saen/watchman.mjs hooks --print` prints them), and put one
    `Stage: <stage>` line in every agent prompt the lead writes, so `usage.mjs` has figures to print.
@@ -79,6 +99,10 @@ Adopting:
    The kit ships the signals and the rule; the repo's script applies it.
 5. A repo that took the exemption list keeps it: the first read on each computer records it, and later additions go
    through `saenlabs-kit exempt <folder>`.
+6. A record store left by a pre-release 1.8.2 run has lines without `prev` and reads as a broken chain: delete
+   `<state folder>/check-records/<repo id>.jsonl` (and its `.1`), do not edit it. No released kit wrote records before.
+7. A repo that takes a layer this package does not ship syncs through the CLI that vendors the kit for it; that CLI
+   now records `approvalsExempt` at the first sync, as `saenlabs-kit sync` does, so nobody writes the list by hand.
 
 
 ## 1.8.1

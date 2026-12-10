@@ -1,10 +1,14 @@
 # sl-kit
 
-A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents inside a plan the owner approved.
+A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
+inside a plan the owner approved, and records that show each check ran. This README describes kit 1.8.2.
 
-[![The sl-kit flow page: swimlanes for the owner, the lead, agents and checks, from idea to release](docs/images/flow.png)](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW)
+[![The sl-kit flow page: swimlanes for the owner, the lead, agents and checks, from idea to release][flow-image]][flow]
 
-[Open the interactive flow](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW)
+[Open the interactive flow][flow]
+
+[flow]: https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW
+[flow-image]: docs/images/flow.png
 
 ## How an epic runs
 
@@ -18,13 +22,15 @@ flowchart TB
     end
     subgraph BUILD["2. Build, batch by batch"]
         direction LR
-        F["Builders,<br/>one per story"] --> G["READY check"] --> H["Batch merge,<br/>fast checks"]
+        F["Builders, one per story,<br/>own tests: own-tests record"] --> G["READY check"]
+        G --> H["Batch merge, one light check:<br/>light-check record"]
         G -->|"not ready"| F
         H -->|"next batch"| F
     end
     subgraph FINISH["3. Finish and ship"]
         direction LR
-        I["Final-commit<br/>checks, once"] --> J["Final review<br/>find, then disprove"] --> L["Fixes"] --> M["One pull<br/>request"] --> N{{"Owner merges"}} --> O(["Release"])
+        I["Fail-before run and<br/>one full run, once"] --> J["Final review<br/>find, then disprove"]
+        J --> L["Fixes"] --> M["One pull<br/>request"] --> N{{"Owner merges"}} --> O(["Release"])
         I -.-> K["Security review<br/>sign-in, data, money,<br/>publishing only"] -.-> L
     end
     PLAN --> BUILD --> FINISH
@@ -37,28 +43,79 @@ flowchart TB
     class PLAN,BUILD,FINISH box
 ```
 
-Yellow steps are the owner's. The full chain of checks also runs once at each release. [The whole flow](docs/reference.md#the-flow-in-detail).
+Yellow steps are the owner's. [The whole flow](docs/reference.md#the-flow-in-detail).
 
-## How a batch runs
+## The three asks and the approvals gate
 
-```mermaid
-%%{init: {"theme": "default"}}%%
-flowchart LR
-    L["Lead"] --> W["One worktree<br/>per story"] --> B1["Builder 1"] & B2["Builder 2"] & B3["Builder 3"] --> R["READY check<br/>each story"] --> I["Integration branch<br/>merge, then<br/>fast checks"]
-    I -->|"next batch starts from the merged result"| L
-    classDef default fill:#f1f3f5,stroke:#5a6676,color:#000
-    classDef check fill:#e6f4ec,stroke:#16794a,color:#000
-    classDef lead fill:#e8edfb,stroke:#2747a8,color:#000
-    class R check
-    class L,I lead
-```
+Before any build the owner answers at most three times, never once per story: the plan (the brief, the stories and the
+batch plan together, shown as a page by `node .saen/plan-page.mjs <epic folder>`), the mockups when a story has screens,
+and "Ready to implement?". With no screens there is one question, "Approve the plan; ready to implement?". Each answer
+is recorded under `## Approvals` in the epic's `README.md`, and counts only when its words are found in a real message
+of the owner in the session log: `node .saen/approvals.mjs check <epic folder>` prints the verdict.
+
+With the `guard` layer, the command guard refuses a story branch or worktree, a code commit and a merge for an epic that
+is not approved, and `.saen/agent-start-guard.mjs` refuses a builder's start. The gate is on once the kit lock's
+`approvalsExempt` list (the epic folders tracked at the repo's first sync at 1.8.1 or later) is on the default branch,
+or from `approvals.since` when a repo sets it. `saenlabs-kit exempt <folder>` is the one way to add to that list. A
+refusal ends with `Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` ([the gate](docs/reference.md#the-approvals-gate)).
+
+## The check order and its records
+
+Each check runs once, at one place, and leaves a record that a script reads before the next step:
+
+| Step | Who | Record | Refused without it by | Setting |
+|---|---|---|---|---|
+| The story's new or changed tests, once | builder | `own-tests` | `story-ready.mjs`, at READY | `checks.ready` |
+| A call to a live service the story names | builder | `live-call` | `story-ready.mjs`, at READY | `checks.ready` |
+| One light check per batch merge | merger | `light-check` | the command guard, at the next story | `checks.batch` |
+| The epic's new tests on the base commit | lead | `fail-before` | the command guard, at `gh pr create` | `checks.pr` |
+| One full run on the final commit | lead | `full-run` | the same | `checks.pr` |
+| A re-run of a file the time limit cut | lead | `cut-rerun` | the same | `checks.pr` |
+
+- A record is written only by the broker, after the command ends:
+  `node .saen/broker.mjs run --record <kind> --story <id> -- <command>` for `own-tests` and `live-call`, `--epic
+  <folder>` for the others. `node .saen/full-check.mjs start --epic <folder>` writes the `full-run` record itself.
+  `node .saen/check-records.mjs list` prints them.
+- A record holds the commit, whether the work tree was clean, the exit code and each named file with its sha256. The
+  store is a chain (each line holds the hash of the line before it), so a line written by hand makes every check that
+  reads it fail. With any `checks.*` on, the command guard refuses a write into the store.
+- READY also refuses a story whose `DW-n` Done When text differs from the copy on the epic's integration branch.
+- Each `checks.*` is on by default only where the repo takes the `guard` layer; set it to `false` in
+  `.saen/process.json` to turn it off. A repo without the layer runs `node .saen/check-gate.mjs batch|pr --epic
+  <folder>` for the same lines.
+- With `fullCheck.timeScale` `"load"` (the default) the full run's time limit grows with the machine's load and the
+  lease grant, at most `fullCheck.maxScale` (3) and 720 minutes. A file or group the limit cut is listed in the cut
+  file, the run's result is `cut`, never `passed`, and `node .saen/full-check.mjs cut` prints the list.
+
+Records guard against mistakes, not against an agent that sets out to forge them: branch protection and the owner's
+merge stay the boundary ([check records and the gates](docs/reference.md#check-records-and-the-gates)).
+
+## Time and tokens per stage
+
+`node .saen/usage.mjs <epic folder>` prints real figures from the token hook's log: by stage (plan, build, batch check,
+final, review, fix, release, other, lead), by story, and the epic's check runs, with minutes, output tokens, new input,
+cache read and models. Add the hook's two entries (`node .saen/watchman.mjs hooks --print` prints them) to the
+committed `.claude/settings.json`, and put one `Stage: <stage>` line in each agent prompt
+([usage and the token hook](docs/reference.md#usage-and-the-token-hook)).
+
+## Idle sessions and repo drift
+
+- With `watchman.enabled` set to `true`, the watchman reports a main session that has work in flight and no change for
+  `watchman.sessionIdleMinutes` minutes (20 by default) as rule `session-idle`, for the owner. A lead waiting on its
+  builders is not idle while they work.
+- `saenlabs-kit check` reads the repo's own instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+  `.claude/CLAUDE.md`, `.github/copilot-instructions.md`) and prints a `drift:` problem line for each line that
+  contradicts a kit rule, and one when the committed `.claude/settings.json` does not turn AI attribution off with
+  `"attribution": false`. An owner who accepts a line lists `"<path>:<rule id>"` in `drift.allow`
+  ([idle sessions and repo drift](docs/reference.md#idle-sessions-handoffs-repo-drift-and-the-exemption-list)).
 
 ## How the resource broker shares a computer
 
 ```mermaid
 %%{init: {"theme": "default"}}%%
 flowchart LR
-    A["Run asks<br/>for a lease"] --> Q["Queue by class<br/>release, final,<br/>builder, nightly"] --> G["Lease granted<br/>CPUs and memory"] --> R["Run works"] --> F["Lease freed<br/>run ends or dies"]
+    A["Run asks<br/>for a lease"] --> Q["Queue by class<br/>release, final,<br/>builder, nightly"]
+    Q --> G["Lease granted<br/>CPUs and memory"] --> R["Run works"] --> F["Lease freed<br/>run ends or dies"]
     R -.->|"live give-back while a<br/>higher class waits"| Q
     classDef default fill:#f1f3f5,stroke:#5a6676,color:#000
     classDef wait fill:#fff3cd,stroke:#8a6d00,color:#000
@@ -68,42 +125,42 @@ flowchart LR
 ```
 
 A run that waits says why (`node .saen/broker.mjs status`). An idle `builder` or `nightly` run is stopped after 30
-minutes (rule 6); a `final` or `release` run is only reported. The other 1.8.0 additions, a stack pool, a broker table
-for the command guard, review tiers, a watchdog and an opt-in watchman, do nothing until a repo sets them: see the
-[reference](docs/reference.md#after-the-sync).
+minutes; a `final` or `release` run is only reported ([after the sync](docs/reference.md#after-the-sync)).
 
-Kit 1.8.1 adds the approvals gate: the owner is asked at most three times (the plan, the mockups when a story has
-screens, "Ready to implement?"), and with the `guard` layer and the hook entry for `agent-start-guard.mjs`, a story
-branch, a builder's start and a code commit are refused until each answer is recorded with words found in a real owner
-message of the session log ([the gate](docs/reference.md#the-approvals-gate)).
+## Install
 
-## Install in 3 steps
+You need Node 22.12 or later and a git repo. The package and the command are called `saenlabs-kit`. It is not on npm
+yet, so install it from the release tarball, `saenlabs-kit-1.8.2.tgz`, and check the tarball's sha256 against the one
+`CHANGELOG.md` gives under `## 1.8.2` before you run it.
 
-You need Node 22.12 or later and a git repo. The npm package and the command are called `saenlabs-kit`.
-
-1. Create `.saen/process.json` with your own commands in place of the examples ([each key explained](docs/reference.md#add-it-to-a-repo)):
+1. Create `.saen/process.json` with your own commands in place of the examples
+   ([each key explained](docs/reference.md#add-it-to-a-repo)):
 
    ```json
    {
      "schemaVersion": 1, "layers": ["core", "checkpoint", "skills"],
      "integrationBranch": "feature/epic-{NN}-{slug}", "worktreeRoot": "../my-repo-wt",
      "commands": { "verifyCommit": "npm run lint && npm test", "verifyPr": "npm ci && npm run build && npm test",
-       "lint": "npm run lint", "typecheck": "npm run typecheck", "secrets": "gitleaks git", "deps": "npm audit --audit-level=high" },
+       "lint": "npm run lint", "typecheck": "npm run typecheck", "secrets": "gitleaks git",
+       "deps": "npm audit --audit-level=high" },
      "productRules": "CLAUDE.md"
    }
    ```
 
-2. See what the first sync would do. It writes nothing. A file of yours at a kit path is replaced without asking, so move it first or list it under `exclude`:
+2. Check the tarball, then see what the first sync would do. The dry run writes nothing. A file of yours at a kit path
+   is replaced without asking, so move it first or list it under `exclude`:
 
    ```sh
-   npx saenlabs-kit@latest sync --dry-run
+   K="$HOME/Downloads/saenlabs-kit-1.8.2.tgz"    # where you saved the tarball
+   sha256sum "$K"                                 # on macOS: shasum -a 256 "$K"
+   npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```
 
 3. Copy the kit in and check it. Then commit, start Claude Code in the repo and ask for `/sl-epic-new`:
 
    ```sh
-   npx saenlabs-kit@latest sync
-   npx saenlabs-kit@latest check
+   npx --yes --package "$K" saenlabs-kit sync
+   npx --yes --package "$K" saenlabs-kit check
    ```
 
 ## What you get
@@ -113,12 +170,13 @@ You need Node 22.12 or later and a git repo. The npm package and the command are
 | `core` | The workflow, the rules, templates for epics, stories and reports, and the Node scripts in `.saen/` |
 | `checkpoint` | `/sl-sync-it`, a skill that saves the state of the work mid-session |
 | `skills` | Skills to plan an epic, review a plan or a pull request, verify a story and speed up a slow check chain |
-| `guard` | Hooks: the command guard, the agent lock, the session guard and the agent-start guard. Off until you add the layer and the settings entries |
+| `guard` | Hooks: the command guard, the agent lock, the session and agent-start guards; turns each `checks.*` on |
 
 ## Links
 
-[Interactive flow](https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW) | [Reference](docs/reference.md) | [WORKFLOW](kit/core/docs/WORKFLOW.md) | [CHANGELOG](CHANGELOG.md) |
-[CONTRIBUTING](CONTRIBUTING.md) | [Code of conduct](CODE_OF_CONDUCT.md) | [SECURITY](SECURITY.md) | [LICENSE](LICENSE) (MIT)
+[Interactive flow][flow] | [Reference](docs/reference.md) |
+[WORKFLOW](kit/core/docs/WORKFLOW.md) | [CHANGELOG](CHANGELOG.md) | [CONTRIBUTING](CONTRIBUTING.md) |
+[Code of conduct](CODE_OF_CONDUCT.md) | [SECURITY](SECURITY.md) | [LICENSE](LICENSE) (MIT)
 
 ## Support
 
