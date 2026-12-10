@@ -134,11 +134,11 @@ describe('DW-6: the store moves to .jsonl.1 before it would pass its limit; read
     expect(read.map((r) => r.exit)).toEqual([...read.map((r) => r.exit)].sort((a, b) => a - b))
   })
 
-  it('skips a line over 64 KiB and lines of any other shape; filters by kind, story and epic', () => {
+  it('skips a line over 1 MiB and lines of any other shape; filters by kind, story and epic', () => {
     const l = lab()
     m.append(recordOf({ kind: 'light-check', story: null }), l.system)
     const bad = [
-      JSON.stringify({ ...recordOf(), padding: 'x'.repeat(70 * 1024) }), JSON.stringify({ ...recordOf(), extra: 1 }), 'not json',
+      JSON.stringify({ ...recordOf(), padding: 'x'.repeat(1024 * 1024) }), JSON.stringify({ ...recordOf(), extra: 1 }), 'not json',
       JSON.stringify(recordOf({ kind: 'own-test' })), JSON.stringify(recordOf({ commit: 'abc' })), JSON.stringify(recordOf({ story: '12' })),
       JSON.stringify(recordOf({ files: [{ path: '../x', sha256: sha('x') }] })), JSON.stringify(recordOf({ exit: -1 })), JSON.stringify(recordOf({ argv: 'x' })),
       JSON.stringify(recordOf({ files: Array.from({ length: 2001 }, (_, i) => ({ path: `t${i}`, sha256: sha('x') })) })),
@@ -154,12 +154,22 @@ describe('DW-6: the store moves to .jsonl.1 before it would pass its limit; read
     expect(m.read({ kind: 'cut-rerun' }, l.system)).toEqual([])
   })
 
-  it('append refuses a record of another shape and a line over 64 KiB; a missing store reads as none', () => {
+  it('2000 file entries fit in one line: written and read back whole (lead ruling: 1 MiB lines)', () => {
+    const l = lab()
+    const files = Array.from({ length: 2000 }, (_, i) => ({ path: `tests/unit/area-${i % 40}/file-${String(i).padStart(4, '0')}.test.mjs`, sha256: sha(String(i)) }))
+    const record = recordOf({ files })
+    expect(Buffer.byteLength(JSON.stringify(record))).toBeGreaterThan(64 * 1024)
+    m.append(record, l.system)
+    expect(m.read({}, l.system)).toEqual([record])
+  })
+
+  it('append refuses a record of another shape and a line over 1 MiB; a missing store reads as none', () => {
     const l = lab()
     expect(m.read({}, l.system)).toEqual([])
     expect(() => m.append({ ...recordOf(), extra: 1 }, l.system)).toThrow('the record is not of the record shape')
-    const big = Array.from({ length: 700 }, (_, i) => ({ path: `tests/file-${String(i).padStart(4, '0')}.test.mjs`, sha256: sha(String(i)) }))
-    expect(() => m.append(recordOf({ files: big }), l.system)).toThrow('the record is over 64 KiB (700 files)')
+    const long = 'd'.repeat(600)
+    const big = Array.from({ length: 2000 }, (_, i) => ({ path: `${long}/file-${String(i).padStart(4, '0')}.test.mjs`, sha256: sha(String(i)) }))
+    expect(() => m.append(recordOf({ files: big }), l.system)).toThrow('the record is over 1 MiB (2000 files)')
     expect(existsSync(STORE(l.state))).toBe(false)
   })
 

@@ -30,8 +30,8 @@
 //   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
-// Reading: `.1` then the file, oldest first; a line over 64 KiB, or of any other shape, is skipped. A line that would
-// be over 64 KiB is not written.
+// Reading: `.1` then the file, oldest first; a line over 1 MiB, or of any other shape, is skipped. A line that would
+// be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
 //   KINDS, isRecord(value)
@@ -63,7 +63,7 @@ export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', '
 const NEEDS_STORY = ['own-tests', 'live-call']
 const FOLDER_NAME = 'check-records'
 const MAX_STORE = 16 * 1024 * 1024
-const MAX_LINE = 64 * 1024
+const MAX_LINE = 1024 * 1024 // as run-ledger.mjs appendLine's own limit
 const MAX_FILES = 2000
 const MAX_GIT_BYTES = 64 * 1024 * 1024
 const STORY = /^(\d{1,4})\.\d{1,3}[a-z]?$/
@@ -135,7 +135,7 @@ export function append(record, system = SYSTEM) {
   if (!isRecord(record)) throw new Error('the record is not of the record shape')
   const text = `${JSON.stringify(record)}\n`
   const bytes = Buffer.byteLength(text)
-  if (bytes > MAX_LINE) throw new Error(`the record is over ${MAX_LINE / 1024} KiB (${record.files.length} files)`)
+  if (bytes > MAX_LINE) throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
   const [state, name] = [openState(system), storeName(system)]
   const path = join(state.path, name)
   const stat = lstatSync(path, { throwIfNoEntry: false })
