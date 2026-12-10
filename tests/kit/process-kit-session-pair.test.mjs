@@ -277,10 +277,12 @@ describe('109 R9 M4: the worker is told of an answer', () => {
   it('only the worker, and only in pair mode', () => {
     const t = pairRepo()
     t.questions(entry(1, 'answered'))
-    expect([stop(t, false, LEAD)[0], stop(t, false, OTHER)[0]]).toEqual([0, 0])
+    // these two may be held for another reason: in this tree the newest handoff is another epic's
+    for (const id of [LEAD, OTHER]) expect([prompt(t, id), stop(t, false, id)].flat().join('\n'), id).not.toContain('answered:')
+    expect(stop(t)).toEqual([2, '', line('E1')])
     const single = pairRepo({ mode: 'single' })
     single.questions(entry(1, 'answered'))
-    expect([prompt(single), stop(single)]).toEqual([[0, '', ''], [0, '', '']])
+    expect([prompt(single), stop(single)].flat().join('\n')).not.toContain('answered:')
   })
   it('12 answers: 10 ids and the count; a mark that cannot be kept never holds a Stop', () => {
     const t = pairRepo()

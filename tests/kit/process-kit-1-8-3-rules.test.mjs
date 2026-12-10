@@ -203,7 +203,11 @@ function exportedStrings(mod) {
   const out = []
   const walk = (v, depth) => {
     if (typeof v === 'string') out.push(v)
-    else if (typeof v === 'function' && depth > 0 && v.length <= 1) walk(v('<who>'), depth)
+    else if (typeof v === 'function' && depth > 0 && v.length <= 1) {
+      const built = v('<who>')
+      if (built instanceof Promise) built.catch(() => {}) // a loader (ask-guard's SYSTEM.roles), not a line: its file is in another layer here
+      else walk(built, depth)
+    }
     else if (depth < 3 && v !== null && typeof v === 'object') for (const x of Object.values(v)) walk(x, depth + 1)
   }
   for (const v of Object.values(mod)) walk(v, 0)
