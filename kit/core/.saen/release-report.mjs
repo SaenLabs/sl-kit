@@ -153,7 +153,9 @@
 // prGate(system, { cwd, branch }) is the check the command guard runs before `gh pr create` (106.22): on a branch
 // `<prefix><x>` (the head branch the command names, else the branch of the folder it runs in; prefix: HEAD's
 // integrationBranch before its first `{`, `feature/epic-` by default), the check of the epic folder `<x>` (or the one
-// folder `<n>-*` of its number), without --version.
+// folder `<n>-*` of its number), without --version. With a head branch named, the report (and its Answer cells) is
+// read from that branch's commit (`docs/releases/*.md` as committed there, a regular blob of at most 1 MiB), not the
+// work tree the command runs in: the PR is for that branch.
 //
 // Importing this file runs nothing. It exports main, prGate and SYSTEM, for its tests and the guard; a test passes its
 // own system to main.
@@ -1392,6 +1394,26 @@ function reports(top) {
     .sort((a, b) => versionOrder(a.version, b.version))
 }
 
+/** The reports committed under docs/releases at `commit` (null: none), oldest first: [{ version, text() }]. */
+function committedReports(top, commit) {
+  if (commit === null) return []
+  const listed = git(top, ['ls-tree', '-z', '--end-of-options', commit, '--', 'docs/releases/'])
+  if (!listed.ok) return []
+  const found = []
+  for (const entry of listed.stdout.toString('utf8').split('\0')) {
+    const match = /^100(?:644|755) blob ([0-9a-f]{40,64})\tdocs\/releases\/([^/]+)\.md$/.exec(entry)
+    if (match === null || !VERSION.test(match[2])) continue
+    const text = () => {
+      const size = git(top, ['cat-file', '-s', match[1]])
+      if (!size.ok || Number(size.stdout.toString('latin1').trim()) > MAX_REPORT) return null
+      const blob = git(top, ['cat-file', 'blob', match[1]])
+      try { return blob.ok ? utf8(blob.stdout) : null } catch { return null }
+    }
+    found.push({ version: match[2], text })
+  }
+  return found.sort((a, b) => versionOrder(a.version, b.version))
+}
+
 /** The newest report below `version` (every report when null), with its text, or null. */
 function previousReport(top, version) {
   const below = reports(top).filter((one) => version === null || versionOrder(one.version, version) < 0)
@@ -1580,15 +1602,18 @@ function checkLines(system, top, asked) {
     lines.push(...(said.length > 0 ? said.map(escapeText) : [none]))
   }
   // the report, and every Answer of its tables
-  const all = reports(top)
+  // with --head, the report of the branch the PR is for, as committed there (never this work tree's copy)
+  const all = asked.head
+    ? committedReports(top, commitId(top, `refs/heads/${asked.head}`))
+    : reports(top).map((one) => ({ ...one, text: () => textOf(one.path, MAX_REPORT) }))
   const named = (one) => {
-    const text = textOf(one.path, MAX_REPORT) ?? ''
+    const text = one.text() ?? ''
     const line = /^\*\*Epics in this release:\*\*(.*)$/m.exec(text)?.[1] ?? ''
     return asked.epics.every((epic) => line.includes(`\`${epic}\``))
   }
   const report = asked.version === null ? all.filter(named).pop() : all.find((one) => one.version === asked.version)
   if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
-  else for (const row of answerRows(textOf(report.path, MAX_REPORT) ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+  else for (const row of answerRows(report.text() ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
   // the token lines
   for (const epic of asked.epics) {
     const entries = readLogs(top, [epic], [])

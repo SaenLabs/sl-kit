@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_RELEASE_REPORT_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'release-report.mjs')
@@ -474,5 +475,44 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
   it('HEAD\'s settings in error: one checks line', () => {
     const r = readyLab({ settings: { checks: { pr: 'yes' } } }).check()
     expect([r.status, lines(r)[0].startsWith("checks: HEAD's .saen/process.json is in error: ")]).toEqual([1, true])
+  })
+})
+
+// ── the live gate: the report of the PR's --head branch, not of the work tree ─────────────────────────────────
+
+describe('prGate with a head branch reads the report committed on that branch', () => {
+  const HEAD_BRANCH = `feature/epic-${EPIC}`
+  /** A ready lab on main, and the epic branch whose committed report has the rows `rows`; the work tree back on main. */
+  function twoReports(onMain, onHead) {
+    const lab = readyLab()
+    lab.report('1.8.0', onMain)
+    lab.commit()
+    git(lab.repo, 'switch', '-q', '-c', HEAD_BRANCH)
+    lab.report('1.8.0', onHead)
+    lab.commit()
+    git(lab.repo, 'switch', '-q', 'main')
+    return lab
+  }
+  const gate = async (lab) => (await import(pathToFileURL(SCRIPT).href)).prGate(undefined, { cwd: lab.repo, branch: HEAD_BRANCH })
+
+  it('the head branch has a row with no answer, the work tree has every row answered: refused, naming the row', async () => {
+    const lab = twoReports([['a', 'approve STORY-106.1'], ['b', 'refuse']], [['a', 'approve STORY-106.1'], ['b', '']])
+    const r = await gate(lab)
+    expect(r.lines).toContain('release-report: row 2 has no owner answer')
+    expect(r.refused).toBe(true)
+  })
+  it('the head branch has every row answered, the work tree has an empty one: no report line', async () => {
+    const lab = twoReports([['a', 'approve STORY-106.1'], ['b', '']], [['a', 'approve STORY-106.1'], ['b', 'refuse']])
+    const r = await gate(lab)
+    expect(r.lines.filter((line) => /owner answer|no report/.test(line))).toEqual([])
+  })
+  it('the head branch has no report, the work tree has one: no report', async () => {
+    const lab = readyLab()
+    lab.commit()
+    git(lab.repo, 'switch', '-q', '-c', HEAD_BRANCH)
+    git(lab.repo, 'rm', '-q', 'docs/releases/1.8.0.md')
+    lab.commit()
+    git(lab.repo, 'switch', '-q', 'main')
+    expect((await gate(lab)).lines).toContain(`release-report: no report for ${EPIC}: run release-report.mjs first`)
   })
 })
