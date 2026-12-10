@@ -332,6 +332,79 @@ describe('108.4 break-it list', () => {
   })
 })
 
+// ── R14 M3: --base must be the epic's integration branch or its merge base ─────────────────────────────────
+
+describe("R14 M3: --base is the epic's integration branch (or its merge base), never HEAD or after the tip", () => {
+  const HOLDS = (made, base) => `story-ready: --base ${base} holds the story tip ${made.head.slice(0, 12)}: ` +
+    "name the epic's integration branch (or its merge base), not HEAD or a branch after it"
+  it('--base HEAD, the story branch, or a branch made after the tip: one finding, never ready', async () => {
+    const made = lab()
+    made.record({ files: [] }) // a record naming no file: --base HEAD would ask for none
+    made.git('branch', 'later')
+    for (const base of ['HEAD', 'story/12.1', 'later']) {
+      expect(await made.run(['--base', base]), base).toMatchObject({ code: 1, lines: [HOLDS(made, base)] })
+    }
+  })
+  it('with the integration branch here: it, or its merge base, is ready; another branch is a finding', async () => {
+    const made = lab()
+    made.record()
+    made.git('branch', 'feature/epic-12-records', 'main')
+    made.git('branch', 'elsewhere', 'main')
+    made.git('switch', '-q', 'elsewhere')
+    made.commit({ 'other.txt': 'x\n' }, 'elsewhere')
+    made.git('switch', '-q', 'story/12.1')
+    expect(await made.run(['--base', 'feature/epic-12-records'])).toMatchObject({ code: 0, lines: ['story-ready: ready (2 items)'] })
+    expect(await made.run(['--base', 'main'])).toMatchObject({ code: 0 }) // main is the merge base here
+    expect(await made.run(['--base', 'elsewhere'])).toMatchObject({ code: 1, lines: [
+      "story-ready: --base elsewhere is not the epic's integration branch (feature/epic-12-records) or its merge base with the story"] })
+  })
+})
+
+// ── R14 M4: one Done When section; no network call behind `Live service: none` ─────────────────────────────
+
+describe('R14 M4: a second Done When section, and a network call with Live service none', () => {
+  it('a new first `## Done When` above the planned one: a finding, never ready', async () => {
+    const extra = ['## Done When', '', '- [x] the code is written', '      - → `src/x.mjs`', ''].join('\n')
+    const made = lab({ tip: storyText(TIP_ITEMS).replace('## Done When', `${extra}\n## Done When`) })
+    made.record()
+    const r = await made.run()
+    expect(r.code).toBe(1)
+    expect(r.lines).toContain('story-ready: more than one ## Done When section (2): a story has one')
+    expect(r.lines).not.toContain('story-ready: ready (1 items)')
+  })
+  it('Live service none, or no line, and a source file that adds fetch(: one finding naming the file and line', async () => {
+    for (const header of [['**Live service**: none'], []]) {
+      const made = lab({ base: storyText(BASE_ITEMS, header), tip: storyText(TIP_ITEMS, header),
+        tests: { 'tests/new.test.mjs': 'await fetch("http://x")\n' } })
+      made.commit({ 'src/pay.mjs': 'export const a = 1\nexport const pay = () => fetch("https://pay.example")\n' }, 'pay')
+      made.record()
+      expect(await made.run()).toMatchObject({ code: 1, lines: ['story-ready: the story adds a network call but its Live service is none: src/pay.mjs:2'] })
+    }
+  })
+  it('each client form counts; a test file or a doc that names fetch does not', async () => {
+    const forms = ["import https from 'node:https'", 'const ws = new WebSocket(url)', "const axios = require('axios')",
+      'http.get(url, done)', 'import requests']
+    for (const [i, line] of forms.entries()) {
+      const made = lab()
+      made.commit({ [i === 4 ? 'src/call.py' : 'src/call.mjs']: `${line}\n` }, 'call')
+      made.record()
+      expect((await made.run()).lines, line).toEqual([expect.stringMatching(/^story-ready: the story adds a network call but its Live service is none: src\/call\.(?:mjs|py):1$/)])
+    }
+    const quiet = lab()
+    quiet.commit({ 'docs/how.md': 'call fetch(url)\n', 'tests/more.test.mjs': 'fetch(url)\n' }, 'docs')
+    quiet.record({ files: [{ path: 'tests/more.test.mjs', sha256: sha('fetch(url)\n') }, { path: 'tests/new.test.mjs', sha256: sha('export {}\n') }] })
+    expect(await quiet.run()).toMatchObject({ code: 0, lines: ['story-ready: ready (2 items)'] })
+  })
+  it('a named Live service with a live-call record and a fetch: ready (the live-call rule covers it)', async () => {
+    const header = ['**Live service**: payments']
+    const made = lab({ base: storyText(BASE_ITEMS, header), tip: storyText(TIP_ITEMS, header) })
+    made.commit({ 'src/pay.mjs': 'fetch("https://pay.example")\n' }, 'pay')
+    made.record()
+    made.record({ kind: 'live-call', files: [] })
+    expect(await made.run()).toMatchObject({ code: 0, lines: ['story-ready: ready (2 items)'] })
+  })
+})
+
 // ── DW-9: sizes ──────────────────────────────────────────────────────────────
 
 describe('DW-9: the two files stay within the size limits', () => {
