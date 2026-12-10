@@ -7,7 +7,7 @@ inside a plan the owner approved, and records that show each check ran. This REA
 
 [Open the interactive flow][flow]
 
-[flow]: https://claude.ai/artifact/FDSPeQdhJpZcSuZuiyggcW
+[flow]: https://saenlabs.github.io/sl-kit/how-sl-kit-works.html
 [flow-image]: docs/images/flow.png
 
 ## How an epic runs
