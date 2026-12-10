@@ -623,7 +623,9 @@ It is a mistake guard, as the rest of this layer is, not a security boundary.
 `.saen/session-guard.mjs` (the `guard` layer) keeps the epic's `HANDOFF.md` fresh, the file `/sl-sync-it` writes so
 that a session after a `/clear` or a compaction starts from the facts and not from memory. Every fifth prompt it
 prints a reminder when the handoff is older than 30 minutes, the session log is large or an epic has no handoff. It
-holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written. After a
+holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written: once per
+session per handoff state (its path and file time), so later stops in that state go through with one notice line, and a
+new hold comes only when the handoff changes. After a
 clear or a compaction it prints the handoff's "Where we are", "Next steps" and "Open decisions". `node
 .saen/session-guard.mjs status` prints `safe to clear`, or `compact instead:` with the reasons (a stale handoff, an
 open entry in the run ledger, a full check or a turn still running).

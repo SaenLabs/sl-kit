@@ -1008,3 +1008,92 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     expect(readFileSync(SOURCE, 'utf8').slice(0, 4000)).toMatch(/payload's `cwd`/)
   })
 })
+
+describe('session guard: a stale handoff is held once per session per state (R17, kit 1.8.2)', () => {
+  const staleMark = (t, session = 's1') => join(t.repo, '.git', 'saen-session-guard', `${session}.stale`)
+  const stopAs = (t, session) => guard(t, { hook_event_name: 'Stop', session_id: session, cwd: t.repo, stop_hook_active: false })
+  const NOTICE = 'session-guard: docs/epics/01-one/HANDOFF.md is still stale; held once for this state, so this stop goes through.\n'
+  /** A repo with a stale handoff and a change since, held once by session s1. */
+  async function heldOnce() {
+    const t = guardRepo({ handoffAge: 45 })
+    put(t.repo, 'src/b.ts', 'export const b = 1\n')
+    expect((await stop(t)).status).toBe(2)
+    return t
+  }
+
+  it('the second stop in the same stale state goes through, exit 0, with one notice line', async () => {
+    const t = await heldOnce()
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: NOTICE })
+    put(t.repo, 'src/c.ts', 'export const c = 1\n') // more changes, the same handoff: still the same state
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: NOTICE })
+    expect(readFileSync(staleMark(t), 'utf8')).toMatch(/^docs\/epics\/01-one\/HANDOFF\.md\n\d+(\.\d+)?\n$/)
+  })
+
+  it('a changed handoff file time holds again, once', async () => {
+    const t = await heldOnce()
+    age(join(t.repo, HANDOFF), 40)
+    expect((await stop(t)).status).toBe(2)
+    expect((await stop(t)).status).toBe(0)
+  })
+
+  it('another session holds on its own', async () => {
+    const t = await heldOnce()
+    expect((await stopAs(t, 's2')).status).toBe(2)
+    expect((await stopAs(t, 's2')).status).toBe(0)
+  })
+
+  it('keeps stop_hook_active: with it true the stop goes through silently, and the state is not marked', async () => {
+    const t = guardRepo({ handoffAge: 45 })
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t, true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(existsSync(staleMark(t))).toBe(false)
+    expect((await stop(t)).status).toBe(2)
+  })
+
+  it('break-it: a broken mark (a folder, too large, unreadable) fails open: exit 0, one notice line, nothing written', async () => {
+    const OPEN = 'session-guard: the stale-handoff mark cannot be kept; nothing was held.\n'
+    const folder = guardRepo({ handoffAge: 45 })
+    put(folder.repo, 'src/b.ts', 'x\n')
+    mkdirSync(staleMark(folder), { recursive: true })
+    expect(await stop(folder)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
+    const large = guardRepo({ handoffAge: 45 })
+    put(large.repo, 'src/b.ts', 'x\n')
+    mkdirSync(join(large.repo, '.git', 'saen-session-guard'), { recursive: true })
+    writeFileSync(staleMark(large), 'x'.repeat(5000))
+    expect(await stop(large)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
+    expect(readFileSync(staleMark(large), 'utf8')).toBe('x'.repeat(5000))
+    if (process.getuid?.() !== 0) {
+      const locked = guardRepo({ handoffAge: 45 })
+      put(locked.repo, 'src/b.ts', 'x\n')
+      mkdirSync(join(locked.repo, '.git', 'saen-session-guard'), { recursive: true })
+      writeFileSync(staleMark(locked), 'old state\n')
+      chmodSync(staleMark(locked), 0o000)
+      expect(await stop(locked)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
+      chmodSync(staleMark(locked), 0o600)
+    }
+  })
+
+  it('a session id that cannot name a mark fails open with the notice', async () => {
+    const t = guardRepo({ handoffAge: 45 })
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stopAs(t, '../escape')).toMatchObject({ status: 0, stdout: '', stderr: 'session-guard: the stale-handoff mark cannot be kept; nothing was held.\n' })
+  })
+
+  it('the 108.6 other-work line keeps its once per session and line beside it', async () => {
+    const t = guardRepo({ handoff: null })
+    put(t.repo, 'docs/epics/11-x/HANDOFF.md', handoffText())
+    age(join(t.repo, 'docs/epics/11-x/HANDOFF.md'), 45)
+    put(t.repo, 'docs/epics/SESSION-ACTIVE.md', '# Active Session\nHandoff: docs/epics/11-x/HANDOFF.md\n')
+    const wt = join(scratch('session-guard-wt-'), 'wt')
+    g(t.repo, 'worktree', 'add', '-q', '-b', 'release/z', wt)
+    put(wt, 'src/r.ts', 'x\n')
+    const at = () => guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd: wt, stop_hook_active: false })
+    const first = await at()
+    expect(first.status).toBe(2)
+    expect(first.stderr).toContain(HOLD)
+    expect(first.stderr).toContain('session-guard: the handoff names docs/epics/11-x/, but this session works on release/z')
+    const second = await at()
+    expect(second.status).toBe(0)
+    expect(second.stderr).toBe('session-guard: docs/epics/11-x/HANDOFF.md is still stale; held once for this state, so this stop goes through.\n')
+  })
+})

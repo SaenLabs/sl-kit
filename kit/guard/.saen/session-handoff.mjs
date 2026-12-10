@@ -4,8 +4,8 @@
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo. session-guard.mjs loads it
 // (await import) only when it is a plain file beside it; a repo without it, or one that fails to load, gets the
 // 1.8.1 behaviour. Importing it runs nothing. It uses Node built-ins and opt-in.mjs, runs git only to read
-// (rev-parse, symbolic-ref, status) from a list of arguments and never through a shell, and writes only markOnce's
-// mark.
+// (rev-parse, symbolic-ref, status) from a list of arguments and never through a shell, and writes only the marks
+// of markOnce and staleOnce, beside the guard's own in <git folder>/saen-session-guard/.
 //
 //   PATTERNS                the two handoff paths: docs/epics/<epic>/HANDOFF.md and docs/releases/<slug>/HANDOFF.md
 //   handoffPath(rel)        true when rel fits one of PATTERNS (opt-in.mjs matchesPath), is at most 512 characters
@@ -31,6 +31,11 @@
 //   markOnce(ping, line)    true the first time a session holds a Stop for this line: <ping mark>.handoff (beside
 //                           the guard's .ping mark of the session) is made to hold the line; false when it holds it
 //                           already, when ping is null or when the mark cannot be written (then no hold)
+//   staleOnce(ping, key)    R17 (kit 1.8.2): the stale-handoff hold, once per session per handoff state. key is the
+//                           handoff's path and file time; the mark is <ping mark>.stale. true: the mark did not hold
+//                           key and now does (hold); false: it holds key already (no hold); null: no mark, or one
+//                           that is not a plain file of at most 4096 bytes, cannot be read or cannot be written (the
+//                           guard then fails open: no hold, one notice line)
 import { spawnSync } from 'node:child_process'
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -146,4 +151,28 @@ export function markOnce(ping, line) {
     renameSync(`${mark}.${process.pid}.tmp`, mark)
     return true
   }, false)
+}
+
+/** See the top of this file. */
+export function staleOnce(ping, key) {
+  if (typeof ping !== 'string' || !ping.endsWith('.ping') || typeof key !== 'string') return null
+  const mark = `${ping.slice(0, -'.ping'.length)}.stale`
+  let info = null
+  try {
+    info = lstatSync(mark)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return null
+  }
+  if (info !== null) {
+    if (!info.isFile() || info.size > 4096) return null
+    const held = attempt(() => readFileSync(mark, 'utf8'))
+    if (held === null) return null
+    if (held === key) return false
+  }
+  return attempt(() => {
+    mkdirSync(dirname(mark), { recursive: true, mode: 0o700 })
+    writeFileSync(`${mark}.${process.pid}.tmp`, key, { mode: 0o600 })
+    renameSync(`${mark}.${process.pid}.tmp`, mark)
+    return true
+  })
 }

@@ -51,8 +51,11 @@
  *                     exists and is stale, and files changed in the repo after the handoff was written (HEAD's
  *                     reflog is newer than it, or a file `git status` lists is). When stop_hook_active is true, the
  *                     stop was held already and goes through, so it is never held twice in a row. A deleted file
- *                     has no time and does not count. Otherwise it may hold the stop for a status ping (below).
- *                     Prints nothing otherwise.
+ *                     has no time and does not count. With the slot (R17, kit 1.8.2) it holds once per session per
+ *                     handoff state (path and file time; session-handoff.mjs staleOnce, the mark beside the .ping):
+ *                     later stops in that state go through with one notice line on stderr, exit 0, and a mark it
+ *                     cannot read or write is no hold and one notice line. Otherwise it may hold the stop for a
+ *                     status ping (below). Prints nothing otherwise.
  *   SessionStart      when `source` is "clear" or "compact": prints the handoff's path and its "Where we are", "Next
  *                     steps" and "Open decisions" sections (at most 8000 characters), between a begin and an end line
  *                     that carry a random token of this run and say the text is data from the handoff file, not
@@ -517,17 +520,24 @@ function handoffHold(payload) {
   const here = sessionHere(payload)
   const age = ageMinutes(handoff.mtimeMs)
   const lines = []
+  let notice = null
   if (age > MAX_AGE_MINUTES && changedSince(handoff.mtimeMs, here) === true) {
-    lines.push(`session-guard: ${HOLD} (${printable(handoff.rel)} is ${age} minutes old and files changed since).`)
+    const once = SLOT === null ? true : SLOT.staleOnce(pingMark(payload.session_id), `${handoff.rel}\n${handoff.mtimeMs}\n`)
+    if (once === true) lines.push(`session-guard: ${HOLD} (${printable(handoff.rel)} is ${age} minutes old and files changed since).`)
+    else notice = once === false ? `session-guard: ${printable(handoff.rel)} is still stale; held once for this state, so this stop goes through.`
+      : 'session-guard: the stale-handoff mark cannot be kept; nothing was held.'
   }
   const other = SLOT?.otherWork(handoff.rel, here?.branch) ?? null
   if (other !== null && (SLOT.markOnce(pingMark(payload.session_id), other) || lines.length > 0)) lines.push(other)
-  return lines.length === 0 ? null : { code: 2, err: lines.join('\n') }
+  return lines.length > 0 ? { code: 2, err: lines.join('\n') } : notice === null ? null : { code: 0, err: notice }
 }
 
 async function stop(payload) {
   if (payload.stop_hook_active !== false) return { code: 0 } // held once already, or not known: never hold
-  return handoffHold(payload) ?? (await statusPing(payload))
+  const handoff = handoffHold(payload)
+  if (handoff?.code === 2) return handoff
+  const ping = await statusPing(payload)
+  return ping.code === 2 || handoff === null ? ping : { code: 0, err: [handoff.err, ping.err].filter(Boolean).join('\n') }
 }
 
 // ── the status ping ──
