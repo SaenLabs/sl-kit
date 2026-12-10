@@ -91,7 +91,8 @@ export const SYSTEM = Object.freeze({
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   /** git, to read only: { ok, text }. Any other git command throws. */
   git: (top, args) => {
-    if (!READ_GIT.includes(args[0])) throw new Error(`git ${String(args[0])} is not a command the watchman may run`)
+    const reads = READ_GIT.includes(args[0]) || (args[0] === 'worktree' && args[1] === 'list') // the list only, never add or prune
+    if (!reads) throw new Error(`git ${String(args[0])} is not a command the watchman may run`)
     const env = gitEnv({ GIT_OPTIONAL_LOCKS: '0' })
     const ran = spawnSync('git', [...SAFE_GIT, ...args], { cwd: top, env, encoding: 'utf8',
       timeout: 10_000, maxBuffer: 64 * 1024 * 1024, shell: false, stdio: ['ignore', 'pipe', 'ignore'] })

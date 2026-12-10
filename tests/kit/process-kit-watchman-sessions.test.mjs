@@ -74,6 +74,8 @@ function world(o = {}) {
     lstat: (p) => (w.lstats.push(p), lstatSync(p, { throwIfNoEntry: false })),
     tail: (p, max) => (w.tails.push(p), W.SYSTEM.tail(p, max)),
     git: o.git ?? ((cwd, args) => W.SYSTEM.git(cwd, args)),
+    // HEAD's settings of a folder: the session's own repo (R13 M3); o.own names them per folder
+    settings: (folder) => ({ ok: true, settings: o.own?.[folder] ?? o.settings ?? {} }),
   }
   w.ctx = () => ({
     system, now: w.now, state, settings: o.settings ?? {}, me: { bootId: 'boot' },
@@ -198,6 +200,79 @@ describe('DW-4 the setting and subagents', () => {
     w.session('sess-2', PENDING(w.top).map((l) => ({ ...l, isSidechain: true })), 40)
     expect(w.run()).toEqual([])
     expect(w.tails.some((p) => p.includes('subagents'))).toBe(false)
+  })
+})
+
+describe('R13 H: a lead waiting on builders is not idle while they work', () => {
+  /** A repo with a builder worktree for story 12.1 and an open run-ledger entry of that story. */
+  function withBuilder(branch = 'story/12.1-login', folder = 'builder') {
+    const w = world()
+    const tree = join(temp('kit-sessions-wt-'), folder)
+    g(w.top, 'worktree', 'add', '-q', '-b', branch, tree)
+    at(join(tree, 'a.txt'), 600)
+    const repo = g(w.top, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    const entry = { id: 'e1', story: '12.1', kind: 'server', repo, bootId: 'boot', at: 'x', ports: [], stack: null }
+    writeFileSync(join(w.state, 'run-ledger.jsonl'), `${JSON.stringify(entry)}\n`)
+    return { w, tree }
+  }
+  it('the builder changed a file in its own worktree 1 minute ago: no finding; silent past the limit: one', () => {
+    const { w, tree } = withBuilder()
+    w.session('sess-1', ANSWERED(w.top), 25)
+    writeFileSync(join(tree, 'work.mjs'), 'x\n')
+    at(join(tree, 'work.mjs'), 1)
+    expect(w.run()).toEqual([])
+    at(join(tree, 'work.mjs'), 22)
+    const again = world({ top: w.top })
+    writeFileSync(join(again.state, 'run-ledger.jsonl'), readFileSync(join(w.state, 'run-ledger.jsonl')))
+    again.session('sess-1', ANSWERED(w.top), 25)
+    expect(again.run().map((f) => f.action)).toEqual(['idle 22 min on main: run-ledger 12.1'])
+  })
+  it('a worktree named by its folder (worktreeRoot/<story>) counts too; one of another story does not', () => {
+    const named = withBuilder('feature/other', '12.1')
+    named.w.session('sess-1', ANSWERED(named.w.top), 25)
+    writeFileSync(join(named.tree, 'work.mjs'), 'x\n')
+    at(join(named.tree, 'work.mjs'), 1)
+    expect(named.w.run()).toEqual([])
+    const other = withBuilder('story/12.10-other', 'other')
+    other.w.session('sess-1', ANSWERED(other.w.top), 25)
+    writeFileSync(join(other.tree, 'work.mjs'), 'x\n')
+    at(join(other.tree, 'work.mjs'), 1)
+    expect(other.w.run().map((f) => f.action)).toEqual(['idle 25 min on main: run-ledger 12.1'])
+  })
+  it('its own subagent wrote its transcript 1 minute ago: no finding; 30 minutes ago: a finding', () => {
+    const w = world()
+    w.session('sess-1', PENDING(w.top), 25)
+    const agent = w.session('agent-a', PENDING(w.top), 1, join(w.project, 'sess-1', 'subagents'))
+    expect(w.run()).toEqual([])
+    at(agent, 30)
+    const again = world({ top: w.top })
+    again.session('sess-1', PENDING(w.top), 25)
+    again.session('agent-a', PENDING(w.top), 30, join(again.project, 'sess-1', 'subagents'))
+    expect(again.run().map((f) => f.action)).toEqual(['idle 25 min on main: a tool call with no result'])
+  })
+  it('another session\'s subagent does not count', () => {
+    const w = world()
+    w.session('sess-1', PENDING(w.top), 25)
+    w.session('agent-b', PENDING(w.top), 1, join(w.project, 'sess-2', 'subagents'))
+    expect(w.run().map((f) => f.subject)).toEqual(['sess-1'])
+  })
+})
+
+describe('R13 M3: the idle limit is the session\'s own repo\'s', () => {
+  it('repo B sets 60 and holds no lease; the pass runs from a repo with the default: no finding at 25 minutes', () => {
+    const b = gitRepo()
+    const w = world({ top: b, settings: {}, own: { [b]: { watchman: { sessionIdleMinutes: 60 } } } })
+    w.session('sess-1', PENDING(b), 25)
+    expect(w.run()).toEqual([])
+    const late = world({ top: b, settings: {}, own: { [b]: { watchman: { sessionIdleMinutes: 60 } } } })
+    late.session('sess-1', PENDING(b), 61)
+    expect(late.run().map((f) => f.action)).toEqual(['idle 61 min on main: a tool call with no result'])
+  })
+  it('the pass\'s own repo sets 60 but the session\'s repo sets nothing: the default 20, never the other repo\'s', () => {
+    const b = gitRepo()
+    const w = world({ top: b, settings: { watchman: { sessionIdleMinutes: 60 } }, own: { [b]: {} } })
+    w.session('sess-1', PENDING(b), 25)
+    expect(w.run().map((f) => f.action)).toEqual(['idle 25 min on main: a tool call with no result'])
   })
 })
 
