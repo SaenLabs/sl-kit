@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.3
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.3.tgz`, sha256
-`9058f825a8996aa955e537d91dfdf78da3ad6b453bde6abbc60cf0a54a18fed9`.
+`17bacfe80bb88527b43a1ec4c4f4b11f1d170a59b1311967d733d625868eebad`.
 
 Lead and worker sessions. A repo can run each epic with two sessions: a lead the owner talks to, and a worker that runs
 every build, merge, check, review and fix agent. Files are the contract between them; a message carries no decision.

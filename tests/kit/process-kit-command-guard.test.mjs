@@ -1764,6 +1764,7 @@ const SLOW = {
   'glued words': fill('', "'push'"),
   'redirects': fill('push ', '1>a '),
   'env -u NAME': fill('', 'env -u NAME ', 'ls; git commit -m x'),
+  'the session id variable, with no env before it': fill('', 'x CLAUDE_CODE_SESSION_ID '),
   'env options that take the next one': fill('', 'env -u ', 'x ls; git commit -m x'),
   // V4 (R24): the verifier's inputs. Each sh word read the options after -c again; each [ read the name before it again.
   'shell names, then options after -c': `${'sh '.repeat(20_000)}-c ${'-x '.repeat(20_000)}push`,
