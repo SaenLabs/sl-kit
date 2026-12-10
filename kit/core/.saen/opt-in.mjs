@@ -140,6 +140,9 @@
 //   drift.allow                 0 to 100 texts "<path>:<rule id>"; none. path is one path (a path pattern with no
 //                               *), rule id one of builder-suite, builder-none, batch-full, approval-per-step,
 //                               ai-trailer, attribution: a line of an instruction file that may contradict the kit
+// The key of kit 1.8.3. Optional; session-roles.mjs reads it from the default refs' committed copies:
+//   sessions.mode               single or pair; single. pair: a lead session and a worker session split the work
+//                               (docs/workflow/sessions.md); show adds " (not enforced: no guard layer)" without guard
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -260,6 +263,7 @@
 //                 fullCheck also has { timeScale, maxScale }: a text; a number
 //                 watchman also has { sessionIdleMinutes }:      a whole number
 //                 drift: { allow },                              a list of texts, [] when none
+//                 sessions: { mode },                            "single" or "pair"
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
 //                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
@@ -338,6 +342,7 @@ const GROUPS = {
   approvals: ['since', 'storyBranch'],
   checks: ['ready', 'batch', 'pr', 'testFiles'],
   drift: ['allow'],
+  sessions: ['mode'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -350,7 +355,7 @@ const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace
  * an `s` at the end, so it is added by hand.
  */
 const SHARED_WORDS = new Set(
-  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks'].map(plainName),
+  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks', 'mode'].map(plainName),
 )
 const IRREGULAR_PLURALS = ['watchmen']
 const ALL_NAMES = new Set([
@@ -454,6 +459,7 @@ function defaults() {
     approvals: { since: null, storyBranch: STORY_BRANCH },
     checks: { ready: false, batch: false, pr: false, testFiles: [] },
     drift: { allow: [] },
+    sessions: { mode: 'single' },
   }
 }
 
@@ -1194,6 +1200,9 @@ const IDLE_MINUTES = [5, 240]
 const MAX_DRIFT_ALLOW = 100
 /** settings.checks -> the names of the three whose value came from the layers rule (show says so); none: all three. */
 const FROM_LAYER = new WeakMap()
+/** settings.sessions -> true when the repo's layers hold guard (kit 1.8.3: show says when pair is not enforced). */
+const GUARDED = new WeakMap()
+const NO_GUARD = ' (not enforced: no guard layer)'
 const DRIFT_RULES = ['builder-suite', 'builder-none', 'batch-full', 'approval-per-step', 'ai-trailer', 'attribution']
 
 /** null when `value` is a drift.allow entry, "<path>:<rule id>", otherwise what is wrong with it. */
@@ -1233,6 +1242,12 @@ function readKeys182(file, groups, settings, wrong) {
   }
 
   readWhole(groups.watchman, 'watchman', ['sessionIdleMinutes'], IDLE_MINUTES, settings.watchman, wrong)
+  GUARDED.set(settings.sessions, guard)
+  if (has(groups.sessions, 'mode')) {
+    const mode = groups.sessions.mode
+    if (mode === 'single' || mode === 'pair') settings.sessions.mode = mode
+    else wrong('sessions.mode', `must be single or pair, ${found(mode)}`)
+  }
 
   if (has(groups.drift, 'allow')) {
     const value = groups.drift.allow
@@ -1245,6 +1260,10 @@ function readKeys182(file, groups, settings, wrong) {
     }
   }
 }
+
+/** The line of `show` for sessions.mode (kit 1.8.3). */
+const sessionsLine = (sessions) =>
+  `sessions.mode: ${sessions.mode}${sessions.mode === 'pair' && !GUARDED.get(sessions) ? NO_GUARD : ''}`
 
 /** The line of `show` for checks.ready, checks.batch and checks.pr. */
 function checksLine(checks) {
@@ -1649,6 +1668,7 @@ function show(settings, listed = false) {
     `fullCheck.timeScale: ${fullCheck.timeScale} (max ${fullCheck.maxScale})`,
     `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
     `drift.allow: ${settings.drift.allow.length} entries`,
+    sessionsLine(settings.sessions),
     approvalsLine(settings.approvals, listed),
   ]
 }
