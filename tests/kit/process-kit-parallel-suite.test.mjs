@@ -13,6 +13,9 @@
  * Story 106.6: without a live lease and with the broker on, each group takes its own lease. These tests set
  * SAEN_BROKER=off in ENV, so the 1.7.0 cases keep the load rule they check; a test of the broker removes it.
  *
+ * Story 108.2: with SAEN_CUT_FILE and SAEN_DEADLINE (full-check.mjs sets both), the groups not done at the deadline are
+ * cut: `group:<name>` lines in the cut file. Those tests run the script through a runner whose cutMarginMs is 0.
+ *
  * KIT_PARALLEL_SUITE_SCRIPT can name another copy of the script (to show these tests failing on a broken one).
  */
 import { describe, it, expect, afterAll } from 'vitest'
@@ -762,5 +765,64 @@ describe('106.6 DW-5: the named groups ran', () => {
     expect(r.stdout).toMatch(/^parallel-suite: b failed \(no lease\) in \d+\.\d minutes$/m)
     expect(r.stdout).toContain('parallel-suite: 2 of 3 groups passed\nparallel-suite: 2 of 3 named groups ran\n')
     expect(r.stdout.indexOf('parallel-suite: ── a ──')).toBeLessThan(r.stdout.indexOf('parallel-suite: ── b ──'))
+  })
+})
+
+// ── 108.2 DW-7 ───────────────────────────────────────────────────────────────
+
+/** As RUNNER, with no margin before SAEN_DEADLINE. */
+const CUT_RUNNER = `
+import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}
+process.exitCode = await main([], { ...SYSTEM, cutMarginMs: 0 })
+`
+
+describe('108.2 DW-7: groups a time limit cut go to SAEN_CUT_FILE', () => {
+  /** Runs the lab's groups serially with the cut runner; `deadlineIn` ms from now, the cut file when `cut`. */
+  const runCut = (lab, { deadlineIn, cut = true }) => {
+    const runner = join(lab.dir, 'cut-runner.mjs')
+    writeFileSync(runner, CUT_RUNNER)
+    const file = join(lab.dir, 'cut.txt')
+    writeFileSync(file, '', { mode: 0o600 })
+    const env = { ...ENV, TMPDIR: lab.tmp, SAEN_SERIAL: '1', SAEN_DEADLINE: String(Date.now() + deadlineIn), ...(cut && { SAEN_CUT_FILE: file }) }
+    const r = spawnSync(process.execPath, [runner], { cwd: lab.repo, encoding: 'utf8', env, timeout: 60_000 })
+    expect(r.error).toBeUndefined()
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr, cut: readFileSync(file, 'utf8') }
+  }
+  const sleeper = 'touch "$M/ran-$SAEN_GROUP"; sleep 30 & wait'
+
+  it('one group done, one stopped at the deadline, one never started: two group lines, exit 0', () => {
+    const lab = new Lab({ groups: { a: 'touch "$M/ran-a"', b: sleeper, c: sleeper } })
+    const r = runCut(lab, { deadlineIn: 3000 })
+    expect(r.cut).toBe('group:b\ngroup:c\n')
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('parallel-suite: time limit: 2 of 3 groups cut\n')
+    expect(r.stdout).not.toContain('parallel-suite: stopped')
+    expect(lab.marksNow()).toEqual(['ran-a', 'ran-b'])
+    expect(readdirSync(lab.tmp)).toEqual([])
+  }, 40_000)
+
+  it('a group done before the deadline that failed: the lines are written, and the suite exits 1', () => {
+    const lab = new Lab({ groups: { a: 'exit 3', b: sleeper } })
+    const r = runCut(lab, { deadlineIn: 3000 })
+    expect(r.cut).toBe('group:b\n')
+    expect(r.status).toBe(1)
+  }, 40_000)
+
+  it('no SAEN_CUT_FILE: a deadline in the past changes nothing; every group runs', () => {
+    const lab = new Lab({ groups: { a: 'touch "$M/ran-a"', b: 'touch "$M/ran-b"' } })
+    const r = runCut(lab, { deadlineIn: -60_000, cut: false })
+    expect(r.status).toBe(0)
+    expect(r.cut).toBe('')
+    expect(r.stdout).toContain('parallel-suite: 2 of 2 groups passed\n')
+    expect(r.stdout).not.toContain('time limit')
+    expect(lab.marksNow()).toEqual(['ran-a', 'ran-b'])
+  })
+
+  it('every group done before the deadline: nothing is cut', () => {
+    const lab = new Lab({ groups: { a: 'true', b: 'true' } })
+    const r = runCut(lab, { deadlineIn: 20_000 })
+    expect(r.status).toBe(0)
+    expect(r.cut).toBe('')
+    expect(r.stdout).toContain('parallel-suite: 2 of 2 groups passed\n')
   })
 })
