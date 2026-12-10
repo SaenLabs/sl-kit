@@ -17,10 +17,18 @@
 // past 16 MiB it moves to `<repo id>.jsonl.1` (one kept). A store that is a link, another user's file or looser than
 // 0600 is not written. Records are a guard against mistakes, not a security boundary: an agent with this user's
 // rights can write the file; the command guard refuses the plain ways.
+// THE CHAIN (review A, R14): each stored line is the record with one more key, `prev`, the sha256 of the line before
+// it (its bytes without the line break; `.1`'s last line for the file's first; 64 zeros for the first line of a store
+// that never moved). Appends take `<repo id>.lock` (made with O_EXCL, one older than 10 s is taken over) so two runs
+// that end at once chain one after the other. A line that is not a chained record of the shape below, or whose prev
+// is not the line before's, breaks the chain: read then throws (`the check records' chain is broken at <file> line
+// <n>`), so every gate that reads the store prints its "cannot be read" line. Only `.1`'s first line may name a line
+// that is gone.
 //
 // A RECORD: one JSON object, exactly
 //   { v: 1, time, kind, story, epic, commit, clean, files: [{ path, sha256 }], exit, signal, ranS, lease, what, argv }
-//   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS)
+//   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS, the kinds `broker.mjs run --record`
+//            takes), or full-run (ALL_KINDS; never through --record)
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
 //   commit   HEAD of the command's top folder at the start; clean: `git status --porcelain` empty at the start and at
 //            the end, and HEAD did not move
@@ -30,11 +38,15 @@
 //   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
+// A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
+// --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
+// was clean at it, files the cut files ([] when none), what one of pass, cut, changed, incomplete, fail (FULL_RUN),
+// argv the sha256 of the command. The PR rule reads full runs from these only.
 // Reading: `.1` then the file, oldest first; a line over 1 MiB, or of any other shape, is skipped. A line that would
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, isRecord(value)
+//   KINDS, ALL_KINDS, FULL_RUN, isRecord(value)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
@@ -49,17 +61,22 @@
 //                            every path changed since is under one of `allowPaths` (folders); false when git cannot say
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { gitEnv, isCommitName, matchesPath, openRepo, SAFE_GIT } from './opt-in.mjs'
-import { appendLine, openState, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'check-records'
 export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
+export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
+const ZERO = '0'.repeat(64)
+const LOCK_MS = 3000
+const STALE_MS = 10_000
 const NEEDS_STORY = ['own-tests', 'live-call']
 const FOLDER_NAME = 'check-records'
 const MAX_STORE = 16 * 1024 * 1024
@@ -115,8 +132,10 @@ const isCount = (n) => Number.isSafeInteger(n) && n >= 0
 export function isRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   if (Object.keys(value).length !== KEYS.length || !KEYS.every((key) => isOwn(value, key))) return false
+  const run = value.kind === 'full-run'
+  if (run && (value.story !== null || value.epic === null || !FULL_RUN.includes(value.what))) return false
   const { v, time, kind, story, epic, commit, clean, files, exit, signal, ranS, lease, what, argv } = value
-  return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && KINDS.includes(kind) &&
+  return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && ALL_KINDS.includes(kind) &&
     (story === null || isText(story, STORY)) && (epic === null || isText(epic, FOLDER)) && isText(commit, COMMIT) &&
     typeof clean === 'boolean' && Array.isArray(files) && files.length <= MAX_FILES && files.every(isFileEntry) &&
     isCount(exit) && (signal === null || isText(signal, SIGNAL)) && typeof ranS === 'number' && Number.isFinite(ranS) &&
@@ -130,40 +149,70 @@ function storeName(system) {
   if (typeof id !== 'string' || id === '') throw new Error('the working folder is not in a git repo')
   return `${FOLDER_NAME}/${id}.jsonl`
 }
-/** Adds a record of the working folder's repo. Throws why it cannot (a link, another user's file, a looser mode). */
+/** The store's lines, `.1` then the file, its chain checked: [{ record, line }]. Throws for a broken chain. */
+function chained(state, name) {
+  const out = []
+  let prev = null // null: `.1`'s first line may name a line that is gone
+  for (const [n, one] of [`${name}.1`, name].entries()) {
+    const bytes = state.read(one) // null when missing; throws for a link, another user's file, a looser mode
+    if (bytes === null) continue
+    if (n === 1 && prev === null) prev = ZERO
+    const lines = bytes.toString('utf8').split('\n')
+    for (const [at, line] of lines.entries()) {
+      if (line === '' && at === lines.length - 1) continue
+      const value = Buffer.byteLength(line) > MAX_LINE ? null : attempt(() => JSON.parse(line))
+      const { prev: named, ...record } = value !== null && typeof value === 'object' ? value : {}
+      if (!isText(named, HEX64) || (prev !== null && named !== prev) || !isRecord(record)) {
+        throw new Error(`the check records' chain is broken at ${one.split('/').at(-1)} line ${at + 1}`)
+      }
+      prev = sha256(line)
+      out.push({ record, line })
+    }
+  }
+  return out
+}
+/** Takes the store's lock: the release function. Throws when it is not free within LOCK_MS. */
+function lock(state, name, system) {
+  const lockName = name.replace(/\.jsonl$/, '.lock')
+  const path = join(state.path, lockName)
+  const until = Date.now() + LOCK_MS
+  for (;;) {
+    if (saveOnce(state, lockName, `${process.pid}\n`)) return () => attempt(() => unlinkSync(path))
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    const stale = stat?.isFile() && stat.uid === system.uid && Date.now() - stat.mtimeMs > STALE_MS
+    if (stale) attempt(() => unlinkSync(path))
+    else if (Date.now() > until) throw new Error('the check records are locked by another run')
+    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+  }
+}
+/** Adds a record of the working folder's repo. Throws why it cannot (a link, another user's file, a looser mode, a
+ * broken chain). */
 export function append(record, system = SYSTEM) {
   if (!isRecord(record)) throw new Error('the record is not of the record shape')
-  const text = `${JSON.stringify(record)}\n`
-  const bytes = Buffer.byteLength(text)
-  if (bytes > MAX_LINE) throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
+  const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
+  if (probe > MAX_LINE) throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
   const [state, name] = [openState(system), storeName(system)]
-  const path = join(state.path, name)
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
-  // is never moved: appendLine refuses it below)
-  const full = stat?.isFile() && stat.size + bytes > (system.maxStoreBytes ?? MAX_STORE)
-  if (full && stat.uid === system.uid && (stat.mode & 0o177) === 0) {
-    renameSync(path, `${path}.1`)
+  const release = lock(state, name, system)
+  try {
+    const last = chained(state, name).at(-1)
+    const path = join(state.path, name)
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
+    // is never moved: appendLine refuses it below)
+    const full = stat?.isFile() && stat.size + probe > (system.maxStoreBytes ?? MAX_STORE)
+    if (full && stat.uid === system.uid && (stat.mode & 0o177) === 0) {
+      renameSync(path, `${path}.1`)
+    }
+    appendLine(state, name, { ...record, prev: last === undefined ? ZERO : sha256(last.line) })
+  } finally {
+    release()
   }
-  appendLine(state, name, record)
 }
 /** The records of the working folder's repo, oldest first, that fit `filter`. See the top of this file. */
 export function read(filter = {}, system = SYSTEM) {
-  const state = openState(system)
-  const name = storeName(system)
-  const found = []
-  for (const one of [`${name}.1`, name]) {
-    const bytes = state.read(one) // null when missing; throws for a link, another user's file, a looser mode
-    if (bytes === null) continue
-    for (const line of bytes.toString('utf8').split('\n')) {
-      if (line === '' || Buffer.byteLength(line) > MAX_LINE) continue
-      const value = attempt(() => JSON.parse(line))
-      if (!isRecord(value)) continue
-      const fits = ['kind', 'story', 'epic'].every((key) => filter[key] === undefined || value[key] === filter[key])
-      if (fits) found.push(value)
-    }
-  }
-  return found
+  const fits = (value) => ['kind', 'story', 'epic'].every((key) => filter[key] === undefined ||
+    value[key] === filter[key])
+  return chained(openState(system), storeName(system)).map((one) => one.record).filter(fits)
 }
 
 // ── the rules the gates share ────────────────────────────────────────────────
@@ -292,7 +341,7 @@ export async function main(args, system = SYSTEM) {
   const filter = {}
   const bad = (text) => (system.err(`${NAME}: ${text}\n${USAGE}\n`), 2)
   if (command !== 'list') return bad('the command must be list')
-  const shapes = { '--kind': (v) => KINDS.includes(v), '--story': (v) => STORY.test(v),
+  const shapes = { '--kind': (v) => ALL_KINDS.includes(v), '--story': (v) => STORY.test(v),
     '--epic': (v) => FOLDER.test(v) }
   for (let at = 0; at < rest.length; at += 2) {
     const [option, value] = [rest[at], rest[at + 1]]
