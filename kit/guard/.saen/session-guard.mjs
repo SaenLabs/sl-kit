@@ -63,8 +63,9 @@
  *                     any other source.
  *   Any other event, or a payload it cannot read: nothing, exit 0.
  * PAIR MODE (kit 1.8.3), with session-roles.mjs beside it: its promptLine on a first prompt, startLine on a start.
- * With session-pair.mjs: its leadLines last on each prompt of the lead, and the worker's Stop and reminder judge its
- * workerHandoff, not the pointer's.
+ * With session-pair.mjs: its leadLines last on each prompt of the lead; its answerLine on the worker's prompt, and on
+ * its Stop as a hold, once for each answered escalation; and its pairHandoff, the epic's handoff in the epic's worktree
+ * and not in the main checkout, wherever this file reads the handoff.
  *
  * THE WATCHMAN LINES (kit 1.8.0, story 106.18; R20, R23). On every UserPromptSubmit, from the state folder (`.saen-kit`
  * in the home folder of the user record, or SAEN_STATE_DIR when it is a full path):
@@ -254,9 +255,9 @@ const hasEpics = () => {
 /** The first template placeholder the handoff's text still holds, or null. */
 const placeholder = (text) => PLACEHOLDERS.find((p) => text.includes(p)) ?? null
 
-/** { rel, path, mtimeMs } of the handoff (for a hook payload of the worker, its epic's), or { problem }. */
+/** { rel, path, mtimeMs } of the handoff (in pair mode session-pair.mjs's pairHandoff), or { problem }. */
 function findHandoff(payload = null) {
-  const own = payload === null ? null : (DUO?.workerHandoff(ROOT, payload) ?? null)
+  const own = DUO?.pairHandoff(ROOT, payload) ?? null
   if (own !== null) return own
   const pointer = readCapped(join(ROOT, POINTER), MAX_POINTER)
   const named = pointer?.text.match(/^Handoff:[ \t]*`?([^\s`]+)`?[ \t]*\r?$/m)?.[1]
@@ -382,7 +383,7 @@ function changedSince(since, here = null) {
 async function promptSubmit(payload) {
   const said = reminder(payload)
   const lines = await watchmanLines()
-  const pair = (await DUO?.leadLines(ROOT, payload)) ?? []
+  const pair = [await DUO?.answerLine(ROOT, payload), ...((await DUO?.leadLines(ROOT, payload)) ?? [])]
   const out = [FIRST, said.out, ...lines, ...pair].filter(Boolean).join('\n')
   return out === '' ? { code: 0 } : { code: 0, out }
 }
@@ -545,6 +546,12 @@ function handoffHold(payload) {
 
 async function stop(payload) {
   if (payload.stop_hook_active !== false) return { code: 0 } // held once already, or not known: never hold
+  const answer = await DUO?.answerLine(ROOT, payload, undefined, true)
+  const held = await holds(payload)
+  return answer ? { code: 2, err: [answer, held.err].filter(Boolean).join('\n') } : held
+}
+
+async function holds(payload) {
   const handoff = handoffHold(payload)
   if (handoff?.code === 2) return handoff
   const ping = await statusPing(payload)
@@ -704,7 +711,7 @@ function sessionStart(payload) {
 
 function handoffStart(payload) {
   if (payload.source !== 'clear' && payload.source !== 'compact') return { code: 0 }
-  const handoff = findHandoff()
+  const handoff = findHandoff(payload)
   if (handoff.problem) {
     if (!hasEpics()) return { code: 0 }
     return { code: 0, out: `session-guard: ${handoff.problem}. Read the epic's STATUS.md and BATCHES.md before anything else.` }

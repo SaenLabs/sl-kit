@@ -240,13 +240,29 @@ describe('answer and withdraw (DW-3)', () => {
     'an entry that is %s cannot be %s again: exit 1, file unchanged',
     (status, verb) => {
       const top = epicTop()
-      writeEscalations(top, fileText(entry(1, { status })))
+      const answer = status === 'answered' ? { answer: '2026-12-10, the lead: ok' } : {}
+      writeEscalations(top, fileText(entry(1, { status, ...answer })))
       const before = read(top)
       const r = run(top, on(verb, ['--id', 'E1', ...(verb === 'answer' ? ['--lead', 'x'] : [])]))
       expect(r).toEqual({ code: 1, out: '', err: `escalate: E1 is ${status}\n` })
       expect(read(top)).toBe(before)
     },
   )
+
+  it('review B L1: an entry that is there but unreadable is named with its line, for answer and withdraw', () => {
+    const top = epicTop()
+    writeEscalations(top, fileText(entry(1, { answer: 'use a' }), entry(2)))
+    for (const args of [on('answer', ['--id', 'E1', '--lead', 'x']), on('withdraw', ['--id', 'E1'])]) {
+      expect(run(top, args)).toEqual({ code: 1, out: '', err: `escalate: E1 is unreadable, line 3 of ${REL}\n` })
+    }
+  })
+
+  it('review B L4: answered needs an answer, and open needs none', () => {
+    const done = '2026-12-10, the lead: ok'
+    const text = fileText(entry(1, { status: 'answered' }), entry(2, { answer: done }), entry(3, { status: 'answered', answer: done }))
+    const found = esc.readEscalations(text)
+    expect([found.map((e) => e.id), found.problems.length]).toEqual([['E3'], 2])
+  })
 
   it('an entry that is not there, or no file, is exit 1', () => {
     const top = epicTop()

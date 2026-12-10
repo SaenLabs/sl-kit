@@ -37,20 +37,32 @@ What is new:
 - Texts: `docs/workflow/sessions.md` says who does what, how to open, hand over, compact or clear, and close each
   session, and what the guards refuse; `/sl-sync-it` writes the pointer through `sessions.mjs` in `pair` mode and
   `/sl-epic-new` asks the owner only in the lead; the handoff template has a "Stage line".
+- Idle, in `pair` mode: neither session is idle while a lease, a waiting run or a live run-ledger entry of the repo is
+  there, the lead is not idle while the worker is active, and the lead's prompt uses the same test for a silent worker.
+- Answers: the worker's session guard names each answered escalation once, on a prompt or by holding one Stop. The
+  lead's prompt names an unreadable entry, and `answered` with no answer is unreadable.
+- Handoff: in `pair` mode the guard reads the epic's `HANDOFF.md` in the worktree on its integration branch, else in the
+  main checkout, for the lead too.
+- Hook entries: `node .saen/watchman.mjs hooks --print` prints the command guard with its whole matcher and the
+  agent-start guard; in `pair` mode the watchman's hook check asks for both, and for each tool of the matchers.
+- Stage lines are read from the `## Worker stages` section only.
 
 Adopting:
 
 1. Run the sync. A repo that does not set `sessions.mode` reads exactly as on 1.8.2.
-2. To use a pair, commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch, with the
+2. To use a pair, first stop tracking `docs/epics/SESSION-ACTIVE.md`, before `pair` is on: if `git ls-files` prints it,
+   run `git rm --cached docs/epics/SESSION-ACTIVE.md` once; add that path as a line of `.gitignore`; commit both. While
+   git tracks it, `node .saen/sessions.mjs claim` refuses. With `pair` on already, the owner runs it in a terminal.
+3. Add every hook entry the pair needs to the repo's committed `.claude/settings.json` (`node .saen/watchman.mjs hooks
+   --print` prints them): `PreToolUse` for the command guard with the whole matcher
+   `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit` (widen an older `Bash`), the agent-start guard
+   (`Agent|Task|Workflow|EnterWorktree`) and the ask guard (`AskUserQuestion`); `UserPromptSubmit`, `Stop` and
+   `SessionStart` for the session guard. The watchman names what is missing in `pair` mode.
+4. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch, with the
    `guard` layer (without it `node .saen/opt-in.mjs show` prints `not enforced: no guard layer`). Switch between epics,
    not in the middle of one: records written before the switch name no session, so the owner approves again.
-3. Add the ask-guard entry to the repo's committed `.claude/settings.json`: `hooks.PreToolUse`, matcher
-   `AskUserQuestion` (`node .saen/watchman.mjs hooks --print` prints it). The watchman names it as missing only in
-   `pair` mode.
-4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the
-   session-role, stage and pair files.
-5. `docs/epics/SESSION-ACTIVE.md` is never committed: if git tracks it, run `git rm --cached` on it, commit, and add it
-   to `.gitignore` (`node .saen/sessions.mjs show` says when it does).
+5. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the
+   session-role and stage files.
 6. Open the lead in the main checkout and the worker in the epic's worktree; each claims its role with the id its first
    prompt prints (`docs/workflow/sessions.md`). The owner types each approval in the lead session, at its terminal.
    Remote Control on the lead is for following along; whether an approval sent through it counts is not verified yet.

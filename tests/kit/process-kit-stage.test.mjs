@@ -218,6 +218,12 @@ describe('a new stage line needs a handoff as new as the last one (DW-7)', () =>
 })
 
 describe('readStages (DW-8)', () => {
+  it('review B L3: only the section counts, not a stage line quoted under a later or an earlier heading', () => {
+    const [old, last] = [line(T0, 'old', 'batch-1', 'started'), line(T0 + 1000, 'end', 'final', 'done')]
+    const text = ['# Status', old, HEAD, '', last, '', '## Checkpoint', '', old, ''].join('\n')
+    expect(st.readStages(text).map((s) => s.stage)).toEqual(['final'])
+    expect(st.readStages(`${last}\n\n## Checkpoint\n${old}\n`).map((s) => s.stage)).toEqual(['final']) // a file's end
+  })
   it('gives the lines of the shape, oldest first as the file has them, and skips the rest', () => {
     const text = [
       '# Status', HEAD, '', line(T0, 'one', 'batch-1', 'started'), '- not a stage line',

@@ -105,12 +105,12 @@ const PINS = [
   ['P4', F.SESSIONS, 'pair', 'asks the owner; writes the approval records; rules; answers escalations; tells the owner'],
   ['P5', F.SESSIONS, 'pair', 'starts the builders, mergers, reviewers and fixers; makes the story branches and worktrees; commits code;'],
   ['P6', F.SESSIONS, 'pair', '| Never | | starts a build, merge, review or fix agent; makes a story branch or worktree; commits code; starts a heavy run | asks the owner; writes an approval record; answers an escalation |'],
-  ['O1', F.SESSIONS, 'on', '1. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch.'],
+  ['O1', F.SESSIONS, 'on', '3. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch.'],
   ['O2', F.SESSIONS, 'on', 'a branch, or a work tree, cannot turn the split off.'],
   ['O3', F.SESSIONS, 'on', '`node .saen/opt-in.mjs show` prints `sessions.mode: pair (not enforced: no guard layer)`.'],
-  ['O4', F.SESSIONS, 'on', '2. Add the ask-guard hook entry to `.claude/settings.json`, under `hooks.PreToolUse`, running `.saen/ask-guard.mjs`.'],
-  ['O5', F.SESSIONS, 'on', '3. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs its own copies, and they must include the session-role, stage and pair files.'],
-  ['O6', F.SESSIONS, 'on', '4. `docs/epics/SESSION-ACTIVE.md` is never committed:'],
+  ['O4', F.SESSIONS, 'on', '2. Add every hook entry the pair needs to the committed `.claude/settings.json`; `node .saen/watchman.mjs hooks --print` prints them all:'],
+  ['O5', F.SESSIONS, 'on', '4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs its own copies, and they must include the session-role and stage files.'],
+  ['O6', F.SESSIONS, 'on', '1. First, before `pair` is on: `docs/epics/SESSION-ACTIVE.md` is never committed.'],
   ['O7', F.SESSIONS, 'on', '5. The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along and discussing. Whether an approval sent through Remote Control counts is not verified yet (untested), so do not rely on one: if the gate refuses it, type it again at the lead\'s terminal.'],
   ['O8', F.SESSIONS, 'on', '6. An epic that changes two repos is out of scope: set `pair` in one of them only.'],
   ['O9', F.SESSIONS, 'on', '7. Switch a repo between epics, not in the middle of one: its earlier records name no session and are refused, so the owner approves again.'],
@@ -125,6 +125,14 @@ const PINS = [
   ['E3', F.SESSIONS, 'escalations', 'The second line is what `add` prints, and the one line the worker sends the lead.'],
   ['E4', F.SESSIONS, 'escalations', 'writes the answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n> --owner "<words>"` (the owner\'s own words) or `--lead "<text>"` (the lead\'s ruling);'],
   ['E5', F.SESSIONS, 'escalations', 'An answer that changes a Done When needs the plan approved again, as before.'],
+  ['E6', F.SESSIONS, 'escalations', 'so the lead also sends it the line `answer` prints, `escalation E<n> answered in docs/epics/<folder>/ESCALATIONS.md`, which carries no decision.'],
+  ['E7', F.SESSIONS, 'escalations', '`session-guard: answered: E1; read docs/epics/<folder>/ESCALATIONS.md`, once for each answer:'],
+  ['O10', F.SESSIONS, 'on', 'git rm --cached docs/epics/SESSION-ACTIVE.md echo docs/epics/SESSION-ACTIVE.md >> .gitignore'],
+  ['L7', F.SESSIONS, 'files', 'the guards read the lead\'s handoff there too, whatever checkout the lead is in.'],
+  ['G8', F.SESSIONS, 'stages', 'The lead is not idle while the worker is active.'],
+  ['T2', F.SESSIONS, 'limits', 'that the worker never answers its own escalation, or quotes the owner in one, is a rule of this page only'],
+  ['K7', F.SYNC, 'phase5', 'In `pair` mode files 2 and 4 are the ones in the worktree on the epic\'s integration branch (`git worktree list`), else in the main checkout: never write a second copy.'],
+  ['G9', F.CHANGELOG, 'log', '2. To use a pair, first stop tracking `docs/epics/SESSION-ACTIVE.md`, before `pair` is on:'],
   ['G1', F.SESSIONS, 'stages', 'node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"'],
   ['G2', F.SESSIONS, 'stages', '`stage: refresh the handoff first: docs/epics/<folder>/HANDOFF.md is older than the last stage line`. So the order is handoff, then the next stage line.'],
   ['G3', F.SESSIONS, 'stages', 'is reported to the owner as `lead idle` or `worker idle`.'],
@@ -160,11 +168,11 @@ const PINS = [
   // DW-5: the template, the reference and the changelog draft
   ['H1', F.HANDOFF, 'where', '- Stage line (`pair` mode, the worker fills it at each stage; else none): [stage] [started / done / blocked / failed]'],
   ['D1', F.REFERENCE, 'guardRef', '`sessions.mode` in `.saen/process.json` is `single` (the default: nothing changes) or `pair`: a lead session and a worker session split an epic'],
-  ['D2', F.REFERENCE, 'guardRef', 'Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after adopting 1.8.3: the timer runs its own copies of the scripts, and they must include the session-role, stage and pair files.'],
-  ['D3', F.REFERENCE, 'guardRef', 'the watchman\'s hook check names it as missing only where `sessions.mode` is `pair`:'],
+  ['D2', F.REFERENCE, 'guardRef', 'Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after adopting 1.8.3: the timer runs its own copies of the scripts, and they must include the session-role and stage files.'],
+  ['D3', F.REFERENCE, 'guardRef', 'Only where `sessions.mode` is `pair` does the watchman\'s hook check ask for the agent-start and ask guards and for every tool of these matchers'],
   ['D4', F.REFERENCE, 'guardRef', 'session-guard: the worker has written nothing for <m> min (stage <stage>)'],
   ['G4', F.CHANGELOG, 'log', 'Draft: not released yet.'],
-  ['G5', F.CHANGELOG, 'log', '4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the session-role, stage and pair files.'],
+  ['G5', F.CHANGELOG, 'log', '5. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again, so its copies include the session-role and stage files.'],
   ['G6', F.CHANGELOG, 'log', 'The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along; whether an approval sent through it counts is not verified yet.'],
   ['G7', F.CHANGELOG, 'log', 'Adopting:'],
 ]
@@ -438,6 +446,19 @@ describe('the reference and the changelog draft (DW-5)', () => {
     expect([entry.matcher, entry.hooks[0].timeout, entry.hooks[0].command.includes('.saen/ask-guard.mjs')]).toEqual(['AskUserQuestion', 10, true])
     const printed = hookEntries().PreToolUse.find((e) => e.matcher === 'AskUserQuestion')
     if (printed !== undefined) expect(entry).toEqual(printed)
+  })
+
+  it('the set-up steps of the page, the reference and the changelog name every guard script and matcher that `hooks --print` gives a pair', () => {
+    const rows = Object.values(hookEntries()).flat().map((e) => [e.matcher, /\.saen\/([a-z-]+-guard)\.mjs/.exec(e.hooks[0].command)?.[1]]).filter(([, script]) => script)
+    expect(rows).toHaveLength(6)
+    const steps = { sessions: section(read(F.SESSIONS), ...S.on), reference: ref(), changelog: section(read(F.CHANGELOG), ...S.log) }
+    for (const [where, text] of Object.entries(steps)) {
+      for (const [matcher, script] of rows) {
+        expect(joined(text), `${where}: ${script}`).toContain(`${script.replace(/-guard$/, '')} guard`)
+        if (/\|[A-Z]/.test(matcher ?? '')) expect(joined(text), `${where}: ${matcher}`).toContain(`\`${matcher}\``)
+      }
+      for (const event of ['PreToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart']) expect(text, `${where}: ${event}`).toContain(`\`${event}\``)
+    }
   })
 
   it('the changelog has "## 1.8.3" once, directly above "## 1.8.2", with an Adopting list that names the setting and the hook entry', () => {

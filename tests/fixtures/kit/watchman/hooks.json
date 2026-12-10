@@ -1,5 +1,6 @@
 {
-  "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/command-guard.mjs\" || exit 0; exec node \"$d/.saen/command-guard.mjs\"", "timeout": 10 }] },
+  "PreToolUse": [{ "matcher": "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/command-guard.mjs\" || exit 0; exec node \"$d/.saen/command-guard.mjs\"", "timeout": 10 }] },
+    { "matcher": "Agent|Task|Workflow|EnterWorktree", "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-start-guard.mjs\" || exit 0; exec node \"$d/.saen/agent-start-guard.mjs\"", "timeout": 10 }] },
     { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/ask-guard.mjs\" || exit 0; exec node \"$d/.saen/ask-guard.mjs\"", "timeout": 10 }] }],
   "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/session-guard.mjs\" || exit 0; exec node \"$d/.saen/session-guard.mjs\"", "timeout": 10 }] }],
   "Stop": [{ "hooks": [{ "type": "command", "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/session-guard.mjs\" || exit 0; exec node \"$d/.saen/session-guard.mjs\"", "timeout": 10 }] }],

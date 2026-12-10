@@ -247,9 +247,10 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   nothing, `--quick` skips the daily drift, the transcripts and the browsers, and the timer runs `pass --installed`.
   Where `watchman.enabled` is not `true` it prints `watchman: off in this repo (watchman.enabled)` and does nothing.
 - Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
-  command guard, the session guard, and the `SubagentStop` and `SessionEnd` entries that run `node .saen/agent-runs.mjs`.
-  The repo's committed `.claude/settings.json` is the place for them; `node .saen/release-report.mjs check` also accepts
-  `.claude/settings.local.json` or the user's `~/.claude/settings.json`.
+  command guard, the agent-start guard, the ask guard, the session guard, and the `SubagentStop` and `SessionEnd`
+  entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;
+  `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
+  `~/.claude/settings.json`.
 - Kit 1.8.1 adds three scripts to `core`: `node .saen/plan-page.mjs <epic folder> [--out <file>]` writes the plan page,
   `_evidence/plan.html` or the `.html` file `--out` names, from the brief, `BATCHES.md` and the stories (no tokens,
   light colours only, no script); `node .saen/approvals.mjs check <epic folder> [--transcript <file>]` prints whether
@@ -847,9 +848,12 @@ Worker: <id> | Since: <YYYY-MM-DDTHH:MM:SSZ> | Epic: <epic folder>
 over 64 KiB, a link or another user's file puts the file in error, and then no session has a role. A hook call's role
 is the role of its session id (the main log's name; a subagent has its session's role); a former lead has none.
 
-The ask guard is a hook entry in the repo's committed `.claude/settings.json`, under `hooks.PreToolUse`, beside the
-command guard's. `node .saen/watchman.mjs hooks --print` prints it, and the watchman's hook check names it as missing
-only where `sessions.mode` is `pair`:
+A pair needs these hook entries in the repo's committed `.claude/settings.json`; `node .saen/watchman.mjs hooks --print`
+prints them all: under `PreToolUse` the command guard (`Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`), the
+agent-start guard (`Agent|Task|Workflow|EnterWorktree`) and the ask guard; and the session guard under
+`UserPromptSubmit`, `Stop` and `SessionStart`. Only where `sessions.mode` is `pair` does the watchman's hook check ask
+for the agent-start and ask guards and for every tool of these matchers (`missing: PreToolUse (command-guard.mjs: Write,
+Edit)`). The ask guard's entry:
 
 ```json
 { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "timeout": 10,
@@ -857,7 +861,7 @@ only where `sessions.mode` is `pair`:
 ```
 
 Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after adopting 1.8.3: the timer runs
-its own copies of the scripts, and they must include the session-role, stage and pair files.
+its own copies of the scripts, and they must include the session-role and stage files.
 
 In `pair` mode the session guard adds these lines to each prompt of the lead, after its own (each cut to 160
 characters, its text escaped):
@@ -866,12 +870,19 @@ characters, its text escaped):
 session-guard: worker: <time> <stage> <state> <text>
 session-guard: and <n> more in docs/epics/<folder>/STATUS.md
 session-guard: <n> open escalations in docs/epics/<folder>/ESCALATIONS.md: E1, E3
+session-guard: <n> unreadable entries in docs/epics/<folder>/ESCALATIONS.md, the first at line <n>
 session-guard: the worker is released
 session-guard: the worker has written nothing for <m> min (stage <stage>)
 ```
 
+The worker gets one notice for each answered escalation, on a prompt or as one held Stop: `session-guard: answered: E1;
+read docs/epics/<folder>/ESCALATIONS.md`. The guard reads the handoff of either session in the worktree on the epic's
+integration branch, else in the main checkout.
+
 The rule `session-idle` also reads the logs of the `Lead:` and `Worker:` sessions: its action starts `lead idle` or
-`worker idle`, and a worker whose newest stage line is `started` has work in flight (`stage <stage>`). The guards'
+`worker idle`, and a worker whose newest stage line is `started` has work in flight (`stage <stage>`). Neither is idle
+while a run of the repo is live (a lease, a waiting run, or an open run-ledger entry whose process runs), nor the lead
+while the worker is active; the lead's prompt line about a silent worker uses the same test. The guards'
 refusal lines are word for word in `docs/workflow/sessions.md`, "What the guards refuse".
 
 ## Switches

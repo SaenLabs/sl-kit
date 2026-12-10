@@ -19,18 +19,36 @@ decision.
 
 ## Turn it on (once per repo)
 
-1. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch. The guards read the committed
+1. First, before `pair` is on: `docs/epics/SESSION-ACTIVE.md` is never committed. When `git ls-files
+   docs/epics/SESSION-ACTIVE.md` prints it, run this once, commit it and merge it to the default branch; else only add
+   the `.gitignore` line:
+
+   ```
+   git rm --cached docs/epics/SESSION-ACTIVE.md
+   echo docs/epics/SESSION-ACTIVE.md >> .gitignore
+   ```
+
+   While git tracks the file, `node .saen/sessions.mjs claim` refuses and no session can take a role. Where `pair` is
+   on already, the owner runs these lines in their own terminal, since the guards may refuse them in a session.
+2. Add every hook entry the pair needs to the committed `.claude/settings.json`; `node .saen/watchman.mjs hooks --print`
+   prints them all:
+   - `PreToolUse`, the command guard (`.saen/command-guard.mjs`), with its whole matcher
+     `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`: a repo that has it on `Bash` alone widens it, or a write of the
+     role file by the Write tool is not seen;
+   - `PreToolUse`, the agent-start guard (`.saen/agent-start-guard.mjs`), matcher `Agent|Task|Workflow|EnterWorktree`:
+     without it the lead's builders are not refused;
+   - `PreToolUse`, the ask guard (`.saen/ask-guard.mjs`): without it the worker's question is not refused;
+   - `UserPromptSubmit`, `Stop` and `SessionStart` (matcher `clear|compact`), the session guard
+     (`.saen/session-guard.mjs`): the id line, the stage lines and the notices.
+
+   In `pair` mode the watchman's daily hook check names each entry, and each tool of a matcher, that is missing.
+3. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch. The guards read the committed
    settings of every default ref (the remote's HEAD, `origin/main`, `origin/master`) and the mode is `pair` when any of
    them says so: a branch, or a work tree, cannot turn the split off. The guards need the `guard` layer; without it
    `node .saen/opt-in.mjs show` prints `sessions.mode: pair (not enforced: no guard layer)`. A bad value, an unknown key
    under `sessions` or no default ref is a refusal in the build guards, never `single`.
-2. Add the ask-guard hook entry to `.claude/settings.json`, under `hooks.PreToolUse`, running `.saen/ask-guard.mjs`.
-   `node .saen/watchman.mjs hooks --print` prints it with the others, and `docs/reference.md` shows it. Without it
-   the worker's question is not refused; the watchman's hook check names the missing entry in `pair` mode only.
-3. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs
-   its own copies, and they must include the session-role, stage and pair files.
-4. `docs/epics/SESSION-ACTIVE.md` is never committed: `node .saen/sessions.mjs show` says when git tracks it or does not
-   ignore it. Run `git rm --cached` on it, commit, and add it to `.gitignore`.
+4. Where the watchman timer is installed, run `node .saen/watchman.mjs install` again after the sync: the timer runs
+   its own copies, and they must include the session-role and stage files.
 5. The owner types each approval in the lead session, at its terminal. Remote Control on the lead is for following along
    and discussing. Whether an approval sent through Remote Control counts is not verified yet (untested), so do not
    rely on one: if the gate refuses it, type it again at the lead's terminal.
@@ -82,8 +100,9 @@ BATCHES.md of this worktree, and begin the first batch.
 | `HANDOFF.md` of the epic | the worker at each stage; the lead at its clear points | the next session of either |
 
 An epic's `STATUS.md`, `HANDOFF.md` and `ESCALATIONS.md` are read and written in the worktree on the epic's
-integration branch, else in the main worktree. The only message the worker sends is the one line `escalate.mjs add`
-prints.
+integration branch, else in the main worktree; the guards read the lead's handoff there too, whatever checkout the lead
+is in. The lead edits a `HANDOFF.md` the worker wrote: it keeps the worker's "Stage line" and "Running now" lines. The
+only message the worker sends is the one line `escalate.mjs add` prints.
 
 ## Escalations
 
@@ -102,6 +121,13 @@ writes the answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n>
 words) or `--lead "<text>"` (the lead's ruling); `withdraw` closes an entry that no longer matters. An answer that
 changes a Done When needs the plan approved again, as before.
 
+The worker's session guard then prints `session-guard: answered: E1; read docs/epics/<folder>/ESCALATIONS.md`, once for
+each answer: on its next prompt, or when it ends its turn, which is held once so that it reads the answer. A worker
+whose turn has ended sees nothing until its next prompt, so the lead also sends it the line `answer` prints, `escalation
+E<n> answered in docs/epics/<folder>/ESCALATIONS.md`, which carries no decision. The lead's prompt names an entry that
+was edited by hand and cannot be read: `session-guard: <n> unreadable entries in docs/epics/<folder>/ESCALATIONS.md, the
+first at line <n>`.
+
 ## Stage lines and the handoff
 
 At each stage (`batch-1`, `merge-109.3`, `final`, `pr`) the worker writes one line to `STATUS.md`:
@@ -117,7 +143,9 @@ handoff, then the next stage line. The lead's prompt shows the new stage lines (
 `session-guard: the worker has written nothing for <m> min (stage <stage>)` when the worker is silent while its newest
 stage is `started`. With `watchman.enabled`, the rule `session-idle` also reads both sessions' logs: a lead or a worker
 with work in flight and no change for `watchman.sessionIdleMinutes` (20 when missing) is reported to the owner as `lead
-idle` or `worker idle`.
+idle` or `worker idle`. Neither is idle, and the lead's prompt does not call the worker silent, while a run of the
+repo is live: a broker lease or a waiting run in any of its worktrees, or an open run-ledger entry whose process
+runs. The lead is not idle while the worker is active. A run that hangs or waits too long has its own watchman rules.
 
 ## The lead compacts or clears
 
@@ -213,4 +241,5 @@ kit lock lists that cannot be loaded is a refusal in the build guards, never `si
 The pair rules are a mistake guard, as approvals are; branch protection and the owner's merge stay the boundary. Not
 analysed: an agent that rewrites `SESSION-ACTIVE.md` or a session log with a script it wrote; a forged transcript; tools
 that are not hooked; the owner typing approval words into the worker's terminal and naming the worker in a record by
-hand (refused, but not hidden).
+hand (refused, but not hidden); who runs `escalate.mjs answer`: that the worker never answers its own escalation, or
+quotes the owner in one, is a rule of this page only, and an answer unlocks no build.

@@ -73,7 +73,10 @@ function pairRepo({ mode = 'pair', idle } = {}) {
       ...(lead ? [`Lead: ${lead} | Since: 2026-12-10T06:00:00Z`] : []),
       ...(worker ? [`Worker: ${worker} | Since: 2026-12-10T06:00:00Z | Epic: ${epic}`] : []), '',
     ].join('\n'))
-  t.stages = (...lines) => put(tree, `${DIR}/STATUS.md`, `# Status\n\n## Worker stages\n\n${lines.map((l) => `- ${l}\n`).join('')}`)
+  t.stages = (...lines) => {
+    put(tree, `${DIR}/STATUS.md`, `# Status\n\n## Worker stages\n\n${lines.map((l) => `- ${l}\n`).join('')}`)
+    date(join(tree, DIR, 'STATUS.md'), NOW - 600 * MIN) // its time is the real clock's, and a changed file is activity
+  }
   t.questions = (...entries) => put(tree, `${DIR}/ESCALATIONS.md`, `# Escalations\n\n${entries.join('\n')}`)
   /** A log of the worker, `minutes` old; `sub` names one of its subagents' logs. */
   t.log = (minutes, sub = null) => {
@@ -212,6 +215,92 @@ describe('DW-3 a released or silent worker', () => {
   })
 })
 
+describe('109 R9 M3: the silent line uses the watchman\'s test', () => {
+  /** A worker silent for 25 minutes in a started stage, and the lead's lines after the first prompt. */
+  async function silent(change) {
+    const t = pairRepo()
+    t.stages(stage(60, 'final', 'started'))
+    t.log(25)
+    await t.lead()
+    await change?.(t)
+    return t.lead()
+  }
+  const LINE = `${P}the worker has written nothing for 25 min (stage final)`
+  /** A lease or waiting file of this test's own process, as the broker writes it, in the fake home's state folder. */
+  async function run(t, kind, worktree) {
+    const { identity } = await import(pathToFileURL(join(KIT, 'core', '.saen', 'run-ledger.mjs')).href)
+    const { bootId, start } = identity(process.pid)
+    const id = '12345678-1234-4234-8234-123456789abc'
+    const range = { min: 1, max: 1, ...(kind === 'json' ? { grant: 1 } : {}) }
+    const dir = join(t.home, '.saen-kit', 'leases')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(dir, `${id}.${kind}`), JSON.stringify({
+      id, pid: process.pid, bootId, start, class: 'final', what: 'full', cpu: range, mem: range, worktree, at: new Date().toISOString(),
+    }), { mode: 0o600 })
+  }
+  it('no run and no change: the line', async () => {
+    expect(await silent()).toEqual([LINE])
+  })
+  it('a live lease or a waiting run in a worktree of the repo: no line; in another folder: the line', async () => {
+    expect(await silent((t) => run(t, 'json', t.tree))).toEqual([])
+    expect(await silent((t) => run(t, 'wait', t.repo))).toEqual([])
+    expect(await silent((t) => run(t, 'json', `${t.tree}-other`))).toEqual([LINE])
+  })
+  it('a file changed in the epic\'s worktree 3 minutes ago: no line', async () => {
+    expect(await silent((t) => { put(t.tree, 'new.txt', 'x\n'); date(join(t.tree, 'new.txt'), NOW - 3 * MIN) })).toEqual([])
+  })
+})
+
+describe('109 R9 M4: the worker is told of an answer', () => {
+  const prompt = (t, id = WORKER) => t.hook(t.tree, { hook_event_name: 'UserPromptSubmit', session_id: id })
+  const stop = (t, active = false, id = WORKER) => t.hook(t.tree, { hook_event_name: 'Stop', session_id: id, stop_hook_active: active })
+  const line = (ids) => `${P}answered: ${ids}; read ${DIR}/ESCALATIONS.md\n`
+  it('on its next prompt, once for each answer; not for an open or withdrawn entry', () => {
+    const t = pairRepo()
+    t.questions(entry(1), entry(2))
+    expect(prompt(t)).toEqual([0, '', ''])
+    t.questions(entry(1, 'answered'), entry(2))
+    expect(prompt(t)).toEqual([0, line('E1'), ''])
+    expect(prompt(t)).toEqual([0, '', ''])
+    expect(stop(t)).toEqual([0, '', ''])
+    t.questions(entry(1, 'answered'), entry(2, 'answered'), entry(3, 'withdrawn'))
+    expect(prompt(t)).toEqual([0, line('E2'), ''])
+  })
+  it('on a Stop: held once with the line, so the session reads it; a Stop held already goes through and keeps it', () => {
+    const t = pairRepo()
+    t.questions(entry(1, 'answered'), entry(2, 'answered'))
+    expect(stop(t, true)).toEqual([0, '', ''])
+    expect(stop(t)).toEqual([2, '', line('E1, E2')])
+    expect(stop(t)).toEqual([0, '', ''])
+    expect(prompt(t)).toEqual([0, '', ''])
+  })
+  it('only the worker, and only in pair mode', () => {
+    const t = pairRepo()
+    t.questions(entry(1, 'answered'))
+    expect([stop(t, false, LEAD)[0], stop(t, false, OTHER)[0]]).toEqual([0, 0])
+    const single = pairRepo({ mode: 'single' })
+    single.questions(entry(1, 'answered'))
+    expect([prompt(single), stop(single)]).toEqual([[0, '', ''], [0, '', '']])
+  })
+  it('12 answers: 10 ids and the count; a mark that cannot be kept never holds a Stop', () => {
+    const t = pairRepo()
+    t.questions(...Array.from({ length: 12 }, (_, i) => entry(i + 1, 'answered')))
+    const mark = join(git(t.tree, 'rev-parse', '--absolute-git-dir'), 'saen-session-guard', `${WORKER}.answers`)
+    mkdirSync(mark, { recursive: true })
+    expect(stop(t)).toEqual([0, '', ''])
+    expect(prompt(t)[1]).toBe(line('E1, E2, E3, E4, E5, E6, E7, E8, E9, E10 and 2 more'))
+  })
+})
+
+describe('review B L1: an unreadable entry stays in the lead\'s sight', () => {
+  it('an answer typed by hand is named with its line', async () => {
+    const t = pairRepo()
+    t.questions(entry(1).replace('- Answer: ', '- Answer: use a'), entry(2))
+    expect(await t.lead()).toEqual([`${P}1 open escalations in ${DIR}/ESCALATIONS.md: E2`,
+      `${P}1 unreadable entries in ${DIR}/ESCALATIONS.md, the first at line 3`])
+  })
+})
+
 describe('who gets the lines', () => {
   it('only the lead, only in pair mode, and no mark is written for others', async () => {
     const t = pairRepo()
@@ -266,6 +355,45 @@ describe('DW-4 the worker\'s handoff', () => {
     const [code, , err] = stop(t, t.repo, LEAD)
     expect(code).toBe(2)
     expect(err).toContain('docs/epics/08-eight/HANDOFF.md is 4')
+  })
+  describe('109 R9 M5: the lead\'s is read in the epic\'s worktree, else the main checkout', () => {
+    const FILLED = '# Handoff\n\n## Where we are\n\n- from the epic tree\n\n## Running now\n\n- none\n'
+    const status = (root) => spawnSync(process.execPath, [join(root, '.saen', 'session-guard.mjs'), 'status'], {
+      cwd: root, encoding: 'utf8', env: { ...ENV, SAEN_STATE_DIR: scratch('session-pair-state-') },
+    }).stdout
+    const start = (t, root, id) => t.hook(root, { hook_event_name: 'SessionStart', source: 'compact', session_id: id })[1]
+    /** The pointer names the epic; only its worktree has the filled handoff. */
+    function pointed(o) {
+      const t = pairRepo(o)
+      t.roles({ handoff: `${DIR}/HANDOFF.md` })
+      rmSync(join(t.repo, `${DIR}/HANDOFF.md`))
+      put(t.tree, `${DIR}/HANDOFF.md`, FILLED)
+      return t
+    }
+    it('after a compaction, and in `status`, from the main checkout', () => {
+      const t = pointed()
+      expect(start(t, t.repo, LEAD)).toContain('- from the epic tree')
+      expect(status(t.repo)).not.toContain('the handoff')
+      date(join(t.tree, `${DIR}/HANDOFF.md`), Date.now() - 45 * MIN)
+      expect(status(t.repo)).toContain(`the handoff ${DIR}/HANDOFF.md is 45 minutes old`)
+    })
+    it('a worker after a compaction gets its own epic\'s, whatever the pointer names', () => {
+      const t = pointed()
+      t.roles()
+      expect(start(t, t.tree, WORKER)).toContain('- from the epic tree')
+    })
+    it('missing there: the line names that worktree; the worktree gone: the main checkout\'s', () => {
+      const t = pointed()
+      rmSync(join(t.tree, `${DIR}/HANDOFF.md`))
+      expect(status(t.repo)).toContain(`the handoff ${DIR}/HANDOFF.md is missing or not a plain file in ${t.tree}`)
+      rmSync(t.tree, { recursive: true })
+      put(t.repo, `${DIR}/HANDOFF.md`, FILLED.replace('epic tree', 'main checkout'))
+      expect(start(t, t.repo, LEAD)).toContain('- from the main checkout')
+    })
+    it('single mode reads the checkout it runs in, as in 1.8.2', () => {
+      const t = pointed({ mode: 'single' })
+      expect(status(t.repo)).toContain(`the handoff ${DIR}/HANDOFF.md is missing or not a plain file`)
+    })
   })
   it('a missing one, or one that is a link: no hold', () => {
     const t = dated(45, 45)

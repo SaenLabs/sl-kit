@@ -10,8 +10,7 @@
 //                               R56 M3; one not at HEAD refuses the install), into <state folder>/watchman/<kitVersion>/
 //                               (the kitVersion of HEAD's lock; folders 0700, files 0600), with timer.json there
 //                               ({ kitVersion, everyMin, nodeDir, installedAt, repo: the top folder of the working
-//                               folder, R56 M2 }) and settings.json
-//                               (the installing repo's resolved settings, 0600, R54), writes
+//                               folder, R56 M2 }) and settings.json (that repo's resolved settings, 0600, R54), writes
 //                               ~/.config/systemd/user/saen-watchman.service and saen-watchman.timer, then runs
 //                               `systemctl --user daemon-reload` and `systemctl --user enable --now saen-watchman.timer`.
 //                               The service runs `/usr/bin/env node <copy>/watchman.mjs pass --installed` in the copy

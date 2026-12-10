@@ -9,7 +9,7 @@
 //        [--option <text> ...] [--recommended <n>] [--blocks <story ids, comma separated>|none]
 //       Writes the next entry E<n> and prints only `escalation E<n> in docs/epics/<folder>/ESCALATIONS.md`.
 //   node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")
-//   node .saen/escalate.mjs withdraw --epic <folder> --id E<n>      (an entry that is not `open`: exit 1)
+//   node .saen/escalate.mjs withdraw --epic <folder> --id E<n>      (not `open`, or unreadable: exit 1)
 //   node .saen/escalate.mjs list --epic <folder> [--open]
 //       One line an entry: `E<n> <status> <stage> blocks <ids> <question, 80 characters>`; an entry that is not of
 //       the shape prints `E? unreadable at line <n>` and the exit is 1.
@@ -25,7 +25,7 @@
 //   - Blocks: <story ids, comma and space> | none
 //   - Question: <one line, 1 to 500 characters>
 //   - Option 1: <text, at most 200 characters> (Recommended)     1 to 6 options, the mark on at most one
-//   - Answer: <empty> | <YYYY-MM-DD>, the owner: "<words>" | <YYYY-MM-DD>, the lead: <text>
+//   - Answer: <empty, until it is answered> | <YYYY-MM-DD>, the owner: "<words>" | <YYYY-MM-DD>, the lead: <text>
 // No text holds a line break, a control or a direction character. The file is never read or written through a link;
 // each write holds ESCALATIONS.md.lock, writes a temporary file, renames it and reads the result again.
 //
@@ -162,12 +162,13 @@ function readEntry(head, body) {
   e.answer = next('Answer')
   const open = e.answer === ''
   if (e.answer === null || (!open && (!DONE.test(e.answer) || HIDDEN.test(e.answer)))) return 'the Answer line is wrong'
+  if (e.status === (open ? 'answered' : 'open')) return 'the status and the Answer line do not agree'
   if (k !== rows.length) return 'a line is not of the shape'
   e.answerAt = 6 + e.options.length // lines below the heading
   return e
 }
 
-/** The entries of `text` in order (items: an entry or { bad, line }), the problems, the entry count, the top id. */
+/** The entries of `text` in order (items: an entry or { bad, named, line }), the problems, the count, the top id. */
 function scan(text) {
   const lines = text.split(/\r?\n/)
   const items = []
@@ -183,12 +184,13 @@ function scan(text) {
     let end = i + 1
     while (end < lines.length && !/^#{1,2} /.test(lines[end])) end += 1
     count += 1
-    maxId = Math.max(maxId, Number(/^## E(\d+)/.exec(lines[i])[1]))
+    const named = Number(/^## E(\d+)/.exec(lines[i])[1])
+    maxId = Math.max(maxId, named)
     let got = count > MAX.entries ? 'there are more than 200 entries' : readEntry(lines[i], lines.slice(i + 1, end))
     if (typeof got !== 'string' && seen.has(got.n)) got = `E${got.n} is there twice`
     if (typeof got === 'string') {
       problems.push({ line: i + 1, why: got })
-      items.push({ bad: true, line: i + 1 })
+      items.push({ bad: true, named, line: i + 1 })
     } else {
       seen.add(got.n)
       items.push({ ...got, at: i, line: i + 1 })
@@ -421,7 +423,8 @@ function close(input, where, system, status, said) {
   update(where, system, (was) => {
     const { lines, items } = scan(was ?? '')
     const entry = items.find((e) => e.n === n)
-    if (entry === undefined) throw stop(`E${n} is not in ${where.rel}/${FILE}`)
+    const at = items.find((e) => e.bad && e.named === n)?.line
+    if (entry === undefined) throw stop(`E${n} is ${at ? `unreadable, line ${at} of` : 'not in'} ${where.rel}/${FILE}`)
     if (entry.status !== 'open') throw stop(`E${n} is ${entry.status}`)
     lines[entry.at] = `## E${n}: ${status}`
     if (said !== null) lines[entry.at + entry.answerAt] = `- Answer: ${day}, ${said}`
