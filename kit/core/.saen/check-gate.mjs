@@ -8,7 +8,9 @@
 // runs nothing; the system argument of each function is for tests.
 //
 //   node .saen/check-gate.mjs batch --epic <folder>     the batch rule for the epic's integration branch
-//   node .saen/check-gate.mjs pr --epic <folder>        the PR rule for HEAD
+//   node .saen/check-gate.mjs pr --epic <folder> [--head <branch>]   the PR rule for HEAD, or for the local branch
+//       <branch> (the --head of `gh pr create`); a branch that is not here: `checks: the PR's head branch <branch> is
+//       not in this repo: fetch it, or run gh pr create from that branch`
 // Each prints its `checks:` lines (none when the rule holds), whatever checks.* says, so a repo without the guard
 // layer can run them by hand. Exit codes: 0 the rule holds; 1 lines printed; 2 bad arguments, or a folder that is not
 // a real folder under docs/epics/; 3 HEAD's settings are in error.
@@ -58,7 +60,8 @@ import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { openState, repoPath, safeText } from './run-ledger.mjs'
 
 const NAME = 'check-gate'
-const USAGE = 'usage: node .saen/check-gate.mjs batch|pr --epic <folder>'
+const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> [--head <branch>]'
+const BRANCH_NAME = /^(?!.*\.\.)(?!-)[A-Za-z0-9._/-]{1,200}$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
@@ -283,13 +286,19 @@ function fullRunLines(top, epic, head, system) {
     (line.startsWith('group:') ? r.what === line.slice(6) : r.files.some((f) => f.path === line)))
   return run.cut.filter((line) => !cleared(line)).map((line) => `checks: cut file not cleared: ${safeText(line)}`)
 }
-/** The PR rule for the epic folder `epic` at `head` (a commit name; HEAD when not given): { ok, lines }. */
-export function prChecks({ repo, epic, head = 'HEAD' }, system = SYSTEM) {
+/** The PR rule for the epic folder `epic` at HEAD, or at the local branch `branch`: { ok, lines }. */
+export function prChecks({ repo, epic, branch }, system = SYSTEM) {
   const opened = openRepo(repo)
   if (!opened.ok) return { ok: false, lines: [`checks: ${safeText(String(opened.error))}`] }
   const git = gitOf(opened.top, system)
-  const at = commitOf(git, head)
-  if (at === null) return { ok: false, lines: ['checks: git cannot read the epic branch'] }
+  const named = typeof branch === 'string' && BRANCH_NAME.test(branch)
+  const at = branch === undefined ? commitOf(git, 'HEAD') : named ? commitOf(git, `refs/heads/${branch}`) : null
+  if (at === null && branch !== undefined) {
+    const shown = safeText(String(branch)).slice(0, 200)
+    const fix = 'fetch it, or run gh pr create from that branch'
+    return { ok: false, lines: [`checks: the PR's head branch ${shown} is not in this repo: ${fix}`] }
+  }
+  if (at === null) return { ok: false, lines: ['checks: git cannot read HEAD'] }
   const settings = settingsOf(opened.top, system)
   if (settings.error) return { ok: false, lines: [settingsLine(settings.error)] }
   const lines = [
@@ -341,7 +350,9 @@ export function recordsWrite({ command, input, cwd, logs }, system = SYSTEM) {
 export async function main(args, system = SYSTEM) {
   const [command, flag, epic, ...rest] = args
   const bad = (text) => (system.err(`${NAME}: ${text}\n${USAGE}\n`), 2)
-  if (!['batch', 'pr'].includes(command) || flag !== '--epic' || typeof epic !== 'string' || rest.length > 0) {
+  const head = command === 'pr' && rest.length === 2 && rest[0] === '--head' ? rest[1] : undefined
+  const shaped = ['batch', 'pr'].includes(command) && flag === '--epic' && typeof epic === 'string'
+  if (!shaped || rest.length !== (head === undefined ? 0 : 2)) {
     return bad('the arguments are missing, unknown or badly shaped')
   }
   const opened = openRepo(system.cwd())
@@ -356,7 +367,7 @@ export async function main(args, system = SYSTEM) {
     return 3
   }
   const asked = { repo: opened.top, epic }
-  const gate = command === 'batch' ? batchGate(asked, system) : prChecks(asked, system)
+  const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: head }, system)
   for (const line of gate.lines) system.out(`${line}\n`)
   return gate.ok ? 0 : 1
 }

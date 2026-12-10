@@ -272,6 +272,34 @@ describe('DW-4: the PR rule', () => {
   })
 })
 
+describe('lead ruling: the PR rule judges the --head branch, not the folder\'s HEAD', () => {
+  it('from main, the epic branch named is judged; a branch that is not here is a fixed line', async () => {
+    const lab = new Lab()
+    lab.write('tests/a.test.mjs', 'test a\n')
+    const tip = lab.commit('code and test', 'src/a.js')
+    lab.git('checkout', '-q', 'main')
+    const noRun = (sha) => `checks: no full run covering ${sha.slice(0, 12)} (node .saen/full-check.mjs start)`
+    const judged = prChecks({ repo: lab.repo, epic: EPIC, branch: BRANCH }, lab.system)
+    expect(judged.lines.at(-1)).toBe(noRun(tip))
+    lab.fullRun(tip, 'passed')
+    const files = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
+    lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1 })
+    expect(prChecks({ repo: lab.repo, epic: EPIC, branch: BRANCH }, lab.system)).toEqual({ ok: true, lines: [] })
+    expect(prChecks({ repo: lab.repo, epic: EPIC }, lab.system).lines).toEqual([noRun(lab.base)])
+    const missing = (b) =>
+      `checks: the PR's head branch ${b} is not in this repo: fetch it, or run gh pr create from that branch`
+    for (const branch of ['feature/epic-12-gone', '-x', 'a..b']) {
+      const got = prChecks({ repo: lab.repo, epic: EPIC, branch }, lab.system)
+      expect(got, branch).toEqual({ ok: false, lines: [missing(branch)] })
+    }
+    lab.said = []
+    expect(await main(['pr', '--epic', EPIC, '--head', BRANCH], lab.system)).toBe(0)
+    expect(await main(['pr', '--epic', EPIC, '--head', 'feature/epic-12-gone'], lab.system)).toBe(1)
+    expect(lab.said.join('')).toBe(`${missing('feature/epic-12-gone')}\n`)
+    expect(await main(['batch', '--epic', EPIC, '--head', BRANCH], lab.system)).toBe(2)
+  })
+})
+
 describe('DW-5: a full run on an earlier commit', () => {
   it('covers H when only docs/epics/<folder>/ or docs/releases/ changed since; any other path does not', () => {
     const lab = new Lab()

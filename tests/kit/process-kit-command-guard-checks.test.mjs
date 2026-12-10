@@ -206,6 +206,25 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
   }, 60_000)
 })
 
+describe('lead ruling: gh pr create --head judges that branch\'s commit', () => {
+  it('from main, --head, -H and owner: judge the epic branch\'s tip; a branch not here is a fixed line', async () => {
+    const lab = new Lab()
+    const tip = lab.git('rev-parse', 'HEAD').slice(0, 12)
+    lab.git('checkout', '-q', 'main')
+    lab.commit('main moves on', 'main.txt')
+    const heads = [`gh pr create --head ${BRANCH} --fill`, `gh pr create -H ${BRANCH}`,
+      `gh pr create --head=owner:${BRANCH}`]
+    for (const command of heads) {
+      const lines = (await lab.guard(command)).stderr.split('\n')
+      expect(lines[1], command).toBe(`checks: no full run covering ${tip} (node .saen/full-check.mjs start)`)
+    }
+    const gone = 'feature/epic-12-gone'
+    const { status, stderr } = await lab.guard(`gh pr create --head ${gone}`)
+    expect([status, stderr.split('\n')[0]]).toEqual([2,
+      `checks: the PR's head branch ${gone} is not in this repo: fetch it, or run gh pr create from that branch`])
+  }, 60_000)
+})
+
 describe('DW-9: the guard grows by at most 40 lines', () => {
   it('command-guard.mjs is at most 40 lines longer than at the base commit', () => {
     const now = readFileSync(join(KIT, 'guard', '.saen', 'command-guard.mjs'), 'utf8').split('\n').length
