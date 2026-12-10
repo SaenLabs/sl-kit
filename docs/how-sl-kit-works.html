@@ -22,7 +22,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 code{font:.86em ui-monospace,Menlo,Consolas,monospace}
 [hidden]{display:none!important}
-.lede{color:var(--muted);max-width:75ch}
+.lede{color:var(--muted);max-width:120ch}
 .links{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:.88rem;margin-top:6px}
 
 .setup{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:16px 0 12px;display:flex;flex-wrap:wrap;gap:10px 32px}
@@ -32,6 +32,16 @@ code{font:.86em ui-monospace,Menlo,Consolas,monospace}
 .opts label{display:inline-flex;gap:6px;align-items:center;font-size:.9rem;min-height:28px;cursor:pointer}
 .opts input{accent-color:var(--accent);width:16px;height:16px;margin:0}
 
+.hint{flex-basis:100%;font-size:.86rem;color:var(--muted)}
+.yours{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:14px 0 0;font-size:.9rem}
+.yours b{margin-right:4px}
+.yours button{border:1px solid #e3c48f;background:var(--you-bg);border-radius:8px;padding:4px 10px;min-height:32px;font-size:.86rem}
+.yours button:hover{border-color:var(--you)}.yours button[aria-current]{box-shadow:0 0 0 2px var(--accent)}
+.mocks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:4px}
+.mocks figure{margin:0;border:1px solid var(--line);border-radius:6px;padding:6px;font-size:.76rem}
+.mocks figcaption{color:var(--muted);margin-top:5px}
+.mocks div{height:54px;background:#f1f3f6;border-radius:4px;padding:6px;line-height:1.3;overflow:hidden}
+.mocks i{display:block;height:7px;border-radius:3px;background:#cfd6e0;margin-bottom:5px}
 .stages{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .stages button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:7px 14px;text-align:left;flex:1 1 130px}
 .stages b{display:block;font-size:.98rem}
@@ -104,7 +114,7 @@ details ul{margin:8px 0 4px;padding-left:20px;font-size:.92rem}
   .main{grid-template-columns:minmax(0,1fr)}
   .heads,.vline,.grid svg{display:none}
   .grid{display:flex;flex-direction:column;gap:0;padding:14px 12px}
-  .cell{padding:0 0 20px}.cell:not(:last-child)::after{content:"";position:absolute;left:24px;bottom:0;height:20px;border-left:2px solid #9aa5b5}
+  .cell{padding:0 0 20px}.cell:not(:last-child):not(.end)::after{content:"";position:absolute;left:24px;bottom:0;height:20px;border-left:2px solid #9aa5b5}
   .who{display:inline-block;font-size:.76rem;font-weight:600;color:var(--c)}
   .pick{padding:9px 11px}.pick b{font-size:1rem}.pick small{font-size:.85rem}.exit{font-size:.85rem;padding:6px 10px}
   .side{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:20;max-height:46vh;border-radius:14px 14px 0 0;box-shadow:0 -6px 24px rgba(24,32,43,.18)}
@@ -117,7 +127,7 @@ details ul{margin:8px 0 4px;padding-left:20px;font-size:.92rem}
 <div class="wrap">
   <header>
     <h1>How sl-kit works</h1>
-    <p class="lede">One piece of work (an epic), from your idea to a release, as kit 1.8.3 runs it with Claude Code. The columns show who does each step. Click a box for the detail, or walk through it step by step.</p>
+    <p class="lede">One piece of work (an epic), from idea to release, with kit 1.8.3 and Claude Code. Columns show who does each step. Click a box for the detail.</p>
     <nav class="links" aria-label="sl-kit links">
       <a href="https://github.com/SaenLabs/sl-kit">Repo</a>
       <a href="https://github.com/SaenLabs/sl-kit#install">Install</a>
@@ -126,21 +136,26 @@ details ul{margin:8px 0 4px;padding-left:20px;font-size:.92rem}
     </nav>
   </header>
 
+  <nav class="yours" id="yours" aria-label="Where you come in"></nav>
+
   <form class="setup" id="setup" aria-label="Your setup: the chart changes with it">
     <fieldset><legend>Sessions</legend><div class="opts">
       <label><input type="radio" name="mode" value="single" checked>One main session</label>
       <label><input type="radio" name="mode" value="pair">Lead and worker</label></div></fieldset>
     <fieldset><legend>This epic</legend><div class="opts">
       <label><input type="checkbox" name="screens" checked>Has screens</label>
-      <label><input type="checkbox" name="risky">Touches sign-in, user data or money</label></div></fieldset>
+      <label><input type="checkbox" name="risky">Touches sign-in, user data or money</label>
+      <label><input type="checkbox" name="pub">Publishes something</label></div></fieldset>
     <fieldset><legend>Your repo turned on</legend><div class="opts">
       <label><input type="checkbox" name="guard" checked>Guard layer</label>
+      <label><input type="checkbox" name="limits" checked>Agent limits</label>
       <label><input type="checkbox" name="localGate">Local gate</label>
       <label><input type="checkbox" name="frozen">Frozen tests</label>
       <label><input type="checkbox" name="ledger">Run ledger</label>
       <label><input type="checkbox" name="checksRan">Checks-ran</label>
       <label><input type="checkbox" name="nightly">Nightly run</label>
       <label><input type="checkbox" name="fixLane">Fix lane</label></div></fieldset>
+    <p class="hint" id="hint"></p>
   </form>
 
   <nav class="stages" id="stages" aria-label="Stages"></nav>
@@ -159,9 +174,12 @@ details ul{margin:8px 0 4px;padding-left:20px;font-size:.92rem}
 
   <details><summary>Words used here</summary><ul>
     <li><b>Epic</b>: one piece of work with a plan, split into stories. <b>Batch</b>: stories built at the same time because they share no file.</li>
-    <li><b>Hard stop</b>: a hook or script refuses the next step until this one has passed. Most need the guard layer; they guard against mistakes, not against someone set on getting round them.</li>
+    <li><b>Hard stop</b>: a hook or script refuses the next step until this one has passed. They need the guard layer and its hook entries. They catch mistakes, not someone set on getting round them, and <code>SAEN_GUARD_OVERRIDE=&lt;reason&gt;</code> passes the command guard and is logged.</li>
     <li><b>Record</b>: a line a script writes after a check has run, with the commit and the result. Later steps read it.</li>
     <li><b>Fable, Opus, Sonnet</b>: the strongest model you have, a strong one and a fast one.</li>
+    <li><b>Hook entries</b>: lines you add by hand to your Claude settings so the guard scripts run. <code>node .saen/watchman.mjs hooks --print</code> prints most of them; the agent lock has its own entry (<a href="https://github.com/SaenLabs/sl-kit/blob/main/docs/reference.md#using-the-guard">how to add them</a>).</li>
+    <li><b>Agent limits</b>: the setting <code>optIn.agentLimits</code>, off by default. The full-check script needs it.</li>
+    <li><b>Handoff</b>: HANDOFF.md, written by /sl-sync-it, so a new or cleared session starts from facts.</li>
     <li><b>The broker</b>: shares the computer's CPU and memory between runs, so they queue instead of slowing each other down.</li>
   </ul></details>
 </div>
@@ -170,7 +188,7 @@ details ul{margin:8px 0 4px;padding-left:20px;font-size:.92rem}
 const DOC="https://github.com/SaenLabs/sl-kit/blob/main/";
 const W="kit/core/docs/workflow/", PLAN=[W+"plan.md","plan.md"], BUILD=[W+"build.md","build.md"], FIN=[W+"finish-and-release.md","finish-and-release.md"],
   BUG=[W+"bug-path.md","bug-path.md"], SES=[W+"sessions.md","sessions.md"], FLOW=["kit/core/docs/WORKFLOW.md","WORKFLOW.md"], REF=["docs/reference.md","reference.md"];
-const cfg={mode:"single",screens:true,risky:false,guard:true,localGate:false,frozen:false,ledger:false,checksRan:false,nightly:false,fixLane:false};
+const cfg={mode:"single",screens:true,risky:false,pub:false,guard:true,limits:true,localGate:false,frozen:false,ledger:false,checksRan:false,nightly:false,fixLane:false};
 const pair=()=>cfg.mode==="pair";
 // "main" is the one session, or the lead; "work" is the worker session in pair mode, else the one session.
 const LANES={you:["You","decide, try it, merge"],main:["Main session","plans and runs the epic"],work:["Worker session","runs the build and checks"],agents:["Agents","started for one job each"],scripts:["Scripts","no tokens"],github:["GitHub and live","outside your computer"]};
@@ -184,77 +202,81 @@ const boss=()=>pair()?"worker session":"main session";
 const v=x=>typeof x==="function"?x():x;
 const STAGES=[
 {id:"pair",t:"The two sessions",s:"who talks to whom",when:pair,intro:"Only in lead and worker mode. You talk to the lead. The worker runs the build and never asks you anything. They share files, not decisions in messages. This is the whole life of the pair; the other tabs show the work itself.",steps:[
-  {id:"openLead",who:"you",t:"Open the lead",s:"in the main checkout",d:"You open it once and keep it across epics. Remote Control may be on, so you can follow along.",src:[SES,"Open the pair"]},
+  {id:"openLead",who:"you",t:"Open the lead",s:"in the main checkout",d:"You open it once and keep it across epics. Remote Control may be on, so you can follow along. Type your approvals at this computer: whether one sent by Remote Control counts is untested.",src:[SES,"Open the pair"]},
   {id:"claimLead",who:"main",t:"Claim the lead role",s:"with the id its first prompt shows",d:"From now on this session plans, asks you, records your answers and rules. It may start research and drafting agents, and no build, merge, review or fix agent.",cmd:"node .saen/sessions.mjs claim lead --session <id>",stop:"A build agent, a story branch or a heavy run started from the lead is refused.",src:[SES,"What the guards refuse"]},
   {id:"openWork",who:"you",t:"Open the worker",s:"in the epic's worktree",d:"One worker for each epic, opened once the plan is approved. Only you open sessions. Don't type approvals here: they never count.",src:[SES,"Open the pair"]},
   {id:"claimWork",who:"work",t:"Claim the worker role",s:"for this epic",d:"The worker starts every builder, merger, reviewer and fixer, and runs the heavy checks.",cmd:"node .saen/sessions.mjs claim worker --session <id> --epic <folder>",src:[SES,"Open the pair"]},
   {id:"stageLine",who:"work",t:"Report each stage",s:"a line in STATUS.md",d:"At each stage the worker refreshes the handoff and writes one line. The lead sees new lines on its next prompt, and is told when the worker has gone silent.",cmd:"node .saen/stage.mjs --epic <folder> --session <id> <stage> started \"<text>\"",bad:[["a question comes up","ask"]],src:[SES,"Stage lines and the handoff"]},
   {id:"closeWork",who:"work",t:"Release the worker role",s:"after the report",d:"You then close its terminal. The lead stays open, and the next epic gets a new worker.",cmd:"node .saen/sessions.mjs release worker",src:[SES,"Close the worker"]}],
  alt:{t:"When the worker has a question",s:"The worker carries on with the stories that don't need the answer.",steps:[
-  {id:"ask",who:"work",t:"Write the question down",s:"ESCALATIONS.md",d:"With its options and the stories that wait for it. The worker sends the lead one line that says where to look.",cmd:"node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text>",stop:"A question from the worker to you is refused.",src:[SES,"Escalations"]},
+  {id:"ask",who:"work",t:"Write the question down",s:"ESCALATIONS.md",d:"With its options and the stories that wait for it. The worker sends the lead one line that says where to look.",cmd:"node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text>",stop:"The worker's question tool is refused. A question it writes as plain text isn't.",src:[SES,"Escalations"]},
   {id:"leadRead",who:"main",t:"The lead reads it",s:"shown on its next prompt",d:"The lead rules on it itself when it can.",ok:[["the lead can rule","leadAnswer"]],src:[SES,"Escalations"]},
   {id:"ownerAnswer",who:"you",t:"Answer the lead",s:"only if it needs you",d:"For a new cost or service, a step only you can do, weaker protection, or a cut to what the brief promised.",src:[PLAN,"The approval gate"]},
-  {id:"leadAnswer",who:"main",t:"Write the answer",s:"your words, or the lead's ruling",d:"The worker is told once, on its next prompt or when it ends its turn.",cmd:"node .saen/escalate.mjs answer --epic <folder> --id E1 --lead \"<text>\"",ok:[["the worker carries on","stageLine"]],src:[SES,"Escalations"]}]}},
+  {id:"leadAnswer",who:"main",t:"Write the answer",s:"your words, or the lead's ruling",d:"The worker is told once, on its next prompt or when it ends its turn.",cmd:["node .saen/escalate.mjs answer --epic <folder> --id E1 --owner \"<your words>\"","node .saen/escalate.mjs answer --epic <folder> --id E1 --lead \"<the lead's ruling>\""],ok:[["the worker carries on","stageLine"]],src:[SES,"Escalations"]}]}},
 
-{id:"plan",t:"Plan",s:()=>cfg.screens?"three answers from you":"one answer from you",intro:"Nothing is built in this stage. You see the whole plan at once, not story by story.",steps:[
+{id:"plan",t:"Plan",s:()=>cfg.screens?"brief, stories, mockups":"brief, spec, stories",intro:()=>cfg.screens?"Nothing is built in this stage. You approve the whole plan first, then the mockups of every screen, then say go.":"Nothing is built in this stage. You approve the whole plan in one answer. With no screens there are no mockups: a short spec takes their place.",steps:[
   {id:"idea",who:"you",t:"Describe the idea",s:"the goal, and why now",d:"In your own words. /sl-epic-new starts the plan.",cmd:"/sl-epic-new",src:[PLAN,"Plan"]},
   {id:"research",who:"agents",t:"Research",s:"Sonnet",d:"Agents read the code, the docs and outside documentation, and return what they found with paths and links. They draw no conclusions: the session that started them does, and checks at least one source in each report.",src:[PLAN,"Research before the plan"]},
-  {id:"brief",who:"main",t:"Write the brief",s:"BRIEF.md, two pages at most",d:"The goal, users, scope, research conclusions, main choices, risks and open questions, each with a recommendation. You don't approve it alone: it comes with the stories and batches.",src:[PLAN,"The brief"]},
+  {id:"brief",who:"main",t:"Write the brief",s:"BRIEF.md, two pages at most",d:()=>"The goal, users, scope, research conclusions, main choices, risks and open questions, each with a recommendation. "+(cfg.screens?"It lists every new or changed screen and its states.":"A short spec takes the place of mockups: what goes in, what comes out, what it refuses, and what other code relies on.")+" You approve it together with the stories and batches.",src:[PLAN,"The brief"]},
   {id:"stories",who:"agents",t:"Write the stories",s:"Opus; short ones by the session",d:"One file per story: the goal, what counts as done (each item provable by one check), the only files it may change, its model and its risk.",src:[PLAN,"Plan"]},
   {id:"batches",who:"main",t:"Plan the batches",s:"BATCHES.md",d:"Stories in one batch are built at the same time, so no two of them may change the same file. Usually two or three batches.",src:[PLAN,"Plan"]},
   {id:"collision",who:"scripts",t:"Collision check",s:"collision-check.mjs",d:"Fails when two stories in a batch list the same file, or when a story depends on one that isn't in an earlier batch.",cmd:"node .saen/collision-check.mjs docs/epics/<folder>",bad:[["clash","batches"]],src:[PLAN,"Plan"]},
   {id:"attack",who:"agents",t:"Attack the design",s:"Fable, once",when:()=>cfg.risky,d:"One fresh agent tries to break the design before you see it. Its findings go into the stories once. It runs only for a new or changed design that touches sign-in, user data or money.",src:[FLOW,"The model follows the risk"]},
-  {id:"page",who:"scripts",t:"Make the plan page",s:"plan-page.mjs",d:"The brief, the batches and the stories on one page, so you can read the plan in one go.",cmd:"node .saen/plan-page.mjs docs/epics/<folder>",src:[PLAN,"The approval gate"]},
-  {id:"approve",who:"you",t:()=>cfg.screens?"Approve the plan":"Approve the plan; ready to implement?",s:()=>cfg.screens?"first answer":"the only question",d:()=>"One answer covers the brief, every story and every batch, plus the commits, the push and the PR. "+(cfg.screens?"The mockups come next.":"With no screens, this answer also counts as \"Ready to implement\"."),bad:[["change it","brief"]],src:[PLAN,"Approvals"]},
-  {id:"mockups",who:"agents",t:"Draw the mockups",s:"Sonnet",when:()=>cfg.screens,d:"Each new or changed screen in each state (empty, loading, error, success, no access), and the flow between them, in your product's own style.",src:[PLAN,"UI and flow first"]},
-  {id:"uiOK",who:"you",t:"Approve the mockups",s:"second answer",when:()=>cfg.screens,d:"No backend or data code is written before you approve what people will see.",bad:[["change them","mockups"]],src:[PLAN,"Approvals"]},
-  {id:"readyAsk",who:"you",t:"Ready to implement?",s:"last answer",when:()=>cfg.screens,d:"After this the epic runs to the PR and the report without more questions. You are asked again only for a new cost or service, a step only you can do, weaker protection, or a cut to what the brief promised.",src:[PLAN,"The approval gate"]},
-  {id:"record",who:"main",t:"Record your answers",s:"in your own words",d:()=>"Under \"Approvals\" in the epic's README, each with its date and session."+(pair()?" Only answers you typed in the lead session count.":""),src:[PLAN,"Approvals"]},
-  {id:"gate",who:"scripts",t:"Are the answers real?",s:"approvals.mjs",d:"A recorded answer counts only when its words are found in a real message of yours in the session log.",cmd:"node .saen/approvals.mjs check docs/epics/<folder>",stop:"Until every answer is found, a story branch, a builder's start and a code commit are refused.",free:"Without the guard layer the script prints its verdict, and nothing blocks.",bad:[["answer missing","approve"]],src:[REF,"The approvals gate"]}]},
+  {id:"page",who:"scripts",t:"Make the plan page",s:"_evidence/plan.html",d:"The brief, the batches and the stories on one page, so you can read the plan in one go. The epic's folder is committed first: an answer given before that commit doesn't count.",cmd:"node .saen/plan-page.mjs docs/epics/<folder>",src:[PLAN,"The approval gate"]},
+  {id:"approve",who:"you",t:()=>cfg.screens?"Approve the plan":"Approve the plan; ready to implement?",s:()=>cfg.screens?"first answer":"the only question",d:()=>"One answer covers the brief, every story and every batch, plus the commits, the push and the PR. It also settles the open questions. "+(cfg.screens?"The mockups come next.":"With no screens, this answer also counts as \"Ready to implement\"."),bad:[["change it","brief"]],src:[PLAN,"Approvals"]},
+  {id:"mockups",who:"agents",t:"Draw the mockups",s:"every screen, every state",when:()=>cfg.screens,mock:true,d:"Sonnet draws each new or changed screen in each state, and the flow between them, in your product's own style. The files are HTML pages or pictures in docs/epics/<folder>/_evidence/mockups/, linked from each story. Then the plan page is made again: its last line links to each file.",cmd:"node .saen/plan-page.mjs docs/epics/<folder>",src:[PLAN,"UI and flow first"]},
+  {id:"uiOK",who:"you",t:"Approve the mockups",s:"second answer",when:()=>cfg.screens,mock:true,d:"Open plan.html and follow the mockup links in its last line, or open the files in _evidence/mockups/. No backend or data code is written before you approve what people will see.",note:"The check looks for your answer, not for the files. If you were shown no mockups, don't approve.",bad:[["change them","mockups"]],src:[PLAN,"Approvals"]},
+  {id:"readyAsk",who:"you",t:"Ready to implement?",s:"last answer",when:()=>cfg.screens,d:()=>(cfg.guard?"After this the build needs nothing from you until the release report, whose rows you answer before the PR opens.":"After this the epic runs to the PR and the report without more questions.")+" You are asked earlier only for a new cost or service, a step only you can do, weaker protection, a cut to what the brief promised, or a problem that still blocks the epic.",bad:[["not yet, and why","brief"]],src:[PLAN,"The approval gate"]},
+  {id:"record",who:"main",t:"Record your answers",s:"in your own words",cmd:"node .saen/approvals.mjs brief docs/epics/<folder>",d:()=>"Each one right after you give it, under \"Approvals\" in the epic's README, with its date and session. The plan's line also holds a fingerprint of the brief, which the command prints: if the brief changes later, the plan needs a new answer."+(pair()?" Only answers you typed in the lead session count.":""),src:[PLAN,"Approvals"]},
+  {id:"gate",who:"scripts",t:"Are the answers real?",s:"approvals.mjs",d:"Given the session log, it counts a recorded answer only when its words are in a real message of yours.",cmd:"node .saen/approvals.mjs check docs/epics/<folder> --transcript <session log>",note:"Without --transcript the command doesn't look for your words, and accepts invented ones. The guard's hook passes the log itself.",stop:"Until every answer is found, a story branch, a builder's start and a code commit are refused.",free:"Without the guard layer nothing blocks a branch, a builder or a commit. The ready check in Build still fails for an epic that isn't approved.",bad:[["answer missing","approve"]],src:[REF,"The approvals gate"]},
+  {id:"clear",who:"you",t:"Clear the session",s:"safe here, if you like",d:"The session writes the handoff with /sl-sync-it and tells you it's safe to run /clear. The new session starts from the files, not from memory. The other safe points are after each batch, after the final fixes and after the release report.",cmd:"/clear",src:[FLOW,"Clear points"]}]},
 
 {id:"build",t:"Build",s:"repeats for each batch",intro:()=>"Every story in a batch is built at the same time, each in its own copy of the repo. You aren't needed here."+(pair()?" The worker session runs this whole stage.":""),steps:[
   {id:"trees",who:"work",t:"A worktree per story",s:"own branch, own port",d:"Each story gets a branch from the epic's latest code. At most four builders run at once unless the repo sets another number.",src:[BUILD,"Prepare (step 1)"]},
   {id:"tests",who:"agents",t:"Write the tests first",s:"Sonnet, a separate agent",when:()=>cfg.frozen,opt:"Frozen tests",d:"From the story's done list. Each test must fail on the code as it is.",src:[BUILD,"Frozen acceptance tests"]},
   {id:"freeze",who:"work",t:"Freeze the tests",s:"recorded by hash",when:()=>cfg.frozen,opt:"Frozen tests",d:"The session checks that every done item is covered and records each test file's hash. The builder may not change these tests.",bad:[["a gap","tests"]],src:[BUILD,"Frozen acceptance tests"]},
-  {id:"builders",who:"agents",t:"Build the stories",s:"Sonnet; Opus when risky",d:"One builder per story. It writes the code and a test for every done item, changes only the files its story lists, and commits on its own branch. It never changes a check to make it pass.",src:[BUILD,"Worker rules (step 3)"]},
+  {id:"builders",who:"agents",t:"Build the stories",s:"Sonnet; Opus when risky",d:"One builder per story. It writes the code and a test for every done item, changes only the files its story lists, and commits on its own branch. It never changes a check to make it pass. A story that uses a live service also makes one real call to it, recorded as live-call.",src:[BUILD,"Worker rules (step 3)"]},
   {id:"hook",who:"scripts",t:"Commit check",s:"local-gate.mjs",when:()=>cfg.localGate,opt:"Local gate",d:"The repo's quick check runs before each commit.",bad:[["fails","builders"]],src:[REF,"Switches"]},
   {id:"own",who:"scripts",t:"Run its own tests, once",s:"own-tests record",d:"Only the test files the story added or changed, never the whole suite. The broker queues the run until the computer has room, then records the commit and the result.",cmd:"node .saen/broker.mjs run --record own-tests --story <id> -- <test command>",bad:[["a test fails","builders"]],src:[BUILD,"Worker rules (step 3)"]},
   {id:"finish",who:"scripts",t:"Stop what it started",s:"run-ledger.mjs",when:()=>cfg.ledger,opt:"Run ledger",d:"Stops every server, database and browser the story started. The story isn't ready until this says 0 left running.",cmd:"node .saen/run-ledger.mjs finish --story <id>",src:[BUILD,"Worker rules (step 3)"]},
-  {id:"ready",who:"work",t:"Is the story ready?",s:"story-ready.mjs and one key test",d:"Every done item has its evidence, the changes stay inside the story's files, and the session reads the most important test itself. A Sonnet story that fails this twice is rebuilt on Opus.",cmd:"node .saen/story-ready.mjs --story <story file> --base <epic branch>",stop:"The script refuses a story with no passing own-tests record for its last commit.",free:"Without the guard layer the record isn't required, unless the repo sets checks.ready.",bad:[["not ready","builders"]],src:[BUILD,"Merge (step 4)"]},
+  {id:"ready",who:"work",t:"Is the story ready?",s:"two scripts and one key test",d:"Every done item has its evidence, the changes stay inside the story's files, and the session reads the most important test itself. A Sonnet story that fails this twice is rebuilt on Opus.",cmd:["node .saen/story-ready.mjs --story <story file> --base <epic branch>","node .saen/story-scope.mjs --story <story file> --base <epic branch>"],note:()=>(cfg.guard?"The first script says no to a story without a passing own-tests record, or without its live-call record. ":"")+"No hook blocks the merge: the session has to obey the scripts. In 1.8.3 the second script can also list the story's own file; that one is allowed.",bad:[["not ready","builders"]],src:[BUILD,"Merge (step 4)"]},
   {id:"mergeS",who:"agents",t:"Merge the stories",s:"Sonnet or a script; Opus on conflict",d:"Each ready story is merged into the epic's branch on your computer. Nothing is pushed yet.",src:[BUILD,"Merge (step 4)"]},
   {id:"light",who:"scripts",t:"One light check",s:"light-check record",d:"One run for the whole batch: the sync check, a type check, the new tests and the tests of the files that changed. The full suite runs here only when a shared file changed.",cmd:"node .saen/broker.mjs run --record light-check --epic <folder> -- <command>",stop:"The next story branch is refused until this has passed.",free:"Without the guard layer nothing blocks the next batch; check-gate.mjs prints the same lines.",bad:[["fails","builders"]],src:[BUILD,"Batch gate (step 5)"]},
-  {id:"closeB",who:"work",t:"Close the batch",s:"STATUS.md is updated",d:"The next batch starts from the merged, checked code. When no batch is left, the epic moves to Finish.",ok:[["next batch","trees"]],src:[BUILD,"Clean up (step 6)"]}]},
+  {id:"closeB",who:"work",t:"Close the batch",s:"STATUS.md is updated",d:"The next batch starts from the merged, checked code. It's also a safe point to clear the session, after /sl-sync-it. When no batch is left, the epic moves to Finish.",ok:[["next batch","trees"]],src:[BUILD,"Clean up (step 6)"]}]},
 
-{id:"finishS",t:"Finish",s:"the full check, once",intro:"The big checks and the reviews run once for the whole epic, on its final commit. The walk and reviews run beside the full run, not after it.",steps:[
-  {id:"before",who:"scripts",t:"New tests on the old code",s:"fail-before record",d:"The epic's new tests run on the code from before the epic. Each must fail there: a test that already passes proves nothing.",cmd:"node .saen/broker.mjs run --record fail-before --epic <folder> --class final -- <command>",bad:[["a test passes","fixes"]],src:[FIN,"Final gate"]},
-  {id:"full",who:"scripts",t:"The full run",s:"everything, from a clean build",d:"The time limit grows when the computer is busy. A file the limit cut off counts as not passed, and is run again before the PR.",cmd:"node .saen/full-check.mjs start --epic <folder>",bad:[["fails","fixes"]],src:[FIN,"Final gate"]},
-  {id:"walk",who:"agents",t:"Walk every screen",s:"Sonnet",when:()=>cfg.screens,d:"As each kind of user, at desktop and phone width, with no console errors and no sideways scrolling.",src:[FIN,"Final gate"]},
-  {id:"sec",who:"agents",t:"Security review",s:"Fable",when:()=>cfg.risky,d:"Of the whole epic. It also runs when the epic publishes something or makes something public.",src:[FIN,"Final gate"]},
-  {id:"review",who:"agents",t:"Final review",s:"depth set by a script",d:"review-tier.mjs picks the depth. Tier A: Fable reads the risky files and Opus the rest, then a second pass tries to disprove each finding. Tier B: one narrow Sonnet review. Tier C: none.",cmd:"node .saen/review-tier.mjs --base <ref>",src:[FIN,"The PR"]},
+{id:"finishS",t:"Finish",s:"full check, reviews, PR",intro:"The big checks and the reviews run for the whole epic, on its final commit. The walk and reviews run beside the full run, not after it.",steps:[
+  {id:"before",who:"scripts",t:"New tests on the old code",s:"fail-before record",d:"The epic's new tests run on the code from before the epic, in a separate worktree that gets only those tests. Each must fail there: a test that already passes proves nothing, so it is fixed or replaced and this runs again.",cmd:"node .saen/broker.mjs run --record fail-before --epic <folder> --class final -- <command>",note:"The script accepts a run where some tests fail and others pass. Read the result for each test.",src:[FIN,"Final gate"]},
+  {id:"full",who:"scripts",t:"The full run",s:"everything, from a clean build",d:"The time limit grows when the computer is busy. A file the limit cut off counts as not passed and is run again (cut-rerun record). A failure that isn't fixed the same day goes on the known-failures list with a ruling; the run passes only when every failure is on it.",cmd:"node .saen/full-check.mjs start --epic <folder>",note:()=>cfg.limits?"This script works only because \"Agent limits\" is on. It's off by default.":cfg.guard?"This script refuses to start while \"Agent limits\" is off, and the guard refuses the PR without its record. Turn the setting on.":"This script refuses to start while \"Agent limits\" is off. Turn it on, or run the repo's own full check.",bad:[["fails","fixes"]],src:[FIN,"Final gate"]},
+  {id:"walk",who:"agents",t:"Walk every screen",s:"Sonnet",when:()=>cfg.screens,d:"As each kind of user, at desktop and phone width, with no console errors and no sideways scrolling. An epic that changed a guard or hook also tries it in a real session.",src:[FIN,"Final gate"]},
+  {id:"sec",who:"agents",t:"Security review",s:"Fable",when:()=>cfg.risky||cfg.pub,d:"Of the whole epic, because it touches sign-in, user data or money, or makes something public. A High blocks the PR until it's fixed or you accept it in writing.",src:[FIN,"Final gate"]},
+  {id:"review",who:"agents",t:"Final review",s:"Fable and Opus",d:"Fable reads the risky files and Opus the rest, then a second pass tries to disprove each finding. A script sets the depth, and an epic with story files always gets this one (tier A). The lighter tiers are for other PRs.",cmd:"node .saen/review-tier.mjs --base <ref>",src:[FIN,"The PR"]},
   {id:"findings",who:"work",t:"Sort the findings",s:"High and Medium are fixed",d:"A finding stands only with an input, a path through the code and a result. A Low goes to a later story, unless it can lose data. A High or Medium stays open only if you accept it in writing.",bad:[["something to fix","fixes"]],src:[FIN,"After a final-gate finding"]},
   {id:"retro",who:"work",t:"Write the retro",s:"RETRO.md",d:"Each problem that came up more than once, with the strongest fix for it, and what the epic cost. Your approval of these rows comes later and doesn't hold up the PR.",src:[FIN,"The retro"]},
   {id:"relRep1",who:"scripts",t:"Write the release report",s:"release-report.mjs",when:()=>cfg.guard,d:"Tokens by stage and model, how often each loop ran, run times, and proposed changes to the way of working. With the guard layer it must exist before the PR.",cmd:"node .saen/release-report.mjs --version <version> --epic <folder>",src:[FIN,"The release report"]},
-  {id:"rows1",who:"you",t:"Answer the report's rows",s:"yes or no to each change",when:()=>cfg.guard,d:"Each change you approve becomes a story in the next epic.",src:[FIN,"The release report"]},
-  {id:"prGate",who:"scripts",t:"May the PR open?",s:"command-guard.mjs",when:()=>cfg.guard,d:"The guard looks for the fail-before record, a passed full run that covers the final commit, a re-run of every file that was cut off, and the release report with your answers.",cmd:"node .saen/release-report.mjs check --version <version> --epic <folder>",stop:"gh pr create is refused until all of it is there.",bad:[["a run is missing","before"],["an answer is missing","rows1"]],src:[FIN,"Final gate"]},
+  {id:"rows1",who:"you",t:"Answer the report's rows",s:"before the PR opens",when:()=>cfg.guard,d:"Yes or no to each proposed change. Each one you approve needs a story, or the next release's PR is refused.",src:[FIN,"The release report"]},
+  {id:"prGate",who:"scripts",t:"May the PR open?",s:"command-guard.mjs",when:()=>cfg.guard,d:"The guard looks for the fail-before record; a full run and a light check that cover the final commit; a re-run of every file that was cut off; the release report with your answers; and the token log.",note:()=>(cfg.limits?"":"With \"Agent limits\" off there can be no full-run record, so the PR stays refused. ")+"The token log needs a line from a main session, written only when that session ends or is cleared. If you never cleared it during the epic, do it now.",cmd:"node .saen/release-report.mjs check --version <version> --epic <folder>",stop:"gh pr create is refused until all of it is there.",bad:[["a run is missing","before"],["an answer is missing","rows1"],["no session line","clear2"]],src:[FIN,"Final gate"]},
+  {id:"pushGate",who:"scripts",t:"Push check",s:"local-gate.mjs",when:()=>cfg.localGate,opt:"Local gate",d:"The push is refused unless this commit has passed the full check on this computer. If it hasn't, and it's the current clean commit, the check runs now.",bad:[["fails","fixes"]],src:[REF,"Switches"]},
   {id:"pr",who:"github",t:"One PR, and CI",s:"the epic's only push",d:"The epic's branch is pushed and one PR opens. A failing check is fixed, never skipped.",bad:[["CI fails","fixes"]],src:[FIN,"The PR"]},
   {id:"ran",who:"scripts",t:"Did every check run?",s:"checks-ran.mjs",when:()=>cfg.checksRan,opt:"Checks-ran",d:"Asks GitHub for each check the repo expects. Missing, skipped or cancelled counts as not passed.",bad:[["one is missing","pr"]],src:[REF,"Switches"]},
   {id:"report",who:"work",t:"Write the report",s:"what was built, and the proof",d:"Story by story, with every finding and what was done about it, what couldn't be verified, and what to try first.",src:[FIN,"The report"]},
   {id:"tell",who:"main",t:"The lead tells you",s:"the PR is ready",when:pair,d:"You only ever hear from the lead. The worker releases its role.",src:[FIN,"Finish an epic"]},
-  {id:"merge",who:"you",t:"Try it, then merge",s:"only you merge to main",d:"Try the result, approve or refuse the retro's rows, and merge.",stop:"An agent's merge into main, or push to it, is refused.",free:"Without the guard layer this is a rule, not a block. Protect main on GitHub too.",src:[FIN,"The report"]}],
- alt:{t:"When something fails",s:"Only the fix and what it touches are run again. Nothing is reviewed twice.",steps:[
-  {id:"fixes",who:"agents",t:"Fix it everywhere",s:"Opus if Sonnet built it",d:"The finding is turned into a rule and fixed wherever the rule applies, with a test that fails before the fix and passes after. The story's own model fixes it, or Opus when Sonnet built the story and the finding is High or Medium.",src:[FIN,"After a final-gate finding"]},
-  {id:"rerun",who:"scripts",t:"Re-run what it touched",s:"rerun.mjs",d:"What failed, and what the fix touches. The full suite again only when a shared file changed.",cmd:"node .saen/rerun.mjs --run <dir> --since <commit>",ok:[["passes","findings"],["passes, and the PR is open","pr"]],src:[FIN,"After a final-gate finding"]},
+  {id:"merge",who:"you",t:"Try it, then merge",s:"only you merge to main",d:"Try the result, approve or refuse the retro's rows, and merge.",stop:"An agent's push to main is refused. Its gh pr merge is refused only if you also added the agent lock to your user settings.",free:"Without the guard layer this is a rule, not a block. Protect main on GitHub too.",src:[FIN,"The report"]}],
+ alt:{t:"When something fails",s:()=>cfg.guard?"Nothing is reviewed twice. Before the PR is open, the guard also wants a new full run on the fixed code.":"Only what failed and what the fix touches are run again. Nothing is reviewed twice.",steps:[
+  {id:"fixes",who:"agents",t:"Fix it everywhere",s:"the story's model, or Opus",d:"The finding is turned into a rule and fixed wherever the rule applies, with a test that fails before the fix and passes after. The story's own model fixes it, or Opus when Sonnet built the story and the finding is High or Medium.",src:[FIN,"After a final-gate finding"]},
+  {id:"rerun",who:"scripts",t:"Re-run what it touched",s:"rerun.mjs",d:"What failed, and what the fix touches. The full suite when a shared file changed.",cmd:"node .saen/rerun.mjs --run <dir> --since <commit>",note:"The repo must first set three commands: failureList, checksForChange and runChecks.",get ok(){return cfg.guard?[["passes","recheck"],["passes, PR already open","pr"]]:[["passes, reviews still to do",cfg.screens?"walk":"review"],["passes, findings settled","retro"],["passes, PR already open","pr"]];},bad:[["still fails","fixes"]],src:[FIN,"After a final-gate finding"]},
   {id:"harder",who:"work",t:"Two fixes failed",s:"stronger model, then a new approach",d:"A test is never skipped or weakened to get past this.",ok:[["try again","fixes"]],src:[FIN,"What still guards quality"]},
-  {id:"blocked",who:"you",t:"Decide how to go on",s:"only if it still blocks the epic",d:()=>"You choose: another approach, a change to the plan, or accepting it in writing."+(pair()?" The worker writes the question down, and the lead asks you.":""),ok:[["another approach","fixes"],["change the plan","brief"],["accept it in writing","retro"]],src:[PLAN,"The approval gate"]}]}},
+  {id:"blocked",who:"you",t:"Decide how to go on",s:"only if it still blocks the epic",d:()=>"You choose: another approach, a change to the plan, or accepting it in writing."+(pair()?" The worker writes the question down, and the lead asks you.":""),ok:[["another approach","fixes"],["change the plan","brief"],["accept it in writing","retro"]],src:[PLAN,"The approval gate"]},
+  {id:"recheck",who:"scripts",t:"Check the fixed commit",s:"full run and light check again",when:()=>cfg.guard,apart:true,d:"The PR guard counts only records that cover the final code, so a fix needs a new light check and a new full run. A new test file also needs a new fail-before run. The workflow doc promises less than this; the script is what decides.",cmd:["node .saen/broker.mjs run --record light-check --epic <folder> -- <command>","node .saen/full-check.mjs start --epic <folder>"],get ok(){return [["passes, reviews still to do",cfg.screens?"walk":"review"],["passes, findings settled","retro"]];},bad:[["fails","fixes"]],src:[FIN,"Final gate"]},
+  {id:"clear2",who:"you",t:"Clear the session",s:"after /sl-sync-it",when:()=>cfg.guard,apart:true,d:"Only if no session was cleared or ended during the epic. Clearing writes the token line the PR guard asks for.",cmd:"/clear",ok:[["try the PR again","prGate"]],src:[FIN,"The release report"]}]}},
 
 {id:"release",t:"Release",s:"you publish or deploy",intro:"A repo that ships every merge treats Finish as its release.",steps:[
   {id:"when",who:"you",t:"Release now?",s:"or merge more epics first",d:"Your choice. A release can hold several epics.",ok:[["not yet: next epic","idea"]],src:[FIN,"Release"]},
-  {id:"relCheck",who:"scripts",t:"Check what changed since",s:"rerun.mjs",d:"If you ship the commit that passed the full run, that run counts. Otherwise only what changed since is run, and the full suite only when a shared file changed. Risky code also gets harder tests where the repo has the tools.",bad:[["fails","triage"]],src:[FIN,"Release"]},
+  {id:"relCheck",who:"scripts",t:"Check what changed since",s:"rerun.mjs",d:"If you ship the commit that passed the full run, that run counts. Otherwise only what changed since is run, and the full suite only when a shared file changed. Risky code also gets harder tests where the repo has the tools.",cmd:"node .saen/rerun.mjs --run <dir> --since <commit> --allow-empty",note:()=>"--allow-empty is needed because the last run had no failures."+(pair()?" The lead can't run this, and the kit's docs don't say who does once the worker is closed. Keep the worker open until the release.":""),bad:[["fails","triage"]],src:[FIN,"Release"]},
   {id:"ship",who:"you",t:"Publish or deploy",s:"with your own login",d:"Logins, two-factor codes and publishing stay with you.",src:[FIN,"Release"]},
   {id:"live",who:"github",t:"Live",s:"people can use it",d:"The release is out. A bug that turns up now takes the bug path.",bad:[["a bug is reported","repro"]],src:[FIN,"Release"]},
   {id:"relRep2",who:"scripts",t:"Write the release report",s:"release-report.mjs",when:()=>!cfg.guard,d:"Tokens by stage and model, how often each loop ran, run times, and proposed changes to the way of working. With the guard layer this comes earlier, before the PR.",cmd:"node .saen/release-report.mjs --version <version> --epic <folder>",src:[FIN,"The release report"]},
   {id:"rows2",who:"you",t:"Answer the report's rows",s:"yes or no to each change",when:()=>!cfg.guard,d:"Each change you approve becomes a story in the next epic.",src:[FIN,"The release report"]},
-  {id:"night",who:"scripts",t:"Nightly run",s:"nightly.mjs",when:()=>cfg.nightly,opt:"Nightly run",d:"The full check on the main branch once a night, only while the computer is quiet.",bad:[["it fails","repro"]],src:[FIN,"Release"]}],
+  {id:"night",who:"scripts",t:"Nightly run",s:"nightly.mjs",when:()=>cfg.nightly,opt:"Nightly run",d:"The full check on the main branch once a night, only while the computer is quiet. It runs on its own clock, not after a release. A failure gets a story or an entry on the known-failures list the next day.",bad:[["it fails","triage"]],src:[FIN,"Release"]}],
  alt:{t:"When the release check fails",s:"",steps:[
   {id:"triage",who:"main",t:"Fix now, or register it?",s:"known-failures.json",d:"A failure that isn't fixed the same day gets an entry with the exact failure line, a ruling and the story that will fix it.",ok:[["register it","accept"]],src:[FIN,"Final gate"]},
   {id:"fixRel",who:"agents",t:"Fix it with a test",s:"the story's model",d:"Reproduce it, find the cause, fix it, and add a test that would have caught it.",src:[FIN,"Final gate"]},
@@ -265,15 +287,17 @@ const STAGES=[
   {id:"repro",who:"main",t:"Reproduce the bug",s:"and find the cause",d:"Before any code changes.",src:[BUG,"The bug path"]},
   {id:"note",who:"main",t:"Write a fix note",s:"one page in docs/fixes",when:()=>cfg.fixLane,opt:"Fix lane",d:"The goal, the cause, the failing test and the files. A fix that changes a screen shows the planned change here.",bad:[["risky, or over five files","bugStory"]],src:[BUG,"The bug path"]},
   {id:"fixB",who:"agents",t:"Fix it on its own branch",s:"Sonnet",when:()=>cfg.fixLane,opt:"Fix lane",d:()=>"With a test that fails before the fix and passes after, and a search for the same bug nearby."+(pair()?" The worker starts this. With no worker open, the lead tells you.":""),src:[BUG,"The bug path"]},
-  {id:"laneC",who:"scripts",t:"Does it fit the lane?",s:"fix-lane-check.mjs",when:()=>cfg.fixLane,opt:"Fix lane",d:"At most five files, and none of the paths the repo marks as risky.",cmd:"node .saen/fix-lane-check.mjs",bad:[["no: write a story","bugStory"]],src:[BUG,"The bug path"]},
+  {id:"laneC",who:"scripts",t:"Does it fit the lane?",s:"fix-lane-check.mjs",when:()=>cfg.fixLane,opt:"Fix lane",d:"At most five files, and none on a risky path: the kit's own list (package.json, migrations and more) plus the paths the repo sets.",note:"The lane works only once the repo has also set fixLane.riskPaths.",cmd:"node .saen/fix-lane-check.mjs",bad:[["no: write a story","bugStory"]],src:[BUG,"The bug path"]},
   {id:"laneF",who:"scripts",t:"The full check, once",s:"the repo's PR check",when:()=>cfg.fixLane,opt:"Fix lane",d:"On the fix's final commit.",bad:[["fails","fixB"]],src:[BUG,"The bug path"]},
-  {id:"laneR",who:"agents",t:"One fresh review",s:"Opus",when:()=>cfg.fixLane,opt:"Fix lane",d:"Reads the whole change once, runs the lane check itself and judges the risk.",bad:[["something to fix","fixB"]],src:[BUG,"The bug path"]},
+  {id:"laneR",who:"agents",t:"One fresh review",s:"Opus",when:()=>cfg.fixLane,opt:"Fix lane",d:"Reads the whole change once, runs the lane check itself and judges the risk. What it finds is fixed once and only the checks run again: there is no second review.",bad:[["too risky: write a story","bugStory"]],src:[BUG,"The bug path"]},
+  {id:"laneW",who:"agents",t:"Walk the changed screen",s:"Sonnet",when:()=>cfg.fixLane&&cfg.screens,opt:"Fix lane",d:"The PR shows the screen before and after.",src:[BUG,"The bug path"]},
+  {id:"laneP",who:"github",t:"One PR, and CI",s:"with the lane check's result",when:()=>cfg.fixLane,opt:"Fix lane",d:"The fix's branch is pushed and its PR opens.",bad:[["CI fails","fixB"]],src:[BUG,"The bug path"]},
   {id:"laneM",who:"you",t:"Merge the fix",s:"no other answer needed",when:()=>cfg.fixLane,opt:"Fix lane",d:"The fix needs no approval before it's built. Only you merge it.",ok:[["release it","when"]],src:[BUG,"The bug path"]},
   {id:"bugStory0",alias:"bugStory",who:"main",t:"Write a bug-fix story",s:"no brief",when:()=>!cfg.fixLane,d:"In the epic the code belongs to if that's still open, otherwise in a small epic of its own.",src:[BUG,"The bug path"]},
-  {id:"bugOK0",who:"you",t:"Approve its plan",s:"one answer",when:()=>!cfg.fixLane,d:"If the fix changes a screen, you also approve the planned screen.",bad:[["change it","bugStory"]],ok:[["build it","trees"]],src:[BUG,"The bug path"]}],
+  {id:"bugOK0",who:"you",t:"Approve its plan",s:"one answer",when:()=>!cfg.fixLane,d:"If the fix changes a screen, you approve the planned screen too. The session records your answer in the epic's README. With the guard layer, the branch is refused until that's done.",bad:[["change it","bugStory"]],ok:[["build it","trees"]],src:[BUG,"The bug path"]}],
  alt:{t:"When the fix is too big or risky for the lane",s:"",when:()=>cfg.fixLane,steps:[
   {id:"bugStory1",alias:"bugStory",who:"main",t:"Write a bug-fix story",s:"no brief",d:"In the epic the code belongs to if that's still open, otherwise in a small epic of its own.",src:[BUG,"The bug path"]},
-  {id:"bugOK1",who:"you",t:"Approve its plan",s:"one answer",d:"If the fix changes a screen, you also approve the planned screen.",bad:[["change it","bugStory"]],ok:[["build it","trees"]],src:[BUG,"The bug path"]}]}}
+  {id:"bugOK1",who:"you",t:"Approve its plan",s:"one answer",d:"If the fix changes a screen, you approve the planned screen too. The session records your answer in the epic's README. With the guard layer, the branch is refused until that's done.",bad:[["change it","bugStory"]],ok:[["build it","trees"]],src:[BUG,"The bug path"]}]}}
 ];
 const ORDER=["plan","build","finishS","release"]; // the stages that follow one another
 
@@ -318,7 +342,7 @@ function boxOf(s){const lane=laneOf(s),c=el("div","cell");c.style.gridColumn=lan
 function gridOf(list){const g=el("div","grid");g.style.setProperty("--n",lanes().length);g._list=list;
   for(let i=1;i<lanes().length;i++){const l=el("i","vline");l.style.left=100*i/lanes().length+"%";g.append(l);}
   g.append(document.createElementNS("http://www.w3.org/2000/svg","svg"));
-  list.forEach((s,i)=>{const c=boxOf(s);c.style.gridRow=i+1;g.append(c);});return g;}
+  list.forEach((s,i)=>{const c=boxOf(s);c.style.gridRow=i+1;if(list[i+1]&&list[i+1].apart)c.classList.add("end");g.append(c);});return g;}
 /** Each line leaves a box at the bottom, turns in the empty gap between the two rows and enters the next box at the top. */
 function lines(){document.querySelectorAll(".grid").forEach(g=>{const svg=g.querySelector("svg"),o=g.getBoundingClientRect();if(!o.width)return;
   let out='<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#6f7b8d;stroke:none"/></marker></defs>';
@@ -331,15 +355,18 @@ function draw(){
   const g=STAGES.find(x=>x.id===view),f=find(cur);
   $("stages").replaceChildren(...stages().map(x=>{const b=el("button");b.type="button";b.append(el("b","",x.t),el("span","",v(x.s)));b.setAttribute("aria-current",x.id===view);
     b.onclick=()=>{stop();go(shown(x.steps)[0].id,{scroll:false});};return b;}));
+  const mine=stages().filter(x=>ORDER.includes(x.id)).flatMap(x=>shown(x.steps)).filter(x=>x.who==="you"&&x.id!=="clear");
+  $("yours").replaceChildren(el("b","","Where you come in:"),...mine.map(x=>{const b=el("button","",v(x.t));b.type="button";if(x.id===cur)b.setAttribute("aria-current","step");b.onclick=()=>{stop();go(x.id);};return b;}));
+  $("hint").textContent=cfg.guard?"The guard layer blocks nothing until you add its hook entries to your Claude settings by hand. This chart assumes you did."+(cfg.limits?"":" With Agent limits off, the guard can never let the PR open."):"Without the guard layer these steps are rules the session follows. Nothing blocks a mistake.";
   const ch=$("chart"),heads=el("div","heads");heads.style.setProperty("--n",lanes().length);
   for(const l of lanes()){const h=el("div","",laneName(l));h.style.setProperty("--c",`var(--${l})`);h.append(el("small","",l==="main"&&pair()?"plans, asks you, rules":LANES[l][1]));heads.append(h);}
   const kids=[heads,el("p","intro",v(g.intro)),gridOf(shown(g.steps))];
-  const alt=altOf(g);if(alt.length){const s=el("div","sub");s.append(el("h3","",g.alt.t));if(g.alt.s)s.append(el("p","",g.alt.s));kids.push(s,gridOf(alt));}
+  const alt=altOf(g);if(alt.length){const s=el("div","sub");s.append(el("h3","",g.alt.t));if(v(g.alt.s))s.append(el("p","",v(g.alt.s)));kids.push(s,gridOf(alt));}
   const k=ORDER.indexOf(view),nx=k>=0&&ORDER[k+1]?STAGES.find(x=>x.id===ORDER[k+1]):null;
   if(nx){const a=el("div","after"),b=el("button","btn",`Next stage: ${nx.t}`);b.type="button";b.onclick=()=>{stop();go(shown(nx.steps)[0].id);};a.append(b);kids.push(a);}
   ch.replaceChildren(...kids);panel(f);lines();
   $("back").disabled=!past.length;$("next").disabled=!onward(cur);
-  const answers=past.map(p=>p[0]).filter(id=>{const x=find(id);return x&&x.s.who==="you"&&!["idea","openLead","openWork"].includes(x.s.id);}).length;
+  const answers=past.map(p=>p[0]).filter(id=>{const x=find(id);return x&&x.s.who==="you"&&!QUIET.includes(x.s.id);}).length;
   $("count").textContent=past.length?`${past.length} ${past.length===1?"step":"steps"}, ${answers} ${answers===1?"decision":"decisions"} by you, ${loops} ${loops===1?"loop":"loops"} back`:"";
 }
 
@@ -348,7 +375,9 @@ function panel(f){const s=f.s,lane=laneOf(s),p=$("side"),k=[];
   k.push(w,el("h2","",v(s.t)),el("p","",v(s.d)));
   if(hasStop(s))k.push(el("h3","","Hard stop"),el("p","stopline",s.stop));else if(s.stop&&s.free)k.push(el("h3","","No block here"),el("p","freeline",s.free));
   if(s.opt)k.push(el("h3","","Opt-in"),el("p","",`Runs only where the repo turns on "${s.opt}".`));
-  if(s.cmd){const c=el("div","cmd"),b=el("button","","Copy");b.type="button";b.onclick=async()=>{try{await navigator.clipboard.writeText(s.cmd);b.textContent="Copied";}catch{b.textContent="Select it";}};c.append(el("code","",s.cmd),b);k.push(el("h3","","Command"),c);}
+  if(s.note)k.push(el("h3","","Watch out"),el("p","freeline",v(s.note)));
+  if(s.mock)k.push(el("h3","","Example: one screen in its states"),mocks());
+  if(s.cmd){const all=[].concat(s.cmd);k.push(el("h3","",all.length>1?"Commands":"Command"));for(const t of all){const c=el("div","cmd"),b=el("button","","Copy");b.type="button";b.onclick=async()=>{try{await navigator.clipboard.writeText(t);b.textContent="Copied";}catch{b.textContent="Select it";}};c.append(el("code","",t),b);k.push(c);}}
   const n=onward(s.id),box=el("div","next");
   const add=(text,to,bad,back)=>{const b=el("button",bad?"bad":"",text);b.type="button";b.onclick=()=>{stop();go(to,{walk:true,back});};box.append(b);};
   const exits=[...(s.ok||[]).map(x=>[...x,0]),...(s.bad||[]).map(x=>[...x,1])].filter(x=>find(x[1]));
@@ -357,13 +386,16 @@ function panel(f){const s=f.s,lane=laneOf(s),p=$("side"),k=[];
   k.push(el("h3","",exits.length?"What happens next?":"Next"),box);
   const src=el("p","src","Source: "),a=el("a","",`${s.src[0][1]}, "${s.src[1]}"`);a.href=DOC+s.src[0][0];src.append(a);k.push(src);
   p.replaceChildren(...k);p.scrollTop=0;}
+function mocks(){const g=el("div","mocks");for(const [name,text,bars] of [["Empty","No orders yet. Add one",0],["Loading","",3],["Error","Couldn't load. Try again",0],["Success","Order 12 saved",1],["No access","Ask an admin for access",0]]){
+  const f=el("figure"),d=el("div");for(let i=0;i<bars;i++)d.append(el("i"));if(text)d.append(text);f.append(d,el("figcaption","",name));g.append(f);}return g;}
+const QUIET=["idea","openLead","openWork","clear","clear2"]; // yours, but not a decision
 function isBack(a,b){const x=find(a),y=find(b);return x.g===y.g&&!x.alt&&!y.alt&&y.i<x.i;}
 
 // Play: "rough" takes each of these problems once.
 const TROUBLE={collision:0,approve:0,own:0,ready:0,light:0,closeB:"ok",findings:0,harder:"ok",pr:0,relCheck:0,stageLine:0};
 function step(){const s=find(cur).s;
   if($("run").value==="rough"&&!met.has(cur)&&cur in TROUBLE){met.add(cur);const o=TROUBLE[cur]==="ok"?s.ok[0]:s.bad[0];go(o[1],{walk:true,back:true});return true;}
-  if(find(cur).alt&&s.ok&&(cur==="rerun"?!($("run").value==="rough"&&met.size&&!met.has("rerun")):cur!=="harder"&&cur!=="triage"&&cur!=="leadRead")){const o=cur==="rerun"&&past.some(p=>p[0]==="pr")?s.ok[1]:s.ok[0];go(o[1],{walk:true});return true;}
+  if(find(cur).alt&&s.ok&&(cur==="rerun"?!($("run").value==="rough"&&met.size&&!met.has("rerun")):cur!=="harder"&&cur!=="triage"&&cur!=="leadRead")){const been=id=>past.some(p=>p[0]===id),want=been("pr")?"pr":been("review")?"retro":"";const o=s.ok.find(x=>x[1]===want)||s.ok[0];go(o[1],{walk:true});return true;}
   if(cur==="rerun")met.add("rerun");
   const n=onward(cur);if(!n)return false;go(n,{walk:true});return true;}
 function stop(){clearInterval(timer);timer=null;$("play").textContent="Play";}
