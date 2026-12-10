@@ -4,6 +4,7 @@ import { LOCK_PATH, isExemptList, lockEntry, readLock } from './lock.mjs'
 import { lockHash } from './hash.mjs'
 import { compareSemver, hasLayer, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
 import { loadProcessConfig } from './config.mjs'
+import { driftReport } from './drift.mjs'
 import { absPath, entryExact, isRegularFile, symlinkOnPath } from './paths.mjs'
 
 // `check`: exit 0 only when every locked file exists with its locked
@@ -35,6 +36,10 @@ import { absPath, entryExact, isRegularFile, symlinkOnPath } from './paths.mjs'
 // lock's kitVersion and layers say; otherwise the settings' layers (the lock's
 // when the settings cannot be read) must include core and the lock's kitVersion
 // be 1.5.0 or later. A guard-only repo and a repo below 1.5.0 have no floor.
+// Last, the repo's instruction files (CLAUDE.md and the like) and the committed Claude settings are read for lines
+// that contradict a kit rule (`drift.mjs`, kit 1.8.2): each is a problem line, except those the settings' `drift.allow`
+// accepts, which are `note:` lines. Only a repo that takes the core layer is read. Only this CLI check reads them: the
+// dependency-free `.saen/process-kit-check.mjs` holds no rule table.
 
 const FLOOR_SCRIPT = '.saen/quality-floor.mjs'
 const FLOOR_READER = '.saen/opt-in.mjs'
@@ -264,6 +269,9 @@ export function checkRepo(root, kit, kitWhy = '', opts = {}) {
       notes.push(`note: lock file list not compared with a kit (${kitWhy || 'no kit available'})`)
     }
   }
+  const drift = driftReport(root, config.layers, config.data)
+  problems.push(...drift.problems)
+  notes.push(...drift.notes)
   return { problems, notes, checked, lock, config }
 }
 

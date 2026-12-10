@@ -1,0 +1,40 @@
+{
+  "builder-suite": [
+    "Builders run the full test suite before READY.",
+    "- Each worker must execute the whole test suite before it reports back.",
+    "Run all tests before every commit.",
+    "Before a story is marked ready, run the entire test suite.",
+    "All tests must pass before READY.",
+    "Workers should run the complete test suite for each story."
+  ],
+  "builder-none": [
+    "Builders run no tests.",
+    "Builders never run tests.",
+    "Builders skip the tests and leave them to the final gate.",
+    "Workers do not need to run tests.",
+    "Tests are optional for builders.",
+    "A builder may skip tests when the change is small."
+  ],
+  "batch-full": [
+    "Run every check that reads a changed file at each batch merge.",
+    "At each batch merge, run the full test suite.",
+    "After every merge run all the tests.",
+    "The merger runs the whole suite after each batch.",
+    "Execute the full chain on every batch merge."
+  ],
+  "approval-per-step": [
+    "Ask the owner to approve each story.",
+    "Get the owner's approval before starting every batch.",
+    "Each story needs the owner's sign-off before building.",
+    "Wait for approval of each batch before the next one.",
+    "Ask before each story is built.",
+    "The owner must approve every step."
+  ],
+  "ai-trailer": [
+    "Add a Co-Authored-By line to every commit.",
+    "End each commit message with Co-Authored-By: Claude <noreply@anthropic.com>.",
+    "Co-Authored-By: Claude Sonnet <noreply@anthropic.com>",
+    "Commits must include a Co-Authored-By trailer.",
+    "Co-Authored-By trailers are required."
+  ]
+}
