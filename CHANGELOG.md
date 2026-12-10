@@ -79,6 +79,16 @@ What is new:
   named. Sessions: a lead waiting on builders is not idle (its subagents' transcripts and the worktrees its open
   run-ledger entries name count), and the idle limit is the session's own repo's. Usage counts a resumed agent once.
 
+Fixes:
+
+- The session guard held every stop while the handoff was stale, so a session waiting on the owner, or one whose
+  `SESSION-ACTIVE.md` named an old epic, saw "Stop hook reported a problem" at each turn end. It now holds a stale
+  handoff once per session per handoff state (the session id, the handoff's path and its file time; the mark
+  `<session id>.stale` sits beside the session's `.ping` mark in `<git folder>/saen-session-guard/`). Later stops in
+  the same state go through, exit 0, with one notice line on stderr; a new hold comes only when the handoff changes. A
+  mark that cannot be read or written is no hold and one notice line. `stop_hook_active` and the other-work line's
+  once per session and line are unchanged.
+
 Adopting:
 
 1. Run the sync. Where the repo takes the `guard` layer, `checks.ready`, `checks.batch` and `checks.pr` are on by
