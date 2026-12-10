@@ -665,10 +665,12 @@ boundary.
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
 the top-level `layers` holds `guard` and `false` otherwise, and `node .saen/opt-in.mjs show` prints `checks: ready on,
 batch on, pr on (default: guard layer)`. A repo without the `guard` layer that sets one to `true` gets the gate of its
-script (`story-ready.mjs`, `check-gate.mjs`); the command guard is the `guard` layer's. Every reader reads HEAD's
-committed `.saen/process.json`. `checks.testFiles` (up to 50 path patterns, none when missing) names files that count as
-test or check files beside the kit's rule: `*.test.<ext>`, `*.spec.<ext>`, `test_*.py`, `*_test.py`. A bad value is
-settings in error, exit 3.
+script (`story-ready.mjs`, `check-gate.mjs`); the command guard is the `guard` layer's. Every reader (the command
+guard, `story-ready.mjs`, `release-report.mjs check`, `check-gate.mjs`) reads them with `check-gate.mjs` from the
+default branch's committed `.saen/process.json` (every remote default ref; local `main` or `master` when none
+resolves), never HEAD or the work tree: a story branch cannot turn a check off. `checks.testFiles` (up to 50 path
+patterns, none when missing) names files that count as test or check files beside the kit's rule: `*.test.<ext>`,
+`*.spec.<ext>`, `test_*.py`, `*_test.py`. A bad value is settings in error, exit 3.
 
 **The record store.** `broker.mjs run --record <kind>` runs its command as usual and, after it ends, adds one line to
 `<state folder>/check-records/<repo id>.jsonl` (the kit's state folder; the folder 0700, the file 0600). The line holds

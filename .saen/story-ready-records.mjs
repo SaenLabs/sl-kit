@@ -2,12 +2,14 @@
 // story's own test run, its live call and its Done When text, read from the check records and from git.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins, check-records.mjs and opt-in.mjs, starts only git (from a list of arguments, never through a
-// shell) and changes nothing. Importing it runs nothing; the system argument of each function is for tests.
+// It uses Node built-ins, check-records.mjs and check-gate.mjs, starts only git (from a list of arguments, never
+// through a shell) and changes nothing. Importing it runs nothing; the system argument of each function is for tests.
 //
-// THE SWITCH. `checks.ready` of HEAD's committed `.saen/process.json` (opt-in.mjs readCommitSettings): on by default
-// when `layers` holds `guard`, else off. No settings file in HEAD (or no HEAD): off. Settings in error: exit 3. Off,
-// nothing here runs and no record is read.
+// THE SWITCH (R18). `checks.ready` of the default branch's committed `.saen/process.json`, read by check-gate.mjs's
+// settingsOf (every remote default ref; local main or master when none resolves), never HEAD or the work tree, so a
+// story branch cannot turn it off: on by default when `layers` holds `guard`, else off. No settings file there: off.
+// Settings in error (or no default branch while the work tree's settings turn a check on): exit 3. Off, nothing here
+// runs and no record is read.
 //
 // THE RULES, for the story's tip T (HEAD of the working folder's repo) and the commit B that --base names:
 //   - --base is needed; a --base that names a file or folder of the top folder is exit 2 (a name git could read as a
@@ -43,7 +45,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { readCommitSettings } from './opt-in.mjs'
+import { settingsOf } from './check-gate.mjs'
 
 const NAME = 'story-ready'
 const MAX_STORY = 1024 * 1024
@@ -82,14 +84,13 @@ const cut = (text, n) => [...text].slice(0, n).join('')
 const attemptReal = (path) => { try { return realpathSync(path) } catch { return null } }
 
 /**
- * HEAD's `checks` settings: { on: false } with no settings file in HEAD; { on, testFiles } when good; { error } when
- * the settings are in error (exit 3).
+ * The `checks` settings of the default branch (check-gate.mjs settingsOf, R18): { on, testFiles } when good;
+ * { error } when the settings are in error (exit 3).
  */
 export function readySettings(top, system = SYSTEM) {
-  if (system.git(top, ['cat-file', '-e', 'HEAD:.saen/process.json']).status !== 0) return { on: false }
-  const { ok, errors, settings } = readCommitSettings('HEAD', top)
-  if (ok !== true) return { error: errors.join('; ') }
-  return { on: settings.checks.ready === true, testFiles: settings.checks.testFiles }
+  const read = settingsOf(top, system)
+  if (read.error !== undefined) return { error: read.error }
+  return { on: read.checks.ready === true, testFiles: read.checks.testFiles }
 }
 
 /** The `DW-n` items of `## Done When` (DONE WHEN TEXT above): [{ id, text }], in order; items with no id left out. */

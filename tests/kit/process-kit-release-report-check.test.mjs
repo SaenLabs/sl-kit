@@ -464,9 +464,20 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
     const r = readyLab({ settings: { layers: ['core', 'guard'], checks: { pr: false } } }).check()
     expect([r.status, r.stdout]).toEqual([0, READY])
   })
-  it('HEAD\'s settings in error: one checks line', () => {
+  it('the default branch\'s settings in error: one checks line', () => {
     const r = readyLab({ settings: { checks: { pr: 'yes' } } }).check()
-    expect([r.status, lines(r)[0].startsWith("checks: HEAD's .saen/process.json is in error: ")]).toEqual([1, true])
+    const said = "checks: the default branch's .saen/process.json is in error: "
+    expect([r.status, lines(r)[0].startsWith(said)]).toEqual([1, true])
+  })
+  it('R18: a branch that commits checks.pr false still gets the PR rule (the default branch\'s settings decide)', () => {
+    const lab = guardLab()
+    git(lab.repo, 'switch', '-q', '-c', 'feature/epic-106-x')
+    lab.write('.saen/process.json', `${JSON.stringify({ schemaVersion: 1, layers: ['core', 'guard'], checks: { pr: false } })}\n`)
+    lab.commit()
+    const r = lab.check()
+    expect(r.status).toBe(1)
+    expect(lines(r).every((l) => l.startsWith('checks: '))).toBe(true)
+    expect(lines(r)[0]).toMatch(/^checks: no fail-before record for [0-9a-f]{12}$/)
   })
 })
 

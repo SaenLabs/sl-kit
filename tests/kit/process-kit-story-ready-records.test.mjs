@@ -131,6 +131,22 @@ describe('DW-2: a story branch with a new test file needs an own-tests record', 
   })
 })
 
+// ── R18: checks.ready comes from the default branch, never the story branch ─
+
+describe('R18: a story branch cannot turn READY\'s records check off', () => {
+  it('a story branch that commits checks.ready false still gets the no-own-tests line', async () => {
+    const made = lab()
+    made.commit({ '.saen/process.json': JSON.stringify({ schemaVersion: 1, layers: ['core', 'guard'], checks: { ready: false } }) })
+    const r = await made.run()
+    expect(r).toMatchObject({ code: 1, lines: [NO_RECORD(made)] })
+    expect(r.reads).toBe(1)
+  })
+  it('the default branch that sets checks.ready false turns it off: ready with no record read', async () => {
+    const made = lab({ settings: { schemaVersion: 1, layers: ['core', 'guard'], checks: { ready: false } } })
+    expect(await made.run()).toMatchObject({ reads: 0, code: 0, lines: ['story-ready: ready (2 items)'] })
+  })
+})
+
 // ── DW-3: records that do not count ──────────────────────────────────────────
 
 describe('DW-3: a record that failed, ran dirty, is older than a source change or misses a file', () => {
