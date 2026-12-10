@@ -18,7 +18,7 @@
 // THE SETTINGS (review A H1, R14): checks.* come from the committed `.saen/process.json` of every remote default ref
 // (origin/HEAD's target, origin/main, origin/master; local main or master only when none resolves), never HEAD or a
 // work tree: a gate is on when any ref says so; a ref with no settings file says off; an error in any ref is an error.
-// No default ref while the work tree's settings turn a gate on is an error too.
+// No default ref while the work tree's settings turn a gate on is an error too. opt-in.mjs readDefaultChecks reads them.
 //
 // THE BATCH RULE (checks.batch; the command guard at gate point (a) of 1.8.1: a story branch or worktree made). For
 // epic E with integration tip I (the local branch integrationBranch names for E's folder, else each one that fits it
@@ -72,7 +72,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { gitEnv, openRepo, readCommitSettings, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'check-gate'
@@ -80,8 +80,6 @@ const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epi
 const BRANCH_NAME = /^(?!.*\.\.)(?!-)[A-Za-z0-9._/-]{1,200}$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const SETTINGS = '.saen/process.json'
-const GATES = ['ready', 'batch', 'pr']
 const DEFAULT_REFS = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const MAX_MERGES = 20
@@ -132,35 +130,8 @@ function mergeBase(git, a, b) {
 }
 
 // ── settings ─────────────────────────────────────────────────────────────────
-/** The default refs' commits: every remote one that resolves, else local main or master. */
-function defaultRefCommits(git) {
-  const head = git('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
-  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
-  const resolved = (refs) => [...new Set(refs)].map((ref) => commitOf(git, ref)).filter((id) => id !== null)
-  const remote = resolved([...named, ...DEFAULT_REFS.slice(0, 2)])
-  return remote.length > 0 ? remote : resolved(DEFAULT_REFS.slice(2))
-}
-/** The checks.* settings of the repo `top`, from the default refs' committed copies (see the top): { checks } or
- * { error }. */
-export function settingsOf(top, system = SYSTEM) {
-  const git = gitOf(top, system)
-  const commits = defaultRefCommits(git)
-  const checks = { ready: false, batch: false, pr: false, testFiles: [] }
-  if (commits.length === 0) {
-    const none = { ok: true, settings: { checks } } // no settings in the work tree either: off
-    const tree = existsSync(join(top, SETTINGS)) ? attempt(() => readWorkTreeSettings(top), null) : none
-    const on = tree === null || !tree.ok || GATES.some((key) => tree.settings.checks[key])
-    return on ? { error: 'no default branch to read the checks settings from' } : { checks }
-  }
-  for (const commit of commits) {
-    if (git('cat-file', '-e', `${commit}:${SETTINGS}`).status !== 0) continue // no settings there: off
-    const read = attempt(() => readCommitSettings(commit, top), { ok: false, errors: ['the settings cannot be read'] })
-    if (read.ok !== true) return { error: read.errors.join('; ') }
-    for (const key of GATES) checks[key] ||= read.settings.checks[key]
-    checks.testFiles = [...new Set([...checks.testFiles, ...read.settings.checks.testFiles])]
-  }
-  return { checks }
-}
+/** The checks.* settings of the repo `top` (opt-in.mjs readDefaultChecks): { checks } or { error }. */
+export const settingsOf = (top, system = SYSTEM) => readDefaultChecks(top, gitOf(top, system))
 const settingsLine = (error) =>
   `checks: the default branch's .saen/process.json is in error: ${safeText(error).slice(0, 300)}`
 

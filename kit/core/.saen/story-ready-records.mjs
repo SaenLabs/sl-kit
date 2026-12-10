@@ -2,11 +2,11 @@
 // story's own test run, its live call and its Done When text, read from the check records and from git.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins, check-records.mjs and check-gate.mjs, starts only git (from a list of arguments, never
+// It uses Node built-ins, check-records.mjs and opt-in.mjs, starts only git (from a list of arguments, never
 // through a shell) and changes nothing. Importing it runs nothing; the system argument of each function is for tests.
 //
-// THE SWITCH (R18). `checks.ready` of the default branch's committed `.saen/process.json`, read by check-gate.mjs's
-// settingsOf (every remote default ref; local main or master when none resolves), never HEAD or the work tree, so a
+// THE SWITCH (R18). `checks.ready` of the default branch's committed `.saen/process.json`, read by opt-in.mjs's
+// readDefaultChecks (every remote default ref; local main or master when none resolves), never HEAD or the work tree: a
 // story branch cannot turn it off: on by default when `layers` holds `guard`, else off. No settings file there: off.
 // Settings in error (or no default branch while the work tree's settings turn a check on): exit 3. Off, nothing here
 // runs and no record is read.
@@ -45,7 +45,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { settingsOf } from './check-gate.mjs'
+import { readDefaultChecks } from './opt-in.mjs'
 
 const NAME = 'story-ready'
 const MAX_STORY = 1024 * 1024
@@ -84,11 +84,11 @@ const cut = (text, n) => [...text].slice(0, n).join('')
 const attemptReal = (path) => { try { return realpathSync(path) } catch { return null } }
 
 /**
- * The `checks` settings of the default branch (check-gate.mjs settingsOf, R18): { on, testFiles } when good;
+ * The `checks` settings of the default branch (opt-in.mjs readDefaultChecks, R18): { on, testFiles } when good;
  * { error } when the settings are in error (exit 3).
  */
 export function readySettings(top, system = SYSTEM) {
-  const read = settingsOf(top, system)
+  const read = readDefaultChecks(top, (...args) => system.git(top, args))
   if (read.error !== undefined) return { error: read.error }
   return { on: read.checks.ready === true, testFiles: read.checks.testFiles }
 }

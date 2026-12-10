@@ -794,9 +794,10 @@ writes who (git `user.name`) and when in the lock's `approvalsExemptLog`; `check
 prints each log entry as a note. A name the default ref's list holds that the record of this computer does not is not
 exempt: `approvals: <folder> is in approvalsExempt but not in the list first seen on this computer; the owner adds it
 with saenlabs-kit exempt`. The plain `.saen/process-kit-check.mjs` reports a name added to the list after the first
-commit that held it, as the CLI's `check` does, and a shallow clone prints `approvalsExempt: not checked (shallow
-history)` as a problem. `node .saen/opt-in.mjs show` prints what the gate would say: `approvals: on (the kit lock's
-list)` when the lock holds a list, whatever `approvals.since` says.
+commit that held it, as the CLI's `check` does. In a shallow clone (a CI checkout at depth 1) both print `note:
+approvalsExempt: not checked (shallow history); to check it, run git fetch --unshallow`, which is not a problem.
+`node .saen/opt-in.mjs show` prints what the gate would say: `approvals: on (the kit lock's list)` when the lock holds a
+list, whatever `approvals.since` says.
 
 **Story ids and branch names** (kit 1.8.2). Story ids are compared as numbers after lower-casing: `013.1`, `13.01` and
 `feat/x-13.2A` find 13.1, 13.1 and 13.2a. Full-width digits and look-alike dots are not ids. A branch off the

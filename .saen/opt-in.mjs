@@ -218,7 +218,11 @@
 //   readWorkTreeSettings(cwd)          the settings on disk
 //   readCommitSettings(commit, cwd)    one commit's copy. A missing or bad commit is an error; it never
 //                                      falls back to the file on disk
-//   Both return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
+//   readDefaultChecks(top, run)        { checks: { ready, batch, pr, testFiles } } or { error }: checks.* from the
+//                                      default branch's committed settings, never HEAD's or the work tree's (THE
+//                                      SETTINGS in check-gate.mjs). `top` is openRepo's; run(...args), git there as
+//                                      { status, stdout: text }, is for tests
+//   The first two return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
 //     ok        true when the settings are good. A script that starts or stops anything checks it first,
 //               and refuses (exit 3) when it is false
 //     errors    texts with control characters already escaped; empty when ok
@@ -307,7 +311,7 @@
 //     })
 //     if (head.status !== 0) throw new Error('git cannot read HEAD')
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import process from 'node:process'
@@ -1609,6 +1613,49 @@ export function readWorkTreeSettings(cwd) {
 /** One commit's copy of the settings. `cwd` is any folder of the repo; the default is the working folder. */
 export function readCommitSettings(commit, cwd) {
   return read(() => commitBytes(commit, cwd))
+}
+
+/** git in `top` for readDefaultChecks: a git that cannot run is a failed command. */
+const gitText = (top) => (...args) => {
+  try {
+    const { ok, stdout } = git(top, args)
+    return { status: ok ? 0 : 1, stdout: stdout.toString('utf8') }
+  } catch {
+    return { status: null, stdout: '' }
+  }
+}
+
+/** The default refs' commits: every remote one that resolves, else local main or master. */
+function defaultRefCommits(run) {
+  const head = run('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
+  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
+  const resolved = (refs) => [...new Set(refs)].flatMap((ref) => {
+    const r = run('rev-parse', '--verify', '-q', `${ref}^{commit}`)
+    return r.status === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r.stdout.trim()) ? [r.stdout.trim()] : []
+  })
+  const remote = resolved([...named, 'refs/remotes/origin/main', 'refs/remotes/origin/master'])
+  return remote.length > 0 ? remote : resolved(['refs/heads/main', 'refs/heads/master'])
+}
+
+/** The checks.* settings of the default refs' committed copies. See THE READER. */
+export function readDefaultChecks(top, run = gitText(top)) {
+  const gates = ['ready', 'batch', 'pr']
+  const checks = { ready: false, batch: false, pr: false, testFiles: [] }
+  const commits = defaultRefCommits(run)
+  if (commits.length === 0) {
+    if (!existsSync(join(top, FILE))) return { checks } // no settings in the work tree either: off
+    const tree = readWorkTreeSettings(top)
+    const on = !tree.ok || gates.some((key) => tree.settings.checks[key])
+    return on ? { error: 'no default branch to read the checks settings from' } : { checks }
+  }
+  for (const commit of commits) {
+    if (run('cat-file', '-e', `${commit}:${FILE}`).status !== 0) continue // no settings there: off
+    const { ok, errors, settings } = readCommitSettings(commit, top)
+    if (!ok) return { error: errors.join('; ') }
+    for (const key of gates) checks[key] ||= settings.checks[key]
+    checks.testFiles = [...new Set([...checks.testFiles, ...settings.checks.testFiles])]
+  }
+  return { checks }
 }
 
 // ── the commands ─────────────────────────────────────────────────────────────

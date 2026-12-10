@@ -21,6 +21,7 @@
 //   killAt                  'record' | 'started' | 'after-started' | 'running' | 'result': the runner sends
 //                           itself SIGKILL there ('running': killDelayMs after the check starts)
 //   gitFailAfterStart       true: once `started` is saved, every git status fails
+//   lingerMs                a number: the runner stays alive this long after main has saved the result
 //   fastStart               true: start's 30-second wait passes ten times as fast
 //   allowKill               true: SIGKILL may be sent (only over the memory limit)
 //   inMemory                a list of paths: inMemory (tmpfs or ramfs) is true for these and false for any other
@@ -169,4 +170,5 @@ const system = {
 
 if (!existsSync(config.script)) throw new Error('no script')
 const code = await main(args, system)
+if (runner && config.lingerMs) await new Promise((done) => setTimeout(done, config.lingerMs))
 process.exit(code)

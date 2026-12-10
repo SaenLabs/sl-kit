@@ -1446,6 +1446,7 @@ describe('the repo comes from the working folder', () => {
       'openRepo',
       'pathPatternProblem',
       'readCommitSettings',
+      'readDefaultChecks',
       'readWorkTreeSettings',
     ])
     const link = join(temp(), 'link.mjs')

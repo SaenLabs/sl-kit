@@ -1431,6 +1431,13 @@ describe('memory limit', () => {
     expect(await ended(long, check.pid)).toBe('life')
   }, 60_000)
 
+  it.skipIf(!LINUX)('[real] a group that cannot be listed (made-up), read while the runner that saved the result is still ending: `cannot be read`, not silence', () => {
+    const lab = labWith({ life: 100 }, {}, { failDir: '^/proc$', lingerMs: 5000 })
+    const { waited } = startAndWait(lab)
+    expect([word(waited), waited.status]).toEqual(['incomplete', 1])
+    expect(waited.stdout).toContain('still running: cannot be read')
+  }, 60_000)
+
   it.skipIf(!LINUX)('[real] the stand-in stops growing at 512 MB, even with no limit at all', async () => {
     const lab = new Lab()
     const path = join(lab.dir, 'big.json')
