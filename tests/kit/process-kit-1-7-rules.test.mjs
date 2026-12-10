@@ -322,7 +322,7 @@ function orderProblems(texts) {
   if (!rules.includes(`${W.B5} ${W.N3}`)) problems.push('build.md: N3 does not follow B5 in the worker rules')
   if (!rules.includes(`${W.C1} ${W.C2} `)) problems.push('build.md: C2 does not follow C1 in the worker rules')
   const merge = joined(section(texts.get(BUILD), /^### Merge \(step 4\)$/, NEXT))
-  if (!merge.includes(`(the runs come at the end); ${W.C3} 3. the coordinator reads the one key test`)) problems.push('build.md: C3 is not step 2 of the READY check, between steps 1 and 3')
+  if (!merge.includes(`(the fail-before and full runs come at the end); ${W.C3} 3. the coordinator reads the one key test`)) problems.push('build.md: C3 is not step 2 of the READY check, between steps 1 and 3')
   const gate5 = joined(section(texts.get(BUILD), /^### Batch gate \(step 5\)$/, NEXT))
   if (!gate5.includes(`${W.C4} \`/sl-epic-review\` \`plan\` and \`batch\` run only at the owner's explicit request`)) problems.push('build.md: C4 is not the paragraph before the /sl-epic-review paragraph of the batch gate')
   const habits = joined(section(texts.get(WORKFLOW), /^### Token habits \(the coordinator, every session\)$/, NEXT)).trim()

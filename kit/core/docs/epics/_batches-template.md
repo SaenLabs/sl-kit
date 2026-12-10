@@ -24,11 +24,11 @@ from its tip at the start of its batch, in its own worktree under `worktreeRoot`
 
 Batches are as big as file independence allows: prefer fewer, bigger batches, usually 2 or 3 per epic.
 
-Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run none; each story passes the
-coordinator's READY check before its merge; each batch merge gets one light check, run once by the merger (the sync
-check, a type or syntax check of the changed files, the batch's new tests and the tests that run the files it
-changed), with no reviewer; at the end, the fail-before run, one full run on the final commit with the reviews beside
-it, and a fix pass that re-runs only the tests it touches.
+Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run their own new or changed test files
+once; each story passes the coordinator's READY check before its merge; each batch merge gets one light check, run
+once by the merger (the sync check, a type or syntax check of the changed files, the batch's new tests and the tests
+that run the files it changed), with no reviewer; at the end, the fail-before run, one full run on the final commit
+with the reviews beside it, and a fix pass that re-runs only the tests it touches.
 
 ## Contracts fixed by this plan
 

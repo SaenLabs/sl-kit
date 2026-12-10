@@ -48,7 +48,7 @@ Stories are **specs written for AI agents to execute**. Humans approve scope and
 |-------|-------|----------|
 | Write the brief (`BRIEF.md`) | AI writes it first; the owner's plan answer approves it with the stories and the batch plan | Goal, scope, research conclusions, mockups or spec |
 | Plan epic + write story files | AI drafts the stories before asking; the owner's plan answer approves brief, stories and batch plan together; then the mockups where a story has screens; then "Ready to implement?" (at most three asks) | Scope, dependencies, Done-When criteria, each story's model |
-| Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, a test for every Done When (written, not run) |
+| Implement story | AI (a worker subagent per story, on the story's model) | Code compiles, types check, a test for every Done When (written, and run once with the story's other new or changed tests) |
 | Automated checks | AI, locally: `commands.verifyCommit` before a commit, one light check per batch merge, the fail-before run and one full run on the final commit before the PR (`docs/WORKFLOW.md`, "Check order") | The repo's own checks |
 | Functional verification | AI (browser automation where the repo has it) | Feature works end to end, no console errors |
 | Experiential verification | Human | Polish, feel, real devices, copy that reads naturally |

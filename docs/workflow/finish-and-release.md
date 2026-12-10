@@ -40,10 +40,11 @@ before the one PR:
   per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
-**What still guards quality** when builders run no tests:
+**What still guards quality** when builders run only their own tests:
 
-1. Every Done When item still has a test, written by the builder; a builder runs only a seconds-long syntax or type
-   check of the files it changed (`node --check`, `tsc --noEmit`), a compile check, not a test run.
+1. Every Done When item still has a test, written by the builder; a builder runs its own new or changed test and
+   check files once (never the whole suite, never zero) and a seconds-long compile check of the files it changed
+   (`node --check`, `tsc --noEmit`), and records its build start and end times in the story evidence.
 2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.
 3. The full run is from a clean build, with no build output or cache.
 4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard,
@@ -59,8 +60,8 @@ before the one PR:
 8. **A change to a shared risky file runs its own tests once before it is merged.** The shared risky files: the
    command guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the database schema,
    a migration, the router, the store and the app shell. A fix or a story that changes one of them runs the tests of
-   the files it changed once, through the broker, before its merge. Every other story still runs only the compile
-   check.
+   the files it changed once, through the broker, before its merge. Every other story runs its own new or changed
+   test files once, and the compile check.
 9. **The final run's temp folder is on the real disk.** When the system temp folder is tmpfs, `full-check.mjs` gives
    the check `TMPDIR=$XDG_CACHE_HOME/saen-kit/tmp/<run id>` (else `~/.cache/saen-kit/tmp/<run id>`) and removes
    that folder after the run. A heavy run started by hand on such a computer sets `TMPDIR` to a folder on disk

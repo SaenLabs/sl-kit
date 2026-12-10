@@ -19,12 +19,14 @@ write the numbers down so the next run can be compared.
 
 ## 1. When each level runs (the biggest saving; it costs nothing)
 
-- **Builder (per story):** writes and commits its tests and runs none. Only a seconds-long syntax or type check of
-  the files it changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- **Builder (per story):** writes and commits its tests and runs its own new or changed test and check files once:
+  never the whole suite, and never zero runs. It also runs a seconds-long compile check of the files it changed
+  (`node --check`, `tsc --noEmit`), and records its build start and end times in the story evidence. Check lines
+  nobody ran fail later, and batch checks that re-run them grow long: that is why each builder runs its own.
 - **A shared risky file:** a fix or a story that changes a gate, a guard or another shared risky file (the command
   guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the
   router, the store, the app shell) runs its own tests once, through the broker, before it is merged. Every other
-  story still runs only the compile check.
+  story runs its own new or changed test files once, and the compile check.
 - **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
   of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
   Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).

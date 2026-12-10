@@ -184,13 +184,13 @@ export const KEY_LINES = [
   ['plan.md', 'With no screens there is one question, "Approve the plan; ready to implement?"'],
   ['plan.md', 'With no screens, the second line is exactly `- **UI approved**: not needed: no screens`.'],
   // the check order
-  ['WORKFLOW.md', '**Check order:** builders write and commit their tests and run none (a seconds-long syntax or type check of the files they changed is allowed).'],
+  ['WORKFLOW.md', '**Check order:** builders write and commit their tests, run their own new or changed test and check files once (never the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times in the story evidence.'],
   ['WORKFLOW.md', 'Each batch merge gets one light check, run once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch\'s new tests with the existing tests that run the files it changed; never the full suite, unless the batch changed a shared file.'],
   ['WORKFLOW.md', 'At the end, one fail-before run of the epic\'s new test files against the base commit (only the tests checked out), and one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it'],
   ['WORKFLOW.md', 'the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
   ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
-  ['build.md', '- Write the tests and run none.'],
-  ['build.md', 'A seconds-long syntax or type check of only the files you changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.'],
+  ['build.md', '- Write the tests and run your own new or changed test and check files once, through the broker: never the whole suite, and never zero runs.'],
+  ['build.md', 'Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).'],
   ['build.md', 'Each batch merge gets one light check, run once by the coordinator or the merger, never by builders.'],
   ['build.md', '3. Never the full suite at a batch merge, unless the batch changed a shared file'],
   ['finish-and-release.md', '- the fail-before run, once: the epic\'s new test files, run against the base commit with only those tests checked out'],
@@ -198,7 +198,7 @@ export const KEY_LINES = [
   ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
   ['finish-and-release.md', '- The fix pass re-runs only the tests it touches, with no re-review:'],
   // what still guards quality
-  ['finish-and-release.md', '**What still guards quality** when builders run no tests:'],
+  ['finish-and-release.md', '**What still guards quality** when builders run only their own tests:'],
   ['finish-and-release.md', '1. Every Done When item still has a test, written by the builder;'],
   ['finish-and-release.md', '2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.'],
   ['finish-and-release.md', '3. The full run is from a clean build, with no build output or cache.'],
@@ -448,7 +448,7 @@ function citationProblems(texts, workflowFiles) {
     })
 
     it('a builder told to run its tests again loses the check-order line', () => {
-      const core = read(WORKFLOW).replace('builders write and commit their tests and run none', 'builders write, commit and run their tests')
+      const core = read(WORKFLOW).replace('whole suite, never zero', 'whole suite, or none')
       expect(core).not.toBe(read(WORKFLOW))
       expect(keyLineProblems(files({ 'WORKFLOW.md': core })).some((p) => p.startsWith('WORKFLOW.md: missing: **Check order:**'))).toBe(true)
     })

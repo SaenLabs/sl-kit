@@ -69,8 +69,10 @@ What is new:
 
 Checks run at the end:
 
-- Builders write and commit their tests and run none; a seconds-long syntax or type check of the files they changed
-  is allowed. Every Done When item still has a test.
+- Builders write and commit their tests and run their own new or changed test and check files once: never the whole
+  suite, and never zero runs. The seconds-long compile check of the files they changed stays. They record their build
+  start and end times in the story evidence, and the READY check reads that evidence. Check lines nobody ran failed
+  later, and batch checks that re-ran them grew long. Every Done When item still has a test.
 - Batches are as big as file independence allows, usually 2 or 3 per epic. Each batch merge gets one light check, run
   once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch's
   new tests with the existing tests that run the files it changed. Never the full suite, unless a shared file changed.
@@ -90,11 +92,11 @@ Checks run at the end:
   in `started`, and the folder is removed after the run. It is never inside the kit's state folder (`~/.saen-kit`),
   whose temp-path checks would fail the run's tests. When the cache folder is not known to be on disk, or is inside
   the state folder, the temp folder is kept and `started` says why (`tmpKept`).
-- What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): the fail-before run is a gate (a
-  new test that passes on the base commit is fixed or replaced, never accepted); the full run is from a clean build; a
-  fix that touches a shared file re-runs the full suite; the security review and the final review are unchanged, and
-  their findings are fixed with tests; a failure that survives two fixes is escalated, never skipped, and no test is
-  weakened.
+- What still guards quality (`docs/workflow/finish-and-release.md`, "Final gate"): each builder runs its own new or
+  changed test files once; the fail-before run is a gate (a new test that passes on the base commit is fixed or
+  replaced, never accepted); the full run is from a clean build; a fix that touches a shared file re-runs the full
+  suite; the security review and the final review are unchanged, and their findings are fixed with tests; a failure
+  that survives two fixes is escalated, never skipped, and no test is weakened.
 
 Adopting:
 

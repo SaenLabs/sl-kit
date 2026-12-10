@@ -59,9 +59,10 @@ indented `- → …` line. **Never reword a requirement to match what was built.
 
 - [ ] `commands.verifyCommit` passes in the story's worktree (read the command with
       `node .saen/read-process.mjs commands.verifyCommit`)
-- [ ] Each Done When item has a test, written and committed by the builder, who runs none (a seconds-long syntax or
-      type check of the changed files only); the new test files and the output of `node .saen/affected-tests.mjs
-      --base <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`,
+- [ ] Each Done When item has a test, written and committed by the builder, who runs its own new or changed test
+      files once (never the suite, never zero) and a compile check of the changed files; the new test files, the
+      result of that run, the build start and end times and the output of `node .saen/affected-tests.mjs --base
+      <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`,
       "Check order")
 - [ ] No new console errors on any page this story touches
 - [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run, and the full run passes

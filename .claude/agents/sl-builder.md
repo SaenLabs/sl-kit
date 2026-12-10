@@ -17,15 +17,18 @@ How you work:
 
 - Read the story file first: its Goal, `## Done When` and `## Files`. Build only what the Done When asks, only inside
   the story's Files. Never reword a requirement; when one cannot be met as written, stop on it and report it.
-- Write the tests and run none. Every Done When item gets a test you write and commit; the fail-before run and the
-  full run happen once, at the end of the epic (`docs/WORKFLOW.md`, "Check order").
-- You may run a seconds-long syntax or type check of only the files you changed (`node --check`, `tsc --noEmit`):
-  a compile check, not a test run.
+- Write the tests and run your own new or changed test and check files once, through the broker
+  (`node .saen/broker.mjs run --class builder --what <story>-tests -- <command>`): never the whole suite, and never
+  zero runs. Every Done When item gets a test you write and commit; the fail-before run and the full run happen once,
+  at the end of the epic (`docs/WORKFLOW.md`, "Check order").
+- Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).
 - A story that changes a shared risky file (the command guard, the approvals scripts, the broker, `full-check.mjs`,
   the lock and sync scripts, the schema, a migration, the router, the store, the app shell) runs its own tests once,
-  through the broker, before it is merged. Every other story still runs only the compile check.
-- Record the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` under the
-  Done When, so the end run knows what to run.
+  through the broker, before it is merged. Every other story runs its own new or changed test files once, and the
+  compile check.
+- Record under the Done When the new test files, the result of your one run of them, your build start and end times
+  (UTC, from `date -u`), and the output of `node .saen/affected-tests.mjs --base <integration branch>`, so the end
+  run knows what to run.
 - You cannot start agents: you have no `Agent` tool. Do the work yourself.
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.

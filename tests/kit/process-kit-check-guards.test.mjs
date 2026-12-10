@@ -2,8 +2,9 @@
  * process-kit-check-guards.test.mjs — story 107.8: the four check guards (ruling R13), pinned by their key lines.
  *
  * DW-1 a timing failure is compared with the last release before it is called load; DW-3 a change to a shared risky
- * file runs its own tests once before it is merged, every other story only the compile check; DW-4 one pack and one
- * vendor at the end; DW-2's text (the final run's temp folder on the real disk). Each key line is checked in the
+ * file runs its own tests once before it is merged, every other story its own new or changed test files once and the compile check; DW-4 one pack and one
+ * vendor at the end; R20 a builder runs its own new or changed test files once (never the whole suite, never zero)
+ * and records its build start and end times; DW-2's text (the final run's temp folder on the real disk). Each key line is checked in the
  * files that must carry it, with lines joined so a line break does not matter. The code of DW-2 is tested in
  * process-kit-full-check.test.mjs ("the temp folder on disk").
  *
@@ -16,6 +17,7 @@ import { join, relative } from 'node:path'
 const REPO = join(__dirname, '..', '..')
 const KIT = join(REPO, 'kit')
 const F = {
+  WORKFLOW: join(KIT, 'core', 'docs', 'WORKFLOW.md'),
   FINISH: join(KIT, 'core', 'docs', 'workflow', 'finish-and-release.md'),
   BUILD: join(KIT, 'core', 'docs', 'workflow', 'build.md'),
   FAST: join(KIT, 'skills', '.claude', 'skills', 'sl-fast-checks', 'SKILL.md'),
@@ -54,13 +56,18 @@ const GUARDS = [
       RISKY_LIST,
       'runs its own tests once',
       'before it is merged',
-      'Every other story still runs only the compile check',
+      'Every other story runs its own new or changed test files once',
     ],
   },
   {
     id: 'DW-4 one pack',
     files: [F.FINISH, F.FAST],
     lines: ['One pack and one vendor, at the end', 'A later re-pack only after a fix to a packed file'],
+  },
+  {
+    id: 'R20 builder runs its own tests',
+    files: [F.WORKFLOW, F.FINISH, F.BUILD, F.FAST, F.BUILDER],
+    lines: ['never the whole suite', 'never zero', 'build start and end times'],
   },
   {
     id: 'DW-2 temp folder text',
@@ -108,6 +115,8 @@ describe('the four check guards are in their files (DW-1 to DW-4)', () => {
       [F.BUILD, 'at the previous release tag', 'at any tag', 'DW-1 timing'],
       [F.BUILDER, 'runs its own tests once', 'runs no tests', 'DW-3 shared risky file'],
       [F.FAST, 'the approvals scripts, the broker', 'the broker', 'DW-3 shared risky file'],
+      [F.BUILDER, 'never the whole suite', 'sometimes the whole suite', 'R20 builder runs its own tests'],
+      [F.BUILD, 'never zero runs', 'sometimes zero runs', 'R20 builder runs its own tests'],
       [F.FINISH, 'A later re-pack only after a fix to a packed file', 'Re-pack as often as needed', 'DW-4 one pack'],
     ]
     for (const [file, from, to, id] of cases) {

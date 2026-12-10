@@ -136,16 +136,18 @@ review and the final review, and for a missing or unreadable token log.
   `story.companions` setting. Report each one you changed, with the reason. After you commit,
   `node .saen/story-scope.mjs --story <story file> --base <integration branch>` prints each as `companion:` and any
   other file outside the list as `outside:`.
-- Write the tests and run none. Every Done When item has a test the worker writes and commits; the fail-before run
-  and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). A seconds-long syntax or type check of
-  only the files you changed (`node --check`, `tsc --noEmit`) is allowed: a compile check, not a test run.
+- Write the tests and run your own new or changed test and check files once, through the broker: never the whole
+  suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
+  and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of
+  only the files you changed (`node --check`, `tsc --noEmit`).
 - A story that changes a shared risky file (the command guard, the approvals scripts, the broker, `full-check.mjs`,
   the lock and sync scripts, the schema, a migration, the router, the store, the app shell) runs its own tests once,
   through the broker, before it is merged (`docs/workflow/finish-and-release.md`, "What still guards quality", item
-  8). Every other story still runs only the compile check.
+  8). Every other story runs its own new or changed test files once, and the compile check.
 - Record under the Done When item for the story's own tests the new test files and the output of
   `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a
-  file you changed), so the end run knows what to run.
+  file you changed), so the end run knows what to run. Record there too your build start and end times (UTC, from
+  `date -u`) and the result of your one run of your own test files.
 - Start each heavy run (a build, a browser run) as
   `node .saen/broker.mjs run --class builder --what <label> -- <command>`, and give its workers `{cpus}`
   (`pytest -n {cpus}`). It waits for its grant by itself: never check the load, sleep or ask again.
@@ -201,8 +203,10 @@ review and the final review, and for a missing or unreadable token log.
 
 **The READY check comes first**, before each merge, by the coordinator without an agent:
 
-1. every ticked Done When item has its evidence, each new test named and committed, and the output of
-   `node .saen/affected-tests.mjs --base <integration branch>`; no run is asked for (the runs come at the end);
+1. every ticked Done When item has its evidence, each new test named and committed with the result of the builder's
+   one run, the builder's build start and end times, and the output of
+   `node .saen/affected-tests.mjs --base <integration branch>`; the coordinator asks for no run (the fail-before and
+   full runs come at the end);
 2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story's worktree, prints
    `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is
    outside the story's `## Files`; exit 1 means a file outside the list (the story file itself and generated files

@@ -158,7 +158,7 @@ const PINS = [
   ['W34', F.FINISH, 'report', 'Before the epic PR opens, `node .saen/release-report.mjs check --version <v> --epic <folder>` must print `release-report: ready`: it fails until the report exists, every row of the report has the owner\'s answer and every agent run has a token line (the retro\'s rows are answered after the PR), and the command guard refuses `gh pr create` from an epic branch meanwhile.'],
   // the core: the watchdog and the watchman are the allowed loops; F15; AB2
   // Changed by kit 1.8.1 R11: the risk section's copy of the background line gave way to the check order's key line.
-  ['W35', F.WORKFLOW, 'risk', '- **Check order:** builders write and commit their tests and run none'],
+  ['W35', F.WORKFLOW, 'risk', '- **Check order:** builders write and commit their tests, run their own new or changed test and check files once'],
   ['W36', F.WORKFLOW, 'habits', '`full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.'],
   ['W37', F.WORKFLOW, 'habits', 'when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.'],
   ['W38', F.WORKFLOW, 'risk', 'no loosened check; a selector that selects nothing fails.'],

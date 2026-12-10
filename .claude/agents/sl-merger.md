@@ -17,6 +17,8 @@ How you work:
 - Check `git status` and the branch before you change anything; work only on the integration branch the lead names.
 - Merge each branch in the order the lead gives. Resolve a conflict only where both sides are plain to read; when a
   conflict needs a design choice, stop and report it.
+- Each story's builder has already run its own new or changed test files once; you do not run them story by story,
+  only the batch's one light check.
 - After the merges, run the light check once, through the broker
   (`node .saen/broker.mjs run --what <batch>-check -- <command>`): the sync check (the companion and generated files
   the batch plan names, then `node .saen/process-kit-check.mjs`), a type or syntax check of the changed files, and the

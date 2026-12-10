@@ -78,11 +78,11 @@ const name = (p) => relative(REPO, p)
 
 const W = {
   W2: 'One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts with that batch and works against the integration branch\'s latest commit; once the story it follows has merged, it re-vendors once from that tip, reaches READY, and is merged after it. The two may share no file. The collision check accepts the marker only in that case.',
-  // Changed by kit 1.8.1 R11 (the check order): builders run no tests.
-  W3: '- Record under the Done When item for the story\'s own tests the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a file you changed), so the end run knows what to run.',
+  // Changed by kit 1.8.1 R11 and R20 (the check order): builders run their own tests once and record their times.
+  W3: '- Record under the Done When item for the story\'s own tests the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` (the tests of every file that imports, runs or copies a file you changed), so the end run knows what to run. Record there too your build start and end times (UTC, from `date -u`) and the result of your one run of your own test files.',
   W4: '- A builder\'s or fixer\'s commit carries no AI trailer (`Co-Authored-By:` or a session link): `docs/process/RULES.md`, commit rule 1.',
-  // Changed by kit 1.8.1 R11 (the check order): no runs at READY.
-  W5: '1. every ticked Done When item has its evidence, each new test named and committed, and the output of `node .saen/affected-tests.mjs --base <integration branch>`; no run is asked for (the runs come at the end);',
+  // Changed by kit 1.8.1 R11 and R20 (the check order): the builder's one run and its times are READY evidence; the coordinator asks for no run.
+  W5: '1. every ticked Done When item has its evidence, each new test named and committed with the result of the builder\'s one run, the builder\'s build start and end times, and the output of `node .saen/affected-tests.mjs --base <integration branch>`; the coordinator asks for no run (the fail-before and full runs come at the end);',
   W6: 'A story that follows the tip (§ 1 rule 6) is merged after the story it follows, once it has re-vendored from the tip that merge made.',
   W7: 'The agent lock refuses moving an integration branch to another commit (`git branch -f`, `git update-ref`, `git checkout -B`, `git switch -C`, or a fetch or push into it), the coordinator\'s own commands too. A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.',
   // Changed by kit 1.8.1 R11 (the check order): one light check per batch merge.
@@ -91,8 +91,8 @@ const W = {
   W10: 'A full check (`commands.verifyPr`, `full-check.mjs`, the local gate\'s `verify`, or CI on a pushed branch) never holds the coordinator. Before it starts one, it writes in the handoff\'s "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch, with no re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.',
   W11: 'The fixer also runs every test that `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix\'s evidence holds that list and its result.',
   W13: 'An older version rejects `false` and skips the whole settings file that holds it, the agent lock\'s entry with it: run `claude --version` before adding it.',
-  // Changed by kit 1.8.1 R11 (the check order): builders run no tests.
-  W14: '- [ ] Each Done When item has a test, written and committed by the builder, who runs none (a seconds-long syntax or type check of the changed files only); the new test files and the output of `node .saen/affected-tests.mjs --base <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`, "Check order")',
+  // Changed by kit 1.8.1 R20 (the check order): builders run their own new or changed test files once.
+  W14: '- [ ] Each Done When item has a test, written and committed by the builder, who runs its own new or changed test files once (never the suite, never zero) and a compile check of the changed files; the new test files, the result of that run, the build start and end times and the output of `node .saen/affected-tests.mjs --base <integration branch>` are recorded beneath this item, for the runs at the end (`docs/WORKFLOW.md`, "Check order")',
   W15: '**Depends on**: none | STORY-XX.M (earlier batches only) | STORY-XX.M (follows the tip): a story of the same batch that shares no file with this one (`docs/WORKFLOW.md` § 1 rule 6)',
   W16: 'dependencies point only to earlier batches, except a `(follows the tip)` dependency on a story of the same batch that shares no path with it;',
   W17: 'XX.2; XX.3 (follows the tip)',

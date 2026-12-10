@@ -38,7 +38,7 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 |------|-----|------|------------|
 | **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
-| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests (it runs none), commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
+| **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests, runs its own new or changed test files once (never the suite, never zero), records its build start and end times in the story evidence, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
 
 Workers and reviewers start with a fresh context by construction, which is how this workflow satisfies
@@ -59,9 +59,8 @@ The model names in the kit are tiers. Use the closest model you have:
 - One coordinator per repo, on **Opus** at medium effort, in one main session. A session handles one repo: its epic
   work, its workflow and its worktrees. The coordinator never builds, reviews, or settles a risky design alone. Its
   own tokens are counted in the release report (§ 4).
-- **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration,
-  untrusted input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared
-  file.
+- **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted
+  input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file.
 - **Design attack**: only when a story's design touches sign-in (auth, sessions, tokens, secrets), who can read
   or change user data (permissions/RLS), how saved user data is stored, migrated or deleted, or money, and is
   new or changes, one fresh **Fable** agent attacks it once before the approval, briefed with the plan's
@@ -77,15 +76,16 @@ The model names in the kit are tiers. Use the closest model you have:
   something public (a repo, a page, a file). An epic that does none of these gets none.
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
-- **Check order:** builders write and commit their tests and run none (a seconds-long syntax or type check of the
-  files they changed is allowed). Each batch merge gets one light check, run once by the merger through the broker:
-  the sync check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that
-  run the files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before
-  run of the epic's new test files against the base commit (only the tests checked out), and one full run, from a
-  clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
-  per batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
-  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only
-  for guard or hook changes. What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+- **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
+  the whole suite, never zero) and a compile check of the files they changed, and record their build start and end
+  times in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the
+  sync check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run
+  the files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run
+  of the epic's new test files against the base commit (only the tests checked out), and one full run, from a clean
+  build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or per
+  batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
+  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
+  guard or hook changes. What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.
