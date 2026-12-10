@@ -66,7 +66,7 @@ function lab({ settings = { approvals: { since: '2026-12-01' } }, lock, epic = t
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   put(root, { '.saen/process.json': JSON.stringify(settings), 'src/a.js': 'one\n', ...(lock ? { '.saen/process-kit.lock.json': lock } : {}) })
   git(root, ['add', '-A'])
