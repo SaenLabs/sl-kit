@@ -42,6 +42,7 @@ What is new:
   `/sl-epic-new` asks the owner only in the lead; the handoff template has a "Stage line".
 - Idle, in `pair` mode: neither session is idle while a lease, a waiting run or a live run-ledger entry of the repo is
   there, the lead is not idle while the worker is active, and the lead's prompt uses the same test for a silent worker.
+  A run-ledger entry that keeps a server, a browser or a stack up does not count.
 - Answers: the worker's session guard names each answered escalation once, on a prompt or by holding one Stop. The
   lead's prompt names an unreadable entry, and `answered` with no answer is unreadable.
 - Handoff: in `pair` mode the guard reads the epic's `HANDOFF.md` in the worktree on its integration branch, else in the
@@ -49,6 +50,8 @@ What is new:
 - Hook entries: `node .saen/watchman.mjs hooks --print` prints the command guard with its whole matcher and the
   agent-start guard; in `pair` mode the watchman's hook check asks for both, and for each tool of the matchers.
 - Stage lines are read from the `## Worker stages` section only.
+- A lead that another session replaced is told so on each prompt.
+- `docs/workflow/bug-path.md` says who runs a fix-lane fix in `pair` mode: the worker, in a worktree of its own.
 
 Adopting:
 

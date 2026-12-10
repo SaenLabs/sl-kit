@@ -878,11 +878,13 @@ session-guard: the worker has written nothing for <m> min (stage <stage>)
 
 The worker gets one notice for each answered escalation, on a prompt or as one held Stop: `session-guard: answered: E1;
 read docs/epics/<folder>/ESCALATIONS.md`. The guard reads the handoff of either session in the worktree on the epic's
-integration branch, else in the main checkout.
+integration branch, else in the main checkout. A lead that another session replaced gets `session-guard: this session
+was replaced as the lead by <id, 8 characters>` on each prompt.
 
 The rule `session-idle` also reads the logs of the `Lead:` and `Worker:` sessions: its action starts `lead idle` or
 `worker idle`, and a worker whose newest stage line is `started` has work in flight (`stage <stage>`). Neither is idle
-while a run of the repo is live (a lease, a waiting run, or an open run-ledger entry whose process runs), nor the lead
+while a run of the repo is live (a lease, a waiting run, or an open run-ledger entry whose process runs and that is no
+server, browser or stack, has no port and is at most 12 hours old), nor the lead
 while the worker is active; the lead's prompt line about a silent worker uses the same test. The guards'
 refusal lines are word for word in `docs/workflow/sessions.md`, "What the guards refuse".
 

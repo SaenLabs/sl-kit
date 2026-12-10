@@ -151,7 +151,14 @@ stage is `started`. With `watchman.enabled`, the rule `session-idle` also reads 
 with work in flight and no change for `watchman.sessionIdleMinutes` (20 when missing) is reported to the owner as `lead
 idle` or `worker idle`. Neither is idle, and the lead's prompt does not call the worker silent, while a run of the
 repo is live: a broker lease or a waiting run in any of its worktrees, or an open run-ledger entry whose process
-runs. The lead is not idle while the worker is active. A run that hangs or waits too long has its own watchman rules.
+runs. A server, browser or stack in the run ledger does not count, nor an entry with a port or one open for over 12
+hours: it would hide a stuck worker. The lead is not idle while the worker is active. A run that hangs or waits too long
+has its own watchman rules.
+
+## A fix outside the epic
+
+The worker runs a fix-lane fix, in a worktree of its own; with no worker open the lead tells the owner
+(`docs/workflow/bug-path.md`, "In `pair` mode").
 
 ## The lead compacts or clears
 
@@ -168,9 +175,11 @@ It passes once the old lead's log has been still for 3 minutes, so a session ope
 the role from a lead at work; before that the refusal says how long to wait. The owner can run it at once in a terminal
 outside Claude Code.
 
-The old id stays as the top `Former lead:` (the last 20 are kept), so the records it wrote still name a lead; a former
-lead's owner line counts only when it was typed before its `Until:`. Claude Code deletes old logs after a while: a
-record that names a deleted former lead is refused, and the owner approves again. A suggested line for the new lead:
+A replaced lead that is still open is told on each prompt: `session-guard: this session was replaced as the lead by <id,
+8 characters>`. The old id stays as the top `Former lead:` (the last 20 are kept), so the records it wrote still name a
+lead; a former lead's owner line counts only when it was typed before its `Until:`. Claude Code deletes old logs after a
+while: a record that names a deleted former lead is refused, and the owner approves again. A suggested line for the new
+lead:
 
 ```
 This is the lead after a clear. Claim the lead with --replace, then read HANDOFF.md, STATUS.md, BATCHES.md and

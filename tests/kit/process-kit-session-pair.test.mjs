@@ -305,6 +305,37 @@ describe('review B L1: an unreadable entry stays in the lead\'s sight', () => {
   })
 })
 
+describe('review A M6: a lead that was replaced is told on each prompt', () => {
+  const FORMER = '22222222-3333-4444-8555-666666666666'
+  const LINE = `${P}this session was replaced as the lead by ${LEAD.slice(0, 8)}`
+  const replaced = (o) => {
+    const t = pairRepo(o)
+    const file = join(t.repo, 'docs/epics/SESSION-ACTIVE.md')
+    writeFileSync(file, `${readFileSync(file, 'utf8')}Former lead: ${FORMER} | Until: 2026-12-10T06:00:00Z\n`)
+    return t
+  }
+  const said = (t, root, id) => {
+    const [code, out, err] = t.hook(root, { hook_event_name: 'UserPromptSubmit', session_id: id })
+    expect([code, err]).toEqual([0, ''])
+    return out.split('\n').filter((l) => l.includes('was replaced'))
+  }
+  it('the former lead sees the line on every prompt, and none of the lead\'s lines', () => {
+    const t = replaced()
+    t.questions(entry(1))
+    expect([said(t, t.repo, FORMER), said(t, t.repo, FORMER)]).toEqual([[LINE], [LINE]])
+    expect(t.hook(t.repo, { hook_event_name: 'UserPromptSubmit', session_id: FORMER })[1]).toBe(`${LINE}\n`)
+  })
+  it('the lead, the worker, a session with no role, single mode, and a former lead while nobody leads do not', () => {
+    const t = replaced()
+    for (const [root, id] of [[t.repo, LEAD], [t.tree, WORKER], [t.repo, OTHER]]) expect(said(t, root, id), id).toEqual([])
+    const file = join(t.repo, 'docs/epics/SESSION-ACTIVE.md')
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/^Lead: .*\n/m, ''))
+    expect(said(t, t.repo, FORMER)).toEqual([])
+    const single = replaced({ mode: 'single' })
+    expect(said(single, single.repo, FORMER)).toEqual([])
+  })
+})
+
 describe('who gets the lines', () => {
   it('only the lead, only in pair mode, and no mark is written for others', async () => {
     const t = pairRepo()

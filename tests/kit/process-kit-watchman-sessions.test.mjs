@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+import { MAX_LIMIT_MINUTES } from '../../kit/core/.saen/full-check-time.mjs'
 
 const REPO = join(__dirname, '..', '..')
 const CORE = join(REPO, 'kit', 'core', '.saen')
@@ -442,8 +443,9 @@ describe('story 109.6: the lead and the worker in pair mode', () => {
     }
     const idle = (w) => (w.session(WORKER, ANSWERED(w.tree), 25, w.treeProject), w.run().map((f) => f.action))
     const STUCK = ['worker idle 25 min on feature/epic-07-seven: stage batch-2']
+    const ago = (minutes) => new Date(NOW - minutes * MIN).toISOString()
     const ledger = (w, over = {}) => writeFileSync(join(w.state, 'run-ledger.jsonl'), `${JSON.stringify({
-      id: 'e1', story: 'final', kind: 'server', pid: 77, start: 's', bootId: 'boot', at: 'x', ports: [], stack: null,
+      id: 'e1', story: 'final', kind: 'tests', pid: 77, start: 's', bootId: 'boot', at: ago(25), ports: [], stack: null,
       repo: g(w.top, 'rev-parse', '--path-format=absolute', '--git-common-dir'), ...over })}\n`)
 
     it('a worker that waits for a broker slot is not idle', () => {
@@ -465,6 +467,17 @@ describe('story 109.6: the lead and the worker in pair mode', () => {
         ledger(w, over)
         expect(idle(w), JSON.stringify(over)).toEqual(['worker idle 25 min on feature/epic-07-seven: run-ledger final, stage batch-2'])
       }
+    })
+    it('R12: a live server beside a stuck worker does not hide it; a running check does, up to the full run\'s cap', () => {
+      const found = (over) => {
+        const w = running(() => ({}), { live: [77] })
+        ledger(w, over)
+        return idle(w)
+      }
+      const told = ['worker idle 25 min on feature/epic-07-seven: run-ledger final, stage batch-2']
+      for (const over of [{ kind: 'server', at: ago(1500) }, { kind: 'dev-server' }, { kind: 'browser' }, { kind: 'web', ports: [5173] },
+        { at: ago(MAX_LIMIT_MINUTES + 1) }, { at: 'x' }, { at: undefined }]) expect(found(over), JSON.stringify(over)).toEqual(told)
+      for (const over of [{}, { kind: 'e2e' }, { at: ago(MAX_LIMIT_MINUTES - 1) }]) expect(found(over), JSON.stringify(over)).toEqual([])
     })
     it('a lead that waits for an active worker is not idle, with a dead run-ledger entry or an open tool call', () => {
       for (const lines of [ANSWERED, PENDING]) {

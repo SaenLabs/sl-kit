@@ -33,6 +33,7 @@ const F = {
   BUILD: join(DOCS, 'workflow', 'build.md'),
   FINISH: join(DOCS, 'workflow', 'finish-and-release.md'),
   SETTINGS: join(DOCS, 'workflow', 'settings.md'),
+  BUG: join(DOCS, 'workflow', 'bug-path.md'),
   HANDOFF: join(DOCS, 'epics', '_handoff-template.md'),
   SYNC: join(KIT, 'checkpoint', '.claude', 'skills', 'sl-sync-it', 'SKILL.md'),
   EPICNEW: join(KIT, 'skills', '.claude', 'skills', 'sl-epic-new', 'SKILL.md'),
@@ -40,7 +41,7 @@ const F = {
   REFERENCE: join(REPO, 'docs', 'reference.md'),
   CHANGELOG: join(REPO, 'CHANGELOG.md'),
 }
-const TEXT_FILES = [F.SESSIONS, F.WORKFLOW, F.PLAN, F.BUILD, F.FINISH, F.SETTINGS, F.HANDOFF, F.SYNC, F.EPICNEW, F.REFERENCE, F.CHANGELOG]
+const TEXT_FILES = [F.SESSIONS, F.WORKFLOW, F.PLAN, F.BUILD, F.FINISH, F.SETTINGS, F.BUG, F.HANDOFF, F.SYNC, F.EPICNEW, F.REFERENCE, F.CHANGELOG]
 const name = (p) => relative(REPO, p)
 const read = (path) => readFileSync(path, 'utf8')
 /** Lines trimmed, a leading blockquote `>` dropped, joined with single spaces, runs of spaces made one. */
@@ -67,6 +68,7 @@ const S = {
   files: [/^## Files are the contract$/, H2],
   escalations: [/^## Escalations$/, H2],
   stages: [/^## Stage lines and the handoff$/, H2],
+  fix: [/^## A fix outside the epic$/, H2],
   clear: [/^## The lead compacts or clears$/, H2],
   approvals: [/^## Approvals in pair mode$/, H2],
   close: [/^## Close the worker$/, H2],
@@ -133,6 +135,10 @@ const PINS = [
   ['T2', F.SESSIONS, 'limits', 'that the worker never answers its own escalation, or quotes the owner in one, is a rule of this page only'],
   ['K7', F.SYNC, 'phase5', 'In `pair` mode files 2 and 4 are the ones in the worktree on the epic\'s integration branch (`git worktree list`), else in the main checkout: never write a second copy.'],
   ['G9', F.CHANGELOG, 'log', '2. To use a pair, first stop tracking `docs/epics/SESSION-ACTIVE.md`, before `pair` is on:'],
+  ['B1', F.BUG, 'whole', '**In `pair` mode** (`docs/workflow/sessions.md`) the worker makes the `fix/<slug>` branch, in a worktree of its own and never in its epic\'s, and runs the fix\'s checks and review; the lead does not.'],
+  ['B2', F.BUG, 'whole', 'the lead tells the owner, and uses the logged `SAEN_GUARD_OVERRIDE` only when the owner says so in the lead.'],
+  ['B3', F.SESSIONS, 'fix', 'The worker runs a fix-lane fix, in a worktree of its own; with no worker open the lead tells the owner (`docs/workflow/bug-path.md`, "In `pair` mode").'],
+  ['C5', F.SESSIONS, 'clear', 'A replaced lead that is still open is told on each prompt:'],
   ['G1', F.SESSIONS, 'stages', 'node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"'],
   ['G2', F.SESSIONS, 'stages', '`stage: refresh the handoff first: docs/epics/<folder>/HANDOFF.md is older than the last stage line`. So the order is handoff, then the next stage line.'],
   ['G3', F.SESSIONS, 'stages', 'is reported to the owner as `lead idle` or `worker idle`.'],

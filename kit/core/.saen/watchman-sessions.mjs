@@ -46,10 +46,13 @@
 // beside this file (an older installed copy), in `single` mode, or when the mode or the role file is in error: as in
 // 1.8.2.
 // ACTIVE, for those two sessions only (R9): while a run of the repo is live (a broker lease or a waiting run in any
-// worktree of it, or an open run-ledger entry of it whose process runs; a stack entry names no process and does not
-// count), neither is idle: a run that hangs or waits too long has its own rules. Else a session was last active when
-// its log, a log of its subagents or a changed file of its worktree was written. The lead is not idle while the worker
-// is active, and run-ledger entries are the worker's work in flight, never the lead's.
+// worktree of it, or an open run-ledger entry of it that may be a check and whose process runs), neither is idle: a run
+// that hangs or waits too long has its own rules. Else a session was last active when its log, a log of its subagents
+// or a changed file of its worktree was written. The lead is not idle while the worker is active, and run-ledger
+// entries are the worker's work in flight, never the lead's.
+// An entry that keeps a server up is no activity, or it would hide a stuck worker (R12): a stack, one with a port, and
+// one whose kind (the caller's own word) says server, browser or stack. The ledger cannot tell for the rest, so each
+// counts for RUN_MAX_MS from its `at`, the longest a full run may take, and not at all with no readable `at`.
 import { readdirSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { safeText } from './run-ledger.mjs'
@@ -68,6 +71,8 @@ const MAX_CHANGED = 2000
 const MAX_FILES = 1000
 const MAX_AGENTS = 200
 const MAX_TREES = 20
+const RUN_MAX_MS = 720 * MIN // full-check-time.mjs MAX_LIMIT_MINUTES, not in the timer's copy (a test compares them)
+const SERVER = /server|browser|stack/i
 const [DEFAULT_IDLE, LOWEST, HIGHEST] = [20, 5, 240]
 const SESSION = /^([A-Za-z0-9_-]{1,128})\.jsonl$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -147,7 +152,9 @@ function runsLive(ctx, tree) {
   const runs = [...ctx.snap.leases, ...ctx.snap.queue]
   const trees = runs.length === 0 ? [] : treesOf(ctx, tree).map((one) => normalize(one.path))
   if (runs.some((run) => trees.some((one) => inside(run.worktree, one)))) return true
-  return ledgerOf(ctx, tree, attempt(() => ledgerOpen(ctx), [])).some((entry) => {
+  const mayCheck = ({ stack, ports, kind, at }) => !stack && !(ports?.length > 0) && !SERVER.test(kind) &&
+    ctx.now - Date.parse(at) <= RUN_MAX_MS
+  return ledgerOf(ctx, tree, attempt(() => ledgerOpen(ctx), [])).filter(mayCheck).some((entry) => {
     const seen = Number.isSafeInteger(entry.pid) ? attempt(() => ctx.system.identity(entry.pid)) : null
     return seen?.is === 'cannot read' ||
       (seen?.is === 'running' && seen.bootId === entry.bootId && seen.start === entry.start)

@@ -22,6 +22,8 @@
 //                                         changed files, a live or waiting run of the repo: watchman-sessions.mjs
 //                                         activeAt)
 //     session-guard: the worker's epic worktree is gone: <folder>     instead of all but `released`
+//                                         For a former lead, on each prompt and alone, while another session leads:
+//     session-guard: this session was replaced as the lead by <id 8>
 //   answerLine(root, payload, system, must)  for the worker in pair mode, a promise of the notice of the escalations
 //                                         answered since the last one, each named once; null for none. The guard
 //                                         prints it on a prompt, and holds a Stop once with it (a line on a Stop that
@@ -57,8 +59,8 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { findTop, readCommitSettings } from './opt-in.mjs'
 import {
-  ACTIVE, activeFile, EPIC, epicTree, findSessionLog, ID, mainTree, MAX_ACTIVE, pairMode, readActive, roleOf,
-  sessionOfHook, SYSTEM as ROLES_SYSTEM,
+  ACTIVE, activeFile, EPIC, epicTree, findSessionLog, ID, mainTree, MAX_ACTIVE, pairMode, readActive,
+  replacedLine, roleOf, sessionOfHook, SYSTEM as ROLES_SYSTEM,
 } from './session-roles.mjs'
 
 export const MAX_STAGES = 5
@@ -109,15 +111,18 @@ function mayHold(root, test) {
   return test.test(tail(join(dirname(common), ACTIVE), MAX_ACTIVE) ?? '')
 }
 
-/** The session of a hook call that has `role` in pair mode: { id, active, text }, or null. */
-function holding(role, root, payload, system) {
+/** The session of a hook call that fits(active, id), in pair mode: { id, active, text }, or null. */
+function named(fits, root, payload, system) {
   const id = sessionOfHook(payload)
   if (id === null || !mayHold(root, new RegExp(id))) return null
   const file = activeFile(root, system)
   if (file.why) return null
   const active = readActive(file.text)
-  return roleOf(active, id) === role && pairMode(root) === 'pair' ? { id, active, text: file.text } : null
+  return fits(active, id) && pairMode(root) === 'pair' ? { id, active, text: file.text } : null
 }
+
+/** The same for a session that has `role`. */
+const holding = (role, ...call) => named((active, id) => roleOf(active, id) === role, ...call)
 
 /** docs/epics/<epic> of a worktree; safe: no link on the way. */
 function folderIn(tree, epic) {
@@ -243,8 +248,11 @@ async function epicLines(folder, worker, mark, root, system) {
 /** See the top of this file. */
 export async function leadLines(root, payload, system = SYSTEM) {
   try {
-    const lead = holding('lead', root, payload, system)
+    const leads = (active, id) => roleOf(active, id) === 'lead' || replacedLine(active, id) !== null
+    const lead = named(leads, root, payload, system)
     if (lead === null) return []
+    const replaced = replacedLine(lead.active, lead.id)
+    if (replaced !== null) return [replaced]
     const path = join(findTop(root).gitDir, 'saen-session-guard', `${lead.id}.pair`)
     const before = readMark(path)
     const { worker } = lead.active

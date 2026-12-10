@@ -305,3 +305,42 @@ describe('single mode costs what 1.8.2 did', () => {
     expect(a - b).toBeLessThan(30)
   }, 120_000)
 })
+
+describe('R12, review B L7: a fix-lane fix in pair mode (docs/workflow/bug-path.md)', () => {
+  const settings = { sessions: { mode: 'pair' }, optIn: { fixLane: true }, fixLane: { riskPaths: ['auth/**'] },
+    approvals: { since: '2020-01-01' },
+    commands: { verifyPr: 'npm run verify:pr' } }
+  const REVIEW = { subagent_type: 'general-purpose', model: 'opus', prompt: 'Stage: final-review\nReview the diff of fix/login.' }
+  const FIX = { subagent_type: 'general-purpose', prompt: 'Stage: fix\nFix the login bug in the worktree of fix/login.' }
+  const VERIFY = 'node .saen/broker.mjs run --class final -- npm run verify:pr'
+  /** A lab with the fix's own worktree beside the epic's. */
+  function fixing() {
+    const repo = lab({ settings })
+    const fix = join(repo.base, 'wt', 'fix-login')
+    git(repo.root, 'worktree', 'add', '-q', '-b', 'fix/login', fix, 'main')
+    put(fix, { 'src/a.js': 'two\n' })
+    git(fix, 'add', '-A')
+    return { ...repo, fix }
+  }
+  it('the worker makes the branch in a worktree of its own, commits, checks, pushes and starts the agents', async () => {
+    const repo = fixing()
+    await all(repo, [`git worktree add -b fix/other ${repo.base}/wt/fix-other main`, `git -C ${repo.fix} commit -m "fix: login"`,
+      `cd ${repo.fix} && git commit -m "fix: login"`, `cd ${repo.fix} && node .saen/fix-lane-check.mjs`,
+      `cd ${repo.fix} && ${VERIFY}`, `git -C ${repo.fix} push origin fix/login`], PASS, worker)
+    await all(repo, ['git commit -m "fix: login"', VERIFY], PASS, { ...worker, cwd: repo.fix })
+    expect([await start(repo, FIX, worker), await start(repo, REVIEW, worker)]).toEqual([PASS, PASS])
+  }, 60_000)
+  it('a worker that puts its own worktree on the fix branch has no role there', async () => {
+    const repo = lab({ settings })
+    git(repo.epic, 'switch', '-q', '-c', 'fix/login')
+    expect(await start(repo, REVIEW, worker)).toEqual(agent(NO_ROLE))
+  }, 60_000)
+  it('the lead is refused the check and the review; the override passes the check from the command, an agent only from the session\'s environment', async () => {
+    const repo = fixing()
+    const set = 'SAEN_GUARD_OVERRIDE=owner-said-so'
+    expect(await bash(repo, VERIFY)).toEqual(heavy(IS_LEAD))
+    expect((await bash(repo, `${set} ${VERIFY}`))[0]).toBe(0)
+    expect(await start(repo, REVIEW)).toEqual(agent(IS_LEAD))
+    expect((await start(repo, REVIEW, { env: { SAEN_GUARD_OVERRIDE: 'owner-said-so' } }))[0]).toBe(0)
+  }, 60_000)
+})
