@@ -246,7 +246,8 @@ const LAST_ROW = 'tokenWeights'
 // ── the contracts (the epic's BATCHES.md, "Contracts fixed by this plan") ────────────────────────────────────────────
 
 const CLASSES = ['release', 'final', 'builder', 'nightly']
-const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes']
+// Changed by kit 1.8.2 (story 108.10; 108.1 added the flags): --record, --story and --epic.
+const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes', '--record', '--story', '--epic']
 const SUBCOMMANDS = ['run', 'status', 'release']
 // 1.8.0 (Epic 106, settings story 106.5) adds stacks, idle, maxWall, psi, commands and classCpu to the contract
 const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
