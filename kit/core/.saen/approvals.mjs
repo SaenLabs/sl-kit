@@ -415,8 +415,8 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   if (!bugLane && noSection) states.ui = `story ${show(noSection.id)} has no "Screens and flow" section`
   else if (records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
-  const tsys = { uid: system.uid, cacheDir: cacheDirOf(settings.top), maxRead: system.maxRead }
-  if (words) log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope)
+  const tsys = { ...system, words, found, screens, top: settings.top, cacheDir: cacheDirOf(settings.top) }
+  const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); if (stop) return stop
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {

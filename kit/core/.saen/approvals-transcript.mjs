@@ -35,15 +35,30 @@
 // order, each message comes after the one before it: later in the log in one session, later in time across two.
 // Plan and Ready share one message only with no screens (R1).
 //
+// WHICH LOG. `sessions.mode` "single": the caller's log, or the one a record names beside it. "pair": the lead's, by
+// the rules of approvals-sessions.mjs; a message another epic's README quotes then fits no record, whichever sessions
+// the two records name (a forked session's log repeats the lines of the first). When the kit lock (the work tree's or
+// a default branch's) lists a script of the pair rules and it cannot be loaded, nothing is approved in either mode.
+//
 // Exports: SYSTEM, ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question? }] } or
 // { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); mainTranscript(path)
 // -> the main session's log for a subagent's; sessionOf(path); sessionPath(main, id); normalise(text); wordsFit(words,
 // message); keyFits(message, record); refusalStart(message); namesOtherEpic(message, epic); dateFits(date, time);
 // checkWords (the records' messages, for approvals.mjs); TITLE; show. Importing this file runs nothing.
+import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { gitEnv, SAFE_GIT } from './opt-in.mjs'
+
+/** The pair rules, or null when approvals-sessions.mjs or session-roles.mjs cannot be loaded (unloaded() below). */
+const PAIR = await import('./approvals-sessions.mjs').catch(() => null)
+const LOADED = ['.saen/approvals-sessions.mjs', '.saen/session-roles.mjs']
+const BESIDE = ['.saen/sessions.mjs', '.saen/pair-guard.mjs']
+const LOCK = '.saen/process-kit.lock.json'
+const LOCK_REFS = ['remotes/origin/HEAD', 'remotes/origin/main', 'remotes/origin/master', 'heads/main', 'heads/master']
 
 export const MAX_READ = 256 * 1024 * 1024
 export const MAX_LINE = 4 * 1024 * 1024
@@ -369,12 +384,16 @@ export function ownerMessages(path, system = SYSTEM) {
 // ── the records' words (approvals.mjs) ────────────────────────────────────
 
 /** The tests a message passes to fit a record, in order, each with the state when none passes (WHICH MESSAGE FITS). */
-function fitTests(record, key, session, scope) {
+function fitTests(record, key, session, scope, pair) {
   const start = scope.start
-  const quote = (m) => scope.others().find((o) => (o.session === null || o.session === session) && wordsFit(o.words, m) &&
+  const until = pair?.untilOf(session) ?? Infinity // a former lead's
+  const quote = (m) => scope.others().find((o) =>
+    (pair || o.session === null || o.session === session) && wordsFit(o.words, m) &&
     dateFits(o.date, m.time) && !namesOtherEpic(m, o.epic))
   return [
     [(m) => wordsFit(record.words, m) && dateFits(record.date, m.time), () => `words not found in an owner message of session ${show(session)}`],
+    [(m) => m.time < until, () =>
+      `the owner message is not older than the former lead's Until: (${new Date(until).toISOString()})`],
     [(m) => keyFits(m, key), () => `the owner message holds no ${KEY_NAMES[key]}, nor does the question it answers`],
     [(m) => !refusalStart(m), () => 'the owner message starts with a refusal (no, not, wait, stop, change, hold)'],
     [(m) => !namesOtherEpic(m, scope.epic), () => `the owner message names another epic, not epic ${scope.epic}`],
@@ -386,31 +405,70 @@ function fitTests(record, key, session, scope) {
   ]
 }
 
+/** Why the pair rules cannot be trusted in the repo `top` (a script of theirs a kit lock lists is gone), or null. */
+function unloaded(top) {
+  if (typeof top !== 'string') return 'no repo is known to read sessions.mode from'
+  const isFile = (path) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true
+  const here = (path) => isFile(fileURLToPath(new URL(basename(path), import.meta.url)))
+  const absent = LOADED.filter((path) => !here(path))
+  const broken = PAIR === null && absent.length === 0 ? LOADED : absent
+  const gone = [...broken, ...BESIDE.filter((path) => !here(path) && !isFile(join(top, path)))]
+  if (gone.length === 0) return null
+  const r = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, 'cat-file', '--batch'], {
+    cwd: top, env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none' }), encoding: 'utf8', timeout: 5000,
+    maxBuffer: 64 * 1024 * 1024, input: LOCK_REFS.map((ref) => `refs/${ref}:${LOCK}\n`).join(''),
+  })
+  if (r.status !== 0 || r.error) return `${LOCK} cannot be read from the default branch`
+  let text = r.stdout
+  try {
+    text += readFileSync(join(top, LOCK), 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') return `${LOCK} cannot be read`
+  }
+  const listed = gone.find((path) => text.includes(`"${path}"`))
+  return listed === undefined ? null : `the kit lock lists ${listed}, and it cannot be loaded`
+}
+
 /**
  * Sets `states[key]` for each dated record with no owner message that fits it (WHICH MESSAGE FITS). `scope`:
  * { epic, start (ms of the epic folder's first commit, null for none), others() -> [{ folder, epic, words, date,
- * session }] } (the records of the other epics' READMEs, read only when needed).
+ * session }] } (the records of the other epics' READMEs, read only when needed). `tsys`: SYSTEM's, with the repo `top`,
+ * `words` (false reads no log), and the epic `found` and its `screens` for a pair refusal. Returns a whole verdict when
+ * the pair rules refuse (WHICH LOG), else null.
  */
 export function checkWords(records, keys, r1, transcriptPath, tsys, states, scope) {
-  const main = mainTranscript(transcriptPath)
+  const gone = unloaded(tsys.top)
+  const pair = gone === null ? (PAIR?.pairOf(tsys, transcriptPath) ?? null) : { error: gone }
+  if (pair?.error) {
+    const lines = [`approvals: settings in error: ${show(pair.error)}`]
+    return { allowed: false, epic: null, settingsError: true, lines }
+  }
+  const dated = keys.filter((key) => !states[key] && records[key] && !records[key].notNeeded)
+  for (const key of pair ? dated : []) states[key] = pair.stateOf(TITLE[key], records[key])
+  if (tsys.words !== false) readWords(records, dated, r1, mainTranscript(transcriptPath), tsys, states, scope, pair)
+  return pair ? PAIR.pairVerdict(keys, states, TITLE, tsys) : null
+}
+
+/** checkWords' reading of the logs; `pair` is null in single mode. */
+function readWords(records, keys, r1, main, tsys, states, scope, pair) {
   const logs = new Map()
   const chosen = []
   for (const key of keys) {
     const record = records[key]
-    if (states[key] || !record || record.notNeeded) continue
+    if (states[key]) continue
     if (main === null) {
       states[key] = 'session log cannot be read (no transcript path)'
       continue
     }
     const session = record.session ?? sessionOf(main)
-    const path = record.session ? sessionPath(main, record.session) : main
-    if (!logs.has(path)) logs.set(path, ownerMessages(path, tsys))
-    const read = logs.get(path)
+    const log = pair ? pair.logOf(session) : { path: record.session ? sessionPath(main, session) : main }
+    if (!logs.has(session)) logs.set(session, log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys))
+    const read = logs.get(session)
     if (!read.ok) states[key] = `session log cannot be read (${show(read.why)})`
     else if (read.messages.length === 0) states[key] = NO_OWNER
     if (states[key]) continue
     let fits = read.messages
-    for (const [test, why] of fitTests(record, key, session, scope)) {
+    for (const [test, why] of fitTests(record, key, session, scope, pair)) {
       const kept = fits.filter(test)
       if (kept.length === 0) {
         states[key] = why(fits)
