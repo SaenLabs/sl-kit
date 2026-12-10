@@ -30,9 +30,11 @@
 //   final (final, walk), review (security-review, final-review, fix-review), fix (fix), release (release), other
 //   (any other stage, or none), lead (agentType `main`, whatever its stage), total.
 //   | Stage | Agents | Minutes | First start | Last end | Output | New input | Cache read | Models |
-//   Agents counts lines: an agent logged twice (a resumed agent) counts twice, as the hook's own note says. New input
-//   is inTokens + cacheWrite. Times are UTC `YYYY-MM-DD HH:MM`; unknown is `-`. A 1.7.0 line has no split by token
-//   type: its tokens go to a note under the first table, in no row. Then "By story", one row a hook line:
+//   Each agent run counts once (kit 1.8.2, R13 M2): the hook sums the whole transcript each time it logs, so a resumed
+//   agent or session logged again holds its earlier turns; of the lines with one agentType and agentId only the last
+//   in the log is read, and Agents counts agent runs. New input is inTokens + cacheWrite. Times are UTC
+//   `YYYY-MM-DD HH:MM`; unknown is `-`. A 1.7.0 line has no split by token type: its tokens go to a note under the
+//   first table, in no row. Then "By story", one row an agent run:
 //   | Story | Stage | Model | Start | End | Minutes | Output | New input | Cache read |
 //   and "Check runs": | Kind | Story or epic | Commit | Exit | Minutes | Time |. Then the skipped lines, by number.
 //   Every text from the log or a record is printed with control characters escaped (\xNN, \uNNNN), `\`, `|`, a
@@ -202,6 +204,7 @@ function entryOf(bytes) {
   const main = value.agentType === 'main'
   return {
     hook: true,
+    run: `${value.agentType}\0${value.agentId}`,
     main,
     stage: value.stage,
     group: main ? 'lead' : groupOf(value.stage),
@@ -258,7 +261,9 @@ function readLines(bytes) {
       if (entry.minutes !== null) old.minutes += entry.minutes
     }
   }
-  return { entries, old, skipped }
+  // R13 M2: one agent run once, its last line's totals (the hook's figures add up over the whole transcript)
+  const last = new Map(entries.map((entry) => [entry.run, entry]))
+  return { entries: entries.filter((entry) => last.get(entry.run) === entry), old, skipped }
 }
 
 // ── the figures ──

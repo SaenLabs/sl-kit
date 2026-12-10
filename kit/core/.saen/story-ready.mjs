@@ -32,7 +32,9 @@
 // does not end it); a line at the left edge that is no box ends it. Its EVIDENCE is each indented line that starts
 // `- →`, with the lines under it that are indented deeper (a sibling note at the same depth is no evidence, and an
 // evidence line at the left edge is no evidence of any item). A path named in the item's own text is not read: a
-// story names the files it will create. A section with no item at all is exit 2, never `ready (0 items)`.
+// story names the files it will create. A section with no item at all is exit 2, never `ready (0 items)`. A story
+// with more than one `## Done When` section is a finding, `story-ready: more than one ## Done When section (<n>): a
+// story has one`, and never ready (kit 1.8.2, R14 M4): only the first is read here.
 //
 // THE PATHS. Each code span (`like this`) of an evidence line that holds a `/`, no whitespace and no `<`, `>`, `*` or
 // `://` is a path, with a trailing `:N` or `:N-M` dropped; a span that starts with `@` (a package name, `@scope/name`)
@@ -347,6 +349,9 @@ function check(system, asked) {
   if (items.length === 0) cannot('the ## Done When section has no check boxes')
   for (const line of found?.notes ?? []) system.out(`${line}\n`)
   const findings = []
+  // R14 M4: one section only, so no second `## Done When` can stand in for the planned one
+  const sections = text.split(/\r?\n/).filter((line) => /^## Done When\s*$/.test(line)).length
+  if (sections > 1) findings.push(`${NAME}: more than one ## Done When section (${sections}): a story has one`)
   let counted = 0
   for (const item of items) {
     const label = show(item.label)

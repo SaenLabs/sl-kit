@@ -11,7 +11,12 @@
 //
 // THE RULES, for the story's tip T (HEAD of the working folder's repo) and the commit B that --base names:
 //   - --base is needed; a --base that names a file or folder of the top folder is exit 2 (a name git could read as a
-//     path); one that is no commit is one finding, and nothing else is checked.
+//     path); one that is no commit is one finding, and nothing else is checked. So is (R14 M3) a --base that holds T
+//     (HEAD, the story branch, or a branch after it: `story-ready: --base <base> holds the story tip <T 12>: ...`), and,
+//     when the epic has an integration branch here (the local branch HEAD's integrationBranch names for the story's
+//     epic folder, else each that fits it with the epic's number), a --base that is neither such a branch's tip nor
+//     its merge base with T: `story-ready: --base <base> is not the epic's integration branch (<names>) or its merge
+//     base with the story`. With no such branch here, only the first rule applies.
 //   - The story file must be inside the top folder and committed at T; its name holds the story id
 //     (STORY-<epic>.<n>[a-z]-*.md). Its committed text at T is judged; when the work tree's copy differs, one line
 //     says so. Its epic folder is `docs/epics/<folder>/` when the file is under one (allowPaths: that folder).
@@ -20,7 +25,11 @@
 //     `<merge-base of B and T>..T`. None: `story-ready: no own-tests record covering <T 12> (...)`. Records that pass
 //     but miss a file: for the newest, `story-ready: test file not in the own-tests run: <path>`, one a file.
 //   - LIVE CALL: a header line (before the first `## `) `**Live service**: <name>`, not `none`, needs a `live-call`
-//     record of the story with exit 0: `story-ready: no live-call record: <name>`. An empty name, one over 100
+//     record of the story with exit 0: `story-ready: no live-call record: <name>`. With `none`, or no such line, a
+//     story whose diff (merge base..T) adds a network call in a code file that is no test file (fetch(, an http, https,
+//     http2, net, tls or WebSocket client, axios and the like, Python's requests, httpx, aiohttp or urllib; NETWORK
+//     below) is a finding (R14 M4), one a file, at most 5: `story-ready: the story adds a network call but its Live
+//     service is none: <path>:<line>`. An empty name, one over 100
 //     characters or one with a control character: `story-ready: the Live service line holds no service name: ...`.
 //   - DONE WHEN TEXT: each `DW-n` item's requirement text at T equals its text in the story file at B: its first line
 //     and the indented lines under it up to its first `- →` evidence line, without the box, whitespace runs made one
@@ -44,6 +53,18 @@ const STORY_ID = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/
 const EPIC_FOLDER = /^docs\/epics\/([^/]+)\//
 const DW_ID = /^(?:\*\*(DW-\d+[a-z]?)[:.)]?\*\*|(DW-\d+[a-z]?)(?![\w-]))/
 const LIVE = /^\*\*Live service\*\*:(.*)$/
+const INTEGRATION = 'feature/epic-{NN}-{slug}'
+const CODE = /\.(?:[cm]?[jt]sx?|py|go|rb|java|kt|swift|php|rs|cs)$/
+const CLIENTS = 'https?|http2|net|tls|dgram|axios|node-fetch|undici|got|ky|superagent|ws|socket\\.io-client|cross-fetch|isomorphic-fetch'
+// a network call a line adds (R14 M4): a reading aid that errs toward naming one, never a proof that there is none
+const NETWORK = [
+  /\bfetch\s*\(/,
+  /\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b/,
+  new RegExp(`(?:\\brequire\\s*\\(\\s*|\\bfrom\\s+|\\bimport\\s*\\(\\s*|\\bimport\\s+)['"](?:node:)?(?:${CLIENTS})(?:/[^'"]*)?['"]`),
+  /\bhttps?\.(?:request|get)\s*\(/,
+  /^\s*(?:import|from)\s+(?:requests|httpx|aiohttp|urllib3?|urllib\.request|http\.client|websockets?)\b/,
+]
+const MAX_NETWORK = 5
 // eslint-disable-next-line no-control-regex
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 const HAS_HIDDEN = new RegExp(HIDDEN.source)
@@ -58,6 +79,7 @@ const show = (text) =>
   })
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const cut = (text, n) => [...text].slice(0, n).join('')
+const attemptReal = (path) => { try { return realpathSync(path) } catch { return null } }
 
 /**
  * HEAD's `checks` settings: { on: false } with no settings file in HEAD; { on, testFiles } when good; { error } when
@@ -145,6 +167,64 @@ function commitOf(git, name) {
   return ran.status === 0 && COMMIT.test(commit) ? commit : null
 }
 
+/** The added lines of code files that are no test files, from merge base to tip, that make a network call. */
+function networkCalls(git, mergeBase, tip, testFiles) {
+  const diff = git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--diff-filter=ACMRT', mergeBase, tip, '--')
+  if (diff.status !== 0) return []
+  const found = new Map()
+  let [path, line] = [null, 0]
+  for (const text of diff.stdout.split('\n')) {
+    if (text.startsWith('+++ ')) {
+      const name = text.startsWith('+++ b/') ? text.slice(6) : null
+      path = name !== null && CODE.test(name) && !isTestFile(name, testFiles) && !found.has(name) ? name : null
+    } else if (text.startsWith('@@')) {
+      line = Number(/\+(\d+)/.exec(text)?.[1] ?? 0)
+    } else if (text.startsWith('+') && path !== null) {
+      if (NETWORK.some((re) => re.test(text.slice(1)))) {
+        found.set(path, line)
+        path = null
+      }
+      line += 1
+    }
+  }
+  return [...found].slice(0, MAX_NETWORK).map(([file, at]) => `${file}:${at}`)
+}
+
+/** The integration branches of the epic folder, as { name, commit } (see THE RULES); none without a folder. */
+function integrationTips(git, folder) {
+  if (folder === null || !/^\d+-/.test(folder)) return []
+  const shown = git('cat-file', 'blob', 'HEAD:.saen/process.json')
+  let template = INTEGRATION
+  try {
+    const set = JSON.parse(shown.stdout).integrationBranch
+    if (shown.status === 0 && typeof set === 'string' && set.includes('{NN}')) template = set
+  } catch {
+    // the default
+  }
+  const [number, slug] = [/^(\d+)-/.exec(folder)[1], folder.replace(/^\d+-/, '')]
+  const exact = template.replace('{NN}', number).replace('{slug}', slug)
+  const at = commitOf(git, `refs/heads/${exact}`)
+  if (at !== null) return [{ name: exact, commit: at }]
+  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+  const fits = new RegExp(`^${escaped.replace('{NN}', `0*${Number(number)}`).replace('{slug}', '[^/]+')}$`)
+  const heads = git('for-each-ref', '--format=%(refname:strip=2) %(objectname)', 'refs/heads/')
+  return (heads.status === 0 ? heads.stdout.split('\n') : []).map((row) => /^(\S+) ([0-9a-f]{40,64})$/.exec(row))
+    .filter((m) => m !== null && fits.test(m[1])).map((m) => ({ name: m[1], commit: m[2] }))
+}
+
+/** R14 M3: the finding of a --base that is not the epic's integration branch or its merge base, or null. */
+function baseFinding(git, { base, from, tip, folder }) {
+  if (git('merge-base', '--is-ancestor', tip, from).status === 0) {
+    const fix = "name the epic's integration branch (or its merge base), not HEAD or a branch after it"
+    return `--base ${show(base)} holds the story tip ${tip.slice(0, 12)}: ${fix}`
+  }
+  const tips = integrationTips(git, folder)
+  if (tips.length === 0) return null
+  const fits = tips.some((one) => one.commit === from || git('merge-base', one.commit, tip).stdout.trim() === from)
+  const names = tips.slice(0, 3).map((one) => show(one.name)).join(', ')
+  return fits ? null : `--base ${show(base)} is not the epic's integration branch (${names}) or its merge base with the story`
+}
+
 /** The own-tests and live-call findings, from the records of the story. */
 function recordFindings(context, records, system) {
   const { git, top, tip, mergeBase, id, folder, text, testFiles } = context
@@ -171,6 +251,10 @@ function recordFindings(context, records, system) {
   if (live?.bad !== undefined) lines.push(`${NAME}: the Live service line holds no service name: ${show(live.bad)}`)
   else if (live !== null && !records.some((r) => r.kind === 'live-call' && r.exit === 0)) {
     lines.push(`${NAME}: no live-call record: ${show(live.name)}`)
+  } else if (live === null) {
+    for (const at of networkCalls(git, mergeBase, tip, testFiles)) {
+      lines.push(`${NAME}: the story adds a network call but its Live service is none: ${show(at)}`)
+    }
   }
   return lines
 }
@@ -191,6 +275,9 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   if (tip === null) return one('HEAD is not a commit')
   const from = commitOf(git, base)
   if (from === null) return one(`--base is not a commit: ${show(base)}`)
+  const folderOf = EPIC_FOLDER.exec(relative(top, attemptReal(storyPath) ?? storyPath).split(sep).join('/'))?.[1] ?? null
+  const wrongBase = baseFinding(git, { base, from, tip, folder: folderOf })
+  if (wrongBase !== null) return one(wrongBase)
   let real = null
   try {
     real = realpathSync(storyPath)

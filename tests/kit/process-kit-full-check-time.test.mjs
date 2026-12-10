@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,7 +52,8 @@ function git(dir, ...args) {
 
 const RUNNER = `
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const [script, configPath, ...args] = process.argv.slice(2)
 const config = JSON.parse(readFileSync(configPath, 'utf8'))
@@ -63,6 +65,11 @@ const system = {
   loadavg: () => config.loadavg,
   cpus: () => config.cpus,
   fullCheckTime: config.fullCheckTime ?? null,
+  // the check-record store stands in as records.jsonl beside the config (the merge brings check-records' full-run kind)
+  appendRecord: (record) => {
+    if (config.recordFails) throw new Error('the store is a link')
+    appendFileSync(join(dirname(configPath), 'records.jsonl'), JSON.stringify(record) + String.fromCharCode(10))
+  },
   startRunner: (list, cwd) => {
     const child = spawn(process.execPath, [self, script, configPath, '_runner', ...list], { cwd, detached: true, stdio: 'ignore' })
     child.on('error', () => {})
@@ -86,6 +93,7 @@ try {
 } catch {}
 fs.writeFileSync(plan.report, JSON.stringify(seen))
 if (plan.cut !== undefined) fs.appendFileSync(file, plan.cut)
+if (plan.touch !== undefined) fs.writeFileSync(plan.touch, 'changed by the check')
 if (plan.link) {
   fs.unlinkSync(file)
   fs.symlinkSync('/etc/passwd', file)
@@ -151,6 +159,8 @@ class Lab {
   }
 
   seen = () => JSON.parse(readFileSync(this.report, 'utf8'))
+  /** The full-run records the runner appended (the stub store). */
+  records = () => (existsSync(join(this.dir, 'records.jsonl')) ? readFileSync(join(this.dir, 'records.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
   commit = () => git(this.repo, 'rev-parse', 'HEAD')
 }
 
@@ -287,13 +297,16 @@ describe('DW-4: a run that cut files is result cut, never passed', () => {
     expect(lab.run(['cut']).lines).toEqual(['src/a.test.js', `cut: 1 files on ${lab.commit().slice(0, 12)}`])
   }, 60_000)
 
-  it('decide: cut after failed and before incomplete', () => {
+  it('decide (R13 M1): cut only where the run would otherwise pass; incomplete and changed win over it', () => {
     return import(/* @vite-ignore */ pathToFileURL(SCRIPT).href).then((api) => {
       const ok = { refused: false, stop: null, exit: { code: 0, signal: null, error: false }, left: [], gitFailed: false, same: true }
       expect(api.decide({ ...ok, cut: ['a'] })).toBe('cut')
       expect(api.decide({ ...ok, cut: [] })).toBe('passed')
       expect(api.decide({ ...ok, cut: null })).toBe('incomplete')
-      expect(api.decide({ ...ok, cut: ['a'], left: null })).toBe('cut')
+      expect(api.decide({ ...ok, cut: ['a'], left: null })).toBe('incomplete')
+      expect(api.decide({ ...ok, cut: ['a'], left: [{ pid: 1 }] })).toBe('incomplete')
+      expect(api.decide({ ...ok, cut: ['a'], gitFailed: true, same: false })).toBe('incomplete')
+      expect(api.decide({ ...ok, cut: ['a'], same: false })).toBe('changed')
       expect(api.decide({ ...ok, cut: ['a'], exit: { code: 1, signal: null, error: false } })).toBe('failed')
       expect(api.decide({ ...ok, cut: ['a'], stop: 'timed-out' })).toBe('timed-out')
     })
@@ -464,4 +477,67 @@ describe('DW-9: full-check-time.mjs within the new-file limits, no product name;
     const text = readFileSync(join(KIT_SAEN, 'parallel-suite.mjs'), 'utf8')
     expect(text.split('\n').length - 1).toBeLessThanOrEqual(520)
   })
+})
+
+// ── R14 M2 (writer) and R13 M1: the full run's record in the check-record store ──────────────────────────────
+
+describe('R14 M2: after a full run, its result is appended to the check-record store', () => {
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  /** A lab on the integration branch of epic 12-recs, with a committed test file the run cuts. */
+  const onEpic = (plan, config = {}) => {
+    const lab = new Lab(plan, config)
+    git(lab.repo, 'checkout', '-qb', 'feature/epic-12-recs')
+    mkdirSync(join(lab.repo, 'src'), { recursive: true })
+    writeFileSync(join(lab.repo, 'src', 'a.test.js'), 'test body\n')
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-qm', 'a test')
+    return lab
+  }
+
+  it('a cut run on the integration branch: one full-run record, epic from the branch, cut files with their sha256', () => {
+    const lab = onEpic({ cut: 'src/a.test.js\ngroup:unit\n' })
+    const { waited } = lab.startAndWait()
+    expect(waited.lines[0]).toBe('cut')
+    const [record, ...more] = lab.records()
+    expect(more).toEqual([])
+    expect(record).toEqual({
+      v: 1, time: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/), kind: 'full-run', story: null,
+      epic: '12-recs', commit: lab.commit(), clean: true,
+      files: [{ path: 'group:unit', sha256: sha('group:unit') }, { path: 'src/a.test.js', sha256: sha('test body\n') }],
+      exit: 0, signal: null, ranS: expect.any(Number), lease: null, what: 'cut', argv: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+  }, 60_000)
+
+  it('a passed run with --epic: what pass, the epic given; a failed run: what fail, its exit code', () => {
+    const lab = new Lab()
+    expect(lab.run(['start', '--epic', '7-given']).status).toBe(0)
+    expect(lab.run(['wait']).lines[0]).toBe('passed')
+    expect(lab.records()).toMatchObject([{ kind: 'full-run', epic: '7-given', what: 'pass', exit: 0, clean: true, files: [] }])
+    const failed = onEpic({ exit: 3 })
+    expect(failed.startAndWait().waited.lines[0]).toBe('failed')
+    expect(failed.records()).toMatchObject([{ epic: '12-recs', what: 'fail', exit: 3 }])
+  }, 60_000)
+
+  it('R13 M1: a cut run whose tree changed is changed, never cut, and its record says so (clean false)', () => {
+    const lab = onEpic({ cut: 'src/a.test.js\n' })
+    writeFileSync(join(lab.dir, 'plan.json'), JSON.stringify({ report: lab.report, cut: 'src/a.test.js\n', touch: join(lab.repo, 'stray.txt') }))
+    const { waited, id } = lab.startAndWait()
+    expect(waited.lines[0]).toBe('changed')
+    expect(lab.file(id, 'result')).toMatchObject({ state: 'changed', cut: ['src/a.test.js'] })
+    expect(lab.records()).toMatchObject([{ what: 'changed', clean: false }])
+  }, 60_000)
+
+  it('break-it: no --epic on a branch that names none, or a store that refuses: no record, the result says why', () => {
+    const lab = new Lab()
+    const { id } = lab.startAndWait()
+    expect(lab.records()).toEqual([])
+    const none = "no epic: pass --epic <folder> to start, or run it on the epic's integration branch"
+    expect(lab.file(id, 'result')).toMatchObject({ state: 'passed', recordNotWritten: none })
+    expect(lab.run(['status']).lines).toContain(`check record: not written (${none})`)
+    const refused = onEpic({}, { recordFails: true })
+    const run = refused.startAndWait()
+    expect(refused.file(run.id, 'result')).toMatchObject({ state: 'passed', recordNotWritten: 'the store is a link' })
+    expect(run.waited.lines).toContain('check record: not written (the store is a link)')
+    expect(lab.run(['start', '--epic', '../x']).status).toBe(2)
+  }, 60_000)
 })

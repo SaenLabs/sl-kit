@@ -760,8 +760,11 @@ the kit agent's type (`sl-builder` build, `sl-reviewer` final-review, `sl-walker
 **Idle sessions.** With `watchman.enabled`, the watchman reports a main session (not a subagent's) of a known repo,
 written to in the last 24 hours, that has work in flight and no change for `watchman.sessionIdleMinutes` minutes (5 to
 240; 20 when missing). Work in flight is a last assistant line with a tool call and no result, a live or waiting broker
-lease in the session's worktree, or an open run-ledger entry. No change means the transcript, the files `git status`
-lists in the worktree and the leases' progress files are all older than the limit. The finding is rule `session-idle`,
+lease in the session's worktree, or an open run-ledger entry. No change means the transcript, the session's own
+subagent transcripts, the files `git status` lists in the worktree and in each worktree of the same repo that an open
+run-ledger entry names (by its story), and the leases' progress files are all older than the limit, so a lead waiting
+on builders is not idle while they work. The limit is the session's own repo's setting, read from HEAD of its folder;
+never another repo's. The finding is rule `session-idle`,
 level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.
 
 **The handoff slot.** The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or

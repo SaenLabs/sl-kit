@@ -35,6 +35,9 @@ function temp() {
   scratch.push(d)
   return d
 }
+// R10: the approvals gate records the exemption list it first sees for a repo in the state folder; this file's
+// in-process calls and the scripts it starts use a temp one, never the real ~/.saen-kit
+process.env.SAEN_STATE_DIR = temp()
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
 function git(dir, args, date) {
   const dated = date ? { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } : {}

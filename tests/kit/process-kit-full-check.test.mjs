@@ -671,8 +671,11 @@ describe('killed', () => {
 })
 
 describe('time limit', () => {
+  // a quiet computer: since 1.8.2 the limit grows with the load (full-check-time.mjs scaleOf), and on a loaded one
+  // 2 x 3 seconds plus the 10-second stop wait outlives the 14-second check, which then ends on its own unnamed
+  const QUIET_TIME = { minuteMs: 1000, cpus: 4, loadavg: [0, 0, 0] }
   it('[real] a check that stops on SIGTERM is timed-out', async () => {
-    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, { minuteMs: 1000 })
+    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, QUIET_TIME)
     const { waited } = startAndWait(lab)
     expect(word(waited)).toBe('timed-out')
     expect(waited.status).toBe(1)
@@ -682,7 +685,7 @@ describe('time limit', () => {
   }, 60_000)
 
   it('[real] one that ignores SIGTERM is timed-out, named and left running, with no SIGKILL', async () => {
-    const lab = labWith({ life: 14_000, ignores: true }, { fullCheck: { timeoutMinutes: 2 } }, { minuteMs: 1000 })
+    const lab = labWith({ life: 14_000, ignores: true }, { fullCheck: { timeoutMinutes: 2 } }, QUIET_TIME)
     const { waited } = startAndWait(lab)
     expect(word(waited)).toBe('timed-out')
     const [check] = lab.reports()

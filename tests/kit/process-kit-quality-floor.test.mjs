@@ -300,6 +300,10 @@ describe('quality-floor.mjs check: notices for an exception this branch adds or 
    */
   function branched(baseExceptions, exceptions, { remote = 'main', commitOnBranch = false } = {}) {
     const repo = makeRepo({ s: settings({ commands: without('lint'), exceptions: baseExceptions }) })
+    // a repo the kit's drift check (108.7) passes: committed settings that turn AI attribution off, so the CLI's
+    // problems are the floor's only
+    mkdirSync(join(repo, '.claude'))
+    writeFileSync(join(repo, '.claude', 'settings.json'), '{ "attribution": false }\n')
     git(repo, 'checkout', '-q', '-b', 'main')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', 'base')

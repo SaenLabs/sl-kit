@@ -30,7 +30,10 @@ function temp(prefix = 'kit-story-ready-') {
 }
 
 const HOME = temp('kit-story-ready-home-')
-const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C' }
+// R10: the approvals gate records the exemption list it first sees for a repo in the state folder; this file's
+// in-process calls and the scripts it starts use a temp one, never the real ~/.saen-kit
+process.env.SAEN_STATE_DIR = temp('kit-story-ready-state-')
+const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: process.env.SAEN_STATE_DIR }
 
 function git(dir, ...args) {
   const r = spawnSync(
