@@ -80,7 +80,11 @@
         ".saen/watchman-sessions.mjs",
         ".saen/approvals-exempt.mjs",
         ".saen/check-gate.mjs",
-        ".saen/story-ready-records.mjs"
+        ".saen/story-ready-records.mjs",
+        ".saen/escalate.mjs",
+        ".saen/session-roles.mjs",
+        ".saen/sessions.mjs",
+        ".saen/stage.mjs"
       ]
     },
     "checkpoint": {
