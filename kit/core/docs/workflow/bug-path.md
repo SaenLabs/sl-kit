@@ -16,10 +16,10 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
 - Unless the fix lane below applies, a bug found outside an epic gets a bug-fix story before any code changes
   (`CONST-STORY-FIRST`), written from the story template (its title or Goal says fix, bug or regression). The
   story goes in the epic the code belongs to when that epic is still open; otherwise in a new epic folder, which
-  may hold that one story and a one-batch plan. It needs no brief, and the owner gives one answer, on the plan
-  (the table below), recorded as `Plan approved` under `## Approvals` in the folder's README; with no `BRIEF.md`, one
-  batch and only bug-fix stories, no other record is needed (`docs/workflow/plan.md`, "Approvals"). A bug-fix story
-  with screens also needs the `UI approved` record.
+  may hold that one story and a one-batch plan. It needs no brief, and the plan page (`node .saen/plan-page.mjs`)
+  works without one. The owner gives one answer, on the plan (the table below), recorded as `Plan approved` under
+  `## Approvals` in the folder's README; with no `BRIEF.md`, one batch and only bug-fix stories, no other record is
+  needed (`docs/workflow/plan.md`, "Approvals"). A bug-fix story with screens also needs the `UI approved` record.
 - Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix,
   re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
   regression test with its failing and passing runs.
@@ -35,8 +35,9 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
 | Outside an epic, fix lane on, not risky, at most five files | a fix note | none; the owner merges the PR |
 | One that changes a screen | the planned screen in the story's `## Screens and flow`, or in the fix note | approved with the plan; in the fix lane, shown, not approved |
 
-**The fix lane (opt-in).** Only where `optIn.fixLane` is on in the merge base with `origin/main`
-(`node .saen/opt-in.mjs show --commit "$(git merge-base origin/main HEAD)"`). A bug found outside an epic may be fixed
+**The fix lane (opt-in).** Only where `optIn.fixLane` is on and `fixLane.riskPaths` is set, both in the merge base with
+`origin/main` (`node .saen/opt-in.mjs show --commit "$(git merge-base origin/main HEAD)"`); with only the switch on, the
+guard refuses a new fix branch. A bug found outside an epic may be fixed
 on a fix note instead of a story when the fix is not risky ("The model follows the risk"; unclear counts as risky) and
 changes at most five files. Every changed path counts, tests and generated files included; only the note does not.
 Before any code, write `docs/fixes/YYYY-MM-DD-<slug>.md`, at most one page: the goal, the root cause, the failing test
