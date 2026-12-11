@@ -417,3 +417,25 @@ describe('DW-3: in a fail-before run, the one test file the command names may be
     expect(two.run(['own-tests', '--story', '12.1'])).toMatchObject({ status: 1, stderr: 'broker: refused: the work tree is not clean (1 path); finish it, then run again\n' })
   })
 })
+
+describe('fix pass A: a changed test file in the base worktree, and git\'s own words when the state cannot be read', () => {
+  it('FR-H1: an allowed path may be a tracked file changed in the work tree only; staged, or not allowed, counts', async () => {
+    const { workState } = await load()
+    const repo = new Repo()
+    repo.write('f.txt', 'the epic\'s version\n')
+    expect(workState(repo.dir, { allow: ['f.txt'] })).toBeNull()
+    expect(workState(repo.dir, { allow: ['g.txt'] })).toBe('the work tree is not clean (1 path)')
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path)')
+    repo.git('add', 'f.txt')
+    expect(workState(repo.dir, { allow: ['f.txt'] })).toBe('the work tree is not clean (1 path)')
+  })
+  it('review L6: git that writes to stderr: the line says what git said, escaped', async () => {
+    const { workState, UNREADABLE } = await load()
+    const repo = new Repo()
+    const real = (top, args) => spawnSync('git', args, { cwd: top, env: ENV })
+    const noisy = { git: (top, args) => ({ ...real(top, args), stderr: Buffer.from('\nwarning: odd \u001b[31mconfig\n2nd\n') }) }
+    expect(workState(repo.dir, {}, noisy)).toBe(`${UNREADABLE} (git: warning: odd \\x1b[31mconfig)`)
+    const silent = { git: () => ({ status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }) }
+    expect(workState(repo.dir, {}, silent)).toBe(UNREADABLE)
+  })
+})

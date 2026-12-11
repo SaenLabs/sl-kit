@@ -47,7 +47,7 @@
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, ALL_KINDS, FULL_RUN, isRecord(value)
+//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
@@ -55,7 +55,9 @@
 //   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code. Before anything
 //                            runs it refuses (exit 1, no record, `broker: refused: <line>; finish it, then run
 //                            again`) a merge, rebase, am, cherry-pick or revert not finished, or a tree not clean
-//                            (work-state.mjs; for fail-before the one test file of the command may be untracked).
+//                            (work-state.mjs; for fail-before the one test file of the command may be untracked,
+//                            or changed when the base has it). A fail-before run labelled PROBED whose command is
+//                            not `node <...>/fail-before.mjs probe ...` is refused (exit 2): fail-before.mjs makes it.
 //                            own-tests, light-check and cut-rerun get SAEN_REPORT_DIR and their skip check
 //                            (skipped-tests.mjs): a refused one makes a run that exited 0 exit 1, in the record too
 //   append(record, system)   adds a record of the working folder's repo and returns the sha256 of its stored line;
@@ -84,6 +86,8 @@ const NAME = 'check-records'
 export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
 export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
 export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
+/** The what of a fail-before record that fail-before.mjs's probe ran: the only kind the PR rule takes as proof. */
+export const PROBED = 'fail-before probed'
 const ZERO = '0'.repeat(64)
 const LOCK_MS = 3000
 const STALE_MS = 10_000
@@ -344,8 +348,8 @@ export function finish(started, code, ended, system = SYSTEM) {
     return fail(why(error))
   }
 }
-/** The paths a fail-before run may leave untracked: the one test file its command names (the kit's rule or the
- * default branch's checks.testFiles), else none. */
+/** The paths a fail-before run may leave untracked or changed: the one test file its command names (the kit's rule or
+ * the default branch's checks.testFiles), else none. */
 function untrackedAllowed(asked, top, system) {
   if (asked.record !== 'fail-before') return []
   const patterns = attempt(() => readDefaultChecks(top).checks?.testFiles, []) ?? []
@@ -356,6 +360,11 @@ function untrackedAllowed(asked, top, system) {
 /** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
   const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
+  const [, script, word] = asked.command ?? []
+  if (asked.record === 'fail-before' && asked.what === PROBED && (word !== 'probe' ||
+    basename(String(script)) !== 'fail-before.mjs')) {
+    return system.err(`broker: refused: --what ${PROBED} is fail-before.mjs's own label\n`), 2
+  }
   const opened = openRepo(system.cwd())
   const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null
   if (stuck !== null) return system.err(`broker: refused: ${stuck}; finish it, then run again\n`), 1

@@ -14,7 +14,10 @@
 // SAEN_REPORT_DIR: a new empty private folder (0700) in the temp folder, made for the run before its command and
 // removed once commands.skipList has read it; the repo's command writes its test reports there. Made only when
 // commands.skipList is set at the commit: with none, no folder is made and nothing can fail for it.
-// commands.skipList (an open key of `commands`, read from `.saen/process.json` at the run's commit): run with
+// commands.skipList (an open key of `commands`, read from `.saen/process.json` at the run's commit; when a default ref
+// (origin/HEAD's target, origin/main, origin/master; local main or master only when none resolves) sets it, the
+// run's commit must hold the same text, else `refused` (`commands.skipList differs from the default branch's`), so
+// a branch cannot turn its own skip check off): run with
 // /bin/bash -c in the top folder, no input, the caller's environment without GIT_* and SAEN_REPORT_DIR set. It
 // prints one `<check><TAB><test name>` line a skipped test of the run, checked as known-failures.mjs
 // parseFailureList checks a failure list, and exits non-zero when it cannot read the run.
@@ -173,8 +176,31 @@ export function readAllowList(top, commit, epic, system = SYSTEM) {
   return { entries }
 }
 
-/** commands.skipList at the commit: { command }, { none: true } or { why }. */
+/** The commits of the default refs: every remote one that resolves, else local main or master. */
+function defaultCommits(top, system) {
+  const text = (r) => Buffer.from(r.stdout ?? '').toString('utf8').trim()
+  const head = system.git(top, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])
+  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(text(head)) ? [text(head)] : []
+  const resolved = (refs) => [...new Set(refs)].flatMap((ref) => {
+    const r = system.git(top, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
+    return r.status === 0 && COMMIT.test(text(r)) ? [text(r)] : []
+  })
+  const remote = resolved([...named, 'refs/remotes/origin/main', 'refs/remotes/origin/master'])
+  return [...new Set(remote.length > 0 ? remote : resolved(['refs/heads/main', 'refs/heads/master']))]
+}
+
+/** commands.skipList at the commit, tied to the default refs' text: { command }, { none: true } or { why }. */
 function skipListAt(top, commit, system) {
+  const own = listAt(top, commit, system)
+  const wanted = defaultCommits(top, system).map((tip) => listAt(top, tip, system)).filter((one) => !one.none)
+  if (wanted.length === 0) return own
+  if (wanted.some((one) => one.why !== undefined)) return { why: "the default branch's commands.skipList cannot be read" }
+  const same = wanted.every((one) => one.command !== undefined && one.command === own.command)
+  return same ? own : { why: "commands.skipList differs from the default branch's" }
+}
+
+/** commands.skipList at one commit: { command }, { none: true } or { why }. */
+function listAt(top, commit, system) {
   const found = blobAt(top, commit, '.saen/process.json', MAX_OUTPUT, system)
   if (found.missing) return { none: true }
   if (found.why !== undefined) return { why: `the settings at ${commit.slice(0, 12)} cannot be read` }

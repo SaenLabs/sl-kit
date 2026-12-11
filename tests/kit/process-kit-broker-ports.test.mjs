@@ -309,7 +309,9 @@ describe('DW-6: too few free ports, too many asked, one lease file', () => {
     const l = lab({ ports: '40000-40002' })
     const other = writeLease(l.state, { ports: [40000, 40001] })
     const done = runFake(l, '--ports', '2', '--what', 'suite')
-    await until(() => /waits \d+ min: ports: 2 wanted, 1 free \(queue 1\)/.test(l.err), 'the wait line')
+    // fix pass A (review L8): the wait line says the runs behind it wait too
+    await until(() => /waits \d+ min: ports: 2 wanted, 1 free; the runs queued behind it wait too \(queue 1\)/
+      .test(l.err), 'the wait line')
     expect(l.spawned).toEqual([])
     expect(entries(l.state, '.wait')).toHaveLength(1)
     expect(await broker.release(other, l.system)).toBe(true)
@@ -501,5 +503,14 @@ describe('DW-10: the size and shape of the scripts', () => {
     expect(['1', '16', '0', '17', 'x', '01'].map(P.countOf)).toEqual([1, 16, null, null, null, 1])
     expect(P.withPorts({ A: '1', SAEN_PORTS: '9', SAEN_PORT: '9' }, [])).toEqual({ A: '1' })
     expect(P.withPorts({ A: '1' }, [20003, 20004])).toEqual({ A: '1', SAEN_PORTS: '20003,20004', SAEN_PORT: '20003' })
+  })
+})
+
+describe('fix pass A (security review L11): a lease file\'s ports are read only from 1024 to 65535', () => {
+  it('portsOf leaves out numbers outside the range and keeps the rest', async () => {
+    const { portsOf } = await import(pathToFileURL(PORTS_SCRIPT).href)
+    expect(portsOf({ ports: [20000, 80, 0, -1, 70000, 1024, 65535, 1.5] })).toEqual([20000, 1024, 65535])
+    expect(portsOf({ ports: 'x' })).toEqual([])
+    expect(portsOf({})).toEqual([])
   })
 })
