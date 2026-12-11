@@ -1258,7 +1258,10 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
     put(t.repo, 'docs/epics/03-three/HANDOFF.md', handoffText()) // the newest
     const wt = worktree(t, 'feature/epic-01-one')
     put(wt, 'src/w.ts', 'x\n')
-    expect((await stopAt(t, wt)).status).toBe(2)
+    const held = await stopAt(t, wt)
+    expect(held).toMatchObject({ status: 2, stdout: '' })
+    expect(held.stderr).toMatch(new RegExp(`^session-guard: ${HOLD} \\(docs/epics/01-one/HANDOFF.md is 4\\d minutes old`))
+    expect(held.stderr).not.toContain('03-three')
     const fresh = twoEpics({ oneAge: 1, twoAge: 45 })
     const tree = worktree(fresh, 'feature/epic-01-one')
     put(tree, 'src/w.ts', 'x\n')
