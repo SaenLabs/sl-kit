@@ -17,11 +17,12 @@
 // WHAT IT READS.
 //   - docs/epics/<folder>/_evidence/agent-runs.jsonl, the top folder being the one that holds this script's .saen.
 //     Two kinds of line. A hook line (it holds agentId; agent-runs.mjs): agentId and agentType text, stage text or
-//     null, story text or absent, model text or null, inTokens, outTokens, cacheRead and cacheWrite whole numbers
-//     from 0 (a safe integer: -5, a text or 1e30 is not one), minutes a number from 0 or null, start and end ISO
-//     times or absent (kit 1.8.2). A 1.7.0 line (no agentId; the keys date, story, stage, model, tokens, minutes,
-//     kind, note): tokens a whole number from 0 or null. Any other line, a line over 64 KiB, or a line whose tokens
-//     would take a sum past a safe integer, is skipped and named by its line number; a blank line is passed over.
+//     null, story text or absent, model text or null, inTokens, outTokens, cacheRead and cacheWrite whole numbers from
+//     0 (a safe integer: -5, a text or 1e30 is not one), minutes a number from 0 or null, start and end ISO times or
+//     absent (kit 1.8.2), after an ISO time or absent (kit 1.8.4). A 1.7.0 line (no agentId; the keys date, story,
+//     stage, model, tokens, minutes, kind, note): tokens a whole number from 0 or null. Any other line, a line over 64
+//     KiB, or a line whose tokens would take a sum past a safe integer, is skipped and named by its line number; a
+//     blank line is passed over.
 //   - the epic's check records, through check-records.mjs's read({ epic }), only when that file is beside this one.
 //     When it is not there, or it throws: `Check runs: not read (<why>)`; the other tables still print.
 //
@@ -30,11 +31,10 @@
 //   final (final, walk), review (security-review, final-review, fix-review), fix (fix), release (release), other
 //   (any other stage, or none), lead (agentType `main`, whatever its stage), total.
 //   | Stage | Agents | Minutes | First start | Last end | Output | New input | Cache read | Models |
-//   Each agent run counts once (kit 1.8.2, R13 M2): the hook sums the whole transcript each time it logs, so a resumed
-//   agent or session logged again holds its earlier turns; of the lines with one agentType and agentId only the last
-//   in the log is read, and Agents counts agent runs. New input is inTokens + cacheWrite. Times are UTC
-//   `YYYY-MM-DD HH:MM`; unknown is `-`. A 1.7.0 line has no split by token type: its tokens go to a note under the
-//   first table, in no row. Then "By story", one row an agent run:
+//   Each agent run counts once (kit 1.8.2, R13 M2): the lines are read by usage-lines.mjs's reader, so a line with no
+//   `after` replaces the run's earlier lines and one with `after` (kit 1.8.4) adds to them; Agents counts runs. New
+//   input is inTokens + cacheWrite. Times are UTC `YYYY-MM-DD HH:MM`; unknown is `-`. A 1.7.0 line has no split by
+//   token type: its tokens go to a note under the first table, in no row. Then "By story", one row an agent run:
 //   | Story | Stage | Model | Start | End | Minutes | Output | New input | Cache read |
 //   and "Check runs": | Kind | Story or epic | Commit | Exit | Minutes | Time |. Then the skipped lines, by number.
 //   Every text from the log or a record is printed with control characters escaped (\xNN, \uNNNN), `\`, `|`, a
@@ -44,6 +44,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { afterProblem, mergeRuns, plus, span } from './usage-lines.mjs'
 
 const NAME = 'usage'
 const USAGE = 'usage: node .saen/usage.mjs <epic folder> [--json]'
@@ -199,6 +200,7 @@ function entryOf(bytes) {
   for (const key of ['start', 'end']) {
     if (value[key] !== undefined && !isTime(value[key])) return `${key} is not an ISO time`
   }
+  if (afterProblem(value) !== null) return afterProblem(value)
   const newInput = value.inTokens + value.cacheWrite
   if (!Number.isSafeInteger(newInput)) return 'the tokens are too large'
   const main = value.agentType === 'main'
@@ -216,7 +218,17 @@ function entryOf(bytes) {
     minutes: value.minutes,
     start: value.start ?? null,
     end: value.end ?? null,
+    after: value.after,
   }
+}
+
+/** Two entries of one run and one model, the later `b` adding to `a`. */
+function addEntry(a, b) {
+  const sum = (key) => a[key] + b[key]
+  const { start } = span(a.start, b.start)
+  const { end } = span(a.end, b.end)
+  const minutes = plus(a.minutes, b.minutes)
+  return { ...b, output: sum('output'), newInput: sum('newInput'), cacheRead: sum('cacheRead'), minutes, start, end }
 }
 
 /** The group of a stage: its row of GROUPS, else other. */
@@ -261,9 +273,8 @@ function readLines(bytes) {
       if (entry.minutes !== null) old.minutes += entry.minutes
     }
   }
-  // R13 M2: one agent run once, its last line's totals (the hook's figures add up over the whole transcript)
-  const last = new Map(entries.map((entry) => [entry.run, entry]))
-  return { entries: entries.filter((entry) => last.get(entry.run) === entry), old, skipped }
+  // R13 M2: one agent run once (THE READER of usage-lines.mjs)
+  return { entries: mergeRuns(entries, addEntry), old, skipped }
 }
 
 // ── the figures ──
@@ -275,7 +286,7 @@ function rowOf(stage, entries) {
   const timed = entries.filter((e) => e.minutes !== null)
   return {
     stage,
-    agents: entries.length,
+    agents: new Set(entries.map((e) => e.run)).size,
     minutes: timed.length === 0 ? null : round1(timed.reduce((sum, e) => sum + e.minutes, 0)),
     firstStart: starts[0] ?? null,
     lastEnd: ends.at(-1) ?? null,
