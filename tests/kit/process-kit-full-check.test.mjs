@@ -2475,15 +2475,22 @@ describe('story 110.12: the final lease, its ports and the skip check', () => {
     expect(word(lab.run(['wait'], {}, other))).toBe('passed')
   }, 90_000)
 
-  it('[real] DW-4 and DW-8: the check gets SAEN_REPORT_DIR; with no commands.skipList, a pass says so in one line in wait and status', async () => {
-    const seen = join(tmpdir(), `kit-full-check-report-${randomUUID()}`)
-    scratch.push(seen)
-    const lab = shellLab(`stat -c %a "$SAEN_REPORT_DIR" > '${seen}' 2>/dev/null || stat -f %Lp "$SAEN_REPORT_DIR" > '${seen}'; printf '%s' "$SAEN_REPORT_DIR" >> '${seen}'`, { config: COMPUTER })
-    const { waited } = startAndWait(lab)
-    expect(word(waited)).toBe('passed')
-    const [mode, dir] = readFileSync(seen, 'utf8').split('\n')
+  it('[real] DW-4 and DW-8: with commands.skipList the check gets SAEN_REPORT_DIR; with none, no folder, and a pass says so in one line in wait and status', async () => {
+    const report = (seen) => `stat -c %a "$SAEN_REPORT_DIR" > '${seen}' 2>/dev/null || stat -f %Lp "$SAEN_REPORT_DIR" > '${seen}'; printf '%s' "$SAEN_REPORT_DIR" >> '${seen}'`
+    const listed = join(tmpdir(), `kit-full-check-report-${randomUUID()}`)
+    scratch.push(listed)
+    const withList = startAndWait(shellLab(report(listed), { commands: { skipList: 'true' }, config: COMPUTER }))
+    expect(word(withList.waited)).toBe('passed')
+    const [mode, dir] = readFileSync(listed, 'utf8').split('\n')
     expect(mode).toBe('700')
     expect(existsSync(dir), 'removed after the skip check').toBe(false)
+    // dry-run finding F8: with no commands.skipList, no folder is made (nothing can fail for it)
+    const seen = join(tmpdir(), `kit-full-check-report-${randomUUID()}`)
+    scratch.push(seen)
+    const lab = shellLab(`printf '%s' "$SAEN_REPORT_DIR" > '${seen}'`, { config: COMPUTER })
+    const { waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    expect(readFileSync(seen, 'utf8'), 'no SAEN_REPORT_DIR').toBe('')
     const line = 'skipped tests: not checked (commands.skipList is not set)'
     for (const run of [waited, lab.run(['status'])]) {
       expect(run.status).toBe(0)
