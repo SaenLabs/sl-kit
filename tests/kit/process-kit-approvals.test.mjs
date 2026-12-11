@@ -501,8 +501,14 @@ describe('DW-9: node .saen/approvals.mjs check <epic folder> [--transcript <file
   }
   it('exit 0 approved, 1 not, 2 usage, 3 settings in error', () => {
     const repo = lab()
+    // kit 1.8.4 (story 110.7 DW-3): by hand with no --transcript, records that name no session and no
+    // CLAUDE_CODE_SESSION_ID leave the words unread: exit 1, and approved is printed nowhere (it was exit 0, approved)
     expect(run(repo, ['check', `docs/epics/${FOLDER}`])).toEqual({
-      status: 0, stdout: "approvals: the owner's words were not checked (no --transcript)\napprovals: approved\n", stderr: '',
+      status: 1,
+      stdout: "approvals: the owner's words were not checked (no session named, and no CLAUDE_CODE_SESSION_ID); " +
+        'whether mockups are needed, and their order, were not checked\n' +
+        "approvals: run this in the session that holds the owner's answers, or give --transcript <its log>\n",
+      stderr: '',
     })
     expect(run(repo, ['check', `docs/epics/${FOLDER}`, '--transcript', R1_LOG()])).toEqual({ status: 0, stdout: 'approvals: approved\n', stderr: '' })
     const no = run(repo, ['check', `docs/epics/${FOLDER}`, '--transcript', session([typed('no')])])

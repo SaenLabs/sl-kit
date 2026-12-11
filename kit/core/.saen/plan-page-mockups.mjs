@@ -2,7 +2,8 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and mockup-links.mjs only, starts no other program and makes no request.
-// Importing this file runs nothing. It exports MOCKUP_CSS and mockupsSection.
+// Importing this file runs nothing. It exports MOCKUP_CSS, mockupsSection and cannotShow (the type and size test,
+// which approvals-mockups.mjs applies to a mockup behind `UI approved`).
 //
 // Each file of `_evidence/mockups/` is shown under the story whose "Screens and flow" section links it (the first
 // story, when two do), with a group "Not linked by a story" last. A picture (png, jpg, gif, webp, svg) is an `img`
@@ -47,6 +48,13 @@ function readMockup(path) {
   } finally {
     closeSync(fd)
   }
+}
+
+/** Why the page cannot show a file of this name and size (its type, over 1 MiB), or null when it can. */
+export function cannotShow(name, size) {
+  const type = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : ''
+  if (type !== '.html' && PICTURES[type] === undefined) return `of a type the plan page cannot show (${type === '' ? 'no extension' : type})`
+  return size > MAX_MOCKUP ? `over the plan page's size limit (${MAX_MOCKUP} bytes)` : null
 }
 
 /** The HTML document that goes into `srcdoc`: the policy first, then the file without its own doctype, `meta` and `base`. */

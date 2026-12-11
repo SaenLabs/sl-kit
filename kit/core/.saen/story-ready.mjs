@@ -58,7 +58,10 @@
 // lines and the `story-ready: epic <folder> is not approved for building. ...` line, with no `ready` line before
 // them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE: this script reads no override, and
 // only the guard does. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
-// the owner's words are not checked, and one line says so.
+// (kit 1.8.4) the words are read as `approvals.mjs check` reads them by hand: from the log of the session each record
+// names, else the caller's (CLAUDE_CODE_SESSION_ID), so invented words are refused. With no log to read it prints that
+// the owner's words were not checked; that alone is exit 0 when every default ref's kit lock lists the guard layer
+// (the guard reads the words at the build's start), else exit 1 with no ready line.
 //
 // OPEN QUESTIONS. `open-questions --epic <folder>` reads the story files `<folder>/stories/STORY-<x>.<y>*.md` and the
 // epic's `<folder>/BATCHES.md`; it needs no repo, and the folder may be anywhere. In each story, the sections
@@ -82,6 +85,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
 import { gate, verdictLines } from './approvals.mjs'
+import { byHand, guardListed, onlyNotChecked } from './approvals-mockups.mjs'
 import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-ready-records.mjs'
 
 const NAME = 'story-ready'
@@ -106,6 +110,7 @@ export const SYSTEM = Object.freeze({
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
   records: RECORDS_SYSTEM, // story-ready-records.mjs's system: git, the state folder, the record reader
+  env: (name) => process.env[name], // CLAUDE_CODE_SESSION_ID, for the approvals' words read by hand
 })
 
 class CannotCheck extends Error {}
@@ -382,12 +387,13 @@ function check(system, asked) {
 /** approvals.mjs's verdict for the story's epic, as lines (APPROVALS above); none when the gate is off. */
 function approvals(system, asked, root) {
   const id = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/.exec(basename(asked.story))?.[1] ?? null
-  const words = asked.transcript !== null
-  const transcriptPath = words ? resolve(system.cwd(), asked.transcript) : null
-  const result = gate({ repo: root, story: id, transcriptPath, words })
+  const transcriptPath = asked.transcript !== null ? resolve(system.cwd(), asked.transcript) : null
+  const lookup = transcriptPath === null ? byHand({ env: system.env, home: system.home }) : {}
+  const result = gate({ repo: root, story: id, transcriptPath }, lookup)
   if (result.allowed && result.why === 'off') return { allowed: true, lines: [] }
-  const lines = verdictLines(result, NAME, words).map((line) => line.replace(OVERRIDE, ''))
-  return { allowed: result.allowed, settingsError: result.settingsError === true, lines }
+  const lines = verdictLines(result, NAME, true).map((line) => line.replace(OVERRIDE, ''))
+  const allowed = result.allowed || (onlyNotChecked(result) && guardListed(root))
+  return { allowed, settingsError: result.settingsError === true, lines }
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */
