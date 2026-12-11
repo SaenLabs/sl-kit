@@ -52,31 +52,24 @@ Figures from `node .saen/epic-data.mjs <epic folder>` (`_evidence/epic-data.json
 `stages`, from the STATUS.md stage lines and the check and re-run records. A figure the file marks `missing` is
 written `not recorded`, never 0.
 
-| Stage | Failures | Answer |
-|-------|----------|--------|
-| [stage] | [n, or not recorded] | |
+- [stage]: [failures, or not recorded]
 
 ## Loops
 
 From part `stages` of the same file: a run of the same kind again after a failure. `not recorded` for a missing one.
 
-| Stage | Loops | Answer |
-|-------|-------|--------|
-| [stage] | [n, or not recorded] | |
+- [stage]: [loops, or not recorded]
 
 ## Waits
 
 From part `runs`: seconds a run waited for the broker, counted only for runs whose label names a story or the epic.
 `not recorded` for a missing one.
 
-| Kind | Waited (seconds) | Answer |
-|------|------------------|--------|
-| [kind] | [n, or not recorded] | |
+- [kind]: [seconds waited, or not recorded]
 
 ## Questions to the owner
 
 From part `questions` (the README's approval records and ESCALATIONS.md). `not recorded` for a missing one.
 
-| Approvals | Answered by the owner | Answered by the lead | Open |
-|-----------|-----------------------|----------------------|------|
-| [n, or not recorded] | [n] | [n] | [n] |
+- Approvals: [n, or not recorded]
+- Escalations the owner answered: [n]; the lead answered: [n]; open: [n]
