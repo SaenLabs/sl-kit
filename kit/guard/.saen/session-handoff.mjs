@@ -72,7 +72,8 @@ const MAX_STATUS = 64 * 1024
 const MAX_EPICS = 1000
 const STATUS = /^[ \t>-]*\*\*Status\*\*:[ \t]*(.*)$/m
 // one of the words and nothing else but dates and notes in brackets: "Complete plan, building" is not finished
-const DONE = /^(?:done|merged|released|complete|completed|closed)(?:[\s,;:.]*(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:]{5,8}Z?)?|\([^()]*\)|\[[^\]]*\]))*[\s.]*$/i
+const NOTE = String.raw`(?:[\s,;:.]*(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:]{5,8}Z?)?|\([^()]*\)|\[[^\]]*\]))*`
+const DONE = new RegExp(String.raw`^(?:done|merged|released|complete|completed|closed)${NOTE}[\s.]*$`, 'i')
 const NONE = 'session-guard: no epic for this session, so no handoff is checked'
 
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }

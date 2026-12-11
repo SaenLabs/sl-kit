@@ -307,7 +307,10 @@ describe('hooks.mjs: what counts as an entry, and a user settings file that is a
 
 describe('security L9: an epic is finished only when its status is exactly a finished word', () => {
   it('"Complete plan, building" and "Done soon" are not finished; "Done (PR 3)" and a dated "Merged" are', async () => {
-    const { finished } = await load(join(GUARD, 'session-handoff.mjs'))
+    const saen = join(temp(), '.saen') // the guard module beside the core module it imports, as a synced repo has them
+    mkdirSync(saen)
+    for (const [from, name] of [[GUARD, 'session-handoff.mjs'], [CORE, 'opt-in.mjs']]) put(join(saen, name), readFileSync(join(from, name)))
+    const { finished } = await load(join(saen, 'session-handoff.mjs'))
     const root = temp()
     const at = (value) => {
       put(join(root, 'docs', 'epics', '5-x', 'README.md'), `# Epic\n\n**Status**: ${value}\n`)

@@ -166,8 +166,8 @@ describe('epic-compare', () => {
     put(a, data('shop', '12-x'))
     put(a, data('shop', '13-y', { tokens: { missing: 'the token log is not there' } }))
     const t = text(run([a], temp()).page)
-    expect(t).toContain('the token log is not there. It has no bar.')
-    expect(t).not.toContain('the token log is not there It has no bar')
+    expect(t).toContain('The token log is not there. It has no bar.')
+    expect(t).not.toContain('token log is not there It has no bar')
   })
 
   it('Questions to owner: the approval records count without ESCALATIONS.md; missing only when neither is there', () => {

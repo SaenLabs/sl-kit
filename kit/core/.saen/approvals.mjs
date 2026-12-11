@@ -448,8 +448,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
     first: open[0],
     noScreens: r1 || screens.every((s) => s.has === false),
     worker: tsys.worker === true,
-    lines: open.map((key) => lineOf(key, states[key])),
-    unchecked: open.every((key) => scope.unchecked?.has(key) === true), // only the words were not read (a flag, not the text)
+    lines: open.map((key) => lineOf(key, states[key])), unchecked: open.every((key) => scope.unchecked?.has(key) === true), // SR-L3: a flag
   }
 }
 
