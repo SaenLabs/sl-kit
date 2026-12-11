@@ -7,6 +7,7 @@
 // WHY A RUN WAITS (waitReason), the first that holds:
 //   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack)
 //   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text)
+//   `ports: <n> wanted, <m> free`                             too few ports of broker.ports are free (look.ports)
 //   `memory pressure <p>%`                                    it fits, but broker-psi.mjs holdNew() holds new runs
 //   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue
 //   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
@@ -14,7 +15,8 @@
 // ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
 //
 //   waitReason(look, system)  look: { me (the waiting entry), free ({ cpu, mem }), blocked (canTake's answer), head
-//                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait) }
+//                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait),
+//                             ports (broker-ports.mjs shortOf, when too few are free) }
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   statusLines(snapshot, settings, system)  the lines of `broker.mjs status [<lease>]`. snapshot: broker.mjs's view
 //                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
@@ -45,6 +47,7 @@ export function waitReason(look, system) {
   const { me, free, blocked, head, hold, stack } = look
   if (typeof stack === 'string') return stack
   if (blocked && blocked.ok === false) return blocked.text
+  if (typeof look.ports === 'string') return look.ports
   const fits = me.cpu.min <= free.cpu && me.mem.min <= free.mem
   if (fits && hold) return hold
   if (fits && head && head.id !== me.id) return `behind ${head.class} '${head.what}'`
@@ -98,7 +101,8 @@ const endsOf = (lease) =>
 function leaseLines(one, system) {
   const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`
   const stack = Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
-  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}  ${endsOf(one)}`]
+  const ports = Array.isArray(one.ports) && one.ports.length > 0 && one.ports.every(Number.isSafeInteger) ? `  ports ${one.ports.join(',')}` : '' // a 1.8.3 lease has none
+  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}`]
   const progress = progressOf(one.id, system)
   if (progress !== null) lines.push(`    progress: ${progress.line} (${Math.floor(progress.ageS / 60)} min ago)`)
   return lines

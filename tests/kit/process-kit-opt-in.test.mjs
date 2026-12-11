@@ -3935,3 +3935,53 @@ describe('story 109.1, DW-1: sessions.mode, single or pair', () => {
     for (const text of ['The key of kit 1.8.3', 'sessions.mode', 'sessions: { mode }']) expect(header, text).toContain(text)
   })
 })
+
+// ── story 110.13: broker.ports, the test ports of the broker (kit 1.8.4) ──────
+
+describe('story 110.13, DW-3: broker.ports', () => {
+  const ports = (value) => ({ broker: { ports: value } })
+  const BROKER = join(KIT_SAEN, 'broker.mjs')
+
+  it('a missing key is absent (the broker takes 20000-20999); good values and the edges are read back', () => {
+    expect(api(repo(withKeys()), 'm.readWorkTreeSettings()').settings.broker.ports).toBeUndefined()
+    for (const value of ['20000-20999', '1024-1024', '65535-65535', '1024-5119', '61440-65535', '30000-30009']) {
+      const dir = repo(withKeys(ports(value)))
+      expect(optIn(dir, ['check']), value).toMatchObject({ status: 0, stderr: '' })
+      expect(api(dir, 'm.readWorkTreeSettings()'), value).toMatchObject({ ok: true, errors: [], settings: { broker: { ports: value } } })
+    }
+  })
+
+  it.each([
+    ['a number', 20000],
+    ['null', null],
+    ['a list', ['20000-20999']],
+    ['an object', { from: 20000, to: 20999 }],
+    ['one port with no dash', '20000'],
+    ['spaces', '20000 - 20999'],
+    ['a word', 'auto'],
+    ['from over to', '20999-20000'],
+    ['from under 1024', '1023-2000'],
+    ['to over 65535', '65000-65536'],
+    ['4097 ports', '20000-24096'],
+    ['a sign', '+2000-3000'],
+    ['a decimal', '20000.5-20999'],
+    ['six digits', '020000-20999'],
+  ])('%s is settings in error that names broker.ports (opt-in exits 1, broker.mjs run exits 3)', (_what, value) => {
+    const dir = repo(withKeys(ports(value)))
+    expectError(dir, [], 'broker.ports:')
+    const reading = api(dir, 'm.readWorkTreeSettings()')
+    expect(reading.ok).toBe(false)
+    expect(reading.errors.join('\n')).toContain('broker.ports: must be "<from>-<to>"')
+    commitAll(dir)
+    const state = temp('kit-opt-in-state-')
+    const run = runScript(BROKER, dir, ['run', '--ports', '1', '--', process.execPath, '-e', ''], { SAEN_STATE_DIR: state })
+    expect(run.status, run.stderr).toBe(3)
+    expect(run.stderr).toContain('the settings at HEAD are in error')
+    expect(run.stderr).toContain('broker.ports:')
+  })
+
+  it('the header of opt-in.mjs names the key of kit 1.8.4', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    for (const text of ['The key of kit 1.8.4', 'broker.ports', '"20000-20999"', 'at most 4096 ports']) expect(header, text).toContain(text)
+  })
+})
