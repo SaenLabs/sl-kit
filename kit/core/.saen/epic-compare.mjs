@@ -19,6 +19,7 @@
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, statSync, writeFileSync,
 } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -82,6 +83,7 @@ export function readFolder(folder, cwd) {
   if (!info) return { ...result, why: 'The folder was not found.' }
   if (!info.isDirectory()) return { ...result, why: 'It is not a folder.' }
   const epicsDir = join(top, 'docs', 'epics')
+  if (stat(join(top, 'docs'))?.isSymbolicLink()) return { ...result, why: 'Its docs folder is a link, so it was not read.' }
   if (!isDir(epicsDir)) return { ...result, why: 'It has no docs/epics folder.' }
   const names = (attempt(() => readdirSync(epicsDir)) ?? []).sort().slice(0, MAX_EPICS).filter((n) => isDir(join(epicsDir, n)))
   let without = 0
@@ -140,8 +142,8 @@ function outFolder(parsed, system) {
 function put(folder, name, text) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   const path = join(folder, name)
-  const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, text, { mode: 0o600 })
+  const tmp = join(folder, `.${randomUUID()}.tmp`) // a new name, never a link: wx refuses one that exists
+  writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' })
   renameSync(tmp, path)
   return path
 }

@@ -9,7 +9,7 @@
 // story, when two do), with a group "Not linked by a story" last. A picture (png, jpg, gif, webp, svg) is an `img`
 // with a `data:` address. An HTML file is an `iframe` with an empty `sandbox` and its document in `srcdoc`, behind
 // a content security policy of `default-src 'none'` (inline styles and `data:` pictures only); every `meta`, `base`
-// and `link` tag of the file is made inert (renamed), whatever its attributes, so the frame neither refreshes nor
+// and `link` tag of the file is cut or made inert, whatever its attributes, so the frame neither refreshes nor
 // loads from the network. A file is never read when it is a link, sits in a link, is not a regular file, is over
 // 1 MiB or has another type, and it is never dropped silently: it is named with its reason. So is each link of a
 // story that names no file in the folder or a path outside it.
@@ -59,9 +59,9 @@ export function cannotShow(name, size) {
   return size > MAX_MOCKUP ? `over the plan page's size limit (${MAX_MOCKUP} bytes)` : null
 }
 
-/** The HTML document that goes into `srcdoc`: the policy first, then the file without its own doctype, and every one of
- * its `meta`, `base` and `link` tags renamed to an inert tag (attributes are not read, so no attribute text can hide one). */
-const framed = (text) => `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta http-equiv="x-dns-prefetch-control" content="off">${text.replace(/^\s*<!doctype[^>]*>/i, '').replace(/<(\/?)(meta|base|link)(?=[\s/>]|$)/gi, '<$1x-inert-$2')}`
+/** The HTML document that goes into `srcdoc`: the policy first, then the file without its own doctype and its `meta`,
+ * `base` and `link` tags (quoted values read whole); any such tag left is renamed to an inert tag, so none can hide. */
+const framed = (text) => `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta http-equiv="x-dns-prefetch-control" content="off">${text.replace(/^\s*<!doctype[^>]*>/i, '').replace(/<\/?(?:meta|base|link)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*>?/gi, '').replace(/<(\/?)(meta|base|link)(?=[\s/>]|$)/gi, '<$1x-inert-$2')}`
 
 /**
  * The section's HTML, or '' when the epic has no screens and no mockup file.

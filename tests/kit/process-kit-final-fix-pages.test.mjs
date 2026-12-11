@@ -91,7 +91,8 @@ describe('security L1: an HTML mockup cannot refresh or load from the network', 
     expect(doc.startsWith(`<!DOCTYPE html>${ours}<meta http-equiv="x-dns-prefetch-control" content="off">`)).toBe(true)
     const rest = doc.slice(doc.indexOf('<html'))
     expect(rest).not.toMatch(/<(meta|base|link)[\s/>]/i)
-    expect(rest).toContain('<x-inert-meta name="a>b" http-equiv="refresh"')
+    expect(rest).not.toContain('example.invalid')
+    expect(rest.toLowerCase()).not.toContain('refresh')
     expect(rest).toContain('<p>Login</p>')
   })
 })
@@ -335,5 +336,38 @@ describe('final review M2, security L10: "ask again" means a new question that n
     expect(skill).toContain('run the plan page again and ask a new question that names what changed')
     expect(read('kit/core/docs/workflow/plan.md')).toContain('ask a new question that names what changed')
     expect(read('docs/reference.md')).toContain('show it on the plan page and ask a new question that names what changed')
+  })
+})
+
+// ── epic-compare.mjs's writer and reader ─────────────────────────────────────
+
+describe('security L12 (the compare half): no write through a link, no read through a linked docs folder', () => {
+  const sys = (root, lines) => ({ cwd: () => root, home: () => root, stateDir: () => undefined, now: () => new Date('2026-12-11T00:00:00Z'),
+    out: (t) => lines.push(t), err: (t) => lines.push(t) })
+  it('a link waiting at the old temporary name is never written through', async () => {
+    const { main } = await load(join(CORE, 'epic-compare.mjs'))
+    const root = temp()
+    const repo = join(root, 'repo')
+    put(join(repo, 'docs', 'epics', '1-a', '_evidence', 'epic-data.json'), JSON.stringify({ v: 1, repo: 'repo', epic: '1-a', made: 'x', ...rows(1) }))
+    const out = join(root, 'out')
+    mkdirSync(out)
+    const victim = join(root, 'victim.txt')
+    put(victim, 'keep me')
+    for (const name of ['compare.html', 'compare.json']) symlinkSync(victim, join(out, `${name}.${process.pid}.tmp`))
+    const lines = []
+    expect(await main(['--out', out, repo], sys(root, lines))).toBe(0)
+    expect(readFileSync(victim, 'utf8')).toBe('keep me')
+    expect(readFileSync(join(out, 'compare.html'), 'utf8')).toContain('Epic comparison')
+  })
+  it('a repo whose docs folder is a link is not read', async () => {
+    const { readFolder } = await load(join(CORE, 'epic-compare.mjs'))
+    const root = temp()
+    const real = join(root, 'elsewhere')
+    put(join(real, 'epics', '1-a', '_evidence', 'epic-data.json'), JSON.stringify({ v: 1, repo: 'x', epic: '1-a', ...rows(1) }))
+    mkdirSync(join(root, 'repo'))
+    symlinkSync(real, join(root, 'repo', 'docs'))
+    const got = readFolder(join(root, 'repo'), root)
+    expect(got.epics).toEqual([])
+    expect(got.why).toBe('Its docs folder is a link, so it was not read.')
   })
 })
