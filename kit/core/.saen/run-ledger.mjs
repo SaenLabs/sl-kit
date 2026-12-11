@@ -119,6 +119,8 @@
 //   repoPath(cwd)          { is: 'read', path }, which every worktree of a repo shares, or { is: 'cannot read', why }.
 //                          `cwd` is any folder of the repo. Never go on without a path
 //   safeText(text)         the text with control and direction characters escaped, for printing
+//   portsInUse()           a Set of the ports anything listens on (TCP) or holds as UDP with no peer, or null when
+//                          that cannot be read (broker-ports.mjs)
 // These throw when something is refused or fails, and nothing is ever repaired. A name is one or more parts
 // with / between them, each a letter or a digit and then letters, digits, _ . or -
 //   openState()                     { path, overridden, uid, read(name) }. It makes nothing. `overridden` says
@@ -1220,7 +1222,7 @@ const LINUX_SOCKETS = [['tcp', '0A'], ['tcp6', '0A'], ['udp', '07'], ['udp6', '0
  * Every port that anything listens on, or holds as UDP with no peer, whoever owns it, or null when that cannot be
  * read. Linux: this process's network namespace, from /proc. macOS: netstat, which shows every user's sockets.
  */
-function portsInUse(system) {
+export function portsInUse(system) {
   const ports = new Set()
   if (system.platform === 'darwin') {
     for (const protocol of ['tcp', 'udp']) {

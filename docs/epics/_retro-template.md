@@ -45,3 +45,31 @@ writes `approve` or `refuse` in each row's Answer cell.
 |-------|-------|--------|--------|---------|--------|
 | [research / stories / tests / build / merge / checks / walk / security-review / final-review / fix / fix-review / other] | [model] | [n] | [total] | [total] | |
 | the main session | Opus | 1 | [total] | [total] | |
+
+## Failures by stage
+
+Figures from `node .saen/epic-data.mjs <epic folder>` (`_evidence/epic-data.json`), copied, never estimated: part
+`stages`, from the STATUS.md stage lines and the check and re-run records. A figure the file marks `missing` is
+written `not recorded`, never 0.
+
+- [stage]: [failures, or not recorded]
+
+## Loops
+
+From part `stages` of the same file: a run of the same kind again after a failure. `not recorded` for a missing one.
+
+- [stage]: [loops, or not recorded]
+
+## Waits
+
+From part `runs`: seconds a run waited for the broker, counted only for runs whose label names a story or the epic.
+`not recorded` for a missing one.
+
+- [kind]: [seconds waited, or not recorded]
+
+## Questions to the owner
+
+From part `questions` (the README's approval records and ESCALATIONS.md). `not recorded` for a missing one.
+
+- Approvals: [n, or not recorded]
+- Escalations the owner answered: [n]; the lead answered: [n]; open: [n]

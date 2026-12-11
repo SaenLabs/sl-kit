@@ -7,8 +7,8 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 
 ## Research before the plan
 
-- Before writing the plan, the coordinator lists what it needs to know: the code the epic changes, the documents and
-  rules that apply, and the outside documentation of any library or service involved.
+- Before writing the plan, the coordinator lists what it needs to know: the code the epic changes, the rules that
+  apply, and the outside documentation of any library or service involved.
 - Sonnet agents do the reading and searching. Each returns what it found, with file paths and line numbers or links,
   and draws no conclusions.
 - The coordinator draws the conclusions. It reads the source of at least one high-weight claim per report itself
@@ -16,7 +16,7 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 - The findings are saved in the epic's `_evidence/` folder
   (`docs/epics/XX-epic-name/_evidence/research-<topic>.md`, see `docs/epics/EPIC-BLUEPRINT.md`), and the plan cites
   the file. A conclusion the plan relies on never lives only in a session transcript.
-- A measurement in the plan says the date it was taken.
+- A measurement in the plan says its date.
 
 ## The brief (written first, approved with the plan)
 
@@ -30,6 +30,10 @@ and the flow between them, drawn with the product's existing theme and component
 linked from the brief. When no user sees the work, a short spec takes the mockups' place: what goes in, what comes out,
 what it refuses, and the contracts other code relies on. The brief has no approval of its own and is not shown alone:
 the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").
+
+Once the plan is approved, the mockups are committed under `_evidence/mockups/` and are
+linked from each story's `## Screens and flow`, not from the brief: `BRIEF.md` is not edited
+after the plan answer, or the plan approval is void. The plan page is run again and shows them.
 
 The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each
 story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
@@ -76,40 +80,38 @@ light check (`docs/WORKFLOW.md`, "Check order"). The rules:
    dependency that does not point backwards (rule 6).
 2. **Shared files have one owner per batch.** The package manifest and the lockfile, global styles and theme tokens,
    request middleware, the root layout, the environment contract, the security document and database migrations may
-   each appear in at most one story per batch. Foundation work (tokens, layout, clients, migrations) goes in batch 1
-   so later batches build on it without touching it.
-3. **One migration story per batch.** Migrations are created with the database tool's own command inside the
-   worktree; the coordinator merges them in batch order.
+   each appear in at most one story per batch. Foundation work goes in batch 1.
+3. **One migration story per batch.** Migrations are created with the database tool's own command in the worktree and
+   merged in batch order.
 4. **Workers never edit `DECISIONS.md` or `STATUS.md`.** The coordinator records decisions and progress at the end of
    each batch.
-5. **Size.** A story is one concern a worker can finish and verify in one run (roughly up to ten files). Bigger means
-   split it.
+5. **Size.** A story is one concern a worker can finish and verify in one run (about ten files at most).
 6. **Dependencies point backwards only.** A story may depend on stories in earlier batches, never on one in the same
    batch. One exception: a story whose Depends on line names a story of the same batch with `(follows the tip)` starts
    with that batch and works against the integration branch's latest commit; once the story it follows has merged, it
    re-vendors once from that tip, reaches READY, and is merged after it. The two may share no file. The collision check
    accepts the marker only in that case. A story that writes a column, table or key another story in the same batch
    creates is a dependency too: move it to the next batch.
-7. **Shared tests and data are owned.** A spec or fixture that asserts another story's output (an end-to-end test that
-   walks the whole flow, a catalogue test that pins facts, a route smoke table) is listed in the cell of the one story
-   allowed to change it in that batch. Where two stories in a batch meet at a contract (one produces a request,
-   another accepts it), plan a contract test in an earlier batch and an integration story at the end of the batch.
+7. **Shared tests and data are owned.** A spec or fixture that asserts another story's output (an end-to-end test, a
+   catalogue test, a route smoke table) is listed in the cell of the one story allowed to change it in that batch.
+   Where two stories in a batch meet at a contract, plan a contract test in an earlier batch and an integration story
+   at the end of the batch.
 8. **Personas are walked once, at the PR.** The plan names the product's user personas and the screens each one
-   uses. The one walk of § 3 takes every persona through the built screens; no separate persona walk runs before
-   the approval. An epic with no screens says so in its plan and skips the walk.
+   uses. The one walk of § 3 takes every persona through the built screens. An epic with no screens says so.
 
-No plan review is a step of § 1: the collision check (rule 1) and the design attack where it applies ("The model
-follows the risk") run before the plan is shown.
+No plan review is a step of § 1: the collision check (rule 1) and the design attack ("The model follows the risk")
+run before the plan is shown.
 
 **The approval gate.** The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the
 page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once.
 The other asks follow in the order of "Approvals" below. The plan approval covers every batch in that plan, including
 each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
 Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same
-session unless it has grown long ("Sessions"); it never stops and waits idle for the owner. Once "Ready to implement?"
+session unless it has grown long ("Sessions"). Once "Ready to implement?"
 is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything
-more. Every other decision is its own researched, recommended ruling, recorded in `BATCHES.md` or `STATUS.md` and
-listed in the report.
+more. The one exception is the report's rows, which the owner answers before the PR opens where the `guard` layer is
+on. Every other decision is its own researched, recommended ruling, recorded in `BATCHES.md` or `STATUS.md` and listed
+in the report.
 
 - Stop and ask only for something urgent or critical:
   - a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);
@@ -122,6 +124,9 @@ listed in the report.
   - a failure that survives two fixes. Escalate the model, then try a different approach. Ask only if it still
     blocks the epic.
 - The retro's rows (§ 3) do not block the PR: they go in the report and the PR, for the owner to approve after.
+- Every question to the owner uses the question box with choices, the recommended one first, never a prompt that only
+  wants a yes. A question the owner has answered is never asked again in the same words: the ask guard refuses it.
+  After a `change` answer or a refusal, ask a new question that names what changed.
 
 ### Approvals
 
@@ -170,6 +175,15 @@ kit 1.8.1, which that sync writes into the lock; no date exempts an epic. An exe
 stories. The gate is on once that lock is on the default branch, or from `approvals.since` when a repo sets it. A
 bug-fix epic needs `Plan approved` only (`docs/workflow/bug-path.md`). When one of its stories has screens, it needs `UI
 approved` too.
+
+`approvals.mjs check` reads each record's words in the log of the session the record names (a record with no session,
+in the caller's session) and exits 1, never "approved", when the words were not checked. The epic folder is committed
+before the question. With screens, `UI approved` counts only when every story with screens links a mockup committed
+before the owner's answer, so a rebase or amend that rewrites the commit adding a mockup voids it; without the
+guard layer that order rests on the committer's dates. Epics the owner approved before kit 1.8.4 reached the default
+branch keep the old mockup rule: git's commit times and the session log decide, with no lock field or list. Ask each
+approval in its own question: until a repo runs 1.8.4, two asked in one question box are read as one owner message,
+and the second is refused.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.

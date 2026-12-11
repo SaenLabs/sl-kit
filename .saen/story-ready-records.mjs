@@ -39,13 +39,28 @@
 //     `... removed: DW-n`, `... added: DW-n`, `story-ready: Done When id twice: DW-n` (that id is then not compared).
 //     The story file missing at B: `story-ready: the story file is not on <base>: <path>`.
 //   - A store that cannot be read (a link, another user's file): `story-ready: check records cannot be read: <why>`.
+//   - TOKEN LINE (kit 1.8.4). The token hook is set up when `.saen/agent-runs.mjs` is in the top folder and hooks.mjs
+//     missingHooks lists no SubagentStop entry of agent-runs.mjs. Then the story needs a line of its epic's token log,
+//     docs/epics/<folder>/_evidence/agent-runs.jsonl (in the top folder, and in the epic's worktree or the main one:
+//     session-roles.mjs epicTree, where the hook of the lead's session writes), read as release-report.mjs reads it (a
+//     regular file of at most 5 MiB in a real `_evidence` folder, never a link; a line over 64 KiB or of another
+//     shape is skipped), with `story` its id and `stage` `build`: a hook line (it holds agentId), or a hand-written
+//     line (date, story, stage, model, tokens, minutes, kind, note) whose note is not empty, which READY names:
+//     `story-ready: the token line of <id> is hand-written, with a note (<log> line <n>)`. None: `story-ready: no token
+//     line: <id> has no build line in <log>; the token hook wrote none (see its stderr line), add it by hand with a
+//     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
+//     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding.
 // Every printed value has its control characters and direction marks escaped.
 //
 // Exports: SYSTEM, readySettings, readyFindings, requirementTexts.
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readDefaultChecks } from './opt-in.mjs'
+
+/** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
+const HOOKS = await import('./hooks.mjs').catch(() => null)
+const ROLES = await import('./session-roles.mjs').catch(() => null)
 
 const NAME = 'story-ready'
 const MAX_STORY = 1024 * 1024
@@ -70,6 +85,15 @@ const MAX_NETWORK = 5
 // eslint-disable-next-line no-control-regex
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 const HAS_HIDDEN = new RegExp(HIDDEN.source)
+// the token log, as release-report.mjs reads it
+const TOKEN_LOG = ['_evidence', 'agent-runs.jsonl']
+const MAX_LOG = 5 * 1024 * 1024
+const MAX_LOG_LINE = 64 * 1024
+const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
+const HOOK_KEYS = ['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens',
+  'cacheRead', 'cacheWrite', 'minutes', 'start', 'end', 'after']
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after']
+const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
 
 /** check-records.mjs's system (git, state folder, repo id) and the record reader. Tests pass their own. */
 export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM, readRecords: (filter, system) => read(filter, system) })
@@ -260,6 +284,100 @@ function recordFindings(context, records, system) {
   return lines
 }
 
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0
+const isTime = (value) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
+const isMinutes = (value) => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+
+/** The bytes of a regular file of at most `max` bytes, never through a link; null when it cannot be read. */
+function readRegular(path, max) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch {
+    return null
+  }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > max) return null
+    const bytes = Buffer.alloc(stat.size)
+    let done = 0
+    while (done < bytes.length) {
+      const got = readSync(fd, bytes, done, bytes.length - done, null)
+      if (got === 0) break
+      done += got
+    }
+    return bytes.subarray(0, done)
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** 'hook' or 'hand' when a token log line is a build line of story `id` (TOKEN LINE above), else null. */
+function buildLine(piece, id) {
+  if (piece.length > MAX_LOG_LINE) return null
+  let v
+  try {
+    v = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(piece))
+  } catch {
+    return null
+  }
+  if (v === null || typeof v !== 'object' || Array.isArray(v) || v.story !== id || v.stage !== 'build') return null
+  const keys = Object.keys(v)
+  if (Object.hasOwn(v, 'agentId')) {
+    const needed = HOOK_KEYS.filter((key) => !HOOK_OPTIONAL.includes(key))
+    if (!needed.every((key) => Object.hasOwn(v, key)) || !keys.every((key) => HOOK_KEYS.includes(key))) return null
+    if (typeof v.agentId !== 'string' || typeof v.agentType !== 'string' || !isTime(v.time)) return null
+    if (!['start', 'end', 'after'].every((key) => v[key] === undefined || isTime(v[key]))) return null
+    const counts = ['inTokens', 'outTokens', 'cacheRead', 'cacheWrite'].every((key) => isCount(v[key]))
+    return counts && typeof v.model === 'string' && MODEL.test(v.model) && isMinutes(v.minutes) ? 'hook' : null
+  }
+  if (keys.length !== LOG_KEYS.length || !LOG_KEYS.every((key) => Object.hasOwn(v, key))) return null
+  const shaped = /^\d{4}-\d{2}-\d{2}$/.test(v.date) && !Number.isNaN(Date.parse(`${v.date}T00:00:00Z`)) &&
+    typeof v.model === 'string' && MODEL.test(v.model) && (v.tokens === null || isCount(v.tokens)) &&
+    isMinutes(v.minutes) && ['agent', 'loop', 'run'].includes(v.kind)
+  return shaped && typeof v.note === 'string' && v.note.trim() !== '' ? 'hand' : null
+}
+
+/** The TOKEN LINE rule for story `id` of epic folder `folder`: { lines, notes }. */
+function tokenFindings(top, folder, id, system) {
+  const notChecked = (why) => ({ lines: [], notes: [`${NAME}: token line not checked: ${why} (node .saen/hooks.mjs check)`] })
+  if (HOOKS === null) return notChecked('hooks.mjs cannot be loaded')
+  const hook = lstatSync(join(top, '.saen', 'agent-runs.mjs'), { throwIfNoEntry: false })
+  if (hook?.isFile() !== true) return notChecked('the token hook is not set up')
+  let got
+  try {
+    got = HOOKS.missingHooks(top, { ...HOOKS.SYSTEM, ...(system.hooks ?? {}) })
+  } catch (error) {
+    got = { why: why(error) }
+  }
+  if (got.why !== undefined) return notChecked(`hooks.mjs cannot read the settings: ${show(got.why)}`)
+  if (got.missing.some((one) => one.event === 'SubagentStop' && one.script === 'agent-runs.mjs')) {
+    return notChecked('the token hook is not set up')
+  }
+  const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
+  const trees = [top]
+  const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)
+  if (typeof other === 'string' && attemptReal(other) !== null && !trees.includes(attemptReal(other))) trees.push(attemptReal(other))
+  let hand = null
+  for (const tree of folder === null ? [] : trees) {
+    const evidence = lstatSync(join(tree, 'docs', 'epics', folder, TOKEN_LOG[0]), { throwIfNoEntry: false })
+    const bytes = evidence?.isDirectory() === true ? readRegular(join(tree, 'docs', 'epics', folder, ...TOKEN_LOG), MAX_LOG) : null
+    let start = 0
+    for (let n = 1; bytes !== null && start < bytes.length; n++) {
+      const end = bytes.indexOf(0x0a, start) === -1 ? bytes.length : bytes.indexOf(0x0a, start)
+      const kind = buildLine(bytes.subarray(start, end), id)
+      start = end + 1
+      if (kind === 'hook') return { lines: [], notes: [] }
+      if (kind === 'hand' && hand === null) hand = n
+    }
+  }
+  if (hand !== null) return { lines: [], notes: [`${NAME}: the token line of ${id} is hand-written, with a note (${log} line ${hand})`] }
+  const add = 'the token hook wrote none (see its stderr line), add it by hand with a note'
+  return { lines: [`${NAME}: no token line: ${id} has no build line in ${log}; ${add}`], notes: [] }
+}
+
 /**
  * The READY findings of kit 1.8.2 (THE RULES above), for a story file at `storyPath` in the repo at `top` (a real
  * path), --base `base` (null when not given): { lines, notes, text } (text: the story's committed text at T, or null
@@ -319,5 +437,6 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   const before = textAt(git, from, path)
   if (before === null) lines.push(`${NAME}: the story file is not on ${show(base)}: ${show(path)}`)
   else lines.push(...textFindings(before, text))
-  return { lines, notes, text }
+  const tokens = tokenFindings(top, folder, id, system)
+  return { lines: [...lines, ...tokens.lines], notes: [...notes, ...tokens.notes], text }
 }

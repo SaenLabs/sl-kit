@@ -14,7 +14,7 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -689,7 +689,8 @@ describe('story 106.14, DW-4: a Changed test item quotes the lines a test change
 describe('story 106.14, DW-5: ## Files is read from the base commit', () => {
   const files = ['- Modify: `src/a.mjs`']
 
-  it('a branch that adds a path to its own story file, and its own story file to the list, gets outside for both', () => {
+  // 110.4 DW-5: the story's own file changed in place is now a companion; what its edit adds stays outside
+  it('a branch that adds a path to its own story file gets outside for that path; the story file is a companion', () => {
     const lab = lab14(files, { 'src/a.mjs': 'a\n' }).change({
       [STORY_AT]: storyText([`- Modify: \`src/a.mjs\`, \`src/b.mjs\`, \`${STORY_AT}\``]),
       'src/a.mjs': 'a2\n',
@@ -697,7 +698,7 @@ describe('story 106.14, DW-5: ## Files is read from the base commit', () => {
     })
     const r = lab.run()
     expect(r.status).toBe(1)
-    expect(r.lines).toEqual(['listed: src/a.mjs', `outside: ${STORY_AT}`, 'outside: src/b.mjs'])
+    expect(r.lines).toEqual(['listed: src/a.mjs', `companion: ${STORY_AT} (the story's own file)`, 'outside: src/b.mjs'])
     expect(r.stderr).toBe('')
   })
 
@@ -711,7 +712,7 @@ describe('story 106.14, DW-5: ## Files is read from the base commit', () => {
     })
     const r = sync.run()
     expect(r.status).toBe(1)
-    expect(r.lines).toEqual(['companion: .saen/process-kit.lock.json (a generated lock file)', 'outside: .saen/a.mjs', `outside: ${STORY_AT}`, 'outside: tests/f.test.mjs'])
+    expect(r.lines).toEqual(['companion: .saen/process-kit.lock.json (a generated lock file)', `companion: ${STORY_AT} (the story's own file)`, 'outside: .saen/a.mjs', 'outside: tests/f.test.mjs'])
     expect(r.stderr).toBe('')
   })
 
@@ -790,5 +791,101 @@ describe('story 106.14, DW-7: paths in a bracket or after a comma count as liste
       Object.fromEntries(['src/a.mjs', 'src/n.mjs', 'src/m.mjs', 'src/x.mjs', 'src/y.mjs'].map((p) => [p, 'x\n'])),
     )
     expect(lab.run().lines).toEqual(['listed: src/a.mjs', 'outside: src/m.mjs', 'outside: src/n.mjs', 'outside: src/x.mjs', 'outside: src/y.mjs'])
+  })
+})
+
+// ── story 110.4: the story's own file and the epic's evidence ────────────────
+
+describe('story 110.4, DW-5: the story\'s own file and the epic\'s evidence are companions', () => {
+  const EPIC = 'docs/epics/12-twelve'
+  const MINE = `${EPIC}/stories/STORY-12.1-mine.md`
+  const files = ['- Modify: `src/a.mjs`']
+  const base = {
+    'src/a.mjs': 'a\n',
+    [`${EPIC}/stories/STORY-12.2-other.md`]: 'other\n',
+    [`${EPIC}/BRIEF.md`]: 'brief\n',
+    [`${EPIC}/BATCHES.md`]: 'batches\n',
+    [`${EPIC}/README.md`]: 'readme\n',
+    [`${EPIC}/_evidence/old.md`]: 'old\n',
+    'docs/epics/13-other/_evidence/x.md': 'x\n',
+  }
+  const lab = () => new Lab({ files, base, storyAt: MINE })
+
+  it('the story file of --story and files under the epic\'s _evidence/: companions, exit 0', () => {
+    const one = lab().change({ 'src/a.mjs': 'a2\n', [MINE]: storyText([...files, '- [x] DW-1 ticked']), [`${EPIC}/_evidence/old.md`]: 'old 2\n', [`${EPIC}/_evidence/stories/12.1-evidence.md`]: 'new\n' })
+    const r = one.run()
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.lines).toEqual([
+      'listed: src/a.mjs',
+      `companion: ${EPIC}/_evidence/old.md (the epic's evidence)`,
+      `companion: ${EPIC}/_evidence/stories/12.1-evidence.md (the epic's evidence)`,
+      `companion: ${MINE} (the story's own file)`,
+    ])
+    expect(r.stdout).toMatch(/result: nothing outside \(1 listed, 3 companion\)/)
+  })
+
+  it('the story given as an absolute path, through a link, or from another folder: the same file is recognised', () => {
+    const one = lab().change({ 'src/a.mjs': 'a2\n', [MINE]: 'ticked\n' })
+    const link = join(one.dir, 'story-link.md')
+    symlinkSync(one.story, link)
+    for (const [args, cwd] of [[['--story', one.story, '--base', 'main'], one.repo], [['--story', link, '--base', 'main'], one.repo], [['--story', 'stories/STORY-12.1-mine.md', '--base', 'main'], join(one.repo, EPIC)]]) {
+      const r = one.run(args, cwd)
+      expect(r.status, `${args[1]}: ${r.stdout}${r.stderr}`).toBe(0)
+      expect(r.lines).toEqual(['listed: src/a.mjs', `companion: ${MINE} (the story's own file)`])
+    }
+  })
+
+  it('another story\'s file, the epic\'s BRIEF.md, BATCHES.md and README.md, and another epic\'s evidence: outside, exit 1', () => {
+    const changes = {
+      [`${EPIC}/stories/STORY-12.2-other.md`]: 'other 2\n',
+      [`${EPIC}/BRIEF.md`]: 'brief 2\n',
+      [`${EPIC}/BATCHES.md`]: 'batches 2\n',
+      [`${EPIC}/README.md`]: 'readme 2\n',
+      'docs/epics/13-other/_evidence/x.md': 'x 2\n',
+      [`${EPIC}/evidence-not/y.md`]: 'y\n',
+      [`${EPIC}/stories/_evidence/z.md`]: 'z\n',
+    }
+    for (const [path, text] of Object.entries(changes)) {
+      const r = lab().change({ [path]: text }).run()
+      expect(r.status, path).toBe(1)
+      expect(r.lines, path).toEqual([`outside: ${path}`])
+    }
+  })
+
+  it('a story file outside a stories/ folder has no evidence companion; a path with .. never matches', () => {
+    const one = new Lab({ files, base: { 'src/a.mjs': 'a\n' }, storyAt: 'docs/STORY-9.1.md' }).change({ 'docs/_evidence/e.md': 'e\n', [STORY_AT]: 'ticked\n' })
+    const r = one.run()
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual([`companion: ${STORY_AT} (the story's own file)`, 'outside: docs/_evidence/e.md'])
+    const dots = lab().change({ 'src/a.mjs': 'a2\n', [MINE]: 'ticked\n', 'docs/epics/_evidence/e.md': 'e\n' })
+    const viaDots = dots.run(['--story', `${dots.repo}/${EPIC}/stories/../stories/STORY-12.1-mine.md`, '--base', 'main'])
+    expect(viaDots.status).toBe(1)
+    expect(viaDots.lines).toEqual(['listed: src/a.mjs', `companion: ${MINE} (the story's own file)`, 'outside: docs/epics/_evidence/e.md'])
+  })
+})
+
+describe('story 110.4, DW-6: a story file moved or deleted by the story\'s branch is outside', () => {
+  const MINE = 'docs/epics/12-twelve/stories/STORY-12.1-mine.md'
+  const files = ['- Modify: `src/a.mjs`']
+  const lab = () => new Lab({ files, base: { 'src/a.mjs': 'a\n' }, storyAt: MINE })
+
+  it('deleted: outside, exit 1', () => {
+    const one = lab()
+    const text = readFileSync(one.story, 'utf8')
+    one.change({ 'src/a.mjs': 'a2\n', [MINE]: null })
+    mkdirSync(dirname(one.story), { recursive: true })
+    writeFileSync(one.story, text) // the file is back on disk, uncommitted: the branch still deleted it
+    const r = one.run()
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['listed: src/a.mjs', `outside: ${MINE}`])
+  })
+
+  it('moved: both paths are outside, whichever path --story names', () => {
+    const moved = 'docs/epics/12-twelve/stories/STORY-12.1-moved.md'
+    const one = lab().change({ 'src/a.mjs': 'a2\n', [moved]: { from: MINE } })
+    const lines = ['listed: src/a.mjs', `outside: ${MINE}`, `outside: ${moved}`]
+    expect(one.run(['--story', join(one.repo, moved), '--base', 'main'])).toMatchObject({ status: 1, lines })
+    writeFileSync(one.story, storyText(files)) // the old path back on disk, uncommitted
+    expect(one.run()).toMatchObject({ status: 1, lines })
   })
 })

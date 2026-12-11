@@ -901,10 +901,10 @@ describe('DW-11: the template', () => {
 describe('DW-12: the script conventions', () => {
   const source = () => readFileSync(SCRIPT, 'utf8')
 
-  it('imports only Node built-ins, ./opt-in.mjs and ./local-gate.mjs', () => {
+  it('imports only Node built-ins, ./opt-in.mjs, ./local-gate.mjs and ./usage-lines.mjs (110.5)', () => {
     const from = [...source().matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs)$/)
+    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs)$/)
     expect(source()).not.toMatch(/\bimport\(|\brequire\(/)
   })
 
@@ -929,7 +929,7 @@ describe('DW-12: the script conventions', () => {
 
   it('started as a folder: exit 2, nothing done', () => {
     const folder = temp('kit-release-report-folder-')
-    for (const name of ['release-report.mjs', 'opt-in.mjs', 'local-gate.mjs', 'run-ledger.mjs']) copyFileSync(name === 'release-report.mjs' ? SCRIPT : join(KIT_SAEN, name), join(folder, name))
+    for (const name of ['release-report.mjs', 'opt-in.mjs', 'local-gate.mjs', 'run-ledger.mjs', 'usage-lines.mjs']) copyFileSync(name === 'release-report.mjs' ? SCRIPT : join(KIT_SAEN, name), join(folder, name))
     writeFileSync(join(folder, 'package.json'), JSON.stringify({ type: 'module', main: 'release-report.mjs' }))
     const r = spawnSync(process.execPath, [folder, '--version', '1.5.0', '--epic', '101-alpha'], { cwd: folder, encoding: 'utf8', env: { PATH: GIT_BIN, ...BASE_ENV }, timeout: 30_000 })
     expect({ status: r.status, stderr: r.stderr.split('\n')[0] }).toEqual({ status: 2, stderr: NOT_ITS_FILE })
@@ -973,6 +973,7 @@ describe('108.3 DW-6: the report carries ## Usage by stage, from usage.mjs', () 
   const withUsage = () => {
     const lab = new Lab()
     copyFileSync(join(KIT_SAEN, 'usage.mjs'), join(lab.repo, '.saen', 'usage.mjs'))
+    copyFileSync(join(KIT_SAEN, 'usage-lines.mjs'), join(lab.repo, '.saen', 'usage-lines.mjs')) // its reader (110.5)
     return lab
   }
 
@@ -1024,5 +1025,45 @@ describe('108.3 DW-6: the report carries ## Usage by stage, from usage.mjs', () 
     expect(existsSync(marker)).toBe(false)
     lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'])
     expect(existsSync(marker)).toBe(true) // the report itself does run it
+  })
+})
+
+// ── 110.5: the main session's lines through the one reader ──────────────────
+
+describe('110.5: the main lines of one session are read by usage-lines.mjs; the other lines count as they are', () => {
+  const line = (over = {}) => ({
+    time: '2026-12-09T10:00:00.000Z', agentId: 's1', agentType: 'main', stage: null, model: 'opus', inTokens: 10, outTokens: 20,
+    cacheRead: 30, cacheWrite: 40, minutes: 5, start: '2026-12-09T09:55:00.000Z', end: '2026-12-09T10:00:00.000Z', ...over,
+  })
+  /** The `From the token log` rows of the report: [model, lines, tokens, cache read]. */
+  const mainRows = (report) => (report.split('#### From the token log (`agentType: main` lines)')[1] ?? '').split('\n## ')[0]
+    .split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Model ')).map((l) => l.slice(2, -2).split(' | '))
+
+  it('DW-4: a session logged again in full (1.8.3, resumed) is counted once, the later line\'s figures', () => {
+    const lab = new Lab()
+    lab.epic('101-alpha', [line(), line({ inTokens: 11, outTokens: 22, cacheRead: 33, cacheWrite: 44, minutes: 6 })])
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(mainRows(r.stdout)).toEqual([['opus', '1', '77', '33'], ['**all**', '1', '77', '33']])
+  })
+
+  it('a line with `after` adds to the session\'s line before it, per model; another session and epic stay apart', () => {
+    const lab = new Lab()
+    const after = '2026-12-09T10:00:00.000Z'
+    lab.epic('101-alpha', [line(), line({ after, inTokens: 1, outTokens: 2, cacheRead: 3, cacheWrite: 4 }), line({ after, model: 'sonnet', inTokens: 1, outTokens: 1, cacheRead: 1, cacheWrite: 1 }), line({ agentId: 's2' })])
+    lab.epic('102-beta', [line({ after })])
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--epic', '102-beta', '--print'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(mainRows(r.stdout)).toEqual([['opus', '3', String(70 + 7 + 70 + 70), String(33 + 30 + 30)], ['sonnet', '1', '3', '1'], ['**all**', '4', '220', '94']])
+    expect(section(r.stdout, 'What could not be read')).toContain('Nothing: every input was read.')
+  })
+
+  it('DW-7: two lines of one subagent id still count as two lines, as before', () => {
+    const lab = new Lab()
+    const agent = (over) => line({ agentType: 'general-purpose', agentId: 'a1', stage: 'build', story: '101.1', ...over })
+    lab.epic('101-alpha', [agent(), agent({ inTokens: 1, outTokens: 1, cacheWrite: 1 })])
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('Release total: **73** tokens reported on 2 lines')
   })
 })

@@ -30,7 +30,8 @@
  * WHICH REPO AND WHICH HANDOFF. The repo is the folder that holds this script's `.saen`: the command below runs it
  * from $CLAUDE_PROJECT_DIR, the project root where the session started, so a lead that has moved into a worktree
  * still gets the main checkout's handoff. The handoff is the one `docs/epics/SESSION-ACTIVE.md` names on its
- * `Handoff:` line (written by /sl-sync-it); with no such line, the newest `docs/epics/<epic>/HANDOFF.md`. A path
+ * `Handoff:` line (written by /sl-sync-it); with no such line, the newest `docs/epics/<epic>/HANDOFF.md` (since 1.8.4,
+ * with session-handoff.mjs, never: its chosen() gives the session's own epic's, or none and no hold). A path
  * must fit HANDOFF_PATTERN below by matchesPath from opt-in.mjs, have no `.` or `..` part, and be a plain file, not
  * a link; this script has no matcher of its own.
  *
@@ -266,8 +267,10 @@ function findHandoff(payload = null) {
     if (!handoffPath(named)) return { problem: `${POINTER} names a handoff that is not ${allowed}` }
     const info = plainFile(join(ROOT, named))
     if (info === null) return { problem: `the handoff ${printable(named)} is missing or not a plain file` }
-    return { rel: named, path: join(ROOT, named), mtimeMs: info.mtimeMs }
+    return SLOT?.chosen?.(ROOT, payload, named) ?? { rel: named, path: join(ROOT, named), mtimeMs: info.mtimeMs }
   }
+  const mine = SLOT?.chosen?.(ROOT, payload)
+  if (mine) return mine
   let folders = []
   try {
     folders = readdirSync(join(ROOT, 'docs', 'epics'), { withFileTypes: true }).slice(0, MAX_EPICS)
@@ -393,6 +396,7 @@ function reminder(payload) {
   if (count === 1) FIRST = PAIR?.promptLine(ROOT, payload) ?? null
   if (count === null || count % EVERY_TURNS !== 0) return { code: 0 }
   const handoff = findHandoff(payload)
+  if (handoff.none) return { code: 0 }
   if (handoff.gone) return { code: 0, out: handoff.gone }
   if (handoff.problem) {
     if (!hasEpics()) return { code: 0 }
@@ -713,7 +717,7 @@ function handoffStart(payload) {
   if (payload.source !== 'clear' && payload.source !== 'compact') return { code: 0 }
   const handoff = findHandoff(payload)
   if (handoff.problem) {
-    if (!hasEpics()) return { code: 0 }
+    if (handoff.none || !hasEpics()) return { code: 0 }
     return { code: 0, out: `session-guard: ${handoff.problem}. Read the epic's STATUS.md and BATCHES.md before anything else.` }
   }
   const read = readCapped(handoff.path, MAX_HANDOFF)

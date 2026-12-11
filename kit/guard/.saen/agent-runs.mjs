@@ -8,7 +8,7 @@
  * never starts a process, reads one transcript and appends one line to one log. It runs as the hook only when node
  * starts it from its file; importing it runs nothing (a test imports main and SYSTEM and passes its own system).
  *
- * IT NEVER FAILS THE AGENT. It exits 0 in every case and prints nothing on stdout: no stdin, bad JSON, no or an
+ * IT NEVER FAILS THE AGENT. The hook exits 0 in every case and prints nothing on stdout: no stdin, bad JSON, no or an
  * unreadable transcript, a transcript with no assistant line, a field missing or of the wrong type, a write that
  * fails, an error thrown anywhere. When it could not log, it says so in one line on stderr, `agent-runs: <why>;
  * nothing was logged`. It writes what it can read: a count it cannot read is 0, a model it cannot read is null.
@@ -66,6 +66,17 @@
  *   unset or empty. The timeout matters for SessionEnd: its default budget is 1.5 s, and a per-hook timeout raises it
  *   (to the highest one in the settings files, up to 60 s).
  *
+ * THE USAGE SO FAR (kit 1.8.4). `node .saen/agent-runs.mjs so-far --epic <folder> [--session <id>]` writes a main
+ * line of a running session to docs/epics/<folder>/_evidence/agent-runs.jsonl (a real folder). The session is
+ * --session, else CLAUDE_CODE_SESSION_ID; neither, or no session id: usage, exit 2. Its log is found by session-roles
+ * findSessionLog; another repo's, a link or none: exit 1, the reason, nothing written. A session's first main line has
+ * the keys above; a later one (so-far's or the session end's) also has `after`, the `end` of the line before (the
+ * mark of usage-lines.mjs, else the session's last line in the repo's token logs), and counts only messages whose
+ * first transcript line is later. so-far leaves out the last message when no user line follows it (still being
+ * written); its `end` is then just before it. Nothing new: no line, `nothing new since <end>`, exit 0. A transcript
+ * ending before that `end`: no line, the reason, exit 1. A session end on a branch that names no epic goes to the
+ * mark's epic. Without usage-lines.mjs beside it the hook writes as 1.8.3 did, and so-far exits 1.
+ *
  * WHAT IS CHECKED, AND WHAT IS NOT. Checked against the Claude Code hooks reference (code.claude.com/docs/en/hooks) on
  * 2026-12-08: SubagentStop input is the common fields plus stop_hook_active, agent_id, agent_type,
  * agent_transcript_path and last_assistant_message (agent_type may be empty for internal agents); SessionEnd input is
@@ -75,8 +86,7 @@
  * documented contract: the fields used (type, timestamp, cwd, gitBranch, message.id, message.model, message.usage)
  * can change with any release, and a change reads as zeros and null, never as a failure. The transcript is written
  * asynchronously, so a hook may miss its last lines. A SessionEnd run was not yet seen on this machine: it is untested
- * against a real session end until the batch 1 merge records one real line. A resumed session may be logged again
- * with its earlier turns. Nothing here knows what a token costs.
+ * against a real session end until the batch 1 merge records one real line. Nothing here knows what a token costs.
  */
 import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -96,6 +106,7 @@ const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
 const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
 const EPIC_BRANCH = /^(?:feature\/epic-(\d+)-|epic-(\d+)\/)/
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 // ── the system ──
 
@@ -127,7 +138,11 @@ export const SYSTEM = Object.freeze({
       process.stdin.on('end', () => end(over ? null : Buffer.concat(chunks).toString('utf8')))
     }),
   err: (text) => process.stderr.write(text),
+  out: (text) => process.stdout.write(text),
+  env: process.env,
   appendFile: (path, text) => appendFileSync(path, text, { mode: 0o600 }),
+  /** A kit script beside this one, imported, or null when it cannot be (a repo with the guard layer and no core). */
+  load: (name) => import(new URL(`./${name}`, import.meta.url).href).catch(() => null),
 })
 
 // ── small helpers ──
@@ -161,8 +176,10 @@ function say(system, why) {
 
 const zeros = () => [0, 0, 0, 0]
 
-function newFacts() {
-  return { byId: new Map(), loose: zeros(), model: null, branch: null, cwd: null, first: null, last: null, brief: null }
+/** `after`: only messages whose first line is later count (ms, or null for all). `open`: the last message tracked. */
+function newFacts(after = null) {
+  const none = { model: null, branch: null, cwd: null, first: null, last: null, brief: null, open: null, cut: null }
+  return { ...none, byId: new Map(), loose: zeros(), counted: 0, after, userAfter: false }
 }
 
 /** The text of a message's content: the text, or the text parts joined by a newline. */
@@ -176,10 +193,12 @@ function textOf(content) {
 function take(facts, value) {
   if (!isObject(value)) return
   const time = typeof value.timestamp === 'string' ? Date.parse(value.timestamp) : Number.NaN
+  const fresh = facts.after === null || time > facts.after // a line with no time is not after anything
   if (Number.isFinite(time)) {
-    if (facts.first === null) facts.first = time
+    if (facts.first === null && fresh) facts.first = time
     facts.last = time
   }
+  if (value.type === 'user') facts.userAfter = true
   if (typeof value.gitBranch === 'string' && value.gitBranch !== '') facts.branch = value.gitBranch
   if (typeof value.cwd === 'string' && value.cwd !== '') facts.cwd = value.cwd
   const message = isObject(value.message) ? value.message : null
@@ -190,19 +209,33 @@ function take(facts, value) {
   const tokens = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count)
   if (typeof message.id === 'string' && message.id !== '') {
     const seen = facts.byId.get(message.id) // the largest figure of each kind among the lines of one message
-    facts.byId.set(message.id, seen === undefined ? tokens : tokens.map((n, i) => Math.max(n, seen[i])))
+    if (seen === undefined) facts.byId.set(message.id, { tokens, first: time, skip: !fresh })
+    else seen.tokens = tokens.map((n, i) => Math.max(n, seen.tokens[i]))
+    if (seen === undefined && fresh) facts.counted += 1
+    if (facts.open !== message.id) [facts.open, facts.userAfter] = [message.id, false]
+  } else if (fresh) {
+    tokens.forEach((n, i) => (facts.loose[i] += n))
+    facts.counted += 1
   }
-  else tokens.forEach((n, i) => (facts.loose[i] += n))
+}
+
+/** Leaves out the last message when no user line follows it: it is still being written, and the next line has it. */
+function leaveOpen(facts) {
+  const message = facts.open === null || facts.userAfter ? undefined : facts.byId.get(facts.open)
+  if (message === undefined || message.skip) return
+  message.skip = true
+  facts.counted -= 1
+  if (Number.isFinite(message.first)) facts.cut = message.first
 }
 
 /** The facts of the transcript at `path` (a plain file), or null when it cannot be read; `cut` when it was too long. */
-function readTranscript(path, limits) {
+function readTranscript(path, limits, after = null, open = false) {
   let fd
   try {
     const info = lstatSync(path)
     if (!info.isFile()) return null
     fd = openSync(path, 'r')
-    const facts = newFacts()
+    const facts = newFacts(after)
     const decoder = new StringDecoder('utf8')
     const buffer = Buffer.alloc(MIB)
     const total = Math.min(info.size, limits.transcript)
@@ -239,6 +272,7 @@ function readTranscript(path, limits) {
       }
     }
     if (info.size <= limits.transcript) feed(rest + decoder.end())
+    if (open) leaveOpen(facts)
     return { facts, cut: info.size > limits.transcript }
   } catch {
     return null
@@ -281,8 +315,11 @@ const isoOf = (time) => new Date(time).toISOString()
 function lineOf(facts, who, now) {
   const story = storyOf(facts.branch, facts.cwd)
   const sums = zeros()
-  for (const tokens of [facts.loose, ...facts.byId.values()]) tokens.forEach((n, i) => (sums[i] += n))
-  const minutes = facts.first === null ? 0 : Math.max(0, Math.round((facts.last - facts.first) / 6000) / 10)
+  const counted = [...facts.byId.values()].filter((message) => !message.skip).map((message) => message.tokens)
+  for (const tokens of [facts.loose, ...counted]) tokens.forEach((n, i) => (sums[i] += n))
+  const last = facts.cut === null ? facts.last : facts.cut - 1 // just before a message still being written
+  const first = facts.first === null ? null : Math.min(facts.first, last)
+  const minutes = first === null ? 0 : Math.max(0, Math.round((last - first) / 6000) / 10)
   return {
     time: new Date(now).toISOString(),
     agentId: who.agentId,
@@ -296,7 +333,8 @@ function lineOf(facts, who, now) {
     cacheRead: sums[2],
     cacheWrite: sums[3],
     minutes,
-    ...(facts.first === null ? {} : { start: isoOf(facts.first), end: isoOf(facts.last) }),
+    ...(first === null ? {} : { start: isoOf(first), end: isoOf(last) }),
+    ...(who.after ? { after: who.after } : {}),
     epic: epicOf(story, facts.branch), // taken out before the line is written
   }
 }
@@ -315,21 +353,80 @@ function logFor(root, epic) {
   } catch {
     return own
   }
-  if (names.length !== 1) return own
-  const evidence = join(epics, names[0], '_evidence')
+  return names.length === 1 ? evidenceLog(root, names[0]) ?? own : own
+}
+
+/** docs/epics/<name>/_evidence/agent-runs.jsonl, `_evidence` made when absent; null when a part is not a real folder. */
+function evidenceLog(root, name) {
+  if (![['docs'], ['docs', 'epics'], ['docs', 'epics', name]].every((parts) => kindOf(join(root, ...parts)) === 'folder')) return null
+  const evidence = join(root, 'docs', 'epics', name, '_evidence')
   const kind = kindOf(evidence)
   if (kind === 'absent') {
     try {
       mkdirSync(evidence, { mode: 0o755 })
       chmodSync(evidence, 0o755)
     } catch {
-      return own
+      return null
     }
-  } else if (kind !== 'folder') return own
+  } else if (kind !== 'folder') return null
   return join(evidence, 'agent-runs.jsonl')
 }
 
+/** The epic folder of a log path that evidenceLog gave, else null. */
+const folderOfLog = (root, file) => (file.startsWith(join(root, 'docs', 'epics')) ? file.split(/[\\/]/).at(-3) : null)
+
+/**
+ * The main line of `session` from the transcript at `path`, after the mark (THE USAGE SO FAR), appended to the epic
+ * `folder`'s log, else where WHERE THE LINE GOES says. { file, after, cut } when written, { none } when nothing is new,
+ * { why } when nothing was written.
+ */
+function sessionLine(system, lines, session, path, folder, open) {
+  const common = lines.commonDir(system.root)
+  return lines.withLock(common, session, () => {
+    const mark = lines.readMark(common, session) ?? lines.lastLine(system.root, session)
+    const after = mark?.end ?? null
+    const read = readTranscript(path, system.limits, after === null ? null : Date.parse(after), open)
+    if (read === null) return { why: 'the transcript cannot be read' }
+    if (after !== null && (read.facts.last === null || read.facts.last < Date.parse(after))) {
+      return { why: `the transcript ends before the last line's end (${after}): it shrank, or the mark is wrong` }
+    }
+    if (after !== null && read.facts.counted === 0) return { none: after }
+    const { epic, ...line } = lineOf(read.facts, { agentId: session, agentType: 'main', main: true, after }, system.now())
+    const file = folder !== null ? evidenceLog(system.root, folder)
+      : epic === null && mark?.epic ? evidenceLog(system.root, mark.epic) ?? logFor(system.root, null) : logFor(system.root, epic)
+    if (file === null) return { why: `docs/epics/${folder} is not a real folder` }
+    const kind = kindOf(file)
+    if (kind !== 'absent' && kind !== 'file') return { why: 'the log is not a plain file' }
+    system.appendFile(file, `${JSON.stringify(line)}\n`)
+    if (line.end !== undefined) lines.writeMark(common, session, line.end, folderOfLog(system.root, file) ?? mark?.epic ?? null)
+    return { file, after, cut: read.cut }
+  }, { sleep: system.sleep, now: system.now })
+}
+
 // ── the hook ──
+
+function sayCut(system) {
+  const size = system.limits.transcript
+  say(system, `the transcript is over ${size % MIB === 0 ? `${size / MIB} MiB` : `${size} bytes`}; only the first part was read`)
+}
+
+/** The so-far command (THE USAGE SO FAR); returns the exit code. */
+async function soFar(args, system) {
+  const refuse = (why) => (system.err(`agent-runs: ${printable(why)}; nothing was written\n`), 1)
+  const [lines, roles] = [await system.load('usage-lines.mjs'), await system.load('session-roles.mjs')]
+  if (lines === null || roles === null) return refuse('usage-lines.mjs or session-roles.mjs is not beside this script')
+  const { folder, session, problem } = lines.soFarArgs(args, system.env, roles.ID)
+  if (problem !== undefined) return (system.err(`agent-runs: ${problem}\n${lines.SO_FAR}\n`), 2)
+  const found = roles.findSessionLog(session, system.root, system.roles)
+  if (found.why !== undefined) return refuse(`the session's log: ${found.why}`)
+  const done = sessionLine(system, lines, session, found.path, folder, true)
+  if (done.cut) sayCut(system)
+  if (done.why !== undefined) return refuse(done.why)
+  if (done.none !== undefined) return (system.out(`agent-runs: nothing new since ${done.none}; no line was written\n`), 0)
+  const after = done.after === null ? 'the session\'s first line' : `after ${done.after}`
+  system.out(`agent-runs: wrote the usage so far (${after}) to docs/epics/${folder}/_evidence/agent-runs.jsonl\n`)
+  return 0
+}
 
 /** Reads the hook JSON, the transcript, and appends the line. Throws on anything unexpected; main catches it. */
 async function log(system) {
@@ -345,12 +442,17 @@ async function log(system) {
   if (!sub && payload.hook_event_name !== 'SessionEnd') return undefined
   const path = sub ? payload.agent_transcript_path : payload.transcript_path
   if (typeof path !== 'string' || path === '') return say(system, 'the transcript path is missing; nothing was logged')
+  const lines = sub || typeof payload.session_id !== 'string' || !SAFE_ID.test(payload.session_id) ? null : await system.load('usage-lines.mjs')
+  if (lines !== null) {
+    const done = sessionLine(system, lines, payload.session_id, path, null, false)
+    if (done.cut) sayCut(system)
+    if (done.none !== undefined) say(system, `nothing new since ${done.none}; nothing was logged`)
+    if (done.why !== undefined) say(system, `${done.why}; nothing was logged`)
+    return undefined
+  }
   const read = readTranscript(path, system.limits)
   if (read === null) return say(system, 'the transcript cannot be read; nothing was logged')
-  if (read.cut) {
-    const size = system.limits.transcript
-    say(system, `the transcript is over ${size % MIB === 0 ? `${size / MIB} MiB` : `${size} bytes`}; only the first part was read`)
-  }
+  if (read.cut) sayCut(system)
   const who = sub
     ? { agentId: text(payload.agent_id, 'unknown'), agentType: text(payload.agent_type, 'unknown'), main: false }
     : { agentId: text(payload.session_id, 'unknown'), agentType: 'main', main: true }
@@ -362,8 +464,16 @@ async function log(system) {
   return undefined
 }
 
-/** The hook. Always returns 0; a test passes its own system. */
+/** The hook (always 0), or the so-far command; a test passes its own system. */
 export async function main(args, system = SYSTEM) {
+  if (args[0] === 'so-far') {
+    try {
+      return await soFar(args.slice(1), system)
+    } catch (error) {
+      say(system, `${error?.code ?? error?.message ?? 'an error'}; nothing was written`)
+      return 1
+    }
+  }
   try {
     await log(system)
   } catch (error) {
@@ -385,6 +495,5 @@ function startedHere() {
 if (startedHere()) {
   process.stderr.on('error', () => {})
   process.on('uncaughtException', () => process.exit(0))
-  await main(process.argv.slice(2))
-  process.exitCode = 0
+  process.exitCode = await main(process.argv.slice(2))
 }

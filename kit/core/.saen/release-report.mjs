@@ -44,7 +44,9 @@
 //       read as {date: the date of time, story: story or -, stage: stage when a known stage, else other, model,
 //       tokens: inTokens + outTokens + cacheWrite, minutes,
 //       kind: agent, note: null}. cacheRead is never in a token total: it has its own table. A line with agentType
-//       `main` is the main session's: it counts in the main-session part, never in a stage.
+//       `main` is the main session's: it counts in the main-session part, never in a stage. The main lines of one
+//       session are read by usage-lines.mjs's reader (kit 1.8.4): one with no `after` (an ISO time) replaces the
+//       earlier ones, one with `after` adds to them. Every other line counts as it is.
 //     A line of any other shape, or longer than 64 KiB, is skipped and named by epic and line number; a blank line
 //     is passed over. `tokens: null` is "not reported" and never counted as 0. `note` is never printed. Every line's
 //     tokens count, whatever its kind;
@@ -168,6 +170,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
+import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'release-report'
@@ -192,9 +195,9 @@ const KINDS = ['agent', 'loop', 'run']
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 const HOOK_KEYS = [
   'time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead',
-  'cacheWrite', 'minutes', 'start', 'end',
+  'cacheWrite', 'minutes', 'start', 'end', 'after',
 ]
-const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end']
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after']
 const HOOK_NEEDED = HOOK_KEYS.filter((key) => !HOOK_OPTIONAL.includes(key))
 const FIGURES = { in: 'inTokens', out: 'outTokens', cacheRead: 'cacheRead', cacheWrite: 'cacheWrite' }
 const HOOK_EVENTS = ['SubagentStop', 'SessionEnd']
@@ -544,7 +547,7 @@ function logEntry(bytes) {
 function hookEntry(value) {
   const keys = Object.keys(value)
   if (!HOOK_NEEDED.every((key) => Object.hasOwn(value, key)) || !keys.every((key) => HOOK_KEYS.includes(key))) {
-    return `a hook line holds exactly the keys ${HOOK_NEEDED.join(', ')}, and story, branch, start and end or not`
+    return `a hook line holds exactly the keys ${HOOK_NEEDED.join(', ')}, and story, branch, start, end and after or not`
   }
   if (typeof value.agentId !== 'string' || typeof value.agentType !== 'string') return 'agentId or agentType is not text'
   const date = typeof value.time === 'string' ? value.time.slice(0, 10) : ''
@@ -555,6 +558,7 @@ function hookEntry(value) {
     const bad = value[key] !== undefined && (typeof value[key] !== 'string' || Number.isNaN(Date.parse(value[key])))
     if (bad) return `${key} is not an ISO time`
   }
+  if (afterProblem(value) !== null) return afterProblem(value)
   if (typeof value.model !== 'string' || !MODEL.test(value.model)) return 'model is not 1 to 64 of a-z 0-9 . -'
   const figures = {}
   for (const [type, key] of Object.entries(FIGURES)) {
@@ -566,7 +570,14 @@ function hookEntry(value) {
   if (!Number.isSafeInteger(tokens)) return 'the tokens are too large'
   const stage = STAGES.includes(value.stage) ? value.stage : 'other'
   const entry = { stage, model: value.model, tokens, minutes: value.minutes, kind: 'agent', date, story: value.story ?? '-' }
-  return { ...entry, hook: true, main: value.agentType === 'main', noteSet: false, cacheRead: figures.cacheRead, figures }
+  const main = value.agentType === 'main'
+  return { ...entry, hook: true, main, noteSet: false, cacheRead: figures.cacheRead, figures, agentId: value.agentId, after: value.after }
+}
+
+/** Two main lines of one session and model, the later `b` adding to `a` (usage-lines.mjs). */
+function addMain(a, b) {
+  const figures = Object.fromEntries(Object.keys(FIGURES).map((type) => [type, a.figures[type] + b.figures[type]]))
+  return { ...b, tokens: a.tokens + b.tokens, cacheRead: a.cacheRead + b.cacheRead, minutes: plus(a.minutes, b.minutes), figures }
 }
 
 /** Every epic's log lines: [{ epic, line, ...entry }]. Each line or file that cannot be read is named in `unread`. */
@@ -601,7 +612,7 @@ function readLogs(top, epics, unread) {
       else entries.push({ epic, line, ...entry })
     }
   }
-  return entries
+  return mergeRuns(entries.map((entry, i) => ({ ...entry, run: entry.main ? `${entry.epic}\0${entry.agentId}` : i })), addMain)
 }
 
 /** Adds an entry's figures to a group of a map. */

@@ -1,25 +1,27 @@
 #!/usr/bin/env node
 // rerun.mjs: after a red full run, re-runs the checks that failed plus the checks the fix touches, so a fix that
-// breaks something else is caught without running the full chain again. The full chain still runs once, on the
-// final commit.
+// breaks something else is caught without running the full chain again. Each re-run that reaches a verdict writes a
+// re-run record (rerun-records.mjs); the PR rule takes a green full run plus a chain of them (check-chain.mjs).
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins. It starts git, and /bin/bash with the repo's own commands.failureList,
 // commands.checksForChange and commands.runChecks (never with any other text). No check name, failure line, folder
 // or commit ever reaches a shell: each value goes to a command only as an environment variable.
 //
-//   node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty]
+//   node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]
 //
 //   --run <folder>      the folder of the red run. It must exist and be a folder, not a symbolic link
 //   --since <commit>    the commit the red run was on (any name git knows for one commit, checked with isCommitName)
 //   --allow-empty       lets an empty failure list through (see FAILURE LIST)
+//   --epic <folder>     the epic of the record (docs/epics/<folder>); without it, the one the integration branch names;
+//                       with neither, no record is written and a line says why
 //
 // Exit codes: 0 the re-run passed, or there was nothing to re-run; 1 it failed, or it was refused (nothing ran);
 // 2 bad arguments, or the script was not started from its file but as a folder, through stdin or with -e; 3 the fix
 // touches a shared file, so nothing ran: run the full chain.
 //
-// WHEN. Fix the failures, commit the fix, then run the re-run. (commands.checksForChange compares $SAEN_BASE with
-// the work tree, so a change not yet committed is counted too.)
+// WHEN. Fix the failures, commit the fix, then run the re-run. Unfinished work (a tree not clean, a merge or the
+// like) is refused before any command; runChecks gets SAEN_REPORT_DIR and skips are checked (rerun-records.mjs).
 //
 // THE SETTINGS. The three commands are read from `.saen/process.json` on disk (the work tree's copy, not HEAD's).
 // All three are optional for the repo; this script refuses (exit 1), naming the key, when one is missing or blank,
@@ -46,7 +48,7 @@
 //      deleted afterwards. The exit code is the run's: 0 or 1. Any other exit code, or a signal, is printed and
 //      counts as 1. With no check at all to re-run, it runs nothing and exits 0.
 // Each command runs with /bin/bash -c in the repo's top folder, with no input, and with the caller's environment
-// without git's GIT_* variables and without SAEN_RUN_DIR, SAEN_BASE and SAEN_FILES: each command gets only its own.
+// without git's GIT_* variables and the SAEN_* values named here: each command gets only its own.
 //
 // FAILURE LIST. Only the check names are used; the failure lines are not read. Every line must hold a tab, and the
 // check name before it must not be blank, must be at most 1024 characters and must hold no control character (so
@@ -60,7 +62,7 @@
 //
 // WHAT THIS DOES NOT COVER. It trusts the repo's three commands: what they print is what runs, and a
 // commands.checksForChange that misses a check the fix touches lets that check go unrun. A re-run is never a pass
-// record: it writes none, and the local gate (local-gate.mjs) counts only commands.verifyPr on the final commit. It
+// record: the local gate (local-gate.mjs) counts only commands.verifyPr on the final commit. It
 // trusts the `git`, `node` and `/bin/bash` that PATH and the system give, and every process of this user (the run
 // folder can change between the check and the command). A re-run stopped by a signal (Ctrl-C) can leave its
 // private folder in the temp folder. It runs on Linux and macOS only: it needs /bin/bash and POSIX file modes.
@@ -74,12 +76,13 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, isCommitName, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
+import { EPIC, recorder } from './rerun-records.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'rerun'
 const SETTINGS_FILE = '.saen/process.json'
 const KEYS = ['failureList', 'checksForChange', 'runChecks']
-const PASSED_IN = ['SAEN_RUN_DIR', 'SAEN_BASE', 'SAEN_FILES']
+const PASSED_IN = ['SAEN_RUN_DIR', 'SAEN_BASE', 'SAEN_FILES', 'SAEN_REPORT_DIR']
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 // a control character, or one that changes how text is shown
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u // eslint-disable-line no-control-regex
@@ -87,7 +90,7 @@ const MAX_NAME = 1024
 const MAX_OUTPUT = 16 * 1024 * 1024
 const MAX_SETTINGS = 1024 * 1024
 const GIT_TIMEOUT_MS = 60_000
-const USAGE = 'usage: node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty]'
+const USAGE = 'usage: node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]'
 
 class Refusal extends Error {}
 const refuse = (why) => {
@@ -112,7 +115,7 @@ function parse(args) {
     if (arg === '--allow-empty') {
       if (found.allowEmpty) bad()
       found.allowEmpty = true
-    } else if (arg === '--run' || arg === '--since') {
+    } else if (arg === '--run' || arg === '--since' || arg === '--epic') {
       const key = arg.slice(2)
       if (Object.hasOwn(found, key) || i + 1 >= args.length) bad()
       found[key] = args[(i += 1)]
@@ -121,8 +124,8 @@ function parse(args) {
     }
   }
   if (typeof found.run !== 'string' || found.run === '' || HIDDEN.test(found.run)) bad()
-  if (!isCommitName(found.since)) bad()
-  return { run: found.run, since: found.since, allowEmpty: found.allowEmpty === true }
+  if (!isCommitName(found.since) || (found.epic !== undefined && !EPIC.test(found.epic))) bad()
+  return { run: found.run, since: found.since, allowEmpty: found.allowEmpty === true, epic: found.epic }
 }
 
 // ── the repo and its settings ────────────────────────────────────────────────
@@ -275,7 +278,7 @@ export function parseChecks(bytes) {
 }
 
 /** Writes the list to a file in a new private folder, runs commands.runChecks with it, and deletes the folder. */
-function runList(top, command, names) {
+function runList(top, command, names, more) {
   const folder = mkdtempSync(join(tmpdir(), 'saen-rerun-'))
   try {
     chmodSync(folder, 0o700)
@@ -289,7 +292,7 @@ function runList(top, command, names) {
     }
     return spawnSync('/bin/bash', ['-c', command], {
       cwd: top,
-      env: commandEnv({ SAEN_FILES: file }),
+      env: commandEnv({ SAEN_FILES: file, ...more }),
       stdio: ['ignore', 'inherit', 'inherit'],
       shell: false,
     })
@@ -305,7 +308,10 @@ function rerun(cwd, asked, out, err) {
   const run = runFolder(cwd, asked.run)
   const base = commitOf(top, asked.since)
   const commands = readCommands(top)
-
+  const note = recorder({ top, epic: asked.epic, since: base, commands, out, err })
+  if (note.stuck) refuse(note.stuck)
+  const verdict = (name, code, touched = 0, signal = null) =>
+    note({ verdict: name, failed: failed.length, touched, exit: code, signal })
   const failed = [...new Set(parseFailureList(readCommand(top, { name: 'failureList', command: commands.failureList }, { SAEN_RUN_DIR: run })))]
   if (failed.length === 0 && !asked.allowEmpty) {
     refuse(
@@ -316,7 +322,7 @@ function rerun(cwd, asked, out, err) {
   const touched = parseChecks(readCommand(top, { name: 'checksForChange', command: commands.checksForChange }, { SAEN_BASE: base }))
   if (touched === 'FULL') {
     err(`${NAME}: commands.checksForChange says FULL: the fix touches a shared file, so run the full chain; no check was run\n`)
-    return 3
+    return verdict('full', 3)
   }
   const all = [...new Set([...failed, ...touched])].sort(byCodeUnit)
   const both = new Set(touched).size + failed.length - all.length
@@ -326,20 +332,20 @@ function rerun(cwd, asked, out, err) {
   )
   if (all.length === 0) {
     out(`${NAME}: nothing to re-run; no check was run\n`)
-    return 0
+    return verdict('empty', 0)
   }
   out(`${NAME}: running commands.runChecks\n`)
-  const ran = runList(top, commands.runChecks, all)
+  const ran = runList(top, commands.runChecks, all, note.env())
   if (ran.error) {
     err(`${NAME}: commands.runChecks could not be started with /bin/bash\n`)
-    return 1
+    return verdict('fail', 1, new Set(touched).size)
   }
   if (ran.status === 0) {
-    out(`${NAME}: the re-run passed (not a pass record: the full chain still runs on the final commit)\n`)
-    return 0
+    out(`${NAME}: commands.runChecks passed\n`)
+    return verdict('pass', 0, new Set(touched).size)
   }
   err(`${NAME}: commands.runChecks failed (${ending(ran)})${ran.status === 1 ? '' : '; counted as a failure'}\n`)
-  return 1
+  return verdict('fail', 1, new Set(touched).size, ran.signal)
 }
 
 /** Returns the exit code. */

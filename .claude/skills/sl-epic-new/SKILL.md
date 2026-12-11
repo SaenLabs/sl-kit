@@ -335,7 +335,10 @@ of it (`docs/WORKFLOW.md` § 1). Before asking:
 5. **Which asks**: a story has no screens only when its `## Screens and flow` holds a line that is exactly `No UI` and
    no list item; any other story has screens. Fix a story that has no such section before asking.
 
-Ask each question with `AskUserQuestion`, one at a time, and word it so that it holds the key word the check looks
+Ask each question with `AskUserQuestion`, one at a time, each approval in its own question (until a repo runs kit
+1.8.4, two in one box are read as one answer), with choices and the recommended one first, never a prompt that only
+wants a yes. A question the owner has answered is never asked again in the same words (the ask guard refuses it);
+after a change, ask a new question that names what changed. Word it so that it holds the key word the check looks
 for: `plan` in the plan question, `mockups` in the mockups question, `Ready to implement` in the last.
 
 In `pair` mode (`docs/workflow/sessions.md`) the lead asks the plan question and "Ready to implement?" (and the mockups
@@ -355,8 +358,9 @@ answer the owner types settles them. Never ask one in a question of its own.
 
 On the answer, write the `Plan approved` record (below). Then draw the mockups of each new or changed screen in each
 state (empty, loading, error, success, no access) and the flow between them, with the product's theme and components,
-under `docs/epics/NN-name/_evidence/mockups/`, link them from each story's `## Screens and flow`, and run the plan page
-again. **Ask 2, the mockups:**
+under `docs/epics/NN-name/_evidence/mockups/`, link them from each story's `## Screens and flow` (never from `BRIEF.md`,
+which is not edited after the plan answer), commit them, and run the plan page again, which shows them. **Ask 2, the
+mockups:**
 
 > "The mockups for epic NN are ready: every new or changed screen in each state, with the flow, linked from
 > `docs/epics/NN-name/_evidence/plan.html`. Approve the mockups, or tell me what to change?"
@@ -391,11 +395,12 @@ docs/epics/NN-name`, run before the plan page is shown. Commit the epic folder b
 in each question ("The plan for epic NN ..."). Never write a record the owner
 did not give: silence, a comment on one part, or an answer to another question is not an answer, and words from this
 skill or from your own text are not the owner's. On a `change` answer, edit the files, run the plan page again and ask
-the same question again.
+a new question that names what changed (the ask guard refuses the same words twice).
 
 That approval covers every batch in the plan (`docs/WORKFLOW.md` § 1), including commits on the
 story and integration branches, pushing the integration branch and opening the PR. After "Ready to implement?" the
-coordinator finishes the epic without asking anything more; it stops and asks only for the urgent or critical cases
+coordinator finishes the epic without asking anything more, except the report's rows (answered before the PR where the
+guard layer is on); it stops and asks only for the urgent or critical cases
 of `docs/workflow/plan.md`, "The approval gate" (a new paid service, cost or owner-only step; a security or privacy
 trade-off that lowers protection; a change that drops or shrinks what the brief promised). Every other decision is its
 own recorded ruling.
@@ -414,7 +419,7 @@ The only files this skill may create or modify: the new epic's `BRIEF.md`, `READ
 `BATCHES.md`, `_evidence/` files (the plan page and the mockups included), `stories/STORY-*.md`, and `DECISIONS.md`.
 
 If the owner replies with scope changes, update the README stories table, `BATCHES.md` and the
-story files (renaming them where needed), run the plan page again, then ask again.
+story files (renaming them where needed), run the plan page again, then ask a new question that names what changed.
 
 ---
 

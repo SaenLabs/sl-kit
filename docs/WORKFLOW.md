@@ -36,7 +36,7 @@ command. The local gate fills in neither, so it refuses a `commands.verifyCommit
 
 | Role | Who | Does | Never does |
 |------|-----|------|------------|
-| **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Tries the result. Says "merge". Runs logins and credential commands. | — |
+| **Owner** | Human | Gives at most three answers before the build, never one per story or step: the plan (brief, stories and batch plan together), the mockups when a story has screens, then "Ready to implement?"; with no screens, one answer for the plan and the last ask. Every question to the owner uses the question box with choices, the recommended one first, and is never asked twice (`docs/workflow/plan.md`). Tries the result. Says "merge". Runs logins and credential commands. | — |
 | **Coordinator** | The one main session, started inside the repo, on the model "The model follows the risk" gives it (see "Sessions" below); with `sessions.mode: pair` the lead, and the worker session does the building (`docs/workflow/sessions.md`) | Leads: research conclusions, the epic plan and batch plan, rulings and the report. Creates worktrees, starts the design attack, the workers and the PR's reviewers on the model each stage needs, runs the READY check before each merge, has each batch merged and checked, fixes integration breaks, pushes the integration branch, opens the PR. | Writes feature code in place of a worker; merges to `main`; handles tokens. |
 | **Worker** | A subagent with a fresh context, one per story, on the story's `Model:` | Implements exactly one story in its own worktree, writes and commits its tests, runs its own new or changed test files once (never the suite, never zero), records its build start and end times in the story evidence, commits on its story branch, reports back. | Touches files outside its story's `## Files`, other than the story file and companion files, which it reports; pushes; opens PRs; bypasses hooks. |
 | **Reviewer** | A subagent with a fresh context | Reviews a diff (correctness, security, scope) and reports findings. | Edits code. |
@@ -81,12 +81,12 @@ The model names in the kit are tiers. Use the closest model you have:
   in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the sync
   check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run the
   files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run of the
-  epic's new test files against the base commit (only the tests checked out), and one full run, from a clean build, on
-  the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or per batch); the
-  fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later
-  re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook
-  changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still guards
-  quality: `docs/workflow/finish-and-release.md`, "Final gate".
+  test files the epic added or changed against the base commit (only the tests checked out), and one full run, from a
+  clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
+  per batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
+  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
+  guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still
+  guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.

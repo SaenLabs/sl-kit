@@ -618,13 +618,16 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     return { ...made, story: join(made.repo, 'docs/epics/9-nine/stories/STORY-9.1-a-story.md') }
   }
   const run = (made, extra = []) => runScript(made.repo, ['--story', made.story, ...extra])
-  const WORDS = "approvals: the owner's words were not checked (no --transcript)"
+  // kit 1.8.4 (story 110.7 DW-4): with no --transcript the words are read by hand; records that name no session and no
+  // CLAUDE_CODE_SESSION_ID leave them unread. With no dated record, nothing is to be read and no line says so.
+  const WORDS = "approvals: the owner's words were not checked (no session named, and no CLAUDE_CODE_SESSION_ID); " +
+    'whether mockups are needed, and their order, were not checked'
+  const RUN_THERE = "story-ready: run this in the session that holds the owner's answers, or give --transcript <its log>"
 
   it('not approved: the approvals lines and no ready line, no override offered, exit 1 (review B L2, L3)', () => {
     const r = run(epicLab('# Epic 9\n'))
     expect(r.status).toBe(1)
     expect(r.lines).toEqual([
-      WORDS,
       'approvals: Plan approved: missing',
       'approvals: UI approved: missing',
       'approvals: Ready to implement: missing',
@@ -645,7 +648,7 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     writeFileSync(made.story, STORY.replace('- [x]', '- [ ]'))
     const r = run(made)
     expect(r.status).toBe(1)
-    expect(r.lines.slice(0, 2)).toEqual(['story-ready: unticked: DW-1', WORDS])
+    expect(r.lines.slice(0, 2)).toEqual(['story-ready: unticked: DW-1', 'approvals: Plan approved: missing'])
     expect(r.stdout).not.toContain('ready (')
   })
   it('approvals settings in error: the refusal line without an override, exit 3, not 1 (review B L3)', () => {
@@ -653,13 +656,12 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
     const r = run(made)
     expect(r.status).toBe(3)
     expect(r.lines).toEqual([
-      WORDS,
       'approvals: settings in error: approvals.since: must be a real date, YYYY-MM-DD, found "not a date"',
       'story-ready: the approvals cannot be checked, so building is refused.',
     ])
   })
-  it('approved records with no --transcript: exit 0, and one line says the words were not checked', () => {
-    expect(run(epicLab(README))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, 'approvals: approved'] })
+  it('approved records with no --transcript and no log to read: not checked, exit 1 with no guard layer, no ready line', () => {
+    expect(run(epicLab(README))).toMatchObject({ status: 1, lines: [WORDS, RUN_THERE] })
   })
   it('with --transcript the words are checked', () => {
     const made = epicLab(README)
@@ -681,7 +683,7 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
   it('exempt, or off: exit 0; off prints nothing more', () => {
     // R17 (review C M3): the kit lock's approvalsExempt exempts the epic, not its date
     const why = "approvals: exempt (the kit lock's approvalsExempt lists it)"
-    expect(run(epicLab('# Epic 9\n', {}, undefined, ['9-nine']))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', WORDS, why] })
+    expect(run(epicLab('# Epic 9\n', {}, undefined, ['9-nine']))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)', why] })
     expect(run(epicLab('# Epic 9\n', {}))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
   })
 })

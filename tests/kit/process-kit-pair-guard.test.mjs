@@ -550,3 +550,19 @@ describe('DW-12: the mode and the role are those of the project root', () => {
     await all(bash, single, [MAKE, 'node .saen/broker.mjs run -- x'], PASS, { session: NONE })
   }, 60_000)
 })
+
+describe('110.3 DW-9: the fail-before command is a heavy run', () => {
+  const run = 'node .saen/fail-before.mjs run --epic 12-demo -- npx vitest run {file}'
+  it('refuses the lead\'s run, in every spelling, with the existing line', async () => {
+    await all(bash, pair, [run, 'node .saen/fail-before.mjs run --all --epic 12-demo -- node {file}',
+      `node ${pair.root}/.saen/fail-before.mjs run --epic 12-demo -- node {file}`,
+      'SAEN_BROKER=off node .saen/fail-before.mjs run --epic 12-demo -- node {file}',
+      "tmux new -d 'node .saen/fail-before.mjs run --epic 12-demo -- node {file}'"], [2, heavy(IS_LEAD)])
+    await all(bash, pair, [run], [2, heavy(NO_ROLE)], { session: NONE })
+  }, 60_000)
+  it('passes the worker\'s run, and calls that run nothing', async () => {
+    await all(bash, pair, [run], PASS, { session: WORKER })
+    await all(bash, pair, ['node .saen/fail-before.mjs --help', 'node .saen/fail-before.mjs -h',
+      'node --check .saen/fail-before.mjs', 'grep run .saen/fail-before.mjs'], PASS)
+  }, 60_000)
+})

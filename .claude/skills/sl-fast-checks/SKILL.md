@@ -36,9 +36,9 @@ write the numbers down so the next run can be compared.
 - **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
   of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
   Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).
-- **End of the epic:** the fail-before run, once: the epic's new test files against the base commit, with only the
-  tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on the
-  final commit, from a clean build, with the reviews on the same frozen code beside it.
+- **End of the epic:** the fail-before run, once: the test files the epic added or changed against the base commit, with
+  only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on
+  the final commit, from a clean build, with the reviews on the same frozen code beside it.
 - **A loaded machine cuts files, it does not pass them.** The full run's time limit grows with the load (the command
   gets `SAEN_TIME_SCALE`, `SAEN_DEADLINE` and, over 1.2, `SAEN_LOADED=1`). A file or group the limit cuts goes to
   `SAEN_CUT_FILE`; the run is then result `cut`, and each cut file is re-run with `--record cut-rerun` before the PR
@@ -210,8 +210,9 @@ them without repeats, and runs them (`commands.runChecks`). It prints how many c
 - Re-running only what failed misses what the fix broke. That is why the checks the fix touches run too.
 - When `commands.checksForChange` prints `FULL`, the fix touches a shared file. The script runs nothing and exits 3. Run
   the full chain.
-- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again only on
-  `FULL`.
+- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again on
+  `FULL`, and after a red full run: a red run starts no chain of re-runs, so the PR check asks for a new full run on
+  the fixed commit (`checks: the full run on <sha> was red: run the full check on the fixed commit`).
 
 ### Write down a failure that is not fixed the same day
 

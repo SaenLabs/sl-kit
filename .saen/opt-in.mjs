@@ -143,6 +143,10 @@
 // The key of kit 1.8.3. Optional; session-roles.mjs reads it from the default refs' committed copies:
 //   sessions.mode               single or pair; single. pair: a lead session and a worker session split the work
 //                               (docs/workflow/sessions.md); show adds " (not enforced: no guard layer)" without guard
+// The key of kit 1.8.4. Optional; broker.mjs reads it at HEAD. A 1.8.3 reader calls it unknown: set it only once
+// every worktree has 1.8.4:
+//   broker.ports                "<from>-<to>", whole numbers from 1024 to 65535, from not over to, at most 4096 ports;
+//                               "20000-20999" (broker-ports.mjs). The test ports `broker.mjs run --ports <n>` gives out
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -253,7 +257,8 @@
 //                 broker: { reserveCpu, reserveMemGb, caps },    numbers (4 and 8 when not set); auto or off
 //                         and, from 1.8.0, stacks, idle, maxWall, psi, commands and classCpu: each as the contract
 //                         states it; { stacks, idle, psi, classCpu } are objects with every key, maxWall an object
-//                         (only the classes that are set), commands a list of the entries as the file has them
+//                         (only the classes that are set), commands a list of the entries as the file has them;
+//                         from 1.8.4, ports: the text when it is set, else absent (the broker's default holds)
 //                 story: { companions },                         a list of patterns, [] when none
 //                 commands also has { stackUp, stackDown, stackReset, stackDoctor }: texts, null when not set
 //                 reviewTiers: { tierA, rules },                 two lists of patterns
@@ -338,7 +343,7 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports'],
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
@@ -409,6 +414,7 @@ const COMMAND_WORD = /^[A-Za-z0-9@%+=:,./_-]{1,64}\*?$/ // without the m flag, $
 const RUN_NAME = /^[a-z0-9-]{1,32}$/ // as `broker.mjs run` takes a --needs, --quiet or --changes name
 const CPU_VALUE = /^(\d{1,4})(?:-(\d{1,4}))?$/ // as `broker.mjs run` takes --cpu
 const CPU_SHARE = 'half-3/4'
+const PORT_RANGE = /^(\d{4,5})-(\d{4,5})$/ // broker.ports, as broker-ports.mjs reads it
 const MODEL_PART = /^[a-z0-9.-]{1,32}$/
 
 // Control characters (C0, DEL, C1) and the Unicode marks that reorder the text around them or break a line:
@@ -1111,6 +1117,13 @@ function readBroker18(broker, settings, wrong) {
       const rule = `must be "${CPU_SHARE}" or a --cpu value (<min> or <min>-<max>, whole numbers from 1 to ${MAX_CPU}, max not under min)`
       wrong(`broker.classCpu.${key}`, `${rule}, ${found(classCpu[key])}`)
     }
+  }
+
+  if (has(broker, 'ports')) { // kit 1.8.4
+    const match = typeof broker.ports === 'string' ? PORT_RANGE.exec(broker.ports) : null
+    const [from, to] = match === null ? [0, 0] : [Number(match[1]), Number(match[2])]
+    if (from >= 1024 && to <= 65535 && from <= to && to - from < 4096) out.ports = broker.ports
+    else wrong('broker.ports', `must be "<from>-<to>": whole numbers from 1024 to 65535, from not over to, at most 4096 ports, ${found(broker.ports)}`)
   }
 }
 

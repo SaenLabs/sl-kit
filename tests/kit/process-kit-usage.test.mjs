@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/core/.saen/usage.mjs', import.meta.url))
+const LINES = fileURLToPath(new URL('../../kit/core/.saen/usage-lines.mjs', import.meta.url))
 const EPIC = '9-sample'
 const NO_LOG = `usage: no token log for ${EPIC} (turn the hook on: node .saen/watchman.mjs hooks --print)\n`
 
@@ -252,6 +253,7 @@ describe('108.3 DW-4: Check runs through check-records.mjs read()', () => {
     const root = top([hookLine()])
     mkdirSync(join(root, '.saen'))
     copyFileSync(SOURCE, join(root, '.saen', 'usage.mjs'))
+    copyFileSync(LINES, join(root, '.saen', 'usage-lines.mjs')) // the reader beside it, as the core layer has it (110.5)
     const ran = spawnSync(process.execPath, [join(root, '.saen', 'usage.mjs'), EPIC], { cwd: root, encoding: 'utf8', timeout: 20000 })
     expect(ran.status, ran.stderr).toBe(0)
     expect(ran.stdout).toContain('Check runs: not read (check-records.mjs not here)')
@@ -344,6 +346,7 @@ describe('108.3 DW-5: --json and the exit codes', () => {
     const root = top(undefined)
     mkdirSync(join(root, '.saen'))
     copyFileSync(SOURCE, join(root, '.saen', 'usage.mjs'))
+    copyFileSync(LINES, join(root, '.saen', 'usage-lines.mjs')) // the reader beside it, as the core layer has it (110.5)
     const ran = (args) => spawnSync(process.execPath, [join(root, '.saen', 'usage.mjs'), ...args], { cwd: root, encoding: 'utf8', timeout: 20000 })
     expect(ran([EPIC])).toMatchObject({ status: 1, stdout: '', stderr: NO_LOG })
     expect(ran([]).status).toBe(2)
@@ -358,12 +361,68 @@ describe('108.3 DW-7: size, names, importing', () => {
     expect(text.split('\n').filter((l) => [...l].length > 120)).toEqual([])
   })
 
-  it('imports only Node built-ins, and importing runs nothing', async () => {
+  it('imports only Node built-ins and the reader, ./usage-lines.mjs (110.5), and importing runs nothing', async () => {
     const text = readFileSync(SOURCE, 'utf8')
     const from = [...text.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
-    for (const name of from) expect(name).toMatch(/^node:[a-z_/]+$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/usage-lines\.mjs)$/)
     const module = await load()
     expect(Object.isFrozen(module.SYSTEM)).toBe(true)
     expect(typeof module.main).toBe('function')
+  })
+})
+
+describe('110.5: the one reader (usage-lines.mjs)', () => {
+  const main = (over) => hookLine({ agentId: 's1', agentType: 'main', stage: null, story: undefined, ...over })
+
+  it('DW-7: a log of 1.8.3 lines only gives the figures 1.8.3 printed (a fixture of each kind of line)', async () => {
+    // a resumed agent and a resumed session (the hook logged each twice, the second with all its turns), a plain
+    // agent, a main line of a second session, a 1.7.0 line and a bad line: the figures below are what usage.mjs
+    // printed for this log at kit 1.8.3 (c8355bf)
+    const lines = [
+      hookLine({ agentId: 'r1', outTokens: 100, inTokens: 1, cacheWrite: 2, cacheRead: 3, minutes: 4 }),
+      main({ outTokens: 7, inTokens: 1, cacheWrite: 1, cacheRead: 1, minutes: 2 }),
+      hookLine({ agentId: 'p1', stage: 'plan', model: 'model-b', outTokens: 5, inTokens: 5, cacheWrite: 5, cacheRead: 5, minutes: 1 }),
+      hookLine({ agentId: 'r1', outTokens: 150, inTokens: 2, cacheWrite: 3, cacheRead: 4, minutes: 6 }),
+      main({ outTokens: 9, inTokens: 2, cacheWrite: 2, cacheRead: 2, minutes: 3 }),
+      main({ agentId: 's2', outTokens: 11, inTokens: 3, cacheWrite: 3, cacheRead: 3, minutes: 1 }),
+      oldLine(),
+      'not json',
+    ]
+    const r = await run(top(lines), [EPIC, '--json'])
+    expect(r.code).toBe(0)
+    const usage = JSON.parse(r.out)
+    const row = (name) => usage.stages.find((one) => one.stage === name)
+    const pick = (one) => [one.agents, one.minutes, one.output, one.newInput, one.cacheRead, one.models]
+    expect(pick(row('build'))).toEqual([1, 6, 150, 5, 4, ['model-a']])
+    expect(pick(row('plan'))).toEqual([1, 1, 5, 10, 5, ['model-b']])
+    expect(pick(row('lead'))).toEqual([2, 4, 20, 10, 5, ['model-a']])
+    expect(pick(usage.total)).toEqual([4, 11, 175, 25, 14, ['model-a', 'model-b']])
+    expect(usage.stories.map((one) => one.output)).toEqual([5, 150, 9, 11])
+    expect(usage.old).toEqual({ lines: 1, tokens: 500, notReported: 0, minutes: 3 })
+    expect(usage.skipped).toEqual([{ line: 8, why: 'not UTF-8 JSON' }])
+  })
+
+  it('a main line with `after` adds to the session\'s line before it; one without replaces it', async () => {
+    const after = '2026-12-09T10:00:00.000Z'
+    const lines = [
+      main({ outTokens: 7, inTokens: 1, cacheWrite: 1, cacheRead: 1, minutes: 2 }),
+      main({ outTokens: 3, inTokens: 2, cacheWrite: 2, cacheRead: 2, minutes: 1, after, start: '2026-12-09T10:01:00.000Z', end: '2026-12-09T10:05:00.000Z' }),
+      main({ outTokens: 4, inTokens: 0, cacheWrite: 0, cacheRead: 0, minutes: 1, after, model: 'model-b' }),
+    ]
+    const r = await run(top(lines), [EPIC, '--json'])
+    const lead = JSON.parse(r.out).stages.find((one) => one.stage === 'lead')
+    expect(lead).toMatchObject({ agents: 1, minutes: 4, output: 14, newInput: 6, cacheRead: 3, models: ['model-a', 'model-b'] })
+    expect(lead.firstStart).toBe('2026-12-09T09:55:00.000Z')
+    expect(lead.lastEnd).toBe('2026-12-09T10:05:00.000Z')
+    // a later line with no `after` (a 1.8.3 session end) holds the whole session again: it replaces
+    const again = await run(top([...lines, main({ outTokens: 50, inTokens: 0, cacheWrite: 0, cacheRead: 0 })]), [EPIC, '--json'])
+    expect(JSON.parse(again.out).stages.find((one) => one.stage === 'lead')).toMatchObject({ agents: 1, output: 50 })
+  })
+
+  it('break-it: an `after` that is not a time is skipped and named, not added', async () => {
+    const r = await run(top([main({ outTokens: 7 }), main({ outTokens: 70, after: 'yesterday' }), main({ outTokens: 70, after: 5 })]), [EPIC, '--json'])
+    const usage = JSON.parse(r.out)
+    expect(usage.skipped).toEqual([{ line: 2, why: 'after is not an ISO time' }, { line: 3, why: 'after is not an ISO time' }])
+    expect(usage.stages.find((one) => one.stage === 'lead').output).toBe(7)
   })
 })

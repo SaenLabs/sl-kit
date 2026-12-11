@@ -8,18 +8,19 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 ## 3. Finish an epic
 
 In `pair` mode (`docs/workflow/sessions.md`) the worker runs these steps, from the final gate to the PR and the report,
-and the lead tells the owner. After the report the worker releases its role (`node .saen/sessions.mjs release worker`)
-and is closed; the next epic gets a new worker session.
+and the lead tells the owner. The worker stays open until the release check has passed (§ 4), then releases its role
+(`node .saen/sessions.mjs release worker`) and is closed; the next epic gets a new worker session.
 
 ### Final gate
 
 The final gate runs once, on the final commit of the finished integration branch, before anything is pushed and
 before the one PR:
 
-- the fail-before run, once: the epic's new test files, run against the base commit with only those tests checked
-  out (`git worktree add --detach <dir> <base>`, then `git checkout <final commit> -- <the new test files>` there).
-  Each new test must fail. A new test that passes on the base commit proves nothing: it is fixed or replaced in the
-  fix pass, never accepted;
+- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a
+  worktree of the base commit and runs each test file the epic added or changed on its own through the broker (a
+  changed one is the epic's version on the base code). Each file must fail: exit 1 with the file named in the
+  output; any other ending is "not proven". A test that passes on the base commit proves nothing: it is fixed or
+  replaced in the fix pass, never accepted; passing tests inside a failing file stay the reviewer's job;
 - the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`. The
   reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it;
 - the live-session gate, once per epic and only when the epic changed a guard or a hook: the changed hooks tried in a
@@ -49,17 +50,33 @@ where the repo takes the `guard` layer; `docs/workflow/settings.md`), the comman
 epic branch, `node .saen/release-report.mjs check` fails, and `node .saen/check-gate.mjs pr --epic <folder>` prints the
 same lines (for a repo without the `guard` layer), until:
 
-- the fail-before run is a record: start it as `node .saen/broker.mjs run --record fail-before --epic <epic folder>
-  --class final --what <label> -- <command>` in the detached base worktree, with each new test file named in the
-  command. The record is on the base commit (the merge base of the branch and the default branch), holds every test
-  file the epic added with the hash it has on the branch, and has a non-zero exit: `checks: no fail-before record for
-  <sha 12>`, `checks: fail-before run passed on the base: every new test passed there`, `checks: fail-before run
-  misses <path>`;
-- a full run covers the final commit: `node .saen/full-check.mjs start` is its record. The repo's newest full run is
+- every test file the epic added or changed has its own fail-before record, which only `fail-before.mjs` writes (its
+  probe: `broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed'`): the newest one on the base
+  commit whose only test file is that path, with its sha256 at the head, has exit 1 and no signal: `checks: no
+  fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path> passed on
+  the base`, `checks: the fail-before run of <path> is not proven (...)`. An epic that adds or changes no test file is
+  refused: `checks: no test file added or changed since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by
+  hand through the broker do not count;
+- a full run covers the final commit: `node .saen/full-check.mjs start` is its record. It starts where
+  `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is
   result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
   changed since: `checks: no full run covering <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on
   <sha 12> is <result>`;
 - every cut file is cleared (below): `checks: cut file not cleared: <path>`.
+
+**A fix after a green full run is covered by a chain of re-runs, not a new full run,** when the repo sets
+`commands.failureList`, `commands.checksForChange` and `commands.runChecks` (the same text on every default ref). Only a
+green full run (or a cut one with every cut file cleared) starts a chain: after a red one the fix needs a new full run
+on the fixed commit. The chain starts from the full run on the newest commit of the head's history, never the newest one
+written; a red full run on a commit that run does not hold, or a full run with no epic code in it (on the default
+branch's history), asks for a full run. A doubt about the re-run commands or records refuses only the chain: the batch
+rule then reads the light-check records alone. Each fix is run as `node .saen/rerun.mjs --run <dir> --since <commit>`,
+which writes a re-run record; after a green run it needs `--allow-empty`. The chain is unbroken from the full run to the
+head (docs-only changes aside), each link passing and clean. A full run is asked for, in one line, when a re-run said
+`FULL` (a shared file changed), a link failed or is missing, a re-run found nothing to run where code changed, two fix
+branches were merged with no re-run on the merge, the three commands are missing or differ, the records cannot be read,
+or a story was built after the full run: `checks: story <id> was built after the full run on <sha>: run the full check`.
+`optIn.localGate`'s push rule still counts only a full pass.
 
 These lines print before `release-report.mjs`'s own. `SAEN_GUARD_OVERRIDE=<reason>` passes them and is logged, as for
 the approvals gate. A record is the proof that a command ran on a commit and how it ended, not that it tested anything:
@@ -72,6 +89,15 @@ when missing), to two decimals. The time limit is `min(720, ceil(fullCheck.timeo
 `started` records `scale`, `limitMinutes`, `load` and `grantCpus`. The command's environment holds
 `SAEN_TIME_SCALE=<scale>`, `SAEN_DEADLINE=<epoch ms>`, `SAEN_LOADED=1` when the scale is over 1.2, and
 `SAEN_CUT_FILE`, an empty file in the run folder.
+
+**Skipped tests do not pass unnamed.** Where `commands.skipList` is set, a recorded run (`own-tests`, `light-check`,
+`cut-rerun`, the full run, a re-run) reads its skipped tests from `$SAEN_REPORT_DIR`; one not in
+`docs/epics/<folder>/skips-allowed.json` (`{ "v": 1, "allowed": [{ "check", "test", "reason" }] }`, each entry ruled by
+the lead) fails the run: `skipped: <check> <test> is not in skips-allowed.json`. `commands.skipList` prints one
+`<check><TAB><test>` line per skip and exits non-zero when it cannot read the run. With no command the result says
+`skipped tests: not checked (commands.skipList is not set)`. **Unfinished work:** every run that writes a check record,
+the full check, a re-run and the fail-before command refuse during a merge, rebase, am, cherry-pick or revert that has
+not finished and on a tree that is not clean: `<script>: refused: <why>; finish it, then run again`.
 
 **A time limit cuts files, and a cut file is never a pass.** A runner that did not finish a file or a group because of
 the time limit writes one line for it to the file named by `SAEN_CUT_FILE`: a relative path, or `group:<name>`
@@ -145,8 +171,9 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   status` lists them while the run lives, and `<stateDir>/quiet/<lease id>.jsonl` keeps them. A failure that a recorded
   network or container event caused is labelled with that event, not counted as new.
 - **After a red full run:** fix, commit, then run `node .saen/rerun.mjs --run <dir> --since <commit>` once: it runs the
-  checks that failed and the checks the fix touches. Re-running only what failed misses what the fix broke. The full
-  chain runs again only when the fix touches a shared file (`FULL`).
+  checks that failed and the checks the fix touches. Re-running only what failed misses what the fix broke. The PR
+  then needs a new full run on the fixed commit, since a red run starts no chain; the full chain also runs again when
+  the fix touches a shared file (`FULL`).
 - **A failure not fixed the same day** gets a register entry (`.saen/known-failures.json`) with the exact failure line,
   the ruling, who ruled (`by`) and the story that fixes it. Only the owner or the coordinator adds an entry, and only
   the owner rules one `accepted`; a builder never adds one. The code cannot check that `by` is the owner: the commit
@@ -169,8 +196,8 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
   its result.
 - The fix pass re-runs only the tests it touches, with no re-review: `node .saen/rerun.mjs` runs what failed and what
-  the fixes touch, and the full suite when a fix touches a shared file (item 4 of "What still guards quality").
-  Nothing is re-reviewed or re-walked.
+  the fixes touch (the chain above), and the full suite when a fix touches a shared file (item 4 of "What still guards
+  quality"). Nothing is re-reviewed or re-walked.
 - A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
   if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 
@@ -260,7 +287,8 @@ to `main` treats each epic's final gate as its release.
 
 - **One full run per epic.** The final gate's full run, on the final commit from a clean build, is the release run
   when that commit is released. A later release or re-vendor re-runs only what changed since it
-  (`node .saen/rerun.mjs`), and the full suite only when a shared file changed.
+  (`node .saen/rerun.mjs --allow-empty`, since the run was green), and the full suite only when a shared file changed.
+  In `pair` mode the worker runs this release check and stays open until it has passed.
 - **Harder tests for risky code.** In the same run, each risky story's changed code gets mutation tests and property
   tests, where the repo has the tools (`sl-quality`). They run once, here.
 - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night,
@@ -285,6 +313,12 @@ repo when it changes a kit file, else in this repo.
 The report's `## Usage by stage` section holds, for each epic, the tables `node .saen/usage.mjs <epic folder>` prints
 (`--json` prints the same figures as one object): the real time and tokens (output, new input, cache read) by stage and
 by story, and the epic's check runs. The retro's `## Cost` table is filled from them. They need the token hook below.
+Before the PR, `node .saen/agent-runs.mjs so-far --epic <folder>` writes the main session's usage so far, and the line
+written at the session's end adds only what came after it. `node .saen/epic-data.mjs <epic folder>` writes
+`docs/epics/<folder>/_evidence/epic-data.json` from the records that exist: tokens by stage and model, runs and waits,
+failures and loops per stage, questions to the owner and the retro's lessons; a part nothing measured reads `missing`,
+never 0. `node .saen/epic-compare.mjs <repo folder>...` reads those files of the repos named and writes `compare.html`
+and `compare.json` on this computer; it sends nothing.
 
 Where the repo takes the `guard` layer, two hook entries, `SubagentStop` and `SessionEnd`, run `node
 .saen/agent-runs.mjs`, which adds one line to the token log for each agent that stops and one for the main session when

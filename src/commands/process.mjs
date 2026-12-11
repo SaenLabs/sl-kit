@@ -1,5 +1,6 @@
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PreconditionError, UsageError } from '../lib/errors.mjs'
 import { checkRepo, renderCheck } from '../process/check.mjs'
 import { findRepoRoot, loadProcessConfig, syncBlockers } from '../process/config.mjs'
@@ -17,7 +18,8 @@ import { safeLines, safeText } from '../process/text.mjs'
 //
 // deps (tests): cwd, where relative paths and the repo search start (default
 // process.cwd()); kitDir, the bundled kit folder (default kit/ of this package);
-// out, where each output line goes (default console.log).
+// out, where each output line goes (default console.log); home, the home folder
+// whose ~/.claude/settings.json the hook line reads (default the user record's).
 
 const PROCESS_HELP = `saenlabs-kit — the shared process kit
 
@@ -67,6 +69,22 @@ export function defaultKitDir() {
   // The kit ships at the package root: <package>/kit/, two folders up from this file.
   return fileURLToPath(new URL('../../kit/', import.meta.url))
 }
+
+/**
+ * The hook survey of the kit this package carries (kit/core/.saen/hooks.mjs), or why there is none: another
+ * kit in kit/ (an older one, or a test's fixture kit) may not hold that file, and then only the sync's hooks line
+ * says so. Loaded once, as the module loads: hooks.mjs has a top-level await, so require() cannot load it, and
+ * processCommand stays synchronous for its callers.
+ */
+const HOOKS = await (async () => {
+  const file = join(defaultKitDir(), 'core', '.saen', 'hooks.mjs')
+  if (!existsSync(file)) return { why: 'the kit has no .saen/hooks.mjs' }
+  try {
+    return await import(pathToFileURL(file).href)
+  } catch (e) {
+    return { why: `the kit's .saen/hooks.mjs cannot be loaded: ${e instanceof Error ? e.message : String(e)}` }
+  }
+})()
 
 export function processCommand(argv, deps = {}) {
   const rawOut = deps.out ?? ((l) => console.log(l))
@@ -188,7 +206,20 @@ function runSync(argv, deps, out) {
   }
   applySync(root, plan, lockRaw)
   out(`${changes} changed`)
+  hookLine(root, deps, out)
   return 0
+}
+
+/**
+ * One line when the kit's hook entries are missing from the Claude settings
+ * (.saen/hooks.mjs). The sync reads those files and never writes them; the line
+ * leaves the exit code as it is.
+ */
+function hookLine(root, deps, out) {
+  if (HOOKS.why !== undefined) return out(`hooks: not checked (${HOOKS.why})`)
+  const got = HOOKS.missingHooks(root, { ...HOOKS.SYSTEM, home: deps.home ?? HOOKS.SYSTEM.home })
+  if (got.why !== undefined) out(`hooks: not checked (${got.why}); run node .saen/hooks.mjs check`)
+  else if (got.missing.length > 0) out(`hooks: ${got.missing.length} entries missing; run node .saen/hooks.mjs check`)
 }
 
 function runCheck(argv, deps, out) {

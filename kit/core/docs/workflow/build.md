@@ -246,13 +246,13 @@ when a frozen test's SHA-256 is not the one the story records, and on a new skip
 file. The check stays strict: the coordinator rules on each such case at the READY check and records the ruling in
 the story.
 
-Not READY: the story goes back to the same worker, with the gap named. READY: the coordinator appends a top-level
-`## Verification Report` to the story: the date, "READY check by the coordinator", the three results and the key
-test's path. A repo's own pre-push story check, where it has one, greps that heading only, so the
-READY report satisfies it. The coordinator commits the READY report on the integration branch, after the story's
-merge (the story branch never carries it). `/sl-verify-story` is optional: on the owner's request, or for a story
-built without a coordinator; under a READY report it appends `### Deeper check (/sl-verify-story)`, never a second
-`## Verification Report`.
+Not READY: the story goes back to the same worker, with the gap named. READY: the coordinator appends a top-level `##
+Verification Report` to the story: the date, "READY check by the coordinator", the three results and the key test's
+path. A repo's pre-push story check greps that heading only. The coordinator commits it on the integration branch after
+the story's merge, never on the story branch. `/sl-verify-story` is optional; it appends `### Deeper check
+(/sl-verify-story)`, never a second `## Verification Report`. With the token hook set up, READY needs the story's token
+line (by hand: a note), else `story-ready: token line not checked: ...`. A check run refuses mid-merge or on an unclean
+tree (`<script>: refused: <why>`); an unlisted skip (`skips-allowed.json`) fails.
 
 Each READY story is merged into the integration branch with `git merge --no-ff`, in story order. The merge keeps
 git's default message, which names the story branch (`Merge branch 'story/XX.N-slug' into …`), or uses a message that

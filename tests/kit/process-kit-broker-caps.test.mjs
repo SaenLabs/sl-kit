@@ -625,7 +625,7 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
   })
 })
 
@@ -636,5 +636,67 @@ describe('R12: the machine CPUs are the machine\'s, never a control group\'s quo
   })
   it('falls back to availableParallelism only when os.cpus() lists none', () => {
     expect(caps.machineCpus({ cpus: () => [], availableParallelism: () => 6 })).toBe(6)
+  })
+})
+
+// ── story 110.13: one rule for a class's CPUs (classRange) ──────────────────
+
+describe('story 110.13, DW-1: classRange, the final and release CPUs without --cpu', () => {
+  const DEFAULT = { broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
+  it.each([
+    [1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]],
+  ])('with the default settings, %i CPUs give %j', (cpus, [min, max]) => {
+    for (const cls of ['final', 'release']) {
+      expect(caps.classRange(cls, DEFAULT, cpus), `${cls}`).toEqual({ min, max })
+      expect(caps.classRange(cls, {}, cpus), `${cls}, no broker group`).toEqual({ min, max })
+    }
+  })
+
+  it('broker.mjs run --class final and --class release without --cpu use it (4 CPUs: 1-3, as the base gave 1-2)', async () => {
+    for (const [cpus, want] of [[1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]]]) {
+      for (const cls of ['final', 'release']) {
+        const state = newState()
+        const system = {
+          ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
+          memory: () => ({ total: 256 * GIB, available: 200 * GIB }), memoryUse: () => 0,
+          settings: () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
+          here: () => state, repo: () => ({}), err: () => {},
+        }
+        const lease = await broker.acquire({ class: cls, what: 'x' }, system)
+        expect([lease.cpu.min, lease.cpu.max], `${cls} on ${cpus}`).toEqual(want)
+        await broker.release(lease.id, system)
+      }
+    }
+  })
+})
+
+describe('story 110.13, DW-2: the bounds of classRange', () => {
+  it('1 <= min <= max <= the room, and max is never under the builder default, for 1 to 512 CPUs and reserveCpu 0 to 8', () => {
+    let checked = 0
+    for (let cpus = 1; cpus <= 512; cpus += 1) {
+      for (let reserveCpu = 0; reserveCpu <= 8; reserveCpu += 1) {
+        const settings = { broker: { reserveCpu } }
+        const room = cpus - caps.reserveOf(settings, cpus, 0).reserveCpu
+        const builder = caps.classRange('builder', settings, cpus)
+        for (const cls of ['final', 'release']) {
+          const { min, max } = caps.classRange(cls, settings, cpus)
+          const at = `${cls}, ${cpus} CPUs, reserveCpu ${reserveCpu}`
+          expect(Number.isInteger(min) && Number.isInteger(max), at).toBe(true)
+          expect(1 <= min && min <= max && max <= room, `${at}: ${min}-${max} in room ${room}`).toBe(true)
+          expect(max, at).toBeGreaterThanOrEqual(builder.max)
+          checked += 1
+        }
+      }
+    }
+    expect(checked).toBe(512 * 9 * 2)
+  })
+
+  it('a <min>[-<max>] value of broker.classCpu, and the builder and nightly classes, give what they gave before', () => {
+    expect(caps.classRange('final', { broker: { classCpu: { final: '2-3' } } }, 32)).toEqual({ min: 2, max: 3 })
+    expect(caps.classRange('release', { broker: { classCpu: { release: '6' } } }, 32)).toEqual({ min: 6, max: undefined })
+    for (const cls of ['builder', 'nightly']) {
+      expect(caps.classRange(cls, {}, 32), cls).toEqual({ min: 1, max: 4 })
+      expect(caps.classRange(cls, {}, 2), cls).toEqual({ min: 1, max: 1 }) // the room: 2 less a reserve of 1
+    }
   })
 })

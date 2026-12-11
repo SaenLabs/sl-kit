@@ -8,9 +8,20 @@
 //   node .saen/approvals.mjs check <epic folder> [--transcript <file>]
 //   node .saen/approvals.mjs brief <epic folder>
 //
-// `check` prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error. Without --transcript the
-// records are checked but not the words, and one line says so. `brief` prints `brief <hex>` for the work tree's
-// BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
+// `check` prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error. `brief` prints `brief <hex>`
+// for the work tree's BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
+//
+// BY HAND (kit 1.8.4). `check` with --transcript reads the words from that log, as the guard does from its hook's.
+// Without it, each record's words are read from the log of the session the record names, found by session-roles.mjs
+// findSessionLog in the project folders of this repo's worktrees; a record that names no session is read from the
+// caller's session, CLAUDE_CODE_SESSION_ID (set inside a Claude Code session). It prints one line for each log it
+// read: `approvals: read the log of session <id>: <path>`. The rules after that are the guard's: the same tests of the
+// words, the same order, and in pair mode the same roles. No log to read (no session named and no variable, a log not
+// found, found twice or not readable): `approvals: the owner's words were not checked (<why>); whether mockups are
+// needed, and their order, were not checked`, a line for each reason, then the other records' states with no word
+// "approved" in them, and exit 1. Before 1.8.4 this case printed approved with the words unread. story-ready.mjs uses
+// the same lookup; its "not checked" is exit 0 only when every default ref's kit lock lists the guard layer, since only
+// then does the guard read the words at the build's start (approvals-mockups.mjs guardListed).
 //
 // SETTINGS, from the committed `.saen/process.json` and kit lock of every remote default ref (origin/HEAD's target,
 // origin/main, origin/master; local main or master only when none resolves), never the work tree: on when a ref's
@@ -30,6 +41,16 @@
 // (approvals-exempt.mjs, review D M1); no date decides it. The owner's words must be newer than the oldest commit
 // adding a file in the folder (the default ref and every local branch). The bug lane (no BRIEF.md, one batch, every
 // story a fix) needs `Plan approved`, and `UI approved` too when a story has screens.
+// MOCKUPS (kit 1.8.4, approvals-mockups.mjs). The start of 1.8.4 is the committer time of the first commit, on a
+// default ref's first-parent history, whose kit lock has kitVersion 1.8.4 or later (the earliest over the default
+// refs). Where the owner's `UI approved` message is newer than that start, every story with screens must link at
+// least one mockup under `_evidence/mockups/`, and every file it links must be, in the commit the README is read from
+// (HEAD of a work tree), a non-empty regular file of a type and size the plan page can show, first committed no later
+// than that message. A story whose section says `No UI` needs none. An older message, or no default ref at 1.8.4 (a
+// repo that synced 1.8.4 on an epic branch only): the rule before 1.8.4. A shallow history: mockups are needed.
+// ONE QUESTION BOX. Each answer of one AskUserQuestion box, with its question, counts as a message of its own, in the
+// order of the box, and holds its own key (approvals-transcript.mjs); two records can no longer share one box's line.
+// THE REFUSAL (refusalLines): in a pair mode worker it points to escalate.mjs, never to the owner.
 // OTHER EPICS. The records of every other epic's README in the epic copies above, in each work tree that is not a
 // story's, at the default ref and at each local integration branch: an owner message one of them quotes fits no record.
 //
@@ -44,8 +65,9 @@ import { approvalSettings, gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import * as log from './approvals-transcript.mjs'
 import { briefHash, commitReadmes, hasRecord, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
 import * as ex from './approvals-exempt.mjs'
+import { byHand, lineOf, mockupState, refusalLines, verdictLines } from './approvals-mockups.mjs'
 
-export { briefHash, hasScreens, parseRecords }
+export { briefHash, hasScreens, parseRecords, refusalLines, verdictLines }
 export const { EXEMPT_WHY, isExemptList } = ex
 
 const NAME = 'approvals'
@@ -58,7 +80,6 @@ const LOCK = '.saen/process-kit.lock.json'
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const STORY_ID = /(?<![\d.])(\d{1,4})\.(\d{1,3}(?:[a-z](?![a-z]))?)(?![\d.])/g // L5: a lettered id (12.3a) too
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
-const TITLE = log.TITLE
 
 /** Everything this script asks of the system besides its files and git. A test passes its own. */
 export const SYSTEM = Object.freeze({
@@ -66,6 +87,7 @@ export const SYSTEM = Object.freeze({
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
   now: () => Date.now(),
+  env: (name) => process.env[name], // CLAUDE_CODE_SESSION_ID, read by hand (approvals-mockups.mjs byHand)
   uid: log.SYSTEM.uid,
   maxRead: log.MAX_READ,
   exempt: ex.SYSTEM, // the state folder of the list first seen on this computer
@@ -213,14 +235,14 @@ function workTreeCopy(root) {
       if (fd !== undefined) closeSync(fd)
     }
   }
-  return { list, read }
+  return { list, read, root }
 }
 
 /** A commit as a copy. */
 function commitCopy(top, commit) {
   const list = (rel) => treeList(top, commit, rel)?.filter((e) => !e.name.includes('/'))
     .map((e) => ({ name: e.name, dir: e.mode === '040000' })) ?? null
-  return { list, read: (rel) => treeText(top, commit, rel) }
+  return { list, read: (rel) => treeText(top, commit, rel), commit }
 }
 
 /** The regex of the integration branch of epic `epic`; `{slug}` is `slug` when given. */
@@ -356,7 +378,7 @@ function cacheDirOf(top) {
  * default ref and every local branch), or null; an owner message older than it fits no record. No exemption reads it. */
 function epicStart(settings, folder) {
   const refs = ['--branches', ...(settings.ref ? [settings.ref.commit] : [])]
-  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
+  const r = git(settings.top, ['--literal-pathspecs', 'log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
   let first = null
   for (const row of r.ok ? r.out.split('\n') : []) if (/^\d+$/.test(row) && (first === null || row * 1000 < first)) first = row * 1000
   return first
@@ -417,6 +439,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
   const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top) }
   const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); if (stop) return stop
+  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states })
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {
@@ -424,36 +447,9 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
     epic: found.folder,
     first: open[0],
     noScreens: r1 || screens.every((s) => s.has === false),
-    lines: open.map((key) => `approvals: ${TITLE[key]}: ${states[key]}`),
+    worker: tsys.worker === true,
+    lines: open.map((key) => lineOf(key, states[key])), unchecked: open.every((key) => scope.unchecked?.has(key) === true), // SR-L3: a flag
   }
-}
-
-/** The refusal's lines, ending with the one line `<prefix>: epic <folder> is not approved ...` (Refusal text). */
-export function refusalLines(result, prefix) {
-  const lines = [...(result.lines ?? [])]
-  const override = 'Override: SAEN_GUARD_OVERRIDE=<reason>, logged.'
-  if (!result.epic) return [...lines, `${prefix}: the approvals cannot be checked, so building is refused. ${override}`]
-  const folder = show(result.epic)
-  const next = {
-    plan: result.noScreens
-      ? 'the plan page with the one question "Approve the plan; ready to implement?"'
-      : `the plan page (node .saen/plan-page.mjs docs/epics/${folder})`,
-    ui: 'every new or changed screen in each state, with the flow',
-    ready: 'the question "Ready to implement?"',
-  }[result.first]
-  return [
-    ...lines,
-    `${prefix}: epic ${folder} is not approved for building. Show the owner ${next}, then record the answer under ` +
-      `"## Approvals" in docs/epics/${folder}/README.md (docs/workflow/plan.md, "Approvals"). ${override}`,
-  ]
-}
-
-/** The verdict as printed lines: allowed ones, or the refusal; one line first when the words were not checked. */
-export function verdictLines(result, prefix, words) {
-  const note = words || (result.allowed && result.why === 'off') ? [] : ["approvals: the owner's words were not checked (no --transcript)"]
-  if (!result.allowed) return [...note, ...refusalLines(result, prefix)]
-  const why = result.why === 'off' ? 'off (the kit lock has no approvalsExempt, and approvals.since is not set or is later than today)' : result.why
-  return [...note, `approvals: ${why}`]
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
@@ -480,9 +476,13 @@ export async function main(args, given = SYSTEM) {
     return 2
   }
   const transcriptPath = args.length === 4 ? resolve(system.cwd(), args[3]) : null
-  const words = transcriptPath !== null
-  const result = gate({ repo: system.cwd(), epic: Number(epic[1]), folder, transcriptPath, words }, system)
-  for (const line of verdictLines(result, NAME, words)) system.out(`${line}\n`)
+  // kit 1.8.4: by hand, the logs the records name, or the caller's (BY HAND above)
+  const lookup = transcriptPath === null ? byHand(system) : {}
+  const result = gate({ repo: system.cwd(), epic: Number(epic[1]), folder, transcriptPath }, { ...system, ...lookup })
+  for (const read of lookup.logsRead ?? []) {
+    system.out(`approvals: read the log of session ${show(read.session)}: ${show(read.path)}\n`)
+  }
+  for (const line of verdictLines(result, NAME, true)) system.out(`${line}\n`)
   return result.allowed ? 0 : result.settingsError ? 3 : 1
 }
 

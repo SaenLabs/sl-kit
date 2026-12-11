@@ -4,6 +4,57 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.4
+
+Released 2026-12-11. Tarball `saenlabs-kit-1.8.4.tgz`, sha256
+`5cbfeaf91c3b3a5408e90a9c9a5cf80f8c0170a49e7411d2e4fdf645eb1f2476`.
+
+The kit does what its text says: a fact check of the flow page and a dry run in a throwaway repo
+found places where docs and scripts disagreed or a gate passed with nothing behind it. New scripts in `core`:
+`.saen/hooks.mjs`, `.saen/fail-before.mjs`, `.saen/epic-data.mjs`, `.saen/epic-compare.mjs`, `.saen/work-state.mjs`,
+`.saen/skipped-tests.mjs` and the modules they use. Linux and macOS only, as before.
+
+What is new:
+
+- Mockups the owner sees: the plan page has a Mockups section after the brief that shows each file of
+  `_evidence/mockups/` (pictures as pictures, HTML in a sandboxed frame with scripts off), grouped by the story that
+  links it. A story links its mockups from "Screens and flow", never from `BRIEF.md`, which is not edited after the plan
+  answer. `UI approved` counts only when every story with screens links a mockup committed before the owner's answer.
+- The full check starts where `optIn.agentLimits` or `checks.pr` is on. After a green full run, a chain of passing
+  re-runs (`rerun.mjs` writes a record) counts in place of a new full run; a red run, a `FULL` re-run, a gap or a story
+  built after the full run asks for a new one. `optIn.localGate`'s push rule still counts only a full pass.
+- `node .saen/fail-before.mjs run` makes the base worktree, brings in the new test files, runs each on its own and
+  records it; the PR rule asks for a failing run of every new test file.
+- `approvals.mjs check` reads the log of the session each record names, and exits 1 when the words were not checked.
+- `plan-page.mjs` works with no brief; `story-scope.mjs` accepts the story's own file and evidence; a worker's refused
+  build points to `escalate.mjs`.
+- `node .saen/agent-runs.mjs so-far` writes the main session's usage before it ends, with no double count.
+- `node .saen/hooks.mjs check` lists the hook entries the Claude settings lack and `add`, which the owner runs in a
+  terminal, adds them with a copy of the old file. The sync prints one line while any is missing and edits no settings.
+- `node .saen/epic-data.mjs` writes one data file for an epic, and `node .saen/epic-compare.mjs` compares epics across
+  repos on this computer; missing data is written as missing, never as 0.
+- Pair mode: the worker stays open until the release check has passed.
+- `commands.skipList` and `skips-allowed.json`: a run that skipped a test passes only when each skip is allowed, with a
+  reason; with no command the run says the skips were not checked.
+- The final class's CPUs follow the computer's size, and `--ports <n>` leases test ports from `broker.ports`.
+- Every run that writes a check record refuses during an unfinished merge, rebase, cherry-pick or revert and on a tree
+  that is not clean.
+- The session guard holds for the handoff of the epic the session works on, never a finished one's. READY asks for the
+  story's token line where the token hook is set up. Questions to the owner use the question box, and an answered
+  question is not asked again.
+- The docs and the flow page (`docs/how-sl-kit-works.html`) say what the 1.8.4 scripts do.
+
+Adopting:
+
+- By itself, on the next sync: the new scripts, the corrected docs, the stricter gates above, the final class's CPU
+  range and the one `hooks:` line.
+- The owner runs, once per computer or repo: `node .saen/hooks.mjs check`, then `node .saen/hooks.mjs add` in a
+  terminal. Set `commands.skipList` to name skipped tests, and `broker.ports` only once every worktree has 1.8.4
+  (move fixed test ports out of its range, `"20000-20999"` by default).
+- An epic in progress goes on. Old records are read as they are. Two demands are new: a failing run of each new test
+  file (one `fail-before.mjs` command), and mockups for an epic whose `UI approved` answer comes after 1.8.4 reaches
+  the default branch. Until a repo runs 1.8.4, ask each approval in its own question.
+
 ## 1.8.3
 
 Released 2026-12-10. Tarball `saenlabs-kit-1.8.3.tgz`, sha256

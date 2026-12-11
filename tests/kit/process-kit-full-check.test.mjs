@@ -1714,7 +1714,10 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(started.status, started.stderr).toBe(0)
     await lab.reported(1)
     const [lease] = leasesOf(lab)
-    expect(lease).toMatchObject({ class: 'final', what: runIdOf(started), mem: { min: 1, max: 1, grant: 1 }, cpu: { min: Math.max(1, Math.floor((osCpus().length - 4) / 4)) } })
+    // 110.12 DW-12: the CPUs are broker-caps.mjs classRange('final'), as broker.mjs run takes them
+    const caps = await import(/* @vite-ignore */ pathToFileURL(join(SCRIPT, '..', 'broker-caps.mjs')).href)
+    const range = caps.classRange('final', {}, osCpus().length)
+    expect(lease).toMatchObject({ class: 'final', what: runIdOf(started), mem: { min: 1, max: 1, grant: 1 }, cpu: { min: range.min, max: range.max } })
     expect(lease.pid).toBe(lab.one().files.record.runner.pid)
     expect(lab.one().files.started.lease).toBe(lease.id)
     expect(seen()).toEqual([lease.id, String(lease.cpu.grant), '1'])
@@ -1900,7 +1903,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(b.reports()).toEqual([])
   }, 90_000)
 
-  it('[real] F5: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 7-21 CPUs and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
+  it('[real] F5 and 110.12 DW-12: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 14-21 CPUs (classRange) and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
     const settings = { broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
     const files = { '/proc/meminfo': `MemTotal:       ${59 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 8000 }, settings, { cpus: 32, loadavg: [0, 0, 0], memory: { totalGb: 59, availableGb: 24 }, files })
@@ -1914,7 +1917,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
       expect(started.status, started.stderr).toBe(0)
       expect(started.stdout).toMatch(/^started: /m) // not queued behind the builder
       const final = leasesOf(lab).find((one) => one.class === 'final')
-      expect(final).toMatchObject({ what: runIdOf(started), cpu: { min: 7, max: 21, grant: 21 }, mem: { min: 2, max: 7.3, grant: 7.3 } })
+      expect(final).toMatchObject({ what: runIdOf(started), cpu: { min: 14, max: 21, grant: 21 }, mem: { min: 2, max: 7.3, grant: 7.3 } })
       expect(final.scope).toBeUndefined()
       const stop = AbortSignal.timeout(5_000)
       const second = await builder(stop)
@@ -2139,7 +2142,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     }
   })
 
-  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-2 CPUs and 2-4 GB, which the room allows', async () => {
+  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-3 CPUs (110.12: classRange) and 2-4 GB, which the room allows', async () => {
     const files = { '/proc/meminfo': `MemTotal:       ${8 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 300 }, {}, { cpus: 4, loadavg: [0, 0, 0], memory: { totalGb: 8, availableGb: 8 }, files })
     const started = lab.run(['start'])
@@ -2148,7 +2151,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     expect(started.stderr).toBe('')
     const lease = lab.one().files.started.lease
     expect(lease).toMatch(/^[0-9a-f-]{36}$/)
-    expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 1, max: 2 }, mem: { min: 2, max: 4 } })
+    expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 1, max: 3 }, mem: { min: 2, max: 4 } })
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
 
@@ -2283,4 +2286,247 @@ describe('the temp folder on disk (story 107.8 DW-2; ruling R18: the cache folde
     expect(api.insideFolder(join(home, '.cache'), stateDir)).toBe(false)
     expect(api.insideFolder(`${stateDir}-other`, stateDir), 'a sibling with the same start is not inside').toBe(false)
   })
+})
+
+// ── story 110.4: the start rule, and the signal of a stopped run's record ────
+
+/**
+ * The 1.8.3 reader: the base commit's (c8355bf) check-records.mjs isRecord. CI clones with depth 1, so the base commit
+ * cannot be read in a test: the kit's own copy is used, whose isRecord this story does not change, and its signal
+ * rule is also checked against the base's pattern, copied here (check-records.mjs at c8355bf: `const SIGNAL`).
+ */
+const BASE_SIGNAL = /^SIG[A-Z0-9]{1,12}$/
+async function baseIsRecord() {
+  const { isRecord } = await import(/* @vite-ignore */ pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'check-records.mjs')).href)
+  return (record) => isRecord(record) && (record.signal === null || BASE_SIGNAL.test(record.signal))
+}
+const fullRunRecords = (lab) => readJsonLines(join(lab.dir, 'full-run-records.jsonl'))
+const BOTH_OFF = /refused: optIn\.agentLimits is off in HEAD and checks\.pr is off on the default branch/
+
+describe('story 110.4 DW-1 to DW-3: start runs when checks.pr is on for the default branch', () => {
+  const OFF = { optIn: { agentLimits: false } }
+  const refusedNothingWritten = (run, lab, why) => {
+    expect(run.stderr).toMatch(why)
+    expect(run.status).toBe(3)
+    expect(run.runners).toEqual([])
+    expect(existsSync(lab.state), 'nothing is written').toBe(false)
+  }
+
+  it('[real] DW-1: on a story branch too, the default branch\'s checks.pr decides: the run starts and passes', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: true } })
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    expect(word(startAndWait(lab).waited)).toBe('passed')
+  }, 60_000)
+
+  it('[real] DW-1: agentLimits off and checks.pr on: the run passes and writes its full-run record', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: true } })
+    const { waited } = startAndWait(lab, ['--epic', '12-twelve'])
+    expect(word(waited)).toBe('passed')
+    expect(fullRunRecords(lab)).toMatchObject([{ kind: 'full-run', epic: '12-twelve', what: 'pass', exit: 0, signal: null }])
+  }, 60_000)
+
+  it('[real] DW-2: agentLimits on and checks.pr off starts and passes as today', async () => {
+    const on = new Lab({ checks: { pr: false } })
+    expect(word(startAndWait(on).waited)).toBe('passed')
+  }, 60_000)
+
+  it('[fixture] DW-2: both off is refused, exit 3, with a line naming both settings', async () => {
+    const off = new Lab({ ...OFF, checks: { pr: false } })
+    refusedNothingWritten(await inProcess(off, ['start']), off, BOTH_OFF)
+    const none = new Lab(OFF) // no checks settings at all
+    refusedNothingWritten(await inProcess(none, ['start']), none, BOTH_OFF)
+  })
+
+  it('[fixture] DW-3: checks.pr on only in a branch or the work tree does not start it', async () => {
+    const lab = new Lab(OFF)
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    lab.settings({ ...OFF, checks: { pr: true } }, lab.check({ life: 300 })) // committed on the branch, not on main
+    refusedNothingWritten(await inProcess(lab, ['start']), lab, BOTH_OFF)
+    const tree = new Lab(OFF)
+    const settings = JSON.parse(readFileSync(join(tree.repo, '.saen', 'process.json'), 'utf8'))
+    writeFileSync(join(tree.repo, '.saen', 'process.json'), JSON.stringify({ ...settings, checks: { pr: true } }))
+    git(tree.repo, 'update-index', '--assume-unchanged', '.saen/process.json') // so the clean check is not the one that refuses
+    const run = await inProcess(tree, ['start'])
+    expect(run.stderr).toMatch(/refused: (optIn\.agentLimits is off in HEAD and checks\.pr is off|the work tree is not clean)/)
+    expect(run.status).toBe(3)
+    expect(existsSync(tree.state)).toBe(false)
+  })
+
+  it('[fixture] DW-3: the default branch\'s settings in error, or none to read with checks on in the work tree: exit 3', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: 'yes' } }) // main's copy is in error
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    lab.settings(OFF, lab.check({ life: 300 }))
+    refusedNothingWritten(await inProcess(lab, ['start']), lab, /refused: the default branch's settings are in error: /)
+    const lone = new Lab({ ...OFF, checks: { pr: true } })
+    git(lone.repo, 'branch', '-q', '-m', 'main', 'work') // no main, no master, no remote: no default branch
+    refusedNothingWritten(await inProcess(lone, ['start']), lone, /refused: the default branch's settings are in error: no default branch/)
+  })
+})
+
+describe('story 110.4 DW-4: a stopped run is recorded with the signal that stopped it', () => {
+  const EPIC = ['--epic', '12-twelve']
+  const QUIET = { minuteMs: 1000, cpus: 4, loadavg: [0, 0, 0] }
+  let isRecord
+  beforeAll(async () => {
+    isRecord = await baseIsRecord()
+  })
+  const checked = (lab, what) => {
+    const records = fullRunRecords(lab)
+    expect(records).toHaveLength(1)
+    for (const record of records) expect(isRecord(record), `the base commit's isRecord takes ${JSON.stringify(record)}`).toBe(true)
+    expect(records[0]).toMatchObject({ kind: 'full-run', epic: '12-twelve', what })
+    return records[0]
+  }
+
+  it('[real] cancelled by stop: what fail, signal SIGTERM, though the check exited with a plain code', async () => {
+    const lab = labWith({ life: 20_000 })
+    expect(lab.run(['start', ...EPIC]).status).toBe(0)
+    await lab.reported(1)
+    expect(lab.run(['stop']).status).toBe(0)
+    expect(word(lab.run(['wait']))).toBe('cancelled')
+    expect(await ended(lab, lab.reports()[0].pid)).toBe('term') // the stand-in exits 143 on SIGTERM: no signal of its own
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGTERM', exit: 143 })
+  }, 60_000)
+
+  it('[real] timed out: what fail, signal SIGTERM', async () => {
+    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, QUIET)
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('timed-out')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGTERM', exit: 143 })
+  }, 60_000)
+
+  it('[real] stopped for memory: what fail, signal SIGKILL, though the check ended on SIGTERM with a plain code', async () => {
+    const limit = { fullCheck: { memoryMaxGb: 100 } }
+    const lab = new Lab(limit, null, { gib: MIB })
+    lab.settings(limit, lab.check({ life: 20_000, grow: 300, step: 32 }))
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('over-memory')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGKILL', exit: 143 })
+  }, 60_000)
+
+  it('[real] a run that ended red on its own: what fail, its exit code, no signal', async () => {
+    const lab = labWith({ life: 100, exit: 3 })
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('failed')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: null, exit: 3 })
+  }, 60_000)
+
+  it('[fixture] the three signal names pass the base commit\'s isRecord; another word does not', () => {
+    const record = { v: 1, time: '2026-12-11T00:00:00.000Z', kind: 'full-run', story: null, epic: '12-twelve', commit: 'a'.repeat(40), clean: true, files: [], exit: 1, signal: null, ranS: 1, lease: null, what: 'fail', argv: 'b'.repeat(64) }
+    for (const signal of ['SIGTERM', 'SIGKILL', null]) expect(isRecord({ ...record, signal }), String(signal)).toBe(true)
+    for (const signal of ['timed-out', 'memory', 'SIGTERMINATEDNOW']) expect(isRecord({ ...record, signal }), signal).toBe(false)
+  })
+})
+
+// ── story 110.12: the final class's CPUs, test ports and skipped tests ──────────
+
+describe('story 110.12: the final lease, its ports and the skip check', () => {
+  const MEMORY = { '/proc/meminfo': `MemTotal:       ${64 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
+  const COMPUTER = { cpus: 32, loadavg: [0, 0, 0], memory: { totalGb: 64, availableGb: 64 }, files: MEMORY }
+  const LIST = 'cat "$SAEN_REPORT_DIR/skips.txt"'
+  /** A lab whose check runs `before` in bash, then the stand-in; `commands` adds to commands.verifyPr. */
+  const shellLab = (before, { settings = {}, commands = {}, config = {}, life = 300 } = {}) => {
+    const lab = new Lab(settings, null, config)
+    const verifyPr = `${before}; ${lab.check({ life })}`
+    lab.settings({ ...settings, commands: { verifyPr, ...commands } }, verifyPr)
+    return lab
+  }
+  const out = (run) => run.stdout.split('\n')
+
+  it('[real] DW-12: a broker.classCpu.final value changes the final lease as it changes broker.mjs run', async () => {
+    const classCpu = { final: '6-10', release: 'half-3/4' }
+    const lab = labWith({ life: 300 }, { fullCheck: { memoryMaxGb: 1 }, broker: { classCpu } }, COMPUTER)
+    const started = lab.run(['start'])
+    expect(started.status, started.stderr).toBe(0)
+    const caps = await import(/* @vite-ignore */ pathToFileURL(join(SCRIPT, '..', 'broker-caps.mjs')).href)
+    expect(caps.classRange('final', { broker: { classCpu } }, 32)).toEqual({ min: 6, max: 10 })
+    expect(leasesOf(lab).find((one) => one.class === 'final')).toMatchObject({ cpu: { min: 6, max: 10, grant: 10 } })
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+
+  it('[real] DW-13: start --ports 2 holds two ports for the whole check; the command gets SAEN_PORTS and SAEN_PORT', async () => {
+    const lab = shellLab(`printf '%s %s' "$SAEN_PORTS" "$SAEN_PORT" > "$KIT_PORTS_FILE"`, { settings: { fullCheck: { memoryMaxGb: 1 } }, config: COMPUTER, life: 3000 })
+    const file = join(lab.dir, 'ports.txt')
+    const started = lab.run(['start', '--ports', '2'], { KIT_PORTS_FILE: file })
+    expect(started.status, started.stderr).toBe(0)
+    await lab.reported(1)
+    const lease = leasesOf(lab).find((one) => one.class === 'final')
+    expect(lease.ports).toHaveLength(2)
+    expect(readFileSync(file, 'utf8')).toBe(`${lease.ports.join(',')} ${lease.ports[0]}`)
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(leasesOf(lab)).toEqual([]) // the ports are free when the lease is
+  }, 60_000)
+
+  it('fix pass A (review L2): start --ports over what broker.ports holds is refused before any wait or run', () => {
+    const lab = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { ports: '40000-40003' } }, config: COMPUTER })
+    const started = lab.run(['start', '--ports', '8'])
+    expect(started.status).toBe(3)
+    expect(started.stderr).toContain('--ports 8 is more than broker.ports holds (4)')
+    expect(leasesOf(lab)).toEqual([])
+  }, 60_000)
+
+  it('[real] DW-13: two full checks of two worktrees at once get different ports', async () => {
+    const settings = { fullCheck: { memoryMaxGb: 1 }, broker: { reserveCpu: 0, reserveMemGb: 0, caps: 'off', classCpu: { final: '1-1', release: 'half-3/4' } } }
+    const lab = shellLab('printf "%s" "$SAEN_PORTS" > "$KIT_PORTS_FILE.$$"', { settings, config: COMPUTER, life: 4000 })
+    const other = join(lab.dir, 'other')
+    git(lab.repo, 'worktree', 'add', '-q', '-b', 'other', other)
+    const first = lab.run(['start', '--ports', '2'], { KIT_PORTS_FILE: join(lab.dir, 'ports') })
+    const second = lab.run(['start', '--ports', '2'], { KIT_PORTS_FILE: join(lab.dir, 'ports') }, other)
+    expect([first.status, second.status], first.stderr + second.stderr).toEqual([0, 0])
+    await lab.reported(2)
+    const held = leasesOf(lab).filter((one) => one.class === 'final').map((one) => one.ports)
+    expect(held).toHaveLength(2)
+    expect(new Set(held.flat()).size).toBe(4)
+    const seen = readdirSync(lab.dir).filter((name) => name.startsWith('ports.')).map((name) => readFileSync(join(lab.dir, name), 'utf8'))
+    expect(seen.sort()).toEqual(held.map((ports) => ports.join(',')).sort())
+    expect(word(lab.run(['wait']))).toBe('passed')
+    expect(word(lab.run(['wait'], {}, other))).toBe('passed')
+  }, 90_000)
+
+  it('[real] DW-4 and DW-8: with commands.skipList the check gets SAEN_REPORT_DIR; with none, no folder, and a pass says so in one line in wait and status', async () => {
+    const report = (seen) => `stat -c %a "$SAEN_REPORT_DIR" > '${seen}' 2>/dev/null || stat -f %Lp "$SAEN_REPORT_DIR" > '${seen}'; printf '%s' "$SAEN_REPORT_DIR" >> '${seen}'`
+    const listed = join(tmpdir(), `kit-full-check-report-${randomUUID()}`)
+    scratch.push(listed)
+    const withList = startAndWait(shellLab(report(listed), { commands: { skipList: 'true' }, config: COMPUTER }))
+    expect(word(withList.waited)).toBe('passed')
+    const [mode, dir] = readFileSync(listed, 'utf8').split('\n')
+    expect(mode).toBe('700')
+    expect(existsSync(dir), 'removed after the skip check').toBe(false)
+    // dry-run finding F8: with no commands.skipList, no folder is made (nothing can fail for it)
+    const seen = join(tmpdir(), `kit-full-check-report-${randomUUID()}`)
+    scratch.push(seen)
+    const lab = shellLab(`printf '%s' "$SAEN_REPORT_DIR" > '${seen}'`, { config: COMPUTER })
+    const { waited } = startAndWait(lab)
+    expect(word(waited)).toBe('passed')
+    expect(readFileSync(seen, 'utf8'), 'no SAEN_REPORT_DIR').toBe('')
+    const line = 'skipped tests: not checked (commands.skipList is not set)'
+    for (const run of [waited, lab.run(['status'])]) {
+      expect(run.status).toBe(0)
+      expect(out(run).filter((one) => one.startsWith('skipped tests'))).toEqual([line])
+    }
+  }, 60_000)
+
+  it('[real] DW-6: a skip that is not in skips-allowed.json: the result is failed, the record\'s what is fail, the name has its line', async () => {
+    const lab = shellLab(`printf 'unit\\tone\\nunit\\ttwo\\n' > "$SAEN_REPORT_DIR/skips.txt"`, { commands: { skipList: LIST }, config: COMPUTER })
+    const { waited } = startAndWait(lab, ['--epic', '12-x'])
+    expect(word(waited)).toBe('failed')
+    expect(waited.status).toBe(1)
+    expect(waited.stdout).toContain('exit code: 0\n')
+    expect(waited.stdout).toContain('skipped tests: 2, 2 not in skips-allowed.json\n')
+    expect(waited.stdout).toContain('skipped: unit one is not in skips-allowed.json\nskipped: unit two is not in skips-allowed.json\n')
+    expect(lab.one().files.result).toMatchObject({ state: 'failed', exitCode: 0 })
+    expect(readJsonLines(join(lab.dir, 'full-run-records.jsonl'))).toEqual([expect.objectContaining({ kind: 'full-run', epic: '12-x', what: 'fail', exit: 1 })])
+  }, 60_000)
+
+  it('[real] DW-5: every skip allowed: the check passes, and says so in one line', async () => {
+    const lab = shellLab(`printf 'unit\\tone\\n' > "$SAEN_REPORT_DIR/skips.txt"`, { commands: { skipList: LIST }, config: COMPUTER })
+    mkdirSync(join(lab.repo, 'docs', 'epics', '12-x'), { recursive: true })
+    writeFileSync(join(lab.repo, 'docs', 'epics', '12-x', 'skips-allowed.json'), JSON.stringify({ v: 1, allowed: [{ check: 'unit', test: 'one', reason: 'waits for its fix story, 12.9' }] }))
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-qm', 'allowed')
+    const { waited } = startAndWait(lab, ['--epic', '12-x'])
+    expect(word(waited)).toBe('passed')
+    expect(out(waited).filter((one) => one.startsWith('skipped'))).toEqual(['skipped tests: 1, all allowed'])
+    expect(readJsonLines(join(lab.dir, 'full-run-records.jsonl'))).toEqual([expect.objectContaining({ what: 'pass', exit: 0 })])
+  }, 60_000)
 })

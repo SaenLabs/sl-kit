@@ -27,10 +27,19 @@
 //   clip(text)                  the text escaped (control characters and the marks that reorder text) and cut to 200
 //   update(lines, outcomes, checked, nowMs)  the incident lines to add to one repo's file, see INCIDENTS below
 //   isRule(id)                  whether id is a row of RULES
-//   HOOK_EVENTS, hookEntries()  the hook entries the kit expects in .claude/settings.json, and the same grouped by
-//                               event (an event can have more than one), each command built as session-guard.mjs's
-//                               GUARD text (R27). ask-guard.mjs's, agent-start-guard.mjs's and the command guard's whole
-//                               matcher are asked for only in pair mode (watchman-checks.mjs)
+//   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
+//                               onFailure?, layer, file }. layer: the kit layer that ships the script; file: `repo`
+//                               (the repo's .claude/settings.json) or `user` (the user's ~/.claude/settings.json, the
+//                               agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
+//   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
+//   entryOf(row)                the settings entry of a row: { matcher?, hooks: [{ type, command, timeout,
+//                               onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27)
+//   HOOK_EVENTS, hookEntries()  the guard layer's rows of the repo file, as [event, script, timeout, matcher?], and
+//                               their entries grouped by event (an event can have more than one): what watchman.mjs
+//                               hooks --print prints and its drift check reads. ask-guard.mjs's,
+//                               agent-start-guard.mjs's and the command guard's whole matcher are asked for there only
+//                               in pair mode
+//                               (watchman-checks.mjs); hooks.mjs asks for every row in every mode (R6)
 //   silentAfterTool(text)       whether a transcript's last assistant line has a tool_use with no tool_result after it
 //                               (lines that are not JSON, or lack the fields, are skipped)
 //   behind(version, versions)   whether `x.y.z` is older than the newest of versions; newest(versions) that newest
@@ -171,20 +180,37 @@ export function update(lines, outcomes, checked, nowMs) {
   return added
 }
 
-export const HOOK_EVENTS = Object.freeze([
-  ['PreToolUse', 'command-guard.mjs', 10, 'Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit'],
-  ['PreToolUse', 'agent-start-guard.mjs', 10, 'Agent|Task|Workflow|EnterWorktree'],
-  ['PreToolUse', 'ask-guard.mjs', 10, 'AskUserQuestion'],
-  ['UserPromptSubmit', 'session-guard.mjs', 10], ['Stop', 'session-guard.mjs', 10],
-  ['SessionStart', 'session-guard.mjs', 10, 'clear|compact'], ['SubagentStop', 'agent-runs.mjs', 30], ['SessionEnd', 'agent-runs.mjs', 30],
+const hook = (event, script, matcher, layer, file = 'repo', extra = {}) =>
+  Object.freeze({ event, script, timeout: extra.timeout ?? 10, ...(matcher ? { matcher } : {}), ...extra, layer, file })
+export const HOOKS = Object.freeze([
+  hook('PreToolUse', 'command-guard.mjs', 'Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit', 'guard'),
+  hook('PreToolUse', 'agent-start-guard.mjs', 'Agent|Task|Workflow|EnterWorktree', 'guard'),
+  hook('PreToolUse', 'ask-guard.mjs', 'AskUserQuestion', 'guard'),
+  hook('UserPromptSubmit', 'session-guard.mjs', null, 'guard'), hook('Stop', 'session-guard.mjs', null, 'guard'),
+  hook('SessionStart', 'session-guard.mjs', 'clear|compact', 'guard'),
+  hook('SubagentStop', 'agent-runs.mjs', null, 'guard', 'repo', { timeout: 30 }),
+  hook('SessionEnd', 'agent-runs.mjs', null, 'guard', 'repo', { timeout: 30 }),
+  hook('PreToolUse', 'agent-lock.mjs', 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', 'guard', 'user',
+    { onFailure: 'block' }),
+  hook('PostToolUse', 'brief-warning.mjs', 'Write|Edit|MultiEdit', 'core'),
 ])
-/** The hook entries the kit expects. See the top of this file. */
+export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
+export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'guard' && one.file === 'repo')
+  .map((one) => Object.freeze([one.event, one.script, one.timeout, ...(one.matcher ? [one.matcher] : [])])))
+
+/** The settings entry of a row of HOOKS. See the top of this file. */
+export function entryOf(row) {
+  const file = `"$d/.saen/${row.script}"`
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0; exec node ${file}`
+  const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
+  return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
+}
+
+/** The hook entries of HOOK_EVENTS, grouped by event. See the top of this file. */
 export function hookEntries() {
-  const guard = (script) => `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/${script}" || exit 0; exec node "$d/.saen/${script}"`
   const entries = {}
   for (const [event, script, timeout, matcher] of HOOK_EVENTS) {
-    const hooks = [{ type: 'command', command: guard(script), timeout }]
-    entries[event] = [...(entries[event] ?? []), { ...(matcher ? { matcher } : {}), hooks }]
+    entries[event] = [...(entries[event] ?? []), entryOf({ script, timeout, matcher })]
   }
   return entries
 }

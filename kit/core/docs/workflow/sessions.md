@@ -37,11 +37,13 @@ decision.
      role file by the Write tool is not seen;
    - `PreToolUse`, the agent-start guard (`.saen/agent-start-guard.mjs`), matcher `Agent|Task|Workflow|EnterWorktree`:
      without it the lead's builders are not refused;
-   - `PreToolUse`, the ask guard (`.saen/ask-guard.mjs`): without it the worker's question is not refused;
+   - `PreToolUse`, the ask guard (`.saen/ask-guard.mjs`): without it the worker's question is not refused. Its entry
+     is wanted in every mode, since it also refuses a question the owner already answered;
    - `UserPromptSubmit`, `Stop` and `SessionStart` (matcher `clear|compact`), the session guard
      (`.saen/session-guard.mjs`): the id line, the stage lines and the notices.
 
    In `pair` mode the watchman's daily hook check names each entry, and each tool of a matcher, that is missing.
+   `node .saen/hooks.mjs check` lists them too, and the owner runs `node .saen/hooks.mjs add` in a terminal.
 3. Commit `"sessions": { "mode": "pair" }` to `.saen/process.json` on the default branch. The guards read the committed
    settings of every default ref (the remote's HEAD, `origin/main`, `origin/master`) and the mode is `pair` when any of
    them says so: a branch, or a work tree, cannot turn the split off. The guards need the `guard` layer; without it
@@ -155,6 +157,12 @@ runs. A server, browser or stack in the run ledger does not count, nor an entry 
 hours: it would hide a stuck worker. The lead is not idle while the worker is active. A run that hangs or waits too long
 has its own watchman rules.
 
+The session guard's Stop hold, its reminder and the feed after a clear read the handoff of one epic: the pointer
+(`Handoff:` in `docs/epics/SESSION-ACTIVE.md`), else the epic the session's branch or worktree names, when exactly one
+folder `docs/epics/<n>-*` fits. Never the newest handoff of any epic, and never a finished epic's (`**Status**:` Done,
+Merged, Released, Complete or Closed). With no epic for the session there is no hold: `session-guard: no epic for this
+session, so no handoff is checked`.
+
 ## A fix outside the epic
 
 The worker runs a fix-lane fix, in a worktree of its own; with no worker open the lead tells the owner
@@ -208,7 +216,9 @@ branch. The gate reads the first of them, in the order of `git worktree list`, t
 
 ## Close the worker
 
-When the report is written, the worker releases its role and the owner closes its terminal:
+The worker stays open until the release check has passed (`docs/workflow/finish-and-release.md`, "Release"): once it
+is released, the lead cannot run `rerun.mjs` or a fix agent. When the report is written and that check has passed,
+the worker releases its role and the owner closes its terminal:
 
 ```
 node .saen/sessions.mjs release worker
@@ -234,7 +244,11 @@ ask-guard: in pair mode the worker does not ask the owner. Write the question wi
 --epic <folder> ... and send the lead the line it prints.
 ask-guard: in pair mode only the lead asks the owner; this session has no role. If this is the lead after a clear,
 claim the lead first (docs/workflow/sessions.md).
+ask-guard: question <k> was answered earlier in this session (<time>); use that answer, or ask what is still open in
+other words
 ```
+
+The last line holds in every mode and never repeats the question. A dismissed question is no answer.
 
 - **Agent starts.** In the lead, and in a session with no role, an `Agent` or `Task` start passes only when its
   `Stage:` line is `plan`, `research`, `stories` or `design-attack`, or its type is `Explore`, `Plan` or

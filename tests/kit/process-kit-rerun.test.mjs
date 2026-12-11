@@ -11,7 +11,8 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -34,7 +35,8 @@ function temp(prefix = 'kit-rerun-') {
 
 const HOME = temp('kit-rerun-home-')
 const PATH = process.env.PATH ?? ''
-const ENV = { PATH, HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C' }
+const STATE = temp('kit-rerun-state-') // story 110.2: a re-run may write a re-run record there
+const ENV = { PATH, HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: STATE }
 const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false']
 
 function git(dir, ...args) {
@@ -59,7 +61,10 @@ const got = {
   file,
   runDir: process.env.SAEN_RUN_DIR ?? null,
   base: process.env.SAEN_BASE ?? null,
+  report: process.env.SAEN_REPORT_DIR ?? null,
+  reportMode: process.env.SAEN_REPORT_DIR ? (statSync(process.env.SAEN_REPORT_DIR).mode & 0o777).toString(8) : null,
 }
+if (process.env.SAEN_REPORT_DIR && process.env.SKIPS !== undefined) writeFileSync(process.env.SAEN_REPORT_DIR + '/skips.txt', process.env.SKIPS)
 writeFileSync(process.argv[2], JSON.stringify(got))
 process.exit(Number(process.argv[3]))
 `
@@ -188,10 +193,15 @@ describe('the failed checks plus the touched ones are re-run (DW-1)', () => {
     expect(lab.ran()[1]).toBe(`checksForChange ${lab.base}`)
   })
 
-  it('reads the commands from the settings on disk, not from HEAD', () => {
+  it('reads the commands from the settings on disk; changed and not committed, they are refused (110.12)', () => {
     const lab = new Lab()
     lab.commands.runChecks = `printf 'runChecks from disk\\n' >> '${lab.log}'`
     lab.writeSettings()
+    const refused = lab.rerun()
+    expect(refused.status, refused.all).toBe(1)
+    expect(refused.stderr).toBe('rerun: refused: the work tree is not clean (1 path); finish it, then run again\n')
+    expect(lab.ran()).toEqual([])
+    git(lab.repo, 'commit', '-q', '-am', 'settings')
     const r = lab.rerun()
     expect(r.status, r.all).toBe(0)
     expect(lab.ran()).toContain('runChecks from disk')
@@ -488,6 +498,7 @@ describe('values reach the commands only as SAEN_RUN_DIR, SAEN_BASE and SAEN_FIL
     const lab = new Lab()
     lab.commands.checksForChange = 'echo b; exit 4'
     lab.writeSettings()
+    git(lab.repo, 'commit', '-q', '-am', 'settings') // 110.12: a tree that is not clean is refused first
     const r = lab.rerun()
     expect(r.status, r.all).toBe(1)
     expect(r.stderr).toMatch(/commands\.checksForChange failed \(exit 4\)/)
@@ -512,5 +523,84 @@ describe('a re-run is never a pass record (DW-5)', () => {
     const status = spawnSync(process.execPath, [LOCAL_GATE, 'status'], { cwd: lab.repo, encoding: 'utf8', env: ENV })
     expect(status.status, status.stdout + status.stderr).toBe(1)
     expect(status.stdout).toBe(`not passed: ${head}: no pass record\n`)
+  })
+})
+
+// ── 110.12: skipped tests and unfinished work ────────────────────────────────
+
+describe('110.12: a re-run names its skipped tests', () => {
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  /** A lab with an epic folder, its own state folder, skipList set (or not) and its allow list, committed. */
+  function skipLab({ skipList = 'cat "$SAEN_REPORT_DIR/skips.txt"', allowed = [], ...options } = {}) {
+    const lab = new Lab(options)
+    lab.state = temp('kit-rerun-skips-state-')
+    if (skipList !== null) lab.commands.skipList = skipList
+    lab.writeSettings()
+    const folder = join(lab.repo, 'docs', 'epics', '12-x')
+    mkdirSync(folder, { recursive: true })
+    const reason = 'waits for its fix story, 12.9'
+    writeFileSync(join(folder, 'skips-allowed.json'), JSON.stringify({ v: 1, allowed: allowed.map(([check, test]) => ({ check, test, reason })) }))
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-q', '-m', 'skips')
+    lab.go = (skips) => lab.rerun(['--epic', '12-x'], { env: { SAEN_STATE_DIR: lab.state, ...(skips === undefined ? {} : { SKIPS: skips }) } })
+    lab.store = (suffix) => {
+      const folder = join(lab.state, 'check-records')
+      const name = readdirSync(folder).find((one) => one.endsWith(suffix))
+      return readFileSync(join(folder, name), 'utf8').split('\n').filter(Boolean)
+    }
+    return lab
+  }
+
+  it('DW-4: commands.runChecks gets SAEN_REPORT_DIR, a new private folder removed afterwards; the other two get none', () => {
+    const lab = skipLab()
+    lab.commands.failureList = `printf 'report %s\\n' "$SAEN_REPORT_DIR" >> '${lab.log}'; cat '${lab.dir}/failures.txt'`
+    lab.commands.checksForChange = `printf 'report %s\\n' "$SAEN_REPORT_DIR" >> '${lab.log}'; cat '${lab.dir}/touched.txt'`
+    lab.writeSettings()
+    git(lab.repo, 'commit', '-q', '-am', 'commands')
+    const r = lab.rerun(['--epic', '12-x'], { env: { SAEN_STATE_DIR: lab.state, SAEN_REPORT_DIR: '/elsewhere', SKIPS: '' } })
+    expect(r.status, r.all).toBe(0)
+    const got = lab.received()
+    expect(got.reportMode).toBe('700')
+    expect(got.report).not.toBe('/elsewhere')
+    expect(existsSync(got.report)).toBe(false)
+    expect(lab.ran().filter((line) => line.startsWith('report'))).toEqual(['report ', 'report '])
+  })
+
+  it('DW-5: two allowed skips: the re-run passes, and its last line is `skipped tests: 2, all allowed`', () => {
+    const lab = skipLab({ allowed: [['unit', 'a > one'], ['e2e', 'b']] })
+    const r = lab.go('unit\ta > one\ne2e\tb\n')
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: 2, all allowed')
+  })
+
+  it('DW-6 and DW-9: a skip not allowed: the verdict is fail, exit 1; the skip line names the re-run record', () => {
+    const lab = skipLab({ allowed: [['unit', 'a > one']] })
+    const r = lab.go('unit\ta > one\nunit\ta > two\n')
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('skipped: unit a > two is not in skips-allowed.json\nskipped tests: 2, 1 not in skips-allowed.json\n')
+    const [line] = lab.store('.reruns.jsonl')
+    expect(JSON.parse(line)).toMatchObject({ verdict: 'fail', exit: 1, epic: '12-x' })
+    const [skip] = lab.store('.skips.jsonl').map((one) => JSON.parse(one))
+    expect(skip).toMatchObject({ kind: 'skips', of: 'rerun', record: sha(line), state: 'refused', skipped: 2, allowed: 1, refused: 1 })
+    expect(lab.store('.skips.jsonl').join('\n')).not.toContain('a > two')
+  })
+
+  it('DW-8: no commands.skipList: the exit is unchanged and the last line says skips were not checked', () => {
+    const lab = skipLab({ skipList: null })
+    const r = lab.go('unit\ta\n')
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: not checked (commands.skipList is not set)')
+    expect(JSON.parse(lab.store('.skips.jsonl')[0])).toMatchObject({ state: 'not-checked', why: 'commands.skipList is not set' })
+  })
+
+  it('DW-8: a re-run that failed is not checked, `the run failed`, exit 1 kept; one that ran nothing, `no test ran`', () => {
+    const failed = skipLab({ runCode: 1 })
+    const r = failed.go('unit\ta\n')
+    expect(r.status, r.all).toBe(1)
+    expect(r.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: not checked (the run failed)')
+    const empty = skipLab({ failures: '', touched: '' })
+    const e = empty.rerun(['--epic', '12-x', '--allow-empty'], { env: { SAEN_STATE_DIR: empty.state } })
+    expect(e.status, e.all).toBe(0)
+    expect(e.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: not checked (no test ran)')
   })
 })

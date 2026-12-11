@@ -903,3 +903,57 @@ describe("a file the kit did not put there, once the lock lists its layer (N1)",
     expect(sync(repo, ['--force']).code).toBe(0)
   })
 })
+
+// ---- story 110.6 DW-8: the sync's hook line ------------------------------------
+describe('sync: the missing hook entries line', () => {
+  const HOOK_LINE = 'hooks: 1 entries missing; run node .saen/hooks.mjs check'
+  /** Kit A with a core hook script, a repo of its core layer, and a home folder of its own. */
+  function hookWorld() {
+    const kitDir = copyKit(KIT_A, (k) => k.layers.core.files.push('.saen/brief-warning.mjs'))
+    writeFileSync(join(kitDir, 'core', '.saen', 'brief-warning.mjs'), '// a hook script of the core layer\n')
+    const home = scratch('saenlabs-kit-home-')
+    const repo = makeRepo(['core'])
+    const syncIt = () => {
+      const lines = []
+      const code = processCommand(['sync'], { cwd: repo, kitDir, home: () => home, out: (l) => lines.push(l) })
+      return { code, lines }
+    }
+    return { repo, home, syncIt }
+  }
+  const BRIEF = {
+    matcher: 'Write|Edit|MultiEdit',
+    hooks: [{ type: 'command', command: 'node .saen/brief-warning.mjs', timeout: 10 }],
+  }
+
+  it('prints one line while entries are missing, and changes no settings file; the exit code stays 0', () => {
+    const { repo, home, syncIt } = hookWorld()
+    put(repo, '.claude/settings.json', '{ "model": "x" }\n')
+    put(home, '.claude/settings.json', '{ "theme": "light" }\n')
+    const before = [readFileSync(join(repo, '.claude/settings.json')), readFileSync(join(home, '.claude/settings.json'))]
+    const first = syncIt()
+    expect(first.code).toBe(0)
+    expect(first.lines.filter((l) => l.startsWith('hooks:'))).toEqual([HOOK_LINE])
+    const again = syncIt()
+    expect(again.code).toBe(0)
+    expect(again.lines.filter((l) => l.startsWith('hooks:'))).toEqual([HOOK_LINE])
+    expect(readFileSync(join(repo, '.claude/settings.json')).equals(before[0])).toBe(true)
+    expect(readFileSync(join(home, '.claude/settings.json')).equals(before[1])).toBe(true)
+    expect(existsSync(join(repo, '.claude/settings.local.json'))).toBe(false)
+  })
+  it('prints none when the entries are present, and still changes no settings file', () => {
+    const { repo, home, syncIt } = hookWorld()
+    put(repo, '.claude/settings.json', `${JSON.stringify({ hooks: { PostToolUse: [BRIEF] } })}\n`)
+    const before = readFileSync(join(repo, '.claude/settings.json'))
+    const r = syncIt()
+    expect(r.code).toBe(0)
+    expect(r.lines.filter((l) => l.startsWith('hooks:'))).toEqual([])
+    expect(readFileSync(join(repo, '.claude/settings.json')).equals(before)).toBe(true)
+    expect(existsSync(join(home, '.claude'))).toBe(false)
+  })
+  it('a missing settings file is not made', () => {
+    const { repo, home, syncIt } = hookWorld()
+    expect(syncIt().lines).toContain(HOOK_LINE)
+    expect(existsSync(join(repo, '.claude'))).toBe(false)
+    expect(existsSync(join(home, '.claude'))).toBe(false)
+  })
+})

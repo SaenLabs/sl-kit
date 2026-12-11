@@ -107,8 +107,12 @@ function lab({ settings = { schemaVersion: 1, layers: ['core', 'guard'] }, base 
         readRecords: (filter, sys) => (counted.reads += 1, ready.SYSTEM.records.readRecords(filter, sys)) },
     }
     const code = await ready.main(['--story', made.story, ...args], system)
-    const lines = out.join('').split('\n').filter((l) => l !== '')
-    return { code, lines, err: err.join(''), reads: counted.reads }
+    const all = out.join('').split('\n').filter((l) => l !== '')
+    // kit 1.8.4 (story 110.7 DW-14): these repos have no token hook, so READY adds the one line that says the token
+    // line was not checked; it is no finding, and process-kit-approvals-1-8-4.test.mjs tests it. It is kept apart here.
+    const TOKEN = 'story-ready: token line not checked: the token hook is not set up (node .saen/hooks.mjs check)'
+    const lines = all.filter((l) => l !== TOKEN)
+    return { code, lines, err: err.join(''), reads: counted.reads, token: all.length - lines.length }
   }
   return made
 }

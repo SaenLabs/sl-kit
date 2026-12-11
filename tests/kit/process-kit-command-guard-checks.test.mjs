@@ -163,6 +163,19 @@ describe('DW-7: the records folder is written by the broker only', () => {
       expect(await lab.guard(command), command).toEqual(PASS)
     }
   }, 60_000)
+  it('story 110.2 DW-11: a plain write to the re-run store is refused as one to the old store', async () => {
+    const lab = new Lab()
+    lab.lightCheck()
+    const old = readdirSync(lab.store).find((n) => n.endsWith('.jsonl'))
+    const file = `${lab.store}/${old.replace(/\.jsonl$/, '.reruns.jsonl')}`
+    const writes = [`echo x >> ${file}`, `cp /dev/null ${file}`, `cd ${lab.store} && echo x >> r.reruns.jsonl`]
+    for (const command of writes) {
+      expect(await lab.guard(command), command).toEqual({ status: 2, stderr: RECORDS })
+    }
+    const input = { file_path: file, content: 'x' }
+    expect(await lab.guard({ tool_name: 'Write', tool_input: input })).toEqual({ status: 2, stderr: RECORDS })
+    expect(await lab.guard(`cat ${file}`)).toEqual(PASS)
+  }, 60_000)
   it('with every checks.* off the same writes are refused too (review A H1: whatever the settings say)', async () => {
     const lab = new Lab({})
     expect(await lab.guard(`echo x >> ${lab.store}/r.jsonl`)).toEqual({ status: 2, stderr: RECORDS })
@@ -200,7 +213,9 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
     const lines = stderr.trim().split('\n')
     expect(status).toBe(2)
     const noRun = `checks: no full run covering ${head} (node .saen/full-check.mjs start)`
-    expect(lines.slice(0, 2)).toEqual([`checks: no fail-before record for ${base}`, noRun])
+    // fix pass A (FR-H1): with no test file added or changed, nothing can prove a test fails on the base
+    expect(lines.slice(0, 2)).toEqual([`checks: no test file added or changed since ${base}: a fail-before run ` +
+      'needs one', noRun])
     expect(lines[2]).toBe(mergeLine(lab).trimEnd()) // review A M6: the last batch's light check, after the others
     expect(lines[3]).toMatch(/^release-report: /)
     expect(lines.at(-1)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")

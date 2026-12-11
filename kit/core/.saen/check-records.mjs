@@ -8,7 +8,8 @@
 //
 //   node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]
 //       one line a record of this repo, oldest first:
-//       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`
+//       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty> skips <state>`, the state of the
+//       record's skip line (skipped-tests.mjs), `skips: not checked (no skip line)` for a record with none (1.8.3's)
 // Exit codes: 0 listed (also none); 1 the store cannot be read; 2 bad arguments, or not started from its file.
 //
 // THE STORE: `<state folder>/check-records/<repo id>.jsonl` (the state folder as run-ledger.mjs's openState; the
@@ -30,8 +31,8 @@
 //   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS, the kinds `broker.mjs run --record`
 //            takes), or full-run (ALL_KINDS; never through --record)
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
-//   commit   HEAD of the command's top folder at the start; clean: `git status --porcelain` empty at the start and at
-//            the end, and HEAD did not move
+//   commit   HEAD of the command's top folder at the start; clean: the tree clean at the start and at the end
+//            (work-state.mjs treeClean: CLEAN as full-check.mjs has it, the token log excused), and HEAD did not move
 //   files    each argument of the command that names a regular file inside the top folder (relative to the working
 //            folder, or absolute; no link anywhere on its path; no control character), relative, sorted, with the
 //            sha256 of its bytes at the start; at most 2000
@@ -46,19 +47,28 @@
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, ALL_KINDS, FULL_RUN, isRecord(value)
+//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
 //                            ranS, lease }); a record not written prints `broker: check record not written (<why>)`
-//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code
-//   append(record, system)   adds a record of the working folder's repo; throws why it cannot
+//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code. Before anything
+//                            runs it refuses (exit 1, no record, `broker: refused: <line>; finish it, then run
+//                            again`) a merge, rebase, am, cherry-pick or revert not finished, or a tree not clean
+//                            (work-state.mjs; for fail-before the one test file of the command may be untracked,
+//                            or changed when the base has it). A fail-before run labelled PROBED whose command is
+//                            not `node <...>/fail-before.mjs probe ...` is refused (exit 2): fail-before.mjs makes it.
+//                            own-tests, light-check and cut-rerun get SAEN_REPORT_DIR and their skip check
+//                            (skipped-tests.mjs): a refused one makes a run that exited 0 exit 1, in the record too
+//   append(record, system)   adds a record of the working folder's repo and returns the sha256 of its stored line;
+//                            throws why it cannot
 //   read(filter, system)     the records of the working folder's repo, filter { kind?, story?, epic? }; [] when there
 //                            is no store; throws when the store cannot be read
 //   isTestFile(path, patterns)  the kit's test-file rule (as affected-tests.mjs has it), or one of `patterns`
 //                            (opt-in.mjs matchesPath; checks.testFiles)
 //   covers(record, tip, allowPaths, repo, system)  true when the record's commit is `tip`, or an ancestor of it and
 //                            every path changed since is under one of `allowPaths` (folders); false when git cannot say
+//   storeName, chained, appendChained, headState  the store's parts, for rerun-records.mjs's store of its own
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
@@ -67,13 +77,17 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
-import { gitEnv, isCommitName, matchesPath, openRepo, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
+import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'check-records'
 export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
 export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
 export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
+/** The what of a fail-before record that fail-before.mjs's probe ran: the only kind the PR rule takes as proof. */
+export const PROBED = 'fail-before probed'
 const ZERO = '0'.repeat(64)
 const LOCK_MS = 3000
 const STALE_MS = 10_000
@@ -143,14 +157,16 @@ export function isRecord(value) {
 }
 
 // ── the store ────────────────────────────────────────────────────────────────
-/** The store's name in the state folder, for the working folder's repo; throws outside a repo. */
-function storeName(system) {
+/** The store's name in the state folder, for the working folder's repo (`suffix`: rerun-records.mjs's own store);
+ * throws outside a repo. */
+export function storeName(system, suffix = '.jsonl') {
   const id = attempt(() => system.repo(system.cwd()).repo)
   if (typeof id !== 'string' || id === '') throw new Error('the working folder is not in a git repo')
-  return `${FOLDER_NAME}/${id}.jsonl`
+  return `${FOLDER_NAME}/${id}${suffix}`
 }
-/** The store's lines, `.1` then the file, its chain checked: [{ record, line }]. Throws for a broken chain. */
-function chained(state, name) {
+/** The store's lines, `.1` then the file, its chain checked: [{ record, line }]. Throws for a broken chain. `valid`:
+ * the shape of a record (rerun-records.mjs passes its own). */
+export function chained(state, name, valid = isRecord) {
   const out = []
   let prev = null // null: `.1`'s first line may name a line that is gone
   for (const [n, one] of [`${name}.1`, name].entries()) {
@@ -162,7 +178,7 @@ function chained(state, name) {
       if (line === '' && at === lines.length - 1) continue
       const value = Buffer.byteLength(line) > MAX_LINE ? null : attempt(() => JSON.parse(line))
       const { prev: named, ...record } = value !== null && typeof value === 'object' ? value : {}
-      if (!isText(named, HEX64) || (prev !== null && named !== prev) || !isRecord(record)) {
+      if (!isText(named, HEX64) || (prev !== null && named !== prev) || !valid(record)) {
         throw new Error(`the check records' chain is broken at ${one.split('/').at(-1)} line ${at + 1}`)
       }
       prev = sha256(line)
@@ -185,16 +201,24 @@ function lock(state, name, system) {
     else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
   }
 }
-/** Adds a record of the working folder's repo. Throws why it cannot (a link, another user's file, a looser mode, a
- * broken chain). */
+/** Adds a record of the working folder's repo: the sha256 of its stored line. Throws why it cannot (a link, another
+ * user's file, a looser mode, a broken chain). */
 export function append(record, system = SYSTEM) {
   if (!isRecord(record)) throw new Error('the record is not of the record shape')
+  if (Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`) > MAX_LINE) {
+    throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
+  }
+  return appendChained(record, system, storeName(system), isRecord)
+}
+/** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
+ * line. Throws why it cannot. */
+export function appendChained(record, system, name, valid) {
   const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
-  if (probe > MAX_LINE) throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
-  const [state, name] = [openState(system), storeName(system)]
+  if (probe > MAX_LINE) throw new Error('the record is over 1 MiB')
+  const state = openState(system)
   const release = lock(state, name, system)
   try {
-    const last = chained(state, name).at(-1)
+    const last = chained(state, name, valid).at(-1)
     const path = join(state.path, name)
     const stat = lstatSync(path, { throwIfNoEntry: false })
     // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
@@ -203,7 +227,9 @@ export function append(record, system = SYSTEM) {
     if (full && stat.uid === system.uid && (stat.mode & 0o177) === 0) {
       renameSync(path, `${path}.1`)
     }
-    appendLine(state, name, { ...record, prev: last === undefined ? ZERO : sha256(last.line) })
+    const stored = { ...record, prev: last === undefined ? ZERO : sha256(last.line) }
+    appendLine(state, name, stored)
+    return sha256(JSON.stringify(stored))
   } finally {
     release()
   }
@@ -263,12 +289,11 @@ function epicOf(story, top) {
   return found.length === 1 ? found[0].name : null
 }
 /** HEAD and whether the work tree is clean, or null when git cannot say. */
-function headState(top, system) {
+export function headState(top, system) {
   const head = system.git(top, ['rev-parse', '--verify', 'HEAD^{commit}'])
-  const status = system.git(top, ['status', '--porcelain', '--untracked-files=normal'])
   const commit = head.stdout.trim()
   if (head.status !== 0 || !COMMIT.test(commit)) return null
-  return { commit, clean: status.status === 0 && status.stdout === '' }
+  return { commit, clean: treeClean(top, system) === true } // work-state.mjs: the token log is excused
 }
 /** Each word that names a regular file inside `top` (no link on its path), relative, sorted, at most 2000. */
 export function filesOf(words, cwd, top) {
@@ -307,9 +332,9 @@ export function begin(asked, system = SYSTEM) {
     return { why: why(error) }
   }
 }
-/** Writes the record of a run that ended. See the top of this file. */
+/** Writes the record of a run that ended: the sha256 of its stored line, or null. See the top of this file. */
 export function finish(started, code, ended, system = SYSTEM) {
-  const fail = (text) => system.err(`broker: check record not written (${safeText(text).slice(0, 300)})\n`)
+  const fail = (text) => (system.err(`broker: check record not written (${safeText(text).slice(0, 300)})\n`), null)
   if (started.why !== undefined) return fail(started.why)
   if (ended === null) return fail('the command did not run')
   try {
@@ -318,19 +343,44 @@ export function finish(started, code, ended, system = SYSTEM) {
     const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
     const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
     const ranS = Number.isFinite(ended.ranS) && ended.ranS >= 0 ? Math.round(ended.ranS) : 0
-    append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
+    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
   } catch (error) {
-    fail(why(error))
+    return fail(why(error))
   }
 }
-/** begin, run(system with `ended`), finish; run's exit code. */
+/** The paths a fail-before run may leave untracked or changed: the one test file its command names (the kit's rule or
+ * the default branch's checks.testFiles), else none. */
+function untrackedAllowed(asked, top, system) {
+  if (asked.record !== 'fail-before') return []
+  const patterns = attempt(() => readDefaultChecks(top).checks?.testFiles, []) ?? []
+  const tests = (attempt(() => filesOf(asked.command, system.cwd(), top), []) ?? [])
+    .filter((file) => isTestFile(file.path, patterns))
+  return tests.length === 1 ? [tests[0].path] : []
+}
+/** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
   const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
+  const [, script, word] = asked.command ?? []
+  if (asked.record === 'fail-before' && asked.what === PROBED && (word !== 'probe' ||
+    basename(String(script)) !== 'fail-before.mjs')) {
+    return system.err(`broker: refused: --what ${PROBED} is fail-before.mjs's own label\n`), 2
+  }
+  const opened = openRepo(system.cwd())
+  const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null
+  if (stuck !== null) return system.err(`broker: refused: ${stuck}; finish it, then run again\n`), 1
   const started = begin(asked, system)
+  const skips = started.why === undefined ? skipCheck({ top: started.top, commit: started.record.commit,
+    epic: started.record.epic, of: asked.record, env: system.env?.() ?? {} }) : null
   let ended = null
   const off = system.env?.().SAEN_BROKER === 'off'
-  const code = await run({ ...given, ended: (facts) => (ended = { ...facts, ...(off ? { lease: null } : {}) }) })
-  finish(started, code, ended, system)
+  const env = skips === null ? given.env : () => ({ ...(given.env?.() ?? {}), ...skips.env() })
+  let code = await run({ ...given, env, ended: (facts) => (ended = { ...facts, ...(off ? { lease: null } : {}) }) })
+  const checked = skips?.finish(ended === null ? null : code) ?? null
+  const verdict = ended === null ? null : checked // a command that did not run: no record, no skip line
+  if (verdict?.state === 'refused' && code === 0) code = 1
+  const record = finish(started, code, ended, system)
+  const facts = { of: asked.record, record, commit: started.record?.commit }
+  for (const line of verdict === null ? [] : closeSkips(verdict, facts, system)) system.err(`${line}\n`)
   return code
 }
 
@@ -351,16 +401,20 @@ export async function main(args, system = SYSTEM) {
     }
     filter[key] = value
   }
-  let records
+  let [records, skips] = [null, null]
   try {
-    records = read(filter, system)
+    records = chained(openState(system), storeName(system)).filter(({ record }) => Object.keys(filter)
+      .every((key) => record[key] === filter[key]))
+    skips = skipStates(system)
   } catch (error) {
     system.err(`${NAME}: the check records cannot be read: ${safeText(why(error))}\n`)
     return 1
   }
-  for (const r of records) {
+  for (const { record: r, line } of records) {
+    const state = skips.get(sha256(line))
     const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}`
-    system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts}\n`)
+    const shown = state === undefined ? 'skips: not checked (no skip line)' : `skips ${state}`
+    system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts} ${shown}\n`)
   }
   return 0
 }

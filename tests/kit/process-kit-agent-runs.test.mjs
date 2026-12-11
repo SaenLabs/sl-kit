@@ -720,3 +720,55 @@ describe('106.12 DW-7: size, and importing runs nothing', () => {
     expect(lstatSync(logIn(root)).isFile()).toBe(true)
   })
 })
+
+describe('110.5: the session end with the mark of usage-lines.mjs; without it, as 1.8.3', () => {
+  /** A repo with usage-lines.mjs beside the hook, as the core layer puts it, and a git folder for the mark. */
+  function withLines() {
+    const root = repo()
+    copyFileSync(join(KIT, 'core', '.saen', 'usage-lines.mjs'), join(root, '.saen', 'usage-lines.mjs'))
+    mkdirSync(join(root, '.git'))
+    return root
+  }
+  const at = (minute) => `2026-12-08T10:0${minute}:00.000Z`
+  const turn = (id, minute) => [
+    { type: 'user', timestamp: at(minute), message: { role: 'user', content: 'go' } },
+    { type: 'assistant', timestamp: at(minute), message: { id, model: 'model-x', usage: usage() } },
+  ]
+
+  it('a second session end of one session writes `after` and only the new turns; the mark is in the git folder', () => {
+    const root = withLines()
+    const path = transcript(root, 'main.jsonl', turn('m1', 1))
+    expect(hook(root, sessionEnd(path))).toMatchObject({ code: 0, out: '', err: '' })
+    writeFileSync(path, `${[...turn('m1', 1), ...turn('m2', 3)].map((item) => JSON.stringify(item)).join('\n')}\n`)
+    expect(hook(root, sessionEnd(path))).toMatchObject({ code: 0, out: '', err: '' })
+    const [one, two] = lines(logIn(root))
+    expect(one.after).toBeUndefined()
+    expect(two).toMatchObject({ after: one.end, inTokens: 1, outTokens: 2, cacheRead: 3, cacheWrite: 4, start: at(3), end: at(3) })
+    expect(JSON.parse(readFileSync(join(root, '.git', 'saen-agent-runs', 'sess-9.json'), 'utf8'))).toEqual({ v: 1, end: at(3), epic: null })
+    expect(mode(join(root, '.git', 'saen-agent-runs'))).toBe(0o700)
+    expect(mode(join(root, '.git', 'saen-agent-runs', 'sess-9.json'))).toBe(0o600)
+  })
+
+  it('DW-9: without usage-lines.mjs the hook writes two full lines, as 1.8.3 did; a subagent line is the same either way', () => {
+    const bare = repo()
+    const path = transcript(bare, 'main.jsonl', turn('m1', 1))
+    hook(bare, sessionEnd(path))
+    hook(bare, sessionEnd(path))
+    expect(lines(logIn(bare)).map((line) => line.after)).toEqual([undefined, undefined])
+    const strip = ({ time, ...line }) => line
+    const lined = withLines()
+    hook(bare, subagent(THREE))
+    hook(lined, subagent(THREE))
+    expect(strip(lines(logIn(lined))[0])).toEqual(strip(lines(logIn(bare))[2]))
+  })
+
+  it('DW-9: a mark folder it cannot write, or an error in usage-lines.mjs: still exit 0, nothing on stdout', () => {
+    const root = withLines()
+    writeFileSync(join(root, '.git', 'saen-agent-runs'), 'a file, not a folder')
+    const path = transcript(root, 'main.jsonl', turn('m1', 1))
+    expect(hook(root, sessionEnd(path))).toMatchObject({ code: 0, out: '' })
+    const broken = withLines()
+    writeFileSync(join(broken, '.saen', 'usage-lines.mjs'), 'export function commonDir() { throw new Error("boom") }\n')
+    expect(hook(broken, sessionEnd(transcript(broken, 'main.jsonl', turn('m1', 1))))).toMatchObject({ code: 0, out: '' })
+  })
+})

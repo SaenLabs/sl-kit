@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.3",
+  "kitVersion": "1.8.4",
   "layers": {
     "core": {
       "files": [
@@ -86,7 +86,21 @@
         ".saen/sessions.mjs",
         ".saen/stage.mjs",
         ".saen/approvals-sessions.mjs",
-        "docs/workflow/sessions.md"
+        "docs/workflow/sessions.md",
+        ".saen/broker-ports.mjs",
+        ".saen/check-chain.mjs",
+        ".saen/fail-before.mjs",
+        ".saen/hooks.mjs",
+        ".saen/mockup-links.mjs",
+        ".saen/plan-page-mockups.mjs",
+        ".saen/rerun-records.mjs",
+        ".saen/usage-lines.mjs",
+        ".saen/approvals-mockups.mjs",
+        ".saen/epic-compare-page.mjs",
+        ".saen/epic-compare.mjs",
+        ".saen/epic-data.mjs",
+        ".saen/skipped-tests.mjs",
+        ".saen/work-state.mjs"
       ]
     },
     "checkpoint": {
