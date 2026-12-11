@@ -11,11 +11,13 @@
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const clip = (text, max = 300) => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, max)
+/** A reason with any absolute path in it as `[path]` (a data file written before 1.8.4's last fixes may hold one). */
+const noPath = (text) => clip(text).replace(/(?<![\w./~-])\/[^/\s"'`)\]|]+\/[^\s"'`)\]|]*/g, '[path]')
 export const esc = (text) => clip(text, 2000)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
-/** A reason as a sentence: with its full stop, so the next sentence does not run into it. */
-const full = (text) => (/[.!?]$/.test(String(text).trim()) ? String(text).trim() : `${String(text).trim()}.`)
+/** A reason as a sentence: a capital first, a full stop last, so the next sentence does not run into it. */
+const full = (text, t = String(text).trim()) => (/[.!?]$/.test(t) ? t : `${t}.`).replace(/^[a-z]/, (c) => c.toUpperCase())
 const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 })
 const big = (n) => fmt(n >= 10 ? Math.round(n) : n)
 const kk = (n) => big(n / 1000)
@@ -33,9 +35,9 @@ const stageSort = (a, b) => {
 }
 
 const fig = (v) => (Number.isFinite(v) && v >= 0 ? { ok: true, n: v }
-  : isObj(v) && typeof v.missing === 'string' ? { ok: false, why: clip(v.missing) } : { ok: false, why: 'not a number' })
+  : isObj(v) && typeof v.missing === 'string' ? { ok: false, why: noPath(v.missing) } : { ok: false, why: 'not a number' })
 const partRows = (part) => {
-  if (isObj(part) && typeof part.missing === 'string') return { why: clip(part.missing) }
+  if (isObj(part) && typeof part.missing === 'string') return { why: noPath(part.missing) }
   const rows = Array.isArray(part) ? part : isObj(part) && Array.isArray(part.rows) ? part.rows : null
   if (!rows) return { why: 'The part is absent or cannot be read.' }
   if (rows.length > 5000 || !rows.every(isObj)) return { why: 'A row cannot be read.' }
@@ -100,7 +102,7 @@ export function figuresOf(data) {
     } else if (failures.ok) failures = bad('A row has no stage.')
   }
   const q = isObj(data.questions) && typeof data.questions.missing !== 'string' ? data.questions : null
-  let questions = bad(isObj(data.questions) && typeof data.questions.missing === 'string' ? clip(data.questions.missing)
+  let questions = bad(isObj(data.questions) && typeof data.questions.missing === 'string' ? noPath(data.questions.missing)
     : 'The part is absent or cannot be read.')
   if (q) {
     // the approval records (README) and the owner's answers (ESCALATIONS.md): either one counts; missing only when
@@ -139,7 +141,8 @@ dl.meta{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:0
 .brow .val{grid-column:2;font-size:15px}.brow .val span{color:var(--mut)}
 @media(max-width:600px){table{font-size:13px}dl.meta{grid-template-columns:1fr}.brow{grid-template-columns:1fr}.brow .val{grid-column:1}.brow .lab{margin-bottom:-2px}}
 td.n,th.n{text-align:right}td.n{white-space:nowrap}.cmp th,.cmp td{padding:7px 4px}.cmp{font-size:14.5px}.cmp td.e{white-space:nowrap}
-.cmp td:first-child{white-space:nowrap}
+.cmp td:first-child,.cmp th:first-child{white-space:nowrap}.cmp th{overflow-wrap:normal}
+@media(max-width:700px){.scroll::before{content:"Scroll the table sideways to see every column.";display:block;position:sticky;left:0;padding:4px 6px;font-size:13px;color:var(--mut)}}
 td.ms{color:#8a4b00;font-weight:600;white-space:nowrap}`
 
 const POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
@@ -179,7 +182,7 @@ export function renderPage(input) {
   if (N === 0) return renderNothing(folders, day)
   const repos = new Set(epics.map((e) => e.repo)).size
   const notes = []
-  const note = (i, what, why) => { notes.push(`<li><strong>${esc(`${epics[i].repo} ${epics[i].epic}`)}, ${what}:</strong> missing. ${esc(why)}</li>`); return notes.length }
+  const note = (i, what, why) => { notes.push(`<li><strong>${esc(`${epics[i].repo} ${epics[i].epic}`)}, ${what}:</strong> missing. ${esc(full(why))}</li>`); return notes.length }
   const many = N > 1
   const out = [head('Epic comparison')]
   out.push(`<h1>Epic comparison</h1>\n<p class="mut">${plural(N, 'epic', 'epics')} from ${plural(repos, 'repo', 'repos')} &middot; `
@@ -299,14 +302,15 @@ function glance(epics, labels, known, T, anyMissing) {
   const run = both.reduce((a, i) => a + epics[i].f.runs.run.n, 0)
   const wait = both.reduce((a, i) => a + epics[i].f.runs.wait.n, 0)
   let time
+  const share = run + wait > 0 ? `${pct(wait, run + wait)}% of run plus wait time was waiting.` : 'there was no run or wait time.'
   if (!both.length) time = 'No epic has both a run time and a waiting time, so no share is given.'
-  else if (both.length === N) {
-    time = `Runs took ${mins(run)} min and waiting took ${mins(wait)} min${N > 1 ? ` across the ${N} epics` : ''}; `
-      + (run + wait > 0 ? `${pct(wait, run + wait)}% of run plus wait time was waiting.` : 'there was no run or wait time.')
-  } else {
-    time = `Waiting is ${mins(wait)} min of ${both.length} ${both.length === 1 ? 'epic that has' : 'epics that have'} both figures `
-      + `(${names(both)}); ${names(epics.map((e, i) => i).filter((i) => !both.includes(i)))} is not counted.`
+  else if (both.length === N) time = `Runs took ${mins(run)} min and waiting took ${mins(wait)} min${N > 1 ? ` across the ${N} epics` : ''}; ${share}`
+  else {
+    const out = epics.map((e, i) => i).filter((i) => !both.includes(i))
+    time = `Runs took ${mins(run)} min and waiting took ${mins(wait)} min in the ${plural(both.length, 'epic', 'epics')} with both figures `
+      + `(${names(both)}); ${share} ${names(out)} ${out.length === 1 ? 'is' : 'are'} not counted.`
   }
+  rows.push(['Where the time went', time])
   if (known.length && T > 0) {
     const st = new Map()
     const md = new Map()
@@ -315,10 +319,9 @@ function glance(epics, labels, known, T, anyMissing) {
       for (const [m, v] of k.e.f.tokens.models) md.set(m, (md.get(m) ?? 0) + v.n)
     }
     const [ts, tn] = [...st].sort((a, b) => b[1] - a[1] || stageSort(a[0], b[0]))[0]
-    time += ` ${esc(cap(ts))} used ${pct(tn, T)}% of ${unknown.length ? 'the known ' : ''}tokens.`
-    time += ` By model: ${[...md].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([m, v]) => `${m} ${pct(v, T)}%`).join(', ')}.`
+    rows.push(['Where the tokens went', `${esc(cap(ts))} used ${pct(tn, T)}% of ${unknown.length ? 'the known ' : ''}tokens. `
+      + `By model: ${[...md].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([m, v]) => `${m} ${pct(v, T)}%`).join(', ')}.`])
   }
-  rows.push(['Where the time went', time])
   // failures
   const fk = epics.filter((e) => e.f.byStage)
   let fail = 'No epic has a failure figure.'

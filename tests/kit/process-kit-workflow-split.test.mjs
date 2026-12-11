@@ -188,15 +188,15 @@ export const KEY_LINES = [
   // the check order
   ['WORKFLOW.md', '**Check order:** builders write and commit their tests, run their own new or changed test and check files once (never the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times in the story evidence.'],
   ['WORKFLOW.md', 'Each batch merge gets one light check, run once by the merger through the broker: the sync check, a type or syntax check of the changed files, and the batch\'s new tests with the existing tests that run the files it changed; never the full suite, unless the batch changed a shared file.'],
-  ['WORKFLOW.md', 'At the end, one fail-before run of the epic\'s new test files against the base commit (only the tests checked out), and one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it'],
+  ['WORKFLOW.md', 'At the end, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), and one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it'],
   ['WORKFLOW.md', 'the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
   ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
   ['build.md', '- Write the tests and run your own new or changed test and check files once, through the broker: never the whole suite, and never zero runs.'],
   ['build.md', 'Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).'],
   ['build.md', 'Each batch merge gets one light check, run once by the coordinator or the merger, never by builders.'],
   ['build.md', '3. Never the full suite at a batch merge, unless the batch changed a shared file'],
-  ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree of the base commit that holds only the new test files'],
-  ['finish-and-release.md', 'A new test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
+  ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree of the base commit and runs each test file the epic added or changed on its own through the broker'],
+  ['finish-and-release.md', 'A test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
   ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
   ['finish-and-release.md', '- The fix pass re-runs only the tests it touches, with no re-review:'],
   // what still guards quality

@@ -125,7 +125,8 @@ in the report.
     blocks the epic.
 - The retro's rows (§ 3) do not block the PR: they go in the report and the PR, for the owner to approve after.
 - Every question to the owner uses the question box with choices, the recommended one first, never a prompt that only
-  wants a yes. A question the owner has answered is never asked again: the ask guard refuses it.
+  wants a yes. A question the owner has answered is never asked again in the same words: the ask guard refuses it.
+  After a `change` answer or a refusal, ask a new question that names what changed.
 
 ### Approvals
 
@@ -178,10 +179,11 @@ approved` too.
 `approvals.mjs check` reads each record's words in the log of the session the record names (a record with no session,
 in the caller's session) and exits 1, never "approved", when the words were not checked. The epic folder is committed
 before the question. With screens, `UI approved` counts only when every story with screens links a mockup committed
-before the owner's answer. Epics the owner approved before kit 1.8.4 reached the default branch keep the old mockup
-rule: git's commit times and the session log decide, with no lock field or list. Ask each approval in its own
-question: until a repo runs 1.8.4, two asked in one question box are read as one owner message, and the second is
-refused.
+before the owner's answer, so a rebase or amend that rewrites the commit adding a mockup voids it; without the
+guard layer that order rests on the committer's dates. Epics the owner approved before kit 1.8.4 reached the default
+branch keep the old mockup rule: git's commit times and the session log decide, with no lock field or list. Ask each
+approval in its own question: until a repo runs 1.8.4, two asked in one question box are read as one owner message,
+and the second is refused.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.

@@ -378,7 +378,7 @@ function cacheDirOf(top) {
  * default ref and every local branch), or null; an owner message older than it fits no record. No exemption reads it. */
 function epicStart(settings, folder) {
   const refs = ['--branches', ...(settings.ref ? [settings.ref.commit] : [])]
-  const r = git(settings.top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
+  const r = git(settings.top, ['--literal-pathspecs', 'log', '--diff-filter=A', '--format=%ct', ...refs, '--', `docs/epics/${folder}/`], 64 * 1024 * 1024)
   let first = null
   for (const row of r.ok ? r.out.split('\n') : []) if (/^\d+$/.test(row) && (first === null || row * 1000 < first)) first = row * 1000
   return first
@@ -448,7 +448,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
     first: open[0],
     noScreens: r1 || screens.every((s) => s.has === false),
     worker: tsys.worker === true,
-    lines: open.map((key) => lineOf(key, states[key])),
+    lines: open.map((key) => lineOf(key, states[key])), unchecked: open.every((key) => scope.unchecked?.has(key) === true), // SR-L3: a flag
   }
 }
 

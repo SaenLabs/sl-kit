@@ -48,8 +48,8 @@
 //     session-guard: no epic for this session, so no handoff is checked
 //     session-guard: the epic docs/epics/<folder>/ of this session is finished, so no handoff is checked
 //   finished(root, folder)  true when docs/epics/<folder>/README.md or STATUS.md (plain files, their first 64 KiB) has
-//                           a first `**Status**:` line whose value starts with Done, Merged, Released, Complete or
-//                           Closed, in any case
+//                           a first `**Status**:` line whose value is Done, Merged, Released, Complete(d) or
+//                           Closed, in any case, with only dates or notes in brackets after it
 //   staleOnce(ping, key)    R17 (kit 1.8.2): the stale-handoff hold, once per session per handoff state. key is the
 //                           handoff's path and file time; the mark is <ping mark>.stale. true: the mark did not hold
 //                           key and now does (hold); false: it holds key already (no hold); null: no mark, or one
@@ -71,7 +71,9 @@ const POINTER = 'docs/epics/SESSION-ACTIVE.md'
 const MAX_STATUS = 64 * 1024
 const MAX_EPICS = 1000
 const STATUS = /^[ \t>-]*\*\*Status\*\*:[ \t]*(.*)$/m
-const DONE = /^(?:done|merged|released|complete|closed)/i
+// one of the words and nothing else but dates and notes in brackets: "Complete plan, building" is not finished
+const NOTE = String.raw`(?:[\s,;:.]*(?:\d{4}-\d{2}-\d{2}(?:[T ][\d:]{5,8}Z?)?|\([^()]*\)|\[[^\]]*\]))*`
+const DONE = new RegExp(String.raw`^(?:done|merged|released|complete|completed|closed)${NOTE}[\s.]*$`, 'i')
 const NONE = 'session-guard: no epic for this session, so no handoff is checked'
 
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -225,7 +227,7 @@ function head(path) {
 export function finished(root, folder) {
   return ['README.md', 'STATUS.md'].some((name) => {
     const value = STATUS.exec(head(join(root, 'docs', 'epics', folder, name)) ?? '')?.[1]
-    return value !== undefined && DONE.test(value.replace(/^[\s*_`]+/, ''))
+    return value !== undefined && DONE.test(value.replace(/^[\s*_`]+|[\s*_`]+$/g, ''))
   })
 }
 

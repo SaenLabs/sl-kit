@@ -16,10 +16,11 @@ and the lead tells the owner. The worker stays open until the release check has 
 The final gate runs once, on the final commit of the finished integration branch, before anything is pushed and
 before the one PR:
 
-- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree
-  of the base commit that holds only the new test files and runs each file on its own through the broker. Each file
-  must fail. A new test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never
-  accepted; passing tests inside a failing file stay the reviewer's job;
+- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a
+  worktree of the base commit and runs each test file the epic added or changed on its own through the broker (a
+  changed one is the epic's version on the base code). Each file must fail: exit 1 with the file named in the
+  output; any other ending is "not proven". A test that passes on the base commit proves nothing: it is fixed or
+  replaced in the fix pass, never accepted; passing tests inside a failing file stay the reviewer's job;
 - the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`. The
   reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it;
 - the live-session gate, once per epic and only when the epic changed a guard or a hook: the changed hooks tried in a
@@ -49,11 +50,13 @@ where the repo takes the `guard` layer; `docs/workflow/settings.md`), the comman
 epic branch, `node .saen/release-report.mjs check` fails, and `node .saen/check-gate.mjs pr --epic <folder>` prints the
 same lines (for a repo without the `guard` layer), until:
 
-- every test file the epic added has its own fail-before record, which `fail-before.mjs` writes with `node
-  .saen/broker.mjs run --record fail-before --epic <epic folder> --what fail-before -- <command>` in the base worktree:
-  the newest one on the base commit whose only test file is that path, with its sha256 at the head, has exit 1 to 125
-  and no signal: `checks: no fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> --
-  <command>`, `checks: <path> passed on the base`. A record 1.8.3 wrote for several files is not enough;
+- every test file the epic added or changed has its own fail-before record, which only `fail-before.mjs` writes (its
+  probe: `broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed'`): the newest one on the base
+  commit whose only test file is that path, with its sha256 at the head, has exit 1 and no signal: `checks: no
+  fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path> passed on
+  the base`, `checks: the fail-before run of <path> is not proven (...)`. An epic that adds or changes no test file is
+  refused: `checks: no test file added or changed since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by
+  hand through the broker do not count;
 - a full run covers the final commit: `node .saen/full-check.mjs start` is its record. It starts where
   `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is
   result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
@@ -64,12 +67,15 @@ same lines (for a repo without the `guard` layer), until:
 **A fix after a green full run is covered by a chain of re-runs, not a new full run,** when the repo sets
 `commands.failureList`, `commands.checksForChange` and `commands.runChecks` (the same text on every default ref). Only a
 green full run (or a cut one with every cut file cleared) starts a chain: after a red one the fix needs a new full run
-on the fixed commit. Each fix is run as `node .saen/rerun.mjs --run <dir> --since <commit>`, which writes a re-run
-record; after a green run it needs `--allow-empty`. The chain is unbroken from the full run to the head (docs-only
-changes aside), each link passing and clean. A full run is asked for, in one line, when a re-run said `FULL` (a shared
-file changed), a link failed or is missing, a re-run found nothing to run where code changed, two fix branches were
-merged with no re-run on the merge, the three commands are missing or differ, the records cannot be read, or a story
-was built after the full run: `checks: story <id> was built after the full run on <sha>: run the full check`.
+on the fixed commit. The chain starts from the full run on the newest commit of the head's history, never the newest one
+written; a red full run on a commit that run does not hold, or a full run with no epic code in it (on the default
+branch's history), asks for a full run. A doubt about the re-run commands or records refuses only the chain: the batch
+rule then reads the light-check records alone. Each fix is run as `node .saen/rerun.mjs --run <dir> --since <commit>`,
+which writes a re-run record; after a green run it needs `--allow-empty`. The chain is unbroken from the full run to the
+head (docs-only changes aside), each link passing and clean. A full run is asked for, in one line, when a re-run said
+`FULL` (a shared file changed), a link failed or is missing, a re-run found nothing to run where code changed, two fix
+branches were merged with no re-run on the merge, the three commands are missing or differ, the records cannot be read,
+or a story was built after the full run: `checks: story <id> was built after the full run on <sha>: run the full check`.
 `optIn.localGate`'s push rule still counts only a full pass.
 
 These lines print before `release-report.mjs`'s own. `SAEN_GUARD_OVERRIDE=<reason>` passes them and is logged, as for

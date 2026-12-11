@@ -291,7 +291,8 @@ own when every name in `layers` is one this package ships).
   starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to 16) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
   missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
-  `SAEN_PORT` (the first). Move fixed test ports out of that range.
+  `SAEN_PORT` (the first). Move fixed test ports out of that range. A test port is a number the broker gives, not a
+  hold: bind it on 127.0.0.1, fail on `EADDRINUSE`, and never fall back to another port.
 
 ## The quality floor
 
@@ -530,7 +531,8 @@ fix) needs `Plan approved` only, and `UI approved` too when a story has screens.
 **Mockups.** Each story with screens links its mockups from its `## Screens and flow`, never from `BRIEF.md` (an edit
 of it voids the plan answer). `UI approved` counts only when every such story links a non-empty mockup file under
 `_evidence/mockups/` that was committed before the owner's answer, else `approvals: UI approved: <story>'s mockup
-<path> was added after the approval; show it on the plan page and ask again`. The plan page shows them. An epic whose
+<path> was added after the approval; show it on the plan page and ask a new question that names what changed`
+(the ask guard refuses the same words twice). The plan page shows them. An epic whose
 `UI approved` message is older than the first commit that put kit 1.8.4 on a default branch keeps the old rule; git's
 commit times and the session log decide, with no lock field or list. Ask each approval in its own question until the
 repo runs 1.8.4: two in one box were read as one owner message.
@@ -694,7 +696,7 @@ boundary.
 | `own-tests` | `node .saen/broker.mjs run --record own-tests --story <id> -- <test command>` | `story-ready.mjs`, at READY | `checks.ready` |
 | `live-call` | `node .saen/broker.mjs run --record live-call --story <id> -- <command>` | `story-ready.mjs`, for a story with `**Live service**: <name>` | `checks.ready` |
 | `light-check` | `node .saen/broker.mjs run --record light-check --epic <folder> -- <check command>` | the command guard, at the next story branch or worktree; `check-gate.mjs batch` | `checks.batch` |
-| `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which starts `node .saen/broker.mjs run --record fail-before --epic <folder> -- <command>` for each new test file | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
+| `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which runs, through its probe (`node .saen/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- ...`), each test file added or changed | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
 | `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
 
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
@@ -738,14 +740,16 @@ chars>) has no light-check record; run the batch's light check: node .saen/broke
 <folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
 SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
 
-**The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added since the merge base,
-a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit 1 to 125
-and no signal (`node .saen/fail-before.mjs` runs each file in a worktree of the base that holds only that file;
-passing tests inside a failing file stay the reviewer's job); and the repo's newest full run, on H or on an earlier
+**The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added or changed since the
+merge base, a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit
+1 with the file named, written by fail-before.mjs's probe, and no signal (`node .saen/fail-before.mjs` runs each file
+in a worktree of the base, a changed one in the epic's version; passing tests inside a failing file stay the reviewer's
+job); and the repo's newest full run, on H or on an earlier
 commit when only `docs/epics/<folder>/` and `docs/releases/` changed since, with result `passed`, or result `cut` and
 every cut file cleared by a `cut-rerun` record. Otherwise the
-lines are `checks: no fail-before record for <sha 12>`, `checks: fail-before run passed on the base: every new test
-passed there`, `checks: fail-before run misses <path>`, `checks: no full run covering <sha 12> (node
+lines are `checks: no test file added or changed since <sha 12>: a fail-before run needs one`, `checks: no
+fail-before run of <path>: ...`, `checks: <path> passed on the base`, `checks: the fail-before run of <path> is not
+proven (...)`, `checks: no full run covering <sha 12> (node
 .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>` and `checks: cut file not cleared: <path>`;
 `gh pr create` on the epic branch is refused with them, and `release-report.mjs check` prints them before its own lines.
 `SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
@@ -758,7 +762,11 @@ counts in place of a new full run; after a green run `rerun.mjs` needs `--allow-
 in one line, after a red or unclean full run (a red one starts no chain), a re-run that said `FULL`, a failed or
 missing link, an empty re-run where code changed, a merge of two fix branches with no re-run on it, a story built after
 the full run (`checks: story <id> was built after the full run on <sha>: run the full check`), the three commands
-missing or different, or records that cannot be read. `optIn.localGate`'s push rule still counts only a full pass.
+missing or different, or records that cannot be read. The chain starts from the full run on the newest commit of the
+head's history, never the newest one written; a red full run on a commit that run does not hold, or a full run with no
+epic code in it (on the default branch's history), asks for a full run. A doubt about the re-run commands or records
+refuses only the chain: the batch rule then reads the light-check records alone. `optIn.localGate`'s push rule still
+counts only a full pass.
 
 **Skipped tests.** `commands.skipList` (`docs/workflow/settings.md`) prints one `<check><TAB><test>` line per skipped
 test of the run, reading the reports the run wrote to `SAEN_REPORT_DIR`, and exits non-zero when it cannot read the

@@ -84,7 +84,7 @@ describe('DW-2: the framed page runs no script and loads nothing from outside', 
     expect(frame[1]).toMatch(/^sandbox="" title="The list" srcdoc="/)
     expect(frame[1]).not.toContain('allow-')
     const doc = unescape(/srcdoc="([^"]*)"/.exec(frame[1])[1])
-    expect(doc.startsWith(`<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`)).toBe(true)
+    expect(doc.startsWith(`<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`)).toBe(true)
     expect(doc.toLowerCase()).not.toContain('refresh')
     expect(doc).not.toContain('<base')
     expect(doc.match(/<!DOCTYPE/gi)).toHaveLength(1)

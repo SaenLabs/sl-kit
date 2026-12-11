@@ -36,9 +36,9 @@ write the numbers down so the next run can be compared.
 - **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
   of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
   Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).
-- **End of the epic:** the fail-before run, once: the epic's new test files against the base commit, with only the
-  tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on the
-  final commit, from a clean build, with the reviews on the same frozen code beside it.
+- **End of the epic:** the fail-before run, once: the test files the epic added or changed against the base commit, with
+  only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on
+  the final commit, from a clean build, with the reviews on the same frozen code beside it.
 - **A loaded machine cuts files, it does not pass them.** The full run's time limit grows with the load (the command
   gets `SAEN_TIME_SCALE`, `SAEN_DEADLINE` and, over 1.2, `SAEN_LOADED=1`). A file or group the limit cuts goes to
   `SAEN_CUT_FILE`; the run is then result `cut`, and each cut file is re-run with `--record cut-rerun` before the PR
