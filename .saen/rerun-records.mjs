@@ -24,14 +24,22 @@
 //   exit      rerun.mjs's exit code; signal: the signal that ended commands.runChecks, or null; ranS: seconds
 // A re-run refused before a verdict writes none. A record that cannot be written prints one line and never changes
 // rerun.mjs's exit code.
+// UNFINISHED WORK AND SKIPS (110.12): the recorder reads work-state.mjs at its start; `note.stuck` is then the line
+// rerun.mjs refuses with before any command runs. commands.runChecks gets SAEN_REPORT_DIR (`note.env()`), and a re-run
+// that passed asks commands.skipList for its skipped tests (skipped-tests.mjs): a refused verdict makes it `fail`,
+// exit 1. A re-run that ran no check is `not-checked`. The skip line names the re-run record; its `skipped tests:`
+// line is the last line.
 //
 // Exports: SYSTEM, EPIC, VERDICTS, COMMAND_KEYS, isRerun, commandHashes, readReruns, appendRerun, epicOf, recorder.
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import process from 'node:process'
 import { readSettings } from './approvals.mjs'
 import { appendChained, chained, headState, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openState, safeText } from './run-ledger.mjs'
+import { closeSkips, skipCheck } from './skipped-tests.mjs'
+import { workState } from './work-state.mjs'
 
 export const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 export const VERDICTS = Object.freeze(['pass', 'fail', 'full', 'empty'])
@@ -80,10 +88,10 @@ export function readReruns(filter = {}, system = SYSTEM) {
     .filter((record) => filter.epic === undefined || record.epic === filter.epic)
 }
 
-/** Adds a re-run record of the working folder's repo; throws why it cannot. */
+/** Adds a re-run record of the working folder's repo: the sha256 of its stored line; throws why it cannot. */
 export function appendRerun(record, system = SYSTEM) {
   if (!isRerun(record)) throw new Error('the record is not of the re-run record shape')
-  appendChained(record, system, storeName(system, SUFFIX), isRerun)
+  return appendChained(record, system, storeName(system, SUFFIX), isRerun)
 }
 
 /** A real folder docs/epics/<name> of `top`. */
@@ -121,16 +129,32 @@ export function epicOf(top, given, system = SYSTEM) {
 
 /**
  * Starts a re-run's record: call it before the commands run. asked: { top, epic (--epic or undefined), since (full
- * id), commands (the three texts), out, err }. Returns note({ verdict, failed, touched, exit, signal }), which writes
- * the record and prints one line: that it was written, or that no record was written and why.
+ * id), commands (the three texts), out, err }. Returns note({ verdict, failed, touched, exit, signal }), which runs
+ * the skip check, writes the record, prints one line (that it was written, or that no record was written and why) and
+ * the skip lines, and returns the exit code. note.stuck: null, or the refusal for unfinished work; note.env(): the
+ * environment commands.runChecks gets besides its own.
  */
 export function recorder({ top, epic, since, commands, out, err }, system = SYSTEM) {
   const started = system.wall()
   const at = attempt(() => headState(top, system))
   const found = attempt(() => epicOf(top, epic, system), { why: 'the epic cannot be read' })
   const hashes = commandHashes(commands)
-  return ({ verdict, failed, touched, exit, signal = null }) => {
-    const notWritten = (text) => err(`rerun: no re-run record written (${safeText(text).slice(0, 300)})\n`)
+  const stuck = workState(top)
+  const facts = { top, commit: at?.commit, epic: found.epic ?? null, of: 'rerun', env: process.env }
+  const skips = stuck === null && at !== null ? skipCheck(facts) : null
+  const note = (asked) => {
+    const ran = asked.verdict === 'pass' || asked.verdict === 'fail'
+    const checked = skips?.finish(ran ? asked.exit : null) ?? null
+    const refused = checked?.state === 'refused' && asked.exit === 0
+    const { verdict, exit } = refused ? { verdict: 'fail', exit: 1 } : asked
+    const hash = write({ ...asked, verdict, exit })
+    const lines = checked === null ? [] : closeSkips(checked, { of: 'rerun', record: hash, commit: at.commit },
+      { ...system, cwd: () => top })
+    for (const line of lines) (checked.state === 'refused' ? err : out)(`${line}\n`)
+    return exit
+  }
+  const write = ({ verdict, failed, touched, exit, signal = null }) => {
+    const notWritten = (text) => (err(`rerun: no re-run record written (${safeText(text).slice(0, 300)})\n`), null)
     if (found.why !== undefined) return notWritten(found.why)
     try {
       if (at === null) throw new Error('git cannot read HEAD')
@@ -142,10 +166,13 @@ export function recorder({ top, epic, since, commands, out, err }, system = SYST
         verdict, failed, touched, commands: hashes, exit, signal: isText(signal, SIGNAL) ? signal : null,
         ranS: Math.max(0, Math.round((ended - started) / 1000)),
       }
-      appendRerun(record, { ...system, cwd: () => top })
+      const hash = appendRerun(record, { ...system, cwd: () => top })
       out(`rerun: re-run record written (epic ${found.epic}, ${verdict}${clean ? '' : ', dirty tree'})\n`)
+      return hash
     } catch (error) {
-      notWritten(why(error))
+      return notWritten(why(error))
     }
   }
+  return Object.assign(note, { stuck: stuck === null ? null : `${stuck}; finish it, then run again`,
+    env: () => skips?.env() ?? {} })
 }

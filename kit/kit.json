@@ -94,7 +94,13 @@
         ".saen/mockup-links.mjs",
         ".saen/plan-page-mockups.mjs",
         ".saen/rerun-records.mjs",
-        ".saen/usage-lines.mjs"
+        ".saen/usage-lines.mjs",
+        ".saen/approvals-mockups.mjs",
+        ".saen/epic-compare-page.mjs",
+        ".saen/epic-compare.mjs",
+        ".saen/epic-data.mjs",
+        ".saen/skipped-tests.mjs",
+        ".saen/work-state.mjs"
       ]
     },
     "checkpoint": {

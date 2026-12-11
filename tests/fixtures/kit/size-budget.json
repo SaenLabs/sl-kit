@@ -37,7 +37,8 @@
     ],
     "core/docs/epics/_retro-template.md": [
       { "lines": 33, "bytes": 1912, "reason": "the size at kit 1.4.0 (4b1a12f)" },
-      { "lines": 43, "bytes": 2381, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" }
+      { "lines": 43, "bytes": 2381, "reason": "grown in kit 1.5.0 by 101.2; the size on the batch 2 base e4bc4f8" },
+      { "lines": 75, "bytes": 3769, "reason": "110 batch 2 merge" }
     ],
     "core/docs/process/RULES.md": [
       { "lines": 120, "bytes": 8372, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -123,7 +124,8 @@
       { "lines": 438, "bytes": 24260, "reason": "grown in kit 1.5.0 by 101.18; the size on the batch 2 base e4bc4f8" },
       { "lines": 442, "bytes": 24757, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
       { "lines": 443, "bytes": 24898, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
-      { "lines": 483, "bytes": 28233, "reason": "kit 1.8.1 batch 2 (Epic 107)" }
+      { "lines": 483, "bytes": 28233, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
+      { "lines": 484, "bytes": 29879, "reason": "110 batch 2 merge" }
     ],
     "skills/.claude/skills/sl-epic-review/SKILL.md": [
       { "lines": 631, "bytes": 43763, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -242,12 +244,14 @@
       { "lines": 58, "bytes": 11985, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
       { "lines": 62, "bytes": 13797, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 63, "bytes": 14930, "reason": "kit 1.8.1 review D fixes" },
-      { "lines": 71, "bytes": 18506, "reason": "kit 1.8.2 batch 2 (Epic 108)" }
+      { "lines": 71, "bytes": 18506, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
+      { "lines": 74, "bytes": 21258, "reason": "110 batch 2 merge" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
-      { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" }
+      { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" },
+      { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" }
     ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
@@ -264,10 +268,12 @@
       { "lines": 208, "bytes": 16274, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
       { "lines": 225, "bytes": 17630, "reason": "kit 1.8.1 R11 (Epic 107 final fix): the check order at the final gate and What still guards quality" },
       { "lines": 239, "bytes": 19073, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
-      { "lines": 292, "bytes": 23812, "reason": "kit 1.8.2 batch 2 (Epic 108)" }
+      { "lines": 292, "bytes": 23812, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
+      { "lines": 324, "bytes": 27103, "reason": "110 batch 2 merge" }
     ],
     "core/docs/workflow/bug-path.md": [
-      { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" }
+      { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
+      { "lines": 65, "bytes": 5703, "reason": "110 batch 2 merge" }
     ],
     "core/.saen/parallel-suite.mjs": [
       { "lines": 363, "bytes": 17464, "reason": "added in kit 1.6.0 (102.3); the size at the batch 2 merge" },

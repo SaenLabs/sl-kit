@@ -26,11 +26,16 @@
 // its sha256 at HEAD, and failed (exit 1 to 125, no signal), is skipped and said; `--all` runs it again.
 // THE RUN. A new private folder (mkdtemp in the temp folder, 0700) holds the base worktree (detached, no git hooks).
 // commands.worktreeSetup of the default ref's settings, when set, runs once there before the first file
-// (/bin/bash -c, no input); when it fails nothing is recorded, exit 1. Then each file is copied in and run with
+// (/bin/bash -c, no input); when it fails nothing is recorded, exit 1. Then each file in turn is copied in (and taken
+// out again after its run, so the base worktree holds only that one: 110.12) and run with
 // `node <this folder>/broker.mjs run --record fail-before --epic <folder> --what fail-before -- <command>` in the
 // worktree, the environment without GIT_*. The record the broker wrote decides: exit 1 to 125 and no signal `failed
 // on the base`; exit 0 `passed on the base`; no record, a signal or exit 126 and over `did not run` (never a failing
 // test). One line a file, then a total.
+// UNFINISHED WORK (work-state.mjs): in the caller's tree, before anything is made, a merge, rebase, am, cherry-pick
+// or revert not finished, or a tree not clean, refuses the run (exit 1): `fail-before: refused: <line>; finish it,
+// then run again`. In the base worktree the broker refuses the same, except that the one test file brought in may be
+// untracked. No skip check runs here: a file skipped on the base exits 0, `passed on the base`.
 // THE END. The worktree and the folder are removed: at the end, after a failure, and after SIGINT, SIGTERM or SIGHUP
 // (passed on to the run going, which ends first; no later file is run). Only the folder it made is removed; when it
 // cannot be, one line names it. The caller's work tree, index and branch are not changed.
@@ -46,6 +51,7 @@ import { fileURLToPath } from 'node:url'
 import { isTestFile, read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
+import { workState } from './work-state.mjs'
 
 const NAME = 'fail-before'
 const USAGE = 'usage: node .saen/fail-before.mjs run --epic <folder> [--all] -- <command with {file}> [args]'
@@ -166,6 +172,8 @@ function plan(asked, system) {
   const opened = openRepo(system.cwd())
   if (!opened.ok) throw new Stop(1, 'the working folder is not in a git repo')
   const top = opened.top
+  const stuck = workState(top)
+  if (stuck !== null) throw new Stop(1, `refused: ${stuck}; finish it, then run again`)
   const folder = lstatSync(join(top, 'docs', 'epics', asked.epic), { throwIfNoEntry: false })
   if (!folder?.isDirectory()) throw new Stop(1, `the epic folder docs/epics/${asked.epic} does not exist`)
   const git = gitOf(top, system)
@@ -321,19 +329,18 @@ async function runAll(asked, facts, system) {
         }
       }
       for (const file of todo) {
+        if (stopped !== null) break
         try {
           bringIn(made.tree, file)
         } catch (error) {
           throw new Stop(1, `${safeText(file.path)} cannot be brought in: ${why(error)}`)
         }
-      }
-      for (const file of todo) {
-        if (stopped !== null) break
         const before = listed().filter((r) => namesOnly(r, file, base, patterns)).length
         const words = asked.command.map((word) => (word === FILE_WORD ? join(made.tree, file.path) : word))
         const args = [system.broker, 'run', '--record', 'fail-before', '--epic', asked.epic, '--what', NAME, '--',
           ...words]
         const ran = await system.run(process.execPath, args, made.tree, env, track)
+        attempt(() => rmSync(join(made.tree, file.path), { force: true })) // the next file's run sees only its own
         const mine = attempt(() => listed().filter((r) => namesOnly(r, file, base, patterns)), [])
         const record = mine.length > before ? mine.at(-1) : null
         const shown = safeText(file.path)
