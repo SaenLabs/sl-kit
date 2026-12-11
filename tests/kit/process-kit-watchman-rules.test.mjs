@@ -6,10 +6,12 @@
  * another copy of the script.
  * Story 109.4: the hook entries grouped by event, and the hook check of `watchman-checks.mjs` (its drift(), a dry run
  * with a fake git that answers from a table).
+ * Story 110.6: HOOKS, the one list of wanted hook entries that hooks.mjs and `watchman.mjs hooks --print` read.
  */
 import { describe, it, expect, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { drift } from '../../kit/core/.saen/watchman-checks.mjs'
 
@@ -270,5 +272,57 @@ describe('109.4 DW-5 the hook check asks for the ask guard only in pair mode', (
     for (const matcher of ['(', 7, null]) {
       expect((await missing({ refs: PAIR, hooks: withPre(null, 'x', form(matcher, 'command-guard.mjs'), AGENT, ASKS) }))[0]).toContain('command-guard.mjs: Bash, ')
     }
+  })
+})
+
+describe('110.6 DW-2 HOOKS: the one list of wanted hook entries', () => {
+  const KIT = join(REPO, 'kit')
+  /** layer -> the names of its .saen scripts whose header says they are a Claude Code hook. */
+  const hookScripts = () => {
+    const kit = JSON.parse(readFileSync(join(KIT, 'kit.json'), 'utf8'))
+    const found = []
+    for (const [layer, { files }] of Object.entries(kit.layers)) {
+      for (const file of files.filter((f) => /^\.saen\/[^/]+\.mjs$/.test(f))) {
+        const head = readFileSync(join(KIT, layer, file), 'utf8').split('\n').slice(0, 5).join(' ')
+        if (/a Claude Code (\w+ )?hook\b/.test(head)) found.push([layer, basename(file)])
+      }
+    }
+    return found
+  }
+  it('every hook script of every layer has a row, of its own layer', () => {
+    const found = hookScripts()
+    expect(found.map(([, name]) => name).sort()).toEqual(['agent-lock.mjs', 'agent-runs.mjs', 'agent-start-guard.mjs',
+      'ask-guard.mjs', 'brief-warning.mjs', 'command-guard.mjs', 'session-guard.mjs'])
+    for (const [layer, name] of found) {
+      expect(R.HOOKS.some((row) => row.script === name && row.layer === layer), `${layer} ${name}`).toBe(true)
+    }
+  })
+  it('a row is { event, script, timeout, matcher?, onFailure?, layer, file }, frozen', () => {
+    expect(Object.isFrozen(R.HOOKS)).toBe(true)
+    for (const row of R.HOOKS) {
+      expect(Object.isFrozen(row)).toBe(true)
+      expect(['core', 'guard']).toContain(row.layer)
+      expect(['repo', 'user']).toContain(row.file)
+      expect(Object.keys(row).every((key) => ['event', 'script', 'timeout', 'matcher', 'onFailure', 'layer', 'file'].includes(key))).toBe(true)
+    }
+    expect(R.HOOK_FILES).toEqual({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
+  })
+  it('the agent lock\'s entry is in the list, marked as the user\'s, with the text its header gives', () => {
+    const lock = R.HOOKS.filter((row) => row.script === 'agent-lock.mjs')
+    expect(lock).toHaveLength(1)
+    expect(lock[0]).toMatchObject({ event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', file: 'user' })
+    const header = readFileSync(join(KIT, 'guard', '.saen', 'agent-lock.mjs'), 'utf8')
+    const shown = /\*   (\{ "matcher"[\s\S]*?\}\] \})/.exec(header)[1].replace(/\n \*\s+/g, ' ')
+    expect(R.entryOf(lock[0])).toEqual(JSON.parse(shown))
+    expect(R.HOOKS.filter((row) => row.file === 'user').map((row) => row.script)).toEqual(['agent-lock.mjs'])
+  })
+  it('HOOK_EVENTS and `watchman.mjs hooks --print` are the guard layer\'s repo rows of HOOKS', () => {
+    const rows = R.HOOKS.filter((row) => row.layer === 'guard' && row.file === 'repo')
+    expect(R.HOOK_EVENTS).toEqual(rows.map((row) => [row.event, row.script, row.timeout, ...(row.matcher ? [row.matcher] : [])]))
+    const printed = spawnSync(process.execPath, [join(KIT, 'core', '.saen', 'watchman.mjs'), 'hooks', '--print'], { encoding: 'utf8' })
+    expect(printed.status).toBe(0)
+    const grouped = {}
+    for (const row of rows) grouped[row.event] = [...(grouped[row.event] ?? []), R.entryOf(row)]
+    expect(JSON.parse(printed.stdout)).toEqual(grouped)
   })
 })

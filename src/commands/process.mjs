@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { missingHooks, SYSTEM as HOOKS_SYSTEM } from '../../kit/core/.saen/hooks.mjs'
 import { PreconditionError, UsageError } from '../lib/errors.mjs'
 import { checkRepo, renderCheck } from '../process/check.mjs'
 import { findRepoRoot, loadProcessConfig, syncBlockers } from '../process/config.mjs'
@@ -17,7 +18,8 @@ import { safeLines, safeText } from '../process/text.mjs'
 //
 // deps (tests): cwd, where relative paths and the repo search start (default
 // process.cwd()); kitDir, the bundled kit folder (default kit/ of this package);
-// out, where each output line goes (default console.log).
+// out, where each output line goes (default console.log); home, the home folder
+// whose ~/.claude/settings.json the hook line reads (default the user record's).
 
 const PROCESS_HELP = `saenlabs-kit — the shared process kit
 
@@ -188,7 +190,19 @@ function runSync(argv, deps, out) {
   }
   applySync(root, plan, lockRaw)
   out(`${changes} changed`)
+  hookLine(root, deps, out)
   return 0
+}
+
+/**
+ * One line when the kit's hook entries are missing from the Claude settings
+ * (.saen/hooks.mjs). The sync reads those files and never writes them; the line
+ * leaves the exit code as it is.
+ */
+function hookLine(root, deps, out) {
+  const got = missingHooks(root, { ...HOOKS_SYSTEM, home: deps.home ?? HOOKS_SYSTEM.home })
+  if (got.why !== undefined) out(`hooks: not checked (${got.why}); run node .saen/hooks.mjs check`)
+  else if (got.missing.length > 0) out(`hooks: ${got.missing.length} entries missing; run node .saen/hooks.mjs check`)
 }
 
 function runCheck(argv, deps, out) {
