@@ -57,7 +57,7 @@ const COMMAND = `
 const fs = require('node:fs')
 const dir = process.env.SAEN_REPORT_DIR ?? null
 const seen = dir === null || !fs.existsSync(dir) ? { dir } : { dir, mode: (fs.statSync(dir).mode & 0o777).toString(8), empty: fs.readdirSync(dir).length === 0 }
-if (dir !== null && process.env.SKIPS !== undefined) fs.writeFileSync(dir + '/skips.txt', process.env.SKIPS)
+if (seen.mode !== undefined && process.env.SKIPS !== undefined) fs.writeFileSync(dir + '/skips.txt', process.env.SKIPS)
 fs.writeFileSync(process.argv[1], JSON.stringify(seen))
 process.exit(Number(process.env.CODE ?? 0))
 `
