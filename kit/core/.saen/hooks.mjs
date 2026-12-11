@@ -87,8 +87,9 @@ function readSettings(path, follow) {
   if (stat.size > MAX_BYTES) return { path, why: `${path} is over 1 MiB` }
   const bytes = attempt(() => readFileSync(path))
   if (bytes === null) return { path, why: `${path} cannot be read` }
-  const value = attempt(() => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), undefined)
-  if (value === undefined) return { path, why: `${path} is not plain JSON`, notJson: true }
+  const NOT_JSON = Symbol('not JSON')
+  const value = attempt(() => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), NOT_JSON)
+  if (value === NOT_JSON) return { path, why: `${path} is not plain JSON`, notJson: true }
   if (!isObject(value)) return { path, why: `${path} is not a JSON object` }
   const { hooks } = value
   if (hooks !== undefined && (!isObject(hooks) || !Object.values(hooks).every(Array.isArray))) {
