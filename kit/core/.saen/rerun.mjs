@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 // rerun.mjs: after a red full run, re-runs the checks that failed plus the checks the fix touches, so a fix that
-// breaks something else is caught without running the full chain again. The full chain still runs once, on the
-// final commit.
+// breaks something else is caught without running the full chain again. Each re-run that reaches a verdict writes a
+// re-run record (rerun-records.mjs); the PR rule takes a green full run plus a chain of them (check-chain.mjs).
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins. It starts git, and /bin/bash with the repo's own commands.failureList,
 // commands.checksForChange and commands.runChecks (never with any other text). No check name, failure line, folder
 // or commit ever reaches a shell: each value goes to a command only as an environment variable.
 //
-//   node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty]
+//   node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]
 //
 //   --run <folder>      the folder of the red run. It must exist and be a folder, not a symbolic link
 //   --since <commit>    the commit the red run was on (any name git knows for one commit, checked with isCommitName)
 //   --allow-empty       lets an empty failure list through (see FAILURE LIST)
+//   --epic <folder>     the epic of the record (docs/epics/<folder>); without it, the one the integration branch names;
+//                       with neither, no record is written and a line says why
 //
 // Exit codes: 0 the re-run passed, or there was nothing to re-run; 1 it failed, or it was refused (nothing ran);
 // 2 bad arguments, or the script was not started from its file but as a folder, through stdin or with -e; 3 the fix
@@ -60,7 +62,7 @@
 //
 // WHAT THIS DOES NOT COVER. It trusts the repo's three commands: what they print is what runs, and a
 // commands.checksForChange that misses a check the fix touches lets that check go unrun. A re-run is never a pass
-// record: it writes none, and the local gate (local-gate.mjs) counts only commands.verifyPr on the final commit. It
+// record: the local gate (local-gate.mjs) counts only commands.verifyPr on the final commit. It
 // trusts the `git`, `node` and `/bin/bash` that PATH and the system give, and every process of this user (the run
 // folder can change between the check and the command). A re-run stopped by a signal (Ctrl-C) can leave its
 // private folder in the temp folder. It runs on Linux and macOS only: it needs /bin/bash and POSIX file modes.
@@ -74,6 +76,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, isCommitName, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
+import { EPIC, recorder } from './rerun-records.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'rerun'
@@ -87,7 +90,7 @@ const MAX_NAME = 1024
 const MAX_OUTPUT = 16 * 1024 * 1024
 const MAX_SETTINGS = 1024 * 1024
 const GIT_TIMEOUT_MS = 60_000
-const USAGE = 'usage: node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty]'
+const USAGE = 'usage: node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]'
 
 class Refusal extends Error {}
 const refuse = (why) => {
@@ -112,7 +115,7 @@ function parse(args) {
     if (arg === '--allow-empty') {
       if (found.allowEmpty) bad()
       found.allowEmpty = true
-    } else if (arg === '--run' || arg === '--since') {
+    } else if (arg === '--run' || arg === '--since' || arg === '--epic') {
       const key = arg.slice(2)
       if (Object.hasOwn(found, key) || i + 1 >= args.length) bad()
       found[key] = args[(i += 1)]
@@ -121,8 +124,8 @@ function parse(args) {
     }
   }
   if (typeof found.run !== 'string' || found.run === '' || HIDDEN.test(found.run)) bad()
-  if (!isCommitName(found.since)) bad()
-  return { run: found.run, since: found.since, allowEmpty: found.allowEmpty === true }
+  if (!isCommitName(found.since) || (found.epic !== undefined && !EPIC.test(found.epic))) bad()
+  return { run: found.run, since: found.since, allowEmpty: found.allowEmpty === true, epic: found.epic }
 }
 
 // ── the repo and its settings ────────────────────────────────────────────────
@@ -305,7 +308,9 @@ function rerun(cwd, asked, out, err) {
   const run = runFolder(cwd, asked.run)
   const base = commitOf(top, asked.since)
   const commands = readCommands(top)
-
+  const note = recorder({ top, epic: asked.epic, since: base, commands, out, err })
+  const verdict = (name, code, touched = 0, signal = null) =>
+    (note({ verdict: name, failed: failed.length, touched, exit: code, signal }), code)
   const failed = [...new Set(parseFailureList(readCommand(top, { name: 'failureList', command: commands.failureList }, { SAEN_RUN_DIR: run })))]
   if (failed.length === 0 && !asked.allowEmpty) {
     refuse(
@@ -316,7 +321,7 @@ function rerun(cwd, asked, out, err) {
   const touched = parseChecks(readCommand(top, { name: 'checksForChange', command: commands.checksForChange }, { SAEN_BASE: base }))
   if (touched === 'FULL') {
     err(`${NAME}: commands.checksForChange says FULL: the fix touches a shared file, so run the full chain; no check was run\n`)
-    return 3
+    return verdict('full', 3)
   }
   const all = [...new Set([...failed, ...touched])].sort(byCodeUnit)
   const both = new Set(touched).size + failed.length - all.length
@@ -326,20 +331,20 @@ function rerun(cwd, asked, out, err) {
   )
   if (all.length === 0) {
     out(`${NAME}: nothing to re-run; no check was run\n`)
-    return 0
+    return verdict('empty', 0)
   }
   out(`${NAME}: running commands.runChecks\n`)
   const ran = runList(top, commands.runChecks, all)
   if (ran.error) {
     err(`${NAME}: commands.runChecks could not be started with /bin/bash\n`)
-    return 1
+    return verdict('fail', 1, new Set(touched).size)
   }
   if (ran.status === 0) {
-    out(`${NAME}: the re-run passed (not a pass record: the full chain still runs on the final commit)\n`)
-    return 0
+    out(`${NAME}: the re-run passed (not a pass record of the local gate)\n`)
+    return verdict('pass', 0, new Set(touched).size)
   }
   err(`${NAME}: commands.runChecks failed (${ending(ran)})${ran.status === 1 ? '' : '; counted as a failure'}\n`)
-  return 1
+  return verdict('fail', 1, new Set(touched).size, ran.signal)
 }
 
 /** Returns the exit code. */

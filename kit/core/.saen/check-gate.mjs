@@ -22,7 +22,8 @@
 //
 // THE BATCH RULE (checks.batch; the command guard at gate point (a) of 1.8.1: a story branch or worktree made). For
 // epic E with integration tip I (the local branch integrationBranch names for E's folder, else each one that fits it
-// with E's number; none: nothing to judge): every commit on I's first-parent history after the merge-base of I and
+// with E's number; none: nothing to judge; check-chain.mjs: a passing re-run is a light check too): every commit on
+// I's first-parent history after the merge-base of I and
 // the default ref (origin/HEAD's target, origin/main, origin/master, main, master: the first that resolves; none: the
 // whole history) that changes a path outside docs/epics/<E>/ against its first parent (a merge of any style, a
 // fast-forward's or a squash's commits: review A M5) must be an ancestor of, or equal to, the commit of a
@@ -35,17 +36,20 @@
 //
 // THE PR RULE (checks.pr; release-report.mjs prGate and check print these lines before their own). For the epic
 // branch at H, with allowPaths docs/epics/<folder>/ and docs/releases/:
-//   (1) a `fail-before` record of E whose commit is the merge-base of H and the default ref, whose files hold every
-//       test file (check-records.mjs isTestFile, with checks.testFiles) added in <base>..H with the sha256 of its
-//       bytes at H, whose exit is 1 to 125 and whose signal is null (L1: a runner that never ran does not count).
-//       Lines (also `checks: fail-before run ended with exit <n>[ (<signal>)]: the tests did not run`): `checks: no fail-before record for <base 12>`, `checks: fail-before run passed on the base: every new
-//       test passed there`, `checks: fail-before run misses <path>` (of the newest such record, when none holds);
+//   (1) with test files (check-records.mjs isTestFile, with checks.testFiles) added in <base>..H, <base> the merge-base
+//       of H and the default ref: for each, a fail-before run of its own (check-chain.mjs perFileLines): `checks: no
+//       fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path>
+//       passed on the base`. With none added, a `fail-before` record of E on <base> whose exit is 1 to 125 and whose
+//       signal is null (L1: a runner that never ran does not count). Lines (also `checks: fail-before run ended with
+//       exit <n>[ (<signal>)]: the tests did not run`): `checks: no fail-before record for <base 12>`, `checks:
+//       fail-before run passed on the base: every new test passed there`;
 //   (2) the newest `full-run` record of E (check-records.mjs; written by full-check.mjs's runner, review A M2: no file
 //       of the run folder is read) whose commit covers H (check-records.mjs covers), clean, whose what is `pass`, or
 //       `cut` with every cut file cleared: a later `cut-rerun` record with exit 0, no signal, clean, on the run's very
 //       commit (M7), whose files hold the path with the same sha256. changed, incomplete and fail never pass. Lines:
 //       `checks: no full run covering <H 12> (node .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is
-//       <what>`, `checks: the full run on <sha 12> ran on a dirty tree`, `checks: cut file not cleared: <path>`;
+//       <what>`, `checks: the full run on <sha 12> ran on a dirty tree`, `checks: cut file not cleared: <path>`. With
+//       no run covering H and the three re-run commands set on the default refs: the chain (check-chain.mjs);
 //   (3) the batch rule for H itself (review A M6: the last batch, and a story branch made before the merges; a commit
 //       of docs/releases/ only is no batch commit here), its lines after the others.
 // A store that cannot be read: `checks: check records cannot be read: <why>`.
@@ -71,6 +75,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
+import { chainLines, defaultCommands, joinsFixes, lightLinks, linkCovers, perFileLines, tools, uncleared }
+  from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
@@ -157,8 +163,8 @@ function integrationTips(git, folder, template) {
   return (heads.status === 0 ? heads.stdout.split('\n') : []).map((row) => /^(\S+) ([0-9a-f]{40,64})$/.exec(row))
     .filter((m) => m && fits.test(m[1])).map((m) => m[2])
 }
-/** One integration tip's lines. */
-function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`]) {
+/** One integration tip's lines; links: check-chain.mjs lightLinks, each the light check of the commits it covers. */
+function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`], links = []) {
   const base = mergeBase(git, tip, defaultCommit(git))
   const range = base === null ? [tip] : [`${base}..${tip}`]
   const log = git('log', '--first-parent', '--diff-merges=first-parent', '--name-only', `--max-count=${MAX_COMMITS}`,
@@ -169,16 +175,21 @@ function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`]) 
     const [ids, subject = ''] = head.split('\x1f')
     const [id, ...parents] = ids.trim().split(' ')
     const code = paths.map((p) => p.trim()).some((p) => p !== '' && !allow.some((a) => p.startsWith(a)))
-    return { id, merge: parents.length > 1, subject: subject.split('\n')[0], code }
+    return { id, parent: parents[0], merge: parents.length > 1, subject: subject.split('\n')[0], code }
   }) // newest first
   const at = new Map(history.map((one, n) => [one.id, n]))
   const good = records.filter((r) => r.exit === 0 && r.clean === true && at.has(r.commit))
   const newest = Math.min(...good.map((r) => at.get(r.commit)), history.length)
+  const t = tools(git, allow)
   const open = history.filter((one, n) => one.code && n < newest).reverse() // oldest first
+    .filter((one) => !links.some((link) => linkCovers(t, link, one.id, one.parent)))
   const run = `node .saen/broker.mjs run --record light-check --epic ${folder} -- <command>`
   const lines = open.slice(0, MAX_MERGES).map((one) => {
     const subject = safeText(one.subject).slice(0, 60)
     const kind = one.merge ? 'merge' : 'commit'
+    if (one.merge && joinsFixes(t, links, one.id, one.parent)) {
+      return `checks: merge ${short(one.id)} joins fixes no single re-run covers: run the re-run on ${short(one.id)}`
+    }
     const said = `checks: batch ${kind} ${short(one.id)} (${subject}) has no light-check record`
     return `${said}; run the batch's light check: ${run}`
   })
@@ -195,7 +206,11 @@ export function batchGate({ repo, epic }, system = SYSTEM) {
   if (tips.length === 0) return { ok: true, lines: [] }
   const got = recordsOf({ kind: 'light-check', epic }, opened.top, system)
   if (got.line) return { ok: false, lines: [got.line] }
-  const lines = tips.flatMap((tip) => tipLines(git, tip, got.records, epic))
+  const allow = [`docs/epics/${epic}/`]
+  const linked = lightLinks({ git, top: opened.top, epic, allow }, system)
+  if (linked.line) return { ok: false, lines: [linked.line] }
+  const lines = tips.flatMap((tip) => attempt(() => tipLines(git, tip, got.records, epic, allow, linked.links),
+    [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`]))
   return { ok: lines.length === 0, lines }
 }
 
@@ -253,7 +268,6 @@ function failBeforeLines(git, top, epic, head, settings, system) {
   const got = recordsOf({ kind: 'fail-before', epic }, top, system)
   if (got.line) return [got.line]
   const records = got.records.filter((r) => r.commit === base)
-  if (records.length === 0) return [`checks: no fail-before record for ${short(base)}`]
   const added = git('diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', base, head, '--')
   if (added.status !== 0) return [`checks: git cannot read the files added since ${short(base)}`]
   const tests = added.stdout.split('\0').filter((path) => path !== '' && isTestFile(path, settings.checks.testFiles))
@@ -261,6 +275,8 @@ function failBeforeLines(git, top, epic, head, settings, system) {
     const bytes = system.blob(top, `${head}:${path}`)
     return [path, bytes === null ? null : createHash('sha256').update(bytes).digest('hex')]
   }))
+  if (tests.length > 0) return perFileLines({ records, tests, sums, epic, patterns: settings.checks.testFiles })
+  if (records.length === 0) return [`checks: no fail-before record for ${short(base)}`]
   const misses = (r) => tests.filter((path) => !r.files.some((f) => f.path === path && f.sha256 === sums.get(path)))
   const failed = (r) => r.exit >= 1 && r.exit <= 125 && r.signal === null
   if (records.some((r) => failed(r) && misses(r).length === 0)) return []
@@ -272,23 +288,26 @@ function failBeforeLines(git, top, epic, head, settings, system) {
     ...misses(newest).map((path) => `checks: fail-before run misses ${safeText(path)}`),
   ]
 }
-/** The lines of part (2), the full run: only the broker-written `full-run` records count (review A M2). */
-function fullRunLines(top, epic, head, system) {
-  const allow = [`docs/epics/${epic}/`, 'docs/releases/']
+/** The lines of part (2), the full run: only the broker-written `full-run` records count (review A M2); with none
+ * covering H, the chain of re-runs (check-chain.mjs) when the default refs set the three re-run commands. */
+function fullRunLines(git, top, epic, head, allow, system) {
   const got = recordsOf({ epic }, top, system) // one read: the full runs and the cut re-runs, in the store's order
   if (got.line) return [got.line]
-  const runs = got.records.map((r, n) => ({ ...r, n })).filter((r) => r.kind === 'full-run')
-    .filter((r) => covers(r, head, allow, top, system))
-  if (runs.length === 0) return [`checks: no full run covering ${short(head)} (node .saen/full-check.mjs start)`]
+  const records = got.records.map((r, n) => ({ ...r, n }))
+  const runs = records.filter((r) => r.kind === 'full-run').filter((r) => covers(r, head, allow, top, system))
+  const noRun = `checks: no full run covering ${short(head)} (node .saen/full-check.mjs start)`
+  if (runs.length === 0) {
+    const commands = defaultCommands(git)
+    if (commands.off) return [noRun]
+    if (commands.line) return [commands.line]
+    return chainLines({ git, top, epic, head, records, allow, hashes: commands.hashes, noRun }, system)
+  }
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
   if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
-  const reruns = got.records.filter((r, n) => n > run.n && r.kind === 'cut-rerun' && r.exit === 0 &&
-    r.signal === null && r.clean === true && r.commit === run.commit)
-  const cleared = (f) => reruns.some((r) => r.files.some((g) => g.path === f.path && g.sha256 === f.sha256))
-  return run.files.filter((f) => !cleared(f)).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
+  return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
 }
 /** The PR rule for the epic folder `epic` at HEAD, or at the local branch `branch`: { ok, lines }. */
 export function prChecks({ repo, epic, branch }, system = SYSTEM) {
@@ -305,11 +324,14 @@ export function prChecks({ repo, epic, branch }, system = SYSTEM) {
   if (at === null) return { ok: false, lines: ['checks: git cannot read HEAD'] }
   const settings = settingsOf(opened.top, system)
   if (settings.error) return { ok: false, lines: [settingsLine(settings.error)] }
+  const allow = [`docs/epics/${epic}/`, 'docs/releases/']
   const light = recordsOf({ kind: 'light-check', epic }, opened.top, system)
+  const linked = light.line ? light : lightLinks({ git, top: opened.top, epic, allow }, system)
   const lines = [
     ...failBeforeLines(git, opened.top, epic, at, settings, system),
-    ...fullRunLines(opened.top, epic, at, system),
-    ...(light.line ? [light.line] : tipLines(git, at, light.records, epic, [`docs/epics/${epic}/`, 'docs/releases/'])),
+    ...fullRunLines(git, opened.top, epic, at, allow, system),
+    ...(linked.line ? [linked.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links),
+      [`checks: git cannot read the history of ${short(at)}: run the full check`])),
   ]
   return { ok: lines.length === 0, lines: [...new Set(lines)] }
 }
