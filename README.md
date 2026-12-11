@@ -51,7 +51,8 @@ Before any build the owner answers at most three times, never once per story: th
 batch plan together, shown as a page by `node .saen/plan-page.mjs <epic folder>`), the mockups when a story has screens,
 and "Ready to implement?". With no screens there is one question, "Approve the plan; ready to implement?". Each answer
 is recorded under `## Approvals` in the epic's `README.md`, and counts only when its words are found in a real message
-of the owner in the session log: `node .saen/approvals.mjs check <epic folder>` prints the verdict.
+of the owner in the session log: `node .saen/approvals.mjs check <epic folder>` prints the verdict, and exits 1 when
+the words could not be checked. Each story links its mockups from its own "Screens and flow", never from the brief.
 
 With the `guard` layer, the command guard refuses a story branch or worktree, a code commit and a merge for an epic that
 is not approved, and `.saen/agent-start-guard.mjs` refuses a builder's start. The gate is on once the kit lock's
@@ -68,13 +69,15 @@ Each check runs once, at one place, and leaves a record that a script reads befo
 | The story's new or changed tests, once | builder | `own-tests` | `story-ready.mjs`, at READY | `checks.ready` |
 | A call to a live service the story names | builder | `live-call` | `story-ready.mjs`, at READY | `checks.ready` |
 | One light check per batch merge | merger | `light-check` | the command guard, at the next story | `checks.batch` |
-| The epic's new tests on the base commit | lead | `fail-before` | the command guard, at `gh pr create` | `checks.pr` |
+| Each new test file on the base commit, `node .saen/fail-before.mjs run` | lead | `fail-before` | the command guard, at `gh pr create` | `checks.pr` |
 | One full run on the final commit | lead | `full-run` | the same | `checks.pr` |
 | A re-run of a file the time limit cut | lead | `cut-rerun` | the same | `checks.pr` |
 
 - A record is written only by the broker, after the command ends:
   `node .saen/broker.mjs run --record <kind> --story <id> -- <command>` for `own-tests` and `live-call`, `--epic
-  <folder>` for the others. `node .saen/full-check.mjs start --epic <folder>` writes the `full-run` record itself.
+  <folder>` for the others (`fail-before.mjs` starts one for each new test file). A run refuses during an unfinished
+  merge, rebase or cherry-pick and on a tree that is not clean, and fails on a skipped test that
+  `docs/epics/<folder>/skips-allowed.json` does not name, where `commands.skipList` is set. `node .saen/full-check.mjs start --epic <folder>` writes the `full-run` record itself.
   `node .saen/check-records.mjs list` prints them.
 - A record holds the commit, whether the work tree was clean, the exit code and each named file with its sha256. The
   store is a chain (each line holds the hash of the line before it), so a line written by hand makes every check that
@@ -153,7 +156,9 @@ flowchart LR
     class G,R run
 ```
 
-A run that waits says why (`node .saen/broker.mjs status`). An idle `builder` or `nightly` run is stopped after 30
+A `final` or `release` run takes a share of the CPUs that follows the computer's size, and `--ports <n>` leases test
+ports (`SAEN_PORTS`) from `broker.ports`, so move fixed test ports out of that range. A run that waits says why (`node
+.saen/broker.mjs status`). An idle `builder` or `nightly` run is stopped after 30
 minutes; a `final` or `release` run is only reported ([after the sync](docs/reference.md#after-the-sync)).
 
 ## Install
@@ -185,12 +190,24 @@ yet, so install it from the release tarball, `saenlabs-kit-1.8.3.tgz`, and check
    npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```
 
-3. Copy the kit in and check it. Then commit, start Claude Code in the repo and ask for `/sl-epic-new`:
+3. Copy the kit in and check it:
 
    ```sh
    npx --yes --package "$K" saenlabs-kit sync
    npx --yes --package "$K" saenlabs-kit check
    ```
+
+4. Right after the sync, with the `guard` layer, add its hook entries. The guard layer stops nothing before that, and
+   the sync never edits Claude settings. `node .saen/hooks.mjs check` lists the missing entries; `node .saen/hooks.mjs
+   add`, which you run in a terminal and never inside Claude Code, shows the change, asks for a typed `yes`, keeps a
+   copy of the old file and adds only what is missing:
+
+   ```sh
+   node .saen/hooks.mjs check
+   node .saen/hooks.mjs add
+   ```
+
+   Then commit, start Claude Code in the repo and ask for `/sl-epic-new`.
 
 ## What you get
 

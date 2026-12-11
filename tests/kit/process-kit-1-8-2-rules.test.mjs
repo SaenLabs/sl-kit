@@ -116,8 +116,8 @@ const PINS = [
   ['A8', F.RULES, 'operational', '10. **A check is never changed to pass it.** A builder never changes a contract value, a fixed name, a check\'s input, a test\'s expected value or a Done When line to make a check pass:'],
   // DW-1 and DW-3: finish-and-release.md, "Final gate" and "The release report"
   ['F1', F.FINISH, 'final', '**Each final-gate step leaves a record, and a script refuses the PR without it.** Where `checks.pr` is on (the default where the repo takes the `guard` layer;'],
-  ['F2', F.FINISH, 'final', '`node .saen/broker.mjs run --record fail-before --epic <epic folder> --class final --what <label> -- <command>` in the detached base worktree, with each new test file named in the command.'],
-  ['F3', F.FINISH, 'final', '`checks: no fail-before record for <sha 12>`, `checks: fail-before run passed on the base: every new test passed there`, `checks: fail-before run misses <path>`;'],
+  ['F2', F.FINISH, 'final', '`node .saen/broker.mjs run --record fail-before --epic <epic folder> --what fail-before -- <command>` in the base worktree: the newest one on the base commit whose only test file is that path, with its sha256 at the head, has exit 1 to 125 and no signal:'],
+  ['F3', F.FINISH, 'final', '`checks: no fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path> passed on the base`.'],
   ['F4', F.FINISH, 'final', '`node .saen/full-check.mjs start` is its record.'],
   ['F5', F.FINISH, 'final', '`checks: no full run covering <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>`; - every cut file is cleared (below): `checks: cut file not cleared: <path>`.'],
   ['F6', F.FINISH, 'final', 'A record is the proof that a command ran on a commit and how it ended, not that it tested anything: name every test file in the command.'],

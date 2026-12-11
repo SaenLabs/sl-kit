@@ -162,7 +162,7 @@ const PINS = [
   ['W4', F.PLAN, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the lead asks each question and writes each record with `(session <the lead\'s id>)`; the worker never asks, and its log never counts as the owner\'s.'],
   ['W5', F.BUILD, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the worker session runs every step of this file and starts its agents; the lead starts none and runs no heavy check.'],
   ['W7', F.FINISH, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the worker runs these steps, from the final gate to the PR and the report, and the lead tells the owner.'],
-  ['W8', F.FINISH, 'whole', 'After the report the worker releases its role (`node .saen/sessions.mjs release worker`) and is closed; the next epic gets a new worker session.'],
+  ['W8', F.FINISH, 'whole', 'The worker stays open until the release check has passed (§ 4), then releases its role (`node .saen/sessions.mjs release worker`) and is closed; the next epic gets a new worker session.'],
   // DW-3 and DW-4: the two skills
   ['K1', F.SYNC, 'whole', 'In `pair` mode (`docs/workflow/sessions.md`) the lead runs it at its clear points and the worker session at each stage.'],
   ['K2', F.SYNC, 'phase0', 'the file is the main worktree\'s, whichever worktree this is, and also holds the role lines (`Lead:`, `Former lead:`, `Worker:`): `node .saen/sessions.mjs show` prints them.'],

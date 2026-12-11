@@ -149,7 +149,13 @@ You need Node 22.12 or later and a git repo.
 4. Run `npx saenlabs-kit@latest check`. It fails while a floor check has neither a command nor an exception, and
    each line it prints says where to fix it.
 
-5. Commit the new files.
+5. Where the repo takes the `guard` layer, run `node .saen/hooks.mjs check`, then `node .saen/hooks.mjs add` in a
+   terminal of your own (never inside Claude Code). The guard layer stops nothing until its hook entries are in the
+   Claude settings, and the sync never edits those settings: `add` shows the change, asks for a typed `yes`, keeps a
+   copy of the old file under the kit's state folder, and adds only what is missing. The sync prints `hooks: <n>
+   entries missing; run node .saen/hooks.mjs check` while any is.
+
+6. Commit the new files.
 
 To update the kit later, run `npx saenlabs-kit@latest sync --dry-run`, then `npx saenlabs-kit@latest sync`, and commit
 the result. Other commands: `npx saenlabs-kit@latest check` fails when a kit file was edited in place or the lock does
@@ -251,6 +257,11 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;
   `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
   `~/.claude/settings.json`.
+- `node .saen/hooks.mjs check` lists the hook entries the Claude settings lack, the ask guard's in every mode, and the
+  owner runs `node .saen/hooks.mjs add` in a terminal to add them. The agent lock's entry goes in the user's
+  `~/.claude/settings.json`. The repo's committed `.claude/settings.json` is the place for them;
+  `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
+  `~/.claude/settings.json`.
 - Kit 1.8.1 adds three scripts to `core`: `node .saen/plan-page.mjs <epic folder> [--out <file>]` writes the plan page,
   `_evidence/plan.html` or the `.html` file `--out` names, from the brief, `BATCHES.md` and the stories (no tokens,
   light colours only, no script); `node .saen/approvals.mjs check <epic folder> [--transcript <file>]` prints whether
@@ -273,6 +284,14 @@ an organization's own concern ids. An extra layer is one that `.saen/process.jso
 ship: a distributor that runs many similar products adds it to its own copy of the kit. A repo without one answers
 `none` in that section and skips every step, signal or review lens marked **extra layer** (the skills do this on their
 own when every name in `layers` is one this package ships).
+- The final class's CPUs follow the computer: a `final` or `release` run without `--cpu` takes `classRange` of
+  `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
+  and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
+  get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
+  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to 16) on
+  `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
+  missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
+  `SAEN_PORT` (the first). Move fixed test ports out of that range.
 
 ## The quality floor
 
@@ -499,10 +518,22 @@ mockups only when a story has screens, and "Ready to implement?" last (`docs/wor
 `not needed: no screens`) and `Ready to implement`. A record counts only when its quoted words are in a real message
 of the owner in the session log the hook is given (`transcript_path`; a subagent's log reads as its main session's); a
 record whose words are not found counts as missing, whatever the README says. `node .saen/approvals.mjs check <epic
-folder> [--transcript <file>]` prints the same verdict. Whether a story has screens is read from its
+folder> [--transcript <file>]` prints the same verdict: it reads each record's words in the log of the session the
+record names (a record with no session, in the caller's session) and says which log it read; with no log it prints
+`approvals: the owner's words were not checked (<why>)` and exits 1, never "approved". `story-ready.mjs` uses the same
+lookup and exits 0 on "not checked" only where the default branch's lock lists the guard layer. The epic folder is
+committed before the owner is asked. Whether a story has screens is read from its
 `## Screens and flow`: `No UI` and no list item means none. A bug-fix epic (no `BRIEF.md`, one batch, every story a bug
 fix) needs `Plan approved` only, and `UI approved` too when a story has screens. An epic the kit lock lists in
 `approvalsExempt` is exempt.
+
+**Mockups.** Each story with screens links its mockups from its `## Screens and flow`, never from `BRIEF.md` (an edit
+of it voids the plan answer). `UI approved` counts only when every such story links a non-empty mockup file under
+`_evidence/mockups/` that was committed before the owner's answer, else `approvals: UI approved: <story>'s mockup
+<path> was added after the approval; show it on the plan page and ask again`. The plan page shows them. An epic whose
+`UI approved` message is older than the first commit that put kit 1.8.4 on a default branch keeps the old rule; git's
+commit times and the session log decide, with no lock field or list. Ask each approval in its own question until the
+repo runs 1.8.4: two in one box were read as one owner message.
 
 **Which message fits.** The words are 3 to 500 characters, with case, spacing and curly quotes ignored (a record with
 fewer or more is a `bad line`), and words under 12 characters must be the whole message: a record of `yes` fits only a
@@ -626,7 +657,10 @@ that a session after a `/clear` or a compaction starts from the facts and not fr
 prints a reminder when the handoff is older than 30 minutes, the session log is large or an epic has no handoff. It
 holds a stop once, asking for `/sl-sync-it`, when the handoff is stale and files changed since it was written: once per
 session per handoff state (its path and file time), so later stops in that state go through with one notice line, and a
-new hold comes only when the handoff changes. After a
+new hold comes only when the handoff changes. It reads the handoff of one epic: the pointer (`Handoff:` in
+`docs/epics/SESSION-ACTIVE.md`), else the epic the session's branch or worktree names, never a finished epic's
+(`**Status**:` Done, Merged, Released, Complete or Closed) and never the newest of any epic; with no epic it does not
+hold (`session-guard: no epic for this session, so no handoff is checked`). After a
 clear or a compaction it prints the handoff's "Where we are", "Next steps" and "Open decisions". `node
 .saen/session-guard.mjs status` prints `safe to clear`, or `compact instead:` with the reasons (a stale handoff, an
 open entry in the run ledger, a full check or a turn still running).
@@ -660,7 +694,7 @@ boundary.
 | `own-tests` | `node .saen/broker.mjs run --record own-tests --story <id> -- <test command>` | `story-ready.mjs`, at READY | `checks.ready` |
 | `live-call` | `node .saen/broker.mjs run --record live-call --story <id> -- <command>` | `story-ready.mjs`, for a story with `**Live service**: <name>` | `checks.ready` |
 | `light-check` | `node .saen/broker.mjs run --record light-check --epic <folder> -- <check command>` | the command guard, at the next story branch or worktree; `check-gate.mjs batch` | `checks.batch` |
-| `fail-before` | `node .saen/broker.mjs run --record fail-before --epic <folder> -- <command>` | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
+| `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which starts `node .saen/broker.mjs run --record fail-before --epic <folder> -- <command>` for each new test file | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
 | `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
 
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
@@ -704,16 +738,39 @@ chars>) has no light-check record; run the batch's light check: node .saen/broke
 <folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
 SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
 
-**The PR** (`checks.pr`). For the epic branch at head H the PR needs: a `fail-before` record of the epic on exactly the
-merge base of H and the default ref, holding every test file added since with the hash it has at H, and with a non-zero
-exit; and the repo's newest full run, on H or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
-changed since, with result `passed`, or result `cut` and every cut file cleared by a `cut-rerun` record. Otherwise the
+**The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added since the merge base,
+a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit 1 to 125
+and no signal (`node .saen/fail-before.mjs` runs each file in a worktree of the base that holds only that file;
+passing tests inside a failing file stay the reviewer's job); and the repo's newest full run, on H or on an earlier
+commit when only `docs/epics/<folder>/` and `docs/releases/` changed since, with result `passed`, or result `cut` and
+every cut file cleared by a `cut-rerun` record. Otherwise the
 lines are `checks: no fail-before record for <sha 12>`, `checks: fail-before run passed on the base: every new test
 passed there`, `checks: fail-before run misses <path>`, `checks: no full run covering <sha 12> (node
 .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>` and `checks: cut file not cleared: <path>`;
 `gh pr create` on the epic branch is refused with them, and `release-report.mjs check` prints them before its own lines.
 `SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
 cannot be logged is refused.
+
+**Fixes after a green full run.** Where the repo sets `commands.failureList`, `commands.checksForChange` and
+`commands.runChecks` (the same text on every default ref), a green full run (or a cut one with every cut file cleared)
+plus an unbroken chain of passing, clean `node .saen/rerun.mjs --run <dir> --since <commit>` records up to the head
+counts in place of a new full run; after a green run `rerun.mjs` needs `--allow-empty`. A new full run is asked for,
+in one line, after a red or unclean full run (a red one starts no chain), a re-run that said `FULL`, a failed or
+missing link, an empty re-run where code changed, a merge of two fix branches with no re-run on it, a story built after
+the full run (`checks: story <id> was built after the full run on <sha>: run the full check`), the three commands
+missing or different, or records that cannot be read. `optIn.localGate`'s push rule still counts only a full pass.
+
+**Skipped tests.** `commands.skipList` (`docs/workflow/settings.md`) prints one `<check><TAB><test>` line per skipped
+test of the run, reading the reports the run wrote to `SAEN_REPORT_DIR`, and exits non-zero when it cannot read the
+run. A run of `own-tests`, `light-check`, `cut-rerun`, the full run or a re-run that skipped a test passes only when
+`docs/epics/<folder>/skips-allowed.json` (`{ "v": 1, "allowed": [{ "check", "test", "reason" }] }`) names it; the lead
+rules each entry. Else it fails with `skipped: <check> <test> is not in skips-allowed.json`. With no command the
+run says `skipped tests: not checked (commands.skipList is not set)`. `check-records.mjs list` ends each line with
+` skips <state>`.
+
+**Unfinished work.** Every run that writes a check record (`broker.mjs run --record`, `full-check.mjs start`,
+`rerun.mjs`, `fail-before.mjs run`) refuses first, with `<script>: refused: <why>; finish it, then run again` and no
+record, during a merge, rebase, am, cherry-pick or revert that has not finished and on a tree that is not clean.
 
 `node .saen/check-gate.mjs batch|pr --epic <folder>` prints the same lines and exits 0 or 1, in a repo without the
 `guard` layer too; 2 for a bad folder name and 3 for settings in error. **The records folder.** While any `checks.*` is
@@ -740,6 +797,16 @@ models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has n
 under the first table. With no token log it prints `usage: no token log for <folder> (turn the hook on: node
 .saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5 MiB. The
 release report carries the same tables under `## Usage by stage`.
+
+Before the PR, `node .saen/agent-runs.mjs so-far --epic <folder> [--session <id>]` writes the main session's usage so
+far; the line written at its end adds only what came after, so a cleared or resumed session is never counted twice.
+`node .saen/epic-data.mjs <epic folder>` writes `docs/epics/<folder>/_evidence/epic-data.json` (at most 1 MiB): tokens
+by stage and model, runs and waits, failures and loops per stage, questions to the owner and the retro's lessons, from
+records that already exist; a part nothing measured is `{ "missing": "<why>" }`, never 0. `node .saen/epic-compare.mjs
+[--out <folder>] <repo folder>...` reads those files of the repos named, and nothing else in them, and writes
+`compare.html` and `compare.json` to the state folder's `compare/` or `--out`; it sends nothing. Where the token hook
+is set up, READY asks for the story's build line in the epic's token log (`story-ready: no token line: ...`); a line
+may be written by hand with a note.
 
 The log is written by the token hook: two entries in the repo's committed `.claude/settings.json` (`node
 .saen/watchman.mjs hooks --print` prints them with the guard layer's others; `release-report.mjs check` also accepts
