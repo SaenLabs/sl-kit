@@ -34,7 +34,8 @@ function temp(prefix = 'kit-rerun-') {
 
 const HOME = temp('kit-rerun-home-')
 const PATH = process.env.PATH ?? ''
-const ENV = { PATH, HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C' }
+const STATE = temp('kit-rerun-state-') // story 110.2: a re-run may write a re-run record there
+const ENV = { PATH, HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: STATE }
 const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false']
 
 function git(dir, ...args) {

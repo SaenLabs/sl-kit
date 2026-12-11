@@ -460,6 +460,27 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
     const r = ready.check()
     expect([r.status, r.stdout]).toEqual([0, READY])
   })
+  it('story 110.2 DW-11: a green full run and a passing re-run: the check and check-gate.mjs pr agree', async () => {
+    const commands = { failureList: 'node f.mjs', checksForChange: 'node c.mjs', runChecks: 'node r.mjs' }
+    const lab = readyLab({ settings: { layers: ['core', 'guard'], commands } })
+    const F = git(lab.repo, 'rev-parse', 'HEAD')
+    await fullRun(lab, 'pass')
+    lab.write('src/fix.js', 'fix\n')
+    lab.commit()
+    await record(lab, {})
+    const gate = () => spawnSync(process.execPath, [join(CORE, 'check-gate.mjs'), 'pr', '--epic', EPIC], {
+      cwd: lab.repo, encoding: 'utf8', env: { PATH: GIT_BIN, ...BASE_ENV, HOME: lab.home, SAEN_STATE_DIR: lab.state } })
+    const refused = gate()
+    expect([refused.status, lab.check().status]).toEqual([1, 1])
+    expect(lines(lab.check()).slice(0, lines(refused).length)).toEqual(lines(refused))
+    const { appendRerun, commandHashes } = await import(join(CORE, 'rerun-records.mjs'))
+    appendRerun({ v: 1, time: '2026-12-10T01:00:00.000Z', kind: 'rerun', epic: EPIC, since: F,
+      commit: git(lab.repo, 'rev-parse', 'HEAD'), clean: true, verdict: 'pass', failed: 0, touched: 1,
+      commands: commandHashes(commands), exit: 0, signal: null, ranS: 1 }, await system(lab))
+    expect([gate().status, gate().stdout]).toEqual([0, ''])
+    const r = lab.check()
+    expect([r.status, r.stdout]).toEqual([0, READY])
+  })
   it('checks.pr false: the check decides as before', () => {
     const r = readyLab({ settings: { layers: ['core', 'guard'], checks: { pr: false } } }).check()
     expect([r.status, r.stdout]).toEqual([0, READY])

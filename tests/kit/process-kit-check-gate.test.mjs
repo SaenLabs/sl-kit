@@ -209,19 +209,20 @@ describe('DW-4: the PR rule', () => {
   const fileA = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
   const failBefore = (lab, over = {}) =>
     lab.record({ kind: 'fail-before', commit: lab.base, files: fileA, exit: 1, clean: false, ...over })
+  // story 110.2 DW-8: with a test file added, each needs a fail-before run of its own
+  const noRunOfA = 'checks: no fail-before run of tests/a.test.mjs: run node .saen/fail-before.mjs run ' +
+    `--epic ${EPIC} -- <command>`
   it('no fail-before record and no full run: both lines', () => {
     const lab = prLab()
     expect(lab.pr()).toEqual({ ok: false, lines: [
-      `checks: no fail-before record for ${lab.base.slice(0, 12)}`,
+      noRunOfA,
       `checks: no full run covering ${lab.head().slice(0, 12)} (node .saen/full-check.mjs start)`,
     ] })
   })
   it.each([
-    ['one that passed on the base', { exit: 0 },
-      ['checks: fail-before run passed on the base: every new test passed there']],
-    ['one missing a new test file', { files: [] }, ['checks: fail-before run misses tests/a.test.mjs']],
-    ['one holding an old sha256', { files: [{ path: 'tests/a.test.mjs', sha256: sha256('old\n') }] },
-      ['checks: fail-before run misses tests/a.test.mjs']],
+    ['one that passed on the base', { exit: 0 }, ['checks: tests/a.test.mjs passed on the base']],
+    ['one missing a new test file', { files: [] }, [noRunOfA]],
+    ['one holding an old sha256', { files: [{ path: 'tests/a.test.mjs', sha256: sha256('old\n') }] }, [noRunOfA]],
   ])('a fail-before record: %s', (_name, over, lines) => {
     const lab = prLab()
     lab.fullRun(lab.head(), 'pass')
@@ -232,7 +233,7 @@ describe('DW-4: the PR rule', () => {
     const lab = prLab()
     lab.fullRun(lab.head(), 'pass')
     failBefore(lab, { commit: lab.head() })
-    expect(lab.pr().lines).toEqual([`checks: no fail-before record for ${lab.base.slice(0, 12)}`])
+    expect(lab.pr().lines).toEqual([noRunOfA])
   })
   it('a full run that failed, and one cut with a file not cleared, are refused; a cut-rerun record clears it', () => {
     const lab = prLab()

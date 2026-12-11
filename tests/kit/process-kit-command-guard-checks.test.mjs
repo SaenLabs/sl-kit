@@ -163,6 +163,19 @@ describe('DW-7: the records folder is written by the broker only', () => {
       expect(await lab.guard(command), command).toEqual(PASS)
     }
   }, 60_000)
+  it('story 110.2 DW-11: a plain write to the re-run store is refused as one to the old store', async () => {
+    const lab = new Lab()
+    lab.lightCheck()
+    const old = readdirSync(lab.store).find((n) => n.endsWith('.jsonl'))
+    const file = `${lab.store}/${old.replace(/\.jsonl$/, '.reruns.jsonl')}`
+    const writes = [`echo x >> ${file}`, `cp /dev/null ${file}`, `cd ${lab.store} && echo x >> r.reruns.jsonl`]
+    for (const command of writes) {
+      expect(await lab.guard(command), command).toEqual({ status: 2, stderr: RECORDS })
+    }
+    const input = { file_path: file, content: 'x' }
+    expect(await lab.guard({ tool_name: 'Write', tool_input: input })).toEqual({ status: 2, stderr: RECORDS })
+    expect(await lab.guard(`cat ${file}`)).toEqual(PASS)
+  }, 60_000)
   it('with every checks.* off the same writes are refused too (review A H1: whatever the settings say)', async () => {
     const lab = new Lab({})
     expect(await lab.guard(`echo x >> ${lab.store}/r.jsonl`)).toEqual({ status: 2, stderr: RECORDS })
