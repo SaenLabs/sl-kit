@@ -44,20 +44,21 @@ const ROLES = await import('./session-roles.mjs').catch(() => null)
 
 const LOCK = '.saen/process-kit.lock.json'
 const GIT_MS = 5000
+const LOG_MS = 60000 // kitStart's walk of a large, cold history: a timeout would ask an old epic for mockups
 const FIRST = [1, 8, 4]
 const NEEDED = -Infinity // kitStart: every UI message is newer, so mockups are needed
 const MOCKUPS = 'whether mockups are needed, and their order, were not checked'
 const OVERRIDE = 'Override: SAEN_GUARD_OVERRIDE=<reason>, logged.'
 const RECORD_NAMES = [['Plan approved', 'the Plan record'], ['UI approved', 'the UI record'], ['Ready to implement', 'the Ready record']]
 
-function git(top, args, max = 8 * 1024 * 1024, input) {
-  const r = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], {
+function git(top, args, max = 8 * 1024 * 1024, input, ms = GIT_MS) {
+  const r = spawnSync('git', ['--no-replace-objects', '--literal-pathspecs', ...SAFE_GIT, ...args], {
     cwd: top,
     env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' }),
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     input,
     maxBuffer: max,
-    timeout: GIT_MS,
+    timeout: ms,
   })
   return { ok: r.status === 0 && !r.error, out: r.stdout ? r.stdout.toString('utf8') : '', bytes: r.stdout }
 }
@@ -145,7 +146,7 @@ export function kitStart(top) {
   if (!shallow.ok || shallow.out.trim() !== 'false') return NEEDED
   let first = null
   for (const { commit } of defaultRefs(top)) {
-    const r = git(top, ['log', '--first-parent', '--reverse', '--format=%H %ct', commit, '--', LOCK], 64 * 1024 * 1024)
+    const r = git(top, ['log', '--first-parent', '--reverse', '--format=%H %ct', commit, '--', LOCK], 64 * 1024 * 1024, undefined, LOG_MS)
     if (!r.ok) return NEEDED
     const rows = r.out.split('\n').map((row) => /^([0-9a-f]{40,64}) (\d+)$/.exec(row)).filter(Boolean)
     const texts = textsAt(top, rows.map((m) => m[1]), LOCK)
@@ -222,7 +223,7 @@ export function mockupState({ found, top, ref, scope, stories, keys, records, st
       if (why !== null) states.ui = `${mockup} ${why}`
       else if (added === null) states.ui = `${mockup} has no commit that added it`
       else if (added >= Math.floor(pick.message.time / 1000) * 1000) { // the same second is doubt
-        states.ui = `${mockup} was added after the approval; show it on the plan page and ask again`
+        states.ui = `${mockup} was added after the approval; show it on the plan page and ask a new question that names what changed`
       }
       if (states.ui) return
     }
@@ -256,9 +257,10 @@ export function notChecked(result) {
   return [...new Set(whys)]
 }
 
-/** True when the verdict refuses only because the owner's words were not read. */
+/** True when the verdict refuses only because the owner's words were not read: the gate's flag, set where the log was
+ * found unread, never the lines' text alone (an epic folder's name can hold that text). */
 export const onlyNotChecked = (result) =>
-  result.allowed === false && Boolean(result.epic) && (result.lines ?? []).length > 0 &&
+  result.allowed === false && Boolean(result.epic) && result.unchecked === true && (result.lines ?? []).length > 0 &&
   result.lines.every((l) => l.includes(UNCHECKED))
 
 /** The refusal's lines, ending with the one line `<prefix>: epic <folder> is not approved ...` (Refusal text). A

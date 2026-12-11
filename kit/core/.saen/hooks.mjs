@@ -14,13 +14,14 @@
 // layers the repo takes, minus what it excludes. The ask guard's entry is wanted in every mode (R6). No row is wanted:
 // nothing is read and nothing is missing.
 //
-// WHERE AN ENTRY COUNTS, as release-report.mjs check counts it: the repo's .claude/settings.json (the work tree's, so
-// an entry `add` wrote counts before it is committed), its .claude/settings.local.json, or the user's
-// ~/.claude/settings.json (the home folder of the user record, never $HOME). A group of `hooks.<event>` counts for a
-// row when its text names `.saen/<script>`; for a row with a matcher, the tools of the matcher that no such group
-// takes (none, '' and '*' take every tool, else a pattern of the whole name) are missing, and `add` adds an entry for
-// those tools beside the old one, which it never changes. A missing entry is added to the row's file: the repo's, or
-// the user's for the agent lock.
+// WHERE AN ENTRY COUNTS: the repo's .claude/settings.json (the work tree's, so an entry `add` wrote counts before it
+// is committed), its .claude/settings.local.json, or the user's ~/.claude/settings.json (the home folder of the user
+// record, never $HOME). A group of `hooks.<event>` counts for a row when one of its hooks is of type `command` and its
+// command ends by running `node ... .saen/<script>`, with no shell comment in it (a name inside a comment or another
+// key does not count); for a row with a matcher, the tools of the matcher that no such group takes (none, '' and '*'
+// take every tool, else a pattern of the whole name) are missing, and `add` adds an entry for those tools beside the
+// old one, which it never changes. A missing entry is added to the row's file: the repo's, or the user's for the
+// agent lock.
 //
 // missingHooks(top, system): { missing: [{ event, matcher, script, file }] } (matcher null when the row has none;
 // file `.claude/settings.json` or `~/.claude/settings.json`), or { why } when a file cannot be read: the lock missing
@@ -28,8 +29,10 @@
 // check prints `hooks: <why>` then, exit 1.
 //
 // ADD refuses, exit 1 and nothing written: inside a Claude Code session (CLAUDECODE or CLAUDE_CODE_SESSION_ID set);
-// stdin or stdout not a terminal; a file to write that is a link, not a regular file, another user's, not JSON (the
-// entries are printed to add by hand), not an object, or whose `hooks` has another shape; any answer but `yes`. Then,
+// stdin or stdout not a terminal; a file to write that is a link, sits in a folder that is a link, not a regular file,
+// another user's, not JSON (the entries are printed to add by hand), not an object, or whose `hooks` has another shape;
+// any answer but `yes`. One exception: when only the user's file is refused as a link or for its folder (a dotfiles
+// setup), its entries are printed to add by hand, the repo's file is still written, and the exit is 1. Then,
 // for each file in turn (the repo's first): the file read again must equal what was shown, else it is refused as
 // changed; the old file is copied to <state folder>/settings-copies/ (mode 0600; a file that did not exist has no
 // copy, and the line says so; no copy, no write); the new text is written to a temporary file in the same folder with
@@ -104,6 +107,11 @@ const takes = (matcher, tool) => matcher === undefined || matcher === '' || matc
   (typeof matcher === 'string' && matcher.length <= 1000 &&
     attempt(() => new RegExp(`^(?:${matcher})$`).test(tool), false))
 
+/** True when a hook runs the script: type `command`, no shell comment, and the command ends with `node ... .saen/<script>`. */
+const runsScript = (one, script) => isObject(one) && one.type === 'command' && typeof one.command === 'string' &&
+  !/(^|\s)#/.test(one.command) &&
+  new RegExp(`\\bnode\\s+(?:"[^"]*|'[^']*|\\S*)\\.saen/${script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?$`).test(one.command.trim())
+
 /** The rows the lock asks for, or { why }. */
 function wantedRows(top) {
   const lock = readSettings(join(top, LOCK), false)
@@ -129,7 +137,7 @@ function survey(top, system) {
   const missing = []
   for (const row of wanted.rows) {
     const runs = Object.values(files).flatMap((one) => one.value.hooks?.[row.event] ?? [])
-      .filter((group) => isObject(group) && JSON.stringify(group).includes(`.saen/${row.script}`))
+      .filter((group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((one) => runsScript(one, row.script)))
     const tools = row.matcher === undefined ? [] : row.matcher.split('|')
     const unseen = tools.filter((tool) => !runs.some((group) => takes(group.matcher, tool)))
     if (runs.length === 0 || unseen.length > 0) {
@@ -163,7 +171,9 @@ function check(top, system) {
 /** A file of a survey with `adds` put in, or a refusal. */
 function plan(file, adds, system) {
   if (file.why !== undefined) return { why: file.why, notJson: file.notJson }
-  if (file.exists && file.link.isSymbolicLink()) return { why: `${file.path} is a link` }
+  const folder = attempt(() => lstatSync(dirname(file.path)), null)
+  if (folder !== null && !folder.isDirectory()) return { why: `${dirname(file.path)} is a link or not a folder`, linked: true }
+  if (file.exists && file.link.isSymbolicLink()) return { why: `${file.path} is a link`, linked: true }
   if (file.exists && !file.stat.isFile()) return { why: `${file.path} is not a regular file` }
   if (file.exists && file.stat.uid !== system.uid) return { why: `${file.path} belongs to another user` }
   const next = structuredClone(file.value)
@@ -218,6 +228,7 @@ async function add(top, system) {
   if (got.why !== undefined && got.files === undefined) return refuse(got.why)
   const keys = ['repo', 'user']
   const plans = []
+  let userRefused = null // FR-L3: the user's file is a link (dotfiles): print its entries, still write the repo's
   for (const key of keys) {
     const adds = (got.missing ?? wantedRows(top).rows.map((row) => ({ ...row, matcher: row.matcher ?? null, row })))
       .filter((one) => one.row.file === key)
@@ -225,16 +236,21 @@ async function add(top, system) {
     if (adds.length === 0 || (got.why !== undefined && file.why === undefined)) continue
     const made = plan(file, adds, system)
     if (made.why !== undefined) {
-      if (made.notJson) {
+      if (made.notJson || made.linked) {
         system.out(`${NAME}: add these entries to ${file.path} by hand, under "hooks":\n`)
         for (const one of adds) system.out(`  ${one.event}: ${JSON.stringify(entryFor(one))}\n`)
+      }
+      if (key === 'user' && made.linked) {
+        userRefused = made.why
+        continue
       }
       return refuse(made.why)
     }
     plans.push({ key, file, adds, text: made.text })
   }
   if (got.why !== undefined) return refuse(got.why)
-  if (plans.length === 0) return (system.out(`${NAME}: all entries present; nothing to add\n`), 0)
+  const userLine = () => refuse(`${userRefused}; its entries are printed above to add by hand`, 'not written')
+  if (plans.length === 0) return userRefused === null ? (system.out(`${NAME}: all entries present; nothing to add\n`), 0) : userLine()
   for (const { file, adds } of plans) {
     system.out(`${NAME}: ${file.path}${file.exists ? '' : ' (a new file)'}: add under "hooks"\n`)
     for (const one of adds) system.out(`  ${one.event}: ${JSON.stringify(entryFor(one))}\n`)
@@ -247,6 +263,7 @@ async function add(top, system) {
     if (why !== null) return refuse(why, written.length === 0 ? 'nothing written' : `only ${written.join(', ')} written`)
     written.push(file.path)
   }
+  if (userRefused !== null) return userLine()
   return check(top, system)
 }
 

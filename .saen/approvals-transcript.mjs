@@ -473,7 +473,7 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     if (!logs.has(session)) logs.set(session, readLog(session, record, main, tsys, pair))
     const read = logs.get(session)
     const why = read.ok ? null : show(read.why)
-    if (!read.ok) states[key] = read.unchecked ? `${UNCHECKED}${why})` : `session log cannot be read (${why})`
+    if (!read.ok) states[key] = read.unchecked ? (scope.unchecked ??= new Set()).add(key) && `${UNCHECKED}${why})` : `session log cannot be read (${why})`
     else if (read.messages.length === 0) states[key] = NO_OWNER
     if (states[key]) continue
     let fits = read.messages

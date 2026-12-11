@@ -17,8 +17,8 @@
 // source that is read but has lines it cannot use gives { "rows": [...], "skipped": <lines> }; the questions part
 // has a `skipped` key. Broker events carry no epic: a wait counts only when the run's label names a story of the
 // epic (<epic number>.<n>) or the epic folder. A wait is not split by check kind (the events do not name it).
-// The file holds counts and short names only: no transcript text, no command, no escalation question, no path outside
-// the repo and no user name. Run twice on the same sources, it differs only in `made`. It is written to a temporary
+// The file holds counts and short names only: no transcript text, no command, no escalation question, no user name and
+// no absolute path (a path in the home folder is `~/...`, one elsewhere `[path]`; a reason is given once per part). Run twice on the same sources, it differs only in `made`. It is written to a temporary
 // file and renamed over the old one, never through a link.
 //
 // Exit codes: 0 written; 1 refused (too large, cannot be written); 2 usage or a bad folder, nothing written.
@@ -26,7 +26,7 @@ import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
   unlinkSync, writeFileSync,
 } from 'node:fs'
-import { userInfo } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -63,6 +63,7 @@ export const SYSTEM = Object.freeze({
   root: resolve(HERE, '..'),
   now: () => new Date().toISOString(),
   user: () => attempt(() => userInfo().username, ''),
+  home: () => attempt(() => homedir(), ''),
   out: (t) => process.stdout.write(t),
   err: (t) => process.stderr.write(t),
   /** This repo's check records (all epics), oldest first; [] when there is no store; throws when unreadable. */
@@ -85,13 +86,17 @@ export const SYSTEM = Object.freeze({
   },
 })
 
-/** Text of one source with names, paths and long lines cut: no user name, no path outside the repo. */
+/** Text of one source with names, paths and long lines cut: no user name, no path outside the repo. A path in the
+ * home folder is `~/...`; any other path outside the repo is `[path]`. */
 function scrubber(system) {
   const user = text(system.user())
+  const home = text(system.home?.()).replace(/\/+$/, '')
+  const place = (p) => (p.startsWith(`${system.root}/`) ? p.slice(system.root.length + 1)
+    : home.length > 1 && p.startsWith(`${home}/`) ? `~/${p.slice(home.length + 1)}` : '[path]')
   const name = user.length >= 3 ? new RegExp(`\\b${user.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&')}\\b`, 'gi') : null
   return (value) => {
     let out = String(value ?? '').replace(HIDDEN, ' ')
-    out = out.replace(PATH, (p) => (p.startsWith(`${system.root}/`) ? p.slice(system.root.length + 1) : '[path]'))
+    out = out.replace(PATH, (p) => (p.startsWith('~/') ? p : place(p)))
     if (name !== null) out = out.replace(name, '[user]')
     const chars = [...out.trim()]
     return chars.length > MAX_TEXT ? `${chars.slice(0, MAX_TEXT).join('')}…` : chars.join('')
@@ -251,9 +256,11 @@ async function brokerOf(system, folder) {
 /** The runs and stages parts, from the check records, the re-run records, the broker events and STATUS.md. */
 async function runsAndStages(system, folder) {
   const { root } = system
-  const checks = await sourceOf(system.checks, root, 'no check records in this repo')
-  const reruns = await sourceOf(system.reruns, root, 'no re-run records in this repo')
-  const broker = await brokerOf(system, folder)
+  const scrub = scrubber(system)
+  const clean = (source) => (source.why === undefined ? source : { ...source, why: scrub(source.why) })
+  const checks = clean(await sourceOf(system.checks, root, 'no check records in this repo'))
+  const reruns = clean(await sourceOf(system.reruns, root, 'no re-run records in this repo'))
+  const broker = clean(await brokerOf(system, folder))
   const status = readText(join(root, 'docs', 'epics', folder, 'STATUS.md'), 'STATUS.md')
   const mine = (list) => list?.filter((r) => r.epic === folder)
   const runs = []
@@ -315,7 +322,7 @@ async function runsAndStages(system, folder) {
     stages.push(...[...base.values()].sort((a, b) => (a.stage < b.stage ? -1 : 1)))
   }
   const dead = [checks, reruns, broker].every((s) => s.why !== undefined) && status.why !== undefined
-  const why = [checks, reruns, broker, status].map((s) => s.why).join('; ')
+  const why = [...new Set([checks, reruns, broker, status].map((s) => s.why))].join('; ')
   return [dead ? miss(why) : part(runs, broker.skipped ?? 0), dead ? miss(why) : part(stages, skipped)]
 }
 

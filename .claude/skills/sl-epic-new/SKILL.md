@@ -337,9 +337,9 @@ of it (`docs/WORKFLOW.md` § 1). Before asking:
 
 Ask each question with `AskUserQuestion`, one at a time, each approval in its own question (until a repo runs kit
 1.8.4, two in one box are read as one answer), with choices and the recommended one first, never a prompt that only
-wants a yes. A question the owner has answered is never asked again (the ask guard refuses it). Word it so that it holds
-the key word the check looks for: `plan` in the plan question, `mockups` in the mockups question, `Ready to implement`
-in the last.
+wants a yes. A question the owner has answered is never asked again in the same words (the ask guard refuses it);
+after a change, ask a new question that names what changed. Word it so that it holds the key word the check looks
+for: `plan` in the plan question, `mockups` in the mockups question, `Ready to implement` in the last.
 
 In `pair` mode (`docs/workflow/sessions.md`) the lead asks the plan question and "Ready to implement?" (and the mockups
 question), and writes each record with its own session id. The worker never asks: it writes an escalation
@@ -395,7 +395,7 @@ docs/epics/NN-name`, run before the plan page is shown. Commit the epic folder b
 in each question ("The plan for epic NN ..."). Never write a record the owner
 did not give: silence, a comment on one part, or an answer to another question is not an answer, and words from this
 skill or from your own text are not the owner's. On a `change` answer, edit the files, run the plan page again and ask
-the same question again.
+a new question that names what changed (the ask guard refuses the same words twice).
 
 That approval covers every batch in the plan (`docs/WORKFLOW.md` § 1), including commits on the
 story and integration branches, pushing the integration branch and opening the PR. After "Ready to implement?" the
@@ -419,7 +419,7 @@ The only files this skill may create or modify: the new epic's `BRIEF.md`, `READ
 `BATCHES.md`, `_evidence/` files (the plan page and the mockups included), `stories/STORY-*.md`, and `DECISIONS.md`.
 
 If the owner replies with scope changes, update the README stories table, `BATCHES.md` and the
-story files (renaming them where needed), run the plan page again, then ask again.
+story files (renaming them where needed), run the plan page again, then ask a new question that names what changed.
 
 ---
 

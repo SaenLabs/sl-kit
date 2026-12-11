@@ -530,7 +530,8 @@ fix) needs `Plan approved` only, and `UI approved` too when a story has screens.
 **Mockups.** Each story with screens links its mockups from its `## Screens and flow`, never from `BRIEF.md` (an edit
 of it voids the plan answer). `UI approved` counts only when every such story links a non-empty mockup file under
 `_evidence/mockups/` that was committed before the owner's answer, else `approvals: UI approved: <story>'s mockup
-<path> was added after the approval; show it on the plan page and ask again`. The plan page shows them. An epic whose
+<path> was added after the approval; show it on the plan page and ask a new question that names what changed`
+(the ask guard refuses the same words twice). The plan page shows them. An epic whose
 `UI approved` message is older than the first commit that put kit 1.8.4 on a default branch keeps the old rule; git's
 commit times and the session log decide, with no lock field or list. Ask each approval in its own question until the
 repo runs 1.8.4: two in one box were read as one owner message.

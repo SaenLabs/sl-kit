@@ -53,8 +53,7 @@ const refuse = (why) => {
 }
 
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g
-const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
-const esc = (text) => text.replace(/[&<>"']/g, (c) => ESC[c])
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }, esc = (text) => text.replace(/[&<>"']/g, (c) => ESC[c])
 /** Control, zero-width and direction characters as visible escapes. */
 const visible = (text) => text.replace(HIDDEN, (c) => (c.charCodeAt(0) <= 0xff ? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`))
 /** `text` without the `ch` at its end (and start, when `both`); a loop, as /\n+$/ or / *$/ is quadratic on a long run. */
@@ -65,10 +64,8 @@ const strip = (text, ch, both = false, start = 0, end = text.length) => {
 }
 /** A file's text, ready to parse: one kind of line break, no tabs, no hidden characters, no trailing line breaks. */
 const clean = (text) => strip(visible(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')), '\n')
-const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}\u2026` : text)
-const blank = (line) => /^\s*$/.test(line)
-const indentOf = (line) => line.length - line.trimStart().length
-const isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}\u2026` : text), blank = (line) => /^\s*$/.test(line)
+const indentOf = (line) => line.length - line.trimStart().length, isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
 /** What `path` is, a link not followed: 'link', 'folder', 'file', 'other' or null (not there). */
 const kind = (path) => {
   const info = lstatSync(path, { throwIfNoEntry: false })
@@ -212,7 +209,8 @@ function list(ls, start, ctx) {
         i = j + 1
       }
     }
-    items.push(`<li>${parts.map((p, k) => (typeof p !== 'string' ? p.html : k === 0 ? inline(p, ctx) : `<p>${inline(p, ctx)}</p>`)).join('')}</li>`)
+    const box = /^\[[ xX]\] /.test(m[3]) ? (m[3][1] === ' ' ? '&#9744; ' : '&#9745; ') : '' // a checklist line: a box, no bullet
+    items.push(`<li${box === '' ? '' : ' class="task"'}>${parts.map((p, k) => (typeof p !== 'string' ? p.html : k === 0 ? box + inline(box === '' ? p : p.slice(4), ctx) : `<p>${inline(p, ctx)}</p>`)).join('')}</li>`)
   }
   const tag = ordered ? 'ol' : 'ul'
   const number = ordered ? parseInt(first[2], 10) : 1
@@ -340,9 +338,10 @@ pre{background:#f6f8fa;border:1px solid var(--line);border-radius:6px;padding:10
 .pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;font-weight:500;background:#f1f3f6}.op{background:var(--accb);color:var(--acc)}.so{background:var(--okb);color:var(--ok)}
 .story{border:1px solid var(--line);border-radius:10px;padding:4px 20px 14px;margin:18px 0}.sid{color:var(--acc);margin-right:6px}
 dl.meta{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:0 0 6px;font-size:15px}dl.meta dt{color:var(--mut)}dl.meta dd{margin:0}
-details{margin:14px 0}summary{cursor:pointer;font-weight:600}@media(max-width:600px){table{font-size:13px}dl.meta{grid-template-columns:1fr}}`
+details{margin:14px 0}summary{cursor:pointer;font-weight:600}li.task{list-style:none;margin-left:-20px}.mism{color:#8a4b00;font-size:13px;font-weight:600}@media(max-width:600px){table{font-size:13px}}`
 
-const pill = (model, n = 200) => `<span class="pill${/^opus\b/i.test(model) ? ' op' : /^sonnet\b/i.test(model) ? ' so' : ''}">${esc(clip(model, n)) || 'not stated'}</span>`
+// family: a model name's family, so a story whose BATCHES.md row names another family is marked
+const family = (text) => /\b(opus|sonnet|haiku|fable)\b/i.exec(text ?? '')?.[1].toLowerCase() ?? null, pill = (model, n = 200) => `<span class="pill${/^opus\b/i.test(model) ? ' op' : /^sonnet\b/i.test(model) ? ' so' : ''}">${esc(clip(model, n)) || 'not stated'}</span>`
 
 function storySection(s, ctx) {
   const rows = [['Model', pill(s.meta.model ?? '')]]
@@ -371,7 +370,9 @@ function buildPage(epic, pageDir, now, lib) {
   const shown = (s) => `<h3>${inline(s.title, at)}</h3>\n${blocks(s.body, 1, at)}`
   const rest = `${blocks(secs[0].body, 1, at)}\n${secs.filter((s) => s.title !== null && !isBatch(s)).map(shown).join('\n')}`
   const plan = secs.some(isBatch) ? `${secs.filter(isBatch).map(shown).join('\n')}\n<details>\n<summary>The rest of the batches file (rulings, contracts, limits)</summary>\n${rest}\n</details>` : rest
-  const table = stories.map((s) => `<tr><td><a href="#${s.anchor}">${s.id}</a></td><td>${inline(s.title, at)}</td><td>${esc(s.batch)}</td><td>${pill(s.meta.model ?? '', 40)}</td></tr>`).join('\n')
+  const planned = (id) => batches.text.split('\n').filter((l) => l.startsWith('|') && new RegExp(`^(?:STORY-)?${id.replace('.', '\\.')}(?![\\d.])`).test(cells(l)[0])).map((l) => family(cells(l).slice(1).join(' '))).find(Boolean) ?? null
+  const differs = (s, p = planned(s.id), own = family(s.meta.model)) => (p !== null && own !== null && p !== own ? ` <span class="mism">BATCHES.md says ${p}</span>` : '')
+  const table = stories.map((s) => `<tr><td><a href="#${s.anchor}">${s.id}</a></td><td>${inline(s.title, at)}</td><td>${esc(s.batch)}</td><td>${pill(s.meta.model ?? '', 40)}${differs(s)}</td></tr>`).join('\n')
   const mockups = kind(join(epic, '_evidence', 'mockups')) === 'folder' ? readdirSync(join(epic, '_evidence', 'mockups')).sort().slice(0, MAX_STORIES) : []
   const linked = [...(kind(join(epic, 'README.md')) === 'file' ? [a('README.md')] : []), ...mockups.filter((n) => !n.startsWith('.') && kind(join(epic, '_evidence', 'mockups', n)) === 'file').map((n) => a(`_evidence/mockups/${n}`, n))]
   const html = `<!DOCTYPE html>
