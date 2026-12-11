@@ -183,8 +183,13 @@ function plan(asked, system) {
   if (git('cat-file', '-e', `${main}:.saen/process.json`).status === 0) {
     const read = readCommitSettings(main, top)
     if (!read.ok) throw new Stop(3, `the default branch's settings are in error: ${read.errors.join('; ')}`)
-    const text = read.settings.commands?.worktreeSetup
-    setup = typeof text === 'string' && text.trim() !== '' ? text : null
+    // commands is an open group that opt-in.mjs checks but does not keep: its other keys come from the file itself
+    const file = attempt(() => JSON.parse(git('cat-file', 'blob', `${main}:.saen/process.json`).stdout))
+    const text = file?.commands?.worktreeSetup
+    if (text !== undefined && (typeof text !== 'string' || text.trim() === '')) {
+      throw new Stop(3, "the default branch's commands.worktreeSetup is not a command")
+    }
+    setup = text ?? null
   }
   const added = git('diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', base, head, '--')
   if (added.status !== 0) throw new Stop(1, `git cannot read the files added since ${short(base)}`)

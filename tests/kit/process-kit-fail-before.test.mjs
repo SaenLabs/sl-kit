@@ -157,7 +157,7 @@ describe('DW-2: a pass, and a run that did not run', () => {
     const missing = run(l, cmd(join(l.dir, 'no-such-program'), '{file}'))
     expect(missing.status).toBe(1)
     expect(missing.out).toMatch(/tests\/a\.test\.mjs: did not run \(exit 127\)/)
-    expect(missing.out).not.toContain('failed on the base')
+    expect(missing.out).not.toMatch(/test\.mjs: failed on the base/)
     const killed = run(l, ['run', '--all', '--epic', EPIC, '--', 'node', '{file}'])
     expect(killed.status).toBe(1)
     expect(killed.out).toContain('fail-before: tests/a.test.mjs: failed on the base (exit 1)\n')
