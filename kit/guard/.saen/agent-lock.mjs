@@ -10,7 +10,8 @@
  * with exit 2, not the kit's usual 1 (lead ruling R1). It never prints the command. Any doubt is a refusal: a payload
  * it cannot read, a crash, stdin not ended within 5 s, a word it cannot know where it decides.
  *
- * TURNING IT ON. The kit never edits Claude settings. The owner adds this one entry to `hooks.PreToolUse` in the
+ * TURNING IT ON. `node .saen/hooks.mjs add` adds the kit's hook entries to the Claude settings, on the owner's
+ * command in a terminal; no agent runs it. The owner adds this one entry to `hooks.PreToolUse` in the
  * user-level Claude settings (`~/.claude/settings.json`), keeping what is there. It covers every repo: it runs the lock
  * only where the session's project has `.saen/agent-lock.mjs`, and does nothing (exit 0, no output) elsewhere, so a
  * repo without the kit is not blocked. No agent may make this edit: the lock refuses it once on.

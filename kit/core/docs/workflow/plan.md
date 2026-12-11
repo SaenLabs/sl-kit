@@ -26,12 +26,14 @@ what is in and out of scope, the research conclusions (each citing its `_evidenc
 alternative not taken, the risks, the open questions (each with the coordinator's recommendation) and the rough story
 list (titles only). When the work adds or changes a screen, the brief lists each new or changed screen and its states,
 and the mockups follow once the plan is approved: each screen in each state (empty, loading, error, success, no access)
-and the flow between them, drawn with the product's existing theme and components, committed under
-`_evidence/mockups/` and linked from each story's `## Screens and flow`, not from the brief: `BRIEF.md` is not edited
-after the plan answer, or the plan approval is void. The plan page is run again and shows them. When no user sees the
-work, a short spec takes the mockups' place: what goes in, what comes out, what it refuses, and the contracts other
-code relies on. The brief has no approval of its own and is not shown alone: the owner sees it with the stories and the
-batch plan, as the one plan answer (§ 1, "Approvals").
+and the flow between them, drawn with the product's existing theme and components, kept under `_evidence/mockups/` and
+linked from the brief. When no user sees the work, a short spec takes the mockups' place: what goes in, what comes out,
+what it refuses, and the contracts other code relies on. The brief has no approval of its own and is not shown alone:
+the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").
+
+Once the plan is approved, the mockups are committed under `_evidence/mockups/` and are
+linked from each story's `## Screens and flow`, not from the brief: `BRIEF.md` is not edited
+after the plan answer, or the plan approval is void. The plan page is run again and shows them.
 
 The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each
 story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
