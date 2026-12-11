@@ -1321,12 +1321,14 @@ describe('story 108.1: broker.mjs run --record', () => {
     expect(records(inner.state)).toEqual([expect.objectContaining({ kind: 'fail-before', lease: outer, exit: 1 })])
   })
 
-  it('DW-2: a dirty work tree, or a HEAD that moves during the run, gives clean: false', async () => {
+  it('DW-2: a tree dirty at the start is refused (no record); a HEAD or a file that changes during the run gives clean: false', async () => {
     const dirty = fixtureRepo()
     writeFileSync(join(dirty.dir, 'new.txt'), 'x')
     const one = recordLab(dirty.dir)
-    await recordedRun(one, ['--record', 'own-tests', '--story', '12.1'])
-    expect(records(one.state)[0].clean).toBe(false)
+    expect(await one.run(['run', '--record', 'own-tests', '--story', '12.1', '--', 'node', '--test', 'a.test.mjs'])).toBe(1)
+    expect(one.spawned).toHaveLength(0)
+    expect(one.err).toBe('broker: refused: the work tree is not clean (1 path); finish it, then run again\n')
+    expect(records(one.state)).toEqual([])
     const moved = fixtureRepo()
     const two = recordLab(moved.dir)
     await recordedRun(two, ['--record', 'own-tests', '--story', '12.1'], 0, () => moved.git('commit', '-q', '--allow-empty', '-m', 'two'))
