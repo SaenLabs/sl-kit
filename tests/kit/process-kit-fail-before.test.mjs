@@ -130,7 +130,7 @@ describe('DW-1: one record a new test file, on the merge base', () => {
     ])
   }, 60_000)
   it('takes the real broker too: the record holds its lease', () => {
-    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    const l = lab({ settings: {}, added: { 'tests/a.test.mjs': FAILS } })
     const env = envOf(l)
     delete env.SAEN_BROKER
     const r = spawnSync(process.execPath, [SCRIPT, ...nodeRun], { cwd: l.repo, encoding: 'utf8', env,
