@@ -210,8 +210,9 @@ them without repeats, and runs them (`commands.runChecks`). It prints how many c
 - Re-running only what failed misses what the fix broke. That is why the checks the fix touches run too.
 - When `commands.checksForChange` prints `FULL`, the fix touches a shared file. The script runs nothing and exits 3. Run
   the full chain.
-- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again only on
-  `FULL`.
+- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again on
+  `FULL`, and after a red full run: a red run starts no chain of re-runs, so the PR check asks for a new full run on
+  the fixed commit (`checks: the full run on <sha> was red: run the full check on the fixed commit`).
 
 ### Write down a failure that is not fixed the same day
 
