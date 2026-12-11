@@ -48,6 +48,10 @@
 //                              (opt-in.mjs checks them). They are read from the merge base's committed copy, so a
 //                              branch cannot widen its own scope; settings in error there are named in one line, and
 //                              only the patterns above count. The reason is `story.companions: <pattern>`
+//   the story's own file      the `--story` file, as git names it in the repo (a link or an absolute path is
+//                              resolved first), changed in place: moved, added or deleted, it is outside
+//   the epic's evidence       a path under `_evidence/` of the epic folder that holds the story's `stories/`, not
+//                              deleted. Another story's file, the epic's other files and another epic's are outside
 // A path that is listed is listed, even when it is also a companion. Three narrow cases follow, for any other path:
 //   SYNC. An item starting `Sync` is not read for paths: it lists the kit paths the branch's sync changed, proved by
 //   the lock `.saen/process-kit.lock.json` at the merge base and at HEAD. A changed path is listed when its lock hash
@@ -372,14 +376,15 @@ function readStory(path) {
   }
 }
 
-/** The story's text: from the commit `base` when the file is in the repo and in that commit, else from disk (one line says so). */
+/** { text, own }: the story's text, from `base` when it is there, else from disk (one line says so); own: its repo path or null. */
 function storyText(system, top, asked, base) {
   const file = resolve(system.cwd(), asked.story)
   const rel = relative(top, existsSync(file) ? realpathSync(file) : file)
-  const blob = rel === '' || rel.split(sep)[0] === '..' || isAbsolute(rel) ? null : blobAt(top, base, rel.split(sep).join('/'))
-  if (blob !== null && blob.length <= MAX_STORY) return decode(blob)
+  const own = rel === '' || rel.split(sep)[0] === '..' || isAbsolute(rel) ? null : rel.split(sep).join('/')
+  const blob = own === null ? null : blobAt(top, base, own)
+  if (blob !== null && blob.length <= MAX_STORY) return { text: decode(blob), own }
   system.err(`${NAME}: ${safeText(asked.story)} is not in ${safeText(asked.base)}; read from disk\n`)
-  return readStory(file)
+  return { text: readStory(file), own }
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
@@ -408,7 +413,9 @@ function check(system, asked) {
   const merged = git(top, ['merge-base', base, head])
   const mergeBase = merged.ok ? merged.stdout.toString('latin1').trim() : ''
   if (!COMMIT.test(mergeBase)) cannot(`HEAD and ${asked.base} have no merge base`)
-  const found = storyFiles(storyText(system, top, asked, base))
+  const { text, own: mine } = storyText(system, top, asked, base)
+  const found = storyFiles(text)
+  const evidence = mine !== null && /(?:^|\/)stories\/[^/]+$/.test(mine) ? `${mine.replace(/stories\/[^/]+$/, '')}_evidence/` : null
   if (found === null) cannot('the story file has no ## Files section, so its scope cannot be checked')
   for (const entry of found.entries) {
     if (entry.includes('*') && pathPatternProblem(entry) !== null) system.err(`${NAME}: ${safeText(entry)} in ## Files is not a path pattern this script can match, so it lists nothing\n`)
@@ -426,6 +433,8 @@ function check(system, asked) {
       continue
     }
     let why = COMPANIONS.find(([pattern]) => matchesPath(pattern, path))?.[1]
+    why ??= path === mine && status === 'M' ? "the story's own file" : undefined
+    why ??= evidence !== null && status !== 'D' && path.startsWith(evidence) ? "the epic's evidence" : undefined
     const pattern = own.find((p) => matchesPath(p, path))
     why ??= path === MANIFEST && manifestOnlyAdds(top, mergeBase, head) ? MANIFEST_WHY : undefined
     why ??= pattern === undefined ? undefined : `story.companions: ${pattern}`

@@ -28,8 +28,9 @@
 // start: 0 the check started, or is queued; 1 an error, or no answer from the runner in 30 seconds; 3 refused.
 // stop: 0 nothing from that run is still running; 1 something is, or may be.
 // Every command: 2 bad arguments; 3 the system is neither Linux nor macOS, or there is no run to use.
-// start also exits 3 when optIn.agentLimits is off in HEAD's settings, the settings are in error, HEAD is
-// detached, the work tree is not clean, or commands.verifyPr is missing; it then writes nothing.
+// start also exits 3 when optIn.agentLimits is off in HEAD's settings and checks.pr is off on the default branch
+// (opt-in.mjs readDefaultChecks, as the PR rule reads it), either settings are in error, HEAD is detached, the work
+// tree is not clean, or commands.verifyPr is missing; it then writes nothing.
 //
 // THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
 // failed, incomplete, changed, cut, passed (kit 1.8.2 R13: `cut` only for a run that would otherwise have passed). Only the check's exit code says whether it passed: never its output.
@@ -47,7 +48,8 @@
 //                cut --run <id>)`
 // THE CHECK RECORD (kit 1.8.2, R14 M2): before it saves the result, the runner appends the run's `full-run` record to
 // the check-record store (check-records.mjs append; appendRunRecord below): the only full-run evidence the PR rule
-// trusts. Its epic is --epic, else the one HEAD's branch names through integrationBranch; with none, or a store that
+// trusts. A cancelled or timed-out run's signal is SIGTERM, an over-memory one's SIGKILL, whatever the command's own
+// exit was (STOP_SIGNAL). Its epic is --epic, else the one HEAD's branch names through integrationBranch; with none, or a store that
 // refuses it, no record is written, the result keeps why as `recordNotWritten`, and wait and status print
 // `check record: not written (<why>)`. A refused run ran nothing and writes none.
 // The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
@@ -126,7 +128,7 @@ import * as NAMES from './broker-names.mjs'
 import { acquire, grantOf, release, reserveOf, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
 import { append as appendCheckRecord, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
-import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 
 const NAME = 'full-check'
@@ -140,6 +142,7 @@ const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const STOP_SIGNAL = { cancelled: 'SIGTERM', 'timed-out': 'SIGTERM', 'over-memory': 'SIGKILL' }
 const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'cut', 'incomplete', 'changed', 'passed']
 const GIB = 2 ** 30
 const ANSWER_WAIT_MS = 30_000
@@ -318,11 +321,14 @@ function fill(command, { story, port }) {
   return command.replaceAll('{story}', story ?? '{story}').replaceAll('{port}', port === undefined ? '{port}' : String(port))
 }
 
-/** The settings of one commit, checked: refuses when they are in error or the switch is off. */
+/** One commit's settings, checked: refuses when in error, or agentLimits is off and the default's checks.pr too. */
 function commitSettings(commit, top) {
   const { ok, errors, settings } = readCommitSettings(commit, top)
   if (ok !== true) refuse(`the settings in HEAD are in error: ${errors[0] ?? 'unknown'}`)
-  if (settings.optIn.agentLimits !== true) refuse('optIn.agentLimits is off in HEAD')
+  if (settings.optIn.agentLimits === true) return settings
+  const { checks, error } = readDefaultChecks(top)
+  if (error !== undefined) refuse(`the default branch's settings are in error: ${safeText(error).slice(0, 300)}`)
+  if (checks.pr !== true) refuse('optIn.agentLimits is off in HEAD and checks.pr is off on the default branch')
   return settings
 }
 
@@ -651,7 +657,7 @@ function appendRunRecord(facts, system) {
   const record = {
     v: 1, time: new Date(system.wall()).toISOString(), kind: 'full-run', story: null, epic: epic.epic, commit,
     clean: same === true, files, exit: Number.isSafeInteger(exit?.code) && exit.code >= 0 ? exit.code : 1,
-    signal: typeof exit?.signal === 'string' ? exit.signal : null, ranS: Math.max(0, Math.round(seconds * 1000) / 1000),
+    signal: STOP_SIGNAL[result] ?? (typeof exit?.signal === 'string' ? exit.signal : null), ranS: Math.max(0, Math.round(seconds * 1000) / 1000),
     lease: typeof leaseId === 'string' && LEASE_ID.test(leaseId) ? leaseId : null, what, argv: sha256(command ?? ''),
   }
   try {

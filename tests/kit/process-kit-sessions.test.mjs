@@ -129,14 +129,34 @@ describe('story 109.1 DW-8: claim worker', () => {
   })
 })
 
+// story 110.4 DW-7: the line a released worker adds, word for word
+const AFTER = 'sessions: the release check and its fixes run in a worker: release it after that check passes, ' +
+  'or claim a new one'
+
+describe('story 110.4 DW-7: release worker names the release check; release lead adds nothing', () => {
+  it('release worker still releases, exit 0, and prints the release check line; release lead prints one line', () => {
+    const { dir, tree } = repo()
+    run(dir, 'claim', 'lead', '--session', A)
+    run(tree, 'claim', 'worker', '--session', B, '--epic', '07-seven')
+    const released = run(tree, 'release', 'worker')
+    expect(released).toMatchObject({ code: 0, err: '' })
+    expect(released.out.split('\n')).toEqual(['sessions: the worker aaaaaaaa is released', AFTER, ''])
+    expect(rolesOf(dir).worker).toBeNull()
+    expect(run(tree, 'claim', 'worker', '--session', C, '--epic', '07-seven').code).toBe(0) // a new worker can claim
+    const lead = run(dir, 'release', 'lead')
+    expect(lead).toMatchObject({ code: 0, err: '' })
+    expect(lead.out.split('\n')).toEqual(['sessions: the lead 11111111 is released', ''])
+  })
+})
+
 describe('story 109.1 DW-8: release, pointer and show', () => {
   it('release worker and release lead remove the lines; a released lead becomes a former lead', () => {
     const { dir, tree } = repo()
     run(dir, 'claim', 'lead', '--session', A)
     run(tree, 'claim', 'worker', '--session', B, '--epic', '07-seven')
-    expect(run(dir, 'release', 'worker')).toMatchObject({ code: 0, out: 'sessions: the worker aaaaaaaa is released\n' })
+    expect(run(dir, 'release', 'worker')).toMatchObject({ code: 0, out: `sessions: the worker aaaaaaaa is released\n${AFTER}\n` })
     expect(read(dir)).not.toMatch(/^Worker:/m)
-    expect(run(dir, 'release', 'lead').code).toBe(0)
+    expect(run(dir, 'release', 'lead')).toMatchObject({ code: 0, out: 'sessions: the lead 11111111 is released\n' })
     expect(read(dir)).not.toMatch(/^Lead:/m)
     expect(rolesOf(dir)).toMatchObject({ lead: null, worker: null, formerLeads: [{ id: A }] })
     expect(run(dir, 'release', 'worker')).toMatchObject({ code: 0, out: 'sessions: there is no worker\n' })

@@ -15,7 +15,7 @@
  * test, nothing in the real `~/.saen-kit` may name one of this file's temporary folders.
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll } from 'vitest'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -2282,5 +2282,139 @@ describe('the temp folder on disk (story 107.8 DW-2; ruling R18: the cache folde
     expect(readdirSync(stateDir), 'nothing is made in the state folder').toEqual([])
     expect(api.insideFolder(join(home, '.cache'), stateDir)).toBe(false)
     expect(api.insideFolder(`${stateDir}-other`, stateDir), 'a sibling with the same start is not inside').toBe(false)
+  })
+})
+
+// ── story 110.4: the start rule, and the signal of a stopped run's record ────
+
+/** The base commit's (kit 1.8.3's) check-records.mjs isRecord, from a copy of its .saen folder in a temp folder. */
+const BASE_COMMIT = 'c8355bf'
+async function baseIsRecord() {
+  const dir = temp('kit-full-check-base-')
+  const tar = execFileSync('git', ['-C', REPO, 'archive', '--format=tar', BASE_COMMIT, 'kit/core/.saen'], { maxBuffer: 256 * MIB })
+  execFileSync('tar', ['-x', '-C', dir], { input: tar })
+  return (await import(/* @vite-ignore */ pathToFileURL(join(dir, 'kit', 'core', '.saen', 'check-records.mjs')).href)).isRecord
+}
+const fullRunRecords = (lab) => readJsonLines(join(lab.dir, 'full-run-records.jsonl'))
+const BOTH_OFF = /refused: optIn\.agentLimits is off in HEAD and checks\.pr is off on the default branch/
+
+describe('story 110.4 DW-1 to DW-3: start runs when checks.pr is on for the default branch', () => {
+  const OFF = { optIn: { agentLimits: false } }
+  const refusedNothingWritten = (run, lab, why) => {
+    expect(run.stderr).toMatch(why)
+    expect(run.status).toBe(3)
+    expect(run.runners).toEqual([])
+    expect(existsSync(lab.state), 'nothing is written').toBe(false)
+  }
+
+  it('[fixture] DW-1: agentLimits off and checks.pr on for the default branch: start starts the runner', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: true } })
+    const run = await inProcess(lab, ['start'])
+    expect(run.status, run.stderr).toBe(0)
+    expect(run.runners).toHaveLength(1)
+    // on a story branch too: the default branch's checks.pr decides
+    const other = new Lab({ ...OFF, checks: { pr: true } })
+    git(other.repo, 'checkout', '-q', '-b', 'story/1.1')
+    const onBranch = await inProcess(other, ['start'])
+    expect(onBranch.status, onBranch.stderr).toBe(0)
+    expect(onBranch.runners).toHaveLength(1)
+  })
+
+  it('[real] DW-1: agentLimits off and checks.pr on: the run passes and writes its full-run record', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: true } })
+    const { waited } = startAndWait(lab, ['--epic', '12-twelve'])
+    expect(word(waited)).toBe('passed')
+    expect(fullRunRecords(lab)).toMatchObject([{ kind: 'full-run', epic: '12-twelve', what: 'pass', exit: 0, signal: null }])
+  }, 60_000)
+
+  it('[fixture] DW-2: agentLimits on and checks.pr off starts as today; both off is refused naming both', async () => {
+    const on = new Lab({ checks: { pr: false } })
+    const started = await inProcess(on, ['start'])
+    expect(started.status, started.stderr).toBe(0)
+    expect(started.runners).toHaveLength(1)
+    const off = new Lab({ ...OFF, checks: { pr: false } })
+    refusedNothingWritten(await inProcess(off, ['start']), off, BOTH_OFF)
+    const none = new Lab(OFF) // no checks settings at all
+    refusedNothingWritten(await inProcess(none, ['start']), none, BOTH_OFF)
+  })
+
+  it('[fixture] DW-3: checks.pr on only in a branch or the work tree does not start it', async () => {
+    const lab = new Lab(OFF)
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    lab.settings({ ...OFF, checks: { pr: true } }, lab.check({ life: 300 })) // committed on the branch, not on main
+    refusedNothingWritten(await inProcess(lab, ['start']), lab, BOTH_OFF)
+    const tree = new Lab(OFF)
+    const settings = JSON.parse(readFileSync(join(tree.repo, '.saen', 'process.json'), 'utf8'))
+    writeFileSync(join(tree.repo, '.saen', 'process.json'), JSON.stringify({ ...settings, checks: { pr: true } }))
+    git(tree.repo, 'update-index', '--assume-unchanged', '.saen/process.json') // so the clean check is not the one that refuses
+    const run = await inProcess(tree, ['start'])
+    expect(run.stderr).toMatch(/refused: (optIn\.agentLimits is off in HEAD and checks\.pr is off|the work tree is not clean)/)
+    expect(run.status).toBe(3)
+    expect(existsSync(tree.state)).toBe(false)
+  })
+
+  it('[fixture] DW-3: the default branch\'s settings in error, or none to read with checks on in the work tree: exit 3', async () => {
+    const lab = new Lab({ ...OFF, checks: { pr: 'yes' } }) // main's copy is in error
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    lab.settings(OFF, lab.check({ life: 300 }))
+    refusedNothingWritten(await inProcess(lab, ['start']), lab, /refused: the default branch's settings are in error: /)
+    const lone = new Lab({ ...OFF, checks: { pr: true } })
+    git(lone.repo, 'branch', '-q', '-m', 'main', 'work') // no main, no master, no remote: no default branch
+    refusedNothingWritten(await inProcess(lone, ['start']), lone, /refused: the default branch's settings are in error: no default branch/)
+  })
+})
+
+describe('story 110.4 DW-4: a stopped run is recorded with the signal that stopped it', () => {
+  const EPIC = ['--epic', '12-twelve']
+  const QUIET = { minuteMs: 1000, cpus: 4, loadavg: [0, 0, 0] }
+  let isRecord
+  beforeAll(async () => {
+    isRecord = await baseIsRecord()
+  })
+  const checked = (lab, what) => {
+    const records = fullRunRecords(lab)
+    expect(records).toHaveLength(1)
+    for (const record of records) expect(isRecord(record), `the base commit's isRecord takes ${JSON.stringify(record)}`).toBe(true)
+    expect(records[0]).toMatchObject({ kind: 'full-run', epic: '12-twelve', what })
+    return records[0]
+  }
+
+  it('[real] cancelled by stop: what fail, signal SIGTERM, though the check exited with a plain code', async () => {
+    const lab = labWith({ life: 20_000 })
+    expect(lab.run(['start', ...EPIC]).status).toBe(0)
+    await lab.reported(1)
+    expect(lab.run(['stop']).status).toBe(0)
+    expect(word(lab.run(['wait']))).toBe('cancelled')
+    expect(await ended(lab, lab.reports()[0].pid)).toBe('term') // the stand-in exits 143 on SIGTERM: no signal of its own
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGTERM', exit: 143 })
+  }, 60_000)
+
+  it('[real] timed out: what fail, signal SIGTERM', async () => {
+    const lab = labWith({ life: 20_000 }, { fullCheck: { timeoutMinutes: 2 } }, QUIET)
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('timed-out')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGTERM', exit: 143 })
+  }, 60_000)
+
+  it('[real] stopped for memory: what fail, signal SIGKILL, though the check ended on SIGTERM with a plain code', async () => {
+    const limit = { fullCheck: { memoryMaxGb: 100 } }
+    const lab = new Lab(limit, null, { gib: MIB })
+    lab.settings(limit, lab.check({ life: 20_000, grow: 300, step: 32 }))
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('over-memory')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: 'SIGKILL', exit: 143 })
+  }, 60_000)
+
+  it('[real] a run that ended red on its own: what fail, its exit code, no signal', async () => {
+    const lab = labWith({ life: 100, exit: 3 })
+    const { waited } = startAndWait(lab, EPIC)
+    expect(word(waited)).toBe('failed')
+    expect(checked(lab, 'fail')).toMatchObject({ signal: null, exit: 3 })
+  }, 60_000)
+
+  it('[fixture] the three signal names pass the base commit\'s isRecord; another word does not', () => {
+    const record = { v: 1, time: '2026-12-11T00:00:00.000Z', kind: 'full-run', story: null, epic: '12-twelve', commit: 'a'.repeat(40), clean: true, files: [], exit: 1, signal: null, ranS: 1, lease: null, what: 'fail', argv: 'b'.repeat(64) }
+    for (const signal of ['SIGTERM', 'SIGKILL', null]) expect(isRecord({ ...record, signal }), String(signal)).toBe(true)
+    for (const signal of ['timed-out', 'memory', 'SIGTERMINATEDNOW']) expect(isRecord({ ...record, signal }), signal).toBe(false)
   })
 })
