@@ -18,9 +18,10 @@
 //                                        HEAD on a branch: `git commit` after a conflict leaves it)
 //     then CLEAN as full-check.mjs defines it: `git status --porcelain=v2 --untracked-files=all
 //     --ignore-submodules=none` prints nothing and every file of `git ls-files -v` has the tag H; else
-//     `the work tree is not clean (<n> paths)`. Git that cannot answer: `the work tree's state cannot be read`.
-//     `allow`: paths, relative to the top folder, that may be untracked (only fail-before's run in its base worktree
-//     passes one: its test file). Any other change is counted.
+//     `the work tree is not clean (<n> paths)`. Git that cannot answer: `the work tree's state cannot be read`, with
+//     git's first line on stderr after it when there is one (`(git: <line>)`, control characters escaped).
+//     `allow`: paths, relative to the top folder, that may be untracked, or a tracked regular file changed in the work
+//     tree only (only fail-before's run in its base worktree passes one: its test file). Any other change is counted.
 //     The kit's own token log, docs/epics/<epic>/_evidence/agent-runs.jsonl (TOKEN_LOG), is never counted when it is
 //     an untracked regular file or a tracked one that is changed or added (not deleted, not of another type): agents
 //     append to it while a run goes. Nothing else is excused.
@@ -32,6 +33,7 @@ import { spawnSync } from 'node:child_process'
 import { lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
+import { safeText } from './run-ledger.mjs'
 
 export const UNREADABLE = "the work tree's state cannot be read"
 const QUIET = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false']
@@ -62,12 +64,16 @@ export const SYSTEM = Object.freeze({
 
 class Unreadable extends Error {}
 
+/** Git's first line on stderr, escaped and cut, or ''. */
+const firstLine = (stderr) => safeText(String(stderr ?? '').split('\n').find((line) => line.trim() !== '') ?? '')
+  .trim().slice(0, 200)
+
 /** Runs git through `system` (whose git may give text or bytes): its output as text; throws Unreadable. */
 function gitText(system, top, args) {
   const ran = system.git(top, [...QUIET, ...args])
   const ok = ran?.ok ?? ran?.status === 0
   const noise = ran?.stderr !== undefined && ran.stderr !== null && ran.stderr.length > 0
-  if (!ok || noise) throw new Unreadable()
+  if (!ok || noise) throw new Unreadable(firstLine(ran?.stderr))
   const out = ran.stdout
   return Buffer.isBuffer(out) ? out.toString('utf8') : String(out ?? '')
 }
@@ -95,6 +101,11 @@ function untrackedLog(top, path) {
 const changedLog = (parts) => /^[.MA]{2}$/.test(parts[1]) && parts[2] === 'N...' && /^100(644|755)$/.test(parts[5]) &&
   TOKEN_LOG.test(parts.slice(8).join(' '))
 
+/** True for a `1` line of an allowed path that only changes a regular file in the work tree (not in the index). */
+const changedAllowed = (parts, allowed) => parts[1] === '.M' && parts[2] === 'N...' &&
+  /^100(644|755)$/.test(parts[3]) && parts[3] === parts[4] && parts[4] === parts[5] &&
+  allowed.has(parts.slice(8).join(' '))
+
 /** The changed paths `git status --porcelain=v2 -z` names, without the allowed untracked ones and the token log. */
 function changedPaths(text, allowed, top) {
   const fields = text.split('\0')
@@ -106,7 +117,7 @@ function changedPaths(text, allowed, top) {
     if (kind === '?') {
       const path = field.slice(2)
       if (!allowed.has(path) && !untrackedLog(top, path)) paths.push(path)
-    } else if (kind === '1' && changedLog(field.split(' '))) {
+    } else if (kind === '1' && (changedLog(field.split(' ')) || changedAllowed(field.split(' '), allowed))) {
       continue
     } else if (kind === '1' || kind === 'u' || kind === '!') {
       paths.push(field.split(' ').slice(kind === '1' ? 8 : kind === 'u' ? 10 : 1).join(' '))
@@ -134,8 +145,8 @@ export function workState(top, { allow = [] } = {}, system = SYSTEM) {
     const count = changedCount(top, allow, system)
     const paths = count === 1 ? 'path' : 'paths'
     return count === 0 ? null : `the work tree is not clean (${count} ${paths})`
-  } catch {
-    return UNREADABLE
+  } catch (error) {
+    return error instanceof Unreadable && error.message !== '' ? `${UNREADABLE} (git: ${error.message})` : UNREADABLE
   }
 }
 

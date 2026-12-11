@@ -14,8 +14,9 @@
 //
 // THE MARK. `<git common folder>/saen-agent-runs/<session id>.json`, {"v":1,"end":<ISO time>,"epic":<folder>|null}:
 // the `end` of the session's last main line and the epic folder it went to. The git common folder is shared by every
-// worktree of a repo, so a line written in one worktree is seen from another. It is written to a new file and renamed
-// over the old one, 0600 in a 0700 folder. One lock a session (`<session id>.lock`, a folder made with mkdir) keeps
+// worktree of a repo, so a line written in one worktree is seen from another. It is written to a new file of a random
+// name, made only when nothing has that name (a link there is never followed), and renamed over the old one, 0600 in
+// a 0700 folder. One lock a session (`<session id>.lock`, a folder made with mkdir) keeps
 // two writers apart: the second waits for the first, up to 10 s, and a lock older than 60 s is taken as left over.
 // With no mark, or one that cannot be read, the repo's token logs (docs/epics/*/_evidence/agent-runs.jsonl and
 // .saen/agent-runs.jsonl) are searched for the session's main line with the latest `end`.
@@ -23,8 +24,8 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
   rmdirSync, statSync, writeFileSync,
 } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import process from 'node:process'
 
 const MAX_MARK = 4096
 const MAX_LOG = 5 * 1024 * 1024
@@ -161,8 +162,8 @@ export function writeMark(common, session, end, epic) {
     const folder = dirname(path)
     if (kindOf(folder) === 'missing') mkdirSync(folder, { mode: 0o700 })
     if (kindOf(folder) !== 'folder' || !['file', 'missing'].includes(kindOf(path))) return false
-    const next = `${path}.${process.pid}.new`
-    writeFileSync(next, `${JSON.stringify({ v: 1, end, epic: epic ?? null })}\n`, { mode: 0o600, flag: 'w' })
+    const next = `${path}.${randomUUID()}.new`
+    writeFileSync(next, `${JSON.stringify({ v: 1, end, epic: epic ?? null })}\n`, { mode: 0o600, flag: 'wx' })
     renameSync(next, path)
     return true
   } catch {
