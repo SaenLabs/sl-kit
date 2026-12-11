@@ -431,3 +431,28 @@ describe('DW-14: every changed script stays in its limit', () => {
     }
   })
 })
+
+describe('fix pass A (security review L6): commands.skipList is tied to the default branch\'s text', () => {
+  it.each([
+    ['deletes it', {}],
+    ['sets it to a command that prints nothing', { skipList: 'true' }],
+  ])('a branch that %s: the skip check refuses, so the run fails', (_name, commands) => {
+    const repo = new Repo()
+    repo.git('checkout', '-q', '-b', 'feature/epic-12-x')
+    repo.write('.saen/process.json', JSON.stringify({ commands }))
+    repo.commit('my own skip list')
+    const verdict = verdictOf(repo, null)
+    expect(verdict).toMatchObject({ state: 'refused', why: "commands.skipList differs from the default branch's" })
+  })
+  it('the same text as the default branch: checked as before; no default ref that sets it: the commit\'s own', () => {
+    const repo = new Repo()
+    repo.git('checkout', '-q', '-b', 'feature/epic-12-x')
+    repo.commit('code')
+    expect(verdictOf(repo, '')).toMatchObject({ state: 'none' })
+    const none = new Repo({ skipList: null })
+    none.git('checkout', '-q', '-b', 'feature/epic-12-x')
+    none.write('.saen/process.json', JSON.stringify({ commands: { skipList: LIST } }))
+    none.commit('a list of its own')
+    expect(verdictOf(none, '')).toMatchObject({ state: 'none' })
+  })
+})

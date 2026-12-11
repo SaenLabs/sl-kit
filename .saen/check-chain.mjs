@@ -18,26 +18,35 @@
 // link's `commands` must hold the sha256 of these three texts.
 //
 // THE CHAIN, for the PR at head H of epic E when no full run covers H (BATCHES "The chain rule"):
-//   F is the newest full-run record of E on an ancestor of H, clean or not. Only a clean F that passed, or was cut
-//   with every cut file cleared, starts a chain; any other F starts none and no older run is used in its place.
-//   A full run of E newer than F, not green, on no ancestor of H (amended or rebased): a full run is asked for.
+//   F is the full-run record of E on the newest commit of H's history that has one (a commit no other such commit
+//   descends from; record time, then store order, breaks ties), clean or not; never the newest in the store. Only a
+//   clean F that passed, or was cut with every cut file cleared, starts a chain; any other F starts none and no
+//   older run is used in its place. A full run on an ancestor of a default ref's tip (no epic code in it) starts
+//   none. Any red full run of E on a commit of H's history that is not an ancestor of F's commit, and a full run of
+//   E newer than F, not green, on no ancestor of H (amended or rebased): a full run is asked for.
 //   Every own-tests record of a story of E on an ancestor of H must be on an ancestor of F.
 //   For each commit the newest re-run record that ends on it decides. A link is such a record of E on an ancestor of
 //   H after F, with verdict pass, clean, its since an ancestor of its commit, and the default refs' command hashes.
 //   Links chain from F's commit: a link's since is the commit the chain reached, or the same code as it. The chain
-//   holds when it reaches H, or the same code as H. A `full` record whose since is F's commit or after it and whose
+//   holds when it reaches H, or the same code as H. A passing link that starts before F's commit is named with the
+//   --since it needs. A `full` record whose since is F's commit or after it and whose
 //   commit is on an ancestor of H refuses the chain. A store that cannot be read, or git that cannot answer: a line.
 //   Every refusal names its reason in one line and asks for the full run.
 // THE LIGHT CHECK. A link (as above, with no F needed) is the light check of a first-parent commit c when its since
 // is c's first parent or an ancestor of it, and c is an ancestor of its commit, or its commit is the same code as c.
 // A merge that only links on both of its sides would cover: `checks: merge <sha> joins fixes no single re-run covers:
 // run the re-run on <sha>`.
-// THE FAIL-BEFORE RUNS. With test files added since the base: for each, the newest fail-before record on the base
-// whose only test file is that path, with its sha256 at H, decides; it must end with exit 1 to 125 and no signal.
+// The light check never refuses for a doubt about the links (the commands of the default refs, the re-run store, git):
+// it then takes no link, and the light-check records alone decide, as in 1.8.3. The doubt refuses only in the chain.
+// THE FAIL-BEFORE RUNS. With test files added or changed since the base: for each, the newest fail-before record on
+// the base whose only test file is that path, with its sha256 at H, decides. Only a record fail-before.mjs's probe
+// wrote (what PROBED) with exit 1 and no signal proves the test fails on the base (the probe gives exit 1 only when
+// the command ended with exit 1 and its output named the file); exit 0 passed there; a signal or exit 126 and over
+// did not run; anything else is not proven.
 //
 // Exports: Doubt, tools, defaultCommands, chainLines, lightLinks, linkCovers, joinsFixes, perFileLines, uncleared.
 import { COMMAND_KEYS, commandHashes, readReruns } from './rerun-records.mjs'
-import { isTestFile } from './check-records.mjs'
+import { isTestFile, PROBED } from './check-records.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const SETTINGS = '.saen/process.json'
@@ -74,7 +83,7 @@ export function tools(git, allow) {
 }
 
 /** The default refs' commits: every remote one that resolves, else local main or master (as opt-in.mjs). */
-function defaultRefCommits(git) {
+export function defaultRefCommits(git) {
   const head = git('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
   const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
   const resolved = (refs) => [...new Set(refs)].flatMap((ref) => {
@@ -149,18 +158,18 @@ function noLink(r, t, hashes) {
 /** For each commit the newest re-run record that ends on it (rule 6), in store order. */
 const deciding = (reruns) => [...new Map(reruns.map((r) => [r.commit, r])).values()]
 
-/** The links of epic E for the light check (no F needed): { links }, or { line }. [] when the commands are not set. */
+/** The links of epic E for the light check (no F needed): { links }. [] when the commands are not set, and on any
+ * doubt (the commands differ, the store cannot be read, git cannot answer): the light-check records then decide. */
 export function lightLinks({ git, top, epic, allow }, system) {
   try {
     const commands = defaultCommands(git)
-    if (commands.off) return { links: [] }
-    if (commands.line) return { line: commands.line }
+    if (commands.off || commands.line) return { links: [] }
     const got = rerunsOf(epic, top, system)
-    if (got.line) return { line: got.line }
+    if (got.line) return { links: [] }
     const t = tools(git, allow)
     return { links: deciding(got.reruns).filter((r) => noLink(r, t, commands.hashes) === null) }
   } catch (error) {
-    if (error instanceof Doubt) return { line: `checks: ${safeText(error.message)}: ${FULL}` }
+    if (error instanceof Doubt) return { links: [] }
     throw error
   }
 }
@@ -185,10 +194,20 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
     const runs = records.filter((r) => r.kind === 'full-run')
     const mine = runs.filter((r) => onH(r.commit))
     if (mine.length === 0) return [noRun]
-    const F = mine.at(-1)
+    const later = (a, b) => (Date.parse(a.time) - Date.parse(b.time)) || (a.n - b.n) // > 0: a is the later record
+    const newest = mine.filter((r) => !mine.some((o) => o.commit !== r.commit && t.isAncestor(r.commit, o.commit)))
+    const F = newest.reduce((a, b) => (later(b, a) > 0 ? b : a))
     const at = short(F.commit)
-    const lines = runs.filter((r) => r.n > F.n && !green(r, records) && !onH(r.commit)).map((r) => `checks: the full ` +
-      `run on ${short(r.commit)} was red and is not in this branch's history: ${FULL} on the fixed commit`)
+    const red = (r) => `checks: the full run on ${short(r.commit)} was red`
+    const lines = [
+      ...mine.filter((r) => !green(r, records) && !t.isAncestor(r.commit, F.commit)).map((r) => `${red(r)} and the ` +
+        `full run on ${at} does not hold its commit: ${FULL} on the fixed commit`),
+      ...runs.filter((r) => later(r, F) > 0 && !green(r, records) && !onH(r.commit)).map((r) => `${red(r)} and is ` +
+        `not in this branch's history: ${FULL} on the fixed commit`),
+    ]
+    if (defaultRefCommits(git).some((tip) => t.isAncestor(F.commit, tip))) {
+      return [`checks: the full run on ${at} is from before the epic's code: ${FULL}`, ...lines]
+    }
     if (F.what === 'fail') return [`checks: the full run on ${at} was red: ${FULL} on the fixed commit`, ...lines]
     if (F.what !== 'pass' && F.what !== 'cut') return [`checks: the full run on ${at} is ${F.what}: ${FULL}`, ...lines]
     if (!F.clean) return [`checks: the full run on ${at} ran on a dirty tree: ${FULL}`, ...lines]
@@ -222,7 +241,10 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
       .map(([r, reason]) => `checks: the re-run on ${short(r.commit)} ${reason}: ${FULL}`)
     const last = short(reached.at(-1))
     const gap = `checks: no passing re-run continues the chain from ${last} to ${short(head)}: ${FULL}`
-    return [...new Set([...lines, ...(broken.length > 0 ? broken : [gap])])]
+    const early = links.filter((r) => !reached.includes(r.commit) && r.since !== F.commit &&
+      t.isAncestor(r.since, F.commit)).map((r) => `checks: the re-run on ${short(r.commit)} starts from ` +
+      `${short(r.since)}, before the full run on ${at}: run it again with --since ${at}`)
+    return [...new Set([...lines, ...(broken.length > 0 ? broken : [gap]), ...early])]
   } catch (error) {
     if (error instanceof Doubt) return [`checks: ${safeText(error.message)}: ${FULL}`]
     throw error
@@ -230,8 +252,8 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
 }
 
 /**
- * The fail-before lines when test files were added (BATCHES "Fail-before records"). records: the fail-before records
- * on the base, oldest first; tests: the added test files; sums: path -> sha256 at H (null when unreadable).
+ * The fail-before lines for the test files added or changed (BATCHES "Fail-before records"). records: the fail-before
+ * records on the base, oldest first; tests: those test files; sums: path -> sha256 at H (null when unreadable).
  */
 export function perFileLines({ records, tests, sums, epic, patterns }) {
   return tests.flatMap((path) => {
@@ -245,9 +267,13 @@ export function perFileLines({ records, tests, sums, epic, patterns }) {
     if (newest === undefined) {
       return [`checks: no fail-before run of ${shown}: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     }
-    if (newest.exit >= 1 && newest.exit <= 125 && newest.signal === null) return []
+    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null) return []
     if (newest.exit === 0 && newest.signal === null) return [`checks: ${shown} passed on the base`]
     const ended = `exit ${newest.exit}${newest.signal ? ` (${newest.signal})` : ''}`
-    return [`checks: the fail-before run of ${shown} ended with ${ended}: the test did not run`]
+    if (newest.signal !== null || newest.exit >= 126) {
+      return [`checks: the fail-before run of ${shown} ended with ${ended}: the test did not run`]
+    }
+    return [`checks: the fail-before run of ${shown} is not proven (${ended}; only fail-before.mjs's exit 1 with the ` +
+      `file named in the output counts): run node .saen/fail-before.mjs run --epic ${epic} --all -- <command>`]
   })
 }

@@ -100,7 +100,7 @@ const prLab = () => {
   const lab = new Lab()
   lab.write('tests/a.test.mjs', 'test a\n')
   lab.commit('code and test', 'src/a.js')
-  lab.record({ kind: 'fail-before', commit: lab.base, files: testA, exit: 1, clean: false })
+  lab.record({ kind: 'fail-before', commit: lab.base, files: testA, exit: 1, clean: false, what: RECORDS.PROBED })
   return lab
 }
 
@@ -226,7 +226,7 @@ describe('L1: a fail-before run that never ran, or was killed, does not count', 
     lab.fullRun('pass')
     lab.record({ kind: 'fail-before', commit: lab.base, files: testA, exit, signal })
     expect(lab.pr().ok).toBe(false)
-    lab.record({ kind: 'fail-before', commit: lab.base, files: testA, exit: 1 })
+    lab.record({ kind: 'fail-before', commit: lab.base, files: testA, exit: 1, what: RECORDS.PROBED })
     expect(lab.pr()).toEqual({ ok: true, lines: [] })
   })
 })

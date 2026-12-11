@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const GATE = join(CORE, 'check-gate.mjs')
 const { SYSTEM, batchGate, prChecks, guardBatch, main } = await import(GATE)
-const { append } = await import(join(CORE, 'check-records.mjs'))
+const { append, PROBED } = await import(join(CORE, 'check-records.mjs'))
 const { classify } = await import(join(__dirname, '..', '..', 'kit', 'guard', '.saen', 'approvals-git.mjs'))
 
 const EPIC = '12-x'
@@ -208,7 +208,7 @@ describe('DW-4: the PR rule', () => {
   }
   const fileA = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
   const failBefore = (lab, over = {}) =>
-    lab.record({ kind: 'fail-before', commit: lab.base, files: fileA, exit: 1, clean: false, ...over })
+    lab.record({ kind: 'fail-before', commit: lab.base, files: fileA, exit: 1, clean: false, what: PROBED, ...over })
   // story 110.2 DW-8: with a test file added, each needs a fail-before run of its own
   const noRunOfA = 'checks: no fail-before run of tests/a.test.mjs: run node .saen/fail-before.mjs run ' +
     `--epic ${EPIC} -- <command>`
@@ -279,9 +279,11 @@ describe('lead ruling: the PR rule judges the --head branch, not the folder\'s H
     expect(judged.lines.at(-1)).toBe(noRun(tip))
     lab.fullRun(tip, 'pass')
     const files = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
-    lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1 })
+    lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1, what: PROBED })
     expect(prChecks({ repo: lab.repo, epic: EPIC, branch: BRANCH }, lab.system)).toEqual({ ok: true, lines: [] })
-    expect(prChecks({ repo: lab.repo, epic: EPIC }, lab.system).lines).toEqual([noRun(lab.base)])
+    // fix pass A (FR-H1): main adds no test file, and a record with no test file is never a pass
+    expect(prChecks({ repo: lab.repo, epic: EPIC }, lab.system).lines).toEqual([`checks: no test file added or ` +
+      `changed since ${lab.base.slice(0, 12)}: a fail-before run needs one`, noRun(lab.base)])
     const missing = (b) =>
       `checks: the PR's head branch ${b} is not in this repo: fetch it, or run gh pr create from that branch`
     for (const branch of ['feature/epic-12-gone', '-x', 'a..b']) {
@@ -303,7 +305,7 @@ describe('DW-5: a full run on an earlier commit', () => {
     const ran = lab.commit('code and test', 'src/a.js')
     lab.record()
     const files = [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }]
-    lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1 })
+    lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1, what: PROBED })
     lab.fullRun(ran, 'pass')
     lab.commit('status', `docs/epics/${EPIC}/STATUS.md`)
     lab.commit('report', 'docs/releases/1.0.0.md')
@@ -328,7 +330,8 @@ describe('DW-6: the command line', () => {
     lab.record()
     expect(await run(lab, ['batch', '--epic', EPIC])).toEqual([0, ''])
     const [code, said] = await run(lab, ['pr', '--epic', EPIC])
-    expect([code, said.split('\n')[0]]).toEqual([1, `checks: no fail-before record for ${lab.base.slice(0, 12)}`])
+    expect([code, said.split('\n')[0]]).toEqual([1, `checks: no test file added or changed since ` +
+      `${lab.base.slice(0, 12)}: a fail-before run needs one`])
   })
   it('exit 2 on a bad folder or arguments; exit 3 on settings in error', async () => {
     const lab = new Lab()

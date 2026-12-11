@@ -33,7 +33,8 @@
 // (opt-in.mjs readDefaultChecks, as the PR rule reads it), either settings are in error, HEAD is detached, the work
 // tree is not clean, a merge, rebase, am, cherry-pick or revert (or a series of them) is not finished (work-state.mjs:
 // `refused: <line>; finish it, then run again`; the runner checks again before the command), or commands.verifyPr is
-// missing; it then writes nothing. --ports N (1 to 16): the final lease holds N test ports of broker.ports for the
+// missing; it then writes nothing; also (exit 3) for --ports N over the ports broker.ports holds in HEAD's settings,
+// before any wait. --ports N (1 to 16): the final lease holds N test ports of broker.ports for the
 // whole check (broker-ports.mjs); the command gets them in SAEN_PORTS and SAEN_PORT. --port P fills {port}.
 // SKIPPED TESTS (skipped-tests.mjs): the command gets SAEN_REPORT_DIR; a run that exited 0 asks commands.skipList for
 // its skipped tests, and a skip not allowed makes the result `failed` (its record's what `fail`, exit 1). wait and
@@ -1213,7 +1214,8 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (stuck?.endsWith(' not finished')) refuse(`${stuck}; finish it, then run again`) // else the clean check below
   const head = readHead(system, top)
   if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
-  commitSettings(head.commit, top)
+  const range = PORTS.rangeIn(commitSettings(head.commit, top))
+  if (asked.ports > (range?.size ?? 0)) refuse(`--ports ${asked.ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const clean = cleanState(system, top)
   if (clean === 'cannot read') throw new Error('git cannot say whether the work tree is clean')
   if (clean !== 'clean') refuse('the work tree is not clean: commit or remove every change first')

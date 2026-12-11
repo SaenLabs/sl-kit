@@ -36,13 +36,13 @@
 //
 // THE PR RULE (checks.pr; release-report.mjs prGate and check print these lines before their own). For the epic
 // branch at H, with allowPaths docs/epics/<folder>/ and docs/releases/:
-//   (1) with test files (check-records.mjs isTestFile, with checks.testFiles) added in <base>..H, <base> the merge-base
-//       of H and the default ref: for each, a fail-before run of its own (check-chain.mjs perFileLines): `checks: no
-//       fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path>
-//       passed on the base`. With none added, a `fail-before` record of E on <base> whose exit is 1 to 125 and whose
-//       signal is null (L1: a runner that never ran does not count). Lines (also `checks: fail-before run ended with
-//       exit <n>[ (<signal>)]: the tests did not run`): `checks: no fail-before record for <base 12>`, `checks:
-//       fail-before run passed on the base: every new test passed there`;
+//   (1) with test files (check-records.mjs isTestFile, with checks.testFiles) added or changed in <base>..H, <base>
+//       the merge-base of H and the default ref: for each, a fail-before run of its own that fail-before.mjs's probe
+//       proved (check-chain.mjs perFileLines): `checks: no fail-before run of <path>: run node .saen/fail-before.mjs
+//       run --epic <folder> -- <command>`, `checks: <path> passed on the base`, `checks: the fail-before run of <path>
+//       is not proven (...)`. With none added or changed, nothing can prove a test fails on the base, and a record
+//       with no test file is never a pass: `checks: no test file added or changed since <base 12>: a fail-before run
+//       needs one`;
 //   (2) the newest `full-run` record of E (check-records.mjs; written by full-check.mjs's runner, review A M2: no file
 //       of the run folder is read) whose commit covers H (check-records.mjs covers), clean, whose what is `pass`, or
 //       `cut` with every cut file cleared: a later `cut-rerun` record with exit 0, no signal, clean, on the run's very
@@ -207,8 +207,7 @@ export function batchGate({ repo, epic }, system = SYSTEM) {
   const got = recordsOf({ kind: 'light-check', epic }, opened.top, system)
   if (got.line) return { ok: false, lines: [got.line] }
   const allow = [`docs/epics/${epic}/`]
-  const linked = lightLinks({ git, top: opened.top, epic, allow }, system)
-  if (linked.line) return { ok: false, lines: [linked.line] }
+  const linked = lightLinks({ git, top: opened.top, epic, allow }, system) // a doubt: no link (check-chain.mjs)
   const lines = tips.flatMap((tip) => attempt(() => tipLines(git, tip, got.records, epic, allow, linked.links),
     [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`]))
   return { ok: lines.length === 0, lines }
@@ -268,25 +267,17 @@ function failBeforeLines(git, top, epic, head, settings, system) {
   const got = recordsOf({ kind: 'fail-before', epic }, top, system)
   if (got.line) return [got.line]
   const records = got.records.filter((r) => r.commit === base)
-  const added = git('diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', base, head, '--')
-  if (added.status !== 0) return [`checks: git cannot read the files added since ${short(base)}`]
+  const added = git('diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', base, head, '--')
+  if (added.status !== 0) return [`checks: git cannot read the files added or changed since ${short(base)}`]
   const tests = added.stdout.split('\0').filter((path) => path !== '' && isTestFile(path, settings.checks.testFiles))
+  if (tests.length === 0) {
+    return [`checks: no test file added or changed since ${short(base)}: a fail-before run needs one`]
+  }
   const sums = new Map(tests.map((path) => {
     const bytes = system.blob(top, `${head}:${path}`)
     return [path, bytes === null ? null : createHash('sha256').update(bytes).digest('hex')]
   }))
-  if (tests.length > 0) return perFileLines({ records, tests, sums, epic, patterns: settings.checks.testFiles })
-  if (records.length === 0) return [`checks: no fail-before record for ${short(base)}`]
-  const misses = (r) => tests.filter((path) => !r.files.some((f) => f.path === path && f.sha256 === sums.get(path)))
-  const failed = (r) => r.exit >= 1 && r.exit <= 125 && r.signal === null
-  if (records.some((r) => failed(r) && misses(r).length === 0)) return []
-  const newest = records.at(-1)
-  return [
-    ...(newest.exit === 0 ? ['checks: fail-before run passed on the base: every new test passed there'] : []),
-    ...(newest.exit !== 0 && !failed(newest) ? [`checks: fail-before run ended with exit ${newest.exit}${newest.signal
-      ? ` (${newest.signal})` : ''}: the tests did not run`] : []),
-    ...misses(newest).map((path) => `checks: fail-before run misses ${safeText(path)}`),
-  ]
+  return perFileLines({ records, tests, sums, epic, patterns: settings.checks.testFiles })
 }
 /** The lines of part (2), the full run: only the broker-written `full-run` records count (review A M2); with none
  * covering H, the chain of re-runs (check-chain.mjs) when the default refs set the three re-run commands. */
@@ -330,7 +321,7 @@ export function prChecks({ repo, epic, branch }, system = SYSTEM) {
   const lines = [
     ...failBeforeLines(git, opened.top, epic, at, settings, system),
     ...fullRunLines(git, opened.top, epic, at, allow, system),
-    ...(linked.line ? [linked.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links),
+    ...(light.line ? [light.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links),
       [`checks: git cannot read the history of ${short(at)}: run the full check`])),
   ]
   return { ok: lines.length === 0, lines: [...new Set(lines)] }

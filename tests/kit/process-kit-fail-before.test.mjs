@@ -45,11 +45,13 @@ function put(root, files) {
   }
 }
 
-/** What the recorder writes for each run: its words, its folder and the base worktree's git status. */
+/** What the recorder writes for each run: its words, its folder and the base worktree's git status. It prints its
+ * words, so its output names the test file (fix pass A, SR-M3: only exit 1 with the file named is a proof). */
 const RECORDER = `
 import { appendFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 const [out, ...words] = process.argv.slice(2)
+console.log(words.join(' '))
 const status = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' })
 appendFileSync(out, JSON.stringify({ words, cwd: process.cwd(), status: status.stdout.split('\\0').filter(Boolean) })
   + '\\n')
@@ -80,6 +82,7 @@ function lab({ settings, added = {}, branchSettings } = {}) {
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'epic')
   writeFileSync(join(dir, 'rec.mjs'), RECORDER)
+  writeFileSync(join(dir, 'quiet.mjs'), "process.exit(process.argv[2].endsWith('b.test.mjs') ? 2 : 1)\n")
   return { dir, repo, base, tmp: join(dir, 'tmp'), state: join(dir, 'state'), got: join(dir, 'got.jsonl') }
 }
 const envOf = (l, more = {}) => ({
@@ -119,9 +122,9 @@ describe('DW-1: one record a new test file, on the merge base', () => {
     expect(r.status).toBe(0)
     const lines = r.out.trim().split('\n')
     expect(lines.filter((x) => /: tests\/[ab]\.test\.mjs: failed on the base \(exit 1\)$/.test(x))).toHaveLength(2)
-    expect(lines.at(-1)).toBe(`fail-before: 2 new test files on the base ${l.base.slice(0, 12)}: ` +
+    expect(lines.at(-1)).toBe(`fail-before: 2 test files on the base ${l.base.slice(0, 12)}: ` +
       '2 failed on the base,' +
-      ' 0 passed on the base, 0 did not run, 0 skipped, 0 not brought in')
+      ' 0 passed on the base, 0 not proven, 0 did not run, 0 skipped, 0 not brought in')
     const got = records(l).map((x) => ({ commit: x.commit, epic: x.epic, files: x.files, exit: x.exit,
       signal: x.signal }))
     expect(got).toEqual([
@@ -166,8 +169,8 @@ describe('DW-2: a pass, and a run that did not run', () => {
   }, 60_000)
 })
 
-describe('DW-3: only the added test files, from HEAD', () => {
-  it('brings in the added test files and nothing else; the default branch\'s checks.testFiles count', () => {
+describe('DW-3: only the added and changed test files, from HEAD', () => {
+  it('brings in the added and changed test files and nothing else; the default branch\'s checks.testFiles count', () => {
     const l = lab({
       settings: { checks: { testFiles: ['checks/*.check.mjs'] } },
       branchSettings: { checks: { testFiles: ['checks/*.check.mjs', 'more/*.mjs'] } },
@@ -182,11 +185,15 @@ describe('DW-3: only the added test files, from HEAD', () => {
     const r = run(l, cmd('node', join(l.dir, 'rec.mjs'), l.got, '{file}'))
     expect(r.status).toBe(0)
     const runs = got(l)
-    expect(runs.map((x) => x.words[0].slice(x.cwd.length + 1))).toEqual(['checks/x.check.mjs', 'tests/a.test.mjs'])
-    // 110.12 DW-3: each run's base worktree holds its own test file alone, untracked
-    expect(runs.map((one) => one.status)).toEqual([['?? checks/x.check.mjs'], ['?? tests/a.test.mjs']])
+    // fix pass A (FR-H1): the changed test tests/old.test.mjs is brought in too, written over the base's copy
+    expect(runs.map((x) => x.words[0].slice(x.cwd.length + 1))).toEqual(['checks/x.check.mjs', 'tests/a.test.mjs',
+      'tests/old.test.mjs'])
+    // 110.12 DW-3: each run's base worktree holds its own test file alone, untracked (or changed)
+    expect(runs.map((one) => one.status)).toEqual([['?? checks/x.check.mjs'], ['?? tests/a.test.mjs'],
+      [' M tests/old.test.mjs']])
     expect(records(l).map((x) => x.files)).toEqual([
       [{ path: 'checks/x.check.mjs', sha256: sha(FAILS) }], [{ path: 'tests/a.test.mjs', sha256: sha(FAILS) }],
+      [{ path: 'tests/old.test.mjs', sha256: sha(`${PASSES}// changed\n`) }],
     ])
   }, 60_000)
   it('names a symbolic link and does not bring it in', () => {
@@ -199,11 +206,11 @@ describe('DW-3: only the added test files, from HEAD', () => {
     expect(r.status).toBe(1)
     expect(records(l).map((x) => x.files[0].path)).toEqual(['tests/a.test.mjs'])
   }, 60_000)
-  it('no new test file: one line, exit 0, no record and nothing made', () => {
+  it('no test file added or changed: one line, exit 0, no record and nothing made', () => {
     const l = lab({ added: { 'tests/helper.mjs': 'x\n' } })
     const r = run(l, nodeRun)
-    expect([r.status, r.out]).toEqual([0, `fail-before: no new test file since the base ${l.base.slice(0, 12)}; ` +
-      'nothing to run\n'])
+    expect([r.status, r.out]).toEqual([0, `fail-before: no test file added or changed since the base ` +
+      `${l.base.slice(0, 12)}; nothing to run\n`])
     expect(records(l)).toEqual([])
     expect(tmpLeft(l)).toEqual([])
   }, 60_000)
@@ -256,7 +263,7 @@ describe('DW-6: a file that already failed with the same content', () => {
     const again = run(l, nodeRun)
     expect(again.status).toBe(0)
     expect(again.out).toMatch(/tests\/a\.test\.mjs: skipped: it failed on the base at \S+ with this content/)
-    expect(again.out).toContain(' 0 failed on the base, 0 passed on the base, 0 did not run, 1 skipped,')
+    expect(again.out).toContain(' 0 failed on the base, 0 passed on the base, 0 not proven, 0 did not run, 1 skipped,')
     expect(records(l)).toHaveLength(1)
     expect(tmpLeft(l)).toEqual([])
     expect(run(l, ['run', '--epic', EPIC, '--all', '--', 'node', '{file}']).status).toBe(0)
@@ -285,7 +292,8 @@ describe('DW-7: the base worktree is private and removed', () => {
   }, 60_000)
   it('the folder is private while the run goes', () => {
     const l = lab({ added: { 'tests/a.test.mjs': "import { statSync } from 'node:fs'\nimport { dirname } from " +
-      "'node:path'\nprocess.exit((statSync(dirname(process.cwd())).mode & 0o777) === 0o700 ? 1 : 0)\n" } })
+      "'node:path'\nconsole.log(process.argv[1])\n" +
+      'process.exit((statSync(dirname(process.cwd())).mode & 0o777) === 0o700 ? 1 : 0)\n' } })
     expect(run(l, nodeRun).status).toBe(0) // the test fails only when the folder is 0700
   }, 60_000)
   it('is removed after Ctrl-C, and no later file runs', async () => {
@@ -378,5 +386,58 @@ describe('break-it: refusals before anything is made', () => {
     const r = run(l, ['--help'])
     expect([r.status, r.out]).toEqual([0,
       'usage: node .saen/fail-before.mjs run --epic <folder> [--all] -- <command with {file}> [args]\n'])
+  }, 60_000)
+})
+
+describe('fix pass A (FR-H1): a test file the epic changed is run, the epic\'s version on the base code', () => {
+  it('the base copy is written over for the run and put back after it; the record holds the HEAD sha256', () => {
+    const l = lab({ added: { 'tests/old.test.mjs': FAILS } })
+    const before = callerState(l)
+    const r = run(l, nodeRun)
+    expect(r.out).toContain('fail-before: tests/old.test.mjs: failed on the base (exit 1)\n')
+    expect(r.status).toBe(0)
+    expect(records(l).map((x) => [x.files, x.exit, x.what])).toEqual([
+      [[{ path: 'tests/old.test.mjs', sha256: sha(FAILS) }], 1, 'fail-before probed']])
+    expect(callerState(l)).toEqual(before)
+    expect(tmpLeft(l)).toEqual([])
+  }, 60_000)
+})
+
+describe('fix pass A (SR-M3): only exit 1 with the file named in the output is a failure on the base', () => {
+  it('a command that exits 1 and says nothing, or exits 2: not proven, exit 1, and the record is no proof', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS, 'tests/b.test.mjs': FAILS } })
+    const r = run(l, cmd('node', join(l.dir, 'quiet.mjs'), '{file}'))
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: not proven (exit 3): only exit 1 with the file named in ' +
+      'the output counts\n')
+    expect(r.err).toContain('fail-before: probe: tests/a.test.mjs: not proven: the command ended with exit 1; its ' +
+      'output does not name the file\n')
+    expect(r.err).toContain('fail-before: probe: tests/b.test.mjs: not proven: the command ended with exit 2; only ' +
+      'exit 1 counts\n')
+    expect(r.out).toContain(' 0 failed on the base, 0 passed on the base, 2 not proven,')
+    expect(records(l).map((x) => [x.exit, x.what])).toEqual([[3, 'fail-before probed'], [3, 'fail-before probed']])
+  }, 60_000)
+  it('the probe\'s label is fail-before.mjs\'s own: the broker refuses it on any other command', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    const broker = join(dirname(SCRIPT), 'broker.mjs')
+    const r = spawnSync(process.execPath, [broker, 'run', '--record', 'fail-before', '--epic', EPIC, '--what',
+      'fail-before probed', '--', 'node', '-e', 'process.exit(1)', 'tests/a.test.mjs'], { cwd: l.repo,
+      encoding: 'utf8', env: envOf(l), timeout: 60_000 })
+    expect([r.status, r.stderr]).toEqual([2, 'broker: refused: --what fail-before probed is fail-before.mjs\'s own ' +
+      'label\n'])
+    expect(records(l)).toEqual([])
+  }, 60_000)
+})
+
+describe('fix pass A (FR-L1): what one file\'s run leaves in the base worktree never stops the next', () => {
+  it('a test that leaves an untracked file and changes a tracked one: the next file still runs', () => {
+    const messy = "import { writeFileSync } from 'node:fs'\nwriteFileSync('left.txt', 'x')\n" +
+      "writeFileSync('src/a.mjs', 'changed\\n')\nawait import('../src/feature.mjs')\n" // fails after the writes
+    const l = lab({ added: { 'tests/a.test.mjs': messy, 'tests/b.test.mjs': FAILS } })
+    const r = run(l, nodeRun)
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: failed on the base (exit 1)\n')
+    expect(r.out).toContain('fail-before: tests/b.test.mjs: failed on the base (exit 1)\n')
+    expect(r.status).toBe(0)
+    expect(records(l)).toHaveLength(2)
   }, 60_000)
 })

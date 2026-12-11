@@ -213,7 +213,9 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
     const lines = stderr.trim().split('\n')
     expect(status).toBe(2)
     const noRun = `checks: no full run covering ${head} (node .saen/full-check.mjs start)`
-    expect(lines.slice(0, 2)).toEqual([`checks: no fail-before record for ${base}`, noRun])
+    // fix pass A (FR-H1): with no test file added or changed, nothing can prove a test fails on the base
+    expect(lines.slice(0, 2)).toEqual([`checks: no test file added or changed since ${base}: a fail-before run ` +
+      'needs one', noRun])
     expect(lines[2]).toBe(mergeLine(lab).trimEnd()) // review A M6: the last batch's light check, after the others
     expect(lines[3]).toMatch(/^release-report: /)
     expect(lines.at(-1)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")

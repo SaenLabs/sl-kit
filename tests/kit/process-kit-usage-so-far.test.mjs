@@ -510,3 +510,17 @@ describe('110.5: usage-lines.mjs', () => {
     expect(dirname(path)).toBe(join(KIT, 'core', '.saen'))
   })
 })
+
+describe('fix pass A (security review L12): the mark is written through a new file of a random name', () => {
+  it('a link planted at the old guessable name <mark>.<pid>.new is never followed', async () => {
+    const { writeMark, readMark } = await import(pathToFileURL(join(KIT, 'core', '.saen', 'usage-lines.mjs')).href)
+    const common = scratch('usage-mark-')
+    const victim = join(common, 'victim.txt')
+    writeFileSync(victim, 'keep\n')
+    mkdirSync(join(common, 'saen-agent-runs'), { mode: 0o700 })
+    symlinkSync(victim, join(common, 'saen-agent-runs', `${SESSION}.json.${process.pid}.new`))
+    expect(writeMark(common, SESSION, NOW, EPIC)).toBe(true)
+    expect(readFileSync(victim, 'utf8')).toBe('keep\n')
+    expect(readMark(common, SESSION)).toEqual({ end: NOW, epic: EPIC })
+  })
+})

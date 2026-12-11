@@ -2457,6 +2457,14 @@ describe('story 110.12: the final lease, its ports and the skip check', () => {
     expect(leasesOf(lab)).toEqual([]) // the ports are free when the lease is
   }, 60_000)
 
+  it('fix pass A (review L2): start --ports over what broker.ports holds is refused before any wait or run', () => {
+    const lab = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { ports: '40000-40003' } }, config: COMPUTER })
+    const started = lab.run(['start', '--ports', '8'])
+    expect(started.status).toBe(3)
+    expect(started.stderr).toContain('--ports 8 is more than broker.ports holds (4)')
+    expect(leasesOf(lab)).toEqual([])
+  }, 60_000)
+
   it('[real] DW-13: two full checks of two worktrees at once get different ports', async () => {
     const settings = { fullCheck: { memoryMaxGb: 1 }, broker: { reserveCpu: 0, reserveMemGb: 0, caps: 'off', classCpu: { final: '1-1', release: 'half-3/4' } } }
     const lab = shellLab('printf "%s" "$SAEN_PORTS" > "$KIT_PORTS_FILE.$$"', { settings, config: COMPUTER, life: 4000 })

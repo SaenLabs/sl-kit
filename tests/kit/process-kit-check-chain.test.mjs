@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 
 const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const { SYSTEM, batchGate, prChecks, main } = await import(join(CORE, 'check-gate.mjs'))
-const { append } = await import(join(CORE, 'check-records.mjs'))
+const { append, PROBED } = await import(join(CORE, 'check-records.mjs'))
 const { appendRerun, commandHashes } = await import(join(CORE, 'rerun-records.mjs'))
 
 const EPIC = '12-x'
@@ -81,6 +81,13 @@ class Lab {
   fullRun(commit, what, over = {}) {
     this.record({ kind: 'full-run', commit, what, exit: what === 'pass' ? 0 : 1, ...over })
   }
+  /** Writes a test file (committed with the next commit) and its fail-before proof on the base, as the probe writes
+   * it (fix pass A: only a PROBED record with exit 1 proves; an epic with no test file cannot pass). */
+  proven(path = 'tests/fb.test.mjs', text = 'fb\n') {
+    this.write(path, text)
+    this.record({ kind: 'fail-before', commit: this.base, files: [{ path, sha256: sha256(text) }], exit: 1,
+      clean: false, what: PROBED })
+  }
   rerun(since, commit, over = {}) {
     appendRerun({
       v: 1, time: '2026-12-10T01:00:00.000Z', kind: 'rerun', epic: EPIC, since, commit, clean: true, verdict: 'pass',
@@ -98,7 +105,7 @@ class Lab {
 /** A green full run F on A (a code commit with its light check, the fail-before record on the base), then a fix C1. */
 function greenStart(options) {
   const lab = new Lab(options)
-  lab.record({ kind: 'fail-before', commit: lab.base, exit: 1, clean: false })
+  lab.proven()
   lab.A = lab.commit('the epic\'s code', 'src/a.js')
   lab.record()
   lab.fullRun(lab.A, 'pass')
@@ -137,7 +144,7 @@ describe('DW-3: a green full run and passing re-runs up to the final commit pass
   })
   it('a fix branch merged with git merge --no-ff: the link on its tip covers the merge commit', () => {
     const lab = new Lab()
-    lab.record({ kind: 'fail-before', commit: lab.base, exit: 1, clean: false })
+    lab.proven()
     const A = lab.commit('the epic\'s code', 'src/a.js')
     lab.record()
     lab.fullRun(A, 'pass')
@@ -268,7 +275,10 @@ describe('DW-6: the three commands come from the default refs', () => {
     lab.write('.saen/process.json', JSON.stringify({ ...SETTINGS, commands: { ...COMMANDS, runChecks: 'true' } }))
     lab.git('update-ref', 'refs/remotes/origin/master', lab.commit('other commands'))
     lab.git('checkout', '-q', BRANCH)
-    expect(lab.pr().lines).toEqual([`checks: the default branches set different re-run commands: ${FULL}`])
+    // fix pass A (FR-M1): the doubt refuses the chain only; the light rule then takes no link (as 1.8.3)
+    expect(lab.pr().lines).toEqual([`checks: the default branches set different re-run commands: ${FULL}`,
+      `checks: batch commit ${s12(lab.C1)} (fix one) has no light-check record; run the batch's light check: ` +
+      `node .saen/broker.mjs run --record light-check --epic ${EPIC} -- <command>`])
   })
   it('a repo that has not set them gets today\'s rule and today\'s line', () => {
     const lab = greenStart({ settings: { layers: ['core', 'guard'] } })
@@ -343,7 +353,7 @@ describe('DW-8 and DW-9: a fail-before run for each added test file', () => {
     lab.record()
     lab.fullRun(lab.head(), 'pass')
     lab.failBefore = (files, over = {}) =>
-      lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1, ...over })
+      lab.record({ kind: 'fail-before', commit: lab.base, files, exit: 1, what: PROBED, ...over })
     return lab
   }
   it('one run of both files does not count (it passes on the base today): each file is named', () => {
@@ -372,23 +382,125 @@ describe('DW-8 and DW-9: a fail-before run for each added test file', () => {
     expect(lab.pr().lines).toEqual(['checks: the fail-before run of tests/a.test.mjs ended with exit 137 (SIGKILL): ' +
       'the test did not run'])
   })
-  it('DW-9: an epic that adds no test file keeps today\'s rule; a record of one test file (as 1.8.3 wrote it) counts',
-    () => {
-      const lab = new Lab()
-      lab.commit('code only', 'src/a.js')
-      lab.record()
-      lab.fullRun(lab.head(), 'pass')
-      expect(lab.pr().lines).toEqual([`checks: no fail-before record for ${s12(lab.base)}`])
-      lab.record({ kind: 'fail-before', commit: lab.base, files: [], exit: 1 })
-      expect(lab.pr()).toEqual({ ok: true, lines: [] })
-      const one = new Lab()
-      one.write('tests/a.test.mjs', 'test a\n')
-      one.commit('code and test', 'src/a.js')
-      one.record()
-      one.fullRun(one.head(), 'pass')
-      one.record({ kind: 'fail-before', commit: one.base, files: [testA], exit: 1, what: 'fail-before' })
-      expect(one.pr()).toEqual({ ok: true, lines: [] })
-    })
+  it('DW-9 (fix pass A, FR-H1): an epic that adds or changes no test file is refused, also with a record that names ' +
+    'no test file', () => {
+    const lab = new Lab()
+    lab.commit('code only', 'src/a.js')
+    lab.record()
+    lab.fullRun(lab.head(), 'pass')
+    const none = `checks: no test file added or changed since ${s12(lab.base)}: a fail-before run needs one`
+    expect(lab.pr().lines).toEqual([none])
+    lab.record({ kind: 'fail-before', commit: lab.base, files: [], exit: 1, what: PROBED })
+    expect(lab.pr()).toEqual({ ok: false, lines: [none] })
+  })
+  it('fix pass A (FR-H1): a changed test file needs its own fail-before run, of the epic\'s version', () => {
+    const lab = new Lab()
+    lab.write('tests/old.test.mjs', 'old\n')
+    lab.git('checkout', '-q', 'main')
+    lab.commit('an old test on main')
+    lab.base = lab.head()
+    lab.git('checkout', '-q', BRANCH)
+    lab.git('reset', '-q', '--hard', 'main')
+    lab.write('tests/old.test.mjs', 'old, changed\n')
+    lab.commit('code and a changed test', 'src/a.js')
+    lab.record()
+    lab.fullRun(lab.head(), 'pass')
+    expect(lab.pr().lines).toEqual([noRun('tests/old.test.mjs')])
+    const old = { path: 'tests/old.test.mjs', sha256: sha256('old\n') }
+    lab.record({ kind: 'fail-before', commit: lab.base, files: [old], exit: 1, what: PROBED })
+    expect(lab.pr().lines).toEqual([noRun('tests/old.test.mjs')])
+    lab.record({ kind: 'fail-before', commit: lab.base, files: [{ ...old, sha256: sha256('old, changed\n') }], exit: 1,
+      what: PROBED })
+    expect(lab.pr()).toEqual({ ok: true, lines: [] })
+  })
+  it('fix pass A (SR-M3): only a record the probe wrote, with exit 1, proves; any other exit is not proven', () => {
+    const lab = twoTests()
+    lab.failBefore([testB])
+    const notProven = (ended) => `checks: the fail-before run of tests/a.test.mjs is not proven (${ended}; only ` +
+      'fail-before.mjs\'s exit 1 with the file named in the output counts): run node .saen/fail-before.mjs run ' +
+      `--epic ${EPIC} --all -- <command>`
+    lab.failBefore([testA], { what: 'npx' }) // by hand through the broker, as 1.8.3 wrote it
+    expect(lab.pr().lines).toEqual([notProven('exit 1')])
+    lab.failBefore([testA], { what: 'fail-before' }) // fail-before.mjs before the probe
+    expect(lab.pr().lines).toEqual([notProven('exit 1')])
+    lab.failBefore([testA], { exit: 2 })
+    expect(lab.pr().lines).toEqual([notProven('exit 2')])
+    lab.failBefore([testA], { exit: 3 })
+    expect(lab.pr().lines).toEqual([notProven('exit 3')])
+    lab.failBefore([testA])
+    expect(lab.pr()).toEqual({ ok: true, lines: [] })
+  })
+})
+
+describe('fix pass A (SR-M1): F is the full run on the newest commit of H\'s history, not the newest in the store', () => {
+  it('red on B, then a pass on the older A written later, then a link from A to C: refused', () => {
+    const lab = greenStart()
+    lab.record()
+    lab.fullRun(lab.C1, 'fail')
+    const C2 = lab.commit('fix two', 'src/b.js')
+    lab.fullRun(lab.A, 'pass', { time: '2026-12-10T02:00:00.000Z' })
+    lab.rerun(lab.A, C2)
+    expect(lab.pr().lines).toContain(`checks: the full run on ${s12(lab.C1)} was red: ${FULL} on the fixed commit`)
+    expect(lab.pr().ok).toBe(false)
+  })
+  it('a red run on a merged side commit that F does not hold asks for a full run', () => {
+    const lab = greenStart()
+    lab.git('checkout', '-q', '-b', 'side', lab.A)
+    const Y = lab.commit('side work', 'src/y.js')
+    lab.fullRun(Y, 'fail')
+    lab.git('checkout', '-q', BRANCH)
+    lab.record()
+    lab.fullRun(lab.C1, 'pass', { time: '2026-12-10T02:00:00.000Z' })
+    lab.git('merge', '-q', '--no-ff', '-m', 'merge side', 'side')
+    lab.rerun(lab.C1, lab.head())
+    expect(lab.pr().lines).toContain(`checks: the full run on ${s12(Y)} was red and the full run on ${s12(lab.C1)} ` +
+      `does not hold its commit: ${FULL} on the fixed commit`)
+  })
+})
+
+describe('fix pass A (SR-M2): a full run with no epic code in it starts no chain', () => {
+  it('a green full run on the base, then a re-run from the base to the head: refused', () => {
+    const lab = new Lab()
+    lab.proven()
+    lab.fullRun(lab.base, 'pass')
+    const A = lab.commit('the epic\'s code', 'src/a.js')
+    lab.record()
+    lab.rerun(lab.base, A)
+    expect(lab.pr().lines).toEqual([`checks: the full run on ${s12(lab.base)} is from before the epic's code: ${FULL}`])
+  })
+})
+
+describe('fix pass A (FR-M1): a doubt about the links refuses only the chain', () => {
+  /** Two default refs whose re-run commands differ. */
+  const twoRefs = (lab) => {
+    lab.git('update-ref', 'refs/remotes/origin/main', 'main')
+    lab.git('checkout', '-q', '-b', 'other', 'main')
+    lab.write('.saen/process.json', JSON.stringify({ ...SETTINGS, commands: { ...COMMANDS, runChecks: 'true' } }))
+    lab.git('update-ref', 'refs/remotes/origin/master', lab.commit('other commands'))
+    lab.git('checkout', '-q', BRANCH)
+  }
+  it('every light-check record present: the batch rule holds', () => {
+    const lab = greenStart()
+    lab.record()
+    twoRefs(lab)
+    expect(lab.batch()).toEqual({ ok: true, lines: [] })
+  })
+  it('a clean green full run on the head and its light checks: the PR rule holds', () => {
+    const lab = greenStart()
+    lab.record()
+    lab.fullRun(lab.C1, 'pass')
+    twoRefs(lab)
+    expect(lab.pr()).toEqual({ ok: true, lines: [] })
+  })
+})
+
+describe('fix pass A (FR-L9): a passing re-run that starts before F names the --since it needs', () => {
+  it('a re-run from the base over the whole epic', () => {
+    const lab = greenStart()
+    lab.rerun(lab.base, lab.C1)
+    expect(lab.pr().lines).toContain(`checks: the re-run on ${s12(lab.C1)} starts from ${s12(lab.base)}, before the ` +
+      `full run on ${s12(lab.A)}: run it again with --since ${s12(lab.A)}`)
+  })
 })
 
 describe('DW-10: a broken chain in the new store asks for the full run', () => {
