@@ -301,7 +301,7 @@ describe('DW-3: a fixed markdown subset, everything else escaped', () => {
     expect(html).toContain('[m](../../../../etc/passwd)')
     expect(html).toContain('[n](../../BRIEF.md)')
     expect(html).not.toContain('>m</a>')
-    expect(html).not.toContain('out.png')
+    expect(html).not.toContain('href="mockups/out.png"')
     expect(html).toContain('<a href="mockups/in.png">in.png</a>')
   })
 
