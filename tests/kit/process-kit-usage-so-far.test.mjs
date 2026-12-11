@@ -85,10 +85,12 @@ function world({ branch = 'feature/epic-9-sample' } = {}) {
   return w
 }
 
-/** The kit scripts copied into a tree's .saen, as a sync would. */
+/** The kit scripts copied into a tree's .saen, as a sync would (a script the kit does not have is left out). */
 function install(tree) {
   mkdirSync(join(tree, '.saen'), { recursive: true })
-  for (const [layer, name] of SCRIPTS) copyFileSync(join(KIT, layer, '.saen', name), join(tree, '.saen', name))
+  for (const [layer, name] of SCRIPTS) {
+    if (existsSync(join(KIT, layer, '.saen', name))) copyFileSync(join(KIT, layer, '.saen', name), join(tree, '.saen', name))
+  }
 }
 
 const user = (time) => ({ type: 'user', timestamp: time, message: { role: 'user', content: 'go on' } })
