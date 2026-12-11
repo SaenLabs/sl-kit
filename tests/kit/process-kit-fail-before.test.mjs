@@ -12,6 +12,7 @@ import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  appendFileSync,
   chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -175,12 +176,15 @@ describe('DW-3: only the added test files, from HEAD', () => {
         'more/y.mjs': FAILS, 'tests/old.test.mjs': `${PASSES}// changed\n`,
       },
     })
-    writeFileSync(join(l.repo, 'tests', 'u.test.mjs'), FAILS) // in the work tree only
+    // in the work tree only, and ignored there: 110.12 refuses a caller's tree that is not clean
+    writeFileSync(join(l.repo, 'tests', 'u.test.mjs'), FAILS)
+    appendFileSync(join(l.repo, '.git', 'info', 'exclude'), 'tests/u.test.mjs\n')
     const r = run(l, cmd('node', join(l.dir, 'rec.mjs'), l.got, '{file}'))
     expect(r.status).toBe(0)
     const runs = got(l)
     expect(runs.map((x) => x.words[0].slice(x.cwd.length + 1))).toEqual(['checks/x.check.mjs', 'tests/a.test.mjs'])
-    for (const one of runs) expect(one.status.sort()).toEqual(['?? checks/x.check.mjs', '?? tests/a.test.mjs'])
+    // 110.12 DW-3: each run's base worktree holds its own test file alone, untracked
+    expect(runs.map((one) => one.status)).toEqual([['?? checks/x.check.mjs'], ['?? tests/a.test.mjs']])
     expect(records(l).map((x) => x.files)).toEqual([
       [{ path: 'checks/x.check.mjs', sha256: sha(FAILS) }], [{ path: 'tests/a.test.mjs', sha256: sha(FAILS) }],
     ])
@@ -206,7 +210,7 @@ describe('DW-3: only the added test files, from HEAD', () => {
 })
 
 describe('DW-4: uncommitted changes to a new test file', () => {
-  it('refuses before anything is made, for a change in the work tree or in the index', () => {
+  it('refuses before anything is made, for a change in the work tree or in the index (110.12: a tree not clean)', () => {
     const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
     const before = callerState(l)
     writeFileSync(join(l.repo, 'tests', 'a.test.mjs'), `${FAILS}// more\n`)
@@ -214,7 +218,7 @@ describe('DW-4: uncommitted changes to a new test file', () => {
       if (stage) git(l.repo, 'add', 'tests/a.test.mjs')
       const r = run(l, nodeRun)
       expect(r.status).toBe(1)
-      expect(r.err).toMatch(/^fail-before: refused: new test files have uncommitted changes \(tests\/a\.test\.mjs\)/)
+      expect(r.err).toBe('fail-before: refused: the work tree is not clean (1 path); finish it, then run again\n')
       expect(records(l)).toEqual([])
       expect(tmpLeft(l)).toEqual([])
     }
@@ -338,6 +342,19 @@ describe('DW-8: {file} and the words of the command', () => {
     expect(one.words).toEqual([join(one.cwd, 'tests', '-a b.test.mjs'), '$(touch pwned)', ';', 'echo'])
     expect(existsSync(join(l.repo, 'pwned')) || existsSync(join(l.dir, 'pwned'))).toBe(false)
     expect(records(l).map((x) => x.files)).toEqual([[{ path: 'tests/-a b.test.mjs', sha256: sha(FAILS) }]])
+  }, 60_000)
+})
+
+describe('110.12 DW-3: in the base worktree, the brought-in test file alone may be untracked', () => {
+  it('a setup that leaves another untracked file there: each file is refused by the broker, did not run', () => {
+    const leave = `node -e "require('fs').writeFileSync('setup-left.txt', 'x')"`
+    const l = lab({ settings: { commands: { worktreeSetup: leave } }, added: { 'tests/a.test.mjs': FAILS } })
+    const r = run(l, cmd('node', join(l.dir, 'rec.mjs'), l.got, '{file}'))
+    expect(r.err).toContain('broker: refused: the work tree is not clean (1 path); finish it, then run again\n')
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: did not run (no record was written; the broker ended with exit 1)\n')
+    expect(r.status).toBe(1)
+    expect(got(l)).toEqual([])
+    expect(records(l)).toEqual([])
   }, 60_000)
 })
 

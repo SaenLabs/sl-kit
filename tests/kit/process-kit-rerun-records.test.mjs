@@ -110,11 +110,18 @@ describe('DW-1: one record per run that got as far as a verdict', () => {
     const line = readFileSync(join(lab.state, 'check-records', `${SYSTEM.repo(lab.repo).repo}.reruns.jsonl`), 'utf8')
     expect(JSON.parse(line).prev).toBe('0'.repeat(64))
   })
-  it('a run on a dirty tree is recorded as not clean; a signal of runChecks is kept', () => {
+  it('a tree that changes during the run is recorded as not clean; a signal of runChecks is kept', () => {
+    // 110.12: a tree that is not clean at the start is refused, with no record (process-kit-work-state.test.mjs)
     const lab = new Lab()
     writeFileSync(join(lab.repo, 'fix.js'), 'changed\n')
-    expect(lab.rerun().status).toBe(0)
-    expect(lab.records()[0].clean).toBe(false)
+    expect(lab.rerun().status).toBe(1)
+    expect(lab.records()).toEqual([])
+    const changing = new Lab()
+    const file = join(changing.repo, '.saen', 'process.json')
+    writeFileSync(file, JSON.stringify({ commands: { ...changing.commands, runChecks: 'printf changed > fix.js' } }))
+    changing.git('commit', '-q', '-am', 'a runChecks that changes the tree')
+    expect(changing.rerun().status).toBe(0)
+    expect(changing.records()[0].clean).toBe(false)
     const killed = new Lab()
     const settings = join(killed.repo, '.saen', 'process.json')
     writeFileSync(settings, JSON.stringify({ commands: { ...killed.commands, runChecks: 'kill -TERM $$' } }))
@@ -183,8 +190,10 @@ describe('DW-10: the old store is untouched', () => {
     const base = await import(join(old, 'check-records.mjs'))
     const got = base.read({}, { ...base.SYSTEM, stateDir: () => lab.state, cwd: () => lab.repo })
     expect(got.map((r) => r.kind)).toEqual(['light-check'])
+    // 110.12: the re-run's skip line goes to a store of its own too
     expect(readdirSync(join(lab.state, 'check-records')).sort()).toEqual([
-      `${SYSTEM.repo(lab.repo).repo}.jsonl`, `${SYSTEM.repo(lab.repo).repo}.reruns.jsonl`])
+      `${SYSTEM.repo(lab.repo).repo}.jsonl`, `${SYSTEM.repo(lab.repo).repo}.reruns.jsonl`,
+      `${SYSTEM.repo(lab.repo).repo}.skips.jsonl`])
     expect(RECORDS.read({}, lab.system)).toHaveLength(1)
   })
 })

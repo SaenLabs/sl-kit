@@ -284,10 +284,11 @@ describe('DW-9: check-records.mjs list', () => {
     m.append(recordOf({ time: '2026-12-10T03:00:03.000Z', kind: 'fail-before', story: null, epic: null, exit: 2 }), l.system)
     const all = run(dir, state, ['list'])
     expect(all.status, all.stderr).toBe(0)
+    // story 110.12 (DW-10): a record with no skip line (1.8.3's) reads `skips: not checked (no skip line)`
     expect(all.stdout).toBe([
-      '2026-12-10T03:00:01.000Z own-tests 12.1 0123456789ab exit 0 files 1 clean',
-      '2026-12-10T03:00:02.000Z light-check 12-records aaaaaaaaaaaa exit 1 files 0 dirty',
-      '2026-12-10T03:00:03.000Z fail-before - aaaaaaaaaaaa exit 2 files 1 clean',
+      '2026-12-10T03:00:01.000Z own-tests 12.1 0123456789ab exit 0 files 1 clean skips: not checked (no skip line)',
+      '2026-12-10T03:00:02.000Z light-check 12-records aaaaaaaaaaaa exit 1 files 0 dirty skips: not checked (no skip line)',
+      '2026-12-10T03:00:03.000Z fail-before - aaaaaaaaaaaa exit 2 files 1 clean skips: not checked (no skip line)',
       '',
     ].join('\n'))
     expect(run(dir, state, ['list', '--kind', 'light-check']).stdout.split('\n')).toHaveLength(2)
@@ -302,12 +303,63 @@ describe('DW-9: check-records.mjs list', () => {
     expect(r.stderr).toContain('usage: node .saen/check-records.mjs list')
   })
 
+  it('110.12 DW-10: each line ends with ` skips <state>` of the skip line that names the record', async () => {
+    const l = lab()
+    const { writeSkips } = await import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'skipped-tests.mjs')).href)
+    const verdict = (state) => ({ state, skipped: null, allowed: null, refused: null, why: state === 'not-checked' ? 'the run failed' : null })
+    const hashes = ['allowed', 'refused', 'not-checked', null].map((state) => {
+      const hash = m.append(recordOf({ time: `2026-12-10T03:00:0${(clock % 9) + 1}.000Z` }), l.system)
+      if (state !== null) expect(writeSkips(verdict(state), { of: 'own-tests', record: hash, commit: 'a'.repeat(40) }, l.system)).toBeNull()
+      return hash
+    })
+    expect(hashes.every((hash) => /^[0-9a-f]{64}$/.test(hash))).toBe(true)
+    expect(await m.main(['list'], l.system)).toBe(0)
+    expect(l.out.trimEnd().split('\n').map((line) => line.replace(/^.* clean /, ''))).toEqual([
+      'skips allowed', 'skips refused', 'skips not-checked', 'skips: not checked (no skip line)'])
+  })
+
+  it('110.12 DW-10: a broken skip store is a store that cannot be read', async () => {
+    const l = lab()
+    m.append(recordOf(), l.system)
+    mkdirSync(join(l.state, 'check-records'), { recursive: true })
+    writeFileSync(join(l.state, 'check-records', `${REPO_ID}.skips.jsonl`), '{"v":2}\n', { mode: 0o600 })
+    expect(await m.main(['list'], l.system)).toBe(1)
+    expect(l.err).toMatch(/^check-records: the check records cannot be read: the check records' chain is broken at .*skips\.jsonl line 1\n$/)
+  })
+
   it('a store that cannot be read exits 1 with one line', async () => {
     const l = lab()
     m.append(recordOf(), l.system)
     chmodSync(STORE(l.state), 0o644)
     expect(await m.main(['list'], l.system)).toBe(1)
     expect(l.err).toMatch(/^check-records: the check records cannot be read: .*looser mode.*\n$/)
+  })
+})
+
+// ── 110.12 DW-10: check-gate.mjs counts a record with no skip line as before ─────
+
+describe('110.12 DW-10: a record with no skip line counts in check-gate.mjs as before', () => {
+  it('the batch rule takes a light-check record whether or not a skip line names it', async () => {
+    const gate = await import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'check-gate.mjs')).href)
+    const { writeSkips } = await import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'skipped-tests.mjs')).href)
+    const { dir, git, commit } = fixtureRepo()
+    const epic = '12-records'
+    commit(`docs/epics/${epic}/README.md`, '# epic\n')
+    git('checkout', '-q', '-b', `feature/epic-${epic}`)
+    git('checkout', '-q', '-b', 'story/12.1-a')
+    commit('src/a.js')
+    git('checkout', '-q', `feature/epic-${epic}`)
+    git('merge', '-q', '--no-ff', '-m', 'merge story 12.1', 'story/12.1-a')
+    const state = temp('kit-records-state-')
+    const system = { ...gate.SYSTEM, stateDir: () => state, cwd: () => dir }
+    const judge = () => gate.batchGate({ repo: dir, epic }, system)
+    expect(judge().ok).toBe(false)
+    const light = { ...recordOf({ kind: 'light-check', story: null, epic, files: [] }), commit: git('rev-parse', 'HEAD') }
+    const hash = m.append(light, system) // 1.8.3's: no skip line
+    expect(judge()).toEqual({ ok: true, lines: [] })
+    const none = { state: 'not-checked', skipped: null, allowed: null, refused: null, why: 'commands.skipList is not set' }
+    expect(writeSkips(none, { of: 'light-check', record: hash, commit: light.commit }, { ...m.SYSTEM, ...system })).toBeNull()
+    expect(judge()).toEqual({ ok: true, lines: [] })
   })
 })
 
