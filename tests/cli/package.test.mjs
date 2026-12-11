@@ -157,6 +157,23 @@ describe('the packed command, with fixture kit A as its kit (DW-2, DW-4)', () =>
     expect(noSettings.stderr).toContain('.saen/process.json')
   })
 
+  it('a carried kit without .saen/hooks.mjs: sync, check and status run, and sync says the hooks were not checked', () => {
+    expect(existsSync(join(pkgCopy, 'kit', 'core', '.saen', 'hooks.mjs'))).toBe(false)
+    const repo = gitRepo(['core'])
+    const synced = bin(['sync'], repo)
+    expect(synced.status, synced.stderr).toBe(0)
+    expect(synced.stdout.split('\n')).toContain('hooks: not checked (the kit has no .saen/hooks.mjs)')
+    expect(synced.stderr).toBe('')
+    const viaFlag = bin(['sync', '--kit', KIT_A], repo)
+    expect(viaFlag.status, viaFlag.stderr).toBe(0)
+    expect(viaFlag.stdout.split('\n')).toContain('hooks: not checked (the kit has no .saen/hooks.mjs)')
+    for (const cmd of ['check', 'status']) {
+      const r = bin([cmd], repo)
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stdout).not.toContain('hooks:')
+    }
+  })
+
   it('sync --kit <dir> takes the kit from that folder; a broken bundled kit is exit 2', () => {
     const repo = gitRepo(['core'])
     const viaFlag = bin(['sync', '--kit', KIT_A], repo)
