@@ -24,7 +24,8 @@
 // in a terminal outside Claude Code, need not wait). The old lead becomes the top `Former lead:` line (at most 20 kept,
 // the oldest dropped). A held worker role is never replaced: it is released first. One id never holds two roles, and a
 // former lead is never the worker. A lead that claims again leaves the former leads' list. release removes the role's
-// line; a released lead becomes a former lead, so the records it wrote still name a lead. Each pointer value is checked
+// line; a released lead becomes a former lead, so the records it wrote still name a lead. A released worker adds the
+// line AFTER_WORKER: the release check and its fixes need a worker. Each pointer value is checked
 // for its shape, so it cannot add a line. pointer rewrites the three pointer lines (`# Active Session`, `Epic:`,
 // `Handoff:`) and keeps every other line.
 //
@@ -62,6 +63,8 @@ const POINTER_STARTS = ['# Active Session', 'Epic:', 'Handoff:']
 const LOCK = 'saen-sessions.lock'
 const STALE_MS = 30_000
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]{1,200}$/
+const AFTER_WORKER = 'sessions: the release check and its fixes run in a worker: release it after that check passes, ' +
+  'or claim a new one'
 const HANDOFF = /^docs\/(?:epics|releases)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/HANDOFF\.md$/
 // eslint-disable-next-line no-control-regex
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
@@ -150,7 +153,8 @@ function change(active, got, now) {
     if (held === null) return { next, said: `sessions: there is no ${got.role}` }
     if (got.role === 'lead') toFormer(held)
     next[got.role] = null
-    return { next, said: `sessions: the ${got.role} ${short(held.id)} is released` }
+    const after = got.role === 'worker' ? `\n${AFTER_WORKER}` : ''
+    return { next, said: `sessions: the ${got.role} ${short(held.id)} is released${after}` }
   }
   const other = got.role === 'lead' ? 'worker' : 'lead'
   if (next[other]?.id === id) stop(1, `sessions: ${short(id)} already holds the ${other}`)

@@ -1,27 +1,25 @@
 #!/usr/bin/env node
-// plan-page.mjs: builds the plan page, one HTML file the owner reads to approve an epic's plan: the brief, the batch
-// plan, then each story (goal, screens and flow, done when, files, model, risk, break-it list).
+// plan-page.mjs: builds the plan page, one HTML file the owner reads to approve an epic's plan: the brief, the
+// mockups, the batch plan, then each story (goal, screens and flow, done when, files, model, risk, break-it list).
 //
-// Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins only, starts no other program, makes no request and costs no tokens.
-//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins and
+// its sibling modules only, starts no other program, makes no request and costs no tokens.
 //   node .saen/plan-page.mjs <epic folder> [--out <file>]
-//
-// THE INPUTS, in the epic folder: BRIEF.md, BATCHES.md and stories/STORY-<epic>.<n>-<name>.md (1 to 200 of them), each
-// at most 256 KiB, a link refused, never followed. README.md and _evidence/mockups/ files are linked (not read).
+// THE INPUTS, in the epic folder: BRIEF.md (none for a bug-fix epic: one batch, only fix stories), BATCHES.md and
+// stories/STORY-<epic>.<n>-<name>.md (1 to 200), each at most 256 KiB, a link refused, never followed. README.md is
+// linked. _evidence/mockups/ files are shown by plan-page-mockups.mjs (the story's "Screens and flow" links them).
 // THE PAGE is light only, with no script, font or file from the network, at most 4 MiB. Markdown is rendered from a
 // fixed subset (headings, paragraphs, lists, tables, code spans, fenced code, bold, links); every other character is
 // escaped, so raw HTML, italics and rules show as written. A link is kept only when it is https: or a relative path
 // inside the epic folder; any other shows as written. Control and direction characters show as escapes. The footer
 // lists each input with the first 12 hex digits of its SHA-256, then the build time on a line of its own: two runs
-// on the same inputs differ in that line only.
-// THE OUTPUT is <epic folder>/_evidence/plan.html, or the --out file: a new path ending in .html in a folder that
-// exists, or a page this script wrote before. A link (as the file, the folder above it or _evidence), a folder and
-// any other file are refused. It is written to a temporary file and renamed.
-//
+// on the same inputs differ in that line only. THE OUTPUT is <epic folder>/_evidence/plan.html, or the --out file: a
+// new path ending in .html in a folder that exists, or a page this script wrote before. A link (as the file, the
+// folder above it or _evidence), a folder and any other file are refused. It is written to a temporary file, renamed.
 // Exit codes: 0 written (`plan-page: wrote <path> (<n> stories)`); 1 refused, one line naming the cause, nothing
 // written; 2 bad arguments (the usage line is printed) or not started from its file; 3 not Linux or macOS.
-// Importing this file runs nothing. It exports SYSTEM and main; a test passes its own system to main.
+// Importing this file runs nothing. It exports SYSTEM and main; a test passes its own system to main. The sibling
+// modules load when main runs, so a start through stdin is refused.
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -355,28 +353,27 @@ function storySection(s, ctx) {
 }
 
 /** The page's HTML and the number of stories. Reads the inputs; writes nothing. */
-function buildPage(epic, pageDir, now) {
-  const brief = input(epic, 'BRIEF.md') ?? refuse('BRIEF.md is missing')
-  const batches = input(epic, 'BATCHES.md') ?? refuse('BATCHES.md is missing')
+function buildPage(epic, pageDir, now, lib) {
+  const brief = input(epic, 'BRIEF.md')
+  const batches = input(epic, 'BATCHES.md') ?? refuse(brief === null ? 'BRIEF.md is missing' : 'BATCHES.md is missing')
   const names = kind(join(epic, 'stories')) === 'folder' ? readdirSync(join(epic, 'stories')).filter((n) => STORY_FILE.test(n)).sort() : []
-  if (names.length === 0) refuse('no story file in stories/ (STORY-<epic>.<n>-<name>.md)')
+  if (names.length === 0) refuse(brief === null ? 'BRIEF.md is missing' : 'no story file in stories/ (STORY-<epic>.<n>-<name>.md)')
   if (names.length > MAX_STORIES) refuse(`${names.length} story files; the most is ${MAX_STORIES}`)
   const stories = names.map((n) => readStory(epic, n)).sort(byOrder)
+  if (brief === null && !lib.isBugLane({ read: (p) => (p.endsWith('/BATCHES.md') ? batches.text : null) }, '', stories.map((s) => ({ text: s.file.text })))) refuse('BRIEF.md is missing')
   const at = { epic, base: epic, pageDir }
   const a = (path, text = path) => `<a href="${esc(hrefTo(join(epic, path), pageDir))}">${esc(visible(text))}</a>`
 
-  const { title: heading, rest: briefBody } = takeTitle(brief.text)
+  const { title: heading, rest: briefBody } = takeTitle(brief?.text ?? '')
   const title = heading ?? visible(basename(epic))
   const secs = sections(takeTitle(batches.text).rest)
   const isBatch = (s) => s.title !== null && /^batch\b/i.test(s.title)
   const shown = (s) => `<h3>${inline(s.title, at)}</h3>\n${blocks(s.body, 1, at)}`
-  const intro = blocks(secs[0].body, 1, at)
-  const rest = `${intro}\n${secs.filter((s) => s.title !== null && !isBatch(s)).map(shown).join('\n')}`
+  const rest = `${blocks(secs[0].body, 1, at)}\n${secs.filter((s) => s.title !== null && !isBatch(s)).map(shown).join('\n')}`
   const plan = secs.some(isBatch) ? `${secs.filter(isBatch).map(shown).join('\n')}\n<details>\n<summary>The rest of the batches file (rulings, contracts, limits)</summary>\n${rest}\n</details>` : rest
   const table = stories.map((s) => `<tr><td><a href="#${s.anchor}">${s.id}</a></td><td>${inline(s.title, at)}</td><td>${esc(s.batch)}</td><td>${pill(s.meta.model ?? '', 40)}</td></tr>`).join('\n')
   const mockups = kind(join(epic, '_evidence', 'mockups')) === 'folder' ? readdirSync(join(epic, '_evidence', 'mockups')).sort().slice(0, MAX_STORIES) : []
   const linked = [...(kind(join(epic, 'README.md')) === 'file' ? [a('README.md')] : []), ...mockups.filter((n) => !n.startsWith('.') && kind(join(epic, '_evidence', 'mockups', n)) === 'file').map((n) => a(`_evidence/mockups/${n}`, n))]
-  const count = `${stories.length} ${stories.length === 1 ? 'story' : 'stories'}`
   const html = `<!DOCTYPE html>
 <!-- ${NAME}: written by the process kit -->
 <html lang="en"><head><meta charset="utf-8">
@@ -385,12 +382,13 @@ function buildPage(epic, pageDir, now) {
 <title>${esc(title.replace(/[\`*]/g, ''))} (plan)</title>
 <style>
 ${CSS}
+${lib.MOCKUP_CSS}
 </style></head><body><main>
-<p class="mut">Plan for approval &middot; ${count}</p>
+<p class="mut">Plan for approval &middot; ${stories.length} ${stories.length === 1 ? 'story' : 'stories'}</p>
 <h1>${inline(title, at)}</h1>
 <h2>Brief</h2>
-${blocks(briefBody, 1, at)}
-<h2>Batch plan</h2>
+${brief === null ? '<p>This epic is a bug fix, so it needs no brief.</p>' : blocks(briefBody, 1, at)}
+\u0000MOCKUPS\u0000<h2>Batch plan</h2>
 <h3>Stories and models</h3>
 <div class="scroll"><table><thead><tr><th>#</th><th>Story</th><th>Batch</th><th>Model</th></tr></thead><tbody>
 ${table}
@@ -401,14 +399,15 @@ ${stories.map((s) => storySection(s, { ...at, base: join(epic, 'stories') })).jo
 <footer>
 <h2>Inputs</h2>
 <table><thead><tr><th>File</th><th>SHA-256 (first 12)</th></tr></thead><tbody>
-${[brief, batches, ...stories.map((s) => s.file)].map((f) => `<tr><td>${a(f.path)}</td><td><code>${f.hash}</code></td></tr>`).join('\n')}
+${[brief, batches, ...stories.map((s) => s.file)].filter(Boolean).map((f) => `<tr><td>${a(f.path)}</td><td><code>${f.hash}</code></td></tr>`).join('\n')}
 </tbody></table>
 ${linked.length === 0 ? '' : `<p>Linked: ${linked.join(' &middot; ')}</p>`}
 <p class="mut">Built ${now().toISOString().replace(/\.\d+Z$/, 'Z')}</p>
 </footer>
 </main></body></html>
 `
-  return { html, count: stories.length }
+  const section = lib.mockupsSection({ epic, pageDir, stories: stories.map((s) => ({ id: s.id, anchor: s.anchor, text: s.file.text, title: s.title })), title: (s) => inline(s.title, at), esc, visible, hrefTo, kind, room: MAX_PAGE - Buffer.byteLength(html) })
+  return { html: html.replace('\u0000MOCKUPS\u0000', () => (section === '' ? '' : `${section}\n`)), count: stories.length }
 }
 
 /** Refuses an output file that is a link, sits in a link or is a file this script did not write. Writes nothing. */
@@ -464,7 +463,7 @@ export async function main(args, system = SYSTEM) {
     const target = asked.out === null ? join(epic, '_evidence', 'plan.html') : resolve(system.cwd(), asked.out)
     if (extname(target) !== '.html') refuse(`${visible(asked.out)} must end in .html`)
     checkTarget(target, asked.out === null)
-    const { html, count } = buildPage(epic, dirname(target), system.now)
+    const { html, count } = buildPage(epic, dirname(target), system.now, { ...(await import('./approvals-records.mjs')), ...(await import('./plan-page-mockups.mjs')) })
     if (Buffer.byteLength(html) > MAX_PAGE) refuse(`the page would be ${Buffer.byteLength(html)} bytes; the most is 4 MiB`)
     writePage(target, html)
     system.out(`${NAME}: wrote ${visible(asked.out ?? join(asked.folder, '_evidence', 'plan.html'))} (${count} stories)\n`)

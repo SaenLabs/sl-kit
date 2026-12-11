@@ -86,7 +86,15 @@
         ".saen/sessions.mjs",
         ".saen/stage.mjs",
         ".saen/approvals-sessions.mjs",
-        "docs/workflow/sessions.md"
+        "docs/workflow/sessions.md",
+        ".saen/broker-ports.mjs",
+        ".saen/check-chain.mjs",
+        ".saen/fail-before.mjs",
+        ".saen/hooks.mjs",
+        ".saen/mockup-links.mjs",
+        ".saen/plan-page-mockups.mjs",
+        ".saen/rerun-records.mjs",
+        ".saen/usage-lines.mjs"
       ]
     },
     "checkpoint": {

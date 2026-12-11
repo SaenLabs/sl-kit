@@ -59,6 +59,7 @@
 //                            (opt-in.mjs matchesPath; checks.testFiles)
 //   covers(record, tip, allowPaths, repo, system)  true when the record's commit is `tip`, or an ancestor of it and
 //                            every path changed since is under one of `allowPaths` (folders); false when git cannot say
+//   storeName, chained, appendChained, headState  the store's parts, for rerun-records.mjs's store of its own
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
@@ -143,14 +144,16 @@ export function isRecord(value) {
 }
 
 // ── the store ────────────────────────────────────────────────────────────────
-/** The store's name in the state folder, for the working folder's repo; throws outside a repo. */
-function storeName(system) {
+/** The store's name in the state folder, for the working folder's repo (`suffix`: rerun-records.mjs's own store);
+ * throws outside a repo. */
+export function storeName(system, suffix = '.jsonl') {
   const id = attempt(() => system.repo(system.cwd()).repo)
   if (typeof id !== 'string' || id === '') throw new Error('the working folder is not in a git repo')
-  return `${FOLDER_NAME}/${id}.jsonl`
+  return `${FOLDER_NAME}/${id}${suffix}`
 }
-/** The store's lines, `.1` then the file, its chain checked: [{ record, line }]. Throws for a broken chain. */
-function chained(state, name) {
+/** The store's lines, `.1` then the file, its chain checked: [{ record, line }]. Throws for a broken chain. `valid`:
+ * the shape of a record (rerun-records.mjs passes its own). */
+export function chained(state, name, valid = isRecord) {
   const out = []
   let prev = null // null: `.1`'s first line may name a line that is gone
   for (const [n, one] of [`${name}.1`, name].entries()) {
@@ -162,7 +165,7 @@ function chained(state, name) {
       if (line === '' && at === lines.length - 1) continue
       const value = Buffer.byteLength(line) > MAX_LINE ? null : attempt(() => JSON.parse(line))
       const { prev: named, ...record } = value !== null && typeof value === 'object' ? value : {}
-      if (!isText(named, HEX64) || (prev !== null && named !== prev) || !isRecord(record)) {
+      if (!isText(named, HEX64) || (prev !== null && named !== prev) || !valid(record)) {
         throw new Error(`the check records' chain is broken at ${one.split('/').at(-1)} line ${at + 1}`)
       }
       prev = sha256(line)
@@ -189,12 +192,19 @@ function lock(state, name, system) {
  * broken chain). */
 export function append(record, system = SYSTEM) {
   if (!isRecord(record)) throw new Error('the record is not of the record shape')
+  if (Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`) > MAX_LINE) {
+    throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
+  }
+  appendChained(record, system, storeName(system), isRecord)
+}
+/** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain; throws why it cannot. */
+export function appendChained(record, system, name, valid) {
   const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
-  if (probe > MAX_LINE) throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
-  const [state, name] = [openState(system), storeName(system)]
+  if (probe > MAX_LINE) throw new Error('the record is over 1 MiB')
+  const state = openState(system)
   const release = lock(state, name, system)
   try {
-    const last = chained(state, name).at(-1)
+    const last = chained(state, name, valid).at(-1)
     const path = join(state.path, name)
     const stat = lstatSync(path, { throwIfNoEntry: false })
     // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
@@ -263,7 +273,7 @@ function epicOf(story, top) {
   return found.length === 1 ? found[0].name : null
 }
 /** HEAD and whether the work tree is clean, or null when git cannot say. */
-function headState(top, system) {
+export function headState(top, system) {
   const head = system.git(top, ['rev-parse', '--verify', 'HEAD^{commit}'])
   const status = system.git(top, ['status', '--porcelain', '--untracked-files=normal'])
   const commit = head.stdout.trim()
