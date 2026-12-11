@@ -2309,18 +2309,11 @@ describe('story 110.4 DW-1 to DW-3: start runs when checks.pr is on for the defa
     expect(existsSync(lab.state), 'nothing is written').toBe(false)
   }
 
-  it('[fixture] DW-1: agentLimits off and checks.pr on for the default branch: start starts the runner', async () => {
+  it('[real] DW-1: on a story branch too, the default branch\'s checks.pr decides: the run starts and passes', async () => {
     const lab = new Lab({ ...OFF, checks: { pr: true } })
-    const run = await inProcess(lab, ['start'])
-    expect(run.status, run.stderr).toBe(0)
-    expect(run.runners).toHaveLength(1)
-    // on a story branch too: the default branch's checks.pr decides
-    const other = new Lab({ ...OFF, checks: { pr: true } })
-    git(other.repo, 'checkout', '-q', '-b', 'story/1.1')
-    const onBranch = await inProcess(other, ['start'])
-    expect(onBranch.status, onBranch.stderr).toBe(0)
-    expect(onBranch.runners).toHaveLength(1)
-  })
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1')
+    expect(word(startAndWait(lab).waited)).toBe('passed')
+  }, 60_000)
 
   it('[real] DW-1: agentLimits off and checks.pr on: the run passes and writes its full-run record', async () => {
     const lab = new Lab({ ...OFF, checks: { pr: true } })
@@ -2329,11 +2322,12 @@ describe('story 110.4 DW-1 to DW-3: start runs when checks.pr is on for the defa
     expect(fullRunRecords(lab)).toMatchObject([{ kind: 'full-run', epic: '12-twelve', what: 'pass', exit: 0, signal: null }])
   }, 60_000)
 
-  it('[fixture] DW-2: agentLimits on and checks.pr off starts as today; both off is refused naming both', async () => {
+  it('[real] DW-2: agentLimits on and checks.pr off starts and passes as today', async () => {
     const on = new Lab({ checks: { pr: false } })
-    const started = await inProcess(on, ['start'])
-    expect(started.status, started.stderr).toBe(0)
-    expect(started.runners).toHaveLength(1)
+    expect(word(startAndWait(on).waited)).toBe('passed')
+  }, 60_000)
+
+  it('[fixture] DW-2: both off is refused, exit 3, with a line naming both settings', async () => {
     const off = new Lab({ ...OFF, checks: { pr: false } })
     refusedNothingWritten(await inProcess(off, ['start']), off, BOTH_OFF)
     const none = new Lab(OFF) // no checks settings at all

@@ -873,6 +873,7 @@ describe('story 110.4, DW-6: a story file moved or deleted by the story\'s branc
     const one = lab()
     const text = readFileSync(one.story, 'utf8')
     one.change({ 'src/a.mjs': 'a2\n', [MINE]: null })
+    mkdirSync(dirname(one.story), { recursive: true })
     writeFileSync(one.story, text) // the file is back on disk, uncommitted: the branch still deleted it
     const r = one.run()
     expect(r.status).toBe(1)
