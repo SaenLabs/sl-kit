@@ -1,6 +1,7 @@
 /**
  * process-kit-ask-guard.test.mjs: story 109.4, the ask guard (`kit/guard/.saen/ask-guard.mjs`, a PreToolUse hook on
- * `AskUserQuestion`) over 109.1's `session-roles.mjs`.
+ * `AskUserQuestion`) over 109.1's `session-roles.mjs`; story 110.14, a question the owner answered in the session is
+ * not asked again (over `approvals-transcript.mjs`).
  *
  * The cases run the script itself, with hook JSON on stdin, in throwaway git repos that hold the guard and the core
  * files it loads, with a throwaway home folder. No session is started.
@@ -8,14 +9,17 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import {
-  copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync,
+  readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { askLine, main, NO_ROLE } from '../../kit/guard/.saen/ask-guard.mjs'
 
 const KIT = join(__dirname, '..', '..', 'kit')
 const SOURCE = join(KIT, 'guard', '.saen', 'ask-guard.mjs')
+const TRANSCRIPT = join(KIT, 'core', '.saen', 'approvals-transcript.mjs')
 const LEAD = '11111111-2222-4333-8444-555555555555'
 const WORKER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const FORMER = '99999999-8888-4777-8666-555555555555'
@@ -57,11 +61,14 @@ const ALL = [ROLES.lead, ROLES.former, ROLES.worker]
 const ACTIVE = 'docs/epics/SESSION-ACTIVE.md'
 
 /** A repo on main with the guard and sessions.mode committed; `active` the role lines (null: no file). */
-function lab({ mode = 'pair', settings = JSON.stringify({ sessions: { mode } }), active = ALL, roles = true } = {}) {
+function lab({
+  mode = 'pair', settings = JSON.stringify({ sessions: { mode } }), active = ALL, roles = true, transcript = true,
+} = {}) {
   const dir = join(temp(), 'repo')
   mkdirSync(join(dir, '.saen'), { recursive: true })
   copyFileSync(SOURCE, join(dir, '.saen', 'ask-guard.mjs'))
   copyFileSync(join(KIT, 'core', '.saen', 'opt-in.mjs'), join(dir, '.saen', 'opt-in.mjs'))
+  if (transcript) copyFileSync(TRANSCRIPT, join(dir, '.saen', 'approvals-transcript.mjs'))
   if (roles) copyFileSync(join(KIT, 'core', '.saen', 'session-roles.mjs'), join(dir, '.saen', 'session-roles.mjs'))
   put(dir, '.saen/process.json', settings)
   git(dir, 'init', '-q', '-b', 'main')
@@ -225,4 +232,274 @@ describe('109.4 DW-6 the file', () => {
     expect(lines.length).toBeLessThanOrEqual(500)
     expect(lines.filter((line) => line.length > 120)).toEqual([])
   })
+})
+
+// ── story 110.14: a question is asked once ──
+
+const QUESTION = 'Which plan do we take?'
+const ANSWER = 'the answer text of the owner'
+const ASKED = (k, time = '2026-12-10T06:01:00Z') => `ask-guard: question ${k} was answered earlier in this session ` +
+  `(${time}); use that answer, or ask what is still open in other words\n`
+const asks = (id, questions, extra = {}) => ({
+  type: 'assistant', timestamp: '2026-12-10T06:00:00.000Z', ...extra,
+  message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'AskUserQuestion',
+    input: { questions: questions.map((question) => ({ question, header: 'Q', options: [] })) } }] },
+})
+const answers = (id, given, extra = {}) => ({
+  type: 'user', timestamp: '2026-12-10T06:01:00.000Z', ...extra,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] },
+  ...(given === null ? {} : { toolUseResult: { answers: given } }),
+})
+const typed = (text, origin = { kind: 'human' }) => ({
+  type: 'user', timestamp: '2026-12-10T06:02:00.000Z', origin, message: { role: 'user', content: text },
+})
+/** A session log `<folder>/<id>.jsonl` with these lines. */
+function sessionLog(lines, id = LEAD, folder = temp()) {
+  const path = join(folder, `${id}.jsonl`)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, lines.map((line) => `${typeof line === 'string' ? line : JSON.stringify(line)}\n`).join(''))
+  return path
+}
+const answered = (q = QUESTION, extra = {}) => [asks('toolu_1', [q]), answers('toolu_1', { [q]: ANSWER }, extra)]
+const STATE = { SAEN_STATE_DIR: temp() }
+const ask = (dir, path, questions = [QUESTION], id = LEAD) => hook(dir, askPayload(path, questions, id), STATE)
+const single = lab({ mode: 'single' })
+
+/** main() in this process, over the kit's own approvals-transcript.mjs; `given` overrides the system. */
+async function inProcess(dir, input, given = {}) {
+  const said = []
+  const code = await main([], {
+    stdin: async () => Buffer.from(typeof input === 'string' ? input : JSON.stringify(input)),
+    err: (text) => said.push(text),
+    repo: () => dir,
+    roles: () => import(pathToFileURL(join(dir, '.saen', 'session-roles.mjs')).href),
+    transcript: () => import(pathToFileURL(TRANSCRIPT).href),
+    cacheDir: async () => null,
+    ...given,
+  })
+  return [code, said.join('')]
+}
+const askPayload = (path, questions = [QUESTION], id = LEAD) =>
+  payload(id, { transcript_path: path, tool_input: { questions: questions.map((question) => ({ question })) } })
+
+describe('110.14 DW-1 an answered question is refused', () => {
+  it('the same question again: exit 2 and the line, which never holds the question or the answer', () => {
+    const path = sessionLog(answered())
+    const [code, out, err] = ask(single, path)
+    expect([code, out, err]).toEqual([2, '', ASKED(1)])
+    expect(err).not.toContain(QUESTION)
+    expect(err).not.toContain(ANSWER)
+  })
+  it('a question that was answered with typed text ("Other") counts as answered (break-it)', () => {
+    const path = sessionLog([asks('toolu_1', [QUESTION]), answers('toolu_1', { [QUESTION]: 'something I typed' })])
+    expect(ask(single, path)).toEqual([2, '', ASKED(1)])
+  })
+  it('a question not asked before passes', () => {
+    expect(ask(single, sessionLog(answered()), ['Which screen comes first?'])).toEqual(PASS)
+  })
+})
+
+describe('110.14 DW-2 the match is on normalised text', () => {
+  const quoted = 'Is “plan A” the one?'
+  it('case, curly quotes and white space are the same question', () => {
+    const path = sessionLog(answered(quoted))
+    expect(ask(single, path, ['  is "PLAN a"\tthe   ONE?  '])).toEqual([2, '', ASKED(1)])
+  })
+  it('another word is another question', () => {
+    const path = sessionLog(answered(quoted))
+    expect(ask(single, path, ['Is "plan B" the one?'])).toEqual(PASS)
+    expect(ask(single, path, ['Change the answer to "plan A" the one?'])).toEqual(PASS)
+  })
+  it('with several questions in one call, the first answered one is named by its number', () => {
+    const path = sessionLog([
+      asks('toolu_1', ['First?', 'Second?']), answers('toolu_1', { 'First?': 'a', 'Second?': 'b' }),
+    ])
+    expect(ask(single, path, ['Something new?', 'second?', 'First?'])).toEqual([2, '', ASKED(2)])
+  })
+})
+
+describe('110.14 DW-3 what is no answer', () => {
+  it('a question asked and dismissed (no toolUseResult.answers) passes', () => {
+    const path = sessionLog([asks('toolu_1', [QUESTION]), answers('toolu_1', null)])
+    expect(ask(single, path)).toEqual(PASS)
+  })
+  it('an answer in another session\'s log passes', () => {
+    const folder = temp()
+    sessionLog(answered(), OTHER, folder)
+    const mine = sessionLog([typed('go on')], LEAD, folder)
+    expect(ask(single, mine)).toEqual(PASS)
+  })
+  it('a peer\'s line, a subagent\'s line and the owner\'s typed text are no answer', () => {
+    const by = (extra) => answers('toolu_1', { [QUESTION]: ANSWER }, extra)
+    for (const extra of [{ origin: { kind: 'peer' } }, { isSidechain: true }, { agentId: 'a1' }]) {
+      expect(ask(single, sessionLog([asks('toolu_1', [QUESTION]), by(extra)]))).toEqual(PASS)
+    }
+    expect(ask(single, sessionLog([asks('toolu_1', [QUESTION], { isSidechain: true }), by()]))).toEqual(PASS)
+    expect(ask(single, sessionLog([typed(QUESTION), typed(QUESTION, { kind: 'peer' })]))).toEqual(PASS)
+  })
+})
+
+describe('110.14 DW-4 single and pair mode', () => {
+  it('holds in single mode and, after the pair rules, for the lead in pair mode', () => {
+    expect(ask(single, sessionLog(answered()))).toEqual([2, '', ASKED(1)])
+    expect(ask(pair, sessionLog(answered()))).toEqual([2, '', ASKED(1)])
+  })
+  it('in pair mode the worker is still refused with today\'s line first', () => {
+    expect(ask(pair, sessionLog(answered(), WORKER), [QUESTION], WORKER)).toEqual(REFUSED)
+    expect(ask(pair, sessionLog(answered(), OTHER), [QUESTION], OTHER)).toEqual(REFUSED_NO_ROLE)
+  })
+  it('a subagent\'s call reads the main session\'s log', () => {
+    const folder = temp()
+    sessionLog(answered(), LEAD, folder)
+    const sub = join(folder, LEAD, 'subagents', 'agent-a1.jsonl')
+    mkdirSync(dirname(sub), { recursive: true })
+    writeFileSync(sub, `${JSON.stringify(typed('nothing here'))}\n`)
+    expect(ask(single, sub)).toEqual([2, '', ASKED(1)])
+    expect(ask(pair, sub)).toEqual([2, '', ASKED(1)])
+  })
+})
+
+describe('110.14 DW-5 any doubt passes', () => {
+  it('no transcript_path, a missing log, a link, or a file that is not a log', () => {
+    const real = sessionLog(answered())
+    expect(hook(single, payload(LEAD, { transcript_path: undefined }), STATE)).toEqual(PASS)
+    expect(ask(single, join(temp(), `${LEAD}.jsonl`))).toEqual(PASS)
+    const folder = temp()
+    symlinkSync(real, join(folder, `${LEAD}.jsonl`))
+    expect(ask(single, join(folder, `${LEAD}.jsonl`))).toEqual(PASS)
+    const junk = join(temp(), `${LEAD}.jsonl`)
+    writeFileSync(junk, `not a log\n${QUESTION}\n{"type":"user"\n`)
+    expect(ask(single, junk)).toEqual(PASS)
+    const folderLog = join(temp(), `${LEAD}.jsonl`)
+    mkdirSync(folderLog)
+    expect(ask(single, folderLog)).toEqual(PASS)
+  })
+  it('another user\'s log', async () => {
+    const path = sessionLog(answered())
+    expect(await inProcess(single, askPayload(path))).toEqual([2, ASKED(1)])
+    expect(await inProcess(single, askPayload(path), { uid: () => process.getuid() + 1 })).toEqual([0, ''])
+  })
+  it('a read cut short: more of the log unread than the 64 MiB a call reads', async () => {
+    const path = sessionLog(answered())
+    const size = lstatSync(path).size
+    expect(await inProcess(single, askPayload(path), { maxRead: size })).toEqual([2, ASKED(1)])
+    expect(await inProcess(single, askPayload(path), { maxRead: size - 1 })).toEqual([0, ''])
+    const { SYSTEM } = await import('../../kit/guard/.saen/ask-guard.mjs')
+    expect(SYSTEM.maxRead).toBe(64 * 1024 * 1024)
+  })
+  it('approvals-transcript.mjs missing or throwing', async () => {
+    const path = sessionLog(answered())
+    expect(ask(lab({ mode: 'single', transcript: false }), path)).toEqual(PASS)
+    const thrown = async () => { throw new Error('x') }
+    expect(await inProcess(single, askPayload(path), { transcript: thrown })).toEqual([0, ''])
+    const broken = async () => ({
+      ...(await import(pathToFileURL(TRANSCRIPT).href)), ownerMessages: () => { throw new Error('x') },
+    })
+    expect(await inProcess(single, askPayload(path), { transcript: broken })).toEqual([0, ''])
+    const broke = lab({ mode: 'single', transcript: false })
+    writeFileSync(join(broke, '.saen', 'approvals-transcript.mjs'), "throw new Error('broken')\n")
+    expect(ask(broke, path)).toEqual(PASS)
+  })
+  it('no questions, or questions that are not a list of texts', () => {
+    const path = sessionLog(answered())
+    for (const tool_input of [{}, { questions: [] }, { questions: QUESTION }, { questions: [{ question: 7 }, null] }]) {
+      expect(hook(single, payload(LEAD, { transcript_path: path, tool_input }), STATE)).toEqual(PASS)
+    }
+  })
+})
+
+/** Every file under `dir` that holds `text`. */
+function holding(dir, text) {
+  const found = []
+  const walk = (at) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile() && readFileSync(path).includes(text)) found.push(path)
+    }
+  }
+  walk(dir)
+  return found
+}
+
+describe('110.14 DW-6 the cache approvals.mjs keeps', () => {
+  const PAD = (n) => JSON.stringify({ type: 'user', timestamp: '2026-12-10T06:00:00.000Z', pad: 'x'.repeat(n) })
+  it('lives in <git common folder>/saen-approvals; a second call reads only the bytes added since', () => {
+    const dir = lab({ mode: 'single' })
+    const middle = PAD(6000)
+    const path = sessionLog([PAD(5000), asks('toolu_1', [QUESTION]), middle, PAD(5000)])
+    expect(ask(dir, path)).toEqual(PASS)
+    const cache = join(dir, '.git', 'saen-approvals', `${LEAD}.json`)
+    const read = () => JSON.parse(readFileSync(cache, 'utf8'))
+    expect(read().size).toBe(lstatSync(path).size)
+    // a forged answer written over the middle line, in place, the same length: before the size read, so not read again
+    const forged = JSON.stringify(answers('toolu_1', { [QUESTION]: ANSWER }))
+    const line = `${forged.slice(0, -1)},"pad":"${'y'.repeat(middle.length - forged.length - 9)}"}`
+    expect(line.length).toBe(middle.length)
+    const at = readFileSync(path, 'utf8').indexOf(middle)
+    const fd = openSync(path, 'r+')
+    writeSync(fd, line, at)
+    closeSync(fd)
+    expect(ask(dir, path)).toEqual(PASS)
+    expect(read().size).toBe(lstatSync(path).size)
+    // the bytes added since are read
+    const later = answers('toolu_1', { [QUESTION]: ANSWER }, { timestamp: '2026-12-10T07:00:00.000Z' })
+    appendFileSync(path, `${JSON.stringify(later)}\n`)
+    expect(ask(dir, path)).toEqual([2, '', ASKED(1, '2026-12-10T07:00:00Z')])
+    expect(read().size).toBe(lstatSync(path).size)
+    // with no cache the whole log is read again, the forged line too: the cache is what kept the first read
+    rmSync(cache)
+    expect(ask(dir, path)).toEqual([2, '', ASKED(1, '2026-12-10T07:00:00Z')])
+  })
+  it('a call in a linked worktree uses the same cache folder', () => {
+    const dir = lab({ mode: 'single' })
+    const tree = join(dirname(dir), 'tree')
+    git(dir, 'worktree', 'add', '-q', '-b', 'feature/epic-07-seven', tree)
+    copyFileSync(TRANSCRIPT, join(tree, '.saen', 'approvals-transcript.mjs'))
+    const path = sessionLog(answered())
+    expect(ask(tree, path)).toEqual([2, '', ASKED(1)])
+    expect(existsSync(join(dir, '.git', 'saen-approvals', `${LEAD}.json`))).toBe(true)
+  })
+  it('no question or answer text is written anywhere', () => {
+    const dir = lab({ mode: 'single' })
+    const folder = temp()
+    const path = sessionLog(answered(), LEAD, folder)
+    expect(ask(dir, path)).toEqual([2, '', ASKED(1)])
+    expect(ask(dir, path, ['Something new?'])).toEqual(PASS)
+    for (const where of [dirname(dir), STATE.SAEN_STATE_DIR]) {
+      expect(holding(where, QUESTION)).toEqual([])
+      expect(holding(where, ANSWER)).toEqual([])
+      expect(holding(where, 'Something new?')).toEqual([])
+    }
+    expect(holding(folder, ANSWER)).toEqual([path]) // the log itself, and nothing beside it
+  })
+})
+
+describe('110.14 DW-7 a log of 64 MiB (recorded timing, not pinned)', () => {
+  it('ends within the 10 s timeout with no cache, and is quick with it', () => {
+    const dir = lab({ mode: 'single' })
+    const path = join(temp(), `${LEAD}.jsonl`)
+    const filler = `${JSON.stringify({ type: 'assistant', timestamp: '2026-12-10T06:00:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'z'.repeat(1900) }] } })}\n`
+    const tail = answered().map((line) => `${JSON.stringify(line)}\n`).join('')
+    const count = Math.floor((64 * 1024 * 1024 - tail.length) / filler.length)
+    const fd = openSync(path, 'w')
+    const block = filler.repeat(1024)
+    for (let i = 0; i < Math.floor(count / 1024); i += 1) writeSync(fd, block)
+    writeSync(fd, filler.repeat(count % 1024))
+    writeSync(fd, tail)
+    closeSync(fd)
+    expect(lstatSync(path).size).toBeLessThanOrEqual(64 * 1024 * 1024)
+    const timed = () => {
+      const started = performance.now()
+      const result = ask(dir, path)
+      return [result, Math.round(performance.now() - started)]
+    }
+    const [cold, coldMs] = timed()
+    const [warm, warmMs] = timed()
+    const size = lstatSync(path).size
+    console.log(`ask-guard 110.14 DW-7: a log of ${size} bytes, no cache ${coldMs} ms, cached ${warmMs} ms`)
+    expect(cold).toEqual([2, '', ASKED(1)])
+    expect(warm).toEqual([2, '', ASKED(1)])
+  }, 60_000)
 })

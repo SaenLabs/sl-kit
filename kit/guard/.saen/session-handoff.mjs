@@ -1,5 +1,6 @@
 // session-handoff.mjs: the session guard's handoff slot (kit 1.8.2): which paths may name the handoff, the
-// session's own worktree and branch, and the line when the handoff names other work.
+// session's own worktree and branch, the line when the handoff names other work, and (kit 1.8.4) which handoff is
+// the session's own.
 //
 // Part of the process kit (guard layer): identical in every repo, not edited in a repo. session-guard.mjs loads it
 // (await import) only when it is a plain file beside it; a repo without it, or one that fails to load, gets the
@@ -31,14 +32,35 @@
 //   markOnce(ping, line)    true the first time a session holds a Stop for this line: <ping mark>.handoff (beside
 //                           the guard's .ping mark of the session) is made to hold the line; false when it holds it
 //                           already, when ping is null or when the mark cannot be written (then no hold)
+//   chosen(root, payload, named)  THE SESSION'S HANDOFF (kit 1.8.4), for every use of the guard (the Stop hold, the
+//                           reminder, the feed after a clear or a compaction, status); pair mode's pairHandoff comes
+//                           first, in the guard. `named`: the pointer's `Handoff:` path, which the guard has checked
+//                           already; with it, null (the guard takes it), or for an epic that is finished:
+//     session-guard: the handoff <path> is of a finished epic; point docs/epics/SESSION-ACTIVE.md at this work's
+//     handoff
+//                           as { problem, gone: <the line> }: no hold. Without it: the epic the session's branch names
+//                           (feature/epic-<n>-..., epic-<n>/..., story/<n>.<m>), else the one the deepest part of its
+//                           worktree's path that names a number names (`<n>.<m>`, or `<n>-...`); a name counts when
+//                           exactly one folder docs/epics/<n>-* fits (08-a fits 8). Its HANDOFF.md as { rel, path,
+//                           mtimeMs }, or { problem } when it is missing or not a plain file. Never the newest handoff
+//                           of any epic. No epic, or a finished one: { problem, gone: <one line>, none: true }, which
+//                           holds nothing and is said only on a Stop:
+//     session-guard: no epic for this session, so no handoff is checked
+//     session-guard: the epic docs/epics/<folder>/ of this session is finished, so no handoff is checked
+//   finished(root, folder)  true when docs/epics/<folder>/README.md or STATUS.md (plain files, their first 64 KiB) has
+//                           a first `**Status**:` line whose value starts with Done, Merged, Released, Complete or
+//                           Closed, in any case
 //   staleOnce(ping, key)    R17 (kit 1.8.2): the stale-handoff hold, once per session per handoff state. key is the
 //                           handoff's path and file time; the mark is <ping mark>.stale. true: the mark did not hold
 //                           key and now does (hold); false: it holds key already (no hold); null: no mark, or one
 //                           that is not a plain file of at most 4096 bytes, cannot be read or cannot be written (the
 //                           guard then fails open: no hold, one notice line)
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import {
+  closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { SAFE_GIT, findTop, gitEnv, matchesPath } from './opt-in.mjs'
 
 export const PATTERNS = Object.freeze(['docs/epics/*/HANDOFF.md', 'docs/releases/*/HANDOFF.md'])
@@ -46,6 +68,11 @@ const MAX_CHANGED = 2000
 const GIT_MS = 3000
 const SHOWN = 200
 const POINTER = 'docs/epics/SESSION-ACTIVE.md'
+const MAX_STATUS = 64 * 1024
+const MAX_EPICS = 1000
+const STATUS = /^[ \t>-]*\*\*Status\*\*:[ \t]*(.*)$/m
+const DONE = /^(?:done|merged|released|complete|closed)/i
+const NONE = 'session-guard: no epic for this session, so no handoff is checked'
 
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
@@ -119,9 +146,11 @@ const handoffWork = (rel) => {
   const number = /^docs\/epics\/(\d{1,6})(?!\d)/.exec(rel)?.[1]
   return number === undefined ? null : `epic ${Number(number)}`
 }
+const branchEpic = (branch) =>
+  /(?:^|\/)epic-(\d{1,6})(?!\d)/.exec(branch)?.[1] ?? /^story\/(\d{1,6})\./.exec(branch)?.[1]
 const branchWork = (branch) => {
   if (branch.startsWith('release/')) return 'release'
-  const number = /(?:^|\/)epic-(\d{1,6})(?!\d)/.exec(branch)?.[1] ?? /^story\/(\d{1,6})\./.exec(branch)?.[1]
+  const number = branchEpic(branch)
   return number === undefined ? null : `epic ${Number(number)}`
 }
 
@@ -175,4 +204,63 @@ export function staleOnce(ping, key) {
     renameSync(`${mark}.${process.pid}.tmp`, mark)
     return true
   })
+}
+
+/** The first MAX_STATUS bytes of a plain file (never a link) as text, or null. */
+function head(path) {
+  let fd
+  try {
+    if (!lstatSync(path).isFile()) return null
+    fd = openSync(path, 'r')
+    const buffer = Buffer.alloc(MAX_STATUS)
+    return buffer.subarray(0, readSync(fd, buffer, 0, MAX_STATUS, 0)).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) attempt(() => closeSync(fd))
+  }
+}
+
+/** See the top of this file. */
+export function finished(root, folder) {
+  return ['README.md', 'STATUS.md'].some((name) => {
+    const value = STATUS.exec(head(join(root, 'docs', 'epics', folder, name)) ?? '')?.[1]
+    return value !== undefined && DONE.test(value.replace(/^[\s*_`]+/, ''))
+  })
+}
+
+/** The one folder docs/epics/<n>-* for the number n, or null when none or more than one fits. */
+function epicFolder(root, n) {
+  const all = attempt(() => readdirSync(join(root, 'docs', 'epics'), { withFileTypes: true }), []).slice(0, MAX_EPICS)
+  const fits = all.filter((entry) => entry.isDirectory() && Number(/^(\d{1,6})-/.exec(entry.name)?.[1]) === Number(n))
+  return fits.length === 1 ? fits[0].name : null
+}
+
+/** The number the deepest part of a path that names one names: `<n>.<m>` or `<n>-...`. */
+const pathEpic = (path) =>
+  String(path).split(sep).reverse().map((part) => /^(\d{1,6})(?:\.\d{1,6}(?![^-])|-)/.exec(part)?.[1]).find(Boolean)
+
+/** See the top of this file. */
+export function chosen(root, payload, named) {
+  const gone = (line, none = false) => ({ problem: line.slice('session-guard: '.length), gone: line, none })
+  if (named !== undefined) {
+    const folder = /^docs\/epics\/([^/]+)\/HANDOFF\.md$/.exec(named)?.[1]
+    if (folder === undefined || !finished(root, folder)) return null
+    const line = `session-guard: the handoff ${printable(named)} is of a finished epic; `
+    return gone(`${line}point ${POINTER} at this work's handoff`)
+  }
+  const here = sessionOf(root, payload)
+  for (const n of [branchEpic(here?.branch ?? ''), pathEpic(here?.top ?? '')]) {
+    const folder = n === undefined ? null : epicFolder(root, n)
+    if (folder === null) continue
+    if (finished(root, folder)) {
+      const line = `session-guard: the epic docs/epics/${printable(folder)}/ of this session is finished`
+      return gone(`${line}, so no handoff is checked`, true)
+    }
+    const rel = `docs/epics/${folder}/HANDOFF.md`
+    const info = handoffPath(rel) && inside(root, rel) ? attempt(() => lstatSync(join(root, rel))) : null
+    if (info?.isFile() !== true) return { problem: `the handoff ${printable(rel)} is missing or not a plain file` }
+    return { rel, path: join(root, rel), mtimeMs: info.mtimeMs }
+  }
+  return gone(NONE, true)
 }

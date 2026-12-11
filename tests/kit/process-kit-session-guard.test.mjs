@@ -224,11 +224,13 @@ describe('session guard: the prompt-submit reminder (DW-5)', () => {
     expect(results.map((r) => [r.status, r.stdout])).toEqual(Array(5).fill([0, '']))
   })
 
-  it('prints one line, and never fails, when the repo has docs/epics but no handoff', async () => {
+  it('prints one line, and never fails, when the session\'s epic (110.14: its branch\'s) has no handoff', async () => {
     const t = guardRepo({ handoff: null, pointer: false })
+    g(t.repo, 'checkout', '-q', '-b', 'feature/epic-01-one')
     const results = await fivePrompts(t)
     expect(results.map((r) => r.status)).toEqual([0, 0, 0, 0, 0])
-    expect(results[4].stdout).toBe('session-guard: there is no handoff (docs/epics/<epic>/HANDOFF.md); write it with /sl-sync-it, or by hand from docs/epics/_handoff-template.md.\n')
+    expect(results[4].stdout).toBe('session-guard: the handoff docs/epics/01-one/HANDOFF.md is missing or not a ' +
+      'plain file; write it with /sl-sync-it, or by hand from docs/epics/_handoff-template.md.\n')
   })
 
   it('W17: says nothing, and prints nothing after a clear, when docs/epics holds only the kit templates', async () => {
@@ -237,9 +239,11 @@ describe('session guard: the prompt-submit reminder (DW-5)', () => {
     const results = await fivePrompts(t)
     expect(results.map((r) => [r.status, r.stdout, r.stderr])).toEqual(Array(5).fill([0, '', '']))
     expect(await start(t, 'clear')).toMatchObject({ status: 0, stdout: '', stderr: '' })
-    // an epic folder (not a template) turns the reminder on
+    // an epic folder (not a template) of this session (110.14: its branch names it) turns the reminder on
     put(t.repo, 'docs/epics/02-two/STATUS.md', '# Status\n')
-    expect((await fivePrompts(t))[4].stdout).toMatch(/^session-guard: there is no handoff/)
+    g(t.repo, 'checkout', '-q', '-b', 'feature/epic-02-two')
+    const said = (await fivePrompts(t))[4].stdout
+    expect(said).toMatch(/^session-guard: the handoff docs\/epics\/02-two\/HANDOFF.md is missing/)
   })
 
   it('says nothing in a repo with no docs/epics', async () => {
@@ -319,12 +323,13 @@ describe('session guard: the stop hold (DW-5)', () => {
     }
   })
 
-  it('finds the newest handoff when there is no pointer', async () => {
+  it('with no pointer, takes the handoff of the epic the branch names, not the newest (110.14)', async () => {
     const t = guardRepo({ handoffAge: 200, pointer: false })
     put(t.repo, 'docs/epics/02-two/HANDOFF.md', handoffText())
     age(join(t.repo, 'docs/epics/02-two/HANDOFF.md'), 45)
+    g(t.repo, 'checkout', '-q', '-b', 'feature/epic-01-one')
     put(t.repo, 'src/b.ts', 'x\n')
-    expect((await stop(t)).stderr).toContain('docs/epics/02-two/HANDOFF.md is 4')
+    expect((await stop(t)).stderr).toContain('docs/epics/01-one/HANDOFF.md is 2')
   })
 })
 
@@ -1181,5 +1186,168 @@ describe('session guard: pair mode (story 109.1 DW-9)', () => {
   it('a start with no role (a clear can start a new id) gets the id line; startup and resume get nothing', async () => {
     expect((await startAs(pairRepo(), 'clear')).stdout.split('\n')[0]).toBe(ID_LINE)
     for (const source of ['startup', 'resume']) expect((await startAs(pairRepo([LEAD]), source)).stdout).toBe('')
+  })
+})
+
+describe('session guard: the session\'s own handoff (story 110.14)', () => {
+  const NONE = 'session-guard: no epic for this session, so no handoff is checked'
+  const finishedLine = (folder) =>
+    `session-guard: the epic docs/epics/${folder}/ of this session is finished, so no handoff is checked`
+  const pointerLine = (rel) =>
+    `session-guard: the handoff ${rel} is of a finished epic; point docs/epics/SESSION-ACTIVE.md at this work's handoff`
+  /** A repo with no pointer line: 01-one's handoff `oneAge` minutes old, 02-two's `twoAge` (null: none). */
+  function twoEpics({ oneAge = 45, twoAge = 1, pointer = false } = {}) {
+    const t = guardRepo({ handoffAge: oneAge, pointer })
+    put(t.repo, 'docs/epics/02-two/STATUS.md', '# Status\n')
+    if (twoAge !== null) {
+      put(t.repo, 'docs/epics/02-two/HANDOFF.md', handoffText())
+      age(join(t.repo, 'docs/epics/02-two/HANDOFF.md'), twoAge)
+    }
+    return t
+  }
+  const done = (t, folder, file = 'README.md', value = 'Done') => {
+    put(t.repo, `docs/epics/${folder}/${file}`, `# Epic\n\n**Status**: ${value}\n\n**Status**: In progress\n`)
+    age(join(t.repo, `docs/epics/${folder}/${file}`), 3000)
+  }
+  function worktree(t, branch, name = 'wt') {
+    const wt = join(scratch('session-guard-wt-'), name)
+    g(t.repo, 'worktree', 'add', '-q', '-b', branch, wt)
+    return wt
+  }
+  const stopAt = (t, cwd) => guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd, stop_hook_active: false })
+
+  it('DW-9 today\'s case: main checkout and branch, no pointer, the newest handoff a finished epic\'s', async () => {
+    const t = twoEpics({ oneAge: 1498, twoAge: 3000 })
+    done(t, '01-one')
+    put(t.repo, 'docs/notes.md', 'one changed docs file\n')
+    const r = await stop(t)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe('')
+    expect(r.stderr.split('\n').filter(Boolean).length).toBeLessThanOrEqual(1)
+    expect(r.stderr).toBe(`${NONE}\n`)
+  })
+
+  it('DW-10 a pointer to an epic in progress chooses that handoff, whatever is newer', async () => {
+    const t = twoEpics({ oneAge: 45, twoAge: 1, pointer: true })
+    put(t.repo, 'src/b.ts', 'x\n')
+    const r = await stop(t)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('docs/epics/01-one/HANDOFF.md is 4')
+  })
+
+  it('DW-10 a pointer to a finished epic\'s handoff: no hold, one line to move the pointer', async () => {
+    const t = twoEpics({ oneAge: 45, twoAge: null, pointer: true })
+    done(t, '01-one', 'STATUS.md', 'Merged 2026-12-01')
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: `${pointerLine(HANDOFF)}\n` })
+  })
+
+  for (const branch of ['feature/epic-2-x', 'epic-02/work', 'story/2.3']) {
+    it(`DW-11 no pointer, the branch ${branch}: its epic's stale handoff holds, not another's newer one`, async () => {
+      const t = twoEpics({ oneAge: 1, twoAge: 45 })
+      const wt = worktree(t, branch)
+      put(wt, 'src/w.ts', 'x\n')
+      const r = await stopAt(t, wt)
+      expect(r.status).toBe(2)
+      expect(r.stderr).toContain(`${HOLD} (docs/epics/02-two/HANDOFF.md is 4`)
+    })
+  }
+
+  it('DW-11 a newer handoff of another epic is never chosen: the branch\'s fresh one, no hold', async () => {
+    const t = twoEpics({ oneAge: 45, twoAge: 1 })
+    put(t.repo, 'docs/epics/03-three/HANDOFF.md', handoffText()) // the newest
+    const wt = worktree(t, 'feature/epic-01-one')
+    put(wt, 'src/w.ts', 'x\n')
+    const held = await stopAt(t, wt)
+    expect(held).toMatchObject({ status: 2, stdout: '' })
+    expect(held.stderr).toMatch(new RegExp(`^session-guard: ${HOLD} \\(docs/epics/01-one/HANDOFF.md is 4\\d minutes old`))
+    expect(held.stderr).not.toContain('03-three')
+    const fresh = twoEpics({ oneAge: 1, twoAge: 45 })
+    const tree = worktree(fresh, 'feature/epic-01-one')
+    put(tree, 'src/w.ts', 'x\n')
+    expect(await stopAt(fresh, tree)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  })
+
+  for (const name of ['2.3', '02-work']) {
+    it(`DW-11 a branch that names no epic, in a worktree folder ${name}: the folder decides`, async () => {
+      const t = twoEpics({ oneAge: 1, twoAge: 45 })
+      const wt = worktree(t, 'fix/thing', name)
+      put(wt, 'src/w.ts', 'x\n')
+      const r = await stopAt(t, wt)
+      expect(r.status).toBe(2)
+      expect(r.stderr).toContain(`${HOLD} (docs/epics/02-two/HANDOFF.md is 4`)
+    })
+  }
+
+  for (const [file, value] of [['README.md', 'Done'], ['STATUS.md', 'released 2026-12-01'], ['README.md', 'COMPLETE'],
+    ['STATUS.md', 'Closed'], ['README.md', 'Merged']]) {
+    it(`DW-12 a branch that names a finished epic (${file}: ${value}): no hold, one notice line`, async () => {
+      const t = twoEpics({ oneAge: 1, twoAge: 45 })
+      done(t, '02-two', file, value)
+      const wt = worktree(t, 'feature/epic-02-two')
+      put(wt, 'src/w.ts', 'x\n')
+      expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: `${finishedLine('02-two')}\n` })
+    })
+  }
+
+  it('DW-12 a Status that starts with another word is not finished (break-it)', async () => {
+    const t = twoEpics({ oneAge: 1, twoAge: 45 })
+    done(t, '02-two', 'README.md', 'In progress, done soon')
+    const wt = worktree(t, 'feature/epic-02-two')
+    put(wt, 'src/w.ts', 'x\n')
+    expect((await stopAt(t, wt)).status).toBe(2)
+  })
+
+  it('DW-13 no epic: a branch and a folder that name none, a name that fits no folder, or two', async () => {
+    const t = twoEpics({ oneAge: 45, twoAge: 45 })
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: `${NONE}\n` })
+    const nine = worktree(t, 'feature/epic-9-x', 'nine')
+    put(nine, 'src/w.ts', 'x\n')
+    expect(await stopAt(t, nine)).toMatchObject({ status: 0, stdout: '', stderr: `${NONE}\n` })
+    put(t.repo, 'docs/epics/2-again/STATUS.md', '# Status\n') // 02-two and 2-again both fit 2
+    const two = worktree(t, 'feature/epic-2-x', 'two')
+    put(two, 'src/w.ts', 'x\n')
+    expect(await stopAt(t, two)).toMatchObject({ status: 0, stdout: '', stderr: `${NONE}\n` })
+  })
+
+  it('DW-13 the reminder every 5th prompt uses the same choice', async () => {
+    const none = twoEpics({ oneAge: 45, twoAge: 45 })
+    expect((await fivePrompts(none)).map((r) => [r.status, r.stdout])).toEqual(Array(5).fill([0, '']))
+    const mine = twoEpics({ oneAge: 1, twoAge: 45 })
+    g(mine.repo, 'checkout', '-q', '-b', 'feature/epic-02-two')
+    const said = (await fivePrompts(mine))[4].stdout
+    expect(said).toMatch(/^session-guard: the handoff docs\/epics\/02-two\/HANDOFF.md is 4\d minutes old/)
+    const finished = twoEpics({ oneAge: 1, twoAge: 45, pointer: true })
+    done(finished, '01-one')
+    expect((await fivePrompts(finished))[4].stdout).toBe(`${pointerLine(HANDOFF)}\n`)
+  })
+
+  it('DW-13 the handoff fed after a clear or a compaction uses the same choice', async () => {
+    const none = twoEpics({ oneAge: 45, twoAge: 1 })
+    for (const source of ['clear', 'compact']) {
+      expect(await start(none, source)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    }
+    const mine = twoEpics({ oneAge: 1, twoAge: 45 })
+    g(mine.repo, 'checkout', '-q', '-b', 'story/2.1')
+    const r = await start(mine, 'clear')
+    const first = r.stdout.split('\n')[0]
+    expect(first).toMatch(/^session-guard: the handoff is docs\/epics\/02-two\/HANDOFF.md \(4\d minutes old\)/)
+  })
+
+  it('DW-14 session-handoff.mjs is at most 500 lines and 40,960 bytes, with lines of at most 120 characters', () => {
+    const bytes = readFileSync(SLOT_SOURCE)
+    const lines = bytes.toString().split('\n')
+    expect(bytes.length).toBeLessThanOrEqual(40_960)
+    expect(lines.length).toBeLessThanOrEqual(500)
+    expect(lines.filter((line) => line.length > 120)).toEqual([])
+  })
+
+  it('DW-14 a session-handoff.mjs of 1.8.3, without chosen, keeps its rule: the newest handoff', async () => {
+    const t = twoEpics({ oneAge: 200, twoAge: 45 })
+    const old = readFileSync(SLOT_SOURCE, 'utf8').replace('export function chosen(', 'function chosen(')
+    writeFileSync(join(t.repo, '.saen', 'session-handoff.mjs'), old)
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect((await stop(t)).stderr).toContain('docs/epics/02-two/HANDOFF.md is 4')
   })
 })
