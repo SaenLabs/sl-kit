@@ -8,7 +8,8 @@
 //
 //   node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]
 //       one line a record of this repo, oldest first:
-//       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`
+//       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty> skips <state>`, the state of the
+//       record's skip line (skipped-tests.mjs), `skips: not checked (no skip line)` for a record with none (1.8.3's)
 // Exit codes: 0 listed (also none); 1 the store cannot be read; 2 bad arguments, or not started from its file.
 //
 // THE STORE: `<state folder>/check-records/<repo id>.jsonl` (the state folder as run-ledger.mjs's openState; the
@@ -51,8 +52,14 @@
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
 //                            ranS, lease }); a record not written prints `broker: check record not written (<why>)`
-//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code
-//   append(record, system)   adds a record of the working folder's repo; throws why it cannot
+//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code. Before anything
+//                            runs it refuses (exit 1, no record, `broker: refused: <line>; finish it, then run
+//                            again`) a merge, rebase, am, cherry-pick or revert not finished, or a tree not clean
+//                            (work-state.mjs; for fail-before the one test file of the command may be untracked).
+//                            own-tests, light-check and cut-rerun get SAEN_REPORT_DIR and their skip check
+//                            (skipped-tests.mjs): a refused one makes a run that exited 0 exit 1, in the record too
+//   append(record, system)   adds a record of the working folder's repo and returns the sha256 of its stored line;
+//                            throws why it cannot
 //   read(filter, system)     the records of the working folder's repo, filter { kind?, story?, epic? }; [] when there
 //                            is no store; throws when the store cannot be read
 //   isTestFile(path, patterns)  the kit's test-file rule (as affected-tests.mjs has it), or one of `patterns`
@@ -68,8 +75,10 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
-import { gitEnv, isCommitName, matchesPath, openRepo, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
+import { workState } from './work-state.mjs'
 
 const NAME = 'check-records'
 export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
@@ -188,16 +197,17 @@ function lock(state, name, system) {
     else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
   }
 }
-/** Adds a record of the working folder's repo. Throws why it cannot (a link, another user's file, a looser mode, a
- * broken chain). */
+/** Adds a record of the working folder's repo: the sha256 of its stored line. Throws why it cannot (a link, another
+ * user's file, a looser mode, a broken chain). */
 export function append(record, system = SYSTEM) {
   if (!isRecord(record)) throw new Error('the record is not of the record shape')
   if (Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`) > MAX_LINE) {
     throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
   }
-  appendChained(record, system, storeName(system), isRecord)
+  return appendChained(record, system, storeName(system), isRecord)
 }
-/** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain; throws why it cannot. */
+/** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
+ * line. Throws why it cannot. */
 export function appendChained(record, system, name, valid) {
   const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
   if (probe > MAX_LINE) throw new Error('the record is over 1 MiB')
@@ -213,7 +223,9 @@ export function appendChained(record, system, name, valid) {
     if (full && stat.uid === system.uid && (stat.mode & 0o177) === 0) {
       renameSync(path, `${path}.1`)
     }
-    appendLine(state, name, { ...record, prev: last === undefined ? ZERO : sha256(last.line) })
+    const stored = { ...record, prev: last === undefined ? ZERO : sha256(last.line) }
+    appendLine(state, name, stored)
+    return sha256(JSON.stringify(stored))
   } finally {
     release()
   }
@@ -317,9 +329,9 @@ export function begin(asked, system = SYSTEM) {
     return { why: why(error) }
   }
 }
-/** Writes the record of a run that ended. See the top of this file. */
+/** Writes the record of a run that ended: the sha256 of its stored line, or null. See the top of this file. */
 export function finish(started, code, ended, system = SYSTEM) {
-  const fail = (text) => system.err(`broker: check record not written (${safeText(text).slice(0, 300)})\n`)
+  const fail = (text) => (system.err(`broker: check record not written (${safeText(text).slice(0, 300)})\n`), null)
   if (started.why !== undefined) return fail(started.why)
   if (ended === null) return fail('the command did not run')
   try {
@@ -328,19 +340,39 @@ export function finish(started, code, ended, system = SYSTEM) {
     const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
     const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
     const ranS = Number.isFinite(ended.ranS) && ended.ranS >= 0 ? Math.round(ended.ranS) : 0
-    append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
+    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
   } catch (error) {
-    fail(why(error))
+    return fail(why(error))
   }
 }
-/** begin, run(system with `ended`), finish; run's exit code. */
+/** The paths a fail-before run may leave untracked: the one test file its command names (the kit's rule or the
+ * default branch's checks.testFiles), else none. */
+function untrackedAllowed(asked, top, system) {
+  if (asked.record !== 'fail-before') return []
+  const patterns = attempt(() => readDefaultChecks(top).checks?.testFiles, []) ?? []
+  const tests = (attempt(() => filesOf(asked.command, system.cwd(), top), []) ?? [])
+    .filter((file) => isTestFile(file.path, patterns))
+  return tests.length === 1 ? [tests[0].path] : []
+}
+/** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
   const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
+  const opened = openRepo(system.cwd())
+  const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null
+  if (stuck !== null) return system.err(`broker: refused: ${stuck}; finish it, then run again\n`), 1
   const started = begin(asked, system)
+  const skips = started.why === undefined ? skipCheck({ top: started.top, commit: started.record.commit,
+    epic: started.record.epic, of: asked.record, env: system.env?.() ?? {} }) : null
   let ended = null
   const off = system.env?.().SAEN_BROKER === 'off'
-  const code = await run({ ...given, ended: (facts) => (ended = { ...facts, ...(off ? { lease: null } : {}) }) })
-  finish(started, code, ended, system)
+  const env = skips === null ? given.env : () => ({ ...(given.env?.() ?? {}), ...skips.env() })
+  let code = await run({ ...given, env, ended: (facts) => (ended = { ...facts, ...(off ? { lease: null } : {}) }) })
+  const checked = skips?.finish(ended === null ? null : code) ?? null
+  const verdict = ended === null ? null : checked // a command that did not run: no record, no skip line
+  if (verdict?.state === 'refused' && code === 0) code = 1
+  const record = finish(started, code, ended, system)
+  const facts = { of: asked.record, record, commit: started.record?.commit }
+  for (const line of verdict === null ? [] : closeSkips(verdict, facts, system)) system.err(`${line}\n`)
   return code
 }
 
@@ -361,16 +393,20 @@ export async function main(args, system = SYSTEM) {
     }
     filter[key] = value
   }
-  let records
+  let [records, skips] = [null, null]
   try {
-    records = read(filter, system)
+    records = chained(openState(system), storeName(system)).filter(({ record }) => Object.keys(filter)
+      .every((key) => record[key] === filter[key]))
+    skips = skipStates(system)
   } catch (error) {
     system.err(`${NAME}: the check records cannot be read: ${safeText(why(error))}\n`)
     return 1
   }
-  for (const r of records) {
+  for (const { record: r, line } of records) {
+    const state = skips.get(sha256(line))
     const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}`
-    system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts}\n`)
+    const shown = state === undefined ? 'skips: not checked (no skip line)' : `skips ${state}`
+    system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts} ${shown}\n`)
   }
   return 0
 }
