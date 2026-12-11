@@ -19,7 +19,6 @@ const CORE = join(REPO, 'kit', 'core', '.saen')
 const SCRIPT = join(CORE, 'rerun.mjs')
 const RECORDS = await import(join(CORE, 'check-records.mjs'))
 const { SYSTEM, readReruns, isRerun } = await import(join(CORE, 'rerun-records.mjs'))
-const BASE_COMMIT = 'c8355bf'
 const EPIC = '12-x'
 const BRANCH = `feature/epic-${EPIC}`
 
@@ -183,10 +182,9 @@ describe('DW-10: the old store is untouched', () => {
     expect(lab.rerun().status).toBe(0)
     const old = temp('kit-rerun-records-base-')
     cpSync(CORE, old, { recursive: true })
-    const text = spawnSync('git', ['show', `${BASE_COMMIT}:kit/core/.saen/check-records.mjs`], { cwd: REPO,
-      encoding: 'utf8' })
-    expect(text.status).toBe(0)
-    writeFileSync(join(old, 'check-records.mjs'), text.stdout)
+    // 1.8.3's reader, kept as a fixture: CI clones one commit, so the base commit is not there to show
+    writeFileSync(join(old, 'check-records.mjs'), readFileSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.8.3',
+      'check-records.mjs')))
     const base = await import(join(old, 'check-records.mjs'))
     const got = base.read({}, { ...base.SYSTEM, stateDir: () => lab.state, cwd: () => lab.repo })
     expect(got.map((r) => r.kind)).toEqual(['light-check'])
