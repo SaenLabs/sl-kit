@@ -86,7 +86,7 @@
     ".saen/usage.mjs": "sha256-56270c761787522061b5246a17df59a84138cd55398bbc935653324885f12dad",
     ".saen/watch-agent.mjs": "sha256-462c686a7b1e1af8017ce423c7f023b0c5f0ca071cbfd66c24b2c49467c3c99f",
     ".saen/watchman-checks.mjs": "sha256-541e5c4ac8e964e6b09d9e606ca1edfae0983eba31c23fd78f46c6d49b88d227",
-    ".saen/watchman-install.mjs": "sha256-b159eb4911d415b9d79e743c817e521ad09db0dd15d2d1aff66b3bd9f52357ca",
+    ".saen/watchman-install.mjs": "sha256-9418c8516cff6798e3b6312943244277068a1b94e121752692fa813e36bdb21f",
     ".saen/watchman-rules.mjs": "sha256-d9afcb9d2fe9813634050199af57c0c70ab0ce271c9ae86887b4f79b63239eeb",
     ".saen/watchman-sessions.mjs": "sha256-c1fe68ff19b531f3388c59ff8c5046bed260dd611fa072661551b81a930b4cd8",
     ".saen/watchman.mjs": "sha256-6bce337619f7f2c7ea6362d84d32882bad18c2657a28e28ded49593ef900301e",

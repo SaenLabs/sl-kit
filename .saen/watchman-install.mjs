@@ -71,6 +71,7 @@ export const COPIES = Object.freeze([
   'broker-idle.mjs',
   'broker-log.mjs',
   'broker-names.mjs',
+  'broker-ports.mjs',
   'broker-psi.mjs',
   'broker-stacks.mjs',
   'broker-status.mjs',
