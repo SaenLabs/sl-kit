@@ -51,11 +51,12 @@ epic branch, `node .saen/release-report.mjs check` fails, and `node .saen/check-
 same lines (for a repo without the `guard` layer), until:
 
 - every test file the epic added or changed has its own fail-before record, which only `fail-before.mjs` writes (its
-  probe, label `fail-before probed`): the newest one on the base commit whose only test file is that path, with its
-  sha256 at the head, has exit 1 and no signal: `checks: no fail-before run of <path>: run node .saen/fail-before.mjs
-  run --epic <folder> -- <command>`, `checks: <path> passed on the base`, `checks: the fail-before run of <path> is
-  not proven (...)`. An epic that adds or changes no test file is refused: `checks: no test file added or changed
-  since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by hand through the broker do not count;
+  probe: `broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed'`): the newest one on the base
+  commit whose only test file is that path, with its sha256 at the head, has exit 1 and no signal: `checks: no
+  fail-before run of <path>: run node .saen/fail-before.mjs run --epic <folder> -- <command>`, `checks: <path> passed on
+  the base`, `checks: the fail-before run of <path> is not proven (...)`. An epic that adds or changes no test file is
+  refused: `checks: no test file added or changed since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by
+  hand through the broker do not count;
 - a full run covers the final commit: `node .saen/full-check.mjs start` is its record. It starts where
   `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is
   result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`

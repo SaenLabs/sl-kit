@@ -696,7 +696,7 @@ boundary.
 | `own-tests` | `node .saen/broker.mjs run --record own-tests --story <id> -- <test command>` | `story-ready.mjs`, at READY | `checks.ready` |
 | `live-call` | `node .saen/broker.mjs run --record live-call --story <id> -- <command>` | `story-ready.mjs`, for a story with `**Live service**: <name>` | `checks.ready` |
 | `light-check` | `node .saen/broker.mjs run --record light-check --epic <folder> -- <check command>` | the command guard, at the next story branch or worktree; `check-gate.mjs batch` | `checks.batch` |
-| `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which runs, through its probe, each test file added or changed | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
+| `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which runs, through its probe (`node .saen/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- ...`), each test file added or changed | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
 | `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
 
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when

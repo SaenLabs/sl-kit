@@ -110,7 +110,7 @@
     "docs/process/RULES.md": "sha256-e8ae2e4dc80d7cf603dc507c76c6e66eed3a09fb3100d5a1feee4667f1029e60",
     "docs/workflow/bug-path.md": "sha256-2cc1685e792dade45efe80b445463cd5f9d8728f177836b0956b35cec2efb18b",
     "docs/workflow/build.md": "sha256-2b6a26ebaed54fdf8316c7d02e486a4b2441a68221a1bf7910e6d54925a61d05",
-    "docs/workflow/finish-and-release.md": "sha256-c14316cdb8a3176e4f5b30d271a0800b21037ff5c8bd8e32621b2e36688c38ae",
+    "docs/workflow/finish-and-release.md": "sha256-c287e38c38da8ca65b7fe0fe20560a24c6d04be14598a15f0ef654bf9536c5ae",
     "docs/workflow/plan.md": "sha256-d01be676da45ccd23f93affcecda0110c06b856b94783967672e34ec32227c6a",
     "docs/workflow/recipes/playwright-progress.md": "sha256-ee3f1f08c58df23c3f5009df962dc9963be06dcd652dec9770bcaeb4c0931ccb",
     "docs/workflow/recipes/progress-reporter.mjs": "sha256-3474acd965f8b8167af5e131400d37686ee2a864442096370b81052f5cb3c911",
