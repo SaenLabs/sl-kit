@@ -75,14 +75,14 @@ export const COPIES = Object.freeze([
   'broker-stacks.mjs',
   'broker-status.mjs',
   'broker-watch.mjs',
-  'check-records.mjs',
+  'check-records.mjs', 'known-failures.mjs',
   'opt-in.mjs',
   'run-ledger.mjs',
-  'session-roles.mjs',
+  'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs',
-  'stack-doctor.mjs',
+  'stack-doctor.mjs', 'work-state.mjs',
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
