@@ -761,10 +761,10 @@ describe('DW-5: size, imports, no shell', () => {
     expect(text().split('\n').length - 1).toBeLessThanOrEqual(500)
     expect(Buffer.byteLength(text())).toBeLessThanOrEqual(40_960)
   })
-  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, ./check-records.mjs (108.1), and runs no shell', () => {
+  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, ./check-records.mjs (108.1), ./broker-ports.mjs (110.13), and runs no shell', () => {
     const from = [...text().matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/check-records\.mjs)$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status|ports)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/check-records\.mjs)$/)
     expect(text()).not.toMatch(/shell: true|\/bin\/bash|execSync/)
   })
   it('importing it runs nothing; the exports are the contract', () => {
@@ -1114,7 +1114,8 @@ describe('106.1 DW-8, DW-12: module call points and the lease end', () => {
 
 describe('106.1 DW-11: class defaults', () => {
   it('final and release with no --cpu ask for half to three quarters of the CPUs less the reserve; builder keeps 1-4', async () => {
-    for (const [cls, cpus, want] of [['final', 32, [14, 21]], ['release', 32, [14, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 2]]]) {
+    // 110.13: classRange gives 1-3 on 4 CPUs (1-2 before), never under a builder's maximum
+    for (const [cls, cpus, want] of [['final', 32, [14, 21]], ['release', 32, [14, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 3]]]) {
       const l = lab({ cpus })
       const lease = await broker.acquire({ class: cls, what: 'x' }, l.system)
       expect([lease.cpu.min, lease.cpu.max], `${cls} on ${cpus}`).toEqual(want)

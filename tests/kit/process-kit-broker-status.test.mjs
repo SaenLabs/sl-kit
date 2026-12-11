@@ -190,3 +190,27 @@ describe('PR review A H2: status asks rule 6 to read only', () => {
     expect(review?.[2][0]).toMatchObject({ readOnly: true })
   })
 })
+
+describe('story 110.13: the ports of a lease, and a run that waits for ports', () => {
+  const me = { ...entry(W, 'builder', 'suite', 1, 1), wantPorts: 3 }
+  it('ports: <n> wanted, <m> free when too few ports are free (after a name that blocks it)', () => {
+    const ports = 'ports: 3 wanted, 1 free'
+    expect(S.waitReason({ me, free: { cpu: 8, mem: 8 }, blocked: { ok: true }, head: me, hold: null, ports }, lab().system)).toBe(ports)
+    const blocked = { ok: false, text: "db held by final 'F'" }
+    expect(S.waitReason({ me, free: { cpu: 8, mem: 8 }, blocked, head: me, hold: null, ports }, lab().system)).toBe("db held by final 'F'")
+    expect(S.waitReason({ me, free: { cpu: 8, mem: 8 }, blocked: { ok: true }, head: me, hold: null }, lab().system)).toBe('0 CPUs / 0 GB short')
+  })
+  it('statusLines lists the ports of each lease that holds some; a lease of 1.8.3 has no ports part', () => {
+    const l = lab()
+    const snapshot = {
+      leases: [leaseOf(A, 'final', 'gate', { repo: 'kit', ports: [20000, 20001] }), leaseOf(B, 'builder', 'old one')],
+      queue: [], free: { cpu: 1, mem: 4 }, caps: { on: false, reason: 'set off' }, head: null,
+      limits: { cpus: 12, totalGb: 64, reserveCpu: 3, reserveMemGb: 8 }, hold: null, names: [], pool: null, actions: null, watchman: null,
+    }
+    const lines = S.statusLines(snapshot, {}, l.system)
+    expect(lines).toContain(`  ${A}  final  'gate'  2 CPUs (1-2)  1 GB (1-1)  pid 4242  for 5 min  repo kit  ports 20000,20001  ends ?`)
+    expect(lines).toContain(`  ${B}  builder  'old one'  2 CPUs (1-2)  1 GB (1-1)  pid 4242  for 5 min  repo ?  ends ?`)
+    const odd = S.statusLines({ ...snapshot, leases: [leaseOf(A, 'final', 'gate', { ports: ['x\u0007'] })] }, {}, l.system)
+    expect(odd.join('\n')).not.toContain('ports')
+  })
+})

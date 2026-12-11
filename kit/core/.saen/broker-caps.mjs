@@ -29,7 +29,7 @@
 // in the lease, and a memory limit below it would kill the container). Docker missing or not answering is said once
 // and not asked again.
 // THE RESERVE (reserveOf, for broker.mjs and broker-stacks.mjs alike): broker.reserveCpu and reserveMemGb, each at
-// most a quarter of the computer.
+// most a quarter of the computer. THE CLASS RANGE (classRange): the CPUs of `broker.mjs run` without --cpu.
 import { spawnSync } from 'node:child_process'
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
 import process from 'node:process'
@@ -57,6 +57,18 @@ const rank = (entry) => CLASSES.indexOf(entry.class)
 export function reserveOf(settings, cpus, totalGb) {
   const { reserveCpu = 4, reserveMemGb = 8 } = settings?.broker ?? {}
   return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
+}
+/** A class's CPUs when `broker.mjs run` has no --cpu (one rule, BATCHES "The final class's CPUs and test ports"). room:
+ * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = half the room,
+ * at least 1; max = the largest of min, three quarters of the room and a builder's maximum) or its `<min>[-<max>]`.
+ * Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
+export function classRange(cls, settings, cpus) {
+  const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
+  const builder = { min: 1, max: Math.min(4, room) }
+  const text = ['final', 'release'].includes(cls) ? String(settings?.broker?.classCpu?.[cls] ?? 'half-3/4') : ''
+  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), Math.max(1, Math.floor(room / 2))]
+  if (text === 'half-3/4') return { min, max: Math.max(min, Math.floor((3 * room) / 4), builder.max) }
+  return match === null ? builder : { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
 }
 export function machineCpus(os = { cpus, availableParallelism }) {
   const listed = attempt(() => os.cpus().length, 0)
