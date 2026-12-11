@@ -33,18 +33,20 @@
 // wait, stop, change, hold); it names no other epic (namesOtherEpic: `epic <N>` or `epics/<N>-`, none of them this
 // one); it is not older than the epic folder's first commit; no other epic's README quotes it. With the records in
 // order, each message comes after the one before it: later in the log in one session, later in time across two.
-// Plan and Ready share one message only with no screens (R1).
+// Plan and Ready share one message only with no screens (R1). Each question-and-answer pair of one question box is a
+// message of its own, in the order of the box, and must hold its own key (kit 1.8.4).
 //
 // WHICH LOG. `sessions.mode` "single": the caller's log, or the one a record names beside it. "pair": the lead's, by
 // the rules of approvals-sessions.mjs; a message another epic's README quotes then fits no record, whichever sessions
 // the two records name (a forked session's log repeats the lines of the first). When the kit lock (the work tree's or
 // a default branch's) lists a script of the pair rules and it cannot be loaded, nothing is approved in either mode.
+// BY HAND (kit 1.8.4: `tsys.find`, no transcript): the log a record names, else `tsys.caller`'s; unread: UNCHECKED.
 //
 // Exports: SYSTEM, ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question? }] } or
 // { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); mainTranscript(path)
 // -> the main session's log for a subagent's; sessionOf(path); sessionPath(main, id); normalise(text); wordsFit(words,
 // message); keyFits(message, record); refusalStart(message); namesOtherEpic(message, epic); dateFits(date, time);
-// checkWords (the records' messages, for approvals.mjs); TITLE; show. Importing this file runs nothing.
+// checkWords (the records' messages, for approvals.mjs); TITLE; UNCHECKED; show. Importing this file runs nothing.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -74,6 +76,7 @@ const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-
 export const TITLE = Object.freeze({ plan: 'Plan approved', ui: 'UI approved', ready: 'Ready to implement' })
 const PRIOR = { plan: 'before the plan approval', ui: 'before the UI approval' }
 const NO_OWNER = 'no owner message found; if Claude Code changed its log format, use the override'
+export const UNCHECKED = "the owner's words were not checked ("
 
 /** A text as it may be printed: a control or direction character as \uNNNN. */
 export const show = (text) => String(text).replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
@@ -449,22 +452,28 @@ export function checkWords(records, keys, r1, transcriptPath, tsys, states, scop
   return pair ? PAIR.pairVerdict(keys, states, TITLE, tsys) : null
 }
 
-/** checkWords' reading of the logs; `pair` is null in single mode. */
+/** The owner's messages of the log a record is read from (WHICH LOG, BY HAND); by hand a failure is unchecked. */
+function readLog(session, record, main, tsys, pair) {
+  const found = main === null ? tsys.find(session, tsys.top) : null
+  const path = found?.path ?? (record.session ? sessionPath(main, session) : main)
+  const log = found?.why ? found : pair ? pair.logOf(session) : { path }
+  const read = log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys)
+  return read.ok || main !== null ? read : { ...read, unchecked: true }
+}
+
+/** checkWords' reading of the logs; `pair` is null in single mode. The messages it picks go to `scope.chosen`. */
 function readWords(records, keys, r1, main, tsys, states, scope, pair) {
   const logs = new Map()
-  const chosen = []
+  const chosen = (scope.chosen = [])
   for (const key of keys) {
     const record = records[key]
     if (states[key]) continue
-    if (main === null) {
-      states[key] = 'session log cannot be read (no transcript path)'
-      continue
-    }
-    const session = record.session ?? sessionOf(main)
-    const log = pair ? pair.logOf(session) : { path: record.session ? sessionPath(main, session) : main }
-    if (!logs.has(session)) logs.set(session, log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys))
+    if (main === null && !tsys.find) { states[key] = 'session log cannot be read (no transcript path)'; continue }
+    const session = record.session ?? (main === null ? tsys.caller ?? null : sessionOf(main))
+    if (!logs.has(session)) logs.set(session, readLog(session, record, main, tsys, pair))
     const read = logs.get(session)
-    if (!read.ok) states[key] = `session log cannot be read (${show(read.why)})`
+    const why = read.ok ? null : show(read.why)
+    if (!read.ok) states[key] = read.unchecked ? `${UNCHECKED}${why})` : `session log cannot be read (${why})`
     else if (read.messages.length === 0) states[key] = NO_OWNER
     if (states[key]) continue
     let fits = read.messages
@@ -479,10 +488,12 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     if (states[key]) continue
     const prior = chosen[chosen.length - 1]
     const same = r1 && key === 'ready' && prior?.key === 'plan'
-    const after = (m) => !prior || (prior.session === session ? m.n > prior.message.n || (same && m.n === prior.message.n) : m.time > prior.message.time)
+    const at = (m) => read.messages.indexOf(m) // R7 of kit 1.8.4: each answer of one box is a message of its own
+    const later = (m) => at(m) > at(prior.message) || (same && m === prior.message)
+    const after = (m) => !prior || (prior.session === session ? later(m) : m.time > prior.message.time)
     const pick = fits.find(after)
     if (!pick) {
-      const earlier = chosen.find((c) => c.session === session && fits.some((m) => m.n === c.message.n))
+      const earlier = chosen.find((c) => c.session === session && fits.includes(c.message))
       states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
     } else chosen.push({ key, session, message: pick })
   }

@@ -16,6 +16,8 @@
 //   - the log is the one session-roles.mjs findSessionLog finds in the project folder of this repo's main worktree: the
 //     lead is opened there, and the worker never is, so a role file that names the worker the lead approves nothing.
 // `tsys.sessions`, the groups approvals.mjs read with its settings, spares readMode's git in single mode.
+// THE WORKER (kit 1.8.4): pairOf sets `tsys.worker` true when the caller's session is the role file's worker, so the
+// refusal it is given points to escalate.mjs and never says to show the owner (approvals-mockups.mjs refusalLines).
 // The checks of the records (not of the log) also run when no log is read (`words: false`).
 //
 // Exports: pairOf(tsys, transcriptPath) -> null in single mode, { error } or { stateOf(title, record), logOf(id),
@@ -39,6 +41,7 @@ export function pairOf(tsys, transcriptPath) {
   const { active, why } = activeRoles(tsys.top, system)
   const { lead, formerLeads, worker } = active
   const caller = sessionOfHook({ transcript_path: transcriptPath })
+  tsys.worker = why === null && caller !== null && caller === worker?.id
   const former = (id) => formerLeads.find((f) => f.id === id)
   const stateOf = (title, { session }) => {
     if (why !== null) return `${PAIR}${why}`
@@ -71,6 +74,7 @@ export function pairVerdict(keys, states, titles, tsys) {
     epic: tsys.found.folder,
     first: open[0],
     noScreens: tsys.screens.every((s) => s.has === false),
+    worker: tsys.worker === true,
     lines: [...new Set(open.map(line))],
   }
 }
