@@ -455,7 +455,7 @@ export function checkWords(records, keys, r1, transcriptPath, tsys, states, scop
 /** The owner's messages of the log a record is read from (WHICH LOG, BY HAND); by hand a failure is unchecked. */
 function readLog(session, record, main, tsys, pair) {
   const found = main === null ? tsys.find(session, tsys.top) : null
-  const path = found?.path ?? (record.session ? sessionPath(main, session) : main)
+  const path = found ? found.path : record.session ? sessionPath(main, session) : main
   const log = found?.why ? found : pair ? pair.logOf(session) : { path }
   const read = log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys)
   return read.ok || main !== null ? read : { ...read, unchecked: true }
