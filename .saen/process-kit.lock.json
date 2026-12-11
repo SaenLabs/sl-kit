@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.3",
+  "kitVersion": "1.8.4",
   "layers": [
     "core",
     "checkpoint",

@@ -6,7 +6,10 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.8.4
 
-Draft, not released. The kit does what its text says: a fact check of the flow page and a dry run in a throwaway repo
+Released 2026-12-11. Tarball `saenlabs-kit-1.8.4.tgz`, sha256
+`e1eb7267cafc15068f9d37c417e9492338c69daba6fce2e6f67d5aef85f7fe76`.
+
+The kit does what its text says: a fact check of the flow page and a dry run in a throwaway repo
 found places where docs and scripts disagreed or a gate passed with nothing behind it. New scripts in `core`:
 `.saen/hooks.mjs`, `.saen/fail-before.mjs`, `.saen/epic-data.mjs`, `.saen/epic-compare.mjs`, `.saen/work-state.mjs`,
 `.saen/skipped-tests.mjs` and the modules they use. Linux and macOS only, as before.
