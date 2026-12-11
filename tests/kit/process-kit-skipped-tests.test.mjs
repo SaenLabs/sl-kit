@@ -12,7 +12,8 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,7 +24,6 @@ const ROOT = join(__dirname, '..', '..')
 const KIT = join(ROOT, 'kit', 'core', '.saen')
 const BROKER = join(KIT, 'broker.mjs')
 const EPIC = '12-x'
-const BASE_183 = 'c8355bf' // kit 1.8.3 on the public main: the store reader every 1.8.3 worktree has
 const LIST = 'cat "$SAEN_REPORT_DIR/skips.txt"'
 const REASON = 'waits for its fix story, 12.9'
 
@@ -396,10 +396,12 @@ describe('DW-10: the old stores are untouched', () => {
     repo.broker('own-tests', { skips: 'unit\ta\n' })
     repo.broker('light-check', { skips: 'unit\tb\n' })
     const old = temp('kit-skips-183-')
-    const archive = spawnSync('git', ['archive', '--format=tar', BASE_183, 'kit/core/.saen'], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 })
-    expect(archive.status).toBe(0)
-    expect(spawnSync('tar', ['-x', '-C', old], { input: archive.stdout }).status).toBe(0)
-    const oldRecords = await import(pathToFileURL(join(old, 'kit', 'core', '.saen', 'check-records.mjs')).href)
+    // 1.8.3's reader, kept as a fixture, beside today's modules it imports: CI clones one commit, so the base commit
+    // is not there to archive
+    cpSync(KIT, old, { recursive: true })
+    writeFileSync(join(old, 'check-records.mjs'), readFileSync(join(ROOT, 'tests', 'fixtures', 'kit', 'kit-1.8.3',
+      'check-records.mjs')))
+    const oldRecords = await import(pathToFileURL(join(old, 'check-records.mjs')).href)
     const id = readdirSync(join(repo.state, 'check-records')).find((name) => /^[^.]+\.jsonl$/.test(name)).slice(0, -'.jsonl'.length)
     const system = { ...oldRecords.SYSTEM, stateDir: () => repo.state, cwd: () => repo.dir, repo: () => ({ repo: id }) }
     expect(oldRecords.read({}, system).map((r) => [r.kind, r.exit])).toEqual([['own-tests', 0], ['light-check', 1]])
