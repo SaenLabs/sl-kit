@@ -15,7 +15,7 @@
  * test, nothing in the real `~/.saen-kit` may name one of this file's temporary folders.
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll } from 'vitest'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -2287,13 +2287,15 @@ describe('the temp folder on disk (story 107.8 DW-2; ruling R18: the cache folde
 
 // ── story 110.4: the start rule, and the signal of a stopped run's record ────
 
-/** The base commit's (kit 1.8.3's) check-records.mjs isRecord, from a copy of its .saen folder in a temp folder. */
-const BASE_COMMIT = 'c8355bf'
+/**
+ * The 1.8.3 reader: the base commit's (c8355bf) check-records.mjs isRecord. CI clones with depth 1, so the base commit
+ * cannot be read in a test: the kit's own copy is used, whose isRecord this story does not change, and its signal
+ * rule is also checked against the base's pattern, copied here (check-records.mjs at c8355bf: `const SIGNAL`).
+ */
+const BASE_SIGNAL = /^SIG[A-Z0-9]{1,12}$/
 async function baseIsRecord() {
-  const dir = temp('kit-full-check-base-')
-  const tar = execFileSync('git', ['-C', REPO, 'archive', '--format=tar', BASE_COMMIT, 'kit/core/.saen'], { maxBuffer: 256 * MIB })
-  execFileSync('tar', ['-x', '-C', dir], { input: tar })
-  return (await import(/* @vite-ignore */ pathToFileURL(join(dir, 'kit', 'core', '.saen', 'check-records.mjs')).href)).isRecord
+  const { isRecord } = await import(/* @vite-ignore */ pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'check-records.mjs')).href)
+  return (record) => isRecord(record) && (record.signal === null || BASE_SIGNAL.test(record.signal))
 }
 const fullRunRecords = (lab) => readJsonLines(join(lab.dir, 'full-run-records.jsonl'))
 const BOTH_OFF = /refused: optIn\.agentLimits is off in HEAD and checks\.pr is off on the default branch/
