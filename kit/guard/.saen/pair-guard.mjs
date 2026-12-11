@@ -63,7 +63,7 @@ const LEAD_TYPES = new Set(['Explore', 'Plan', 'claude-code-guide'])
 
 const MAX_TEXT = 64 * 1024
 const MAX_DEPTH = 20
-const RUNNER = /(?<![\w-])(broker|full-check|local-gate|parallel-suite|nightly|rerun)\.mjs/
+const RUNNER = /(?<![\w-])(broker|full-check|local-gate|parallel-suite|nightly|rerun|fail-before)\.mjs/
 const SESSIONS = /(?<![\w-])sessions\.mjs/
 const SETS_ID = /(?:^|[^a-z0-9_$])claude_code_session_id\+?=/
 const ID_WORDS = /\sclaude_code_session_id|[\n;|&]|\b(?:unset|env)\b/g
@@ -86,7 +86,7 @@ const NOT_A_RUN = /^(-c|--check|-e|-p|-pe|--eval|--print)$/
 const INLINE = /^(node|nodejs|bun|deno|(python|pypy|perl|ruby)[0-9.]*)$/
 /** What makes a run of a kit script heavy: its first word, or any run at all (null). */
 const HEAVY = { broker: 'run', 'full-check': 'start', 'local-gate': 'verify', nightly: 'run', 'parallel-suite': null,
-  rerun: null }
+  rerun: null, 'fail-before': 'run' }
 /** Programs that start another one from their words. */
 const CARRIERS = new Set('tmux screen script flock watch unbuffer systemd-run caffeinate find'.split(' '))
 const CARRIED = new Set(('claude claude-code node nodejs bun bunx deno tsx npx npm pnpm pnpx yarn env nohup setsid ' +
