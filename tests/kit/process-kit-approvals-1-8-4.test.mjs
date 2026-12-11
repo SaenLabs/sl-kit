@@ -370,6 +370,13 @@ describe('DW-12: a mockup added after the owner\'s UI approved message', () => {
     ])
     expect(mockLab({ mockupsAt: '2026-12-08T09:00:00Z' }).verdict()).toMatchObject({ allowed: true })
   })
+  it('committed in the same second as the message (git keeps whole seconds): refused; a second before: counts', () => {
+    // the UI approved message is typed at 2026-12-08T10:02:00.000Z (APPROVED)
+    expect(mockLab({ mockupsAt: '2026-12-08T10:02:00Z' }).verdict().lines).toEqual([
+      "approvals: UI approved: 12.1's mockup _evidence/mockups/list.png was added after the approval; show it on the plan page and ask again",
+    ])
+    expect(mockLab({ mockupsAt: '2026-12-08T10:01:59Z' }).verdict()).toMatchObject({ allowed: true })
+  })
 })
 
 // ── DW-10: the worker's refusal ──────────────────────────────────────────────

@@ -296,6 +296,35 @@ describe('DW-8: not checked, said in one line, the exit kept', () => {
   })
 })
 
+describe('the temp folder: made only when commands.skipList is set (dry-run finding F8)', () => {
+  it('no commands.skipList and no temp folder: no folder is asked for, the exit is kept, the record says not checked', () => {
+    const repo = new Repo({ skipList: null })
+    const gone = join(repo.root, 'no-such-temp')
+    const r = repo.broker('own-tests', { skips: 'unit\ta\n', env: { TMPDIR: gone } })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.seen).toEqual({ dir: null })
+    expect(r.stderr).toContain('skipped tests: not checked (commands.skipList is not set)\n')
+    expect(r.stderr).not.toContain('the skip check failed')
+    expect(repo.records()).toEqual([expect.objectContaining({ exit: 0 })])
+    expect(repo.skips()).toEqual([expect.objectContaining({ state: 'not-checked', why: 'commands.skipList is not set' })])
+    let asked = 0
+    const check = m.skipCheck({ top: repo.dir, commit: repo.git('rev-parse', 'HEAD'), epic: EPIC, of: 'own-tests', env: ENV },
+      { ...m.SYSTEM, tmp: () => { asked += 1; return gone } })
+    expect(check.env()).toEqual({})
+    expect(check.finish(0)).toMatchObject({ state: 'not-checked', why: 'commands.skipList is not set' })
+    expect(asked, 'no temp folder was asked for').toBe(0)
+  })
+
+  it('commands.skipList set and the temp folder cannot be made: the run is refused with the reason, exit 1', () => {
+    const repo = new Repo({ allowed: [['unit', 'a']] })
+    const r = repo.broker('own-tests', { skips: 'unit\ta\n', env: { TMPDIR: join(repo.root, 'no-such-temp') } })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toMatch(/skipped tests: refused \(the skip check failed: ENOENT/)
+    expect(repo.skips()).toEqual([expect.objectContaining({ state: 'refused' })])
+    expect(repo.records()).toEqual([expect.objectContaining({ exit: 1 })])
+  })
+})
+
 // ── DW-9: the skip line ──────────────────────────────────────────────────────
 
 describe('DW-9: the skip line, beside the records, chained, naming the record by the sha256 of its stored line', () => {

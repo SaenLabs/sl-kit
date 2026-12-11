@@ -12,7 +12,8 @@
 // recorded), full-run (full-check.mjs) and rerun (rerun.mjs, whose commands.runChecks gets the folder). Not
 // fail-before or live-call: skipCheck gives null for them.
 // SAEN_REPORT_DIR: a new empty private folder (0700) in the temp folder, made for the run before its command and
-// removed once commands.skipList has read it; the repo's command writes its test reports there.
+// removed once commands.skipList has read it; the repo's command writes its test reports there. Made only when
+// commands.skipList is set at the commit: with none, no folder is made and nothing can fail for it.
 // commands.skipList (an open key of `commands`, read from `.saen/process.json` at the run's commit): run with
 // /bin/bash -c in the top folder, no input, the caller's environment without GIT_* and SAEN_REPORT_DIR set. It
 // prints one `<check><TAB><test name>` line a skipped test of the run, checked as known-failures.mjs
@@ -196,7 +197,7 @@ function summary({ state, skipped, refused, why }) {
 }
 
 /** The verdict once the command ended with `code` (null: no test ran). See THE VERDICT at the top of this file. */
-function judge({ top, commit, epic, env }, folder, code, system) {
+function judge({ top, commit, epic, env }, folder, code, list, system) {
   const verdict = (state, why, counts = {}, lines = []) => {
     const said = why === null ? null : oneLine(why)
     const out = { state, why: said, skipped: null, allowed: null, refused: null, ...counts }
@@ -204,10 +205,9 @@ function judge({ top, commit, epic, env }, folder, code, system) {
   }
   if (code === null) return verdict('not-checked', 'no test ran')
   if (code !== 0) return verdict('not-checked', 'the run failed')
-  if (folder === null) return verdict('refused', 'the run had no report folder')
-  const list = skipListAt(top, commit, system)
   if (list.none) return verdict('not-checked', NO_LIST)
   if (list.why !== undefined) return verdict('refused', list.why)
+  if (folder === null) return verdict('refused', 'the run had no report folder')
   const clean = Object.fromEntries(Object.entries(env ?? {}).filter(([name]) => !name.startsWith('GIT_')))
   const ran = system.run(list.command, top, { ...clean, SAEN_REPORT_DIR: folder })
   if (ran.error === 'ENOBUFS') return verdict('refused', 'commands.skipList printed more than 16 MiB')
@@ -241,9 +241,12 @@ export function skipCheck(facts, system = SYSTEM) {
   if (!CHECKED.includes(facts.of)) return null
   let folder = null
   let failed = null
+  let list = null // commands.skipList at the commit, read once: with none, no folder is made
+  const listOf = () => (list ??= attempt(() => skipListAt(facts.top, facts.commit, system), null) ??
+    { why: 'the settings cannot be read' })
   return {
     env: () => {
-      if (folder === null && failed === null) {
+      if (listOf().command !== undefined && folder === null && failed === null) {
         try {
           folder = mkdtempSync(join(system.tmp(), 'saen-report-'))
           chmodSync(folder, 0o700)
@@ -256,7 +259,7 @@ export function skipCheck(facts, system = SYSTEM) {
     finish: (code) => {
       try {
         if (failed !== null && code === 0) return judgeFailed(failed)
-        return judge(facts, folder, Number.isSafeInteger(code) ? code : code === null ? null : 1, system)
+        return judge(facts, folder, Number.isSafeInteger(code) ? code : code === null ? null : 1, listOf(), system)
       } catch (error) {
         return judgeFailed(error instanceof Error ? error.message : String(error))
       } finally {

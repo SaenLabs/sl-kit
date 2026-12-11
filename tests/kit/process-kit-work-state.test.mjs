@@ -202,6 +202,79 @@ describe('workState: one line that names the state, in the contract order', () =
   })
 })
 
+// ── the kit's own token log (dry-run finding F3) ─────────────────────────────
+
+describe('the token log, docs/epics/<epic>/_evidence/agent-runs.jsonl, never makes the tree not clean', () => {
+  const LOG = `docs/epics/${EPIC}/_evidence/agent-runs.jsonl`
+  const LINE = '{"stage":"build"}\n'
+
+  it('untracked, alone: clean; with any other change: not clean, and only the other change is counted', async () => {
+    const { workState, treeClean } = await load()
+    const repo = new Repo()
+    repo.write(LOG, LINE)
+    expect(workState(repo.dir)).toBeNull()
+    expect(treeClean(repo.dir)).toBe(true)
+    repo.write('new.txt', 'x\n')
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path)')
+    expect(treeClean(repo.dir)).toBe(false)
+    rmSync(join(repo.dir, 'new.txt'))
+    repo.write('f.txt', 'changed\n')
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path)')
+    expect(treeClean(repo.dir)).toBe(false)
+  })
+
+  it('tracked and changed, or staged: clean; deleted, or the same name elsewhere: counted', async () => {
+    const { workState, treeClean } = await load()
+    const repo = new Repo()
+    repo.commit('the log', LOG, LINE)
+    repo.write(LOG, LINE + LINE)
+    expect(workState(repo.dir)).toBeNull()
+    repo.git('add', LOG)
+    expect(workState(repo.dir)).toBeNull()
+    expect(treeClean(repo.dir)).toBe(true)
+    repo.write('g.txt', 'x\n')
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path)')
+    rmSync(join(repo.dir, 'g.txt'))
+    repo.git('commit', '-q', '-m', 'more log')
+    rmSync(join(repo.dir, LOG))
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path)')
+    repo.git('checkout', '-q', '--', LOG)
+    repo.write('agent-runs.jsonl', LINE)
+    repo.write(`docs/epics/${EPIC}/agent-runs.jsonl`, LINE)
+    repo.write(`docs/epics/${EPIC}/_evidence/more/agent-runs.jsonl`, LINE)
+    expect(workState(repo.dir)).toBe('the work tree is not clean (3 paths)')
+  })
+
+  it('a recorded run with only the token log changed runs, and its record says clean', () => {
+    const repo = new Repo()
+    repo.write(LOG, LINE)
+    const r = repo.run(BROKER, ['run', '--record', 'light-check', '--epic', EPIC, '--', 'touch', repo.marker])
+    expect(r.status, r.stderr).toBe(0)
+    expect(repo.records()).toEqual([expect.objectContaining({ kind: 'light-check', exit: 0, clean: true })])
+  })
+
+  it('the token log plus another change: the recorded run is refused, nothing runs', () => {
+    const repo = new Repo()
+    repo.write(LOG, LINE)
+    repo.write('new.txt', 'x\n')
+    const r = repo.run(BROKER, ['run', '--record', 'light-check', '--epic', EPIC, '--', 'touch', repo.marker])
+    expect(r.stderr).toBe('broker: refused: the work tree is not clean (1 path); finish it, then run again\n')
+    expect(r.status).toBe(1)
+    expect(existsSync(repo.marker)).toBe(false)
+  })
+
+  it('full-check.mjs start: the token log alone passes its clean check; with another change it is refused', () => {
+    const repo = new Repo({ optIn: { agentLimits: true } }) // no commands.verifyPr: start stops after the clean check
+    repo.write(LOG, LINE)
+    const alone = repo.run(FULL_CHECK, ['start'])
+    expect(alone.stderr).toBe('full-check: refused: commands.verifyPr is missing in HEAD\n')
+    repo.write('new.txt', 'x\n')
+    const more = repo.run(FULL_CHECK, ['start'])
+    expect(more.stderr).toMatch(/^full-check: refused: the work tree is not clean/)
+    expect(more.status).toBe(3)
+  })
+})
+
 // ── DW-1: broker.mjs run --record ────────────────────────────────────────────
 
 describe('DW-1: broker.mjs run --record refuses unfinished work before any lease, exit 1, no record', () => {

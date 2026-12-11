@@ -70,7 +70,8 @@
 // CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file
 // in `git ls-files -v` has the tag H (so none is assume-unchanged or skip-worktree, as a sparse checkout is), and
 // every git command worked. git runs with no hooks, no file monitor and no untracked cache, and ignores any GIT_*
-// value from outside (opt-in.mjs's openRepo, SAFE_GIT and gitEnv).
+// value from outside (opt-in.mjs's openRepo, SAFE_GIT and gitEnv). The kit's own token log is not counted
+// (work-state.mjs treeClean).
 //
 // THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves
 // its record, checks this worktree's other runs and the total memory limit, takes a broker.mjs lease of class
@@ -140,7 +141,7 @@ import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './f
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 import { closeSkips, skipCheck } from './skipped-tests.mjs'
-import { workState } from './work-state.mjs'
+import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'full-check'
 // run-ledger.mjs's rule for a story id, which it does not export
@@ -293,13 +294,8 @@ function readHead(system, top) {
 
 /** 'clean', 'not clean' or 'cannot read'. See CLEAN at the top of this file. */
 function cleanState(system, top) {
-  const status = system.git(top, ['status', '--porcelain=v2', '--untracked-files=all', '--ignore-submodules=none', '--no-show-stash'])
-  const files = system.git(top, ['ls-files', '-v', '-z'])
-  if (!status.ok || status.stderr.length > 0 || !files.ok || files.stderr.length > 0) return 'cannot read'
-  if (status.stdout.length > 0) return 'not clean'
-  const entries = files.stdout.toString('latin1').split('\0')
-  if (entries.pop() !== '') return 'cannot read'
-  return entries.every((entry) => entry.startsWith('H ')) ? 'clean' : 'not clean'
+  const clean = treeClean(top, system) // work-state.mjs: the token log is excused
+  return clean === null ? 'cannot read' : clean ? 'clean' : 'not clean'
 }
 
 /** HEAD, its tree and the clean state now: { commit, tree, clean }, or null when git cannot tell. */

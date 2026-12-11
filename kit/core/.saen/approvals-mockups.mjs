@@ -22,7 +22,8 @@
 // epic is read from (HEAD when the epic copy is a work tree), a non-empty regular file of a type and size the plan page
 // can show (plan-page-mockups.mjs cannotShow), whose first commit (the committer time of the oldest commit that added
 // the path, over every local branch, the default ref and that commit, as approvals.mjs epicStart reads the folder's)
-// is not later than the message. A story whose section says `No UI` needs none. Any doubt refuses.
+// is in a second before the message's (git keeps whole seconds: the same second is doubt). A story whose section
+// says `No UI` needs none. Any doubt refuses.
 //
 // Exports: UNCHECKED, byHand(system), kitStart(top), mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
@@ -220,7 +221,7 @@ export function mockupState({ found, top, ref, scope, stories, keys, records, st
       const mockup = `${show(story.id)}'s mockup ${show(path)}`
       if (why !== null) states.ui = `${mockup} ${why}`
       else if (added === null) states.ui = `${mockup} has no commit that added it`
-      else if (added > pick.message.time) {
+      else if (added >= Math.floor(pick.message.time / 1000) * 1000) { // the same second is doubt
         states.ui = `${mockup} was added after the approval; show it on the plan page and ask again`
       }
       if (states.ui) return
