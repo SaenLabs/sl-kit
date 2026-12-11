@@ -56,7 +56,7 @@ beforeAll(async () => {
 const COMMAND = `
 const fs = require('node:fs')
 const dir = process.env.SAEN_REPORT_DIR ?? null
-const seen = dir === null ? { dir } : { dir, mode: (fs.statSync(dir).mode & 0o777).toString(8), empty: fs.readdirSync(dir).length === 0 }
+const seen = dir === null || !fs.existsSync(dir) ? { dir } : { dir, mode: (fs.statSync(dir).mode & 0o777).toString(8), empty: fs.readdirSync(dir).length === 0 }
 if (dir !== null && process.env.SKIPS !== undefined) fs.writeFileSync(dir + '/skips.txt', process.env.SKIPS)
 fs.writeFileSync(process.argv[1], JSON.stringify(seen))
 process.exit(Number(process.env.CODE ?? 0))
@@ -71,7 +71,7 @@ class Repo {
     mkdirSync(this.state, { mode: 0o700 })
     mkdirSync(this.dir)
     this.git('init', '-q', '-b', 'main')
-    this.write('.saen/process.json', JSON.stringify({ commands: skipList === undefined ? {} : { skipList } }))
+    this.write('.saen/process.json', JSON.stringify({ commands: skipList === null ? {} : { skipList } }))
     this.write(`docs/epics/${EPIC}/README.md`, '# epic\n')
     if (allowed !== undefined) this.allow(allowed, false)
     this.commit('base')
@@ -270,7 +270,7 @@ describe('DW-7: a skipList or an allow list that cannot be trusted is a refusal'
 
 describe('DW-8: not checked, said in one line, the exit kept', () => {
   it('no commands.skipList at the run\'s commit: the exit is unchanged, the skip line is not-checked', () => {
-    const repo = new Repo({ skipList: undefined })
+    const repo = new Repo({ skipList: null })
     const r = repo.broker('own-tests', { skips: 'unit\ta\n' })
     expect(r.status, r.stderr).toBe(0)
     expect(r.stderr).toContain('\nskipped tests: not checked (commands.skipList is not set)\n')

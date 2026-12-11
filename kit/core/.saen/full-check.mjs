@@ -1214,7 +1214,7 @@ function report(run, word, system, top, overridden) {
 
 async function start(asked, { top, state, repoId, out, err, system }) {
   const stuck = workState(top, {}, system)
-  if (stuck !== null && !stuck.startsWith('the work tree is not clean')) refuse(`${stuck}; finish it, then run again`)
+  if (stuck?.endsWith(' not finished')) refuse(`${stuck}; finish it, then run again`) // else the clean check below
   const head = readHead(system, top)
   if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
   commitSettings(head.commit, top)
