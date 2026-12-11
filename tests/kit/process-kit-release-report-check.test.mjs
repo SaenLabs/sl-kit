@@ -442,6 +442,7 @@ describe('108.5 DW-4: with checks.pr on, check prints the PR rule\'s lines befor
     lab.commit()
     const { PROBED } = await import(join(CORE, 'check-records.mjs'))
     await record(lab, { commit: base, files: [{ path: 'tests/a.test.mjs', sha256: sha256('test a\n') }], what: PROBED })
+    await record(lab, { kind: 'light-check', clean: true, exit: 0, what: 'light' }) // the batch rule for that commit
   }
   const noTest = (sha) => `checks: no test file added or changed since ${sha}: a fail-before run needs one`
   /** A full run as full-check.mjs's runner records it (review A M2: a full-run record, never a run folder). */
