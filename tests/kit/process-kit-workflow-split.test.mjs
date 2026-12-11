@@ -195,7 +195,7 @@ export const KEY_LINES = [
   ['build.md', 'Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).'],
   ['build.md', 'Each batch merge gets one light check, run once by the coordinator or the merger, never by builders.'],
   ['build.md', '3. Never the full suite at a batch merge, unless the batch changed a shared file'],
-  ['finish-and-release.md', '- the fail-before run, once: the epic\'s new test files, run against the base commit with only those tests checked out'],
+  ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree of the base commit that holds only the new test files'],
   ['finish-and-release.md', 'A new test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
   ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
   ['finish-and-release.md', '- The fix pass re-runs only the tests it touches, with no re-review:'],
