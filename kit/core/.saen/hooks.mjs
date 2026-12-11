@@ -60,8 +60,9 @@ export const SYSTEM = Object.freeze({
   terminal: () => process.stdin.isTTY === true && process.stdout.isTTY === true,
   ask: (prompt) => new Promise((done) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout })
-    rl.question(prompt, (answer) => { rl.close(); done(answer) })
-    rl.on('close', () => done(''))
+    let answered = false // close fires at once inside rl.close(): the typed answer must be given first
+    rl.question(prompt, (answer) => { answered = true; done(answer); rl.close() })
+    rl.on('close', () => { if (!answered) done('') })
   }),
   out: (text) => process.stdout.write(text),
 })

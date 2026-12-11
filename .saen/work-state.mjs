@@ -21,6 +21,11 @@
 //     `the work tree is not clean (<n> paths)`. Git that cannot answer: `the work tree's state cannot be read`.
 //     `allow`: paths, relative to the top folder, that may be untracked (only fail-before's run in its base worktree
 //     passes one: its test file). Any other change is counted.
+//     The kit's own token log, docs/epics/<epic>/_evidence/agent-runs.jsonl (TOKEN_LOG), is never counted when it is
+//     an untracked regular file or a tracked one that is changed or added (not deleted, not of another type): agents
+//     append to it while a run goes. Nothing else is excused.
+//   treeClean(top, system)  true, false, or null when git cannot answer: CLEAN as above, the token log excused. The
+//     clean state of full-check.mjs and of check-records.mjs's records.
 // The callers print `<script>: refused: <line>; finish it, then run again` and write no record: broker.mjs run
 // --record (check-records.mjs), full-check.mjs start and its runner, rerun.mjs and fail-before.mjs run.
 import { spawnSync } from 'node:child_process'
@@ -39,6 +44,8 @@ const SAID = {
   REVERT_HEAD: 'a revert is not finished',
   sequencer: 'a cherry-pick or revert series is not finished',
 }
+/** The kit's own token log, relative to the top folder: never counted against a clean tree. */
+export const TOKEN_LOG = /^docs\/epics\/[^/]+\/_evidence\/agent-runs\.jsonl$/
 const MAX_GIT_BYTES = 256 * 1024 * 1024
 const GIT_TIMEOUT_MS = 60_000
 
@@ -74,8 +81,22 @@ function present(path) {
   }
 }
 
-/** The changed paths `git status --porcelain=v2 -z` names, without the allowed untracked ones. */
-function changedPaths(text, allowed) {
+/** True for the token log as an untracked regular file. */
+function untrackedLog(top, path) {
+  if (!TOKEN_LOG.test(path)) return false
+  try {
+    return lstatSync(join(top, path), { throwIfNoEntry: false })?.isFile() === true
+  } catch {
+    throw new Unreadable()
+  }
+}
+
+/** True for a `1` line of the token log that only changes or adds a regular file. */
+const changedLog = (parts) => /^[.MA]{2}$/.test(parts[1]) && parts[2] === 'N...' && /^100(644|755)$/.test(parts[5]) &&
+  TOKEN_LOG.test(parts.slice(8).join(' '))
+
+/** The changed paths `git status --porcelain=v2 -z` names, without the allowed untracked ones and the token log. */
+function changedPaths(text, allowed, top) {
   const fields = text.split('\0')
   if (fields.pop() !== '') throw new Unreadable()
   const paths = []
@@ -84,7 +105,9 @@ function changedPaths(text, allowed) {
     const kind = field[0]
     if (kind === '?') {
       const path = field.slice(2)
-      if (!allowed.has(path)) paths.push(path)
+      if (!allowed.has(path) && !untrackedLog(top, path)) paths.push(path)
+    } else if (kind === '1' && changedLog(field.split(' '))) {
+      continue
     } else if (kind === '1' || kind === 'u' || kind === '!') {
       paths.push(field.split(' ').slice(kind === '1' ? 8 : kind === 'u' ? 10 : 1).join(' '))
     } else if (kind === '2') {
@@ -108,16 +131,31 @@ export function workState(top, { allow = [] } = {}, system = SYSTEM) {
       if (!present(path)) continue
       return name === 'rebase-apply' && present(join(path, 'applying')) ? 'an am is not finished' : SAID[name]
     }
-    const status = gitText(system, top, ['status', '--porcelain=v2', '-z', '--untracked-files=all',
-      '--ignore-submodules=none', '--no-show-stash'])
-    const allowed = new Set((Array.isArray(allow) ? allow : []).filter((one) => typeof one === 'string' && one !== ''))
-    const changed = new Set(changedPaths(status, allowed))
-    const files = gitText(system, top, ['ls-files', '-v', '-z']).split('\0')
-    if (files.pop() !== '') throw new Unreadable()
-    for (const entry of files) if (!entry.startsWith('H ')) changed.add(entry.slice(2))
-    const paths = changed.size === 1 ? 'path' : 'paths'
-    return changed.size === 0 ? null : `the work tree is not clean (${changed.size} ${paths})`
+    const count = changedCount(top, allow, system)
+    const paths = count === 1 ? 'path' : 'paths'
+    return count === 0 ? null : `the work tree is not clean (${count} ${paths})`
   } catch {
     return UNREADABLE
+  }
+}
+
+/** How many paths keep the tree from being clean (see the top of this file); throws Unreadable. */
+function changedCount(top, allow, system) {
+  const status = gitText(system, top, ['status', '--porcelain=v2', '-z', '--untracked-files=all',
+    '--ignore-submodules=none', '--no-show-stash'])
+  const allowed = new Set((Array.isArray(allow) ? allow : []).filter((one) => typeof one === 'string' && one !== ''))
+  const changed = new Set(changedPaths(status, allowed, top))
+  const files = gitText(system, top, ['ls-files', '-v', '-z']).split('\0')
+  if (files.pop() !== '') throw new Unreadable()
+  for (const entry of files) if (!entry.startsWith('H ')) changed.add(entry.slice(2))
+  return changed.size
+}
+
+/** true when the tree is clean (the token log excused), false when not, null when git cannot answer. */
+export function treeClean(top, system = SYSTEM) {
+  try {
+    return changedCount(top, [], system) === 0
+  } catch {
+    return null
   }
 }

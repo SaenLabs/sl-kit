@@ -14,6 +14,8 @@ const clip = (text, max = 300) => String(text).replace(/[\u0000-\u001f\u007f-\u0
 export const esc = (text) => clip(text, 2000)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
+/** A reason as a sentence: with its full stop, so the next sentence does not run into it. */
+const full = (text) => (/[.!?]$/.test(String(text).trim()) ? String(text).trim() : `${String(text).trim()}.`)
 const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 })
 const big = (n) => fmt(n >= 10 ? Math.round(n) : n)
 const kk = (n) => big(n / 1000)
@@ -101,9 +103,12 @@ export function figuresOf(data) {
   let questions = bad(isObj(data.questions) && typeof data.questions.missing === 'string' ? clip(data.questions.missing)
     : 'The part is absent or cannot be read.')
   if (q) {
+    // the approval records (README) and the owner's answers (ESCALATIONS.md): either one counts; missing only when
+    // neither was measured
     const f = [fig(q.approvals), fig(q.escalationsOwner)]
-    const lost = f.find((x) => !x.ok)
-    questions = lost ? bad(lost.why) : { ok: true, n: f[0].n + f[1].n }
+    const got = f.filter((x) => x.ok)
+    questions = got.length ? { ok: true, n: got.reduce((a, x) => a + x.n, 0) }
+      : bad(f.map((x) => full(x.why)).join(' '))
   }
   const l = read('lessons')
   const lessons = l.rows ? { ok: true, rows: l.rows.map((row) => ({
@@ -228,11 +233,11 @@ function tokensSections(epics, labels, known, T, stageNames, scope) {
   const N = epics.length
   if (!known.length) {
     return '<h2>Tokens by stage</h2>\n<p>No epic has a token figure, so there is nothing to add up.</p>\n'
-      + epics.map((e, i) => `<p class="mut">${esc(labels[i])}: tokens missing. ${esc(e.f.tokens.why)}</p>`).join('')
+      + epics.map((e, i) => `<p class="mut">${esc(labels[i])}: tokens missing. ${esc(full(e.f.tokens.why))}</p>`).join('')
   }
   const per = (pick) => epics.map((e, i) => [labels[i], e.f.tokens.ok ? pick(e.f.tokens) : null])
   const miss = (more = '') => epics.map((e, i) => (e.f.tokens.ok ? ''
-    : `<p class="mut">${esc(labels[i])}: tokens missing. ${esc(e.f.tokens.why)}${more} It has no bar.</p>`)).join('')
+    : `<p class="mut">${esc(labels[i])}: tokens missing. ${esc(full(e.f.tokens.why))}${more} It has no bar.</p>`)).join('')
   const val = (n) => `${kk(n)} k tokens`
   const a = bars(stageNames.map((s) => ({ lab: cap(s), n: known.reduce((x, k) => x + (k.e.f.tokens.stages.get(s) ?? 0), 0),
     per: per((t) => t.stages.get(s) ?? 0) })), T, val, kk, kk)
@@ -263,14 +268,14 @@ function failSection(epics, labels, scope, many) {
   const ok = epics.map((e, i) => ({ e, i })).filter((x) => x.e.f.byStage)
   if (!ok.length) {
     return '<h2>Failures by stage</h2>\n<p>No epic has a failure figure.</p>\n'
-      + epics.map((e, i) => `<p class="mut">${esc(labels[i])}: failures missing. ${esc(e.f.failures.why)}</p>`).join('')
+      + epics.map((e, i) => `<p class="mut">${esc(labels[i])}: failures missing. ${esc(full(e.f.failures.why))}</p>`).join('')
   }
   const names = [...new Set(ok.flatMap((x) => [...x.e.f.byStage.keys()]))].sort(stageSort)
   const total = ok.reduce((a, x) => a + x.e.f.failures.n, 0)
   const b = bars(names.map((s) => ({ lab: cap(s), n: ok.reduce((a, x) => a + (x.e.f.byStage.get(s) ?? 0), 0),
     per: epics.map((e, i) => [labels[i], e.f.byStage ? (e.f.byStage.get(s) ?? 0) : null]) })), total,
   (n) => plural(n, 'failure', 'failures'), fmt, fmt)
-  const miss = epics.map((e, i) => (e.f.byStage ? '' : `<p class="mut">${esc(labels[i])}: failures missing. ${esc(e.f.failures.why)} It has no bar.</p>`)).join('')
+  const miss = epics.map((e, i) => (e.f.byStage ? '' : `<p class="mut">${esc(labels[i])}: failures missing. ${esc(full(e.f.failures.why))} It has no bar.</p>`)).join('')
   return `<h2>Failures by stage</h2>\n<p>${scope(ok.length, 'failure')}, in failures.${b.rounding}</p>\n${b.html}${miss}`
 }
 
@@ -365,7 +370,7 @@ function lessonSection(epics, labels) {
   const groups = groupLessons(epics)
   const readers = epics.filter((e) => e.f.lessons.ok).length
   const ans = (g) => esc(g.answers.join('; ') || 'none given')
-  const lost = epics.map((e, i) => (e.f.lessons.ok ? '' : `<p class="mut">${esc(labels[i])}: lessons missing. ${esc(e.f.lessons.why)}</p>`)).join('')
+  const lost = epics.map((e, i) => (e.f.lessons.ok ? '' : `<p class="mut">${esc(labels[i])}: lessons missing. ${esc(full(e.f.lessons.why))}</p>`)).join('')
   if (N === 1) {
     const tbl = groups.length ? `<div class="scroll"><table><thead><tr><th>Action</th><th>What was said</th><th>Answer</th></tr></thead><tbody>${
       groups.map((g) => `<tr><td>${esc(g.action)}</td><td>${esc(g.said)}</td><td>${ans(g)}</td></tr>`).join('')}</tbody></table></div>\n` : ''

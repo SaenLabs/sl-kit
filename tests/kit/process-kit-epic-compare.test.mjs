@@ -160,6 +160,30 @@ describe('epic-compare', () => {
     }
   })
 
+  it('a reason without a full stop gets one, so "It has no bar." is a sentence of its own', () => {
+    const root = temp()
+    const a = repo(root, 'shop')
+    put(a, data('shop', '12-x'))
+    put(a, data('shop', '13-y', { tokens: { missing: 'the token log is not there' } }))
+    const t = text(run([a], temp()).page)
+    expect(t).toContain('the token log is not there. It has no bar.')
+    expect(t).not.toContain('the token log is not there It has no bar')
+  })
+
+  it('Questions to owner: the approval records count without ESCALATIONS.md; missing only when neither is there', () => {
+    const root = temp()
+    const a = repo(root, 'shop')
+    const gone = { missing: 'ESCALATIONS.md is not there' }
+    put(a, { ...data('shop', '12-x'), questions: { approvals: 3, escalationsOwner: gone, escalationsLead: gone, open: gone } })
+    put(a, { ...data('shop', '13-y'), questions: { missing: 'README.md is not there; ESCALATIONS.md is not there' } })
+    const page = run([a], temp()).page
+    const rowOf = (epic) => new RegExp(`<td class="e">${epic}</td>(.*?)</tr>`).exec(page)[1]
+    expect(rowOf('12-x').match(/<td[^>]*>.*?<\/td>/g).at(-1)).toBe('<td class="n">3</td>')
+    expect(rowOf('13-y').match(/<td[^>]*>.*?<\/td>/g).at(-1)).toMatch(/^<td class="ms">missing<sup>\d+<\/sup><\/td>$/)
+    expect(text(page)).toContain('13-y, questions to the owner: missing. README.md is not there')
+    expect(text(page)).not.toContain('12-x, questions to the owner')
+  })
+
   it('usage and settings errors', () => {
     expect(run([], temp()).status).toBe(2)
     expect(run(['--out'], temp()).status).toBe(2)

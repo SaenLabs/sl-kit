@@ -10,8 +10,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { main, missingHooks, SYSTEM } from '../../kit/core/.saen/hooks.mjs'
 import { entryOf, HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
 
@@ -352,4 +354,42 @@ describe('DW-7 the write', () => {
     expect(await main(['add'], s)).toBe(1)
     expect(json(w.repoFile)).toEqual({ model: 'new' })
   })
+})
+
+// ── the real SYSTEM.ask, through a pseudo terminal ───────────────────────────
+
+const HAS_SCRIPT = spawnSync('script', ['--version'], { encoding: 'utf8' }).status === 0
+const PROBE = `import { SYSTEM } from ${JSON.stringify(pathToFileURL(join(__dirname, '..', '..', 'kit', 'core', '.saen', 'hooks.mjs')).href)}
+const answer = await SYSTEM.ask('add them? ')
+process.stdout.write('GOT ' + JSON.stringify(answer) + '\\n')
+`
+const quote = (text) => `'${text.replace(/'/g, "'\\''")}'`
+
+describe('SYSTEM.ask in a real terminal', () => {
+  // util-linux `script` gives the probe a pseudo terminal; where it is absent (macOS has a BSD script with other
+  // arguments), this case cannot drive a terminal and is skipped.
+  it.skipIf(!HAS_SCRIPT)('gives the typed answer, not an empty one (util-linux script is needed for a terminal)', async () => {
+    const dir = temp('kit-hooks-tty-')
+    const probe = join(dir, 'ask-probe.mjs')
+    writeFileSync(probe, PROBE)
+    const child = spawn('script', ['-qec', `${quote(process.execPath)} ${quote(probe)}`, '/dev/null'], {
+      cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TERM: 'dumb' },
+    })
+    let out = ''
+    let closed = false
+    const ended = new Promise((done) => child.on('close', () => { closed = true; done() }))
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20_000)
+    child.stdout.on('data', (chunk) => { out += chunk })
+    const until = (text) => new Promise((done) => {
+      const look = () => (out.includes(text) || closed ? done() : setTimeout(look, 50))
+      look()
+    })
+    await until('add them? ')
+    child.stdin.write('yes\r')
+    await until('GOT ')
+    child.stdin.end()
+    await ended
+    clearTimeout(timer)
+    expect(out).toContain('GOT "yes"')
+  }, 30_000)
 })

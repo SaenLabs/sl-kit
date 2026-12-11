@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.4
 
 Released 2026-12-11. Tarball `saenlabs-kit-1.8.4.tgz`, sha256
-`e1eb7267cafc15068f9d37c417e9492338c69daba6fce2e6f67d5aef85f7fe76`.
+`ab3ba96f4e54ac92e568d6f40e9d846fa4208678d9ea35d6c4104cc4a22fe7e4`.
 
 The kit does what its text says: a fact check of the flow page and a dry run in a throwaway repo
 found places where docs and scripts disagreed or a gate passed with nothing behind it. New scripts in `core`:

@@ -31,8 +31,8 @@
 //   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS, the kinds `broker.mjs run --record`
 //            takes), or full-run (ALL_KINDS; never through --record)
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
-//   commit   HEAD of the command's top folder at the start; clean: `git status --porcelain` empty at the start and at
-//            the end, and HEAD did not move
+//   commit   HEAD of the command's top folder at the start; clean: the tree clean at the start and at the end
+//            (work-state.mjs treeClean: CLEAN as full-check.mjs has it, the token log excused), and HEAD did not move
 //   files    each argument of the command that names a regular file inside the top folder (relative to the working
 //            folder, or absolute; no link anywhere on its path; no control character), relative, sorted, with the
 //            sha256 of its bytes at the start; at most 2000
@@ -78,7 +78,7 @@ import { repoOf } from './broker-log.mjs'
 import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
-import { workState } from './work-state.mjs'
+import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'check-records'
 export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
@@ -287,10 +287,9 @@ function epicOf(story, top) {
 /** HEAD and whether the work tree is clean, or null when git cannot say. */
 export function headState(top, system) {
   const head = system.git(top, ['rev-parse', '--verify', 'HEAD^{commit}'])
-  const status = system.git(top, ['status', '--porcelain', '--untracked-files=normal'])
   const commit = head.stdout.trim()
   if (head.status !== 0 || !COMMIT.test(commit)) return null
-  return { commit, clean: status.status === 0 && status.stdout === '' }
+  return { commit, clean: treeClean(top, system) === true } // work-state.mjs: the token log is excused
 }
 /** Each word that names a regular file inside `top` (no link on its path), relative, sorted, at most 2000. */
 export function filesOf(words, cwd, top) {
