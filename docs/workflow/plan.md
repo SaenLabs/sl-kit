@@ -71,7 +71,7 @@ The batch plan, `BATCHES.md`, is written from `docs/epics/_batches-template.md`.
 each story's model. It also carries the plan's `**Threat model:**` line: what the epic trusts and what it does not,
 each list filled in for this epic. A batch is a set of stories that can be built at the same time. Batches are as big
 as file independence allows: prefer fewer, bigger batches, usually 2 or 3 per epic, because each batch merge costs one
-light check (`docs/WORKFLOW.md`, "Check order"). The rules:
+batch check (`docs/WORKFLOW.md`, "Check order"). The rules:
 
 1. **No shared files inside a batch.** No two stories in one batch create or modify the same path. If they would,
    split the file, move one story to a later batch, or move the shared part into a foundation story. The

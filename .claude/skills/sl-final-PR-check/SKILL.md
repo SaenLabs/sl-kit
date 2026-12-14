@@ -270,7 +270,8 @@ marker itself.
 
 **The fixes.** Each fix is built once. Then:
 
-- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
+- After the final-gate fixes, nothing is reviewed again: only the checks run again, as "The PR's checks" in
+  `docs/workflow/finish-and-release.md` says.
 - Phases 1 to 3 do not run again.
 
 ## Phase 4: Reconcile and report (report-only; never edit)

@@ -33,19 +33,20 @@ write the numbers down so the next run can be compared.
   guard, the approvals scripts, the broker, `full-check.mjs`, the lock and sync scripts, the schema, a migration, the
   router, the store, the app shell) runs its own tests once, through the broker, before it is merged. Every other
   story runs its own new or changed test files once, and the compile check.
-- **Batch merge:** one light check, run once by the merger through the broker: the sync check, a type or syntax check
-  of the changed files, and the batch's new tests with the existing tests that run the files it changed (see 3).
-  Never the full chain, unless the batch changed a shared file. Prefer fewer, bigger batches (usually 2 or 3).
+- **Batch merge:** one batch check, run once by the merger: all unit tests and the browser tests of the changed
+  screens, side by side, about 10 minutes (`docs/workflow/build.md`, "Batch gate", has the rule). Never a full browser
+  run at a batch. Prefer fewer, bigger batches (usually 2 or 3).
 - **End of the epic:** the fail-before run, once: the test files the epic added or changed against the base commit, with
   only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on
-  the final commit, from a clean build, with the reviews on the same frozen code beside it.
+  the final commit, from a clean build, with the reviews on the same frozen code beside it (the unit tests first,
+  and the rule after a red run: `docs/workflow/finish-and-release.md`, "The PR's checks").
 - **A loaded machine cuts files, it does not pass them.** The full run's time limit grows with the load (the command
   gets `SAEN_TIME_SCALE`, `SAEN_DEADLINE` and, over 1.2, `SAEN_LOADED=1`). A file or group the limit cuts goes to
   `SAEN_CUT_FILE`; the run is then result `cut`, and each cut file is re-run with `--record cut-rerun` before the PR
   (`docs/workflow/finish-and-release.md`, "Final gate"). A planner that saves times or a check map saves nothing from a
   loaded or cut run, and writes its map for the files that did finish.
-- **Fix pass:** re-runs only the tests the fixes touch (`node .saen/rerun.mjs`), the full chain when a fix touches a
-  shared file; no re-review.
+- **Fix pass:** the unit tests again, then `node .saen/rerun.mjs --since <full run>` (the failed checks and the ones the
+  fix touches); no re-review. A new full run only as "The PR's checks" says.
 - **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per
   epic, only when a guard or a hook changed.
 - **One pack and one vendor, at the end:** after the full run and the fix pass. A later re-pack only after a fix to a
@@ -154,11 +155,12 @@ Start every heavy run (a test suite, a build, a browser run) as
 
 ## 3. Run only what a change touches (for batch merges and fixes)
 
-- Keep a committed map: each check file, the app files it runs (browser JS and CSS coverage), and the content it
-  reads. Refresh it at every batch close.
-- `commands.verifyChanged` (a `test:changed <base>` style script) runs the checks mapped to the changed files, plus
-  a smoke check. A change to a shared file (app shell, router, store, theme tokens, server entry) runs the full
-  sharded chain.
+- Keep a map: each check file, the app files it runs (browser JS and CSS coverage), and the content it reads. The full
+  run writes it into `$SAEN_MAP_DIR` and the kit keeps it by commit, so it is fresh after every green full run and is
+  never a committed file. With no map or an old one, the kit answers `FULL` itself.
+- `commands.checksForChange` prints the checks mapped to the changed files, or `SHARED` when a shared file changed (app
+  shell, router, store, theme tokens, server entry): a batch then runs those names plus `commands.keyChecks`. It
+  prints `FULL` when it cannot tell. No answer is ever an empty list for a change to code.
 - Prove the map. Plant a small mutation in about 10 app files; the selected checks must fail on each one.
 
 ## 4. Remove waste inside the checks
@@ -208,11 +210,10 @@ It reads the failed checks (`commands.failureList`) and the checks the fix touch
 them without repeats, and runs them (`commands.runChecks`). It prints how many came from each source.
 
 - Re-running only what failed misses what the fix broke. That is why the checks the fix touches run too.
-- When `commands.checksForChange` prints `FULL`, the fix touches a shared file. The script runs nothing and exits 3. Run
-  the full chain.
-- A re-run is never a pass of the whole chain: the full run on the final commit is. The full chain runs again on
-  `FULL`, and after a red full run: a red run starts no chain of re-runs, so the PR check asks for a new full run on
-  the fixed commit (`checks: the full run on <sha> was red: run the full check on the fixed commit`).
+- When `commands.checksForChange` prints `SHARED` or `FULL`, the fix touches something every screen uses or the repo
+  cannot tell. The script runs nothing and exits 3: a new full run, as "The PR's checks" says.
+- A re-run is never a pass of the whole chain: the full run is. A red full run starts a chain of re-runs only when its
+  command wrote `complete` (below); without it the PR check asks for a new full run on the fixed commit.
 
 ### Write down a failure that is not fixed the same day
 
@@ -271,8 +272,9 @@ the queue. Use one name for one database.
 
 ### The three repo commands
 
-A repo sets them in `.saen/process.json`. All three are optional, and `rerun.mjs` names the one it needs if it is
-missing. Each gets its value in an environment variable, never in the command text.
+A repo sets them in `.saen/process.json`, next to `commands.verifyPr`, `unitAll` and `unitShared` (the variables each
+gets: `docs/reference.md`, "The batch check and the full run"). All three are optional, and `rerun.mjs` names the one
+it needs if it is missing. Each gets its value in an environment variable, never in the command text.
 
 ```json
 "commands": {
@@ -309,35 +311,46 @@ for (const step of steps) {
 A missing `summary.json` throws, so the command exits non-zero. It prints lines such as
 `tests/cart.test.js<TAB>expected 3 items, got 2` and `typecheck<TAB>src/cart.ts(3,7): error TS2322`.
 
-**`commands.checksForChange`** gets `SAEN_BASE`, the commit the red run was on. It prints the checks that the change
-from that commit to the work tree touches, one name a line, or the single line `FULL`. Example with a committed map
-from folders to checks (the map in 3):
+**`commands.checksForChange`** gets `SAEN_BASE`, the commit the change starts from, and `SAEN_MAP_DIR`, the newest map
+a green full run saved. It gives one of three answers: the names of the checks the change touches, one a line; the line
+`SHARED`, for a change to something every screen uses; or the line `FULL`, when it cannot tell (no map, a file the map
+does not know). Example with a map from folders to checks that the full run wrote (the map in 3):
 
 ```js
 // scripts/checks-for-change.mjs
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-// checks-map.json: { "shared": ["package.json"], "checks": { "src/cart/": ["tests/cart.test.js"] } }
-const map = JSON.parse(readFileSync('checks-map.json', 'utf8'))
+// checks-map.json, written by the full run: { "shared": ["package.json"], "checks": { "src/cart/": ["tests/cart.test.js"] } }
+let map
+try {
+  map = JSON.parse(readFileSync(`${process.env.SAEN_MAP_DIR}/checks-map.json`, 'utf8'))
+} catch {
+  console.log('FULL')
+  process.exit(0)
+}
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).split('\n').filter(Boolean)
 const changed = git('diff', '--name-only', '--no-renames', process.env.SAEN_BASE)
 const files = [...changed, ...git('ls-files', '--others', '--exclude-standard')]
 const folders = (f) => Object.keys(map.checks).filter((p) => f.startsWith(p))
-const isShared = (f) => map.shared.some((p) => f.startsWith(p)) || folders(f).length === 0
+const isShared = (f) => map.shared.some((p) => f.startsWith(p))
+const isUnknown = (f) => folders(f).length === 0
 
-if (files.some(isShared)) {
+if (files.some(isUnknown)) {
   console.log('FULL')
+} else if (files.some(isShared)) {
+  console.log('SHARED')
 } else {
   const names = new Set(files.flatMap((f) => folders(f).flatMap((p) => map.checks[p])))
   for (const name of [...names].sort()) console.log(name)
 }
 ```
 
-A file the map does not know counts as shared and prints `FULL`: the safe answer is the full chain, never an empty list.
+A file the map does not know prints `FULL`: the safe answer is every browser check, never an empty list.
 
-**`commands.runChecks`** gets `SAEN_FILES`, a file that holds the checks to run, one name a line. It runs them and exits
-with their result. Example with a test runner that takes file names:
+**`commands.runChecks`** gets `SAEN_FILES`, a file that holds the checks to run, one name a line, and `SAEN_CPUS`. The
+one line `FULL` in it means every browser check. It runs them and exits with their result. Example with a test runner
+that takes file names:
 
 ```js
 // scripts/run-checks.mjs
@@ -345,7 +358,8 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const names = readFileSync(process.env.SAEN_FILES, 'utf8').split('\n').filter(Boolean)
-const run = spawnSync(process.execPath, ['--test', '--', ...names], { stdio: 'inherit' })
+const targets = names.length === 1 && names[0] === 'FULL' ? ['tests/'] : names
+const run = spawnSync(process.execPath, ['--test', '--', ...targets], { stdio: 'inherit' })
 process.exit(run.status ?? 1)
 ```
 
@@ -354,9 +368,29 @@ Make the runner write the same `summary.json` into its own run folder, so the ne
 being read as an option. Check that your runner takes names after `--`; where it does not, refuse a name that starts
 with `-` instead.
 
+**`commands.verifyPr`** is the full run. It gets `SAEN_SHARDS` (how many shards to run side by side), `SAEN_KEEP_GOING`
+(`1`: go on after a red part, so one run finds every failure), `SAEN_RUN_DIR` (write each part's results there, for
+`failureList`), `SAEN_MAP_DIR` (write the map of which check runs which app files there) and `SAEN_COMPLETE_FILE`. A
+sketch of the end of such a command:
+
+```sh
+# every shard runs to its end; a red shard only sets the exit code
+pids=""
+for i in $(seq 1 "$SAEN_SHARDS"); do
+  run_shard "$i" "$SAEN_RUN_DIR/shard-$i" & pids="$pids $!"
+done
+code=0
+for pid in $pids; do wait "$pid" || code=1; done
+write_map "$SAEN_MAP_DIR"                    # the repo's own map writer
+echo complete > "$SAEN_COMPLETE_FILE"        # only here: every part and shard ran, red or green
+exit "$code"
+```
+
+Write `complete` only when everything ran: a command that stops at the first red part must not.
+
 ## Targets that worked as a guide
 
-A batch's light check under 10 minutes. The full sharded chain under 30 minutes on a 16-CPU machine. Use them
+A batch check under 10 minutes. The full sharded chain under 30 minutes on a 16-CPU machine. Use them
 as a guide, not as a rule: measure your own chain, and write the result beside the setting that produced it.
 
 ## What this skill does not do

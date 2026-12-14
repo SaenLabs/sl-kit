@@ -139,7 +139,8 @@
       { "lines": 319, "bytes": 19843, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },
       { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
       { "lines": 350, "bytes": 22974, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
-      { "lines": 365, "bytes": 24574, "reason": "kit 1.8.2 batch 2 (Epic 108)" }
+      { "lines": 365, "bytes": 24574, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
+      { "lines": 400, "bytes": 26685, "reason": "111.12: the 1.8.5 check rules" }
     ],
     "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
       { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -247,7 +248,8 @@
       { "lines": 62, "bytes": 13797, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 63, "bytes": 14930, "reason": "kit 1.8.1 review D fixes" },
       { "lines": 71, "bytes": 18506, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
-      { "lines": 74, "bytes": 21258, "reason": "110 batch 2 merge" }
+      { "lines": 74, "bytes": 21258, "reason": "110 batch 2 merge" },
+      { "lines": 83, "bytes": 23318, "reason": "111.12: the 1.8.5 check rules" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
@@ -271,7 +273,8 @@
       { "lines": 225, "bytes": 17630, "reason": "kit 1.8.1 R11 (Epic 107 final fix): the check order at the final gate and What still guards quality" },
       { "lines": 239, "bytes": 19073, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
       { "lines": 292, "bytes": 23812, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
-      { "lines": 324, "bytes": 27103, "reason": "110 batch 2 merge" }
+      { "lines": 324, "bytes": 27103, "reason": "110 batch 2 merge" },
+      { "lines": 347, "bytes": 28783, "reason": "111.12: the 1.8.5 check rules" }
     ],
     "core/docs/workflow/bug-path.md": [
       { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

@@ -477,7 +477,8 @@ marker line, and the coordinator copies that line into the final report; it neve
 
 **The fixes.** On the coordinator's own epic PR, each fix is built once. Then:
 
-- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
+- After the final-gate fixes, nothing is reviewed again: only the checks run again, as "The PR's checks" in
+  `docs/workflow/finish-and-release.md` says.
 
 ## Phase 4: Output report
 
