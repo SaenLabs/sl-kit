@@ -204,7 +204,7 @@ export const KEY_LINES = [
   ['finish-and-release.md', '1. Every Done When item still has a test, written by the builder;'],
   ['finish-and-release.md', '2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.'],
   ['finish-and-release.md', '3. The full run is from a clean build, with no build output or cache.'],
-  ['finish-and-release.md', '4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard, a kit script other scripts load) re-runs the full suite, not only the touched tests.'],
+  ['finish-and-release.md', '4. Every fix is followed by all the unit tests, never only the touched ones, and by the browser tests that "The PR\'s checks" asks for.'],
   ['finish-and-release.md', '5. The reviews are unchanged: the security review where its trigger holds or a guard changed, and the final review. Their findings are fixed with tests.'],
   ['finish-and-release.md', '6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never skipped, and a test is never weakened.'],
   // the exact lines a gate prints

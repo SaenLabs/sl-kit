@@ -140,8 +140,8 @@ repo's own script applies it.
    (`node --check`, `tsc --noEmit`), and records its build start and end times in the story evidence.
 2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.
 3. The full run is from a clean build, with no build output or cache.
-4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard,
-   a kit script other scripts load) re-runs the full suite, not only the touched tests.
+4. Every fix is followed by all the unit tests, never only the touched ones, and by the browser tests that "The PR's
+   checks" asks for.
 5. The reviews are unchanged: the security review where its trigger holds or a guard changed, and the final review.
    Their findings are fixed with tests.
 6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never
@@ -212,9 +212,7 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   (on **Opus** for a Sonnet story). The fixer also runs every test that
   `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
   its result.
-- The fix pass re-runs only the tests it touches, with no re-review: `node .saen/rerun.mjs` runs what failed and what
-  the fixes touch (the chain above), and the full suite when a fix touches a shared file (item 4 of "What still guards
-  quality"). Nothing is re-reviewed or re-walked.
+- The fix pass ends with the checks that step 3 of "The PR's checks" asks for. Nothing is re-reviewed or re-walked.
 - A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
   if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 

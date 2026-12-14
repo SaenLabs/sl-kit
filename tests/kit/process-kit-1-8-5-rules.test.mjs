@@ -5,7 +5,7 @@
  * function of the texts it reads, so it also runs on a broken in-memory copy (a rule said twice, an old sentence back).
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -88,10 +88,12 @@ const OLD = [
   'Never the full chain, unless',
   'one light check per batch merge',
   'one light check, run once by the merger',
+  'the full suite when a fix touches a shared file',
+  'the full suite when it touches a shared file',
+  'the batch gate runs `commands.verifyPr`',
 ]
-const ORDER_FILES = [F.WORKFLOW, F.BUILD, F.BATCHES, F.MERGER, F.FAST, F.CONSTITUTION, F.BUILDER, F.PLAN, F.README]
 function oldProblems(t) {
-  return ORDER_FILES.flatMap((p) => OLD.filter((s) => t.get(p).includes(s)).map((s) => `${name(p)}: ${s}`))
+  return [...t].flatMap(([p, text]) => OLD.filter((s) => text.includes(s)).map((s) => `${name(p)}: ${s}`))
 }
 
 /** The sections new in 1.8.5, cut out of their files, for the line length. */
@@ -149,7 +151,9 @@ describe('kit 1.8.5 docs', () => {
   })
 
   it('DW-2: no kit text orders or allows verifyPr or the full suite at a batch merge', () => {
-    expect(oldProblems(t)).toEqual([])
+    const every = readdirSync(join(REPO, 'kit'), { recursive: true }).filter((p) => p.endsWith('.md')).map((p) => join(REPO, 'kit', p))
+    expect(every.length).toBeGreaterThan(30)
+    expect(oldProblems(new Map([...t, ...every.map((p) => [p, joined(read(p))])]))).toEqual([])
   })
 
   it('DW-2: an old sentence put back is found', () => {
