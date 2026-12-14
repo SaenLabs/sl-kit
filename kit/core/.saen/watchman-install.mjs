@@ -67,8 +67,7 @@ export const COPIES = Object.freeze([
   'watchman-checks.mjs',
   'watchman-sessions.mjs',
   'broker.mjs',
-  'broker-caps.mjs',
-  'broker-full-only.mjs',
+  'broker-caps.mjs', 'broker-full-only.mjs',
   'broker-idle.mjs',
   'broker-log.mjs',
   'broker-names.mjs', 'broker-ports.mjs',
@@ -82,7 +81,7 @@ export const COPIES = Object.freeze([
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
-  'quality-floor.mjs',
+  'quality-floor.mjs', 'require-lease.mjs',
   'stack-doctor.mjs', 'work-state.mjs',
 ])
 const UNIT = 'saen-watchman'
