@@ -33,13 +33,13 @@
 //       (1 to 16): test ports of broker.ports in SAEN_PORTS and SAEN_PORT (broker-ports.mjs); off: none, said.
 //   node .saen/broker.mjs status [<lease>] | release <id>   what runs, waits, is free (broker-status.mjs) | frees a lease
 // Exit codes (status, release, run before its command): 0 done; 1 no such lease, or this process cannot be read;
-// 2 bad arguments, an unknown class, a minimum above what the computer has beside the reserve, or not started from
-// its file; 3 the settings at HEAD are in error (opt-in.mjs), its CPUs or memory cannot be read, or the system is
-// neither Linux nor macOS. THE RESERVE (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
-//
+// 2 bad arguments, an unknown class, a minimum above what the computer has beside the reserve, not started from its
+// file, or a command of fullCheck.only outside a full check (broker-full-only.mjs); 3 the settings at HEAD are in error,
+// its CPUs or memory cannot be read, or the system is neither Linux nor macOS. THE RESERVE
+// (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
-// repo?, worktree?, expectedS?, pool?, stack?, ports?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
+// literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant, give-back and end in `leases/events.jsonl`, which wakes nobody.
@@ -77,6 +77,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { capsAvailable, classRange, machineCpus, rebalance, reserveOf as capped, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
+import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
@@ -137,7 +138,7 @@ export const SYSTEM = Object.freeze({
 // rebalances and rewrites the leases it changed, `settle` (after the lock) says so and updates their containers.
 const CAPS = Object.freeze({
   state: (limits, system) => capsAvailable(limits, system),
-  scope: (caps, me) => (caps.on ? { scope: scopeOf(caps, me.id), ...(me.memCap ? { memCap: true } : {}) } : {}),
+  scope: (caps, me) => (caps.on ? { scope: scopeOf(caps, me.id), ...(caps.literal ? { literal: true } : {}), ...(me.memCap ? { memCap: true } : {}) } : {}),
   command: (lease, command) => (lease.scope === undefined ? command : [...startArgs(lease), ...command]),
   shift: (view, where, system) => rebalance(view, system).map((change) => (writeEntry(where.dir, `${change.lease.id}.json`, change.lease), change)),
   settle: (changes, system) => (LOG.givebacks(changes, system), settle(changes, system)),
@@ -272,7 +273,7 @@ function step(me, limits, caps, where, system, hold) {
   }
   if (!waits.some((one) => one.id === me.id)) writeEntry(where.dir, `${me.id}.wait`, me)
   const short = ports?.ports === null ? { ports: PORTS.shortOf(me.wantPorts, ports.free) } : {}
-  return { place: queue.indexOf(me) + 1, blocked: NAMES.canTake(me, { leases }), free, head, ...short, changes: CAPS.shift({ leases, queue, free, caps, head }, where, system) }
+  return { place: queue.indexOf(me) + 1, blocked: NAMES.blockOf(me, { leases, queue, settings: limits.settings, now: system.wall() }), free, head, ...short, changes: CAPS.shift({ leases, queue, free, caps, head }, where, system) }
 }
 /** Wakes a waiting run when the lease folder changes, or after WAKE_MS. */
 function waker(dir, system) {
@@ -292,8 +293,8 @@ function waker(dir, system) {
 /** This process's identity, which a lease and the lock name. */
 function self(system) {
   const me = system.identity(system.pid)
-  if (me.is !== 'running') throw new Refused(1, 'this process cannot be read, so no lease can name it')
-  return me
+  if (me.is === 'running') return me
+  throw new Refused(1, 'this process cannot be read, so no lease can name it')
 }
 /** Waits for a lease and returns it. See the top of this file. */
 export async function acquire(spec, system = SYSTEM) {
@@ -306,9 +307,9 @@ export async function acquire(spec, system = SYSTEM) {
   if (spec.ports > (range?.size ?? 0)) throw new Refused(2, `--ports ${spec.ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const { pid, bootId, start, group } = self(system)
   const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...(spec.ports ? { wantPorts: spec.ports } : {}), ...named(spec.names, (m) => new Refused(2, m)), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}) }
-  const where = folder(system, true)
-  const wake = waker(where.dir, system)
-  const { on } = await LOG.modules(system)
+  const [where, small] = [folder(system, true), FULL.roomNote(spec, limits)]
+  if (small !== null) system.err(`${NAME}: ${small}\n`)
+  const [wake, { on }] = [waker(where.dir, system), await LOG.modules(system)]
   const stopped = () => { if (spec.abort?.aborted) throw new Refused(1, 'stopped while it waited') }
   try {
     for (let wait = null; ;) {
@@ -338,15 +339,13 @@ export async function release(id, system = SYSTEM) {
   const where = folder(system, false)
   if (!existsSync(where.dir)) return false
   const limits = attempt(() => limitsOf(system))
-  const caps = CAPS.state(limits, system)
-  let changes = []
+  let [caps, changes] = [CAPS.state(limits, system), []]
   const freed = await locked(where, self(system), system, () => {
     const [lease, wait] = [`${id}.json`, `${id}.wait`].map((name) => remove(where.dir, name))
     if (lease && caps.on) changes = CAPS.shift(view(system, limits, caps), where, system)
     return lease || wait
   })
-  CAPS.settle(changes, system)
-  return freed
+  return CAPS.settle(changes, system), freed
 }
 const BLIND = new WeakSet() // leases granted while the listening ports could not be read
 /** A live lease's grant: { cpu, mem, ports? }, or null. */
@@ -383,6 +382,8 @@ async function run(asked, system) {
   const outer = env.SAEN_LEASE === undefined ? null : attempt(() => grantOf(env.SAEN_LEASE, system))
   const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // names: the outer lease's only
   if (missing !== null) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
+  const only = await FULL.refusal(asked.command, outer === null ? null : env.SAEN_LEASE, system) // fullCheck.only
+  if (only !== null) throw new Refused(2, only)
   if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
     const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(asked.ports, outer, env.SAEN_LEASE) : null]
     if (held?.refused) throw new Refused(2, held.refused)
@@ -398,8 +399,7 @@ async function run(asked, system) {
   const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
   if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
   if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)
-  const [{ cpu, mem }, where] = [lease, folder(system, false)]
-  const ports = PORTS.portsOf(lease)
+  const [{ cpu, mem }, where, ports] = [lease, folder(system, false), PORTS.portsOf(lease)]
   system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB${ports.length > 0 ? `, ports ${ports.join(',')}` : ''}${BLIND.has(lease) ? ` (${PORTS.BLIND})` : ''}\n`)
   LOG.kickWatchman(settings, system)
   const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]

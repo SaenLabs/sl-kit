@@ -191,7 +191,7 @@ const PINS = [
 PINS.push(
   ['W57', F.FINISH, 'gate', 'On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.'],
   // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
-  ['W58', F.FINISH, 'gate', '- The fix pass re-runs only the tests it touches, with no re-review:'],
+  ['W58', F.FINISH, 'gate', '- The fix pass ends with the checks that step 3 of "The PR\'s checks" asks for.'],
   ['W59', F.WORKFLOW, 'risk', 'the final review its review tier sets (on tier A, every changed line read once);'],
   // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
   ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],
@@ -277,7 +277,7 @@ const CONTRACT = [
 const SOURCES = [
   [join(SAEN, 'broker.mjs'), 'min idle (rule 6); do not retry, report it'],
   [join(SAEN, 'require-lease.mjs'), '${who}: run it through the broker: node .saen/broker.mjs run ${flagsOf(names)} -- <command>'],
-  [join(KIT, 'guard', '.saen', 'command-guard.mjs'), 'run it through the broker: node .saen/broker.mjs run'],
+  [join(SAEN, 'require-lease.mjs'), '`run it through the broker: node .saen/broker.mjs run ${flagsOf(entry.names)} -- <command>`'], // the guard's
   [join(SAEN, 'watch-agent.mjs'), 'node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]'],
   [join(SAEN, 'stack-doctor.mjs'), 'stack-doctor: commands.stackDoctor failed ('],
   [join(SAEN, 'story-ready.mjs'), 'story-ready: unticked: <ID>'],
@@ -379,7 +379,7 @@ function retroProblems(retro) {
   const problems = []
   const lines = retro.split('\n')
   const heads = lines.filter((l, i) => l.startsWith('|') && /^\|[-| ]+\|$/.test(lines[i + 1] || ''))
-  if (heads.length !== 3) problems.push(`the retro template has ${heads.length} tables, expected 3`)
+  if (heads.length !== 4) problems.push(`the retro template has ${heads.length} tables, expected 4`) // 111.11: two lesson tables
   for (const h of heads) {
     const cells = h.split('|').slice(1, -1).map((c) => c.trim())
     if (cells[cells.length - 1] !== 'Answer') problems.push(`a table of the retro template does not end with an Answer column: ${h.slice(0, 60)}`)
@@ -490,7 +490,7 @@ describe('the rule files keep to 120 columns (DW-5)', () => {
 })
 
 describe('the retro template asks the owner for an answer in each table (the lead\'s ruling)', () => {
-  it('each of its three tables ends with an Answer column and an empty Answer cell, and the owner is told to write approve or refuse', () => {
+  it('each of its four tables ends with an Answer column and an empty Answer cell, and the owner is told to write approve or refuse', () => {
     const problems = retroProblems(read(F.RETRO))
     expect(problems, problems.join('\n')).toEqual([])
   })

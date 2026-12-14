@@ -147,6 +147,23 @@
 // every worktree has 1.8.4:
 //   broker.ports                "<from>-<to>", whole numbers from 1024 to 65535, from not over to, at most 4096 ports;
 //                               "20000-20999" (broker-ports.mjs). The test ports `broker.mjs run --ports <n>` gives out
+// The keys of kit 1.8.5. All are optional; an older reader calls all but the commands unknown: set them only once
+// every worktree has 1.8.5. Until commands.unitAll is set, a repo keeps the 1.8.4 rules:
+//   commands.unitAll, commands.unitShared, commands.keyChecks
+//                               text of 1 to 4000 characters, not blank, with no control character, {story}, {port}
+//                               or {stack}; "not set". The unit tests that need no shared stack, the few that need
+//                               it, and the key journeys (batch-check.mjs)
+//   batchCheck.targetMinutes    a whole number from 1 to 720; 10. Printed beside the time taken; never a limit
+//   batchCheck.mapMaxCommits    a whole number from 1 to 10000; 60. Commits on the app after which a map is old
+//   fullCheck.minShards, fullCheck.cpuPerShard
+//                               whole numbers from 1 to 64; 6 and 2. The least room a full run starts with
+//   fullCheck.only              0 to 64 command patterns, each as broker.commands' pattern; none. The commands
+//                               refused outside full-check.mjs
+//   broker.stackHoldMinutes     a whole number from 1 to 1440; 30. After this a holder of a shared name is reported
+//   settingsSilenced            an object; {}. Each key is the full name of a setting the repo does not need
+//                               ("commands.failureList", "fullCheck.only"), each value the reason, 10 to 300
+//                               characters with no control character (settings-advice.mjs). A name that is no setting
+//                               of the kit is an error
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -164,9 +181,10 @@
 //     caught: a key such as `fullChek` counts as another script's, and the setting it was meant to change keeps
 //     its default. The plural `watchmen` is caught too, and five one-word keys inside the 1.8.0 groups (rules,
 //     lines, include, enabled, fix) are not names here, because a key of another script can be the same word;
-//     so are those of 1.8.2 (ready, batch, pr, allow) and the group name checks (1.4.0 took a top-level `check`);
+//     so are only of 1.8.5, those of 1.8.2 (ready, batch, pr, allow) and the group name checks (1.4.0 took a top-level `check`);
 //   - one of these keys given twice in the same object, because JSON would keep only the last one. Under
-//     commands, only the four floor commands, the two database hooks and the four stack hooks count;
+//     commands, only the four floor commands, the two database hooks, the four stack hooks
+//     and the three commands of 1.8.5 count;
 //   - a file that is missing, larger than 1 MiB, not UTF-8, not valid JSON or not a JSON object, or that is,
 //     or sits behind, a symbolic link.
 // Every other top-level key belongs to another script, and is neither read nor checked here. New settings are
@@ -273,6 +291,11 @@
 //                 watchman also has { sessionIdleMinutes }:      a whole number
 //                 drift: { allow },                              a list of texts, [] when none
 //                 sessions: { mode },                            "single" or "pair"
+//                 commands also has { unitAll, unitShared, keyChecks }: texts, null when not set
+//                 batchCheck: { targetMinutes, mapMaxCommits },  whole numbers
+//                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
+//                 broker also has { stackHoldMinutes }:          a whole number
+//                 settingsSilenced,                              an object, {} when none: setting -> reason
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
 //                                      THAT RUNS GIT. `cwd` is as above. Returns { ok, error, top, gitDir }: the
@@ -335,7 +358,7 @@ const WARN_MINUTES = 720
 /** The groups whose every key is known: any other key in one is an error. */
 const GROUPS = {
   optIn: SWITCHES,
-  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale'],
+  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'],
   fixLane: ['riskPaths'],
   localGate: ['lightBranches', 'warnMinutes'],
   ci: ['expectedChecks'],
@@ -343,7 +366,7 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes'],
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
@@ -352,10 +375,11 @@ const GROUPS = {
   checks: ['ready', 'batch', 'pr', 'testFiles'],
   drift: ['allow'],
   sessions: ['mode'],
+  batchCheck: ['targetMinutes', 'mapMaxCommits'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
@@ -364,7 +388,7 @@ const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace
  * an `s` at the end, so it is added by hand.
  */
 const SHARED_WORDS = new Set(
-  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks', 'mode'].map(plainName),
+  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks', 'mode', 'only'].map(plainName),
 )
 const IRREGULAR_PLURALS = ['watchmen']
 const ALL_NAMES = new Set([
@@ -378,6 +402,8 @@ const DB_HOOK_NAMES = new Set(DB_HOOKS.map(plainName))
 /** The stack hooks of the broker (kit 1.8.0): {stack} is their one placeholder. */
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const STACK_HOOK_NAMES = new Set(STACK_HOOKS.map(plainName))
+/** The batch check's commands (kit 1.8.5): no placeholder. */
+const BATCH_COMMANDS = ['unitAll', 'unitShared', 'keyChecks']
 const MAX_COMMAND_LENGTH = 4000
 const MAX_CHECK_NAME_LENGTH = 200
 const MAX_APP_ID = 2147483647
@@ -435,7 +461,7 @@ class SettingsError extends Error {}
 function defaults() {
   return {
     optIn: Object.fromEntries(SWITCHES.map((name) => [name, false])),
-    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null, timeScale: 'load', maxScale: 3 },
+    fullCheck: { timeoutMinutes: 240, memoryMaxGb: null, timeScale: 'load', maxScale: 3, minShards: 6, cpuPerShard: 2, only: [] },
     fixLane: { riskPaths: [] },
     localGate: { lightBranches: [], warnMinutes: null },
     standingServices: [],
@@ -444,6 +470,7 @@ function defaults() {
     commands: {
       lint: null, typecheck: null, secrets: null, deps: null, storyDbUp: null, storyDbDown: null,
       stackUp: null, stackDown: null, stackReset: null, stackDoctor: null,
+      unitAll: null, unitShared: null, keyChecks: null,
     },
     qualityFloor: { exceptions: {}, baselines: [] },
     deps: { approvedFile: null },
@@ -459,6 +486,7 @@ function defaults() {
       psi: { holdAvg10: 10, disturbAvg10: 25 },
       commands: [],
       classCpu: { final: CPU_SHARE, release: CPU_SHARE },
+      stackHoldMinutes: 30,
     },
     story: { companions: [] },
     reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
@@ -470,6 +498,8 @@ function defaults() {
     checks: { ready: false, batch: false, pr: false, testFiles: [] },
     drift: { allow: [] },
     sessions: { mode: 'single' },
+    batchCheck: { targetMinutes: 10, mapMaxCommits: 60 },
+    settingsSilenced: {},
   }
 }
 
@@ -599,7 +629,7 @@ function repeatedKey(text) {
         isNew = TOP_KEYS.includes(key)
         inCommands = key === 'commands'
       }
-      const read = FLOOR_CHECKS.includes(key) || DB_HOOKS.includes(key) || STACK_HOOKS.includes(key)
+      const read = [FLOOR_CHECKS, DB_HOOKS, STACK_HOOKS, BATCH_COMMANDS].some((names) => names.includes(key))
       const counts = isNew && (!inCommands || open.length === 1 || (open.length === 2 && read))
       if (counts && keys.has(key)) return open.length === 1 || !inCommands ? key : `commands.${key}`
       keys.add(key)
@@ -696,6 +726,7 @@ function readKeys(file, errors) {
   readNewKeys(file, groups, settings, wrong)
   readKeys18(file, groups, settings, wrong)
   readKeys182(file, groups, settings, wrong)
+  readKeys185(file, groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1278,6 +1309,84 @@ function readKeys182(file, groups, settings, wrong) {
   }
 }
 
+// ── the keys of kit 1.8.5 (story 111.1) ──────────────────────────────────────
+
+const MAX_TARGET_MINUTES = 720
+const MAX_MAP_COMMITS = 10000
+const MAX_SHARDS = 64
+const MAX_ONLY = 64
+const SILENCE_REASON = [10, 300]
+/** The commands that other kit scripts read and this one does not check. */
+const OPEN_COMMANDS = [
+  'verifyCommit', 'verifyPr', 'verifyChanged', 'worktreeSetup', 'testGroups', 'testGroup', 'failureList',
+  'checksForChange', 'runChecks', 'skipList', 'docCurrency', 'sqlCheck',
+]
+/** The full names that settingsSilenced may hold: every setting of the kit. */
+const SETTING_NAMES = new Set([
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)),
+  ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS, ...OPEN_COMMANDS].map((key) => `commands.${key}`),
+  'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
+])
+
+/** Checks settingsSilenced: the full name of a setting -> the reason the repo does not need it. */
+function readSilenced(value, settings, wrong) {
+  if (!isObject(value)) return wrong('settingsSilenced', `must be an object, ${found(value)}`)
+  const [min, max] = SILENCE_REASON
+  for (const [name, reason] of Object.entries(value)) {
+    const at = `settingsSilenced.${name}`
+    if (!SETTING_NAMES.has(name)) wrong(at, 'no setting of the kit has this name; give its full name, as "commands.failureList"')
+    else if (!isPlainText(reason, max) || reason.trim().length < min) {
+      wrong(at, `must be a reason of ${min} to ${max} characters, with no control character, ${found(reason)}`)
+    } else settings.settingsSilenced[name] = reason
+  }
+}
+
+/** Checks the keys of kit 1.8.5 (see the top of this file), and puts each good value in `settings`. */
+function readKeys185(file, groups, settings, wrong) {
+  const commands = isObject(file.commands) ? file.commands : {} // another shape is an error of readNewKeys
+  for (const key of BATCH_COMMANDS) {
+    if (!has(commands, key)) continue
+    const value = commands[key]
+    if (!isPlainText(value, MAX_COMMAND_LENGTH) || /\{(?:story|port|stack)\}/.test(value)) {
+      const rule = `must be text of 1 to ${MAX_COMMAND_LENGTH} characters, not blank, with no control character, {story}, {port} or {stack}`
+      wrong(`commands.${key}`, `${rule}, ${found(value)}`)
+    } else settings.commands[key] = value
+  }
+  if (has(file, 'settingsSilenced')) readSilenced(file.settingsSilenced, settings, wrong)
+  const { batchCheck, fullCheck, broker } = groups
+  readWhole(batchCheck, 'batchCheck', ['targetMinutes'], [1, MAX_TARGET_MINUTES], settings.batchCheck, wrong)
+  readWhole(batchCheck, 'batchCheck', ['mapMaxCommits'], [1, MAX_MAP_COMMITS], settings.batchCheck, wrong)
+  readWhole(fullCheck, 'fullCheck', ['minShards', 'cpuPerShard'], [1, MAX_SHARDS], settings.fullCheck, wrong)
+  readWhole(broker, 'broker', ['stackHoldMinutes'], [1, MAX_MINUTES], settings.broker, wrong)
+  if (has(fullCheck, 'only')) {
+    const value = fullCheck.only
+    if (!Array.isArray(value) || value.length > MAX_ONLY) {
+      wrong('fullCheck.only', `must be a list of 0 to ${MAX_ONLY} command patterns, ${sizeOf(value)}`)
+    } else {
+      const problems = value.map(commandPatternProblem)
+      problems.forEach((problem, i) => problem && wrong(`fullCheck.only[${i}]`, `${problem}, ${found(value[i])}`))
+      if (problems.every((problem) => problem === null)) settings.fullCheck.only = value
+    }
+  }
+}
+
+/** The lines of `show` for the keys of kit 1.8.5: only those whose value is not the default. */
+function lines185(settings) {
+  const normal = defaults()
+  const one = (group, key) => {
+    const value = settings[group][key]
+    if (JSON.stringify(value) === JSON.stringify(normal[group][key])) return []
+    return [`${group}.${key}: ${safeText(typeof value === 'string' ? value : JSON.stringify(value))}`]
+  }
+  return [
+    ...BATCH_COMMANDS.flatMap((key) => one('commands', key)),
+    ...['targetMinutes', 'mapMaxCommits'].flatMap((key) => one('batchCheck', key)),
+    ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
+    ...one('broker', 'stackHoldMinutes'),
+    ...Object.entries(settings.settingsSilenced).map(([name, reason]) => `settingsSilenced.${name}: ${safeText(reason)}`),
+  ]
+}
+
 /** The line of `show` for sessions.mode (kit 1.8.3). */
 const sessionsLine = (sessions) =>
   `sessions.mode: ${sessions.mode}${sessions.mode === 'pair' && !GUARDED.get(sessions) ? NO_GUARD : ''}`
@@ -1729,6 +1838,7 @@ function show(settings, listed = false) {
     `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
     `drift.allow: ${settings.drift.allow.length} entries`,
     sessionsLine(settings.sessions),
+    ...lines185(settings),
     approvalsLine(settings.approvals, listed),
   ]
 }

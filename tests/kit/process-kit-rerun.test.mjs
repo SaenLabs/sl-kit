@@ -451,6 +451,8 @@ describe('values reach the commands only as SAEN_RUN_DIR, SAEN_BASE and SAEN_FIL
     ['an empty line', 'a\tFAIL one\n\nb\tFAIL two\n'],
     ['a name with a carriage return', 'a\r\tFAIL one\n'],
     ['a name with another control character', 'a\u0007b\tFAIL one\n'],
+    ['a name with a leading dash', '--update\tFAIL one\n'],
+    ['a name with a leading dash after a space', ' -u\tFAIL one\n'],
     ['a name of more than 1024 characters', `${'n'.repeat(1025)}\tFAIL one\n`],
     ['text that is not UTF-8', null],
   ]) {
@@ -602,5 +604,15 @@ describe('110.12: a re-run names its skipped tests', () => {
     const e = empty.rerun(['--epic', '12-x', '--allow-empty'], { env: { SAEN_STATE_DIR: empty.state } })
     expect(e.status, e.all).toBe(0)
     expect(e.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: not checked (no test ran)')
+  })
+})
+
+describe('story 111.9 DW-4: SHARED after a full run is FULL', () => {
+  it.each(['SHARED\n', 'c\n shared \n'])('%j: exit 3, and no check runs', (touched) => {
+    const lab = new Lab({ touched })
+    const r = lab.rerun()
+    expect(r.status, r.all).toBe(3)
+    expect(r.stderr).toContain('says SHARED: the fix touches something every screen uses, so run the full chain')
+    expect(lab.received()).toBeNull()
   })
 })

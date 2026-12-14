@@ -14,7 +14,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -60,9 +60,9 @@ async function until(test, what, limit = 30_000) {
  * A fake system with user systemd: it records each command in f.calls (program first) and answers it.
  * manager: 'running' | 'down' (systemd-run there, the user manager not answering) | 'missing' (no systemctl).
  * gone: unit names whose scope has exited. docker: 'ok' | 'missing' | 'down'. containers: lease id → container ids.
- * use: lease id → GB in use.
+ * use: lease id → GB in use. version: what systemctl gives as `Version` (null: no such line).
  */
-function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, use = {}, xdg = true, cgroup = true, delegated = 'cpu memory pids', platform = 'linux', late = false } = {}) {
+function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, use = {}, xdg = true, cgroup = true, delegated = 'cpu memory pids', platform = 'linux', late = false, version = null } = {}) {
   const f = { calls: [], err: '' }
   const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' })
   f.system = {
@@ -79,7 +79,7 @@ function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, 
       if (program === 'systemctl' && args[1] === 'show') {
         if (manager === 'missing') return { why: 'missing' }
         if (manager === 'down') return { status: 1, text: '' }
-        return { status: 0, text: `SystemState=${manager}\nControlGroup=/${ROOT}\n` }
+        return { status: 0, text: `SystemState=${manager}\nControlGroup=/${ROOT}\n${version === null ? '' : `Version=${version}\n`}` }
       }
       if (program === 'systemctl' && args[1] === 'set-property') return late ? { why: 'no answer in 10 s' } : { status: gone.includes(args[3]) ? 1 : 0, text: '' }
       if (program === 'docker') {
@@ -327,8 +327,23 @@ describe('DW-3: without user systemd or with broker.caps off: no scope, and the 
     for (const manager of ['running', 'degraded']) {
       const f = fake({ manager })
       expect(caps.capsAvailable(settings, f.system)).toEqual({ on: true, reason: 'user systemd scopes', root: ROOT })
-      expect(f.calls).toEqual([['systemctl', '--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup']])
+      expect(f.calls).toEqual([['systemctl', '--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup', '-p', 'Version']])
     }
+  })
+
+  it.each([
+    ['259.9-0ubuntu0.1', true], ['254', true], ['v254.1', true], ['253.5-1', false], ['249', false],
+    ['unknown', false], ['', false], [null, false],
+  ])('111.2, R6: Version=%s: caps stay on, and --expand-environment=no is given: %s', async (version, known) => {
+    const on = caps.capsAvailable(settings, fake({ version }).system)
+    expect(on).toEqual({ on: true, reason: 'user systemd scopes', root: ROOT, ...(known ? { literal: true } : {}) })
+    const l = brokerLab(fake({ version }))
+    const done = broker.main(['run', '--cpu', '1-1', '--what', 'x', '--', 'node', 'x'], l.system)
+    await until(() => l.spawned.length === 1, 'the start')
+    const option = known ? ['--expand-environment=no'] : []
+    expect(l.spawned[0].args.slice(4)).toEqual(['--slice=app.slice', ...option, '-p', 'CPUQuota=100%', '--', 'node', 'x'])
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
   })
 
   it('startArgs: the exact systemd-run prefix; scopeOf names its control group', () => {
@@ -612,6 +627,27 @@ describe('DW-1: a real run in a scope is lowered and raised live (this machine)'
   }, LONG)
 })
 
+describe('111.2, R6: a command reaches its program as it was given (this machine)', () => {
+  it('`$$`, `${X}`, a literal `%` and `\\` are unchanged under the real broker and systemd', async (context) => {
+    const l = brokerLab({ system: caps.SYSTEM })
+    l.system = { ...l.system, env: () => ({ ...process.env, SAEN_LEASE: undefined, X: 'outer' }), memoryUse: broker.SYSTEM.memoryUse, spawn: broker.SYSTEM.spawn }
+    const on = real === null ? caps.capsAvailable({ caps: 'auto' }, l.system) : { on: false, reason: real }
+    const version = Number(/(\d+)/.exec(spawnSync('systemctl', ['--user', 'show', '-p', 'Version'], { encoding: 'utf8' }).stdout ?? '')?.[1])
+    if (!on.on || !(version >= 254)) {
+      process.stdout.write(`R6 skipped: ${on.on ? `systemd ${version} has no --expand-environment` : on.reason}\n`)
+      return context.skip()
+    }
+    const out = join(newState(), 'out')
+    const given = ['$$', '${X}', '$X', '100%', '%n %% %i', 'a\\b\\n', '$${X}', '']
+    const program = 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))'
+    const node = (...args) => broker.main(['run', '--cpu', '1', '--what', 'literal', '--', ...args], l.system)
+    expect(await node(process.execPath, '-e', program, out, ...given), l.err).toBe(0)
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(given)
+    expect(await node('/bin/bash', '-c', 'X=inner; echo "$$ ${X}" > "$0"', out), l.err).toBe(0)
+    expect(readFileSync(out, 'utf8')).toMatch(/^\d+ inner\n$/)
+  }, LONG)
+})
+
 // ── DW-5: sizes, imports, no shell ──────────────────────────────────────────
 
 describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps import only node: and run-ledger.mjs', () => {
@@ -625,7 +661,7 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'leastCpus', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
   })
 })
 
@@ -641,25 +677,54 @@ describe('R12: the machine CPUs are the machine\'s, never a control group\'s quo
 
 // ── story 110.13: one rule for a class's CPUs (classRange) ──────────────────
 
-describe('story 110.13, DW-1: classRange, the final and release CPUs without --cpu', () => {
-  const DEFAULT = { broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
-  it.each([
-    [1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]],
-  ])('with the default settings, %i CPUs give %j', (cpus, [min, max]) => {
-    for (const cls of ['final', 'release']) {
+describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release CPUs without --cpu', () => {
+  const commands = { unitAll: 'npm test' }
+  const DEFAULT = { commands, broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
+  // CPUs, release, final: 111.2 gives final 6 shards x 2 CPUs at least or, on a smaller computer, the most it has
+  const TABLE = [
+    [1, [1, 1], [1, 1]], [2, [1, 1], [1, 1]], [4, [1, 3], [3, 3]], [8, [3, 4], [6, 6]], [16, [6, 9], [12, 12]],
+    [32, [14, 21], [12, 21]], [64, [30, 45], [12, 45]],
+  ]
+  it.each(TABLE)('with the default settings, %i CPUs give release %j and final %j', (cpus, release, final) => {
+    for (const [cls, [min, max]] of [['release', release], ['final', final]]) {
       expect(caps.classRange(cls, DEFAULT, cpus), `${cls}`).toEqual({ min, max })
-      expect(caps.classRange(cls, {}, cpus), `${cls}, no broker group`).toEqual({ min, max })
+      expect(caps.classRange(cls, { commands }, cpus), `${cls}, no broker group`).toEqual({ min, max })
     }
   })
 
-  it('broker.mjs run --class final and --class release without --cpu use it (4 CPUs: 1-3, as the base gave 1-2)', async () => {
-    for (const [cpus, want] of [[1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]]]) {
-      for (const cls of ['final', 'release']) {
+  it('111.2 DW-4: fullCheck.minShards x cpuPerShard is the least room of final, and of no other class', () => {
+    const set = (fullCheck) => ({ ...DEFAULT, fullCheck })
+    expect(caps.classRange('final', set({ minShards: 4, cpuPerShard: 3 }), 64)).toEqual({ min: 12, max: 45 })
+    expect(caps.classRange('final', set({ minShards: 2 }), 32)).toEqual({ min: 4, max: 21 })
+    expect(caps.classRange('final', set({ minShards: 12 }), 32)).toEqual({ min: 24, max: 24 })
+    expect(caps.classRange('release', set({ minShards: 12 }), 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.classRange('builder', set({ minShards: 12 }), 32)).toEqual({ min: 1, max: 4 })
+  })
+
+  it('kit 1.8.5 A5: without commands.unitAll final has the range of kit 1.8.4, as release has, on 1 to 128 CPUs', async () => {
+    const dir = newState() // 1.8.4's own file, beside the modules it imports
+    cpSync(join(REPO, 'kit', 'core', '.saen'), dir, { recursive: true })
+    cpSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.8.4', 'broker-caps.mjs'), join(dir, 'broker-caps.mjs'))
+    const old = await import(pathToFileURL(join(dir, 'broker-caps.mjs')).href)
+    for (let cpus = 1; cpus <= 128; cpus += 1) {
+      for (const settings of [{}, { commands: { unitAll: null } }, { broker: DEFAULT.broker, fullCheck: { minShards: 12, cpuPerShard: 3 } }]) {
+        for (const cls of ['final', 'release']) {
+          expect(caps.classRange(cls, settings, cpus), `${cls}, ${cpus}`).toEqual(old.classRange(cls, settings, cpus))
+        }
+      }
+    }
+    expect(caps.classRange('final', {}, 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.leastCpus({})).toBe(0)
+  })
+
+  it('broker.mjs run --class final and --class release without --cpu use it', async () => {
+    for (const [cpus, release, final] of TABLE) {
+      for (const [cls, want] of [['release', release], ['final', final]]) {
         const state = newState()
         const system = {
           ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
           memory: () => ({ total: 256 * GIB, available: 200 * GIB }), memoryUse: () => 0,
-          settings: () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
+          settings: () => ({ ok: true, errors: [], settings: { commands, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
           here: () => state, repo: () => ({}), err: () => {},
         }
         const lease = await broker.acquire({ class: cls, what: 'x' }, system)

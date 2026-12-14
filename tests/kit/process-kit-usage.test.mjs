@@ -111,10 +111,10 @@ const rows = (text) =>
     .map((l) => l.slice(2, -2).split(/ (?<!\\)\| /).map((c) => c.trim()))
 
 const EVERY_STAGE = [
-  ['research', 'plan'], ['stories', 'plan'], ['plan', 'plan'], ['design-attack', 'plan'],
+  ['research', 'research'], ['stories', 'plan'], ['plan', 'plan'], ['design-attack', 'plan'],
   ['build', 'build'], ['tests', 'build'],
-  ['merge', 'batch check'], ['checks', 'batch check'], ['batch-check', 'batch check'],
-  ['final', 'final'], ['walk', 'final'],
+  ['merge', 'merge'], ['checks', 'checks'], ['batch-check', 'checks'],
+  ['final', 'final'], ['walk', 'walk'],
   ['security-review', 'review'], ['final-review', 'review'], ['fix-review', 'review'],
   ['fix', 'fix'], ['release', 'release'], ['banana', 'other'], [null, 'other'],
 ]
@@ -135,9 +135,9 @@ describe('108.3 DW-3: the By stage and By story tables', () => {
     const table = rows(stage)
     expect(table[0]).toEqual(['Stage', 'Agents', 'Minutes', 'First start', 'Last end', 'Output', 'New input', 'Cache read', 'Models'])
     const body = table.slice(1).filter((cells) => cells[0] !== '---')
-    expect(body.map((cells) => cells[0])).toEqual(['plan', 'build', 'batch check', 'final', 'review', 'fix', 'release', 'other', 'lead', 'total'])
+    expect(body.map((cells) => cells[0])).toEqual(['plan', 'research', 'build', 'merge', 'checks', 'final', 'walk', 'review', 'fix', 'release', 'other', 'lead', 'total'])
     const agents = Object.fromEntries(body.map((cells) => [cells[0], Number(cells[1])]))
-    expect(agents).toEqual({ plan: 4, build: 2, 'batch check': 3, final: 2, review: 3, fix: 1, release: 1, other: 2, lead: 1, total: 19 })
+    expect(agents).toEqual({ plan: 3, research: 1, build: 2, merge: 1, checks: 2, final: 1, walk: 1, review: 3, fix: 1, release: 1, other: 2, lead: 1, total: 19 })
     const build = body.find((cells) => cells[0] === 'build')
     expect(build).toEqual(['build', '2', '2', '2026-12-09 09:55', '2026-12-09 10:00', '2', '4', '2', 'model-a'])
     const lead = body.find((cells) => cells[0] === 'lead')
@@ -281,8 +281,8 @@ describe('108.3 DW-5: --json and the exit codes', () => {
     expect(r.out.trim().split('\n')).toHaveLength(1)
     const value = JSON.parse(r.out)
     expect(value.epic).toBe(EPIC)
-    expect(value.stages.map((s) => s.stage)).toEqual(['plan', 'build', 'batch check', 'final', 'review', 'fix', 'release', 'other', 'lead'])
-    expect(value.stages[1]).toMatchObject({ agents: 1, minutes: 5, output: 20, newInput: 50, cacheRead: 30, models: ['model-a'], firstStart: '2026-12-09T09:55:00.000Z' })
+    expect(value.stages.map((s) => s.stage)).toEqual(['plan', 'research', 'build', 'merge', 'checks', 'final', 'walk', 'review', 'fix', 'release', 'other', 'lead'])
+    expect(value.stages[2]).toMatchObject({ agents: 1, minutes: 5, output: 20, newInput: 50, cacheRead: 30, models: ['model-a'], firstStart: '2026-12-09T09:55:00.000Z' })
     expect(value.total).toMatchObject({ stage: 'total', agents: 2, output: 40, newInput: 100, cacheRead: 60 })
     expect(value.old).toEqual({ lines: 1, tokens: 500, notReported: 0, minutes: 3 })
     expect(value.stories).toHaveLength(2)

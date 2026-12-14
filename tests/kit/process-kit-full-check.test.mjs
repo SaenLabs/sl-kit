@@ -2142,7 +2142,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     }
   })
 
-  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-3 CPUs (110.12: classRange) and 2-4 GB, which the room allows', async () => {
+  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-3 CPUs (classRange) and 2-4 GB, which the room allows', async () => {
     const files = { '/proc/meminfo': `MemTotal:       ${8 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 300 }, {}, { cpus: 4, loadavg: [0, 0, 0], memory: { totalGb: 8, availableGb: 8 }, files })
     const started = lab.run(['start'])

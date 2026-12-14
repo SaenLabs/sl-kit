@@ -25,6 +25,13 @@
 //                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
 //                             of broker.mjs's wait line (`broker: builder 'B' waits 0 min: stack held by builder 'A'`).
 //                             `--needs stack` is never blocked when either lease takes pool stacks (`pool: true`)
+//   blockOf(lease, look)      canTake's answer for a waiting run; when the holder has had the name for
+//                             broker.stackHoldMinutes (30) or more, text goes on ` since <HH:MM> UTC, over <n> min;
+//                             waiting: <class> '<what>', ...`. look: { leases, queue, settings, now }. The text holds
+//                             the start and not the minutes, so broker.mjs's wait line is not printed every minute
+//   longHolds(look)           a status line per name held that long: `long hold: <name> held by <class> '<what>' for
+//                             <m> min (over <n>, broker.stackHoldMinutes); waiting: <runs, or none>`. It only tells:
+//                             nothing is stopped
 //   waitQuiet(name, system)   a promise that resolves once no live lease is quiet on name: at once when none is,
 //                             otherwise within POLL_MS of the last one's end. For the kit's own container steps
 //                             (a system.ledger of { SYSTEM, openState, identity } is used in place of ./run-ledger.mjs)
@@ -49,6 +56,8 @@ import { join } from 'node:path'
 const NAME = /^[a-z0-9-]{1,32}$/
 const KINDS = ['needs', 'quiet', 'changes']
 const MAX_NAMES = 8
+const HOLD_MINUTES = 30
+const SHOWN_WAITS = 5
 const POLL_MS = 500
 const LOCK_POLL_MS = 25
 const LOCK_STALE_MS = 10_000 // a lock that cannot be read (empty, half written): by the file's age
@@ -104,6 +113,33 @@ export function canTake(lease, snapshot) {
     }
   }
   return { ok: true }
+}
+
+const runName = (one) => `${one.class} '${one.what}'`
+/** The minutes after which a holder is reported. */
+function holdMinutes(settings) {
+  const set = settings?.broker?.stackHoldMinutes
+  return Number.isFinite(set) && set > 0 ? set : HOLD_MINUTES
+}
+const heldLong = (holder, { settings, now }) => Number.isFinite(holder.since) && now - holder.since >= holdMinutes(settings) * 60_000
+/** The runs of the queue that this holder's name blocks, as text. */
+function waitersOf(name, holder, queue) {
+  const runs = queue.filter((one) => BLOCKS.some(([mine]) => listOf(one, mine).includes(name) && canTake({ ...one, needs: [], quiet: [], changes: [], [mine]: [name] }, { leases: [holder] }).ok === false))
+  const more = runs.length > SHOWN_WAITS ? ` and ${runs.length - SHOWN_WAITS} more` : ''
+  return runs.length === 0 ? 'none' : `${runs.slice(0, SHOWN_WAITS).map(runName).join(', ')}${more}`
+}
+/** canTake's answer, with a long holder's start and who waits. See the top of this file. */
+export function blockOf(lease, look) {
+  const answer = canTake(lease, look)
+  if (answer.ok || !heldLong(answer.holder, look)) return answer
+  const since = new Date(answer.holder.since).toISOString().slice(11, 16)
+  return { ...answer, text: `${answer.text} since ${since} UTC, over ${holdMinutes(look.settings)} min; waiting: ${waitersOf(answer.name, answer.holder, look.queue)}` }
+}
+/** The status lines of the names held long. See the top of this file. */
+export function longHolds(look) {
+  return look.leases.filter((lease) => heldLong(lease, look)).flatMap((lease) =>
+    [...new Set(KINDS.flatMap((kind) => listOf(lease, kind)))].map((name) =>
+      `long hold: ${name} held by ${runName(lease)} for ${Math.floor((look.now - lease.since) / 60_000)} min (over ${holdMinutes(look.settings)}, broker.stackHoldMinutes); waiting: ${waitersOf(name, lease, look.queue)}`))
 }
 
 /**

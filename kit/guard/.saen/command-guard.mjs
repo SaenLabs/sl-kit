@@ -12,54 +12,41 @@
  *   3. checkList   cuts the words into simple commands and checks each one. No structure is kept: cutting too
  *                  often only adds commands to check.
  *
- * BROKER COMMANDS (kit 1.8.0). With broker.commands set in the settings at HEAD, a simple command whose first words
- * match an entry's pattern (after leading assignments, wrappers such as env and timeout, corepack, npx, bunx, pnpx,
- * `node <x>/.bin/<program>`, and a package manager: pnpm, npm, yarn or bun with their flags and exec, x or dlx; the
- * words `<pm> <script> ...` of `<pm> run <script>`, of npm's test and start, and of pnpm, yarn or bun `<script>`;
- * and each such script's text in package.json, read by require-lease.mjs scriptTexts from the folder a `cd`, -C or
- * --dir names, and the workspace's packages with a workspace flag) is refused unless it is the command of
- * `node .saen/broker.mjs run <flags> --` whose flags hold every name the entry names (never when the command sets
- * SAEN_BROKER, SAEN_STATE_DIR or SAEN_LEASE anywhere: then only an override passes), the hook's SAEN_LEASE names a
- * live lease of this user that holds them (require-lease.mjs leaseHolds), or SAEN_GUARD_OVERRIDE=<reason>
- * (the command's leading assignment, else the hook's) is good and logged. The refusal is one fixed line built from the
- * entry, never from the command. The settings, the lease and the log are read by the kit's require-lease.mjs beside
- * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
- * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
- * once per new commit, never per call.
+ * BROKER COMMANDS (kit 1.8.0). With broker.commands set, a simple command whose first words match an entry's pattern
+ * (after assignments, wrappers such as env and timeout, corepack, npx, bunx, pnpx, `node <x>/.bin/<program>`, and a
+ * package manager with its flags and exec, x or dlx; also `<pm> run <script>` and its short forms, and that script's
+ * text in package.json, read by require-lease.mjs scriptTexts from the folder a `cd`, -C or --dir names, and the
+ * workspace's packages with a workspace flag) is refused unless it is the command of `node .saen/broker.mjs run <flags>
+ * --` whose flags hold every name the entry names (never when the command sets SAEN_BROKER, SAEN_STATE_DIR or
+ * SAEN_LEASE anywhere: then only an override passes), the hook's SAEN_LEASE names a live lease of this user that holds
+ * them (leaseHolds), or SAEN_GUARD_OVERRIDE=<reason> (the command's leading assignment, else the hook's) is good and
+ * logged. The refusal is one fixed line built from the entry. The settings, the lease and the log are read by
+ * require-lease.mjs beside this file (its one import); without it, or with the table empty or the settings in error,
+ * nothing of this applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit.
  *
- * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` or `gh pr new` (matched as a broker
- * pattern is, after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is
- * refused, exit 2, when the branch it is for (its last --head or -H as gh reads them: `--head=`, `-H<b>`, `-dH <b>`;
- * else the branch of the folder a `cd` before it names, else the current one; a head, or a word where a flag may be,
- * that is not a literal word is unreadable: 108 review A, H2) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by default) and
- * `release-report.mjs check` for that
- * epic fails: the check's lines, then `command-guard: the epic PR waits for the release report and the owner's
- * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
- * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
+ * THE EPIC PR (kit 1.8.0, 106.22). `gh pr create` or `gh pr new` (matched as a broker pattern is, inside a broker run
+ * and in every text a shell runs) is refused when the branch it is for (its last --head or -H as gh reads them, else
+ * the branch of the folder a `cd` before it names, else the current one; one that is not a literal word is unreadable:
+ * 108 review A, H2) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by
+ * default) and `release-report.mjs check` for that epic fails: the check's lines, then `command-guard: the epic PR
+ * waits for the release report and the owner's answers`. The check is release-report.mjs beside this file (prGate, its
+ * second import); without it nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged, as above; an
  * override that cannot be logged is a refusal. Any other branch is never refused.
  *
- * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (the kit lock's approvalsExempt, or approvals.since), a git command
- * that makes a story branch or worktree, or makes a commit on a story branch, in a story worktree or on the epic's
- * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says
- * the epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The
- * repo and branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read (also
- * pushd, popd, `builtin cd`, and a cd after `||` or before `&` or `|`), and GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR=
- * in the text, are refusals; a cd inside `( )` ends at the `)`. A git the scan cannot follow (after find -exec or
- * flock, after xargs with a gate verb, in an inline program, in text a shell reads from a pipe or a here-string) is
- * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write into the session logs' folder
- * (~/.claude/projects; through Bash, or the Write, Edit, MultiEdit and NotebookEdit tools: the hook entry's matcher is
- * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`; R17: only a write counts, a redirection, tee, cp, mv, rm, mkdir,
- * touch, ln, sed -i, an inline program that writes, whose target is in the folder, or rm or mv of a folder above it;
- * L1: a path is read by its value, with `~`, `$HOME`, `..`, links, an `ln` earlier in the text and an earlier `cd`
- * followed, and a value that can't be known counts when the text names the logs' parent as a path; 1.8.2: the scan is
- * logs-guard.mjs beside this file, its fourth import, given this file's reader), `tmux send-keys` or `screen -X
- * stuff` (R7), a move of the default branch's refs (M5; 1.8.2: also origin's settings and remote, a fetch or push
- * from `.` or a path into refs/remotes/origin/, and a write under .git/refs/remotes or to .git/packed-refs), and a
- * text over 64 KiB that holds one of the words below (R17, M2) are refused with one fixed line each.
- * SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic and is logged with the pattern `approvals <folder>`. The
- * check is the kit's approvals-guard.mjs beside this file (its third import), run in a worker and given up after 8 s
- * with its own line; without it nothing of this applies. Only a text that holds `git` and a gate-point word, a date
- * variable, tmux or screen keys, `claude`, `projects`, `.jsonl` or the logs' parent as a path reads git.
+ * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (the kit lock's approvalsExempt, or approvals.since), a git
+ * command that makes a story branch or worktree, or a commit on a story branch, in a story worktree or on the epic's
+ * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says the
+ * epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The repo and
+ * branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read, and GIT_DIR=,
+ * GIT_WORK_TREE= or GIT_COMMON_DIR= in the text, are refusals, and a git the scan cannot follow (gateBlind) is
+ * unreadable (M4). Refused with one fixed line each: GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command; a
+ * write into the session logs' folder (~/.claude/projects; logs-guard.mjs, the fourth import, given this file's reader)
+ * through Bash or the write tools (the hook entry's matcher is `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`);
+ * `tmux send-keys` or `screen -X stuff` (R7); a move of the default branch's refs (M5; also origin's settings and
+ * remote, a fetch or push into refs/remotes/origin/, and a write to the ref files under .git); and a text over 64 KiB
+ * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic and is logged with
+ * the pattern `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a
+ * worker and given up after 8 s with its own line; without it nothing of this applies.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
@@ -68,10 +55,11 @@
  *
  * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
+ *
+ * TMUX (kit 1.8.5). `tmux kill-server` and `kill-session` (or a shorter `kill-ses`) are refused unless a socket of
+ * one's own, -L <name> or -S <path> (never named `default`), comes before them: the default server holds every session on this computer.
  */
-const MAX_INPUT = 1024 * 1024
-const MAX_COMMAND = 128 * 1024
-const MAX_DEPTH = 20
+const [MAX_INPUT, MAX_COMMAND, MAX_DEPTH] = [1024 * 1024, 128 * 1024, 20]
 const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
 const INPUT_MS = 5000
 
@@ -89,6 +77,7 @@ const REASONS = {
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
   kill: 'stop processes by PID or port: kill <pid>, kill $(lsof -ti :<port>) or pkill -P <pid>. A name or pattern also matches other sessions.',
+  tmux: 'the default tmux server holds every session on this computer. End only your own: tmux -L <your socket> kill-server.',
   redefine: 'a program this guard checks must not be redefined as a function or an alias.',
   shell: 'the text given to a shell cannot be read. Run the command directly.',
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
@@ -686,6 +675,7 @@ function checkCommand(cmd, previous, ctx) {
         const container = i === at + 1 && (program === 'docker' || program === 'podman')
         checkKill(name, words.slice(i + 1), i > xargsIndex ? xargs : '', ctx, container)
       }
+      else if (name === 'tmux') checkTmux(words, i, ctx)
       else if (name === 'env') checkEnv(words, i, ctx)
       else if (SHELLS.has(name)) findShellText(words, i, shellText, scan)
       else findInline(name, words, i, inline, scan)
@@ -750,11 +740,29 @@ function textNotRun(cmd) {
   if (textProgram === 'gh' && ['pr', 'issue', 'release'].includes(words[at + 1]?.value)) {
     return { all: false, words: literalOnly(words, messageValues(words, at + 1, ['--title', '--body'], /^-[tb]/)) }
   }
+  if (textProgram === 'sed') return { all: false, words: sedText(words, at) }
   if (textProgram === 'git') {
     const verb = gitVerb(words, at)
     if (words[verb]?.value === 'commit') return { all: false, words: literalOnly(words, commitFlags(words, verb + 1).messages) }
+    if (words[verb]?.value === 'log') return { all: false, words: literalOnly(words, messageValues(words, verb + 1, ['--grep', '--author', '--format', '--pretty'], /^-[SG]/)) }
   }
   return none
+}
+/** The scripts of a sed that only print, delete or replace: never its e and w commands, nor a hook or gate word. */
+const SED = /\s*(?:(?:\d+|\$|\/(?:[^/\\\n]|\\.)*\/I?)\s*,?\s*){0,2}!?\s*(?:[dp=q]|s([^\w\s\\])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)\s*(?:[;\n]|$)/y
+function sedText(words, at) {
+  let [found, given] = [new Set(), false]
+  for (let i = at + 1; i < words.length; i++) {
+    const [, flag, own] = /^(-[nErsuz]*e|--expression(?==|$))=?([^]*)$/.exec(words[i].value) ?? []
+    if (flag) given = Boolean(found.add(own ? i : ++i))
+    else if (/^(-[nErsuz]*f|--file)/.test(words[i].value)) given = true
+    else if (words[i].value && !words[i].value.startsWith('-') && !given) given = Boolean(found.add(i))
+  }
+  return new Set([...found].filter((i) => {
+    const text = words[i]?.value.replace(/^(-[nErsuz]*e|--expression=)/, '') ?? ''
+    for (SED.lastIndex = 0; SED.lastIndex < text.length;) if (!SED.test(text)) return false
+    return isLiteral(words[i]) && !settingIn(text)
+  }))
 }
 /** A message value is text that isn't run only when it is literal, or only a $(…), which is checked on its own. */
 function literalOnly(words, found) {
@@ -928,6 +936,18 @@ function checkKill(name, args, xargs, ctx, container) {
       }
     })
   }
+}
+const TMUX_KILL = /(?:^|[;{\s])kill-(?:s(?:e(?:r(?:v(?:er?)?)?|s(?:s(?:i(?:on?)?)?)?)?)?)?(?![\w-])/ // or shorter, or an end that can't be known
+const TMUX_DEFAULT = /^$|(?:^|\/)default$/ // no socket of one's own
+function checkTmux(words, i, ctx) { // TMUX at the top; -S wins over -L, as in tmux
+  if ((ctx.budget.work += words.length - i) > MAX_WORK) refuse('unreadable')
+  const socket = {}
+  let j = i + 1
+  for (let v; (v = words[j]?.value ?? '').length > 1 && v[0] === '-' && v !== '--'; j++) {
+    const n = v.slice(1).search(/[cfLST]/) + 1 // the first option with a value: the rest of the word, or the next one
+    if (n > 0) socket[v[n]] = v.slice(n + 1) || (words[++j]?.value ?? '')
+  }
+  if (TMUX_DEFAULT.test(socket.S ?? socket.L ?? '') && words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, '')))) refuse('tmux')
 }
 /** 'port' when xargs reads its PIDs straight from the exact lsof command, else 'other'. */
 function xargsFrom(cmd, index, previous) {
@@ -1253,7 +1273,7 @@ function brokerStarts(words, found = { views: [], scripts: [] }) {
 }
 
 /** True when the words from `at` begin with the pattern. A word that can't be known where it is compared is a refusal. */
-function startsWithPattern(words, at, pattern) {
+function startsWithPattern(words, at, pattern, fits) {
   for (let n = 0; n < pattern.length; n++) {
     const w = words[at + n]
     if (w === undefined) return false
@@ -1261,7 +1281,7 @@ function startsWithPattern(words, at, pattern) {
     const p = pattern[n]
     // The program may be named by its path: ./node_modules/.bin/playwright.
     const values = n === 0 ? [w.value, w.value.slice(w.value.lastIndexOf('/') + 1)] : [w.value]
-    if (!values.some((v) => (p.endsWith('*') ? v.startsWith(p.slice(0, -1)) : v === p))) return false
+    if (fits ? !fits(p, w.value, n === 0) : !values.some((v) => (p.endsWith('*') ? v.startsWith(p.slice(0, -1)) : v === p))) return false
   }
   return true
 }
@@ -1279,8 +1299,6 @@ function brokerRun(words, at) {
   }
   return { inner: end + 1, held }
 }
-
-const holdsAll = (held, names) => held !== null && Object.entries(names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
 
 /**
  * `before(at)`: the value of the last SAEN_GUARD_OVERRIDE assignment before `at` (false when it can't be known,
@@ -1332,7 +1350,7 @@ function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   const seen = new Set()
   const match = (list, at, override) => {
     scan.each?.({ words: list, at, override, redirects, cwd: scan.cwd }) // pair-guard.mjs reads every command itself
-    for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
+    for (const entry of scan.table) if (!seen.has(entry) && [at, ...(entry.script?.(list, at) ?? [])].some((n) => startsWithPattern(list, n, entry.words, entry.fits))) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
   }
   const overrideBefore = overridesOf(words)
   for (const at of brokerStarts(words, pm)) {
@@ -1385,17 +1403,8 @@ async function checkBroker(command) {
   const scan = { table, found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, brokerEnv: texts.some((t) => BROKER_ENV.test(t)), holds: (text) => PM_WORDS.test(plain(text)) || table.some((e) => plain(text).includes(e.words[0].replace(/\*$/, '').toLowerCase())) }
   brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
   if (viaPm) await brokerScripts(scan, helper)
-  const overrides = []
-  for (const { entry, held, override } of scan.found) {
-    if (holdsAll(held, entry.names) || (await helper.leaseHolds(entry.names))) continue
-    const reason = helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override) // false: none
-    if (reason === null) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
-    overrides.push({ entry, reason })
-  }
-  // Every override is logged before the call passes; one that can't be is a refusal.
-  for (const { entry, reason } of overrides) {
-    if (!(await helper.logOverride(entry.text, reason))) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
-  }
+  const text = await helper.unheld(scan.found) // null: each is held, or its override is logged
+  if (text !== null) throw new Refusal('broker', text)
 }
 
 // ── the epic PR (kit 1.8.0, 106.22) ────────────────────────────────────────
@@ -1419,17 +1428,12 @@ async function checkEpicPr(command) {
   if (report === null || typeof report.prGate !== 'function') return
   // the branch the PR is for (review B M8): its last --head (-H), as gh reads it (check-gate.mjs prHead, H2), else the folder's
   const checkGate = await (await approvalsHelper())?.kitModule('./check-gate.mjs') // through approvals-guard.mjs
-  const headOf = (words) => ((h) => (h === null ? refuse('unreadable') : h))(checkGate?.prHead(words.slice(3).map((w) => ({ value: w.value, literal: isLiteral(w) }))))
+  const flagOf = (words, read) => ((h) => (h === null ? refuse('unreadable') : h))(read?.(words.slice(3).map((w) => ({ value: w.value, literal: isLiteral(w) }))))
   let gate = { refused: false }
-  for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: headOf(one.words) })
+  for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: flagOf(one.words, checkGate?.prHead), base: flagOf(one.words, checkGate?.prBaseName) })
   if (!gate.refused) return
   const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
-  const helper = await brokerHelper()
-  if (helper === null) throw refusal
-  const reasons = scan.found.map(({ override }) => helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override))
-  if (reasons.some((reason) => reason === null)) throw refusal
-  // Every override is logged before the call passes; one that can't be is a refusal.
-  for (const reason of reasons) if (!(await helper.logOverride(EPIC_PR.join(' '), reason))) throw refusal
+  if (!(await (await brokerHelper())?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
 }
 
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
@@ -1599,10 +1603,7 @@ async function checkGates(command, input) {
   const found = gate.guardBatch(gits, git.classify)
   if (found === null) return
   const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
-  const helper = await brokerHelper()
-  const reasons = found.overrides.map((o) => helper?.overrideReason(o ?? process.env.SAEN_GUARD_OVERRIDE) ?? null)
-  if (reasons.some((reason) => reason === null)) throw refusal // each is logged before the call passes, or refused
-  for (const reason of reasons) if (!(await helper.logOverride(found.pattern, reason))) throw refusal
+  if (!(await (await brokerHelper())?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */

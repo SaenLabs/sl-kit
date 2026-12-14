@@ -115,7 +115,7 @@ const run = async (root, given, args = [EPIC]) => {
   return { code, out: out.join(''), data, path }
 }
 
-const KEYS = ['v', 'kit', 'repo', 'epic', 'made', 'tokens', 'runs', 'stages', 'questions', 'lessons']
+const KEYS = ['v', 'kit', 'repo', 'epic', 'made', 'tokens', 'runs', 'stages', 'questions', 'lessons', 'batches', 'failures']
 
 describe('DW-1: every source, the exact shape', () => {
   it('gives each key in order and the figures of the fixture', async () => {

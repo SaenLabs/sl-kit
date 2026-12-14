@@ -36,6 +36,7 @@ const BROKER_18_DEFAULTS = {
   psi: { holdAvg10: 10, disturbAvg10: 25 },
   commands: [],
   classCpu: { final: 'half-3/4', release: 'half-3/4' },
+  stackHoldMinutes: 30,
 }
 /** The lines of `show` up to and including broker.caps, the last broker line of 1.7.0: the 1.8.0 lines follow it (story 106.5). */
 const upToCaps = (stdout) => {

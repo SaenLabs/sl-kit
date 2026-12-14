@@ -101,16 +101,16 @@ const PINS = [
   ['B4', F.BUILD, 'workers', 'A builder never changes a contract value, a fixed name, a check\'s input, a test\'s expected value or a Done When line to make a check pass: it stops and reports, and the lead rules.'],
   ['B5', F.BUILD, 'merge', 'Where `checks.ready` is on (the default with the `guard` layer; `docs/workflow/settings.md`), run it as `node .saen/story-ready.mjs --story <story file> --base <integration branch>`.'],
   ['B6', F.BUILD, 'merge', 'a named live service with no `live-call` record, or a Done When requirement whose text differs from its copy on the integration branch'],
-  ['B7', F.BUILD, 'batch', 'run it as `node .saen/broker.mjs run --record light-check --epic <epic folder> --what <batch>-check -- <command>` on the merged tip with a clean work tree'],
-  ['B8', F.BUILD, 'batch', 'the command guard refuses the next story branch or worktree while a merge commit of the integration branch has no passing, clean `light-check` record on it or after it'],
-  ['B9', F.BUILD, 'batch', 'then the last line `command-guard: epic <folder> waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused. `node .saen/check-gate.mjs batch --epic <folder>` prints the same lines for a repo without the `guard` layer.'],
+  ['B7', F.BUILD, 'batch', 'On the merged tip, with a clean tree and the generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`.'],
+  ['B8', F.BUILD, 'batch', 'the command guard refuses the next story branch or worktree while a merge commit of the integration branch has no green batch record on it or after it (with no `commands.unitAll`: no passing `light-check` record)'],
+  ['B9', F.BUILD, 'batch', 'then prints `command-guard: epic <folder> waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused; `node .saen/check-gate.mjs batch --epic <folder>` prints the same lines.'],
   ['B10', F.BUILD, 'start', 'Every agent prompt carries one line `Stage: <stage>` (the words are in `docs/reference.md`, "Usage and the token hook");'],
   ['B11', F.BUILD, 'step8', 'no change for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`.'],
   ['A1', F.BUILDER, 'whole', '`node .saen/broker.mjs run --record own-tests --story <id> --class builder --what <story>-tests -- <command>`, with each test file you added or changed named in the command.'],
   ['A2', F.BUILDER, 'whole', 'refuses READY without that `own-tests` record, passing, clean and covering your last commit (`docs/workflow/build.md`, worker rules).'],
   ['A3', F.BUILDER, 'whole', '`node .saen/broker.mjs run --record live-call --story <id> -- <command>`.'],
   ['A4', F.BUILDER, 'whole', 'Never change a contract value, a fixed name, a check\'s input, a test\'s expected value or a Done When line to make a check pass. Stop and report it; the lead rules.'],
-  ['A5', F.MERGER, 'whole', '`node .saen/broker.mjs run --record light-check --epic <epic folder> --what <batch>-check -- <command>`, with a clean work tree; where `checks.batch` is on, the next story branch or worktree is refused without it)'],
+  ['A5', F.MERGER, 'whole', 'check once, with a clean work tree, as `docs/workflow/build.md`, "Batch gate" sets it (`node .saen/batch-check.mjs --epic <epic folder>`;'],
   ['A6', F.FAST, 'levels', '**Each step leaves a record** (kit 1.8.2). The builder\'s one run is `broker.mjs run --record own-tests --story <id>`, the batch\'s light check `--record light-check --epic <folder>`,'],
   ['A7', F.FAST, 'levels', '**A loaded machine cuts files, it does not pass them.**'],
   ['A8', F.RULES, 'operational', '10. **A check is never changed to pass it.** A builder never changes a contract value, a fixed name, a check\'s input, a test\'s expected value or a Done When line to make a check pass:'],
@@ -145,7 +145,7 @@ const PINS = [
   ['R8', F.REFERENCE, 'records', '`node .saen/check-gate.mjs batch|pr --epic <folder>` prints the same lines and exits 0 or 1, in a repo without the `guard` layer too; 2 for a bad folder name and 3 for settings in error.'],
   ['R9', F.REFERENCE, 'records', '`command-guard: the check records are written by the broker only`. Reading passes.'],
   ['R10', F.REFERENCE, 'records', 'A run that exits 0 with cut lines has result `cut`, never `passed`;'],
-  ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, build, batch check, final, review, fix, release, other, lead and total,'],
+  ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release, other, lead and total,'],
   ['R12', F.REFERENCE, 'usage', 'With no token log it prints `usage: no token log for <folder> (turn the hook on: node .saen/watchman.mjs hooks --print)` and exits 1;'],
   ['R13', F.REFERENCE, 'usage', 'The log is written by the token hook: two entries in the repo\'s committed `.claude/settings.json`'],
   ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` or `release`; any other word is no stage.'],
@@ -339,7 +339,8 @@ describe('the stage words, the usage rows and the full run\'s texts are the scri
     const known = (/const STAGES = \[([^\]]*)\]/.exec(read(join(GUARD, 'agent-runs.mjs')))?.[1] ?? '').match(/'([a-z-]+)'/g).map((s) => s.slice(1, -1)).filter((s) => s !== 'other').sort()
     expect(known.length).toBeGreaterThan(10)
     expect([...(/`research`.*?`release`/.exec(textOf('R14'))?.[0] ?? '').matchAll(/`([a-z-]+)`/g)].map((m) => m[1]).sort()).toEqual(known)
-    expect(GROUPS.map(([g]) => g)).toEqual(['plan', 'build', 'batch check', 'final', 'review', 'fix', 'release', 'other', 'lead'])
+    expect(GROUPS.map(([g]) => g)).toEqual(['plan', 'research', 'build', 'merge', 'checks', 'final', 'walk', 'review', 'fix', 'release',
+      'other', 'lead'])
     expect(textOf('R11')).toContain(`the rows ${GROUPS.map(([g]) => g).join(', ').replace(', lead', ', lead and total')}`)
   })
 

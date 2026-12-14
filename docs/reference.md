@@ -719,7 +719,8 @@ command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` 
 written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit code. At 16 MiB
 the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped when read. `node
 .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
-<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`.
+<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A
+`full-run` line also has `result <pass|cut|changed|incomplete|fail>` before its `skips`.
 
 **READY** (`checks.ready`). `node .saen/story-ready.mjs --story <story file> --base <ref>` also needs, for the story's
 tip: an `own-tests` record of the story, exit 0 and clean, on that commit or on an ancestor with only
@@ -739,6 +740,8 @@ branch's first-parent history since the default branch must be an ancestor of, o
 chars>) has no light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic
 <folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
 SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
+With `commands.unitAll` set, the rule reads the green batch records of `batch-check.mjs` instead (see "The batch
+check and the full run").
 
 **The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added or changed since the
 merge base, a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit
@@ -755,18 +758,18 @@ proven (...)`, `checks: no full run covering <sha 12> (node
 `SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
 cannot be logged is refused.
 
-**Fixes after a green full run.** Where the repo sets `commands.failureList`, `commands.checksForChange` and
-`commands.runChecks` (the same text on every default ref), a green full run (or a cut one with every cut file cleared)
-plus an unbroken chain of passing, clean `node .saen/rerun.mjs --run <dir> --since <commit>` records up to the head
-counts in place of a new full run; after a green run `rerun.mjs` needs `--allow-empty`. A new full run is asked for,
-in one line, after a red or unclean full run (a red one starts no chain), a re-run that said `FULL`, a failed or
-missing link, an empty re-run where code changed, a merge of two fix branches with no re-run on it, a story built after
-the full run (`checks: story <id> was built after the full run on <sha>: run the full check`), the three commands
-missing or different, or records that cannot be read. The chain starts from the full run on the newest commit of the
-head's history, never the newest one written; a red full run on a commit that run does not hold, or a full run with no
-epic code in it (on the default branch's history), asks for a full run. A doubt about the re-run commands or records
-refuses only the chain: the batch rule then reads the light-check records alone. `optIn.localGate`'s push rule still
-counts only a full pass.
+**Fixes after a full run.** What a red full run needs, what a fix after a green one needs and when a new full run is
+asked for is the PR rule: `docs/workflow/finish-and-release.md`, "The PR's checks". Its records: where the repo sets
+`commands.failureList`, `commands.checksForChange` and `commands.runChecks` (the same text on every default ref), an
+unbroken chain of passing, clean `node .saen/rerun.mjs --run <dir> --since <commit>` records up to the head counts in
+place of a new full run; after a green run `rerun.mjs` needs `--allow-empty`. One line asks for a full run after a
+re-run that said `FULL`, a failed or missing link, an empty re-run where code changed, a merge of two fix branches with
+no re-run on it, a story built after the full run (`checks: story <id> was built after the full run on <sha>: run the
+full check`), the three commands missing or different, or records that cannot be read. The chain starts from the full
+run on the newest commit of the head's history, never the newest one written; a red full run on a commit that run does
+not hold, or a full run with no epic code in it (on the default branch's history), asks for a full run. A doubt about
+the re-run commands or records refuses only the chain: the batch rule then reads the batch or light-check records
+alone. `optIn.localGate`'s push rule still counts only a full pass.
 
 **Skipped tests.** `commands.skipList` (`docs/workflow/settings.md`) prints one `<check><TAB><test>` line per skipped
 test of the run, reading the reports the run wrote to `SAEN_REPORT_DIR`, and exits non-zero when it cannot read the
@@ -796,15 +799,60 @@ run that exits 0 with cut lines has result `cut`, never `passed`; `node .saen/fu
 line, then `cut: <m> files on <commit 12>`, and exits 1 with any. A repo's own planner or time file saves no times from
 a loaded or cut run. `docs/workflow/finish-and-release.md`, "Final gate", has the rest.
 
+### The batch check and the full run (kit 1.8.5)
+
+The rules stand in two places: the batch rule in `docs/workflow/build.md`, "Batch gate", the PR rule in
+`docs/workflow/finish-and-release.md`, "The PR's checks". This section holds what a repo's commands must do and the
+files the scripts keep. Nothing here applies until `commands.unitAll` is set; before that a repo keeps the 1.8.4 rules.
+
+| Script | What it does |
+|---|---|
+| `batch-check.mjs --epic <folder> [--base <commit>] [--parts <list>]` | the batch check: parts `units`, `units-shared` and `screens` side by side, one record each |
+| `full-check.mjs start` | the one full browser run; refused without green unit tests (made with the default branch's commands) and while re-runs can continue the last one (`--again "<reason>"` starts it anyway, logged); it waits for room for `fullCheck.minShards` shards, and is refused inside a lease with less |
+| `rerun.mjs --run <dir> --since <commit>` | after a red full run: the failed checks and the ones the fix touches; one link of the chain |
+| `change-map.mjs`, `pr-base.mjs`, `stricter-tests.mjs` | the saved map of which checks a change touches; the base of a stacked PR; the list of tests made only stricter |
+| `token-collect.mjs --epic <folder>` | writes the epic's token lines from Claude Code's own logs (a step of its own at READY, at each batch merge and before the PR: no check runs it) |
+| `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --epic <folder> --what "High: ..."` |
+| `settings-advice.mjs` | names each setting a repo has not set and what it costs (`saenlabs-kit sync` prints it; no check does), unless `settingsSilenced` holds it |
+
+The 1.8.4 light check, for a repo with no `commands.unitAll`: run once on the merged tip as `node .saen/broker.mjs run
+--record light-check --epic <folder> --what <batch>-check -- <command>`, with the sync check
+(`node .saen/process-kit-check.mjs`), a type or syntax check of the changed files, and the batch's new tests with the
+tests of the files it changed (`node .saen/affected-tests.mjs --base <the integration tip before the batch>`).
+
+What the repo's commands get, in environment variables (never in the command text):
+
+| Variable | Gets it | Meaning |
+|---|---|---|
+| `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
+| `SAEN_FILES` | `runChecks` | a file of check names, one a line; the one line `FULL` means every browser check |
+| `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
+| `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
+| `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
+| `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
+| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there |
+| `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
+
+`commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
+read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`. A red full run whose `verifyPr` wrote no `complete` cannot
+start a chain of re-runs (the PR rule says what that costs). A clean, green full run counts as the `screens` part of
+its commit.
+
+The kit's own files, all in its state folder: `check-records/<repo id>.batches.jsonl` (one line for each part of each
+batch check), `<repo id>.fullfails.jsonl` (the saved list of a red full run), `<repo id>.links.jsonl` (the links of a
+chain), `maps/<repo id>/<commit>/` (at most 5), `failures/<repo id>.jsonl`. In the repo: `docs/epics/<epic>/
+stricter-tests.json` (`{ "v": 1, "tests": [{ "path", "story", "reason" }] }`, each entry answered by the owner in the PR
+report) and `docs/epics/<epic>/_evidence/agent-runs.jsonl`.
+
 ### Usage and the token hook
 
 `node .saen/usage.mjs <epic folder> [--json]` reads the epic's `_evidence/agent-runs.jsonl` and the record store and
-prints three tables: "By stage" (the rows plan, build, batch check, final, review, fix, release, other, lead and total,
-with the agents, minutes, first start, last end, output tokens, new input (input plus cache write), cache read and
-models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has no token split: its tokens go to a note
-under the first table. With no token log it prints `usage: no token log for <folder> (turn the hook on: node
-.saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5 MiB. The
-release report carries the same tables under `## Usage by stage`.
+prints three tables: "By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release,
+other, lead and total, with the agents, minutes, first start, last end, output tokens, new input (input plus cache
+write), cache read and models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has no token split:
+its tokens go to a note under the first table. With no token log it prints `usage: no token log for <folder> (turn the
+hook on: node .saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5
+MiB. The release report carries the same tables under `## Usage by stage`.
 
 Before the PR, `node .saen/agent-runs.mjs so-far --epic <folder> [--session <id>]` writes the main session's usage so
 far; the line written at its end adds only what came after, so a cleared or resumed session is never counted twice.

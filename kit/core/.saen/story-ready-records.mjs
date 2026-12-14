@@ -50,13 +50,16 @@
 //     line: <id> has no build line in <log>; the token hook wrote none (see its stderr line), add it by hand with a
 //     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
 //     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding.
+//     Kit 1.8.5: when the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it
+//     fails one line says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
 // Every printed value has its control characters and direction marks escaped.
 //
-// Exports: SYSTEM, readySettings, readyFindings, requirementTexts.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
+// Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readDefaultChecks } from './opt-in.mjs'
+import { collectTokens } from './usage.mjs'
 
 /** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
 const HOOKS = await import('./hooks.mjs').catch(() => null)
@@ -91,12 +94,16 @@ const MAX_LOG = 5 * 1024 * 1024
 const MAX_LOG_LINE = 64 * 1024
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 const HOOK_KEYS = ['time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens',
-  'cacheRead', 'cacheWrite', 'minutes', 'start', 'end', 'after']
-const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after']
+  'cacheRead', 'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories']
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories']
 const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
 
 /** check-records.mjs's system (git, state folder, repo id) and the record reader. Tests pass their own. */
-export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM, readRecords: (filter, system) => read(filter, system) })
+export const SYSTEM = Object.freeze({
+  ...RECORDS_SYSTEM,
+  readRecords: (filter, system) => read(filter, system),
+  collect: (top, folder) => collectTokens(top, folder), // token-collect.mjs, run first (kit 1.8.5)
+})
 
 const show = (text) =>
   String(text).replace(HIDDEN, (c) => {
@@ -357,6 +364,8 @@ function tokenFindings(top, folder, id, system) {
     return notChecked('the token hook is not set up')
   }
   const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
+  const made = folder === null ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5)
+  const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
   const trees = [top]
   const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)
   if (typeof other === 'string' && attemptReal(other) !== null && !trees.includes(attemptReal(other))) trees.push(attemptReal(other))
@@ -369,13 +378,13 @@ function tokenFindings(top, folder, id, system) {
       const end = bytes.indexOf(0x0a, start) === -1 ? bytes.length : bytes.indexOf(0x0a, start)
       const kind = buildLine(bytes.subarray(start, end), id)
       start = end + 1
-      if (kind === 'hook') return { lines: [], notes: [] }
+      if (kind === 'hook') return { lines: [], notes: said }
       if (kind === 'hand' && hand === null) hand = n
     }
   }
-  if (hand !== null) return { lines: [], notes: [`${NAME}: the token line of ${id} is hand-written, with a note (${log} line ${hand})`] }
+  if (hand !== null) return { lines: [], notes: [...said, `${NAME}: the token line of ${id} is hand-written, with a note (${log} line ${hand})`] }
   const add = 'the token hook wrote none (see its stderr line), add it by hand with a note'
-  return { lines: [`${NAME}: no token line: ${id} has no build line in ${log}; ${add}`], notes: [] }
+  return { lines: [`${NAME}: no token line: ${id} has no build line in ${log}; ${add}`], notes: said }
 }
 
 /**
@@ -439,4 +448,24 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   else lines.push(...textFindings(before, text))
   const tokens = tokenFindings(top, folder, id, system)
   return { lines: [...lines, ...tokens.lines], notes: [...notes, ...tokens.notes], text }
+}
+
+/** The story files of an epic with a `**Fixes batch check**` or `**Fixes full run**` line: [{ story, kind, commit }]. */
+export function fixStories(top, folder) {
+  const dir = join(top, 'docs', 'epics', folder, 'stories')
+  const found = []
+  let names = []
+  try { names = readdirSync(dir).sort() } catch { return found }
+  for (const name of names) {
+    const id = STORY_ID.exec(name)?.[1]
+    const path = join(dir, name)
+    if (id === undefined || lstatSync(path).isFile() !== true) continue
+    const text = readFileSync(path, 'utf8').split(/\r?\n/)
+    for (const [kind, label] of [['batch check', 'Fixes batch check'], ['full run', 'Fixes full run']]) {
+      const line = text.find((l) => l.startsWith(`**${label}**:`))
+      const commit = line?.slice(label.length + 5).trim().match(/^`?([0-9a-f]{7,64})\b/)?.[1]
+      if (commit !== undefined) found.push({ story: id, kind, commit: commit.slice(0, 12) })
+    }
+  }
+  return found
 }

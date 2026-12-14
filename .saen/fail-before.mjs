@@ -7,25 +7,28 @@
 // It uses Node built-ins. It starts git, `node broker.mjs run` (the broker beside this file) with the given command,
 // and /bin/bash with the default branch's commands.worktreeSetup; never a shell with any other text.
 //
-//   node .saen/fail-before.mjs run --epic <folder> [--all] -- <command with {file}> [args]
+//   node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- <command with {file}> [args]
 //   node .saen/fail-before.mjs --help
 //
-// Exit codes: 0 every file run failed on the base (or was skipped), or no test file added or changed; 1 a file passed
-// on the base, was not proven, did not run or was not brought in, the setup failed, a stop by a signal, or a refusal
-// (nothing made); 2 usage; 3 settings in error.
+// Exit codes: 0 every file run failed on the base (or was skipped, or passed and is listed in stricter-tests.json), or
+// no test file added or changed; 1 another file passed on the base, was not proven, did not run or was not brought in,
+// the setup failed, a stop by a signal, or a refusal (nothing made); 2 usage; 3 settings in error.
 //
 // THE COMMAND. `{file}` stands in the command exactly once, as a word of its own; no other word holds it. The words
 // are started from a list, with no shell: `{file}` becomes the test file's full path in the base worktree (one word,
 // whatever spaces or a leading dash its name has), so the record's `files` names that one test file.
 // WHICH FILES. The base is the merge base of HEAD and the default ref (origin/HEAD's target, origin/main,
-// origin/master, main, master: the first that resolves, as check-gate.mjs reads it). The files added or changed in
-// base..HEAD that fit the kit's test-file rule (check-records.mjs isTestFile, with the default refs' checks.testFiles)
-// are brought in from HEAD's commit, never from the work tree: an added file is written, a changed one is written
-// over the base's copy (the epic's version of the test on the base's code). Source and helpers are not. A file that
-// is a symbolic link or a submodule in HEAD is not brought in, and is named. A test file with uncommitted changes
-// refuses the run before anything is made (exit 1).
+// origin/master, main, master: the first that resolves, as check-gate.mjs reads it), or the PR's base `--base` names
+// when pr-base.mjs takes it (another epic's integration branch on origin); else a first line says why not. The files
+// added or changed in base..HEAD that fit the kit's test-file rule (check-records.mjs isTestFile, with the default
+// refs' checks.testFiles) are brought in from HEAD's commit, never from the work tree: an added file is written, a
+// changed one is written over the base's copy (the epic's version of the test on the base's code). Source and helpers
+// are not. A file that is a symbolic link or a submodule in HEAD is not brought in, and is named. A test file with
+// uncommitted changes refuses the run before anything is made (exit 1).
 // SKIPPED. A file whose newest fail-before record of the epic on the base names it alone (among its test files) with
 // its sha256 at HEAD, and is a proof (below), is skipped and said; `--all` runs it again.
+// MADE STRICTER. A changed test file that passes on the base counts when HEAD's stricter-tests.json lists it; a new one
+// never does, and a list in error refuses the run (stricter-tests.mjs). The last lines name each file that passed.
 // THE PROOF. The broker runs `node <this file> probe <path> -- <command>` (what PROBED, check-records.mjs), which runs
 // the command, passes its output on, and ends with exit 1 only when the command ended with exit 1 and its output
 // (colour codes left out) names the file (its path or its file name); exit 0 when the command passed; the command's
@@ -60,16 +63,17 @@ import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
 import { isTestFile, PROBED, read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
+import { entryOf, passedLines, stricterPaths } from './stricter-tests.mjs'
 import { workState } from './work-state.mjs'
 
 const NAME = 'fail-before'
-const USAGE = 'usage: node .saen/fail-before.mjs run --epic <folder> [--all] -- <command with {file}> [args]'
+const USAGE = 'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- ' +
+  '<command with {file}> [args]'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FILE_WORD = '{file}'
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
-const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const DEFAULT_REFS = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const NOT_PROVEN = 3
 // eslint-disable-next-line no-control-regex
@@ -144,14 +148,17 @@ function parse(args) {
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0])) return { help: true }
   const bad = (text) => new Stop(2, text)
   if (args[0] !== 'run') throw bad('the command must be run')
-  const asked = { epic: undefined, all: false, command: [] }
+  const asked = { epic: undefined, base: undefined, all: false, command: [] }
   let at = 1
   for (; at < args.length && args[at] !== '--'; at++) {
     if (args[at] === '--all' && !asked.all) asked.all = true
     else if (args[at] === '--epic' && asked.epic === undefined && FOLDER.test(args[at + 1] ?? '')) {
       asked.epic = args[++at]
     }
-    else throw bad('the options are --epic <folder name> and --all, each once, then --')
+    else if (args[at] === '--base' && asked.base === undefined && /^[^-]/.test(args[at + 1] ?? '')) {
+      asked.base = args[++at]
+    }
+    else throw bad('the options are --epic <folder name>, --base <branch> and --all, each once, then --')
   }
   if (asked.epic === undefined) throw bad('--epic <folder name> is needed')
   asked.command = args.slice(at + 1)
@@ -173,27 +180,6 @@ function gitOf(top, system) {
     return { status: r.status, stdout: String(r.stdout) }
   }
 }
-function commitOf(git, name) {
-  const r = git('rev-parse', '--verify', '-q', `${name}^{commit}`)
-  const id = r.stdout.trim()
-  return r.status === 0 && COMMIT.test(id) ? id : null
-}
-/** The default ref's commit, as check-gate.mjs reads it; or null. */
-function defaultCommit(git) {
-  const head = git('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
-  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
-  for (const ref of [...named, ...DEFAULT_REFS]) {
-    const id = commitOf(git, ref)
-    if (id !== null) return id
-  }
-  return null
-}
-/** The entry of `path` in `commit`: { mode, oid } or null. */
-function entryOf(git, commit, path) {
-  const r = git('--literal-pathspecs', 'ls-tree', '-z', '--full-tree', commit, '--', path)
-  const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([^\0]*)\0$/.exec(r.stdout)
-  return r.status === 0 && match && match[4] === path ? { mode: match[1], oid: match[3] } : null
-}
 
 // ── what to run ──────────────────────────────────────────────────────────────
 /** The facts before anything is made; throws Stop. */
@@ -210,9 +196,10 @@ function plan(asked, system) {
   if (head === null) throw new Stop(1, 'git cannot read HEAD')
   const main = defaultCommit(git)
   if (main === null) throw new Stop(1, 'no default branch (origin/HEAD, origin/main, origin/master, main, master)')
-  const merged = git('merge-base', head, main)
-  const base = merged.stdout.trim()
-  if (merged.status !== 0 || !COMMIT.test(base)) throw new Stop(1, `HEAD has no merge base with ${short(main)}`)
+  const from = prBase({ top, head, asked: asked.base, epic: asked.epic }, system)
+  if (from.why !== null) system.out(`${NAME}: ${from.why}\n`)
+  const base = from.commit
+  if (base === null) throw new Stop(1, `HEAD has no merge base with ${short(main)}`)
   const checks = readDefaultChecks(top, git)
   if (checks.error) throw new Stop(3, `the default branch's settings are in error: ${checks.error}`)
   const patterns = checks.checks.testFiles
@@ -255,7 +242,9 @@ function plan(asked, system) {
     if (blob.status !== 0) throw new Stop(1, `git cannot read ${safeText(file.path)} in HEAD`)
     Object.assign(file, { bytes: blob.stdout, sha256: sha256(blob.stdout) })
   }
-  return { top, head, base, patterns, setup, files, left }
+  const stricter = stricterPaths({ top, head, base, epic: asked.epic, paths: files.map((f) => f.path) }, system)
+  if (!stricter.ok) throw new Stop(1, `refused: ${stricter.why}`)
+  return { top, head, base, patterns, setup, files, left, stricter }
 }
 
 /** The record that names `path` alone among its test files, with `sum`, on `base`. */
@@ -340,6 +329,7 @@ async function runAll(asked, facts, system) {
       counts.skipped++
     } else todo.push(file)
   }
+  const passed = []
   let stopped = null
   if (todo.length > 0) {
     let child = null
@@ -391,6 +381,7 @@ async function runAll(asked, facts, system) {
           say(`${shown}: failed on the base (exit ${record.exit})`)
         } else if (record !== null && record.exit === 0 && record.signal === null) {
           counts.passed++
+          passed.push(file.path)
           say(`${shown}: passed on the base`)
         } else if (record !== null && record.signal === null && record.exit < 126) {
           counts.unproven++
@@ -414,7 +405,9 @@ async function runAll(asked, facts, system) {
     `on the base, ${counts.passed} passed on the base, ${counts.unproven} not proven, ${counts.notRun} did not run, ` +
     `${counts.skipped} skipped, ${counts.left} not brought in${notReached > 0 ? `, ${notReached} not reached` : ''}`)
   if (stopped !== null) say(`stopped by ${stopped}; the base worktree is removed`)
-  const bad = counts.passed + counts.unproven + counts.notRun + notReached + counts.left
+  passedLines({ ...facts.stricter, passed, epic: asked.epic }).forEach(say)
+  const uncounted = passed.filter((path) => !facts.stricter.counted.has(path)).length
+  const bad = uncounted + counts.unproven + counts.notRun + notReached + counts.left
   return bad === 0 && stopped === null ? 0 : 1
 }
 

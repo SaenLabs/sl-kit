@@ -426,7 +426,9 @@ describe('DW-14: every changed script stays in its limit', () => {
     const budget = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'kit', 'size-budget.json'), 'utf8'))
     const { percent, minLines, minBytes } = budget.margin
     for (const [file, record] of [['full-check.mjs', { lines: 1398, bytes: 74042 }], ['rerun.mjs', { lines: 389, bytes: 19234 }]]) {
-      expect(budget.files[`core/.saen/${file}`].at(-1), `${file}: its record is not raised`).toMatchObject(record)
+      const last = budget.files[`core/.saen/${file}`].at(-1) // a file that shrank may have a smaller one
+      expect(last.lines, `${file}: its record is not raised`).toBeLessThanOrEqual(record.lines)
+      expect(last.bytes, `${file}: its record is not raised`).toBeLessThanOrEqual(record.bytes)
       const size = measure(file)
       expect(size.lines, file).toBeLessThanOrEqual(record.lines + Math.max(Math.floor((record.lines * percent) / 100), minLines))
       expect(size.bytes, file).toBeLessThanOrEqual(record.bytes + Math.max(Math.floor((record.bytes * percent) / 100), minBytes))

@@ -3,22 +3,27 @@
 // the full runs (full-check.mjs), and the records folder guard the command guard asks.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's check-records.mjs, opt-in.mjs, run-ledger.mjs and approvals.mjs beside it. It
-// starts only git, from a list of arguments and never through a shell. It reads only and writes nothing. Importing it
-// runs nothing; the system argument of each function is for tests.
+// It uses Node built-ins and the kit's scripts beside it. It starts only git, from a list of arguments and never
+// through a shell. It only reads. Importing it runs nothing; the system argument of each function is for tests.
 //
 //   node .saen/check-gate.mjs batch --epic <folder>     the batch rule for the epic's integration branch
-//   node .saen/check-gate.mjs pr --epic <folder> [--head <branch>]   the PR rule for HEAD, or for the local branch
-//       <branch> (the --head of `gh pr create`); a branch that is not here: `checks: the PR's head branch <branch> is
-//       not in this repo: fetch it, or run gh pr create from that branch`
-// Each prints its `checks:` lines (none when the rule holds), whatever checks.* says, so a repo without the guard
-// layer can run them by hand. Exit codes: 0 the rule holds; 1 lines printed; 2 bad arguments, or a folder that is not
-// a real folder under docs/epics/; 3 the default branch's settings are in error.
+//   node .saen/check-gate.mjs pr --epic <folder> [--head <branch>] [--base <branch>]
+//       the PR rule for HEAD, or for the local branch --head names (as `gh pr create` has it); one that is not here:
+//       a line. --base: the PR's base. One that counts (pr-base.mjs) narrows the files and commits below to the PR's
+//       own; for another, the first line says why not
+// Each prints its `checks:` lines (none when the rule holds), whatever checks.* says. Exit codes: 0 the rule holds; 1
+// lines printed; 2 bad arguments, or a folder that is not a real folder under docs/epics/; 3 the default branch's
+// settings are in error.
 //
 // THE SETTINGS (review A H1, R14): checks.* come from the committed `.saen/process.json` of every remote default ref
 // (origin/HEAD's target, origin/main, origin/master; local main or master only when none resolves), never HEAD or a
 // work tree: a gate is on when any ref says so; a ref with no settings file says off; an error in any ref is an error.
 // No default ref while the work tree's settings turn a gate on is an error too. opt-in.mjs readDefaultChecks reads them.
+//
+// TWO SETS OF RULES. The two rules below are those of kit 1.8.4. An epic whose merge base with the default branch sets
+// commands.unitAll has the 1.8.5 rules (chain-links.mjs, rulesOf): the batch rule reads the batch records and no
+// light-check record, a red full run with a complete list may start the chain, and another epic's documents as they are
+// on the default branch void nothing. With a red batch check on record, the one story that names it may start.
 //
 // THE BATCH RULE (checks.batch; the command guard at gate point (a) of 1.8.1: a story branch or worktree made). For
 // epic E with integration tip I (the local branch integrationBranch names for E's folder, else each one that fits it
@@ -42,7 +47,7 @@
 //       run --epic <folder> -- <command>`, `checks: <path> passed on the base`, `checks: the fail-before run of <path>
 //       is not proven (...)`. With none added or changed, nothing can prove a test fails on the base, and a record
 //       with no test file is never a pass: `checks: no test file added or changed since <base 12>: a fail-before run
-//       needs one`;
+//       needs one`. A changed test that stricter-tests.mjs counts may pass on the base;
 //   (2) the newest `full-run` record of E (check-records.mjs; written by full-check.mjs's runner, review A M2: no file
 //       of the run folder is read) whose commit covers H (check-records.mjs covers), clean, whose what is `pass`, or
 //       `cut` with every cut file cleared: a later `cut-rerun` record with exit 0, no signal, clean, on the run's very
@@ -62,11 +67,8 @@
 // target, its links followed (a link to a file not there yet too), is in it, is refused by the command guard with
 // one fixed line. Records are a guard against mistakes, not a security boundary (check-records.mjs).
 //
-// prHead(words): the head of `gh pr create|new <words>` as gh reads it (review A H2), for the command guard: the last
-// --head or -H (`--head=<b>`, `-H<b>`, `-H=<b>`, in a group of gh's switches `-dH <b>`), a value flag's value skipped;
-// undefined when none, null when it cannot be read (a head, or a word where a flag may be, that is not literal).
-//
-// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, prHead, recordsWrite, recordsFolder.
+// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, recordsWrite, recordsFolder, and pr-base.mjs's
+// prHead and prBaseName.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
@@ -75,24 +77,28 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
-import { chainLines, defaultCommands, joinsFixes, lightLinks, linkCovers, perFileLines, tools, uncleared }
-  from './check-chain.mjs'
+import { newestRun, storyId } from './chain-links.mjs'
+import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
+  perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
+import { stricterPaths } from './stricter-tests.mjs'
 
+export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
-const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> [--head <branch>]'
+const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> ' +
+  '[--head <branch>] [--base <branch>]'
 const BRANCH_NAME = /^(?!.*\.\.)(?!-)[A-Za-z0-9._/-]{1,200}$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const DEFAULT_REFS = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 const MAX_MERGES = 20
 const MAX_COMMITS = 10_000
 const MAX_BLOB = 64 * 1024 * 1024
 const MAX_LINKS = 40
-const why = (error) => (error instanceof Error ? error.message : String(error))
+const why = (error) => error?.message ?? String(error)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const short = (sha) => String(sha).slice(0, 12)
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -112,23 +118,18 @@ export const SYSTEM = Object.freeze({
 })
 
 // ── git ──────────────────────────────────────────────────────────────────────
-const gitOf = (top, system) => (...args) => system.git(top, args)
-/** A commit's full id, or null. */
-function commitOf(git, name) {
-  const r = git('rev-parse', '--verify', '-q', `${name}^{commit}`)
-  const id = r.stdout.trim()
-  return r.status === 0 && COMMIT.test(id) ? id : null
-}
-/** The default ref's commit: origin/HEAD's target, origin/main, origin/master, main, master; or null. */
-function defaultCommit(git) {
-  const head = git('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
-  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
-  for (const ref of [...named, ...DEFAULT_REFS]) {
-    const id = commitOf(git, ref)
-    if (id !== null) return id
+/** git in `top`; what a ref names is read once, so a ref that moves while a rule reads it counts as it was. */
+function gitOf(top, system) {
+  const kept = new Map()
+  return (...args) => {
+    if (!['rev-parse', 'symbolic-ref', 'for-each-ref'].includes(args[0])) return system.git(top, args)
+    const key = args.join('\0')
+    if (!kept.has(key)) kept.set(key, system.git(top, args))
+    return kept.get(key)
   }
-  return null
 }
+/** The system with that git, for the kit's functions that take a system. */
+const withGit = (system, git) => ({ ...system, git: (_top, args) => git(...args) })
 function mergeBase(git, a, b) {
   if (b === null) return null
   const r = git('merge-base', a, b)
@@ -137,7 +138,7 @@ function mergeBase(git, a, b) {
 
 // ── settings ─────────────────────────────────────────────────────────────────
 /** The checks.* settings of the repo `top` (opt-in.mjs readDefaultChecks): { checks } or { error }. */
-export const settingsOf = (top, system = SYSTEM) => readDefaultChecks(top, gitOf(top, system))
+export const settingsOf = (top, system = SYSTEM, git = gitOf(top, system)) => readDefaultChecks(top, git)
 const settingsLine = (error) =>
   `checks: the default branch's .saen/process.json is in error: ${safeText(error).slice(0, 300)}`
 
@@ -164,8 +165,8 @@ function integrationTips(git, folder, template) {
     .filter((m) => m && fits.test(m[1])).map((m) => m[2])
 }
 /** One integration tip's lines; links: check-chain.mjs lightLinks, each the light check of the commits it covers. */
-function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`], links = []) {
-  const base = mergeBase(git, tip, defaultCommit(git))
+function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`], links = [],
+  base = mergeBase(git, tip, defaultCommit(git))) {
   const range = base === null ? [tip] : [`${base}..${tip}`]
   const log = git('log', '--first-parent', '--diff-merges=first-parent', '--name-only', `--max-count=${MAX_COMMITS}`,
     '-z', '--format=%x1e%H %P%x1f%s', ...range, '--')
@@ -196,21 +197,43 @@ function tipLines(git, tip, records, folder, allow = [`docs/epics/${folder}/`], 
   if (open.length > MAX_MERGES) lines.push(`checks: … and ${open.length - MAX_MERGES} more batch commits`)
   return lines
 }
-/** The batch rule for epic folder `epic` in the repo `repo`: { ok, lines }. */
-export function batchGate({ repo, epic }, system = SYSTEM) {
+/** True when a local branch of the story `id` is there. */
+function hasBranch(git, top, id) {
+  const heads = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/')
+  const s = attempt(() => readSettings(top))
+  if (heads.status !== 0 || s === null || s.error) return true // a doubt: it may be there
+  return heads.stdout.split('\n').filter((name) => name.includes(id.split('.')[1]))
+    .some((name) => storyId(storyOf(name, top, s)?.story) === id)
+}
+/** The batch rule for epic folder `epic` in the repo `repo`: { ok, lines }. starts: the stories a command would start
+ * (the command guard), for the fix of a red batch check. */
+export function batchGate({ repo, epic, starts = [] }, system = SYSTEM) {
   const opened = openRepo(repo)
   if (!opened.ok) return { ok: false, lines: [`checks: ${safeText(String(opened.error))}`] }
   const git = gitOf(opened.top, system)
   const template = attempt(() => readSettings(opened.top).integrationBranch) ?? INTEGRATION
   const tips = integrationTips(git, epic, typeof template === 'string' ? template : INTEGRATION)
   if (tips.length === 0) return { ok: true, lines: [] }
-  const got = recordsOf({ kind: 'light-check', epic }, opened.top, system)
-  if (got.line) return { ok: false, lines: [got.line] }
+  const top = opened.top
+  const lines = tips.flatMap((tip) => {
+    const rules = newRules({ git, top, epic, tip }, system)
+    if (rules.line) return advised([rules.line], rules)
+    if (!rules.now) return advised(oldBatchLines({ git, top, epic, tip }, system), rules)
+    const base = mergeBase(git, tip, rules.main)
+    const found = newTipLines({ git, top, epic, tip, base, rules }, system)
+    return advised(startLines({ git, tip, rules, starts: tips.length === 1 ? starts : [], lines: found,
+      hasBranch: (id) => hasBranch(git, top, id) }), rules)
+  })
+  return { ok: lines.length === 0, lines: [...new Set(lines)] }
+}
+/** The batch rule of kit 1.8.4 for one tip. */
+function oldBatchLines({ git, top, epic, tip }, system) {
+  const got = recordsOf({ kind: 'light-check', epic }, top, system)
+  if (got.line) return [got.line]
   const allow = [`docs/epics/${epic}/`]
-  const linked = lightLinks({ git, top: opened.top, epic, allow }, system) // a doubt: no link (check-chain.mjs)
-  const lines = tips.flatMap((tip) => attempt(() => tipLines(git, tip, got.records, epic, allow, linked.links),
-    [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`]))
-  return { ok: lines.length === 0, lines }
+  const linked = lightLinks({ git, top, epic, allow }, system) // a doubt: no link (check-chain.mjs)
+  return attempt(() => tipLines(git, tip, got.records, epic, allow, linked.links),
+    [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`])
 }
 
 /** The epic folder of epic number `n` in the work tree of `top`: the one docs/epics/<n>-*, else null. */
@@ -245,7 +268,8 @@ export function guardBatch(gits, classify, system = SYSTEM) {
     const stories = [...names, ...paths.map((p) => resolve(dir, p))].map((one) => storyOf(one, opened.top, s))
     for (const epic of new Set(stories.filter(Boolean).map((one) => one.epic))) {
       const folder = folderOf(opened.top, epic)
-      const gate = folder === null ? { ok: true } : batchGate({ repo: opened.top, epic: folder }, system)
+      const starts = [...new Set(stories.filter((one) => one?.epic === epic).map((one) => one.story))]
+      const gate = folder === null ? { ok: true } : batchGate({ repo: opened.top, epic: folder, starts }, system)
       if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override })
     }
   }
@@ -261,12 +285,12 @@ export function guardBatch(gits, classify, system = SYSTEM) {
 
 // ── the PR rule ──────────────────────────────────────────────────────────────
 /** The lines of part (1), the fail-before record. */
-function failBeforeLines(git, top, epic, head, settings, system) {
-  const base = mergeBase(git, head, defaultCommit(git))
+function failBeforeLines({ git, top, epic, head, settings, base, rules }, system) {
   if (base === null) return ['checks: no fail-before record for (no merge-base with the default branch)']
   const got = recordsOf({ kind: 'fail-before', epic }, top, system)
   if (got.line) return [got.line]
-  const records = got.records.filter((r) => r.commit === base)
+  // DW-7, the 1.8.5 rules: a base that only moved by documents is the same code, so the runs on the older one stand
+  const records = got.records.filter((r) => r.commit === base || rules.t?.covers(r.commit, base))
   const added = git('diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', base, head, '--')
   if (added.status !== 0) return [`checks: git cannot read the files added or changed since ${short(base)}`]
   const tests = added.stdout.split('\0').filter((path) => path !== '' && isTestFile(path, settings.checks.testFiles))
@@ -277,31 +301,42 @@ function failBeforeLines(git, top, epic, head, settings, system) {
     const bytes = system.blob(top, `${head}:${path}`)
     return [path, bytes === null ? null : createHash('sha256').update(bytes).digest('hex')]
   }))
-  return perFileLines({ records, tests, sums, epic, patterns: settings.checks.testFiles })
+  const stricter = stricterPaths({ top, head, base, epic, paths: tests }, withGit(system, git))
+  if (!stricter.ok) return [`checks: ${safeText(stricter.why)}`]
+  return tests.flatMap((path) => {
+    const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles })
+    // a changed test that was only made stricter: it ran and passed on the base (the owner answers for it)
+    return stricter.counted.has(path) && lines[0] === `checks: ${safeText(path)} passed on the base` ? [] : lines
+  })
 }
 /** The lines of part (2), the full run: only the broker-written `full-run` records count (review A M2); with none
- * covering H, the chain of re-runs (check-chain.mjs) when the default refs set the three re-run commands. */
-function fullRunLines(git, top, epic, head, allow, system) {
+ * covering H, or (1.8.5 rules) a red one, the chain of re-runs (check-chain.mjs) when the default refs set the three
+ * re-run commands. told: chainLines. */
+function fullRunLines(git, top, epic, head, allow, system, rules = null, told = {}) {
   const got = recordsOf({ epic }, top, system) // one read: the full runs and the cut re-runs, in the store's order
   if (got.line) return [got.line]
   const records = got.records.map((r, n) => ({ ...r, n }))
-  const runs = records.filter((r) => r.kind === 'full-run').filter((r) => covers(r, head, allow, top, system))
+  const runs = records.filter((r) => r.kind === 'full-run').filter((r) => (rules === null
+    ? covers(r, head, allow, top, system) : rules.t.covers(r.commit, head)))
   const noRun = `checks: no full run covering ${short(head)} (node .saen/full-check.mjs start)`
-  if (runs.length === 0) {
-    const commands = defaultCommands(git)
-    if (commands.off) return [noRun]
-    if (commands.line) return [commands.line]
-    return chainLines({ git, top, epic, head, records, allow, hashes: commands.hashes, noRun }, system)
-  }
+  const commands = defaultCommands(git)
+  const chain = () => chainLines({ git, top, epic, head, records, allow, hashes: commands.hashes, noRun, rules, told },
+    system)
+  if (runs.length === 0) return commands.hashes ? chain() : [commands.line ?? noRun]
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
-  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}`]
+  if (rules && run.what === 'fail' && commands.hashes) { // a re-run of its whole list on its own code clears it
+    const all = records.filter((r) => r.kind === 'full-run' && rules.t.isAncestor(r.commit, head))
+    if (newestRun(all, rules.t).n === run.n && chain().length === 0) return []
+  }
+  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${rules && run.what === 'fail' ? `: ${FIX_NEXT}` : ''}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
   return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
 }
-/** The PR rule for the epic folder `epic` at HEAD, or at the local branch `branch`: { ok, lines }. */
-export function prChecks({ repo, epic, branch }, system = SYSTEM) {
+/** The PR rule for the epic folder `epic` at HEAD, or at the local branch `branch`: { ok, lines }, and `note` when the
+ * base asked for (`base`) was not taken. That note is also the first line of a refusal. */
+export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   const opened = openRepo(repo)
   if (!opened.ok) return { ok: false, lines: [`checks: ${safeText(String(opened.error))}`] }
   const git = gitOf(opened.top, system)
@@ -313,42 +348,40 @@ export function prChecks({ repo, epic, branch }, system = SYSTEM) {
     return { ok: false, lines: [`checks: the PR's head branch ${shown} is not in this repo: ${fix}`] }
   }
   if (at === null) return { ok: false, lines: ['checks: git cannot read HEAD'] }
-  const settings = settingsOf(opened.top, system)
+  const top = opened.top
+  const settings = settingsOf(top, system, git)
   if (settings.error) return { ok: false, lines: [settingsLine(settings.error)] }
+  const from = prBase({ top, head: at, asked, epic }, withGit(system, git))
+  const note = from.why === null ? undefined : `checks: ${from.why}`
+  const base = from.commit
+  const rules = newRules({ git, top, epic, tip: at }, system)
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
-  const light = recordsOf({ kind: 'light-check', epic }, opened.top, system)
-  const linked = light.line ? light : lightLinks({ git, top: opened.top, epic, allow }, system)
-  const lines = [
-    ...failBeforeLines(git, opened.top, epic, at, settings, system),
-    ...fullRunLines(git, opened.top, epic, at, allow, system),
-    ...(light.line ? [light.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links),
-      [`checks: git cannot read the history of ${short(at)}: run the full check`])),
-  ]
-  return { ok: lines.length === 0, lines: [...new Set(lines)] }
-}
-
-// ── the PR's head (the command guard) ────────────────────────────────────────
-const VALUE_FLAG = /^(?:-[dfwe]*[aBbFlmprRtT]|--(?:assignee|base|body|body-file|label|milestone|project|recover|reviewer|repo|template|title))$/
-/** The head of `gh pr create <words>`, words [{ value, literal }]: a text, undefined, or null (see the top). */
-export function prHead(words) {
-  let head
-  for (let i = 0; i < words.length; i++) {
-    const { value, literal } = words[i]
-    if (!literal) {
-      if (/^--(?!head=)[a-z][a-z-]*=/.test(value)) continue // a literal flag name with a value that is not
-      return null
+  const lines = []
+  const asking = (fn) => {
+    try {
+      lines.push(...fn())
+    } catch (error) {
+      if (!(error instanceof Doubt)) throw error
+      lines.push(`checks: ${safeText(error.message)}: run the full check`)
     }
-    if (value === '--') break
-    const m = /^--head(?:=(.*))?$/s.exec(value) ?? /^-[dfwe]*H(?:=?(.+))?$/s.exec(value)
-    if (m === null) {
-      if (VALUE_FLAG.test(value)) i++
-      continue
-    }
-    const next = m[1] === undefined && !value.endsWith('=') ? words[++i] : { value: m[1] ?? '', literal: true }
-    if (next === undefined || !next.literal || next.value === '') return null
-    head = next.value
   }
-  return head
+  asking(() => failBeforeLines({ git, top, epic, head: at, settings, base, rules }, system))
+  if (rules.line) lines.push(rules.line)
+  else if (rules.now) {
+    const [own, told] = [{ ...rules, base: from.how === 'given' && base }, {}]
+    const before = lines.length
+    asking(() => fullRunLines(git, top, epic, at, allow, system, own, told))
+    const ran = lines.length > before ? told.ran ?? null : null // the chain named what is open after the full run
+    lines.push(...newTipLines({ git, top, epic, tip: at, base, rules, ran }, system))
+  } else {
+    const light = recordsOf({ kind: 'light-check', epic }, top, system)
+    const linked = light.line ? light : lightLinks({ git, top, epic, allow }, system)
+    lines.push(...fullRunLines(git, top, epic, at, allow, system),
+      ...(light.line ? [light.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links, base),
+        [`checks: git cannot read the history of ${short(at)}: run the full check`])))
+  }
+  if (lines.length > 0 && note) lines.unshift(note)
+  return { ok: lines.length === 0, lines: [...new Set(advised(lines, rules))], ...(note ? { note } : {}) }
 }
 
 // ── the records folder guard ─────────────────────────────────────────────────
@@ -390,9 +423,14 @@ export function recordsWrite({ command, input, cwd, logs }, system = SYSTEM) {
 export async function main(args, system = SYSTEM) {
   const [command, flag, epic, ...rest] = args
   const bad = (text) => (system.err(`${NAME}: ${text}\n${USAGE}\n`), 2)
-  const head = command === 'pr' && rest.length === 2 && rest[0] === '--head' ? rest[1] : undefined
-  const shaped = ['batch', 'pr'].includes(command) && flag === '--epic' && typeof epic === 'string'
-  if (!shaped || rest.length !== (head === undefined ? 0 : 2)) {
+  const given = {}
+  let shaped = ['batch', 'pr'].includes(command) && flag === '--epic' && typeof epic === 'string'
+  for (let at = 0; at < rest.length; at += 2) {
+    const key = command === 'pr' && ['--head', '--base'].includes(rest[at]) ? rest[at].slice(2) : null
+    if (key === null || rest[at + 1] === undefined || Object.hasOwn(given, key)) shaped = false
+    else given[key] = rest[at + 1]
+  }
+  if (!shaped) {
     return bad('the arguments are missing, unknown or badly shaped')
   }
   const opened = openRepo(system.cwd())
@@ -407,7 +445,8 @@ export async function main(args, system = SYSTEM) {
     return 3
   }
   const asked = { repo: opened.top, epic }
-  const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: head }, system)
+  const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: given.head, base: given.base }, system)
+  if (gate.ok && gate.note) system.out(`${gate.note}\n`)
   for (const line of gate.lines) system.out(`${line}\n`)
   return gate.ok ? 0 : 1
 }

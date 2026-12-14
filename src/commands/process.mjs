@@ -86,6 +86,17 @@ const HOOKS = await (async () => {
   }
 })()
 
+/** The settings advice of the kit this package carries (kit/core/.saen/settings-advice.mjs), or null without it. */
+const ADVICE = await (async () => {
+  const file = join(defaultKitDir(), 'core', '.saen', 'settings-advice.mjs')
+  if (!existsSync(file)) return null
+  try {
+    return await import(pathToFileURL(file).href)
+  } catch {
+    return null
+  }
+})()
+
 export function processCommand(argv, deps = {}) {
   const rawOut = deps.out ?? ((l) => console.log(l))
   // Every line may carry text from a repo's files (paths, layer names, versions,
@@ -207,6 +218,7 @@ function runSync(argv, deps, out) {
   applySync(root, plan, lockRaw)
   out(`${changes} changed`)
   hookLine(root, deps, out)
+  if (ADVICE !== null) for (const l of ADVICE.settingsAdvice(root)) out(l)
   return 0
 }
 

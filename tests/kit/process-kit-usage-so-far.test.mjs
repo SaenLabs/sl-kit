@@ -13,7 +13,7 @@
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
@@ -21,10 +21,9 @@ import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
 afterAll(cleanup)
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
-const SCRIPTS = [
-  ['guard', 'agent-runs.mjs'], ['core', 'usage-lines.mjs'], ['core', 'session-roles.mjs'], ['core', 'opt-in.mjs'],
-  ['core', 'usage.mjs'], ['core', 'release-report.mjs'], ['core', 'local-gate.mjs'], ['core', 'run-ledger.mjs'],
-]
+// every core script, as a sync has them: release-report.mjs loads many of them (kit 1.8.5)
+const SCRIPTS = [['guard', 'agent-runs.mjs'],
+  ...readdirSync(join(KIT, 'core', '.saen')).filter((name) => name.endsWith('.mjs')).map((name) => ['core', name])]
 const TEMPLATE = join(KIT, 'core', 'docs', 'epics', '_release-report-template.md')
 const EPIC = '9-sample'
 const LOG = `docs/epics/${EPIC}/_evidence/agent-runs.jsonl`

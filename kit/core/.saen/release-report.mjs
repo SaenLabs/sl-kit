@@ -53,53 +53,41 @@
 //   - the broker's event log, <state folder>/leases/events.jsonl and its rotated events.jsonl.1 (the state folder is
 //     SAEN_STATE_DIR, else ~/.saen-kit, as run-ledger.mjs has it; each a regular file of at most 16 MiB, not a link):
 //     the `grant` and `stop` events, each lease counted once, for the per-story table;
-//   - tokenWeights from HEAD's committed settings, for the cost-weighted table: per model and token type, tokens x
-//     the weight whose key is a part of the model name (the longest such key); a model with none shows `weights not
-//     set`, never 0; with tokenWeights {} the table says `weights not set` once (R33);
+//   - tokenWeights from HEAD's committed settings, for the cost-weighted table: tokens x the weight whose key is a part
+//     of the model name (the longest such key); a model with none shows `weights not set`, never 0 (R33);
 //   - the previous report (the newest docs/releases/<v>.md below --version, by version order), for the per-story
 //     table's before figures;
-//   - each --session file, line by line. A line of type "assistant" with message.id, message.model and
-//     message.usage (input_tokens and output_tokens, whole numbers; cache_creation_input_tokens and
-//     cache_read_input_tokens, whole numbers or missing) is a message. One message is written on several lines, so
-//     each message.id is counted once, with the largest figure of each kind among its lines. A line with
-//     isSidechain true is left out (agents are counted in the log). When no line has that shape, the session is
-//     "format not recognised: not counted" (exit 1). A session's count is input + output + cache creation; cache
-//     reads are left out of it and shown on a line of their own, outside rule 6, because the log's tokens (the
-//     Agent tool's reported totals) do not hold the parent session's cache reads. The two are comparable only
-//     roughly. Only model
-//     names (as the log's rule, else `other`) and numbers reach the report: no text from the transcript, and never
-//     its path, only "session 1", "session 2";
+//   - each --session file, line by line. A line of type "assistant" with message.id, message.model and message.usage
+//     (input_tokens and output_tokens, whole numbers; cache_creation_input_tokens and cache_read_input_tokens, whole
+//     numbers or missing) is a message, counted once per message.id with the largest figure of each kind. A line with
+//     isSidechain true is left out (agents are counted in the log). With no such line the session is "format not
+//     recognised: not counted" (exit 1). A session's count is input + output + cache creation; its cache reads are
+//     shown on a line of their own, outside rule 6, because the log's tokens hold none of them. Only model names and
+//     numbers reach the report: no transcript text, and never its path, only "session 1", "session 2";
 //   - the full runs: the log's `kind: run` lines, and the local gate's pass records (<git common folder>/
-//     saen-local-gate/passed/<commit id>, JSON with `minutes`, as local-gate.mjs writes them) for the commits in
-//     <from>..HEAD. A record that is a link, not a regular file or not JSON with minutes is skipped and named. The two
-//     are shown apart, never added together;
+//     saen-local-gate/passed/<commit id>, JSON with `minutes`) for the commits in <from>..HEAD. A record that is a link,
+//     not a regular file or not JSON with minutes is skipped and named. The two are shown apart, never added;
 //   - CI minutes, only with --ci-branch: the GitHub repo from origin's push URL (local-gate.mjs's githubRepo), then
-//     `gh api --hostname github.com --paginate repos/<owner>/<repo>/actions/runs?branch=<branch>&per_page=100` and,
-//     for each run, `gh api --hostname github.com --paginate repos/<owner>/<repo>/actions/runs/<id>/jobs?per_page=100`.
-//     No method or field flag is ever passed (a field makes gh api send a POST), and --hostname is fixed so GH_HOST
-//     cannot send a request elsewhere. A job's minutes are completed_at - started_at, rounded up to the minute; the
-//     sum is an estimate, and the GitHub billing page is the record. gh missing, failing, or printing nothing or no
-//     JSON is named (exit 1), and the report is still written. At most 1000 runs a branch are read;
+//     `gh api --hostname github.com --paginate` for repos/<owner>/<repo>/actions/runs?branch=<branch>&per_page=100 and
+//     each run's jobs?per_page=100. No method or field flag is ever passed (a field makes gh api send a POST), and
+//     --hostname is fixed so GH_HOST cannot send a request elsewhere. A job's minutes are completed_at - started_at,
+//     rounded up; the sum is an estimate, the billing page is the record. gh missing, failing, or printing nothing or
+//     no JSON is named (exit 1), and the report is still written. At most 1000 runs a branch are read;
 //   - HEAD's committed .saen/known-failures.json (a regular file of at most 1 MiB), and qualityFloor.exceptions from
 //     HEAD's committed settings (opt-in.mjs's readCommitSettings). The work tree is not read for either. An exception
 //     whose reviewBy is before the report's date (today in this computer's local time, the date the report shows) is
 //     marked overdue: it is due through the whole reviewBy day;
-//   - which checks run the floor commands: commands.verifyPr in HEAD's committed .saen/process.json, HEAD's
-//     committed copy of each script file that commands.verifyPr names (a word ending in .sh, .bash, .mjs, .cjs, .js,
-//     .py or .ts, such as `bash scripts/check-all.sh`; one level: a script it starts in turn is not read), and HEAD's
+//   - which checks run the floor commands: commands.verifyPr in HEAD's committed .saen/process.json, HEAD's committed
+//     copy of each script file it names (a word ending in .sh, .bash, .mjs, .cjs, .js, .py or .ts; one level), and HEAD's
 //     committed files under .github/workflows/ (each at most 1 MiB, at most 200). A floor command (commands.lint,
-//     commands.typecheck, commands.secrets, commands.deps) that is set counts as run when that text holds the
-//     command's own text or its key. When no text names it and a script file that commands.verifyPr names cannot be
-//     read at HEAD (missing, a link, too large), the report says "not seen" for commands.verifyPr, not "no". By text
-//     only: nothing is run;
-//   - the template, docs/epics/_release-report-template.md: a regular file of at most 64 KiB, UTF-8, holding each
-//     placeholder ({{version}}, {{date}}, {{epics}}, {{tokens}}, {{main-session}}, {{loops}}, {{runs}}, {{ci}},
-//     {{per-story}}, {{known-failures}}, {{exceptions}}, {{unread}}, {{proposals}}, {{usage}}) exactly once and no
-//     other, and one line `Limits: stage share <n>%, loops <n>, run minutes <n>.` Anything else is refused, nothing
-//     written;
-//   - for {{usage}} (kit 1.8.2), what `node .saen/usage.mjs <epic>` prints, run in the top folder when that file is
-//     there (by the report only, never by prGate or check): each epic's "By stage", "By story" and "Check runs"
-//     tables. Without usage.mjs, or when it says an epic's log cannot be read, the section says so for that epic.
+//     typecheck, secrets, deps) that is set counts as run when that text holds its own text or its key. When no text
+//     names it and a named script cannot be read at HEAD, the report says "not seen", not "no". By text only;
+//   - the template, docs/epics/_release-report-template.md: a regular UTF-8 file of at most 64 KiB, holding each
+//     placeholder (version, date, epics, tokens, main-session, loops, runs, ci, per-story, known-failures, exceptions,
+//     unread, proposals, usage; in double braces) once and no other, and one `Limits: stage share <n>%, loops <n>,
+//     run minutes <n>.` line. Anything else is refused, nothing written;
+//   - for {{usage}}, what `node .saen/usage.mjs <epic>` prints (by the report only, never by prGate or check), or why
+//     it cannot be read, then the findings part (KIT 1.8.5 below).
 //
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
@@ -122,11 +110,14 @@
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; every git command runs in its top folder with
 // SAFE_GIT, gitEnv and --no-replace-objects, and GIT_ALLOW_PROTOCOL=none, so nothing is fetched.
 //
-// WHAT THIS DOES NOT COVER. The log is the coordinator's record, not a proof: a figure it leaves out is missing
-// here too. The transcript format can change with any Claude Code release. A floor command named in a workflow file
-// that never runs it (a job that is off, a step behind a condition) still counts as run. CI minutes are job
-// durations, not billed minutes. It trusts the `git`, `node` and `gh` that PATH and the system give, gh's own login,
-// and every process of this user; the folders can change between the checks and the write.
+// KIT 1.8.5. Before reading the logs the report runs token-collect.mjs per --epic (not with --print); a failure is
+// named on stderr and it goes on. The Usage section ends with each epic's High and Medium findings (failures added by
+// hand whose text starts High or Medium) with story and build model, its tests made stricter (rows with an empty
+// Answer), and its fix stories. `check` refuses an open failure (its id and the explain command) of an
+// epic that has the 1.8.5 rules (chain-links.mjs epicRules; a doubt refuses); for another it prints the number and goes
+// on. prGate's `base` goes to check-gate.mjs pr --base.
+//
+// NOT COVERED. The log is a record, not a proof; CI minutes are job durations. It trusts git, node, gh and this user.
 //
 // CHECK. `check` (R13, R18, R26, R28) prints one line on stdout for each thing that is not ready and exits 1, else
 // `release-report: ready (…)` and exits 0 (2: bad arguments). It fails when:
@@ -141,6 +132,8 @@
 //     has no owner answer` (<n> counts the rows of those tables in the file, from 1). The epic's RETRO.md is not
 //     read: its rows go in the report and the PR, and the owner answers them after; they do not block the PR (owner,
 //     2026-12-08);
+//   - a test that the epic's stricter-tests.json lists at the commit judged (the --head branch's tip, else HEAD) has no
+//     answered row of its path in the report's table of tests made stricter, or that list cannot be read;
 //   - the epic's token log has no line: `no token lines for <epic>`; a story file of the epic whose **Status** is Done
 //     has no `build` line naming it: `<x.y> has no build line`; no `agentType: main` line: `no main-session line for
 //     <epic>`; a 1.7.0 line has null tokens and a null note: `line <n> has no tokens and no note`;
@@ -171,6 +164,10 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
+import { fixStories } from './story-ready-records.mjs'
+import { epicRules } from './chain-links.mjs'
+import { readStricter } from './stricter-tests.mjs'
+import { collectTokens, failureRows } from './usage.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'release-report'
@@ -195,9 +192,9 @@ const KINDS = ['agent', 'loop', 'run']
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 const HOOK_KEYS = [
   'time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead',
-  'cacheWrite', 'minutes', 'start', 'end', 'after',
+  'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories',
 ]
-const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after']
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories']
 const HOOK_NEEDED = HOOK_KEYS.filter((key) => !HOOK_OPTIONAL.includes(key))
 const FIGURES = { in: 'inTokens', out: 'outTokens', cacheRead: 'cacheRead', cacheWrite: 'cacheWrite' }
 const HOOK_EVENTS = ['SubagentStop', 'SessionEnd']
@@ -251,6 +248,7 @@ export const SYSTEM = Object.freeze({
   },
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
+  collect: (top, epic) => collectTokens(top, epic),
   /** Runs gh from a list of arguments, no shell: { missing, code, stdout, stderr }. */
   runGh: (args, cwd) => {
     const ran = spawnSync('gh', args, {
@@ -295,9 +293,12 @@ function escapeText(text) {
 /** Text from a file or from GitHub, for a table cell: cut at MAX_CELL characters, then escaped. */
 function cell(text) {
   const chars = [...String(text)]
-  const cut = chars.length > MAX_CELL ? `${chars.slice(0, MAX_CELL).join('')}…` : chars.join('')
+  return wholeCell(chars.length > MAX_CELL ? `${chars.slice(0, MAX_CELL).join('')}…` : chars.join(''))
+}
+/** The same, never cut: for a text that `check` compares again. */
+function wholeCell(text) {
   // one pass, the \ among them, so a \ in the text cannot undo an escape; escapeText's own \xNN come after
-  return escapeText(cut.replace(/[\\|`[\]]/g, '\\$&')).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return escapeText(text.replace(/[\\|`[\]]/g, '\\$&')).replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 /** A real date, YYYY-MM-DD. */
@@ -514,6 +515,27 @@ function usagePart(system, top, epics) {
     }
   }
   return parts.join('\n\n')
+}
+
+const STRICTER_HEAD = ['Test', 'Story', 'Reason', 'Answer']
+/** Kit 1.8.5: each High and Medium finding with its story and build model, and the epic's tests made stricter. */
+async function findingsPart(system, top, epics, entries, head) {
+  const script = join(top, '.saen', 'failure-log.mjs')
+  const stricter = system.readStricter ?? readStricter
+  const out = ['### Findings and tests made stricter']
+  for (const epic of epics) {
+    const ran = readRegular(script, MAX_REPORT).bytes === undefined ? { code: null } : system.runNode([script, 'list', '--epic', epic], top)
+    const found = failureRows(ran.code === 0 ? ran.stdout.toString('utf8') : '').filter((r) => r.source === 'by-hand' && /^(?:high|medium)\b/i.test(r.what))
+    const model = (r) => [...new Set(entries.filter((e) => e.story === r.story && e.stage === 'build').map((e) => e.model))].join(', ') || 'not recorded'
+    const got = await stricter(top, head, epic)
+    out.push('', `#### ${epic}`, '', ran.code !== 0 ? 'Findings: not read (failure-log.mjs did not list the failures).'
+      : found.length === 0 ? 'Findings: none recorded.' : table(['Finding', 'Story', 'Build model', 'What'], found.map((r) => [r.id, r.story ?? 'no story', cell(model(r)), cell(r.what)])))
+    out.push('', !got.ok ? `Tests made stricter: not read (${cell(got.why)}).` : got.tests.length === 0 ? 'Tests made stricter: none.'
+      : table(STRICTER_HEAD, got.tests.map((t) => [wholeCell(t.path), cell(t.story), cell(t.reason), ''])))
+    const fixes = fixStories(top, epic).map((f) => `- ${f.story}: fixes ${f.kind} ${f.commit}`)
+    out.push('', fixes.length === 0 ? 'Fix stories: none.' : ['Fix stories:', ...fixes].join('\n'))
+  }
+  return out.join('\n')
 }
 
 // ── the agent-run logs ───────────────────────────────────────────────────────
@@ -1468,18 +1490,19 @@ const cellsOf = (line) =>
     .split(/(?<!\\)\|/)
     .map((cell) => cell.trim())
 
-/** The rows of every table of a text that has an `Answer` column: [{ n, cells, answer }], n counted from 1. */
+/** The rows of every table of a text that has an `Answer` column: [{ n, head, cells, answer }], n counted from 1. */
 function answerRows(text) {
   const rows = []
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].trim().startsWith('|') || !/^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? '')) continue
-    const at = cellsOf(lines[i]).indexOf('Answer')
+    const head = cellsOf(lines[i])
+    const at = head.indexOf('Answer')
     let j = i + 2
     for (; j < lines.length && lines[j].trim().startsWith('|'); j++) {
       if (at === -1) continue
       const cells = cellsOf(lines[j])
-      rows.push({ n: rows.length + 1, cells, answer: cells[at] ?? '' })
+      rows.push({ n: rows.length + 1, head, cells, answer: cells[at] ?? '' })
     }
     i = j - 1
   }
@@ -1595,6 +1618,7 @@ function hookEntries(system, top, head) {
 /** { lines, ready }: the lines of the check, each `release-report: …` (or model-check's own), [] when ready; the ready line. */
 function checkLines(system, top, asked) {
   const lines = []
+  const notes = []
   const fail = (text) => lines.push(`${NAME}: ${text}`)
   const head = commitId(top, 'HEAD')
   if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
@@ -1608,7 +1632,7 @@ function checkLines(system, top, asked) {
     lines.push(`checks: the default branch's .saen/process.json is in error: ${escapeText(read.error).slice(0, 300)}`)
   }
   for (const epic of read.checks?.pr === true ? asked.epics : []) {
-    const ran = system.runNode([gate, 'pr', '--epic', epic, ...(asked.head ? ['--head', asked.head] : [])], top)
+    const ran = system.runNode([gate, 'pr', '--epic', epic, ...(asked.head ? ['--head', asked.head] : []), ...(asked.base ? ['--base', asked.base] : [])], top)
     if (ran.code === 0) continue
     const said = `${ran.stdout}${ran.code === 1 ? '' : ran.stderr}`.split('\n').filter((line) => line.trim() !== '')
     const none = `checks: check-gate.mjs pr --epic ${epic} ended with ${ran.code}`
@@ -1626,7 +1650,19 @@ function checkLines(system, top, asked) {
   }
   const report = asked.version === null ? all.filter(named).pop() : all.find((one) => one.version === asked.version)
   if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
-  else for (const row of answerRows(report.text() ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+  else {
+    const rows = answerRows(report.text() ?? '')
+    for (const row of rows) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+    // each test listed as made stricter at the commit judged needs an answered row of its own: one listed after the
+    // report was written has none (S1)
+    const answered = new Set(rows.filter((row) => row.head.join() === STRICTER_HEAD.join() && !noAnswer(row.answer)).map((row) => row.cells[0]))
+    const tip = asked.head ? commitId(top, `refs/heads/${asked.head}`) : head
+    for (const epic of asked.epics) {
+      const list = readStricter(top, tip, epic)
+      if (!list.ok) fail(`${epic}: ${escapeText(list.why)}`)
+      else for (const one of list.tests.filter((t) => !answered.has(wholeCell(t.path)))) fail(`${epic}: no owner answer for the test made stricter ${wholeCell(one.path)}: write the report again and have its row answered`)
+    }
+  }
   // the token lines
   for (const epic of asked.epics) {
     const entries = readLogs(top, [epic], [])
@@ -1654,6 +1690,19 @@ function checkLines(system, top, asked) {
       lines.push(...(said.length > 0 ? said : [`${NAME}: model-check.mjs --epic ${epic} ended with ${ran.code === null ? 'no exit code' : `exit ${ran.code}`}`]))
     }
   }
+  const failureLog = join(top, '.saen', 'failure-log.mjs') // an open failure has no cause yet (kit 1.8.5)
+  for (const epic of readRegular(failureLog, MAX_REPORT).bytes === undefined ? [] : asked.epics) {
+    const ran = system.runNode([failureLog, 'list', '--epic', epic, '--open'], top)
+    const open = failureRows(ran.stdout.toString('utf8'))
+    if (ran.code === 0) continue
+    const tip = asked.head ? commitId(top, `refs/heads/${asked.head}`) : head
+    if (open.length > 0 && tip !== null && epicRules({ top, tip }).now === false) {
+      notes.push(`${NAME}: ${epic}: ${open.length} failures have no cause (the epic began before commands.unitAll was set: not refused)`)
+      continue
+    }
+    for (const one of open) fail(`failure ${one.id} has no cause: node .saen/failure-log.mjs explain ${one.id} --epic ${epic} --cause TEXT --fix TEXT --prevent TEXT`)
+    if (open.length === 0) fail(`failure-log.mjs list --epic ${epic} --open ended with ${ran.code}`)
+  }
   // the previous report's approved rows name a story file (R28)
   const previous = previousReport(top, asked.version ?? report?.version ?? null)
   if (previous !== null) {
@@ -1667,7 +1716,7 @@ function checkLines(system, top, asked) {
   const cut = lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
   const sources = new Set(found.map(([, source]) => source))
   const held = sources.size === 1 ? `hook entries in ${found[0][1]}` : found.map(([event, source]) => `${event} in ${source}`).join('; ')
-  return { lines: cut, ready: `${NAME}: ready (${held})` }
+  return { lines: cut, notes, ready: `${NAME}: ready (${held})` }
 }
 
 /** `check`: prints its lines, or `release-report: ready`; the exit code. */
@@ -1681,7 +1730,8 @@ function runCheck(argv, system) {
   }
   try {
     const { top } = openTop(system)
-    const { lines, ready } = checkLines(system, top, asked)
+    const { lines, ready, notes = [] } = checkLines(system, top, asked)
+    for (const note of notes) system.err(`${note}\n`)
     system.out(lines.length === 0 ? `${ready}\n` : `${lines.join('\n')}\n`)
     return lines.length === 0 ? 0 : 1
   } catch (error) {
@@ -1731,7 +1781,7 @@ export function prGate(system = SYSTEM, options = {}) {
     const epic = epicOfBranch(top, branch, prefix)
     if (epic === null) return { refused: true, lines: [`${NAME}: no epic folder under docs/epics for ${cell(branch)}`] }
     // the PR rule judges the branch the PR is for: its --head (an `owner:` form names a branch that must be here too)
-    const { lines } = checkLines(system, top, { version: null, epics: [epic], head: ran === null ? branch : undefined })
+    const { lines } = checkLines(system, top, { version: null, epics: [epic], head: ran === null ? branch : undefined, base: typeof options.base === 'string' && COMMIT_NAME.test(options.base) ? options.base : undefined })
     return { refused: lines.length > 0, lines }
   } catch (error) {
     return { refused: true, lines: [`${NAME}: the check could not run: ${escapeText(error instanceof Error ? error.message : String(error))}`] }
@@ -1821,6 +1871,10 @@ export async function main(argv, system = SYSTEM) {
     const now = new Date(system.now()) // the local date: the day the owner reads the report on
     const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n, i) => String(n).padStart(i === 0 ? 4 : 2, '0')).join('-')
     const unread = []
+    for (const epic of asked.print ? [] : asked.epics) {
+      const got = system.collect?.(top, epic) ?? { ok: true }
+      if (!got.ok) err(`tokens of ${epic} not collected (${escapeText(got.why)}); its log is read as it is`)
+    }
     const lines = readLogs(top, asked.epics, unread)
     const entries = lines.filter((entry) => !entry.main) // the main session's lines are not a stage
     const mains = mainLogPart(lines.filter((entry) => entry.main))
@@ -1850,7 +1904,7 @@ export async function main(argv, system = SYSTEM) {
       'known-failures': knownPart(known),
       exceptions: exceptions.text,
       unread: unread.length === 0 ? 'Nothing: every input was read.' : unread.map((item) => `- ${item}`).join('\n'),
-      usage: usagePart(system, top, asked.epics),
+      usage: `${usagePart(system, top, asked.epics)}\n\n${await findingsPart(system, top, asked.epics, entries, head)}`,
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
     const report = fill(template, values)

@@ -248,10 +248,11 @@ describe('DW-4: above four, the load (SAEN_BROKER=off)', () => {
 // ── story 104.4 DW-1: may-start asks the broker ─────────────────────────────
 
 /** Writes a lease (or, with `wait`, a run in line) of this process into a state folder, as broker.mjs does. */
-function writeLease(state, { what = 'suite', cls = 'builder', cpu = 1, mem = 1, wait = false } = {}) {
+function writeLease(state, { what = 'suite', cls = 'builder', cpu = 1, mem = 1, wait = false, needs = [] } = {}) {
   const me = holdFor(process.pid)
   const entry = { id: randomUUID(), pid: me.pid, bootId: me.bootId, start: me.start, class: cls, what }
   Object.assign(entry, wait ? { cpu: { min: cpu, max: cpu }, mem: { min: mem, max: mem }, arrival: Date.now() } : { cpu: { min: 1, max: cpu, grant: cpu }, mem: { min: 1, max: mem, grant: mem }, since: Date.now() })
+  if (needs.length > 0) Object.assign(entry, { needs, quiet: [], changes: [] })
   mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
   chmodSync(join(state, 'leases'), 0o700)
   writeFileSync(join(state, 'leases', `${entry.id}.${wait ? 'wait' : 'json'}`), JSON.stringify(entry), { mode: 0o600 })
@@ -372,6 +373,35 @@ describe('106.6 DW-6: may-start says no while a more important run waits in the 
     const state = newState()
     writeLease(state, { what: 'first', cls: 'final', wait: true })
     expect(await ask(repo(), ['may-start', '--running', '0'], { state, env: OFF })).toMatchObject({ code: 0, err: '', lines: ['yes: within four'] })
+  })
+})
+
+describe('111.2 DW-1: only a waiting run that no name blocks comes before a builder', () => {
+  it.runIf(LINUX)('runs wait for `stack`, which another run holds, with room free: yes', async () => {
+    const [state, dir] = [newState(), repo()]
+    writeLease(state, { what: 'holder', needs: ['stack'] })
+    for (const cls of ['builder', 'final']) writeLease(state, { what: `waits ${cls}`, cls, wait: true, needs: ['stack'] })
+    const r = await ask(dir, ['may-start', '--running', '1'], { state })
+    expect(r).toMatchObject({ code: 0, lines: [expect.stringMatching(/^yes: builder 2 of 4; the broker has 27 CPUs and /)] })
+  })
+  it.runIf(LINUX)('a run that waits for CPUs counts, and is the only one counted', async () => {
+    const [state, dir] = [newState(), repo()]
+    writeLease(state, { what: 'holder', needs: ['stack'] })
+    writeLease(state, { what: 'for the stack', wait: true, needs: ['stack'] })
+    writeLease(state, { what: 'for CPUs', wait: true, cpu: 28 })
+    expect(await ask(dir, ['may-start', '--running', '1'], { state })).toMatchObject({ code: 1, lines: ['no: 1 runs wait ahead'] })
+  })
+  it.runIf(LINUX)('a name that nobody holds blocks nobody: no', async () => {
+    const state = newState()
+    writeLease(state, { what: 'next', wait: true, needs: ['stack'] })
+    expect(await ask(repo(), ['may-start', '--running', '1'], { state })).toMatchObject({ code: 1, lines: ['no: 1 runs wait ahead'] })
+  })
+  it.runIf(LINUX)('a queue of only nightly runs, blocked or not: yes', async () => {
+    const state = newState()
+    writeLease(state, { what: 'holder', needs: ['stack'] })
+    writeLease(state, { what: 'night', cls: 'nightly', wait: true, needs: ['stack'] })
+    writeLease(state, { what: 'night too', cls: 'nightly', wait: true })
+    expect((await ask(repo(), ['may-start', '--running', '1'], { state })).code).toBe(0)
   })
 })
 
@@ -669,10 +699,10 @@ describe('DW-12, DW-15: local-gate.mjs verify is a hold', () => {
 
 describe('DW-13: imports, no shell, size', () => {
   const text = () => readFileSync(SCRIPT, 'utf8')
-  it('imports only node: modules, ./opt-in.mjs, ./run-ledger.mjs, ./full-check.mjs and ./broker.mjs', () => {
+  it('imports only node: modules, ./opt-in.mjs, ./run-ledger.mjs, ./full-check.mjs, ./broker.mjs and ./broker-names.mjs (111.2)', () => {
     const from = [...text().matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/full-check\.mjs|\.\/broker\.mjs)$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/full-check\.mjs|\.\/broker\.mjs|\.\/broker-names\.mjs)$/)
   })
   it('runs no shell', () => {
     expect(text()).not.toMatch(/shell: true|\/bin\/bash|execSync/)

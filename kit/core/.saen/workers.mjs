@@ -24,7 +24,8 @@
 // broker cannot give builder <n+1> its minimum ...`, then a line per lease (`lease: <class> '<what>', <c> CPUs, <m>
 // GB, for <m> min`), per live hold, and for the runs in line. Each hold takes its CPU off what the broker can grant.
 // Before that, a run of class release, final or builder in the broker's queue that `--own` does not name (by lease id
-// or label) comes first: `no: <n> runs wait ahead`, whatever is free; `nightly` waits do not count.
+// or label) comes first: `no: <n> runs wait ahead`, whatever is free; `nightly` waits do not count, nor do runs that
+// wait for a name another run holds (broker-names.mjs canTake): the broker passes these over too.
 // Without the broker (SAEN_BROKER=off; or it throws or cannot read its settings or this computer: one line on stderr
 // says so), kit 1.6's rule: up to four, `yes: within four`; above four, yes only when the one-minute load average
 // per CPU (the machine's, os.cpus()) is under workers.maxLoad and no hold counts, else `no: ...` and a line per
@@ -70,6 +71,7 @@ import { constants as osConstants } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { canTake } from './broker-names.mjs'
 import { snapshot } from './broker.mjs'
 import { checksGoing, SYSTEM as CHECK_SYSTEM } from './full-check.mjs'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
@@ -187,7 +189,7 @@ function holdLines(own, system) {
 function brokerAnswer(asked, next, max, system) {
   const { leases, queue, free } = snapshot(system)
   if (free === null) throw new Error('its settings or this computer cannot be read')
-  const ahead = queue.filter((run) => AHEAD.includes(run.class) && !asked.own.has(run.id) && !asked.own.has(run.what)).length
+  const ahead = queue.filter((run) => AHEAD.includes(run.class) && canTake(run, { leases }).ok && !asked.own.has(run.id) && !asked.own.has(run.what)).length
   if (ahead > 0) return { yes: false, lines: [`no: ${ahead} runs wait ahead`], bad: 0 }
   const { lines: held, bad, ownCpu } = holdLines(asked.own, system)
   const [lines, room] = [[], { cpu: free.cpu + ownCpu, mem: free.mem }]

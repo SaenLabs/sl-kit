@@ -14,6 +14,9 @@
 // what the run uses now: past it the kernel throttles and reclaims, it stops nothing. MemoryMax, the hard stop, is
 // the largest of the run's memory maximum, 1.25 x its grant and 1.25 x what it uses now. Both are rounded up to 0.1
 // GB: never below what the run uses.
+// THE COMMAND AS GIVEN: systemd-run fills in `${NAME}` and turns `$$` into `$` in its command's arguments, so from
+// systemd 254 on (the first that knows it) it also gets `--expand-environment=no`; the lease records it (`literal`).
+// With an older version, or one that cannot be read, the run starts without it.
 // GIVE-BACK (rebalance, under broker.mjs's lock, when a run waits and cannot fit, when a lease ends and when a waiting
 // run leaves): only for THE HEAD, the first waiting run that no name blocks. When it lacks CPUs or memory, counted
 // from the real free figures (what other work holds below 0 included), runs of a lower class only (nightly first, then
@@ -39,6 +42,7 @@ const NAME = 'broker'
 const GIB = 1024 ** 3
 const CLASSES = ['release', 'final', 'builder', 'nightly']
 const TIMEOUT_MS = 10_000
+const LITERAL_FROM = 254 // systemd-run --expand-environment
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CGROUP_PATH = /^[\w@.:-]+(?:\/[\w@.:-]+)*$/
 const CONTAINER = /^[0-9a-f]{12,64}$/
@@ -58,15 +62,25 @@ export function reserveOf(settings, cpus, totalGb) {
   const { reserveCpu = 4, reserveMemGb = 8 } = settings?.broker ?? {}
   return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
 }
+/** The least CPUs of a full run: fullCheck.minShards (6) x fullCheck.cpuPerShard (2); 0, no least, without
+ * commands.unitAll (the rules of 1.8.4). */
+export function leastCpus(settings) {
+  if (typeof settings?.commands?.unitAll !== 'string') return 0
+  const { minShards, cpuPerShard } = settings.fullCheck ?? {}
+  const whole = (value, otherwise) => (Number.isInteger(value) && value > 0 ? value : otherwise)
+  return whole(minShards, 6) * whole(cpuPerShard, 2)
+}
 /** A class's CPUs when `broker.mjs run` has no --cpu (one rule, BATCHES "The final class's CPUs and test ports"). room:
  * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = half the room,
- * at least 1; max = the largest of min, three quarters of the room and a builder's maximum) or its `<min>[-<max>]`.
+ * at least 1, and for final, with commands.unitAll set, leastCpus, at most the room (111.2: a full run of the 1.8.5
+ * rules never starts small); max = the largest of min, three quarters of the room and a builder's maximum) or its
+ * `<min>[-<max>]`.
  * Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
 export function classRange(cls, settings, cpus) {
   const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
   const builder = { min: 1, max: Math.min(4, room) }
   const text = ['final', 'release'].includes(cls) ? String(settings?.broker?.classCpu?.[cls] ?? 'half-3/4') : ''
-  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), Math.max(1, Math.floor(room / 2))]
+  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' && leastCpus(settings) > 0 ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
   if (text === 'half-3/4') return { min, max: Math.max(min, Math.floor((3 * room) / 4), builder.max) }
   return match === null ? builder : { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
 }
@@ -136,7 +150,8 @@ function toolEnv(system) {
   const env = attempt(() => system.env(), {}) ?? {}
   return Object.fromEntries([...TOOL_ENV.filter((key) => typeof env[key] === 'string').map((key) => [key, env[key]]), ['LC_ALL', 'C']])
 }
-/** Whether live caps are on here: { on, reason, root } (root: user systemd's control group, when on). settings: the
+/** Whether live caps are on here: { on, reason, root, literal? } (root: user systemd's control group, when on; literal:
+ * true when systemd-run knows --expand-environment, not there when not or when its version cannot be read). settings: the
  * broker settings as broker.mjs reads them (`caps`), or null when they cannot be read. */
 export function capsAvailable(settings, system = SYSTEM) {
   const off = (reason) => ({ on: false, reason })
@@ -147,7 +162,7 @@ export function capsAvailable(settings, system = SYSTEM) {
   if (controllers('') === null) return off('no cgroup v2 at /sys/fs/cgroup')
   const env = toolEnv(system)
   if (env.XDG_RUNTIME_DIR === undefined && env.DBUS_SESSION_BUS_ADDRESS === undefined) return off('no user session (XDG_RUNTIME_DIR is not set)')
-  const ran = system.exec('systemctl', ['--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup'], env)
+  const ran = system.exec('systemctl', ['--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup', '-p', 'Version'], env)
   if (ran.why) return off(`systemctl is ${ran.why === 'missing' ? 'missing' : `not answering (${ran.why})`}`)
   const state = /^SystemState=(.*)$/m.exec(ran.text ?? '')?.[1]
   if (ran.status !== 0 || !['running', 'degraded'].includes(state)) return off(`user systemd is not running (${safeText(state || 'no answer').slice(0, 40)})`)
@@ -155,7 +170,8 @@ export function capsAvailable(settings, system = SYSTEM) {
   if (!CGROUP_PATH.test(root) || root.split('/').some((part) => /^\.+$/.test(part))) return off('user systemd has no control group')
   const has = controllers(`${root}/`)
   if (!has?.includes('cpu') || !has.includes('memory')) return off('cpu and memory are not delegated to user systemd')
-  return { on: true, reason: 'user systemd scopes', root }
+  const version = Number(/^Version=\D{0,10}(\d{1,6})/m.exec(ran.text)?.[1]) // `259.9-1`, `v254`
+  return { on: true, reason: 'user systemd scopes', root, ...(version >= LITERAL_FROM ? { literal: true } : {}) }
 }
 
 const unit = (lease) => {
@@ -171,7 +187,7 @@ const properties = (lease, useGb) => [
 ]
 /** The systemd-run arguments to put before a lease's command (the run uses nothing yet). */
 export function startArgs(lease) {
-  return ['systemd-run', '--user', '--scope', '--quiet', `--unit=${unit(lease)}`, '--slice=app.slice', ...properties(lease, 0).flatMap((one) => ['-p', one]), '--']
+  return ['systemd-run', '--user', '--scope', '--quiet', `--unit=${unit(lease)}`, '--slice=app.slice', ...(lease.literal === true ? ['--expand-environment=no'] : []), ...properties(lease, 0).flatMap((one) => ['-p', one]), '--']
 }
 const useGbOf = (lease, system) => {
   const used = attempt(() => system.memoryUse(lease))

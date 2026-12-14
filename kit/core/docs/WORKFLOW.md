@@ -78,15 +78,15 @@ The model names in the kit are tiers. Use the closest model you have:
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
   the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times
-  in the story evidence. Each batch merge gets one light check, run once by the merger through the broker: the sync
-  check, a type or syntax check of the changed files, and the batch's new tests with the existing tests that run the
-  files it changed; never the full suite, unless the batch changed a shared file. At the end, one fail-before run of the
-  test files the epic added or changed against the base commit (only the tests checked out), and one full run, from a
-  clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
-  per batch); the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no
-  re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
-  guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still
-  guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+  in the story evidence. Each batch merge gets one batch check: all unit tests and the browser tests of the changed
+  screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). At the end, one
+  fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), and
+  one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it
+  (§ 3; none per story or per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's
+  checks", also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the
+  live-session gate runs once per epic, only for guard or hook changes. Each step's record is checked by a script
+  (`docs/workflow/build.md`, steps 4 and 5). What still guards quality: `docs/workflow/finish-and-release.md`,
+  "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.
