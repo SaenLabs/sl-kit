@@ -318,7 +318,7 @@ describe('111.14: one explain command for several failures of one cause', () => 
   })
   it('DW-3: --what is plain text, and --open alone or without --epic is refused', async () => {
     const { lab } = await many()
-    expect(await lab.run('explain', '--open', '--what', 'a.b', '--epic', EPIC, ...T3)).toBe(0)
+    expect(await lab.run('explain', '--open', '--what', 't a.b run', '--epic', EPIC, ...T3)).toBe(0)
     expect(lab.out).toContain('first a.b run')
     expect(stored(lab)).toHaveLength(1)
     expect(await lab.run('explain', '--open', '--epic', EPIC, ...T3)).toBe(2)
