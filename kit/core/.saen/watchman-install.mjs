@@ -68,6 +68,7 @@ export const COPIES = Object.freeze([
   'watchman-sessions.mjs',
   'broker.mjs',
   'broker-caps.mjs',
+  'broker-full-only.mjs',
   'broker-idle.mjs',
   'broker-log.mjs',
   'broker-names.mjs', 'broker-ports.mjs',
