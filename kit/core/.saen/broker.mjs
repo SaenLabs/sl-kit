@@ -39,7 +39,7 @@
 // (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
-// repo?, worktree?, expectedS?, pool?, stack?, ports?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
+// literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant, give-back and end in `leases/events.jsonl`, which wakes nobody.
@@ -138,7 +138,7 @@ export const SYSTEM = Object.freeze({
 // rebalances and rewrites the leases it changed, `settle` (after the lock) says so and updates their containers.
 const CAPS = Object.freeze({
   state: (limits, system) => capsAvailable(limits, system),
-  scope: (caps, me) => (caps.on ? { scope: scopeOf(caps, me.id), ...(me.memCap ? { memCap: true } : {}) } : {}),
+  scope: (caps, me) => (caps.on ? { scope: scopeOf(caps, me.id), ...(caps.literal ? { literal: true } : {}), ...(me.memCap ? { memCap: true } : {}) } : {}),
   command: (lease, command) => (lease.scope === undefined ? command : [...startArgs(lease), ...command]),
   shift: (view, where, system) => rebalance(view, system).map((change) => (writeEntry(where.dir, `${change.lease.id}.json`, change.lease), change)),
   settle: (changes, system) => (LOG.givebacks(changes, system), settle(changes, system)),
