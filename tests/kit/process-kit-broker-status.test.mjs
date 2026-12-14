@@ -214,3 +214,19 @@ describe('story 110.13: the ports of a lease, and a run that waits for ports', (
     expect(odd.join('\n')).not.toContain('ports')
   })
 })
+
+describe('story 111.2, DW-2: status names who holds a shared name too long', () => {
+  it('a line after the names, over broker.stackHoldMinutes only', () => {
+    const l = lab()
+    const queue = [{ ...entry(W, 'final', 'next', 4, 1), arrival: NOW - 3 * 60_000, needs: ['stack'] }]
+    const snapshot = {
+      leases: [leaseOf(A, 'builder', 'suite', { needs: ['stack'], since: NOW - 45 * 60_000 })], queue, free: { cpu: 8, mem: 4 },
+      caps: { on: false, reason: 'set off' }, head: null, limits: { cpus: 12, totalGb: 64, reserveCpu: 3, reserveMemGb: 8 },
+      hold: null, names: ['names: 1'], pool: null, actions: null, watchman: null,
+    }
+    const line = "long hold: stack held by builder 'suite' for 45 min (over 30, broker.stackHoldMinutes); waiting: final 'next'"
+    const lines = S.statusLines(snapshot, {}, l.system)
+    expect(lines[lines.indexOf('names: 1') + 1]).toBe(line)
+    expect(S.statusLines(snapshot, { broker: { stackHoldMinutes: 46 } }, l.system).join('\n')).not.toContain('long hold')
+  })
+})

@@ -411,7 +411,7 @@ describe('DW-5: broker.mjs starts and stops watchDocker for --quiet docker; stat
       env: { ...BASE_ENV, SAEN_STATE_DIR: newState() },
       encoding: 'utf8',
     })
-    expect(r.stdout.trim()).toBe('SYSTEM,canTake,outerMissing,parseNames,statusOf,waitQuiet,watchQuiet,withLock')
+    expect(r.stdout.trim()).toBe('SYSTEM,blockOf,canTake,longHolds,outerMissing,parseNames,statusOf,waitQuiet,watchQuiet,withLock')
     expect(r.stderr).toBe('')
   })
 })
@@ -689,4 +689,74 @@ describe('PR review A M1: with a pool, `stack` is not an exclusive name (R31)', 
     expect(names.canTake(run('B', true, { needs: ['port', 'stack'] }), { leases: [run('A', true, { needs: ['port'] })] })).toMatchObject({ ok: false, name: 'port' })
     expect(names.canTake(run('B', true, { needs: [], quiet: ['stack'] }), { leases: [run('A', true, { needs: [], changes: ['stack'] })] })).toMatchObject({ ok: false, name: 'stack' })
   })
+})
+
+// ── story 111.2 ─────────────────────────────────────────────────────────────
+
+describe('111.2 DW-2: a holder of a shared name over broker.stackHoldMinutes is named', () => {
+  const MIN = 60_000
+  const NOW = Date.UTC(2026, 11, 14, 10, 0, 0)
+  const holder = (minutes, more = {}) => ({ id: 'h', class: 'builder', what: 'A', needs: ['stack'], since: NOW - minutes * MIN, ...more })
+  const waiting = (what, more = { needs: ['stack'] }) => ({ id: what, class: 'builder', what, ...more })
+  const look = (leases, queue, set) => ({ leases, queue, settings: { broker: set === undefined ? {} : { stackHoldMinutes: set } }, now: NOW })
+
+  it('blockOf: the holder, since when and who waits, from 30 minutes on or the set number; before, canTake alone', () => {
+    const queue = [waiting('B'), waiting('F', { class: 'final', needs: ['db', 'stack'] }), waiting('C', {})]
+    const text = (minutes, set) => names.blockOf(queue[0], look([holder(minutes)], queue, set)).text
+    expect(text(29)).toBe("stack held by builder 'A'")
+    expect(text(30)).toBe("stack held by builder 'A' since 09:30 UTC, over 30 min; waiting: builder 'B', final 'F'")
+    expect(text(30, 60)).toBe("stack held by builder 'A'")
+    expect(text(5, 5)).toBe("stack held by builder 'A' since 09:55 UTC, over 5 min; waiting: builder 'B', final 'F'")
+    expect(names.blockOf(queue[2], look([holder(90)], queue))).toEqual({ ok: true })
+  })
+  it('longHolds: a line per name, with the minutes; quiet and changes names too; none with no lease left', () => {
+    const queue = [waiting('B'), waiting('D', { changes: ['docker'] })]
+    const leases = [holder(95, { quiet: ['docker'] }), holder(3, { id: 'h2', needs: ['db'] })]
+    expect(names.longHolds(look(leases, queue))).toEqual([
+      "long hold: stack held by builder 'A' for 95 min (over 30, broker.stackHoldMinutes); waiting: builder 'B'",
+      "long hold: docker held by builder 'A' for 95 min (over 30, broker.stackHoldMinutes); waiting: builder 'D'",
+    ])
+    expect(names.longHolds(look([holder(95)], []))).toEqual(["long hold: stack held by builder 'A' for 95 min (over 30, broker.stackHoldMinutes); waiting: none"])
+    expect(names.longHolds(look([], queue))).toEqual([])
+    const many = Array.from({ length: 7 }, (_, n) => waiting(`W${n}`))
+    expect(names.longHolds(look([holder(95)], many))[0]).toMatch(/waiting: builder 'W0', .*'W4' and 2 more$/)
+  })
+  it('the wait line of each waiting run says so once, and status too; the holder is not stopped', async () => {
+    const l = lab()
+    const id = writeLease(l.state, { cls: 'builder', what: 'A', needs: ['stack'] })
+    const file = join(leasesDir(l.state), `${id}.json`)
+    const since = Date.now() - 45 * MIN
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), since }), { mode: 0o600 })
+    const b = runFake(l, '--needs', 'stack', '--what', 'B')
+    await until(() => entries(l.state, '.wait').length === 1, 'B waits')
+    const c = runFake(l, '--needs', 'stack', '--what', 'C')
+    const at = new Date(since).toISOString().slice(11, 16)
+    const said = `stack held by builder 'A' since ${at} UTC, over 30 min; waiting: builder 'B', builder 'C'`
+    await until(() => ['B', 'C'].every((what) => waitLine('builder', what, said).test(l.err)), 'both wait lines')
+    await sleep(1_500) // a look more: nothing new to say
+    expect(l.err.split(said)).toHaveLength(3)
+    expect(await l.run(['status'])).toBe(0)
+    expect(l.out).toContain("long hold: stack held by builder 'A' for 45 min (over 30, broker.stackHoldMinutes); waiting: builder 'B', builder 'C'\n")
+    expect(existsSync(file)).toBe(true)
+    expect(l.spawned).toEqual([])
+    await broker.release(id, l.system)
+    for (const n of [1, 2]) {
+      await until(() => l.spawned.length === n, `start ${n}`)
+      l.spawned[n - 1].child.end(0)
+    }
+    expect(await Promise.all([b, c])).toEqual([0, 0])
+  }, LONG)
+  it("a holder whose process is gone: no warning, the name is free", async () => {
+    const l = lab()
+    const id = writeLease(l.state, { ident: deadIdent(), what: 'gone', needs: ['stack'] })
+    const file = join(leasesDir(l.state), `${id}.json`)
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), since: Date.now() - 90 * MIN }), { mode: 0o600 })
+    expect(await l.run(['status'])).toBe(0)
+    expect(l.out).not.toContain('long hold')
+    const b = runFake(l, '--needs', 'stack', '--what', 'B')
+    await until(() => l.spawned.length === 1, 'B starts')
+    expect(l.err).not.toContain(' waits ')
+    l.spawned[0].child.end(0)
+    expect(await b).toBe(0)
+  }, LONG)
 })
