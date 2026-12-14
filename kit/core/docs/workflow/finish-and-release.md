@@ -22,8 +22,7 @@ before the one PR:
   output; any other ending is "not proven". A test that passes on the base commit proves nothing: it is fixed or
   replaced in the fix pass, never accepted; passing tests inside a failing file stay the reviewer's job;
 - the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`. The
-  reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it. The rule for it, with the unit
-  tests first: "The PR's checks" below;
+  reviews and the walk read the same frozen commit beside it (§ 2 step 8), not after it;
 - the live-session gate, once per epic and only when the epic changed a guard or a hook: the changed hooks tried in a
   real session (a refused command is refused, an allowed one passes), with the lines they print recorded;
 - one walk, on **Sonnet**: every screen the epic touched as one journey, each persona of § 1 rule 8, at desktop and
@@ -76,9 +75,9 @@ same lines (for a repo without the `guard` layer), until:
    full run".
 3. Red: fix all the listed failures together and commit. Then run the unit tests again (step 1) and `node
    .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix touches.
-   A story that was built after the full run is refused unless it has an own-tests record on an ancestor of the full run
-   or the line `**Fixes full run**: <first 12 of the full run commit>`. A new full run only when the fix touches something
-   every screen uses (`SHARED` or `FULL`) or the list is not complete. A red run whose command did not write
+   A story that was built after the full run is refused unless it has an own-tests record on an ancestor of the full
+   run or the line `**Fixes full run**: <first 12 of the full run commit>`. A new full run only when the fix touches
+   something every screen uses (`SHARED` or `FULL`) or the list is not complete. A red run whose command did not write
    `complete` is not complete: it starts no chain and needs a whole new full run, which costs hours.
 4. Green: a later fix is covered by the same chain of re-runs (`rerun.mjs --allow-empty` after a green run). The
    chain is unbroken from the full run to the head (documents aside), each link passing and clean, on the same
@@ -312,7 +311,6 @@ to `main` treats each epic's final gate as its release.
 - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night,
   inside `nightly.window`, and only while the computer's load per CPU is under `nightly.maxLoad`. A red nightly run
   gets a story or a register entry the next day.
-- A release with a migration proves a fresh backup first.
 - **The release run does not wait either.** While a release run goes, the coordinator
   starts the reviews, the walk, the release notes and the adoption work that do not need its result (§ 2 step 8).
   The release run starts as `node .saen/broker.mjs run --class release --what <label> -- <command>`: class `release` is
@@ -320,6 +318,7 @@ to `main` treats each epic's final gate as its release.
 - **The release browser run is quiet.** It starts as `node .saen/broker.mjs run --class release --what <label> --quiet
   docker -- <command>`, so a run marked `--changes docker` and the kit's own container steps wait until it ends, and
   the Docker events of the run are recorded.
+- A release with a migration proves a fresh backup first.
 
 ### The release report
 

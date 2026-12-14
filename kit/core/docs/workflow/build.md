@@ -292,7 +292,7 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    that comparison is not accepted (`docs/workflow/finish-and-release.md`, "What still guards quality", item 7).
 3. Never the full suite at a batch merge. No reviewer, no security review, no walk and no verification agent run at a
    batch merge (`docs/WORKFLOW.md`, "Check order"). The next batch branches once parts 1 and 2 pass. Without
-   `commands.unitAll` the repo keeps the 1.8.4 light check (`docs/reference.md`, "The batch check and the full run").
+   `commands.unitAll`: the 1.8.4 light check (`broker.mjs run --record light-check --epic <epic folder>`).
 4. The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node
    .saen/failure-log.mjs list --epic <epic folder> --open` lists, writes the journal and `STATUS.md`, and checks that
    each document describing code the batch changed was updated.
