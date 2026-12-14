@@ -3,23 +3,19 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins and sibling kit
 // scripts only; it starts no process. Importing it runs nothing; a test passes its own system to main.
-//
 //   node .saen/epic-data.mjs <epic folder>
-//
-// <epic folder> is a folder name under docs/epics/ (also `docs/epics/<name>`). It writes
-// docs/epics/<folder>/_evidence/epic-data.json (v 1, at most 1 MiB; the keys and parts are in the kit 1.8.4 batch plan,
-// "The epic data file"): tokens by stage and model, runs and waits, failures and loops per stage, questions to the
-// owner, and the retro's lessons. It reads the token log, the check and re-run records, the broker's events, the
-// STATUS.md stage lines, the README's approval records, ESCALATIONS.md and RETRO.md. There is no new log.
-//
+// <epic folder> is a folder name under docs/epics/ (also `docs/epics/<name>`). It first runs token-collect.mjs for the
+// epic (when that fails it says so on stderr and goes on), then writes docs/epics/<folder>/_evidence/epic-data.json
+// (v 1, at most 1 MiB; keys and parts: the kit 1.8.4 batch plan, "The epic data file"): tokens by stage and model, runs
+// and waits, failures and loops per stage, questions to the owner, the retro's lessons, and from kit 1.8.5 `batches`
+// (runs, failures, seconds run and waited, by part) and `failures` (the failure log, by cause).
 // MISSING AND ZERO. A part, or one figure, is { "missing": "<why>" } when nothing measured it: its source is absent,
-// is a link, is too large or cannot be read (a broken record chain). 0 means a source that is there held none. A
-// source that is read but has lines it cannot use gives { "rows": [...], "skipped": <lines> }; the questions part
-// has a `skipped` key. Broker events carry no epic: a wait counts only when the run's label names a story of the
-// epic (<epic number>.<n>) or the epic folder. A wait is not split by check kind (the events do not name it).
-// The file holds counts and short names only: no transcript text, no command, no escalation question, no user name and
-// no absolute path (a path in the home folder is `~/...`, one elsewhere `[path]`; a reason is given once per part). Run twice on the same sources, it differs only in `made`. It is written to a temporary
-// file and renamed over the old one, never through a link.
+// is a link, is too large or cannot be read. 0 means a source that is there held none. A source that is read but has
+// lines it cannot use gives { "rows": [...], "skipped": <lines> }. Broker events carry no epic: a wait counts only when
+// the run's label names a story of the epic or the epic folder; a batch part's wait is the grant labelled
+// `batch <part>` that began that run. The file holds counts and short names only: no transcript text, command,
+// question, user name or absolute path (`~/...` in the home folder, else `[path]`). Run twice on the same sources, it
+// differs only in `made`. It is written to a temporary file and renamed over the old one, never through a link.
 //
 // Exit codes: 0 written; 1 refused (too large, cannot be written); 2 usage or a bad folder, nothing written.
 import {
@@ -32,7 +28,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseRecords } from './approvals-records.mjs'
 import { EPIC_FOLDER, afterProblem, isTime, mergeRuns, plus } from './usage-lines.mjs'
-import { GROUPS } from './usage.mjs'
+import { batchRows, collectTokens, failureRows, GROUPS } from './usage.mjs'
 
 const USAGE = 'usage: node .saen/epic-data.mjs <epic folder>'
 const MAX_FILE = 5 * 1024 * 1024
@@ -83,6 +79,17 @@ export const SYSTEM = Object.freeze({
     const names = ['leases/events.jsonl.1', 'leases/events.jsonl']
     const found = names.map((name) => state.read(name)?.toString('utf8') ?? null)
     return found.every((one) => one === null) ? null : found.filter((one) => one !== null).join('\n')
+  },
+  collect: (root, folder) => collectTokens(root, folder),
+  batches: async (root) => {
+    const m = await import('./batch-records.mjs')
+    return m.readBatches({}, { ...m.SYSTEM, cwd: () => root })
+  },
+  failures: async (root, folder) => {
+    const m = await import('./failure-log.mjs')
+    let text = ''
+    const code = await m.main(['list', '--epic', folder], { ...m.SYSTEM, cwd: () => root, out: (t) => { text += t }, err: () => {} })
+    return { code, text }
   },
 })
 
@@ -326,6 +333,26 @@ async function runsAndStages(system, folder) {
   return [dead ? miss(why) : part(runs, broker.skipped ?? 0), dead ? miss(why) : part(stages, skipped)]
 }
 
+/** The batches part: the batch runs by part, with the time waited from the broker's events. */
+async function batchesOf(system, folder, scrub) {
+  const mine = (all) => all.filter((r) => r.epic === folder)
+  const got = await sourceOf((root) => system.batches(root).then(mine), system.root, 'no batch records for this epic')
+  return got.why !== undefined ? miss(scrub(got.why)) : batchRows(got.list, await system.events(system.root).catch(() => null))
+}
+
+/** The failures part: counts, and by cause from failures.md, which `failure-log.mjs report` writes. */
+async function failuresOf(system, folder, scrub) {
+  const got = await system.failures?.(system.root, folder).catch(() => ({ code: -1 }))
+  if (got?.code !== 0) return miss(`failure-log.mjs list ended with ${got?.code ?? 'no reader'}`)
+  const rows = failureRows(got.text)
+  const file = readText(join(system.root, 'docs', 'epics', folder, '_evidence', 'failures.md'), 'failures.md')
+  const groups = [...(file.text ?? '').matchAll(/^## Cause \((\d+)\): (.*)$/gm)].map((m) => ({ cause: scrub(m[2]), count: +m[1] }))
+  const explained = rows.filter((r) => !r.open).length
+  const byCause = explained === 0 ? [] : sum(groups, 'count') === explained ? groups
+    : miss('failures.md is not there or old: run failure-log.mjs report --epic')
+  return { total: rows.length, open: rows.length - explained, kit: rows.filter((r) => r.kit).length, byCause }
+}
+
 // ── questions and lessons ──
 
 /** The questions part: dated approval records, and the escalations the owner and the lead answered, and the open. */
@@ -356,25 +383,27 @@ function questionsOf(root, folder) {
   return out
 }
 
-/** The lessons part: the rows of the retro's lesson table. */
+/** The lessons part: the rows of the retro's lesson tables (kit 1.8.5: `### For this project` and `### For the kit`). */
 function lessonsOf(root, folder, scrub) {
   const retro = readText(join(root, 'docs', 'epics', folder, 'RETRO.md'), 'RETRO.md')
   if (retro.why !== undefined) return miss(retro.why)
   const lines = retro.text.split(/\r?\n/)
-  const head = lines.findIndex((l) => /^\|\s*Lesson\s*\|/.test(l))
-  const rows = []
+  const heads = lines.flatMap((l, i) => (/^\|\s*Lesson\s*\|/.test(l) ? [i] : []))
+  const [rows, parts] = [[], { 'For this project': 'project', 'For the kit': 'kit' }]
   let skipped = 0
-  if (head >= 0) {
+  for (const head of heads) {
+    const kind = parts[lines.slice(0, head).findLast((l) => l.startsWith('### '))?.slice(4).trim()]
     for (const line of lines.slice(head + 1)) {
       if (!line.startsWith('|')) break
       const cells = line.replace(/^\||\|\s*$/g, '').split(/(?<!\\)\|/).map((c) => c.trim())
       if (cells.every((c) => /^:?-+:?$/.test(c)) || cells.every((c) => c === '')) continue
       if (cells.length < 5 || cells[0] === '') { skipped += 1; continue }
       if (/^\[.*\]$/.test(cells[0])) continue // the template's own row
-      rows.push({ lesson: scrub(cells[0]), source: scrub(cells[1]), action: scrub(cells[2]), answer: scrub(cells[4]) })
+      const row = { lesson: scrub(cells[0]), source: scrub(cells[1]), action: scrub(cells[2]), answer: scrub(cells[4]) }
+      rows.push(kind ? { ...row, part: kind } : row)
     }
   }
-  if (rows.length === 0 && skipped === 0 && !/^No repeat problems found\.\s*$/m.test(retro.text) && head < 0) {
+  if (rows.length === 0 && skipped === 0 && !/^No repeat problems found\.\s*$/m.test(retro.text) && heads.length === 0) {
     return miss('RETRO.md has no lesson table and no "No repeat problems found." line')
   }
   return part(rows, skipped)
@@ -391,6 +420,8 @@ const folderOf = (arg) => {
 /** The data of one epic: an object in the order of the contract. */
 export async function epicData(root, folder, system = SYSTEM) {
   const scrub = scrubber({ ...system, root })
+  const got = system.collect?.(root, folder) ?? { ok: true }
+  if (!got.ok) system.err(`epic-data: tokens not collected (${scrub(got.why)}); the token log is read as it is\n`)
   const lock = readText(join(root, '.saen', 'process-kit.lock.json'), 'the kit lock')
   const version = lock.why === undefined ? attempt(() => JSON.parse(lock.text).kitVersion) : null
   const [runs, stages] = await runsAndStages({ ...system, root }, folder)
@@ -405,6 +436,8 @@ export async function epicData(root, folder, system = SYSTEM) {
     stages,
     questions: questionsOf(root, folder),
     lessons: lessonsOf(root, folder, scrub),
+    batches: await batchesOf({ ...system, root }, folder, scrub),
+    failures: await failuresOf({ ...system, root }, folder, scrub),
   }
 }
 

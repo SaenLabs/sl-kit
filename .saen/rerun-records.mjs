@@ -30,7 +30,7 @@
 // exit 1. A re-run that ran no check is `not-checked`. The skip line names the re-run record; its `skipped tests:`
 // line is the last line.
 //
-// Exports: SYSTEM, EPIC, VERDICTS, COMMAND_KEYS, isRerun, commandHashes, readReruns, appendRerun, epicOf, recorder.
+// Exports: SYSTEM, EPIC, VERDICTS, COMMAND_KEYS, isRerun, commandHashes, readReruns, rerunLines, appendRerun, epicOf, recorder.
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -87,6 +87,12 @@ export function readReruns(filter = {}, system = SYSTEM) {
   return chained(openState(system), storeName(system, SUFFIX), isRerun).map((one) => one.record)
     .filter((record) => filter.epic === undefined || record.epic === filter.epic)
 }
+/** The same, each with `hash`, the sha256 of its stored line, which its line in the links store names. */
+export function rerunLines(filter = {}, system = SYSTEM) {
+  return chained(openState(system), storeName(system, SUFFIX), isRerun)
+    .map(({ record, line }) => ({ ...record, hash: sha256(line) }))
+    .filter((record) => filter.epic === undefined || record.epic === filter.epic)
+}
 
 /** Adds a re-run record of the working folder's repo: the sha256 of its stored line; throws why it cannot. */
 export function appendRerun(record, system = SYSTEM) {
@@ -132,9 +138,10 @@ export function epicOf(top, given, system = SYSTEM) {
  * id), commands (the three texts), out, err }. Returns note({ verdict, failed, touched, exit, signal }), which runs
  * the skip check, writes the record, prints one line (that it was written, or that no record was written and why) and
  * the skip lines, and returns the exit code. note.stuck: null, or the refusal for unfinished work; note.env(): the
- * environment commands.runChecks gets besides its own.
+ * environment commands.runChecks gets besides its own. written({ epic, since, commit, rerun }): called when a record of
+ * a re-run that passed was written (rerun: the sha256 of its stored line); what it throws is said, and no more.
  */
-export function recorder({ top, epic, since, commands, out, err }, system = SYSTEM) {
+export function recorder({ top, epic, since, commands, out, err, written }, system = SYSTEM) {
   const started = system.wall()
   const at = attempt(() => headState(top, system))
   const found = attempt(() => epicOf(top, epic, system), { why: 'the epic cannot be read' })
@@ -153,6 +160,13 @@ export function recorder({ top, epic, since, commands, out, err }, system = SYST
     for (const line of lines) (checked.state === 'refused' ? err : out)(`${line}\n`)
     return exit
   }
+  const addLink = (link) => {
+    try {
+      written?.(link)
+    } catch (error) {
+      err(`rerun: its list of checks was not written, so the PR rule cannot use it (${safeText(why(error)).slice(0, 300)})\n`)
+    }
+  }
   const write = ({ verdict, failed, touched, exit, signal = null }) => {
     const notWritten = (text) => (err(`rerun: no re-run record written (${safeText(text).slice(0, 300)})\n`), null)
     if (found.why !== undefined) return notWritten(found.why)
@@ -168,6 +182,7 @@ export function recorder({ top, epic, since, commands, out, err }, system = SYST
       }
       const hash = appendRerun(record, { ...system, cwd: () => top })
       out(`rerun: re-run record written (epic ${found.epic}, ${verdict}${clean ? '' : ', dirty tree'})\n`)
+      if (verdict === 'pass') addLink({ epic: found.epic, since, commit: at.commit, rerun: hash })
       return hash
     } catch (error) {
       return notWritten(why(error))

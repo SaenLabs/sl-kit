@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+// full-check-results.mjs: the parts of full-check.mjs before and after the run: whether a full run may start and with
+// how much room, its record, and what it leaves for the steps after it (the list of every failed check, and its map).
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and the kit's scripts beside it. It starts only git, from a list of arguments, and /bin/bash
+// with the repo's own commands.failureList (never with any other text). Importing it runs nothing; it has no command
+// line. The system argument of each function is for tests.
+//
+// WHEN. All of this needs commands.unitAll in the settings of the run's commit; without it full-check.mjs does as kit
+// 1.8.4 did, and only THE RECORD is used.
+//
+// BEFORE THE RUN (planOf). A full run is refused
+//   - when the unit parts of the batch check (commands.unitAll, and commands.unitShared when set) are not green on the
+//     run's commit, or on one it only follows with documents of its epic's folder or docs/releases/. The newest batch
+//     line of each part counts (batch-records.mjs). This holds for an epic when the settings at the merge base of the
+//     commit and the default branch set commands.unitAll (no default branch: when the commit's own do); an epic that
+//     began before that keeps the older rule. When they do and the commit's own do not: merge the default branch
+//   - inside a live lease (SAEN_LEASE) with fewer CPUs than a full run needs.
+// THE ROOM. It needs fullCheck.minShards x fullCheck.cpuPerShard CPUs, or all beside the reserve on a smaller computer
+// (one line says so), and its own lease waits until it has them. With SAEN_BROKER=off, or a broker that refuses, there
+// is no grant: it runs without SAEN_SHARDS, as full-check.mjs says.
+//
+// THE COMMAND'S ENVIRONMENT (envOf), besides what full-check.mjs gives every run:
+//   SAEN_SHARDS         the CPUs granted / fullCheck.cpuPerShard, rounded down, at least 1; fixed for the whole run
+//   SAEN_KEEP_GOING     1: go on after a red part, so that one run finds every failure
+//   SAEN_MAP_DIR        an empty folder for the map of which checks a change touches (change-map.mjs)
+//   SAEN_RUN_DIR        an empty folder for the results of the parts; commands.failureList gets the same one. It stays
+//   SAEN_COMPLETE_FILE  a file that is not there: the command writes the one line `complete` in it after every part and
+//                       shard ran, red or green. Without it the run is not complete
+//
+// AFTER THE RUN (closeRun).
+//   red     a run that ended by itself with the result `failed`: commands.failureList is run (2 minutes at most), its
+//           names are saved (THE SAVED LIST) and added to the failure log (at most 200). The list is complete, and a
+//           chain of re-runs may start from it, only when all of these hold: SAEN_COMPLETE_FILE says `complete`, no
+//           file was cut, the tree was clean and HEAD had not moved, nothing was left running, the run has its record,
+//           and the list has a name in it and fits. Else one line says why, and that a new full run is needed
+//   maps    a run that passed while the computer was not loaded keeps its map for every reader; a red one with a
+//           complete list keeps it for its own chain only; no other run keeps one
+// A run that was stopped, timed out or ended by a signal leaves neither.
+//
+// THE SAVED LIST: `<state folder>/check-records/<repo id>.fullfails.jsonl`, beside the check records, with their folder
+// and file modes, lock, size limit (16 MiB, then `.1`, one kept) and `prev` chain (check-records.mjs THE CHAIN; a line
+// that breaks it makes the reader throw). The chain of re-runs reads a red full run's failures only from here.
+// A LINE: one JSON object, exactly
+//   { v: 1, time, epic, commit, run, record, complete, checks, failureList } (and `prev`)
+//   time         when it was saved; epic: the epic folder name; commit: the commit the run was on, a full id
+//   run          the run folder's id; record: the sha256 of the run's full-run line (check-records.mjs append)
+//   complete     true only when a chain of re-runs may start from this list: the run finished every part and shard, and
+//                `checks` is every failed check of it. Never true with no checks
+//   checks       the names, sorted by code unit, each once
+//   failureList  the sha256 of the text of commands.failureList
+// A LIST THAT DOES NOT FIT is never cut: with more than 5,000 names, one of more than 500 characters, or a line over
+// 1 MiB, the line is saved with `checks: []` and `complete: false`.
+//
+// Exports:
+//   SYSTEM, MAX_NAMES, MAX_NAME, isFailList(value)
+//   epicOfRun, appendRunRecord, planOf, envOf, closeRun, linesOf   for full-check.mjs; see each
+//   saveList(entry, system)            entry: { epic, commit, run, record, complete, checks, failureList }, as a line
+//                                      has them (checks in any order, repeated or not). Adds the line of the working
+//                                      folder's repo and returns it, without `prev`; throws why it cannot
+//   readList({ epic, record }, system) the newest line of that epic and full-run line, without `prev`; null when there
+//                                      is none; throws when the store cannot be read
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { batchState, readBatches } from './batch-records.mjs'
+import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
+import { roomNote } from './broker-full-only.mjs'
+import { grantOf } from './broker.mjs'
+import { saveMap } from './change-map.mjs'
+import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { addFailure } from './failure-log.mjs'
+import { gitEnv, readCommitSettings } from './opt-in.mjs'
+import { parseFailureList } from './rerun.mjs'
+import { openState, safeText } from './run-ledger.mjs'
+
+export const MAX_NAMES = 5000
+export const MAX_NAME = 500
+const SUFFIX = '.fullfails.jsonl'
+const MAX_LINE = 1024 * 1024 - 100 // check-records.mjs's limit, less the `prev` it adds
+const KEYS = ['v', 'time', 'epic', 'commit', 'run', 'record', 'complete', 'checks', 'failureList']
+const EPIC = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // as check-records.mjs takes an epic folder
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const HEX64 = /^[0-9a-f]{64}$/
+const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/ // as full-check.mjs names a run
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
+const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const INTEGRATION = 'feature/epic-{NN}-{slug}'
+// the full run's record (R14 M2): its `what` for each result; refused ran nothing and writes none
+const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail',
+  'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
+const STOP_SIGNAL = { cancelled: 'SIGTERM', 'timed-out': 'SIGTERM', 'over-memory': 'SIGKILL' }
+const REMOTE_REFS = ['origin/HEAD', 'origin/main', 'origin/master'].map((name) => `refs/remotes/${name}`)
+const LOCAL_REFS = ['refs/heads/main', 'refs/heads/master']
+const HISTORY = 1000 // how far back a green unit part is looked for
+const LIST_MS = 120_000
+const MAX_OUTPUT = 16 * 1024 * 1024
+const LOG_NAMES = 200 // as failure-log.mjs takes them
+const FILES = { map: 'map', out: 'out', complete: 'complete.txt' } // in the run's folder
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const why = (error) => safeText(error instanceof Error ? error.message : String(error)).slice(0, 300)
+const short = (commit) => commit.slice(0, 12)
+const isText = (value, shape) => typeof value === 'string' && shape.test(value)
+const isName = (value) => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_NAME
+const inOrder = (names) => names.every((name, at) => at === 0 || names[at - 1] < name)
+
+/** check-records.mjs's system (git, state folder, uid, wall clock, repo id). Tests pass their own. */
+export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM })
+
+// ── the saved list ───────────────────────────────────────────────────────────
+/** True when `value` is a line of the shape at the top of this file, with exactly its keys (without `prev`). */
+export function isFailList(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length !== KEYS.length || !KEYS.every((key) => Object.hasOwn(value, key))) return false
+  const { v, time, epic, commit, run, record, complete, checks, failureList } = value
+  return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && isText(epic, EPIC) &&
+    isText(commit, COMMIT) && isText(run, RUN_ID) && isText(record, HEX64) && typeof complete === 'boolean' &&
+    Array.isArray(checks) && checks.length <= MAX_NAMES && checks.every(isName) && inOrder(checks) &&
+    (!complete || checks.length > 0) && isText(failureList, HEX64)
+}
+
+/** Saves a red full run's list. See the top of this file. */
+export function saveList({ epic, commit, run, record, complete, checks, failureList }, system = SYSTEM) {
+  const names = [...new Set(checks)].sort()
+  const time = new Date(system.wall()).toISOString()
+  const whole = { v: 1, time, epic, commit, run, record, complete: complete === true && names.length > 0,
+    checks: names, failureList }
+  const short = names.every((name) => typeof name !== 'string' || name.length <= MAX_NAME)
+  const fits = names.length <= MAX_NAMES && short && Buffer.byteLength(JSON.stringify(whole)) <= MAX_LINE
+  const line = fits ? whole : { ...whole, complete: false, checks: [] }
+  if (!isFailList(line)) throw new Error('the failure list is not of the saved shape')
+  appendChained(line, system, storeName(system, SUFFIX), isFailList)
+  return line
+}
+
+/** A full run's list. See the top of this file. */
+export function readList({ epic, record }, system = SYSTEM) {
+  const lines = chained(openState(system), storeName(system, SUFFIX), isFailList).map((one) => one.record)
+  return lines.findLast((line) => line.epic === epic && line.record === record) ?? null
+}
+
+// ── the full run's record (kit 1.8.2, R14 M2) ────────────────────────────────
+
+/**
+ * The epic folder of the run: --epic, else the one HEAD's branch names through the commit's integrationBranch
+ * (`feature/epic-{NN}-{slug}` when not set): `<NN>-<slug>`, or with no {slug} the one docs/epics/<NN>-* of the commit.
+ * { epic } or { why }.
+ */
+export function epicOfRun(asked, top, commit, system) {
+  if (asked !== undefined) return { epic: asked }
+  const branch = system.git(top, ['symbolic-ref', '-q', '--short', 'HEAD'])
+  const name = branch.ok ? branch.stdout.toString('utf8').trim() : ''
+  const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+  const set = shown.ok ? attempt(() => JSON.parse(shown.stdout.toString('utf8'))?.integrationBranch, null) : null
+  const template = typeof set === 'string' && set.includes('{NN}') ? set : INTEGRATION
+  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+  const body = escaped.replace(/\{NN\}/, '(?<nn>\\d{1,4})').replace(/\{slug\}/, '(?<slug>[^/]+)')
+  const found = new RegExp(`^${body}$`).exec(name)
+  const none = { why: 'no epic: pass --epic <folder> to start, or run it on the epic\'s integration branch' }
+  if (found === null) return none
+  const { nn, slug } = found.groups
+  if (slug !== undefined) return EPIC.test(`${nn}-${slug}`) ? { epic: `${nn}-${slug}` } : none
+  const listed = system.git(top, ['ls-tree', '-d', '--name-only', `${commit}:docs/epics`])
+  const isOne = (name) => EPIC.test(name) && Number(/^(\d+)-/.exec(name)?.[1]) === Number(nn)
+  const folders = listed.ok ? listed.stdout.toString('utf8').split('\n').filter(isOne) : []
+  return folders.length === 1 ? { epic: folders[0] } : none
+}
+
+/**
+ * Appends the full run's record to the check-record store (check-records.mjs append), the only full-run evidence the
+ * PR rule trusts: { kind: 'full-run', epic, story: null, commit, clean, files (the cut files, with the sha256 of
+ * each one's bytes at the commit; a group line or a path the commit lacks: of the line), exit, signal, ranS, lease,
+ * what (pass, cut, changed, incomplete or fail), argv (the sha256 of the command) }. { hash } (the sha256 of its stored
+ * line, as append returns it) when written, else { why }.
+ */
+export function appendRunRecord(facts, system) {
+  const { top, commit, epicAsked, result, same, exit, seconds, leaseId, cut, command } = facts
+  const what = RECORD_WHAT[result]
+  if (what === undefined) return { hash: null }
+  const epic = epicOfRun(epicAsked, top, commit, system)
+  if (epic.why !== undefined) return epic
+  const files = [...new Set(cut ?? [])].sort().map((path) => {
+    const blob = path.startsWith('group:') ? null : system.git(top, ['cat-file', 'blob', `${commit}:${path}`])
+    return { path, sha256: blob?.ok ? sha256(blob.stdout) : sha256(path) }
+  })
+  const record = {
+    v: 1, time: new Date(system.wall()).toISOString(), kind: 'full-run', story: null, epic: epic.epic, commit,
+    clean: same === true, files, exit: Number.isSafeInteger(exit?.code) && exit.code >= 0 ? exit.code : 1,
+    signal: STOP_SIGNAL[result] ?? (typeof exit?.signal === 'string' ? exit.signal : null),
+    ranS: Math.max(0, Math.round(seconds * 1000) / 1000),
+    lease: typeof leaseId === 'string' && LEASE_ID.test(leaseId) ? leaseId : null, what, argv: sha256(command ?? ''),
+  }
+  try {
+    return { hash: system.appendRecord(record, top, system) ?? null }
+  } catch (error) {
+    return { why: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// ── before the run ───────────────────────────────────────────────────────────
+/** The system of the kit's stores, for the repo at `top`, from full-check.mjs's own. */
+const storesOf = (top, { stateDir, wall }) => ({ ...SYSTEM, stateDir, wall, cwd: () => top, err: () => {} })
+
+/** Whether the unit parts must be green first: the settings at a merge base with the default branch set unitAll. */
+function unitsFirst(top, commit, own, stores) {
+  const resolve = (refs) => refs.map((ref) => stores.git(top, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))
+    .filter((ran) => ran.status === 0).map((ran) => ran.stdout.trim())
+  const remote = resolve(REMOTE_REFS)
+  const tips = [...new Set(remote.length > 0 ? remote : resolve(LOCAL_REFS))]
+  const bases = tips.map((tip) => stores.git(top, ['merge-base', tip, commit]).stdout.trim())
+    .filter((id) => COMMIT.test(id))
+  if (bases.length === 0) return own
+  return bases.some((base) => {
+    const { ok, settings } = readCommitSettings(base, top)
+    return ok ? typeof settings.commands.unitAll === 'string' : own
+  })
+}
+
+/** Why the unit parts are not green for `commit`, one text a part; [] when they are. */
+function unitProblems(top, commit, epic, parts, stores) {
+  const listed = stores.git(top, ['rev-list', `--max-count=${HISTORY}`, commit, '--'])
+  const history = new Set(listed.status === 0 ? listed.stdout.split('\n') : [])
+  const folders = [...(epic === undefined ? [] : [`docs/epics/${epic}`]), 'docs/releases']
+  const known = new Map()
+  const counts = (line) => {
+    const at = line.commit
+    if (!known.has(at)) known.set(at, history.has(at) && covers({ commit: at }, commit, folders, top, stores))
+    return known.get(at)
+  }
+  const lines = readBatches({}, stores)
+  return parts.flatMap((part) => {
+    const line = lines.findLast((one) => one.part === part && counts(one))
+    if (line === undefined) return [`${part}: no record`]
+    const { state, why: red } = batchState([line], line.commit, [part]).parts[0]
+    return state === 'green' ? [] : [`${part}: ${red} on ${short(line.commit)}`]
+  })
+}
+
+/**
+ * Whether a full run of `commit` may start, and with how much room: { on: false } with no commands.unitAll, { refused }
+ * (the reason), or { on: true, perShard, cpu, note }: cpu the range its own lease asks for, note the line for a
+ * computer too small for it, or null. `settings`: the commit's. See BEFORE THE RUN at the top of this file.
+ */
+export function planOf({ settings, top, commit, epicAsked }, system) {
+  const { unitAll, unitShared } = settings.commands ?? {}
+  const on = typeof unitAll === 'string'
+  const stores = storesOf(top, system)
+  if (unitsFirst(top, commit, on, stores)) {
+    if (!on) {
+      return { refused: 'commands.unitAll is set where this branch began and not in HEAD: merge the default branch' }
+    }
+    const { epic } = epicOfRun(epicAsked, top, commit, system)
+    const parts = ['units', ...(typeof unitShared === 'string' ? ['units-shared'] : [])]
+    let problems
+    try {
+      problems = unitProblems(top, commit, epic, parts, stores)
+    } catch (error) {
+      return { refused: `the batch records cannot be read: ${why(error)}` }
+    }
+    const command = `node .saen/batch-check.mjs --epic ${epic ?? '<epic folder>'} --parts ${parts.join(',')}`
+    const said = `the unit tests are not green on ${short(commit)} (${problems.join('; ')}); run first: ${command}`
+    if (problems.length > 0) return { refused: said }
+  }
+  if (!on) return { on }
+  const perShard = settings.fullCheck.cpuPerShard
+  const cpus = attempt(() => system.cpus())
+  if (!Number.isInteger(cpus) || cpus < 1) return { on, perShard, note: null } // the broker says so itself
+  const [range, env] = [classRange('final', settings, cpus), system.env()]
+  const least = Math.min(cpus - reserveOf(settings, cpus, 0).reserveCpu, leastCpus(settings))
+  const min = Math.max(range.min, least)
+  const cpu = { min, max: range.max === undefined ? undefined : Math.max(min, range.max) }
+  if (env.SAEN_BROKER === 'off') return { on, perShard, cpu, note: null }
+  const outer = env.SAEN_LEASE === undefined ? null : attempt(() => grantOf(env.SAEN_LEASE, system))
+  if (outer === null) return { on, perShard, cpu, note: roomNote({ class: 'final' }, { settings, cpus }) }
+  if (outer.cpu >= least) return { on, perShard, cpu, note: null }
+  const few = `inside lease ${safeText(env.SAEN_LEASE)}, which has ${outer.cpu} CPUs; a full run needs ${least}`
+  return { refused: `${few} (fullCheck.minShards x cpuPerShard): start it outside broker.mjs run` }
+}
+
+/** What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. */
+export function envOf(plan, dir, lease) {
+  if (!plan.on) return {}
+  for (const name of [FILES.map, FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
+  return { SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
+    SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: join(dir, FILES.map), SAEN_RUN_DIR: join(dir, FILES.out),
+    SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
+}
+
+// ── after the run ────────────────────────────────────────────────────────────
+/** True when the command wrote the one line `complete` in its file: this user's regular file, read through no link. */
+function saysComplete(path) {
+  return attempt(() => {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const bytes = Buffer.alloc(16)
+      const size = fstatSync(fd).isFile() ? readSync(fd, bytes, 0, bytes.length, 0) : 0
+      return /^complete\n?$/.test(bytes.toString('latin1', 0, size))
+    } finally {
+      closeSync(fd)
+    }
+  }, false)
+}
+
+/** Runs the commit's commands.failureList: { command, names, bad }, bad null or why the list is not known. */
+function readFailures(top, commit, dir, stores) {
+  const shown = stores.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+  const command = attempt(() => JSON.parse(shown.stdout).commands.failureList) ?? ''
+  const none = (bad) => ({ command: String(command), names: [], bad })
+  if (typeof command !== 'string' || command.trim() === '') return none('commands.failureList is not set')
+  if (/\{(?:story|port)\}/.test(command)) return none('commands.failureList: {story} and {port} cannot be filled here')
+  const env = gitEnv({ SAEN_RUN_DIR: join(dir, FILES.out) })
+  const ran = spawnSync('/bin/bash', ['-c', command], { cwd: top, env, shell: false, maxBuffer: MAX_OUTPUT,
+    stdio: ['ignore', 'pipe', 'ignore'], timeout: LIST_MS, killSignal: 'SIGKILL' })
+  if (ran.error || ran.status !== 0) {
+    return none(`commands.failureList failed (${ran.error?.code ?? ran.signal ?? `exit ${ran.status}`})`)
+  }
+  try {
+    const names = [...new Set(parseFailureList(ran.stdout))].sort()
+    return { command, names, bad: names.length === 0 ? 'commands.failureList named no check' : null }
+  } catch (error) {
+    return none(why(error).replace(/; no check was run$/, ''))
+  }
+}
+
+/** Saves a red run's failures: { failed, complete, notComplete } for the run's result. */
+function saveFailures(facts, stores) {
+  const { top, commit, epic, runId, dir, same, cut, left, record } = facts
+  const { command, names, bad } = readFailures(top, commit, dir, stores)
+  let notComplete = bad ?? (!saysComplete(join(dir, FILES.complete)) ? 'the command did not say that every part ran'
+    : cut === null || cut.length > 0 ? 'files were cut by a time limit'
+      : left === null || left.length > 0 ? 'something was left running'
+        : same !== true ? 'the tree was not clean or HEAD moved' : null)
+  try {
+    if (typeof record !== 'string') throw new Error('the run has no check record')
+    const line = saveList({ epic, commit, run: runId, record, complete: notComplete === null, checks: names,
+      failureList: sha256(command) }, stores)
+    if (line.checks.length < names.length) notComplete = 'the list is too long to be saved'
+  } catch (error) {
+    notComplete = `the list was not saved: ${why(error)}`
+  }
+  const complete = notComplete === null
+  addFailure({ epic, story: null, source: 'run', what: `full run: ${names.length} failed checks`, commit, complete,
+    checks: names.filter((name) => name.length <= MAX_NAME).slice(0, LOG_NAMES) }, stores)
+  return { failed: names, complete, notComplete }
+}
+
+/**
+ * What a run leaves: the keys to add to its result (failed, complete, notComplete for a red one; map when there was one
+ * to keep). `facts`: { top, commit, epic, runId, dir, result, ended (it ended by itself and failed), same, cut, left,
+ * loaded, record }. Never throws. See AFTER THE RUN at the top of this file.
+ */
+export function closeRun(plan, facts, system) {
+  if (!plan.on) return {}
+  const { top, commit, dir, result, ended, loaded } = facts
+  const stores = storesOf(top, system)
+  const source = join(dir, FILES.map)
+  try {
+    const red = ended ? saveFailures(facts, stores) : {}
+    if (result !== 'passed' && red.complete !== true) return red
+    if (result === 'passed' && loaded) return { map: 'not kept: the computer was loaded' }
+    const chain = result !== 'passed'
+    const kept = saveMap(source, commit, stores, { chain })
+    const said = chain ? 'kept for the re-runs of this run only' : 'kept'
+    const not = `not kept: ${kept.why?.replace(/^the map was not kept: /, '')}`
+    return { ...red, map: kept.why === undefined ? said : not }
+  } catch (error) {
+    return { failed: [], complete: false, notComplete: why(error) }
+  } finally {
+    attempt(() => rmSync(source, { recursive: true, force: true }))
+  }
+}
+
+/** The lines that wait and status print after a run's others: every failed check, never only the first. */
+export function linesOf({ path, record, result }) {
+  const lines = typeof result?.map === 'string' ? [`map: ${result.map}`] : []
+  if (!Array.isArray(result?.failed)) return lines
+  const rerun = `node .saen/rerun.mjs --run ${join(path, FILES.out)} --since ${short(record?.commit ?? '')}`
+  const next = result.complete === true ? `the list is complete; after the fix: ${rerun}`
+    : `the list is not complete (${result.notComplete}): a new full run is needed after the fix`
+  const names = result.failed.map((name) => `failed: ${name}`)
+  return [...lines, `failed checks: ${names.length}; ${next}`, ...names]
+}

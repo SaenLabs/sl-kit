@@ -8,7 +8,7 @@
 // commands.checksForChange and commands.runChecks (never with any other text). No check name, failure line, folder
 // or commit ever reaches a shell: each value goes to a command only as an environment variable.
 //
-//   node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]
+//   node .saen/rerun.mjs [--run <folder>] --since <commit> [--allow-empty] [--epic <folder>]
 //
 //   --run <folder>      the folder of the red run. It must exist and be a folder, not a symbolic link
 //   --since <commit>    the commit the red run was on (any name git knows for one commit, checked with isCommitName)
@@ -32,40 +32,37 @@
 //                             cannot be read, and never print an empty list for a run that did not finish
 //   commands.checksForChange  prints the checks that the diff from the commit $SAEN_BASE (a full id) to the work
 //                             tree touches, one name a line, or the line `FULL` when the diff touches a shared file
-//                             (a line that is `FULL` once white space around it and a leading BOM are dropped, in any
-//                             case: `full`, ` FULL` and `Full ` are FULL too, never a check's name)
+//                             (white space around it, a leading BOM and its letter case aside)
 //   commands.runChecks        runs the checks named in the file $SAEN_FILES, one name a line, and exits 0 when they
 //                             all pass
 //
 // WHAT IT DOES.
-//   1. Runs commands.failureList with SAEN_RUN_DIR set to the run folder's full path. Its output is read (at most
-//      16 MiB); what it writes to stderr is shown. A non-zero exit is refused: the run may be incomplete.
+//   1. Runs commands.failureList with SAEN_RUN_DIR set to the run folder's full path, and reads its output (at most
+//      16 MiB). A non-zero exit is refused: the run may be incomplete.
 //   2. Runs commands.checksForChange with SAEN_BASE set to the commit's full id, read in the same way.
 //   3. With `FULL` on any line (as above), it runs no check, says to run the full chain, and exits 3.
-//   4. Otherwise it writes the failed checks and the touched ones, together, sorted and once each, to a file in a
-//      new private folder in the temp folder (folder 0700, file 0600), and runs commands.runChecks with SAEN_FILES
-//      set to that file and its output shown. It prints how many checks came from each source. The folder is
-//      deleted afterwards. The exit code is the run's: 0 or 1. Any other exit code, or a signal, is printed and
-//      counts as 1. With no check at all to re-run, it runs nothing and exits 0.
-// Each command runs with /bin/bash -c in the repo's top folder, with no input, and with the caller's environment
-// without git's GIT_* variables and the SAEN_* values named here: each command gets only its own.
+//   4. Otherwise it writes the failed checks and the touched ones, sorted and once each, to a file (0600) in a new
+//      private temp folder (0700, deleted afterwards), and runs commands.runChecks with SAEN_FILES set to that file
+//      and its output shown. The exit code is the run's: 0 or 1; any other, or a signal, is printed and counts as 1.
+//      With no check at all to re-run, it runs nothing and exits 0.
+// Each command runs with /bin/bash -c in the repo's top folder, with no input and the caller's environment without
+// GIT_* and the SAEN_* values named here: each command gets only its own.
+//
+// THE 1.8.5 RULES: check-chain.mjs, rerunFacts and touchedBy. The units must be green on HEAD, commands.checksForChange
+// gets SAEN_MAP_DIR too, and the failed checks are the list the full check saved, also with --run. `SHARED` is FULL.
 //
 // FAILURE LIST. Only the check names are used; the failure lines are not read. Every line must hold a tab, and the
 // check name before it must not be blank, must be at most 1024 characters and must hold no control character (so
-// no carriage return). A line that is not so refuses the whole list: nothing runs. The same holds for each line of
-// commands.checksForChange (where a tab is a control character). The last line may end without a line break. Output
-// that is not UTF-8 is refused. An empty failure list is refused unless --allow-empty is given: a crashed run can
-// print nothing and exit 0 when the repo's command is wrong.
+// no carriage return). One bad line refuses the whole list. The same holds for each line of
+// commands.checksForChange (where a tab is a control character).
+// Output that is not UTF-8 is refused. An empty failure list is refused unless --allow-empty is given.
 //
-// WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; git runs in its top folder with SAFE_GIT and
-// gitEnv. A relative --run is read from the working folder.
+// WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; a relative --run is read from there too.
 //
-// WHAT THIS DOES NOT COVER. It trusts the repo's three commands: what they print is what runs, and a
-// commands.checksForChange that misses a check the fix touches lets that check go unrun. A re-run is never a pass
-// record: the local gate (local-gate.mjs) counts only commands.verifyPr on the final commit. It
-// trusts the `git`, `node` and `/bin/bash` that PATH and the system give, and every process of this user (the run
-// folder can change between the check and the command). A re-run stopped by a signal (Ctrl-C) can leave its
-// private folder in the temp folder. It runs on Linux and macOS only: it needs /bin/bash and POSIX file modes.
+// WHAT THIS DOES NOT COVER. It trusts the repo's three commands: a commands.checksForChange that misses a check the fix
+// touches lets that check go unrun. A re-run is never a pass record for local-gate.mjs. It trusts the `git`, `node` and
+// `/bin/bash` that PATH and the system give, and every process of this user. A re-run stopped by a signal can leave its
+// private folder in the temp folder. Linux and macOS only.
 //
 // Importing this file runs nothing. It exports main, parseFailureList and parseChecks, for its tests.
 import { spawnSync } from 'node:child_process'
@@ -75,14 +72,16 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { appendLink, Doubt } from './chain-links.mjs'
+import { rerunFacts, touchedBy } from './check-chain.mjs'
 import { gitEnv, isCommitName, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
-import { EPIC, recorder } from './rerun-records.mjs'
+import { EPIC, recorder, SYSTEM } from './rerun-records.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'rerun'
 const SETTINGS_FILE = '.saen/process.json'
 const KEYS = ['failureList', 'checksForChange', 'runChecks']
-const PASSED_IN = ['SAEN_RUN_DIR', 'SAEN_BASE', 'SAEN_FILES', 'SAEN_REPORT_DIR']
+const PASSED_IN = ['SAEN_RUN_DIR', 'SAEN_BASE', 'SAEN_FILES', 'SAEN_REPORT_DIR', 'SAEN_MAP_DIR']
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 // a control character, or one that changes how text is shown
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u // eslint-disable-line no-control-regex
@@ -90,7 +89,7 @@ const MAX_NAME = 1024
 const MAX_OUTPUT = 16 * 1024 * 1024
 const MAX_SETTINGS = 1024 * 1024
 const GIT_TIMEOUT_MS = 60_000
-const USAGE = 'usage: node .saen/rerun.mjs --run <folder> --since <commit> [--allow-empty] [--epic <folder>]'
+const USAGE = 'usage: node .saen/rerun.mjs [--run <folder>] --since <commit> [--allow-empty] [--epic <folder>]'
 
 class Refusal extends Error {}
 const refuse = (why) => {
@@ -123,7 +122,7 @@ function parse(args) {
       bad()
     }
   }
-  if (typeof found.run !== 'string' || found.run === '' || HIDDEN.test(found.run)) bad()
+  if (found.run !== undefined && (found.run === '' || HIDDEN.test(found.run))) bad()
   if (!isCommitName(found.since) || (found.epic !== undefined && !EPIC.test(found.epic))) bad()
   return { run: found.run, since: found.since, allowEmpty: found.allowEmpty === true, epic: found.epic }
 }
@@ -173,7 +172,7 @@ function settingsText(top) {
 
 /** The three commands from the settings on disk. Refuses, naming the key, when one cannot be used. */
 function readCommands(top) {
-  const { ok, errors } = readWorkTreeSettings(top)
+  const { ok, errors, settings } = readWorkTreeSettings(top)
   if (ok !== true) refuse(`the settings are in error: ${errors.join('; ')}`)
   let value
   try {
@@ -192,7 +191,7 @@ function readCommands(top) {
     }
     found[key] = command
   }
-  return found
+  return { commands: found, settings }
 }
 
 /** The run folder's full path; refuses when it is missing, a symbolic link or not a folder. */
@@ -263,7 +262,7 @@ export function parseFailureList(bytes) {
   })
 }
 
-/** True when a line of commands.checksForChange is `FULL`: white space around it, its case and a leading BOM aside. */
+/** True when a line of commands.checksForChange is `FULL`. */
 const isFull = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'FULL'
 
 /** commands.checksForChange's output: 'FULL', or the check names. Throws a Refusal. */
@@ -305,26 +304,34 @@ function runList(top, command, names, more) {
 
 function rerun(cwd, asked, out, err) {
   const top = openTop(cwd)
-  const run = runFolder(cwd, asked.run)
+  const run = asked.run === undefined ? null : runFolder(cwd, asked.run)
   const base = commitOf(top, asked.since)
-  const commands = readCommands(top)
-  const note = recorder({ top, epic: asked.epic, since: base, commands, out, err })
+  const { commands, settings } = readCommands(top)
+  const system = { ...SYSTEM, cwd: () => top }
+  let names = []
+  const written = (link) => chain !== null && appendLink({ ...link, checks: names }, system)
+  const note = recorder({ top, epic: asked.epic, since: base, commands, out, err, written })
   if (note.stuck) refuse(note.stuck)
+  const chain = rerunFacts({ top, since: base, epic: asked.epic, commands }, system)
+  if (chain === null && run === null) throw new BadArguments()
   const verdict = (name, code, touched = 0, signal = null) =>
     note({ verdict: name, failed: failed.length, touched, exit: code, signal })
-  const failed = [...new Set(parseFailureList(readCommand(top, { name: 'failureList', command: commands.failureList }, { SAEN_RUN_DIR: run })))]
-  if (failed.length === 0 && !asked.allowEmpty) {
+  const failed = chain?.failed ?? [...new Set(parseFailureList(readCommand(top, { name: 'failureList', command: commands.failureList }, { SAEN_RUN_DIR: run })))]
+  if (chain === null && failed.length === 0 && !asked.allowEmpty) {
     refuse(
       'commands.failureList printed no failure; if the run really had none, give --allow-empty (a run that did not ' +
         'finish must make commands.failureList exit non-zero); no check was run',
     )
   }
-  const touched = parseChecks(readCommand(top, { name: 'checksForChange', command: commands.checksForChange }, { SAEN_BASE: base }))
-  if (touched === 'FULL') {
-    err(`${NAME}: commands.checksForChange says FULL: the fix touches a shared file, so run the full chain; no check was run\n`)
+  const ask = (more) => parseChecks(
+    readCommand(top, { name: 'checksForChange', command: commands.checksForChange }, { SAEN_BASE: base, ...more }))
+  const touched = touchedBy({ top, since: base, settings, chain, ask }, system)
+  if (typeof touched === 'string') {
+    err(`${NAME}: ${touched}, so run the full chain; no check was run\n`)
     return verdict('full', 3)
   }
   const all = [...new Set([...failed, ...touched])].sort(byCodeUnit)
+  names = all
   const both = new Set(touched).size + failed.length - all.length
   out(
     `${NAME}: ${failed.length} failed in the run, ${new Set(touched).size} touched by the fix (${both} of them in both): ` +
@@ -360,16 +367,16 @@ export async function main(args, { cwd = process.cwd(), out = (t) => process.std
   try {
     return rerun(cwd, asked, out, err)
   } catch (error) {
-    if (error instanceof Refusal) err(`${NAME}: refused: ${safeText(error.message)}\n`)
+    if (error instanceof BadArguments) return err(`${NAME}: --run <folder> is needed (1.8.4 rules)\n${USAGE}\n`), 2
+    if (error instanceof Refusal || error instanceof Doubt) err(`${NAME}: refused: ${safeText(error.message)}\n`)
     else err(`${NAME}: an error: ${safeText(error instanceof Error ? error.message : String(error))}\n`)
     return 1
   }
 }
 
 /**
- * How node started this script: 'file' from its file, also through a symbolic link; 'text' when node was given
- * its text, through stdin or with -e; 'search' when node had to look for it (`node <folder>`, or `node x` for
- * x.js); null when it was not started but imported. (As in full-check.mjs.)
+ * How node started this script: 'file', 'text' (through stdin or with -e), 'search' (`node <folder>`), or null when it
+ * was imported. As in full-check.mjs.
  */
 function startedFrom() {
   try {

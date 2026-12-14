@@ -56,13 +56,18 @@
 //                or groups a time limit cut. wait and status name them: `cut: <m> files (node .saen/full-check.mjs
 //                cut --run <id>)`
 // THE CHECK RECORD (kit 1.8.2, R14 M2): before it saves the result, the runner appends the run's `full-run` record to
-// the check-record store (check-records.mjs append; appendRunRecord below): the only full-run evidence the PR rule
+// the check-record store (full-check-results.mjs appendRunRecord): the only full-run evidence the PR rule
 // trusts. A cancelled or timed-out run's signal is SIGTERM, an over-memory one's SIGKILL, whatever the command's own
 // exit was (STOP_SIGNAL). Its epic is --epic, else the one HEAD's branch names through integrationBranch; with none, or a store that
 // refuses it, no record is written, the result keeps why as `recordNotWritten`, and wait and status print
 // `check record: not written (<why>)`. A refused run ran nothing and writes none.
 // The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
 // the result as `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
+//
+// WITH commands.unitAll SET (kit 1.8.5; full-check-results.mjs): start refuses until the unit parts of the batch check
+// are green on this commit, and inside a lease with too few CPUs; the run waits for fullCheck.minShards x cpuPerShard CPUs;
+// the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
+// checks are saved, and wait and status print each of them. Not set: none of this.
 //
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
@@ -138,6 +143,7 @@ import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { acquire, grantOf, release, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
 import { append as appendCheckRecord, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import * as AROUND from './full-check-results.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
@@ -149,13 +155,8 @@ const NAME = 'full-check'
 const STORY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const PORT = /^[1-9][0-9]{0,4}$/
 const EPIC_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // as check-records.mjs takes an epic folder
-const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const INTEGRATION = 'feature/epic-{NN}-{slug}'
-// the full run's record (R14 M2): its `what` for each result; refused ran nothing and writes none
-const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const STOP_SIGNAL = { cancelled: 'SIGTERM', 'timed-out': 'SIGTERM', 'over-memory': 'SIGKILL' }
 const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'cut', 'incomplete', 'changed', 'passed']
 const GIB = 2 ** 30
 const ANSWER_WAIT_MS = 30_000
@@ -622,62 +623,6 @@ export function checksGoing(system = SYSTEM) {
   return going
 }
 
-// ── the full run's record (kit 1.8.2, R14 M2) ────────────────────────────────
-
-/**
- * The epic folder of the run: --epic, else the one HEAD's branch names through the commit's integrationBranch
- * (`feature/epic-{NN}-{slug}` when not set): `<NN>-<slug>`, or with no {slug} the one docs/epics/<NN>-* of the commit.
- * { epic } or { why }.
- */
-function epicOfRun(asked, top, commit, system) {
-  if (asked !== undefined) return { epic: asked }
-  const branch = system.git(top, ['symbolic-ref', '-q', '--short', 'HEAD'])
-  const name = branch.ok ? branch.stdout.toString('utf8').trim() : ''
-  const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
-  const set = shown.ok ? attemptOr(() => JSON.parse(utf8(shown.stdout))?.integrationBranch, null) : null
-  const template = typeof set === 'string' && set.includes('{NN}') ? set : INTEGRATION
-  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
-  const body = escaped.replace(/\{NN\}/, '(?<nn>\\d{1,4})').replace(/\{slug\}/, '(?<slug>[^/]+)')
-  const found = new RegExp(`^${body}$`).exec(name)
-  const none = { why: 'no epic: pass --epic <folder> to start, or run it on the epic\'s integration branch' }
-  if (found === null) return none
-  const { nn, slug } = found.groups
-  if (slug !== undefined) return EPIC_FOLDER.test(`${nn}-${slug}`) ? { epic: `${nn}-${slug}` } : none
-  const listed = system.git(top, ['ls-tree', '-d', '--name-only', `${commit}:docs/epics`])
-  const folders = listed.ok ? listed.stdout.toString('utf8').split('\n').filter((f) => EPIC_FOLDER.test(f) && Number(/^(\d+)-/.exec(f)?.[1]) === Number(nn)) : []
-  return folders.length === 1 ? { epic: folders[0] } : none
-}
-
-/**
- * Appends the full run's record to the check-record store (check-records.mjs append), the only full-run evidence the
- * PR rule trusts: { kind: 'full-run', epic, story: null, commit, clean, files (the cut files, with the sha256 of
- * each one's bytes at the commit; a group line or a path the commit lacks: of the line), exit, signal, ranS, lease,
- * what (pass, cut, changed, incomplete or fail), argv (the sha256 of the command) }. { hash } (the sha256 of its stored
- * line, as append returns it) when written, else { why }.
- */
-function appendRunRecord(facts, system) {
-  const { top, commit, epicAsked, result, same, exit, seconds, leaseId, cut, command } = facts
-  const what = RECORD_WHAT[result]
-  if (what === undefined) return { hash: null }
-  const epic = epicOfRun(epicAsked, top, commit, system)
-  if (epic.why !== undefined) return epic
-  const files = [...new Set(cut ?? [])].sort().map((path) => {
-    const blob = path.startsWith('group:') ? null : system.git(top, ['cat-file', 'blob', `${commit}:${path}`])
-    return { path, sha256: blob?.ok ? sha256(blob.stdout) : sha256(path) }
-  })
-  const record = {
-    v: 1, time: new Date(system.wall()).toISOString(), kind: 'full-run', story: null, epic: epic.epic, commit,
-    clean: same === true, files, exit: Number.isSafeInteger(exit?.code) && exit.code >= 0 ? exit.code : 1,
-    signal: STOP_SIGNAL[result] ?? (typeof exit?.signal === 'string' ? exit.signal : null), ranS: Math.max(0, Math.round(seconds * 1000) / 1000),
-    lease: typeof leaseId === 'string' && LEASE_ID.test(leaseId) ? leaseId : null, what, argv: sha256(command ?? ''),
-  }
-  try {
-    return { hash: system.appendRecord(record, top, system) ?? null }
-  } catch (error) {
-    return { why: error instanceof Error ? error.message : String(error) }
-  }
-}
-
 // ── the result ───────────────────────────────────────────────────────────────
 
 /**
@@ -744,7 +689,7 @@ function progressOf(runId) {
  * (and `noLease`). Inside a live lease of this user (SAEN_LEASE): no second lease; the
  * outer one's id and grant, its memory at most the memory limit, marked `within` (never freed here).
  */
-async function finalLease(runId, bytes, abort, onWait, ports, names, system) {
+async function finalLease(runId, bytes, abort, onWait, ports, names, plan, system) {
   const env = system.env()
   if (env.SAEN_BROKER === 'off') return null
   const gb = bytes / GIB
@@ -756,7 +701,7 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, system) {
   if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 }, ports: held.ports }
   const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
   const mem = tenth(Math.min(2, gb))
-  const spec = { class: 'final', what: runId, mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, names, ports, abort }
+  const spec = { class: 'final', what: runId, ...(plan.cpu === undefined ? {} : { cpu: plan.cpu }), mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, names, ports, abort }
   // the broker's wait line (`broker: final '<what>' waits <m> min: <reason> (queue <k>)`) is when this run is queued,
   // whatever it waits for: its place and its reason
   const err = (text) => {
@@ -867,6 +812,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   let settings = null
   let command = null
   let limit = null
+  let plan = null
   let why = null
   try {
     settings = commitSettings(commit, top)
@@ -877,6 +823,8 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const cgroup = cgroupMemory(system)
     if (computer === null || cgroup === null) refuse('the memory the check can use cannot be read')
     limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib)
+    plan = AROUND.planOf({ settings, top, commit, epicAsked }, system)
+    if (plan.refused !== undefined) refuse(plan.refused)
   } catch (error) {
     why = error.message
   }
@@ -950,7 +898,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
       progress.write('queued')
       save('queued', { at: system.wall(), queue: k, ...(reason === undefined ? {} : { why: reason }) })
     }
-    lease = stop === null ? await finalLease(runId, limit.bytes, waiting.signal, queue, ports, names, system) : null
+    lease = stop === null ? await finalLease(runId, limit.bytes, waiting.signal, queue, ports, names, plan, system) : null
     if (lease?.noLease !== undefined) [noLease, lease] = [lease.noLease, null]
     if (stop !== null) {
       if (lease !== null && !lease.within) await release(lease.id, system).catch(() => {})
@@ -977,7 +925,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   progress.to(lease?.id ?? null, system)
   progress.write('running')
   const leaseEnv = lease === null ? {} : { SAEN_LEASE: lease.id, SAEN_CPUS: String(lease.cpu.grant), SAEN_MEM_GB: String(lease.mem.grant), ...(progress.path() === null ? {} : { SAEN_PROGRESS_FILE: progress.path() }) }
-  const epicFound = epicOfRun(epicAsked, top, commit, system)
+  const epicFound = AROUND.epicOfRun(epicAsked, top, commit, system)
   const skips = skipCheck({ top, commit, epic: epicFound.epic ?? null, of: 'full-run', env: system.env() })
   // --quiet docker: the docker watch for as long as this run holds its own lease (inside a lease, the outer run's)
   const watch = lease === null || lease.within ? null : await NAMES.watchQuiet(lease, system).catch(() => null)
@@ -987,6 +935,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   let exit = null
   let check
   let log
+  let loaded = false
   const cutFile = join(state.path, folder, 'cut.txt')
   const deadline = at + time.limitMinutes * system.minuteMs
   try {
@@ -994,8 +943,10 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     makeCut(cutFile)
     const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
     const wallDeadline = system.wall() + (deadline - system.now())
-    const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env() }, PORTS.portsOf(lease))
+    const planEnv = AROUND.envOf(plan, join(state.path, folder), lease)
+    const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv }, PORTS.portsOf(lease))
     const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
+    loaded = env.SAEN_LOADED === '1'
     check = system.startCheck(command, top, log, env)
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
@@ -1060,9 +1011,12 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const recordExit = checked.state === 'refused' && exit?.code === 0 ? { ...exit, code: 1 } : exit
   const recordFacts = { top, commit, epicAsked, result, same, exit: recordExit, seconds, leaseId: lease?.id ?? null,
     cut, command }
-  const { hash, why: notWritten = null } = appendRunRecord(recordFacts, system)
+  const { hash, why: notWritten = null } = AROUND.appendRunRecord(recordFacts, system)
   const skipped = closeSkips(checked, { of: 'full-run', record: hash, commit },
     { ...RECORDS_SYSTEM, stateDir: system.stateDir, cwd: () => top })
+  const ended = ok && result === 'failed'
+  const kept = AROUND.closeRun(plan, { top, commit, epic: epicFound.epic, runId, dir: join(state.path, folder), result,
+    ended, same, cut, left, loaded, record: hash }, system)
   const reason = [stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
   return finish({
     state: result,
@@ -1073,6 +1027,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     left,
     cut,
     skipped: skipped.map((line) => safeText(line).slice(0, 400)),
+    ...kept,
     ...(notWritten === null ? {} : { recordNotWritten: safeText(notWritten).slice(0, 200) }),
   })
 }
@@ -1214,7 +1169,8 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (stuck?.endsWith(' not finished')) refuse(`${stuck}; finish it, then run again`) // else the clean check below
   const head = readHead(system, top)
   if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
-  const range = PORTS.rangeIn(commitSettings(head.commit, top))
+  const settings = commitSettings(head.commit, top)
+  const range = PORTS.rangeIn(settings)
   if (asked.ports > (range?.size ?? 0)) refuse(`--ports ${asked.ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const clean = cleanState(system, top)
   if (clean === 'cannot read') throw new Error('git cannot say whether the work tree is clean')
@@ -1229,6 +1185,9 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     const missing = await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // nothing is written when it refuses
     if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   }
+  const plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic }, system)
+  if (plan.refused !== undefined) refuse(plan.refused)
+  if (plan.note) err(plan.note)
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
@@ -1285,6 +1244,7 @@ async function waitOrStatus(asked, { top, state, repoId, out, err, system }) {
       lines.slice(0, MAX_LINES - 1).forEach((line) => out(line))
       const named = run.result?.skipped
       if (Array.isArray(named)) named.filter((line) => !SUMMARY.test(line)).forEach((line) => out(line))
+      AROUND.linesOf(run).forEach((line) => out(line))
       return code
     }
     await system.sleep(READ_EVERY_MS)

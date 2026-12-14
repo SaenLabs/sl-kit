@@ -4,6 +4,10 @@
 > The epic's PR does not open until every row below has an Action and a Where / why. If nothing repeated, delete the
 > table and write the single line: No repeat problems found.
 
+**Lessons come from the failure log.** First run `node .saen/failure-log.mjs report --epic <epic folder>`, and take the
+rows from `_evidence/failures.md`: one row for each cause, not for each failure. A cause of the project goes in the
+first table, a cause of the kit in the second.
+
 **Inputs read**: every story's Issues and What Didn't Work; review findings (the PR's security review, final review
 and walk); the repo's list of flaky tests, where it keeps one; checks that failed more than once during the epic;
 bypasses, if any.
@@ -22,9 +26,19 @@ bypasses, if any.
 The rows do not block the PR: they go in the report and the PR, and the owner approves each row after it, writing
 `approve` or `refuse` in its Answer cell.
 
+### For this project
+
 | Lesson | Source | Action | Where / why | Answer |
 |--------|--------|--------|-------------|--------|
 | [what went wrong or slow, in one line] | [STORY-XX.N, review, flaky tests] | check | [the check's path] | |
+
+### For the kit
+
+A kit row has the action `kit-feedback` and names its draft in Where / why (`failure-log.mjs report` writes one).
+
+| Lesson | Source | Action | Where / why | Answer |
+|--------|--------|--------|-------------|--------|
+| [what went wrong or slow, in one line] | [STORY-XX.N, review, flaky tests] | kit-feedback | [the draft's path] | |
 
 ## Stop, revert or simplify?
 
