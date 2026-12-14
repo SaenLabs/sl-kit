@@ -379,7 +379,7 @@ function retroProblems(retro) {
   const problems = []
   const lines = retro.split('\n')
   const heads = lines.filter((l, i) => l.startsWith('|') && /^\|[-| ]+\|$/.test(lines[i + 1] || ''))
-  if (heads.length !== 3) problems.push(`the retro template has ${heads.length} tables, expected 3`)
+  if (heads.length !== 4) problems.push(`the retro template has ${heads.length} tables, expected 4`) // 111.11: two lesson tables
   for (const h of heads) {
     const cells = h.split('|').slice(1, -1).map((c) => c.trim())
     if (cells[cells.length - 1] !== 'Answer') problems.push(`a table of the retro template does not end with an Answer column: ${h.slice(0, 60)}`)
@@ -490,7 +490,7 @@ describe('the rule files keep to 120 columns (DW-5)', () => {
 })
 
 describe('the retro template asks the owner for an answer in each table (the lead\'s ruling)', () => {
-  it('each of its three tables ends with an Answer column and an empty Answer cell, and the owner is told to write approve or refuse', () => {
+  it('each of its four tables ends with an Answer column and an empty Answer cell, and the owner is told to write approve or refuse', () => {
     const problems = retroProblems(read(F.RETRO))
     expect(problems, problems.join('\n')).toEqual([])
   })
