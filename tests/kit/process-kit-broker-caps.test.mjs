@@ -60,9 +60,9 @@ async function until(test, what, limit = 30_000) {
  * A fake system with user systemd: it records each command in f.calls (program first) and answers it.
  * manager: 'running' | 'down' (systemd-run there, the user manager not answering) | 'missing' (no systemctl).
  * gone: unit names whose scope has exited. docker: 'ok' | 'missing' | 'down'. containers: lease id → container ids.
- * use: lease id → GB in use.
+ * use: lease id → GB in use. version: what systemctl gives as `Version` (null: no such line).
  */
-function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, use = {}, xdg = true, cgroup = true, delegated = 'cpu memory pids', platform = 'linux', late = false } = {}) {
+function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, use = {}, xdg = true, cgroup = true, delegated = 'cpu memory pids', platform = 'linux', late = false, version = null } = {}) {
   const f = { calls: [], err: '' }
   const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' })
   f.system = {
@@ -79,7 +79,7 @@ function fake({ manager = 'running', gone = [], docker = 'ok', containers = {}, 
       if (program === 'systemctl' && args[1] === 'show') {
         if (manager === 'missing') return { why: 'missing' }
         if (manager === 'down') return { status: 1, text: '' }
-        return { status: 0, text: `SystemState=${manager}\nControlGroup=/${ROOT}\n` }
+        return { status: 0, text: `SystemState=${manager}\nControlGroup=/${ROOT}\n${version === null ? '' : `Version=${version}\n`}` }
       }
       if (program === 'systemctl' && args[1] === 'set-property') return late ? { why: 'no answer in 10 s' } : { status: gone.includes(args[3]) ? 1 : 0, text: '' }
       if (program === 'docker') {
@@ -327,8 +327,23 @@ describe('DW-3: without user systemd or with broker.caps off: no scope, and the 
     for (const manager of ['running', 'degraded']) {
       const f = fake({ manager })
       expect(caps.capsAvailable(settings, f.system)).toEqual({ on: true, reason: 'user systemd scopes', root: ROOT })
-      expect(f.calls).toEqual([['systemctl', '--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup']])
+      expect(f.calls).toEqual([['systemctl', '--user', 'show', '-p', 'SystemState', '-p', 'ControlGroup', '-p', 'Version']])
     }
+  })
+
+  it.each([
+    ['259.9-0ubuntu0.1', true], ['254', true], ['v254.1', true], ['253.5-1', false], ['249', false],
+    ['unknown', false], ['', false], [null, false],
+  ])('111.2, R6: Version=%s: caps stay on, and --expand-environment=no is given: %s', async (version, known) => {
+    const on = caps.capsAvailable(settings, fake({ version }).system)
+    expect(on).toEqual({ on: true, reason: 'user systemd scopes', root: ROOT, ...(known ? { literal: true } : {}) })
+    const l = brokerLab(fake({ version }))
+    const done = broker.main(['run', '--cpu', '1-1', '--what', 'x', '--', 'node', 'x'], l.system)
+    await until(() => l.spawned.length === 1, 'the start')
+    const option = known ? ['--expand-environment=no'] : []
+    expect(l.spawned[0].args.slice(4)).toEqual(['--slice=app.slice', ...option, '-p', 'CPUQuota=100%', '--', 'node', 'x'])
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
   })
 
   it('startArgs: the exact systemd-run prefix; scopeOf names its control group', () => {
@@ -609,6 +624,27 @@ describe('DW-1: a real run in a scope is lowered and raised live (this machine)'
     expect(show(plainUnit)).toMatchObject({ CPUQuotaPerSecUSec: '2s', MemoryHigh: 'infinity', MemoryMax: 'infinity' })
     spawnSync('systemctl', ['--user', 'stop', plainUnit], { stdio: 'ignore', timeout: 10_000 })
     expect(await plain).not.toBe(0)
+  }, LONG)
+})
+
+describe('111.2, R6: a command reaches its program as it was given (this machine)', () => {
+  it('`$$`, `${X}`, a literal `%` and `\\` are unchanged under the real broker and systemd', async (context) => {
+    const l = brokerLab({ system: caps.SYSTEM })
+    l.system = { ...l.system, env: () => ({ ...process.env, SAEN_LEASE: undefined, X: 'outer' }), memoryUse: broker.SYSTEM.memoryUse, spawn: broker.SYSTEM.spawn }
+    const on = real === null ? caps.capsAvailable({ caps: 'auto' }, l.system) : { on: false, reason: real }
+    const version = Number(/(\d+)/.exec(spawnSync('systemctl', ['--user', 'show', '-p', 'Version'], { encoding: 'utf8' }).stdout ?? '')?.[1])
+    if (!on.on || !(version >= 254)) {
+      process.stdout.write(`R6 skipped: ${on.on ? `systemd ${version} has no --expand-environment` : on.reason}\n`)
+      return context.skip()
+    }
+    const out = join(newState(), 'out')
+    const given = ['$$', '${X}', '$X', '100%', '%n %% %i', 'a\\b\\n', '$${X}', '']
+    const program = 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))'
+    const node = (...args) => broker.main(['run', '--cpu', '1', '--what', 'literal', '--', ...args], l.system)
+    expect(await node(process.execPath, '-e', program, out, ...given), l.err).toBe(0)
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(given)
+    expect(await node('/bin/bash', '-c', 'X=inner; echo "$$ ${X}" > "$0"', out), l.err).toBe(0)
+    expect(readFileSync(out, 'utf8')).toMatch(/^\d+ inner\n$/)
   }, LONG)
 })
 
