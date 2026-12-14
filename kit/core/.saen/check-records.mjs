@@ -9,7 +9,8 @@
 //   node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]
 //       one line a record of this repo, oldest first:
 //       `<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty> skips <state>`, the state of the
-//       record's skip line (skipped-tests.mjs), `skips: not checked (no skip line)` for a record with none (1.8.3's)
+//       record's skip line (skipped-tests.mjs), `skips: not checked (no skip line)` for a record with none (1.8.3's); a
+//       full-run record has `result <its what>` before `skips`
 // Exit codes: 0 listed (also none); 1 the store cannot be read; 2 bad arguments, or not started from its file.
 //
 // THE STORE: `<state folder>/check-records/<repo id>.jsonl` (the state folder as run-ledger.mjs's openState; the
@@ -412,7 +413,8 @@ export async function main(args, system = SYSTEM) {
   }
   for (const { record: r, line } of records) {
     const state = skips.get(sha256(line))
-    const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}`
+    const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}` +
+      (r.kind === 'full-run' ? ` result ${r.what}` : '')
     const shown = state === undefined ? 'skips: not checked (no skip line)' : `skips ${state}`
     system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts} ${shown}\n`)
   }

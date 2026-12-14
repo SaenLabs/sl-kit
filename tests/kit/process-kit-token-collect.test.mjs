@@ -74,7 +74,7 @@ const lines = (w) => readFileSync(w.log, 'utf8').trim().split('\n').filter((l) =
 const byId = (w, id) => lines(w).filter((l) => l.agentId === id)
 
 describe('DW-1: a session in a folder with no kit, or in a worktree that is gone', () => {
-  it('collects both', () => {
+  it('collects both, and no run in a folder beside the worktrees that is there and no repo', () => {
     const w = world()
     session(w, 'folder-a', SESSION, [user(0, 'x', { cwd: w.wt, gitBranch: 'docs/epic-7-demo' }), reply(1, 'm1', use(1, 2), { cwd: w.wt, gitBranch: 'docs/epic-7-demo' })], [
       agent('aa1', 'Build STORY-7.1 now', { cwd: w.gone }),
@@ -83,9 +83,9 @@ describe('DW-1: a session in a folder with no kit, or in a worktree that is gone
     expect(existsSync(join(w.wt, '.saen'))).toBe(false)
     expect(collect(w)).toBe(0)
     expect(byId(w, 'aa1')[0].story).toBe('7.1')
-    expect(byId(w, 'aa2')[0].story).toBe('7.2')
+    expect(byId(w, 'aa2')).toHaveLength(0)
     expect(byId(w, SESSION)[0].agentType).toBe('main')
-    expect(w.system.said).toMatch(/3 lines collected/)
+    expect(w.system.said).toMatch(/2 lines collected/)
   })
 
   it('does not collect a log of another repo, and says how many it left', () => {
@@ -213,7 +213,7 @@ describe('DW-5: the counts equal agent-runs.mjs', () => {
     const expected = JSON.parse(written)
     const dir = join(w.projects, 'f', SESSION, 'subagents')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-x1.jsonl'), `${text.replace(/^(\{"type":"user".*?)"content":"[^"]*"/, '$1"content":"STORY-7.1"')}`)
+    writeFileSync(join(dir, 'agent-x1.jsonl'), `${text.replace(/^(\{"type":"user".*?)"content":"[^"]*"/, '$1"content":"Story: 7.1"')}`)
     writeFileSync(join(w.projects, 'f', `${SESSION}.jsonl`), jsonl([user(0, 'x', { cwd: w.wt })]))
     collect(w)
     const got = byId(w, 'x1')[0]

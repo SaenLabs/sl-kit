@@ -26,12 +26,13 @@
 // Exit codes: 0 done; 1 refused, a finding, or a store that cannot be read; 2 usage; 3 not in a repo.
 //
 // WHERE THEY COME FROM (read from there, never copied): the check records (a failed run; fail-before runs, which are
-// meant to fail, are never listed), the re-run records (verdict fail), the batch records
-// (`<repo id>.batches.jsonl` of the check-records folder; no file is no lines), the broker's idle stops, and the guard
-// override log. A stop and an override carry no epic: one is listed only when its label or pattern names the epic
-// folder or one of its stories (`<epic number>.<n>`); the others are counted. Failures a script or a person added
-// (`addFailure`, `add`) are in `<state folder>/failures/<repo id>.jsonl`, with the explain lines: one JSON object a
-// line, the last line of an id wins.
+// meant to fail, are never listed; a full run that ended `changed` or `incomplete` is one, whatever its exit code, a
+// `cut` one is not: the PR rule asks for its files), the re-run records (verdict fail), the batch records
+// (`<repo id>.batches.jsonl` of the check-records folder; no file is no lines; a part on a tree that was not clean
+// failed too), the broker's idle stops, and the guard override log. A stop and an override carry no epic: one is
+// listed only when its label or pattern names the epic folder or one of its stories (`<epic number>.<n>`); the
+// others are counted. Failures a script or a person added (`addFailure`, `add`) are in `<state
+// folder>/failures/<repo id>.jsonl`, with the explain lines: one JSON object a line, the last line of an id wins.
 //
 // FOR THE OTHER KIT SCRIPTS: addFailure(entry, system) adds { epic, story, source, what, commit, checks, complete, kit }
 // (id, time and v are added) and returns the id, or null after one line when it cannot: it never throws and never
@@ -142,6 +143,8 @@ function names(text, epic) {
   return story !== null || text.includes(epic) ? { story } : null
 }
 const failed = (r) => r.exit !== 0 || (r.signal !== null && r.signal !== undefined)
+const UNPROVEN = ['changed', 'incomplete', 'fail'] // what a full-run record says when it passed nothing
+const noPass = (r) => failed(r) || (r.kind === 'full-run' && UNPROVEN.includes(r.what))
 const word = (r) => `exited ${r.exit}${r.signal ? ` (signal ${clip(r.signal, 16)})` : ''}`
 
 /** The failures other stores hold, for `epic` (null: every epic a record names), as { list, loose }. */
@@ -152,7 +155,7 @@ function derived(epic, system, state) {
     complete: false, kit: false, ...rest })
   const tryRead = (label, fn) => { try { return fn() } catch (error) { system.err(`${NAME}: ${label} not read (${clip(why(error), 200)})\n`); return [] } }
   for (const r of tryRead('the check records', () => readChecks({}, system))) {
-    if (!fits(r.epic) || r.kind === 'fail-before' || !failed(r)) continue
+    if (!fits(r.epic) || r.kind === 'fail-before' || !noPass(r)) continue
     add('r', `check ${JSON.stringify(r)}`, { time: r.time, epic: r.epic, story: r.story, source: 'run', commit: r.commit,
       what: clip(`${r.kind} run (${r.what}) ${word(r)}`) })
   }
@@ -163,9 +166,10 @@ function derived(epic, system, state) {
   }
   const batch = `check-records/${repoId(system)}.batches.jsonl`
   for (const r of lines(state, batch, system)) {
-    if (!fits(r.epic) || typeof r.time !== 'string' || !failed(r)) continue
+    if (!fits(r.epic) || typeof r.time !== 'string' || !(failed(r) || r.clean === false)) continue
     add('r', `batch ${JSON.stringify(r)}`, { time: r.time, epic: r.epic, story: null, source: 'run',
-      commit: COMMIT.test(r.commit) ? r.commit : null, what: clip(`batch check, part ${clip(r.part, 40)} ${word(r)}`) })
+      commit: COMMIT.test(r.commit) ? r.commit : null, what: clip(`batch check, part ${clip(r.part, 40)} ${word(r)}` +
+        (r.clean === false ? ', tree not clean or HEAD moved' : '')) })
   }
   const loose = { stops: 0, overrides: 0 }
   const id = repoId(system)

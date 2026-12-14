@@ -146,7 +146,7 @@ describe('kit 1.8.5 docs', () => {
 
   it('DW-1: the PR rule has the shard minimum, the re-run, the full run list and the cost of a missing complete', () => {
     const f = t.get(F.FINISH)
-    for (const s of ['fewer than 6 shards', 'rerun.mjs --run <dir> --since <full run commit>', '--parts units,units-shared', 'lists every failure', '`complete`'])
+    for (const s of ['room for 6 shards', 'rerun.mjs --run <dir> --since <full run commit>', '--parts units,units-shared', 'lists every failure', '`complete`'])
       expect(f, s).toContain(s)
   })
 
@@ -216,7 +216,7 @@ describe('kit 1.8.5 docs', () => {
     expect(b).toContain('At READY, also run `node .saen/token-collect.mjs --epic <epic folder>`')
     expect(b).toContain('The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node .saen/failure-log.mjs list --epic <epic folder> --open` lists')
     const f = t.get(F.FINISH)
-    for (const s of ['stricter-tests.json', 'node .saen/token-collect.mjs --epic <folder>', 'failure-log.mjs list --epic <folder> --open', 'add --what "High: ..."'])
+    for (const s of ['stricter-tests.json', 'node .saen/token-collect.mjs --epic <folder>', 'failure-log.mjs list --epic <folder> --open', 'add --epic <folder> --what "High: ..."'])
       expect(f, s).toContain(s)
   })
 

@@ -18,8 +18,8 @@
 // name, made only when nothing has that name (a link there is never followed), and renamed over the old one, 0600 in
 // a 0700 folder. One lock a session (`<session id>.lock`, a folder made with mkdir) keeps
 // two writers apart: the second waits for the first, up to 10 s, and a lock older than 60 s is taken as left over.
-// With no mark, or one that cannot be read, the repo's token logs (docs/epics/*/_evidence/agent-runs.jsonl and
-// .saen/agent-runs.jsonl) are searched for the session's main line with the latest `end`.
+// The repo's token logs (docs/epics/*/_evidence/agent-runs.jsonl and .saen/agent-runs.jsonl) are searched as well, for
+// the session's main line with the latest `end` (token-collect.mjs writes lines and no mark): the later of the two counts.
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
   rmdirSync, statSync, writeFileSync,
@@ -246,8 +246,8 @@ function logLines(path) {
   }
 }
 
-/** The session's main line with the latest `end` in the repo at `top`'s token logs: { end, epic }, or null. */
-export function lastLine(top, session) {
+/** The token logs of the repo at `top`, there or not: [[path, the epic folder or null]]. */
+function tokenLogs(top) {
   const logs = [[join(top, '.saen', 'agent-runs.jsonl'), null]]
   const epics = join(top, 'docs', 'epics')
   if (kindOf(join(top, 'docs')) === 'folder' && kindOf(epics) === 'folder') {
@@ -262,8 +262,25 @@ export function lastLine(top, session) {
       if (kindOf(join(epics, name)) === 'folder' && kindOf(evidence) === 'folder') logs.push([join(evidence, 'agent-runs.jsonl'), name])
     }
   }
+  return logs
+}
+
+/** Every agent and session id that the repo at `top`'s token logs name: what the hook logged there is this repo's. */
+export function loggedIds(top) {
+  const ids = new Set()
+  for (const [path] of tokenLogs(top)) {
+    for (const text of logLines(path)) {
+      const id = text.length > MAX_LINE ? undefined : /"agentId":"([A-Za-z0-9._-]{1,128})"/.exec(text)?.[1]
+      if (id !== undefined) ids.add(id)
+    }
+  }
+  return ids
+}
+
+/** The session's main line with the latest `end` in the repo at `top`'s token logs: { end, epic }, or null. */
+export function lastLine(top, session) {
   let best = null
-  for (const [path, epic] of logs) {
+  for (const [path, epic] of tokenLogs(top)) {
     for (const text of logLines(path)) {
       if (text === '' || text.length > MAX_LINE) continue
       let value

@@ -319,7 +319,7 @@ does not know). Example with a map from folders to checks that the full run wrot
 ```js
 // scripts/checks-for-change.mjs
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 // checks-map.json, written by the full run: { "shared": ["package.json"], "checks": { "src/cart/": ["tests/cart.test.js"] } }
 let map
@@ -331,22 +331,25 @@ try {
 }
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).split('\n').filter(Boolean)
 const changed = git('diff', '--name-only', '--no-renames', process.env.SAEN_BASE)
-const files = [...changed, ...git('ls-files', '--others', '--exclude-standard')]
-const folders = (f) => Object.keys(map.checks).filter((p) => f.startsWith(p))
+const isDocument = (f) => f.startsWith('docs/') || f.endsWith('.md')
+const isTest = (f) => f.startsWith('tests/') && f.endsWith('.test.js')
+const files = [...changed, ...git('ls-files', '--others', '--exclude-standard')].filter((f) => !isDocument(f))
 const isShared = (f) => map.shared.some((p) => f.startsWith(p))
-const isUnknown = (f) => folders(f).length === 0
+const folders = (f) => Object.keys(map.checks).filter((p) => f.startsWith(p))
+const checksOf = (f) => (isTest(f) ? [f] : folders(f).flatMap((p) => map.checks[p]))
 
-if (files.some(isUnknown)) {
+// a shared file and a test file are known without a folder in the map
+if (files.some((f) => !isShared(f) && checksOf(f).length === 0)) {
   console.log('FULL')
-} else if (files.some(isShared)) {
-  console.log('SHARED')
 } else {
-  const names = new Set(files.flatMap((f) => folders(f).flatMap((p) => map.checks[p])))
+  if (files.some(isShared)) console.log('SHARED')
+  const names = new Set(files.flatMap(checksOf).filter((name) => existsSync(name))) // a deleted test is not run
   for (const name of [...names].sort()) console.log(name)
 }
 ```
 
-A file the map does not know prints `FULL`: the safe answer is every browser check, never an empty list.
+A file the map does not know prints `FULL`: the safe answer is every browser check. A change to documents only (or a
+deleted test) prints nothing. Beside `SHARED` the names still count: a batch runs them with `commands.keyChecks`.
 
 **`commands.runChecks`** gets `SAEN_FILES`, a file that holds the checks to run, one name a line, and `SAEN_CPUS`. The
 one line `FULL` in it means every browser check. It runs them and exits with their result. Example with a test runner
@@ -355,10 +358,13 @@ that takes file names:
 ```js
 // scripts/run-checks.mjs
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const names = readFileSync(process.env.SAEN_FILES, 'utf8').split('\n').filter(Boolean)
-const targets = names.length === 1 && names[0] === 'FULL' ? ['tests/'] : names
+// every test file by name: not every version of a runner takes a folder
+const every = () =>
+  readdirSync('tests', { recursive: true }).filter((f) => f.endsWith('.test.js')).map((f) => `tests/${f}`)
+const targets = names.length === 1 && names[0] === 'FULL' ? every() : names
 const run = spawnSync(process.execPath, ['--test', '--', ...targets], { stdio: 'inherit' })
 process.exit(run.status ?? 1)
 ```

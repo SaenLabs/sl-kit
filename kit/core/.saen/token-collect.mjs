@@ -10,33 +10,38 @@
  *
  * WHERE IT READS. Every folder of ~/.claude/projects (whatever the folder name): `<session>.jsonl` and, beside it,
  * `<session>/subagents/agent-<id>.jsonl` with `agent-<id>.meta.json` (only its agentType is read). A log is read only when
- * a `cwd` in its first 256 KiB belongs to THIS repo: the cwd is inside a worktree `git worktree list` names (gone ones
- * too), or under the folder that holds the repo's other worktrees with no other repo's `.git` between, or inside a
- * folder whose `.git` has this repo's common folder. An agent with no cwd there takes its session's answer. A log of
- * another repo is not opened beyond that prefix. A link is never read. A log is read as a stream, line by line, at
- * most 2 GiB of it, a line of at most 64 MiB; a line that is not JSON is skipped.
+ * a `cwd` in its first 256 KiB belongs to THIS repo: the cwd is inside a worktree `git worktree list` names, or
+ * inside a folder whose `.git` has this repo's common folder. A folder that is merely beside the repo or its
+ * worktrees is not. A cwd that is gone and was in no other repo (a removed worktree) counts when this repo's token
+ * logs name the log's id already (the hook's line), and for an agent also when it was beside the repo's other
+ * worktrees and its session counts. An agent with no cwd there takes its session's answer. A log of another repo is
+ * not opened beyond that prefix. A link is never read. A log is read as a stream, line by line, at most 2 GiB of it,
+ * a line of at most 64 MiB; a line that is not JSON is skipped.
  *
  * THE LINES (the format of agent-runs.mjs, whose counting rules it copies: a message on several lines counts once with
  * the largest figure of each kind). One line per agent id, written to docs/epics/<folder>/_evidence/agent-runs.jsonl
  * (or --out): {time, agentId, agentType, stage, story?, stories?, model, inTokens, outTokens, cacheRead,
  * cacheWrite, minutes, start?, end?, after?}. `time` is the log's last time, so a second run writes the same bytes.
  * `stories` (only when over 1) is the number of different story ids the brief names.
- *   story  the brief's `Story:` line, else the first story id in the brief (`story` or `STORY`, then `-`, `/`, a space
- *          or nothing, then <digits>.<digits>), else the log's last branch, else its last cwd (as agent-runs.mjs).
- *          A story of another epic leaves the agent out. With no story, an agent belongs to the epic when its brief
- *          holds the text `epics/<folder>`; its line has no `story`.
- *   stage  the agent type (sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger merge), else the first
- *          known `Stage:` line of the brief, else `other`.
+ *   story  the brief's `Story:` line, else a `STORY-<id>...md` file it names, else the log's last branch, else its last
+ *          cwd, else the first loose id in the brief (`story` or `STORY`, then `-`, `/`, a space or nothing, then
+ *          <digits>.<digits>); a loose id of another epic does not count where the brief names an epic folder. An agent
+ *          belongs to its story's epic; with no story, to the epic whose `epics/<n>-` folder its brief names, and its
+ *          line has no `story` (token-sessions.mjs placeOf). An agent belongs to one epic only.
+ *   stage  as the token hook has it, else `other` (token-sessions.mjs stageOf).
  *   A main session (agentType `main`) belongs to the epic when its last branch or its cwd names it (`epic-<n>`,
  *   `epic/<n>`), or when one of its agents does. It is `plan` up to the owner's Ready answer (a typed message, or an
  *   AskUserQuestion answer, whose text or question holds `ready to implement` and does not start with a refusal) and
  *   `lead` after it: the lead line has `after`, the plan line's `end`, which usage-lines.mjs adds on to the plan line.
- *   With no answer yet all of it is `plan`.
+ *   An answer given on the epic in another session of this repo counts too (a session after /clear has none of its
+ *   own): the earliest one. With no answer yet all of it is `plan`.
  *
  * THE FILE. Lines with the agent id of a collected line are replaced (the hook's, a so-far line, a line of an earlier
- * run); every other line stays as it is, in its place: a hand-written line (no agentId, or a `note`), a line of
- * another agent, a line that is no JSON. Collected lines come last, by start time. A log file that is a link or not a
- * plain file, or over 16 MiB, is refused. The file is written whole to a new name and renamed over the old one.
+ * run), and so are those of an agent or a session that belongs to another epic with a folder here: its collection has
+ * them, and they would count twice. Every other line stays as it is, in its place: a hand-written line (no agentId,
+ * or a `note`), a line of another agent, a line that is no JSON. Collected lines come last, by start time. A log file
+ * that is a link or not a plain file, or over 16 MiB, is refused. The file is written whole to a new name and renamed
+ * over the old one.
  *
  * WHAT IS WRITTEN AND PRINTED. Ids, counts, a model name of a safe shape, times, a story id, a stage: never a text of a log. The brief is
  * read for its few patterns only; the lines it matches are not kept. Output: the unreadable logs (their ids and a
@@ -51,8 +56,8 @@ import { dirname, join, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
-import { activeMinutes, branchEpic, markOf, partsFor } from './token-sessions.mjs'
-import { commonDir, EPIC_FOLDER } from './usage-lines.mjs'
+import { activeMinutes, branchEpic, markOf, partsFor, placeOf, stageOf } from './token-sessions.mjs'
+import { commonDir, EPIC_FOLDER, loggedIds } from './usage-lines.mjs'
 
 const MIB = 1024 * 1024
 export const SYSTEM = Object.freeze({
@@ -64,16 +69,6 @@ export const SYSTEM = Object.freeze({
 })
 
 export const USAGE = 'usage: node .saen/token-collect.mjs --epic <folder> [--out <file>]'
-const STAGES = [
-  'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review',
-  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
-]
-const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
-const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
-const STORY_IN_BRIEF = /(?<![A-Za-z])story[-/ ]?(\d+\.\d+)/gi
-const STORY_LINE = /^[ \t]*Story:[ \t]*(?:story[-/ ]?)?(\d+\.\d+)/im
-const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
-const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
 const READY = /ready to implement/
 const REFUSAL = /^(?:no|not|nope|don't|dont|do not|wait|stop|change|hold)(?![\p{L}\p{N}])/u
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -97,7 +92,7 @@ const textOf = (content) => (typeof content === 'string' ? content
 
 // ── which logs are this repo's ──
 
-/** The repo's worktree paths from git (gone ones too), main first; [] when git fails. */
+/** The repo's worktree paths from git, main first; [] when git fails. */
 function worktrees(root) {
   const ran = spawnSync('git', ['-C', root, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', timeout: 10000 })
   if (ran.status !== 0) return []
@@ -112,7 +107,8 @@ const real = (path) => {
   }
 }
 
-/** A function: does a cwd belong to the repo at `root`? */
+/** A function: is a cwd this repo's? true, false, or for a folder that is gone and in no repo: 'beside' (the repo's
+ *  other worktrees) or 'gone'. */
 function ownership(root) {
   const trees = worktrees(root)
   const ours = commonDir(root)
@@ -123,13 +119,14 @@ function ownership(root) {
     if (typeof cwd !== 'string' || !cwd.startsWith('/')) return false
     const start = resolve(cwd)
     if (trees.some((tree) => inside(start, tree))) return true
+    let beside = false
     for (let dir = start; ; dir = dirname(dir)) {
       if (kindOf(join(dir, '.git')) !== 'absent') {
         const theirs = commonDir(dir)
         return theirs !== null && mine !== null && real(theirs) === mine
       }
-      if (containers.has(dir)) return true
-      if (dirname(dir) === dir) return false
+      if (containers.has(dir)) beside = true
+      if (dirname(dir) === dir) return kindOf(start) !== 'absent' ? false : beside ? 'beside' : 'gone'
     }
   }
 }
@@ -262,24 +259,6 @@ function readLog(path, main) {
 
 // ── what a log says ──
 
-/** The story id of an agent log, and how many different ones its brief names. */
-function storyOf(facts) {
-  const brief = facts.brief ?? ''
-  const ids = new Set([...brief.matchAll(STORY_IN_BRIEF)].map((m) => m[1]))
-  const branch = facts.branch === 'HEAD' ? '' : facts.branch ?? ''
-  const story = STORY_LINE.exec(brief)?.[1] ?? [...ids][0] ?? STORY.exec(branch)?.[1] ?? STORY.exec(facts.cwd ?? '')?.[1]
-    ?? STORY_PART.exec(facts.cwd ?? '')?.[1] ?? null
-  return { story, stories: ids.size }
-}
-
-function stageOf(type, brief) {
-  for (const match of (brief ?? '').matchAll(STAGE_LINE)) {
-    const stage = match[1].toLowerCase()
-    if (STAGES.includes(stage)) return TYPE_STAGE.get(type) ?? stage
-  }
-  return TYPE_STAGE.get(type) ?? 'other'
-}
-
 const iso = (time) => new Date(time).toISOString()
 
 /** The line of `messages` (a part of a log), or null when there are none. */
@@ -374,9 +353,13 @@ function listLogs(system) {
   return found
 }
 
-/** Keeps the old lines the new ones do not replace, then the new ones. */
-function merged(old, fresh) {
-  const ids = new Set(fresh.map((line) => line.agentId))
+/** The numbers of the epic folders of the repo at `root`. */
+const epicsOf = (root) => new Set(readdirSync(join(root, 'docs', 'epics')).filter((name) => EPIC_FOLDER.test(name))
+  .map((name) => Number(name.split('-')[0])))
+
+/** Keeps the old lines the new ones do not replace, without those of the runs in `gone`, then the new ones. */
+function merged(old, fresh, gone) {
+  const ids = new Set([...gone, ...fresh.map((line) => line.agentId)])
   const kept = old.split('\n').filter((text) => {
     if (text === '') return false
     try {
@@ -410,28 +393,37 @@ export function main(args, system = SYSTEM) {
   }
   const epicNumber = Number(parsed.folder.split('-')[0])
   const owns = ownership(system.root)
+  const logged = loggedIds(system.root)
+  /** Is the log of `id` with these cwds this repo's? `session`: is its session (false for a main log). */
+  const isOurs = (id, cwds, session) => {
+    const said = cwds.map(owns)
+    if (said.includes(true)) return true
+    if (said.includes(false)) return false
+    return (session && said.every((one) => one === 'beside')) || (said.length > 0 && logged.has(id))
+  }
   const stats = { collected: 0, left: 0, other: 0, noEpic: 0, unreadable: [] }
   const fresh = []
+  const mains = []
+  const gone = []
+  const epics = epicsOf(system.root)
+  const elsewhere = (epic) => epic !== null && epic !== epicNumber && epics.has(epic)
   const note = (id, why) => (stats.unreadable.push(id), system.out(`token-collect: cannot read ${plain(id)}: ${why}\n`))
 
   for (const log of listLogs(system)) {
     const size = (() => { try { return lstatSync(log.path).size } catch { return 0 } })()
     const cwds = kindOf(log.path) === 'file' ? prefixCwds(log.path, size) : null
-    const sessionOurs = cwds !== null && cwds.some(owns)
-    const mine = []
+    const sessionOurs = cwds !== null && isOurs(log.session, cwds, false)
     for (const agent of log.agents) {
       const cwd = kindOf(agent.path) === 'file' ? prefixCwds(agent.path, lstatSync(agent.path).size) : null
       if (cwd === null) { note(agent.id, 'cannot be read'); continue }
-      const ours = cwd.length > 0 ? cwd.some(owns) : sessionOurs
-      if (!ours) { stats.other += 1; continue }
+      if (!isOurs(agent.id, cwd, sessionOurs)) { stats.other += 1; continue }
       const read = readLog(agent.path, false)
       if (read.why !== undefined) { note(agent.id, read.why); continue }
       const { facts } = read
-      const { story, stories } = storyOf(facts)
-      const named = story !== null || (facts.brief ?? '').includes(`epics/${parsed.folder}`)
-      if (!named || (story !== null && Number(story.split('.')[0]) !== epicNumber)) { stats.left += 1; continue }
-      const line = lineOf(facts, { id: agent.id, type: agent.type }, facts.messages, [facts.first, facts.last ?? facts.first], { stage: stageOf(agent.type, facts.brief), story, stories, keep: true })
-      mine.push(line)
+      const { epic, story, stories } = placeOf(facts)
+      if (elsewhere(epic)) gone.push(agent.id)
+      if (epic !== epicNumber) { stats.left += 1; continue }
+      fresh.push(lineOf(facts, { id: agent.id, type: agent.type }, facts.messages, [facts.first, facts.last ?? facts.first], { stage: stageOf(agent.type, facts.brief), story, stories, keep: true }))
     }
     if (cwds === null) note(log.session, 'cannot be read')
     else if (!sessionOurs) stats.other += 1
@@ -439,18 +431,21 @@ export function main(args, system = SYSTEM) {
       const read = readLog(log.path, true)
       if (read.why !== undefined) note(log.session, read.why)
       else {
-        const lines = mainLines(read.facts, log.session, epicNumber)
-        fresh.push(...lines)
-        stats.noEpic += read.facts.messages.filter((m) => m.epic === null).length
+        const { last, ready, messages } = read.facts
+        mains.push({ id: log.session, last, ready: ready.get(epicNumber), messages: messages.filter((m) => m.epic === epicNumber) })
+        stats.noEpic += messages.filter((m) => m.epic === null).length
+        if (messages.some((m) => elsewhere(m.epic))) gone.push(log.session)
       }
     }
-    fresh.push(...mine)
   }
+  const answers = mains.map((one) => one.ready).filter((time) => time !== undefined)
+  const ready = new Map(answers.length === 0 ? [] : [[epicNumber, Math.min(...answers)]])
+  for (const one of mains) fresh.push(...mainLines({ ...one, ready }, one.id, epicNumber))
   stats.collected = fresh.length
   try {
     if (parsed.out === null && kindOf(evidence) === 'absent') mkdirSync(evidence, { mode: 0o755 })
     const next = `${target}.${process.pid}.new`
-    writeFileSync(next, merged(old, fresh), { mode: 0o600, flag: 'wx' })
+    writeFileSync(next, merged(old, fresh, gone), { mode: 0o600, flag: 'wx' })
     renameSync(next, target)
   } catch (error) {
     return refuse(`cannot write (${error?.code ?? 'error'})`)
