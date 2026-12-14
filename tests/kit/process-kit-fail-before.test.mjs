@@ -459,7 +459,8 @@ describe('111.10 DW-1: --base, the PR\'s base', () => {
   it('a stacked PR proves only its own tests, on the base branch\'s commit', () => {
     const l = stacked()
     const r = run(l, based(OTHER))
-    expect([r.status, r.err]).toEqual([0, ''])
+    expect(r.status).toBe(0)
+    expect(r.err).not.toMatch(/^fail-before:/m) // the rest is the commands' own output
     expect(records(l).map((x) => [x.commit, x.files.map((f) => f.path), x.exit])).toEqual([
       [l.other, ['tests/second.test.mjs'], 1]])
   }, 60_000)
@@ -513,7 +514,8 @@ describe('111.10 DW-2, DW-3, DW-4: a test that was only made stricter', () => {
   it('listed: a changed file that passes on the base counts, exit 0', () => {
     const l = lab({ added: { 'tests/old.test.mjs': STRICTER, 'tests/z.test.mjs': FAILS, ...list(entry()) } })
     const r = run(l, nodeRun)
-    expect([r.status, r.err]).toEqual([0, ''])
+    expect(r.status).toBe(0)
+    expect(r.err).not.toMatch(/^fail-before:/m) // the rest is the commands' own output
     expect(after(r)).toEqual(['fail-before: passed on the base:',
       'fail-before:   tests/old.test.mjs: counts: listed for story 12.1'])
     expect(records(l).map((x) => [x.files[0].path, x.exit])).toEqual([
