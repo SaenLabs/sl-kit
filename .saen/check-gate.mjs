@@ -83,7 +83,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
 import { storyId } from './chain-links.mjs'
-import { advised, chainLines, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
+import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
@@ -330,7 +330,7 @@ function fullRunLines(git, top, epic, head, allow, system, rules = null) {
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
-  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}`]
+  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${rules && run.what === 'fail' ? `: ${FIX_NEXT}` : ''}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
   return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
 }
