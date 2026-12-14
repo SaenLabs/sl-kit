@@ -134,7 +134,7 @@ describe('the 1.8.4 texts say what the scripts do (DW-1 to DW-17)', () => {
 
   it('the flow page keeps its kit version, light mode and no product names (DW-9)', () => {
     const page = read(F.PAGE)
-    expect(page).toContain('kit 1.8.4')
+    expect(page).toContain('kit 1.8.5')
     expect(page).toContain('fail-before.mjs')
     expect(page).toContain('hooks.mjs')
     expect(page).not.toMatch(/prefers-color-scheme:\s*dark|data-theme=.?dark|light-dark\(/)
