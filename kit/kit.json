@@ -108,7 +108,11 @@
         ".saen/failure-log.mjs",
         ".saen/settings-advice.mjs",
         ".saen/token-collect.mjs",
-        ".saen/token-sessions.mjs"
+        ".saen/token-sessions.mjs",
+        ".saen/chain-links.mjs",
+        ".saen/full-check-results.mjs",
+        ".saen/pr-base.mjs",
+        ".saen/stricter-tests.mjs"
       ]
     },
     "checkpoint": {
