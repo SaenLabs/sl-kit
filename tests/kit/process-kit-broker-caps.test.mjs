@@ -14,7 +14,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -702,7 +702,10 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
   })
 
   it('kit 1.8.5 A5: without commands.unitAll final has the range of kit 1.8.4, as release has, on 1 to 128 CPUs', async () => {
-    const old = await import(join(__dirname, '..', 'fixtures', 'kit', 'kit-1.8.4', 'broker-caps.mjs'))
+    const dir = newState() // 1.8.4's own file, beside the modules it imports
+    cpSync(join(REPO, 'kit', 'core', '.saen'), dir, { recursive: true })
+    cpSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.8.4', 'broker-caps.mjs'), join(dir, 'broker-caps.mjs'))
+    const old = await import(pathToFileURL(join(dir, 'broker-caps.mjs')).href)
     for (let cpus = 1; cpus <= 128; cpus += 1) {
       for (const settings of [{}, { commands: { unitAll: null } }, { broker: DEFAULT.broker, fullCheck: { minShards: 12, cpuPerShard: 3 } }]) {
         for (const cls of ['final', 'release']) {

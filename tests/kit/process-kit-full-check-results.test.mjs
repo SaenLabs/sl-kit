@@ -392,7 +392,7 @@ describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one',
     old.git('branch', '-f', 'main')
     expect(await fixed(old).gate()).toBe(null)
     expect(await after({}, null, { commands: { unitAll: null } }).gate()).toBe(null)
-    expect(await after({}, null, { commands: { runChecks: null } }).gate()).toBe(null)
+    expect(await after({}, null, { commands: { runChecks: null, checksForChange: null } }).gate()).toBe(null)
     const own = after()
     own.set({ runChecks: 'true' })
     expect(await own.units().gate()).toBe(null)

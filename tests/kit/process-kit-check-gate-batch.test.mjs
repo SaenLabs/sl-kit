@@ -299,7 +299,7 @@ describe('DW-9 and R13: an epic in progress keeps the 1.8.4 rules', () => {
     expect(epicRules({ top: lab.repo, tip: M }, lab.system)).toEqual({ now: false, advice })
     lab.git('merge', '-q', '--no-ff', '-m', 'merge main', 'main')
     expect(epicRules({ top: lab.repo, tip: lab.head() }, lab.system)).toEqual({ now: true, advice: null })
-    expect(lab.batch().lines.slice(0, 2)).toEqual([noBatch(M, 'merge story 12.1'), noBatch(lab.head(), 'merge main')])
+    expect(lab.batch().lines[0]).toBe(noBatch(lab.head(), 'merge main')) // kit 1.8.5 A8: the full run covers M
     lab.green()
     expect(lab.batch()).toEqual({ ok: true, lines: [] })
   })
@@ -430,13 +430,16 @@ describe('DW-7 and R19: documents of another epic', () => {
     const { lines } = lab.pr()
     expect(lines).toContain(`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(hand)}: ` +
       `run node .saen/rerun.mjs --since ${s12(lab.A)}`)
-    expect(lines).toContain(noBatch(hand, 'by hand', { kind: 'commit' }))
+    expect(lines.join('\n')).not.toContain('has no green batch check') // kit 1.8.5 A4: the chain's line is the one
+    expect(lab.batch().lines).toContain(noBatch(hand, 'by hand', { kind: 'commit' }))
   })
   it.each(['.saen/hooks.mjs', 'docs/guide.md', 'src/main.js'])('%s from the default branch voids it', (path) => {
     const lab = prLab()
     lab.onMain('main work', path)
     lab.git('merge', '-q', '--no-ff', '-m', 'merge main', 'main')
-    expect(lab.pr().lines).toContain(noBatch(lab.head(), 'merge main'))
+    expect(lab.pr().lines).toContain(`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(lab.head())}: ` +
+      `run node .saen/rerun.mjs --since ${s12(lab.A)}`)
+    expect(lab.batch().lines).toContain(noBatch(lab.head(), 'merge main'))
   })
 })
 

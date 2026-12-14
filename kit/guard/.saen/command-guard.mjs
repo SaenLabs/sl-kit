@@ -751,8 +751,7 @@ function textNotRun(cmd) {
 /** The scripts of a sed that only print, delete or replace: never its e and w commands, nor a hook or gate word. */
 const SED = /\s*(?:(?:\d+|\$|\/(?:[^/\\\n]|\\.)*\/I?)\s*,?\s*){0,2}!?\s*(?:[dp=q]|s([^\w\s\\])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)\s*(?:[;\n]|$)/y
 function sedText(words, at) {
-  const found = new Set()
-  let given = false
+  let [found, given] = [new Set(), false]
   for (let i = at + 1; i < words.length; i++) {
     const [, flag, own] = /^(-[nErsuz]*e|--expression(?==|$))=?([^]*)$/.exec(words[i].value) ?? []
     if (flag) given = Boolean(found.add(own ? i : ++i))
@@ -1434,8 +1433,7 @@ async function checkEpicPr(command) {
   for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: flagOf(one.words, checkGate?.prHead), base: flagOf(one.words, checkGate?.prBaseName) })
   if (!gate.refused) return
   const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
-  const helper = await brokerHelper()
-  if (!(await helper?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
+  if (!(await (await brokerHelper())?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
 }
 
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
@@ -1605,8 +1603,7 @@ async function checkGates(command, input) {
   const found = gate.guardBatch(gits, git.classify)
   if (found === null) return
   const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
-  const helper = await brokerHelper()
-  if (!(await helper?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
+  if (!(await (await brokerHelper())?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */

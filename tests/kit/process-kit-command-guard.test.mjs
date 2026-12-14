@@ -575,7 +575,8 @@ describe('gaps: the coordinator\'s rulings', () => {
     ))
   })
   it('R7: the known wrong refusals are refused, each by its own rule', async () => {
-    await expectAll('refused', bash('git log --grep kill foo'), 'stop processes by PID or port')
+    await expectAll('none', bash('git log --grep kill foo')) // kit 1.8.5 A9: the value of --grep is text
+    await expectAll('refused', bash('git log kill foo'), 'stop processes by PID or port')
     await expectAll('refused', bash('docker run -e HOME=/x img; git commit -m x'), 'git hooks stay on')
     await expectAll('refused', bash(`git commit -m "don't push $X"`), 'cannot read with certainty')
   })
@@ -2145,7 +2146,7 @@ describe('broker commands (106.9)', () => {
     it('the table a 1.8.4 guard kept for this commit does not hide them, nor does an uncommitted edit', async () => {
       const own = repoWith({ fullCheck: { only: ONLY } })
       mkdirSync(join(own.state, 'guard-cache'), { mode: 0o700 })
-      const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: own.root, encoding: 'utf8' }).stdout.trim()
+      const head = readFileSync(join(own.root, '.git', readFileSync(join(own.root, '.git', 'HEAD'), 'utf8').trim().slice(5)), 'utf8').trim()
       writeFileSync(join(own.state, 'guard-cache', `${head}.json`), JSON.stringify({ commands: [] }), { mode: 0o600 })
       expect((await inRepo(own, 'npm run e2e')).stderr).toBe(only(ONLY[0]))
       writeFileSync(join(own.root, '.saen', 'process.json'), '{}')
