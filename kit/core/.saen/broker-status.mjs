@@ -6,7 +6,8 @@
 //
 // WHY A RUN WAITS (waitReason), the first that holds:
 //   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack)
-//   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text)
+//   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text; in
+//                                                             the wait line blockOf's, which names a long holder)
 //   `ports: <n> wanted, <m> free`                             too few ports of broker.ports are free (look.ports)
 //   `memory pressure <p>%`                                    it fits, but broker-psi.mjs holdNew() holds new runs
 //   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue
@@ -22,6 +23,7 @@
 //                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
 //                             (broker-stacks.mjs list(), or null), actions (broker-idle.mjs review(), or null),
 //                             watchman (open incidents, or null), only (a lease id, or undefined) }
+//                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds)
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
@@ -31,7 +33,7 @@
 //                             when watchman.mjs is beside broker.mjs
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import { canTake, statusOf as namesStatus } from './broker-names.mjs'
+import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
 const READ_MAX = 4096
@@ -124,7 +126,7 @@ export function statusLines(snapshot, settings, system) {
     const reason = free === null ? '?' : waitReason({ me: one, free, blocked: canTake(one, { leases }), head, hold }, system)
     lines.push(`  ${at + 1}. ${one.id}  ${one.class}  '${one.what}'  needs ${one.cpu.min} CPUs and ${gb(one.mem.min)} GB  for ${age(system.wall() - one.arrival)}: ${reason}`)
   })
-  lines.push(...(snapshot.names ?? []))
+  lines.push(...(snapshot.names ?? []), ...longHolds({ leases, queue, settings, now: system.wall() }))
   if (Array.isArray(snapshot.pool)) {
     lines.push(`stacks: ${snapshot.pool.length}`)
     for (const one of snapshot.pool) {
