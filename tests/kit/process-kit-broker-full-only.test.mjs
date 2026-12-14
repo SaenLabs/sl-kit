@@ -142,6 +142,7 @@ describe('DW-3: a command of fullCheck.only runs only in a full check', () => {
     mkdirSync(join(top, 'app'))
     writeFileSync(join(top, 'app', 'package.json'), JSON.stringify({ scripts }))
     await refused(lab({ cwd: top, only }), '--', 'npm', '--prefix', 'app', 'run', 'all')
+    await refused(lab({ cwd: top, only }), '--', 'bash', '-c', 'cd app && npm run all')
   })
   it('a `*` stands for the rest of a word', async () => {
     await refused(lab({ only: ['npx playwright*'] }), '--', 'npx', 'playwright-all')
@@ -149,7 +150,7 @@ describe('DW-3: a command of fullCheck.only runs only in a full check', () => {
   })
   it('no fullCheck.only, or none set: every command runs as before', async () => {
     expect(await starts(lab({ only: [] }), '--', 'npm', 'run', 'e2e')).toBe(0)
-    expect(await starts(lab({ only: undefined }), '--', 'npm', 'run', 'e2e')).toBe(0)
+    expect(await starts(lab({ only: null }), '--', 'npm', 'run', 'e2e')).toBe(0)
   })
 
   it("inside a going full check's lease it runs", async () => {

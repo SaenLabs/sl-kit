@@ -10,7 +10,8 @@
 // with a `.` or a `/` (`run-shards.mjs` covers `node scripts/run-shards.mjs`). It looks inside:
 //   - the text a shell gets (`bash -c "..."`, `eval ...`), one command at a time;
 //   - the package.json script that `npm|pnpm|yarn|bun run <name>` starts, with its pre and post scripts, and the
-//     scripts these start (require-lease.mjs scriptTexts). `pnpm e2e` is read as `pnpm run e2e`.
+//     scripts these start (require-lease.mjs scriptTexts). `pnpm e2e` is read as `pnpm run e2e`. After an option of
+//     the package manager (`--prefix app`) or a `cd`, the package.json files up to 3 folders down are read too.
 // Any other quoted argument is one word and never a command: `git commit -m "fix npm run e2e"` runs. It does not see
 // what a script file or another program starts.
 // IN A FULL CHECK the command runs: the lease it is in belongs to a full check that is going (class final, named by
@@ -75,26 +76,31 @@ function scriptOf(manager, words) {
 }
 
 /** The command and every command it starts that can be seen, each a list of words. See the top of this file. */
-async function allCommands(words, dir, seen = new Set(), depth = 0) {
+async function allCommands(words, dir, wide = false, seen = new Set(), depth = 0) {
   const found = [words]
   if (depth >= MAX_DEPTH) return found
   const texts = []
   for (const [at, word] of words.entries()) {
     const [program, rest] = [basename(word), words.slice(at + 1)]
-    if (program === 'eval') texts.push(rest.join(' '))
+    if (program === 'eval') texts.push([rest.join(' '), wide])
     if (SHELLS.includes(program)) {
       const option = rest.findIndex((one) => /^-[A-Za-z]*c[A-Za-z]*$/.test(one))
-      if (option >= 0 && rest[option + 1] !== undefined) texts.push(rest[option + 1])
+      if (option >= 0 && rest[option + 1] !== undefined) texts.push([rest[option + 1], wide])
     }
     const script = MANAGERS.includes(program) ? scriptOf(program, rest) : null
     if (script === null) continue
     found.push([program, 'run', script.name])
-    if (seen.has(script.name)) continue
-    seen.add(script.name)
+    const [everywhere, key] = [wide || script.wide, `${script.name} ${wide || script.wide}`]
+    if (seen.has(key)) continue
+    seen.add(key)
     const { scriptTexts } = await import('./require-lease.mjs')
-    texts.push(...(await scriptTexts(script.name, dir, script.wide)))
+    for (const text of await scriptTexts(script.name, dir, everywhere)) texts.push([text, everywhere])
   }
-  for (const one of texts.flatMap(commandsIn)) found.push(...(await allCommands(one, dir, seen, depth + 1)))
+  for (const [text, everywhere] of texts) {
+    const commands = commandsIn(text)
+    const moves = everywhere || commands.some(([program]) => ['cd', 'pushd'].includes(program))
+    for (const one of commands) found.push(...(await allCommands(one, dir, moves, seen, depth + 1)))
+  }
   return found
 }
 
