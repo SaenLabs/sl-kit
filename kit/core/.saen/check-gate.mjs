@@ -330,7 +330,9 @@ function fullRunLines(git, top, epic, head, allow, system, rules = null) {
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
-  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}`]
+  const next = rules !== null && run.what === 'fail' ? ': fix every check that node .saen/full-check.mjs status names; ' +
+    'it also says whether a re-run is enough' : ''
+  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${next}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
   return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
 }

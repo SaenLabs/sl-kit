@@ -336,10 +336,12 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
       }
     }
     if (reached.some((sha) => t.covers(sha, head))) return [...new Set(lines)]
+    const again = `run node .saen/rerun.mjs --since ${at}` // the 1.8.5 rules: never a whole new full run for a fix
     const broken = [...problems].filter(([, reason]) => reason !== null)
-      .map(([r, reason]) => `checks: the re-run on ${short(r.commit)} ${reason}: ${FULL}`)
+      .map(([r, reason]) => `checks: the re-run on ${short(r.commit)} ${reason}: ${rules !== null && reason === 'failed'
+        ? `fix what failed, then ${again}` : FULL}`)
     const last = short(reached.at(-1))
-    const gap = `checks: no passing re-run continues the chain from ${last} to ${short(head)}: ${FULL}`
+    const gap = `checks: no passing re-run continues the chain from ${last} to ${short(head)}: ${rules === null ? FULL : again}`
     const early = links.filter((r) => !reached.includes(r.commit) && r.since !== F.commit &&
       t.isAncestor(r.since, F.commit)).map((r) => `checks: the re-run on ${short(r.commit)} starts from ` +
       `${short(r.since)}, before the full run on ${at}: run it again with --since ${at}`)

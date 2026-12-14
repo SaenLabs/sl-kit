@@ -166,6 +166,20 @@ describe('DW-2: a red full run with a complete list, then re-runs', () => {
     expect(lab.pr()).toEqual(PASS)
     expect(lab.batch()).toEqual(PASS)
   })
+  it('each refusal on the way asks for a re-run, not for a new full run', () => {
+    const lab = new Red()
+    const again = `run node .saen/rerun.mjs --since ${s12(lab.A)}`
+    lab.git('checkout', '-q', '--detach', lab.A)
+    expect(lab.pr().lines).toEqual([`checks: the full run on ${s12(lab.A)} is fail: fix every check that node ` +
+      '.saen/full-check.mjs status names; it also says whether a re-run is enough'])
+    lab.git('checkout', '-q', BRANCH)
+    expect(lab.pr().lines[0]).toBe(`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(lab.C1)}: ${again}`)
+    lab.link(lab.A, lab.C1, { verdict: 'fail', exit: 1, checks: null })
+    expect(lab.pr().lines[0]).toBe(`checks: the re-run on ${s12(lab.C1)} failed: fix what failed, then ${again}`)
+    const C2 = lab.commit('fix two', 'src/a.js')
+    lab.link(lab.A, C2)
+    expect(lab.pr()).toEqual(PASS)
+  })
   it('a fix on a branch of its own, merged with --no-ff', () => {
     const lab = new Red()
     lab.git('branch', 'fix/one')
