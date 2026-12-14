@@ -15,7 +15,11 @@
 //     run's commit, or on one it only follows with documents of its epic's folder or docs/releases/. The newest batch
 //     line of each part counts (batch-records.mjs). This holds for an epic when the settings at the merge base of the
 //     commit and the default branch set commands.unitAll (no default branch: when the commit's own do); an epic that
-//     began before that keeps the older rule. When they do and the commit's own do not: merge the default branch
+//     began before that keeps the older rule. When they do and the commit's own do not: merge the default branch. A line
+//     made with another command than the default refs set does not count
+//   - when the epic's newest full run in this history passed, or was red with its complete list, and re-runs can carry
+//     it to this commit (check-chain.mjs noNewRun): fix, then rerun.mjs. `--again "<reason>"` starts one all the same.
+//     What cannot be read never holds a full run back
 //   - inside a live lease (SAEN_LEASE) with fewer CPUs than a full run needs.
 // THE ROOM. It needs fullCheck.minShards x fullCheck.cpuPerShard CPUs, or all beside the reserve on a smaller computer
 // (one line says so), and its own lease waits until it has them. With SAEN_BROKER=off, or a broker that refuses, there
@@ -55,7 +59,7 @@
 //
 // Exports:
 //   SYSTEM, MAX_NAMES, MAX_NAME, isFailList(value)
-//   epicOfRun, appendRunRecord, planOf, envOf, closeRun, linesOf   for full-check.mjs; see each
+//   epicOfRun, appendRunRecord, planOf, logAgain, envOf, closeRun, linesOf   for full-check.mjs; see each
 //   saveList(entry, system)            entry: { epic, commit, run, record, complete, checks, failureList }, as a line
 //                                      has them (checks in any order, repeated or not). Adds the line of the working
 //                                      folder's repo and returns it, without `prev`; throws why it cannot
@@ -69,12 +73,15 @@ import { batchState, readBatches } from './batch-records.mjs'
 import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
 import { roomNote } from './broker-full-only.mjs'
 import { grantOf } from './broker.mjs'
+import { batchCommands } from './chain-links.mjs'
+import { defaultRefCommits, noNewRun } from './check-chain.mjs'
 import { saveMap } from './change-map.mjs'
 import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
 import { parseFailureList } from './rerun.mjs'
-import { openState, safeText } from './run-ledger.mjs'
+import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
+import { appendLine, openState, safeText } from './run-ledger.mjs'
 
 export const MAX_NAMES = 5000
 export const MAX_NAME = 500
@@ -231,10 +238,16 @@ function unitProblems(top, commit, epic, parts, stores) {
     if (!known.has(at)) known.set(at, history.has(at) && covers({ commit: at }, commit, folders, top, stores))
     return known.get(at)
   }
+  const refs = defaultRefCommits((...args) => stores.git(top, args))
+  const { hashes, line: wrong } = refs.length === 0 ? {} : batchCommands(top, refs, stores)
+  if (wrong !== undefined) return [wrong.replace(/^checks: /, '')]
   const lines = readBatches({}, stores)
   return parts.flatMap((part) => {
-    const line = lines.findLast((one) => one.part === part && counts(one))
-    if (line === undefined) return [`${part}: no record`]
+    const on = (one) => one.part === part && counts(one)
+    const line = lines.findLast((one) => on(one) && (hashes === undefined || one.command === hashes[part]))
+    if (line === undefined) {
+      return [`${part}: ${lines.some(on) ? 'ran other commands than the default branch sets' : 'no record'}`]
+    }
     const { state, why: red } = batchState([line], line.commit, [part]).parts[0]
     return state === 'green' ? [] : [`${part}: ${red} on ${short(line.commit)}`]
   })
@@ -243,9 +256,10 @@ function unitProblems(top, commit, epic, parts, stores) {
 /**
  * Whether a full run of `commit` may start, and with how much room: { on: false } with no commands.unitAll, { refused }
  * (the reason), or { on: true, perShard, cpu, note }: cpu the range its own lease asks for, note the line for a
- * computer too small for it, or null. `settings`: the commit's. See BEFORE THE RUN at the top of this file.
+ * computer too small for it, or null. `settings`: the commit's; again: the reason for a run that is not needed. See
+ * BEFORE THE RUN at the top of this file.
  */
-export function planOf({ settings, top, commit, epicAsked }, system) {
+export function planOf({ settings, top, commit, epicAsked, again }, system) {
   const { unitAll, unitShared } = settings.commands ?? {}
   const on = typeof unitAll === 'string'
   const stores = storesOf(top, system)
@@ -264,6 +278,9 @@ export function planOf({ settings, top, commit, epicAsked }, system) {
     const command = `node .saen/batch-check.mjs --epic ${epic ?? '<epic folder>'} --parts ${parts.join(',')}`
     const said = `the unit tests are not green on ${short(commit)} (${problems.join('; ')}); run first: ${command}`
     if (problems.length > 0) return { refused: said }
+    const needless = again !== undefined || epic === undefined ? null
+      : noNewRun({ top, epic, head: commit, commands: commandsOf(top, commit, stores) }, stores)
+    if (needless !== null) return { refused: needless }
   }
   if (!on) return { on }
   const perShard = settings.fullCheck.cpuPerShard
@@ -280,6 +297,10 @@ export function planOf({ settings, top, commit, epicAsked }, system) {
   const few = `inside lease ${safeText(env.SAEN_LEASE)}, which has ${outer.cpu} CPUs; a full run needs ${least}`
   return { refused: `${few} (fullCheck.minShards x cpuPerShard): start it outside broker.mjs run` }
 }
+
+/** Writes the reason of `--again` to the override log (require-lease.mjs): a promise of true, or false. */
+export const logAgain = (top, reason, state) => logOverride('full-check start --again', reason, { ...LEASE_SYSTEM,
+  cwd: () => top, append: async (value) => appendLine(state, 'guard-overrides.jsonl', value) })
 
 /** What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. */
 export function envOf(plan, dir, lease) {
@@ -305,10 +326,13 @@ function saysComplete(path) {
   }, false)
 }
 
+/** The commands of a commit's settings, as they are there; {} when they cannot be read. */
+const commandsOf = (top, commit, stores) =>
+  attempt(() => JSON.parse(stores.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`]).stdout).commands) ?? {}
+
 /** Runs the commit's commands.failureList: { command, names, bad }, bad null or why the list is not known. */
 function readFailures(top, commit, dir, stores) {
-  const shown = stores.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
-  const command = attempt(() => JSON.parse(shown.stdout).commands.failureList) ?? ''
+  const command = commandsOf(top, commit, stores).failureList ?? ''
   const none = (bad) => ({ command: String(command), names: [], bad })
   if (typeof command !== 'string' || command.trim() === '') return none('commands.failureList is not set')
   if (/\{(?:story|port)\}/.test(command)) return none('commands.failureList: {story} and {port} cannot be filled here')

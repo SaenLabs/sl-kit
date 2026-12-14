@@ -24,11 +24,12 @@
 //   findMap({ top, base, head, maxCommits, chain }, system)
 //                                     the newest map whose commit is `base` or an ancestor of it, or has the same tree
 //                                     as one of the newest 500 commits of base's first-parent history (a squash
-//                                     merge): { dir, commit, age }. chain: the full id of a full run's commit, whose
+//                                     merge), or differs from one of them, since the two parted, only in documents:
+//                                     { dir, commit, age }. chain: the full id of a full run's commit, whose
 //                                     own chain map then comes first.
 //                                     { why }, one line, when there is none, when the one found is more than maxCommits
 //                                     commits old, or when the store is refused. age: the commits from the map's (or
-//                                     from the one with its tree) to `head` that change anything but
+//                                     from the one it stands for) to `head` that change anything but
 //                                     documents (docs/, *.md), merges not counted
 //   isDocument(path)                  true for a document: under docs/, or *.md
 import { randomUUID } from 'node:crypto'
@@ -143,7 +144,8 @@ export function saveMap(source, commit, system = SYSTEM, { chain = false } = {})
 }
 
 /** A function that gives the commit of base's history that a map's commit stands for: itself when it is an ancestor of
- * base, else the newest one with its tree (findMap), else undefined. */
+ * base, else the newest one with its tree, else the newest one that differs from it in documents only (a squash merge
+ * after a commit of documents), else undefined. */
 function standsFor(git, base) {
   let trees = null
   const read = () => {
@@ -155,10 +157,19 @@ function standsFor(git, base) {
     }
     return found
   }
+  /** The newest of base's first-parent commits since it parted from `commit` with the same code. */
+  const sameCode = (commit) => {
+    const parted = git('merge-base', commit, base)
+    if (parted.status !== 0) return undefined
+    const listed = git('rev-list', '--first-parent', `--max-count=${TREES}`, base, `^${parted.stdout.trim()}`, '--')
+    return (listed.status === 0 ? listed.stdout.split('\n').filter(Boolean) : []).find((one) =>
+      git('diff', '--quiet', '--no-ext-diff', '--no-renames', commit, one, '--', ...NOT_DOCUMENTS).status === 0)
+  }
   return (commit) => {
     if (git('merge-base', '--is-ancestor', commit, base).status === 0) return commit
     const tree = git('rev-parse', '--verify', '--quiet', `${commit}^{tree}`)
-    return tree.status === 0 ? (trees ??= read()).get(tree.stdout.trim()) : undefined
+    if (tree.status !== 0) return undefined
+    return (trees ??= read()).get(tree.stdout.trim()) ?? sameCode(commit)
   }
 }
 

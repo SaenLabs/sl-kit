@@ -57,7 +57,7 @@
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
  *
  * TMUX (kit 1.8.5). `tmux kill-server` and `kill-session` (or a shorter `kill-ses`) are refused unless a socket of
- * one's own, -L <name> or -S <path>, comes before them: the default server holds every session on this computer.
+ * one's own, -L <name> or -S <path> (never named `default`), comes before them: the default server holds every session on this computer.
  */
 const [MAX_INPUT, MAX_COMMAND, MAX_DEPTH] = [1024 * 1024, 128 * 1024, 20]
 const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
@@ -740,11 +740,30 @@ function textNotRun(cmd) {
   if (textProgram === 'gh' && ['pr', 'issue', 'release'].includes(words[at + 1]?.value)) {
     return { all: false, words: literalOnly(words, messageValues(words, at + 1, ['--title', '--body'], /^-[tb]/)) }
   }
+  if (textProgram === 'sed') return { all: false, words: sedText(words, at) }
   if (textProgram === 'git') {
     const verb = gitVerb(words, at)
     if (words[verb]?.value === 'commit') return { all: false, words: literalOnly(words, commitFlags(words, verb + 1).messages) }
+    if (words[verb]?.value === 'log') return { all: false, words: literalOnly(words, messageValues(words, verb + 1, ['--grep', '--author', '--format', '--pretty'], /^-[SG]/)) }
   }
   return none
+}
+/** The scripts of a sed that only print, delete or replace: never its e and w commands, nor a hook or gate word. */
+const SED = /\s*(?:(?:\d+|\$|\/(?:[^/\\\n]|\\.)*\/I?)\s*,?\s*){0,2}!?\s*(?:[dp=q]|s([^\w\s\\])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)\s*(?:[;\n]|$)/y
+function sedText(words, at) {
+  const found = new Set()
+  let given = false
+  for (let i = at + 1; i < words.length; i++) {
+    const [, flag, own] = /^(-[nErsuz]*e|--expression(?==|$))=?([^]*)$/.exec(words[i].value) ?? []
+    if (flag) given = Boolean(found.add(own ? i : ++i))
+    else if (/^(-[nErsuz]*f|--file)/.test(words[i].value)) given = true
+    else if (words[i].value && !words[i].value.startsWith('-') && !given) given = Boolean(found.add(i))
+  }
+  return new Set([...found].filter((i) => {
+    const text = words[i]?.value.replace(/^(-[nErsuz]*e|--expression=)/, '') ?? ''
+    for (SED.lastIndex = 0; SED.lastIndex < text.length;) if (!SED.test(text)) return false
+    return isLiteral(words[i]) && !settingIn(text)
+  }))
 }
 /** A message value is text that isn't run only when it is literal, or only a $(…), which is checked on its own. */
 function literalOnly(words, found) {
@@ -919,8 +938,8 @@ function checkKill(name, args, xargs, ctx, container) {
     })
   }
 }
-const TMUX_KILL = /(?:^|[;{\s])kill-(?:s|$|[^a-z])/ // kill-server, kill-session, shorter, or a kill- word that can't be known
-const TMUX_DEFAULT = /^(?:default)?$|(?:^|\/)tmux-[^/]*\/default$/ // no socket of one's own
+const TMUX_KILL = /(?:^|[;{\s])kill-(?:s(?:e(?:r(?:v(?:er?)?)?|s(?:s(?:i(?:on?)?)?)?)?)?)?(?![\w-])/ // or shorter, or an end that can't be known
+const TMUX_DEFAULT = /^$|(?:^|\/)default$/ // no socket of one's own
 function checkTmux(words, i, ctx) { // TMUX at the top; -S wins over -L, as in tmux
   if ((ctx.budget.work += words.length - i) > MAX_WORK) refuse('unreadable')
   const socket = {}
@@ -1255,7 +1274,7 @@ function brokerStarts(words, found = { views: [], scripts: [] }) {
 }
 
 /** True when the words from `at` begin with the pattern. A word that can't be known where it is compared is a refusal. */
-function startsWithPattern(words, at, pattern) {
+function startsWithPattern(words, at, pattern, fits) {
   for (let n = 0; n < pattern.length; n++) {
     const w = words[at + n]
     if (w === undefined) return false
@@ -1263,7 +1282,7 @@ function startsWithPattern(words, at, pattern) {
     const p = pattern[n]
     // The program may be named by its path: ./node_modules/.bin/playwright.
     const values = n === 0 ? [w.value, w.value.slice(w.value.lastIndexOf('/') + 1)] : [w.value]
-    if (!values.some((v) => (p.endsWith('*') ? v.startsWith(p.slice(0, -1)) : v === p))) return false
+    if (fits ? !fits(p, w.value, n === 0) : !values.some((v) => (p.endsWith('*') ? v.startsWith(p.slice(0, -1)) : v === p))) return false
   }
   return true
 }
@@ -1281,8 +1300,6 @@ function brokerRun(words, at) {
   }
   return { inner: end + 1, held }
 }
-
-const holdsAll = (held, names) => held !== null && Object.entries(names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
 
 /**
  * `before(at)`: the value of the last SAEN_GUARD_OVERRIDE assignment before `at` (false when it can't be known,
@@ -1334,7 +1351,7 @@ function brokerCommand(words, redirects, held, scan, outer = scan.outer) {
   const seen = new Set()
   const match = (list, at, override) => {
     scan.each?.({ words: list, at, override, redirects, cwd: scan.cwd }) // pair-guard.mjs reads every command itself
-    for (const entry of scan.table) if (!seen.has(entry) && startsWithPattern(list, at, entry.words)) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
+    for (const entry of scan.table) if (!seen.has(entry) && [at, ...(entry.script?.(list, at) ?? [])].some((n) => startsWithPattern(list, n, entry.words, entry.fits))) seen.add(entry) && scan.found.push({ entry, held, override, words: list.slice(at), cwd: scan.cwd, xargs: list.slice(0, at).some((w) => programName(w) === 'xargs') })
   }
   const overrideBefore = overridesOf(words)
   for (const at of brokerStarts(words, pm)) {
@@ -1387,17 +1404,8 @@ async function checkBroker(command) {
   const scan = { table, found: [], scripts: [], cwd: process.cwd(), budget: { work: 0 }, brokerEnv: texts.some((t) => BROKER_ENV.test(t)), holds: (text) => PM_WORDS.test(plain(text)) || table.some((e) => plain(text).includes(e.words[0].replace(/\*$/, '').toLowerCase())) }
   brokerList(new Reader(command, 0, scan.budget).list(), null, scan)
   if (viaPm) await brokerScripts(scan, helper)
-  const overrides = []
-  for (const { entry, held, override } of scan.found) {
-    if (holdsAll(held, entry.names) || (await helper.leaseHolds(entry.names))) continue
-    const reason = helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override) // false: none
-    if (reason === null) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
-    overrides.push({ entry, reason })
-  }
-  // Every override is logged before the call passes; one that can't be is a refusal.
-  for (const { entry, reason } of overrides) {
-    if (!(await helper.logOverride(entry.text, reason))) throw new Refusal('broker', `run it through the broker: node .saen/broker.mjs run ${helper.flagsOf(entry.names)} -- <command>`)
-  }
+  const text = await helper.unheld(scan.found) // null: each is held, or its override is logged
+  if (text !== null) throw new Refusal('broker', text)
 }
 
 // ── the epic PR (kit 1.8.0, 106.22) ────────────────────────────────────────
@@ -1427,11 +1435,7 @@ async function checkEpicPr(command) {
   if (!gate.refused) return
   const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
   const helper = await brokerHelper()
-  if (helper === null) throw refusal
-  const reasons = scan.found.map(({ override }) => helper.overrideReason(override === undefined ? process.env.SAEN_GUARD_OVERRIDE : override))
-  if (reasons.some((reason) => reason === null)) throw refusal
-  // Every override is logged before the call passes; one that can't be is a refusal.
-  for (const reason of reasons) if (!(await helper.logOverride(EPIC_PR.join(' '), reason))) throw refusal
+  if (!(await helper?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
 }
 
 // ── the approvals gate (kit 1.8.1, 107.2) ──────────────────────────────────
@@ -1602,9 +1606,7 @@ async function checkGates(command, input) {
   if (found === null) return
   const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
   const helper = await brokerHelper()
-  const reasons = found.overrides.map((o) => helper?.overrideReason(o ?? process.env.SAEN_GUARD_OVERRIDE) ?? null)
-  if (reasons.some((reason) => reason === null)) throw refusal // each is logged before the call passes, or refused
-  for (const reason of reasons) if (!(await helper.logOverride(found.pattern, reason))) throw refusal
+  if (!(await helper?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */

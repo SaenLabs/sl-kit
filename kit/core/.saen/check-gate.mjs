@@ -67,13 +67,8 @@
 // target, its links followed (a link to a file not there yet too), is in it, is refused by the command guard with
 // one fixed line. Records are a guard against mistakes, not a security boundary (check-records.mjs).
 //
-// prHead(words): the head of `gh pr create|new <words>` as gh reads it (review A H2), for the command guard: the last
-// --head or -H (`--head=<b>`, `-H<b>`, `-H=<b>`, in a group of gh's switches `-dH <b>`), a value flag's value skipped;
-// undefined when none, null when it cannot be read (a head, or a word where a flag may be, that is not literal).
-//
-// prBaseName(words): the same for the last --base or -B.
-//
-// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, prHead, prBaseName, recordsWrite, recordsFolder.
+// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, recordsWrite, recordsFolder, and pr-base.mjs's
+// prHead and prBaseName.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
@@ -82,7 +77,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
-import { storyId } from './chain-links.mjs'
+import { newestRun, storyId } from './chain-links.mjs'
 import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
@@ -91,6 +86,7 @@ import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
 
+export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
 const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> ' +
   '[--head <branch>] [--base <branch>]'
@@ -314,22 +310,26 @@ function failBeforeLines({ git, top, epic, head, settings, base, rules }, system
   })
 }
 /** The lines of part (2), the full run: only the broker-written `full-run` records count (review A M2); with none
- * covering H, the chain of re-runs (check-chain.mjs) when the default refs set the three re-run commands. */
-function fullRunLines(git, top, epic, head, allow, system, rules = null) {
+ * covering H, or (1.8.5 rules) a red one, the chain of re-runs (check-chain.mjs) when the default refs set the three
+ * re-run commands. told: chainLines. */
+function fullRunLines(git, top, epic, head, allow, system, rules = null, told = {}) {
   const got = recordsOf({ epic }, top, system) // one read: the full runs and the cut re-runs, in the store's order
   if (got.line) return [got.line]
   const records = got.records.map((r, n) => ({ ...r, n }))
   const runs = records.filter((r) => r.kind === 'full-run').filter((r) => (rules === null
     ? covers(r, head, allow, top, system) : rules.t.covers(r.commit, head)))
   const noRun = `checks: no full run covering ${short(head)} (node .saen/full-check.mjs start)`
-  if (runs.length === 0) {
-    const commands = defaultCommands(git)
-    if (commands.off || commands.line) return [commands.line ?? noRun]
-    return chainLines({ git, top, epic, head, records, allow, hashes: commands.hashes, noRun, rules }, system)
-  }
+  const commands = defaultCommands(git)
+  const chain = () => chainLines({ git, top, epic, head, records, allow, hashes: commands.hashes, noRun, rules, told },
+    system)
+  if (runs.length === 0) return commands.hashes ? chain() : [commands.line ?? noRun]
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
+  if (rules && run.what === 'fail' && commands.hashes) { // a re-run of its whole list on its own code clears it
+    const all = records.filter((r) => r.kind === 'full-run' && rules.t.isAncestor(r.commit, head))
+    if (newestRun(all, rules.t).n === run.n && chain().length === 0) return []
+  }
   if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${rules && run.what === 'fail' ? `: ${FIX_NEXT}` : ''}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
   return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
@@ -368,8 +368,11 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   asking(() => failBeforeLines({ git, top, epic, head: at, settings, base, rules }, system))
   if (rules.line) lines.push(rules.line)
   else if (rules.now) {
-    asking(() => fullRunLines(git, top, epic, at, allow, system, { ...rules, base: from.how === 'given' && base }))
-    lines.push(...newTipLines({ git, top, epic, tip: at, base, rules }, system))
+    const [own, told] = [{ ...rules, base: from.how === 'given' && base }, {}]
+    const before = lines.length
+    asking(() => fullRunLines(git, top, epic, at, allow, system, own, told))
+    const ran = lines.length > before ? told.ran ?? null : null // the chain named what is open after the full run
+    lines.push(...newTipLines({ git, top, epic, tip: at, base, rules, ran }, system))
   } else {
     const light = recordsOf({ kind: 'light-check', epic }, top, system)
     const linked = light.line ? light : lightLinks({ git, top, epic, allow }, system)
@@ -379,34 +382,6 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   }
   if (lines.length > 0 && note) lines.unshift(note)
   return { ok: lines.length === 0, lines: [...new Set(advised(lines, rules))], ...(note ? { note } : {}) }
-}
-
-// ── the PR's head (the command guard) ────────────────────────────────────────
-const VALUE_FLAG = /^(?:-[dfwe]*[aBbFHlmprRtT]|--(?:assignee|base|body|body-file|head|label|milestone|project|recover|reviewer|repo|template|title))$/
-/** The head of `gh pr create <words>`, words [{ value, literal }]: a text, undefined, or null (see the top). */
-export const prHead = (words) => lastFlag(words, 'head', 'H')
-/** Its base, read in the same way. */
-export const prBaseName = (words) => lastFlag(words, 'base', 'B')
-function lastFlag(words, name, letter) {
-  const [long, some] = [new RegExp(`^--${name}(?:=(.*))?$`, 's'), new RegExp(`^-[dfwe]*${letter}(?:=?(.+))?$`, 's')]
-  let found
-  for (let i = 0; i < words.length; i++) {
-    const { value, literal } = words[i]
-    if (!literal) {
-      if (/^--[a-z][a-z-]*=/.test(value) && !value.startsWith(`--${name}=`)) continue // a literal flag name with a value that is not
-      return null
-    }
-    if (value === '--') break
-    const m = long.exec(value) ?? some.exec(value)
-    if (m === null) {
-      if (VALUE_FLAG.test(value)) i++
-      continue
-    }
-    const next = m[1] === undefined && !value.endsWith('=') ? words[++i] : { value: m[1] ?? '', literal: true }
-    if (next === undefined || !next.literal || next.value === '') return null
-    found = next.value
-  }
-  return found
 }
 
 // ── the records folder guard ─────────────────────────────────────────────────

@@ -179,9 +179,6 @@ export function parseAnswer(bytes) {
   if (all === 'FULL') return { scope: 'full', names: [] }
   const isShared = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'SHARED'
   const names = [...new Set(all.filter((line) => !isShared(line)))].sort()
-  if (names.some((name) => name.trim().startsWith('-'))) {
-    throw new Error('commands.checksForChange printed a check name that starts with a dash; no check was run')
-  }
   return { scope: all.some(isShared) ? 'shared' : 'names', names }
 }
 
@@ -240,16 +237,33 @@ function statusOf(file) {
   return { pid: number(pid), startS: number(startS), exit: number(exit), endS: number(endS) }
 }
 
-/** True when the log holds a line that is not the broker's own. */
-function printed(file) {
+const WAITS = /^broker: .+ waits \d+ min: / // broker-status.mjs waitLine
+/** The lines at the start of a log. */
+function linesIn(file) {
   const fd = openSync(file, 'r')
   try {
     const bytes = Buffer.alloc(READ_LOG)
-    const text = bytes.toString('utf8', 0, readSync(fd, bytes, 0, READ_LOG, 0))
-    return text.split('\n').some((line) => line.trim() !== '' && !/^(?:broker: |Running (?:as unit|scope))/.test(line))
+    return bytes.toString('utf8', 0, readSync(fd, bytes, 0, READ_LOG, 0)).split('\n')
   } finally {
     closeSync(fd)
   }
+}
+/** True when the log holds a line that is not the broker's own. */
+const printed = (file) => linesIn(file).some((line) => line.trim() !== '' &&
+  !/^(?:broker: |Running (?:as unit|scope))/.test(line))
+
+/** Until the part's command starts, says each wait line the broker writes to its log (who holds it, how long). Returns
+ * the function that ends it. */
+function tellWaits(ctx, part, status) {
+  let told = 0
+  const look = () => {
+    const waits = attempt(() => linesIn(ctx.logs[part].path), []).filter((line) => WAITS.test(line))
+    for (const line of waits.slice(told)) ctx.say(`${part}: ${line.slice('broker: '.length)}`)
+    told = waits.length
+    if (statusOf(status).startS !== undefined) clearInterval(timer)
+  }
+  const timer = setInterval(look, 500)
+  return () => clearInterval(timer)
 }
 
 /** Runs `first` (then `second`) in a lease of its own: { exit, signal, ranS, note }. */
@@ -273,7 +287,9 @@ function inLease(ctx, part, [first, second = ''], extra) {
       system.kill(pid !== undefined && pid > 1 && exit === undefined ? -pid : child.pid, name)
     })
     ctx.running.add(stop)
+    const told = tellWaits(ctx, part, status)
     const ended = (code, signal) => {
+      told()
       ctx.running.delete(stop)
       const ran = statusOf(status)
       const until = ran.endS ?? Math.floor(Date.now() / 1000)

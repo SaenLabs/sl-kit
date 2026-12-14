@@ -38,11 +38,22 @@
 //                                tree's, so an uncommitted edit adds entries but never takes one away. HEAD's commit
 //                                id is read from git's files (.git, a folder or a linked worktree's file; HEAD; the
 //                                ref's file or packed-refs), with no process; HEAD's table is kept in
-//                                <stateDir>/guard-cache/<commit>.json (0600, `{ "commands": [...] }`; settings in
-//                                error count as no table and are not kept), so git runs once per new commit. When the commit id or its
+//                                <stateDir>/guard-cache/<commit>.only.json (0600, `{ "commands": [...], "only": [...]
+//                                }`; a <commit>.json is an older kit's, without `only`; settings in error count as no
+//                                table and are not kept), so git runs once per new commit. When the commit id or its
 //                                table cannot be read, the working tree's table alone is used, and nothing is said.
 //                                The working tree's table counts only when every entry is well shaped (opt-in.mjs's
 //                                broker.commands rule); otherwise it is none
+//                                The patterns of fullCheck.only are in it too, from the same two places, each as
+//                                { text, words, names: {}, only: true, fits, script } (`npm run x` also as `npm x`):
+//                                fits(pattern word, word, first) is broker-full-only.mjs's; script(words, at) lists
+//                                where the file an interpreter runs is (`node scripts/x.mjs`)
+//   unheld(found, system)        a promise: null when each run found ({ entry, held, override }) may start, else the
+//                                text to refuse it with. A broker.commands entry needs its names held, by the broker
+//                                run around it (held) or leaseHolds; a fullCheck.only one needs a full check that is
+//                                going around this process. Without that: a reason, logged before the call passes
+//   allLogged(pattern, overrides, system)  a promise: true when each override (undefined: the environment's) is a good
+//                                reason and all are logged
 //   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) passes as above: a live lease (or a
 //                                waiting run with its start record) of this user and repo, holding every name
 //   overrideReason(value)        the reason when value is 3 to 200 printable characters, else null
@@ -70,6 +81,9 @@ const CACHE = 'guard-cache'
 const COMMIT = /^([0-9a-f]{40}|[0-9a-f]{64})$/
 const REF = /^refs\/(?!.*\.\.)[A-Za-z0-9._/-]+$/
 const ENTRY_KEYS = ['pattern', 'needs', 'quiet', 'changes']
+const INTERPRETER = /^(?:.*\/)?(?:node|nodejs|deno|bun|tsx|ts-node|python3?|sh|bash|zsh|dash|ksh)$/
+const NO_SCRIPT = /^(?:--check|-c|-n|-e|-p|--eval|--print|-m|-)$/ // it reads the file, or there is none
+const FLAG_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|-W|-X|-o)$/
 const PATTERN = /^[A-Za-z0-9@%+=:,./_-]{1,64}\*?( [A-Za-z0-9@%+=:,./_-]{1,64}\*?){0,7}$/
 /** Printable: no control, format or unassigned character, and no line or paragraph separator. */
 const REASON = /^[^\p{C}\p{Zl}\p{Zp}]{3,200}$/u
@@ -108,12 +122,14 @@ export const SYSTEM = Object.freeze({
   /** The cached table of a commit (its text), or null. */
   readCache: async (commit) => {
     const ledger = await kit('./run-ledger.mjs')
-    return ledger.openState().read(`${CACHE}/${commit}.json`)?.toString() ?? null
+    return ledger.openState().read(`${CACHE}/${commit}.only.json`)?.toString() ?? null
   },
   writeCache: async (commit, text) => {
     const ledger = await kit('./run-ledger.mjs')
-    ledger.saveOnce(ledger.openState(), `${CACHE}/${commit}.json`, text)
+    ledger.saveOnce(ledger.openState(), `${CACHE}/${commit}.only.json`, text)
   },
+  /** Whether this process runs in a full check that is going. */
+  inFull: async (lease) => (await kit('./broker-full-only.mjs')).inFullCheck(lease, (await kit('./broker.mjs')).SYSTEM),
   grantOf: async (id) => (await kit('./broker.mjs')).grantOf(id),
   pid: process.pid,
   /** A lease file (`<id>.json`, or `<id>.wait` with wait) of this user's state folder, parsed, or null. */
@@ -199,31 +215,60 @@ function entriesOf(commands) {
 }
 const entryOf = (entry) => ({ text: entry.pattern, words: entry.pattern.split(' '), names: namesOf(entry) })
 
+/** A fullCheck.only value when every pattern is well shaped, else []. */
+const patternsOf = (only) => (Array.isArray(only) && only.length <= 64 &&
+  only.every((one) => typeof one === 'string' && PATTERN.test(one)) ? only : [])
+/** Where the file an interpreter runs is, as a list: [] for a check of its syntax, or a word that is not literal. */
+function scriptAt(words, at) {
+  if (!INTERPRETER.test(words[at]?.value ?? '')) return []
+  let n = at + 1
+  for (let flag; (flag = words[n]?.value ?? '').startsWith('-'); n += 1) {
+    if (NO_SCRIPT.test(flag)) return []
+    if (FLAG_VALUE.test(flag)) n += 1
+  }
+  return /^[A-Za-z0-9@%+=:,./_-]+$/.test(words[n]?.value ?? '') ? [n] : []
+}
+async function onlyEntries(patterns) {
+  if (patterns.length === 0) return []
+  const { fitsWord } = await kit('./broker-full-only.mjs')
+  return [...new Set(patterns)].flatMap((text) => {
+    const words = text.split(' ')
+    const short = /^(?:npm|pnpm|yarn|bun)$/.test(words[0]) && words[1] === 'run' && words.length > 2
+      ? [[words[0], ...words.slice(2)]] : []
+    return [words, ...short].map((one) => ({ text, words: one, names: {}, only: true, fits: fitsWord, script: scriptAt }))
+  })
+}
+
 /** HEAD's table: from the cache, else read once and cached; null when it cannot be read. */
 async function headTable(commit, top, system) {
   const cached = await system.readCache(commit).catch(() => null)
-  const kept = cached === null ? undefined : attempt(() => JSON.parse(cached)?.commands)
-  if (Array.isArray(kept)) return entriesOf(kept)
+  const kept = cached === null ? null : attempt(() => JSON.parse(cached))
+  if (Array.isArray(kept?.commands) && Array.isArray(kept.only)) {
+    return { commands: entriesOf(kept.commands), only: patternsOf(kept.only) }
+  }
   const read = await system.commitSettings(commit, top).catch(() => null)
   if (read === null || typeof read.ok !== 'boolean') return null
-  if (!read.ok) return [] // in error: not cached, so a fixed git or file is read again
+  if (!read.ok) return { commands: [], only: [] } // in error: not cached, so a fixed git or file is read again
   const commands = entriesOf(read.settings?.broker?.commands)
-  await system.writeCache(commit, JSON.stringify({ commands })).catch(() => {})
-  return commands
+  const only = patternsOf(read.settings?.fullCheck?.only)
+  await system.writeCache(commit, JSON.stringify({ commands, only })).catch(() => {})
+  return { commands, only }
 }
 
-/** The broker.commands table, or null. See the top of this file. */
+/** The table of broker.commands and fullCheck.only, or null. See the top of this file. */
 export async function brokerTable(holds, system = SYSTEM) {
   const top = attempt(() => system.top(system.cwd()))
   if (top === null) return null
-  const near = entriesOf(attempt(() => JSON.parse(system.settingsText(top))?.broker?.commands))
+  const here = attempt(() => JSON.parse(system.settingsText(top)))
+  const near = entriesOf(here?.broker?.commands)
   const commit = attempt(() => system.headCommit(top))
   const head = commit === null ? null : await headTable(commit, top, system)
   const seen = new Set()
-  const table = [...(head ?? []), ...near].map(entryOf).filter((entry) => {
+  const table = [...(head?.commands ?? []), ...near].map(entryOf).filter((entry) => {
     const key = JSON.stringify([entry.text, entry.names])
     return !seen.has(key) && seen.add(key)
   })
+  table.push(...(await onlyEntries([...(head?.only ?? []), ...patternsOf(here?.fullCheck?.only)])))
   return table.some((entry) => holds(entry.words[0].replace(/\*$/, '').toLowerCase())) ? table : null
 }
 
@@ -302,6 +347,33 @@ export async function logOverride(pattern, reason, system = SYSTEM) {
   } catch {
     return false
   }
+}
+
+/** Whether every override is a good reason and logged. See the top of this file. */
+export async function allLogged(pattern, overrides, system = SYSTEM) {
+  const reasons = overrides.map((one) => overrideReason(one === undefined ? system.env().SAEN_GUARD_OVERRIDE : one))
+  if (reasons.some((reason) => reason === null)) return false
+  for (const reason of reasons) if (!(await logOverride(pattern, reason, system))) return false
+  return true
+}
+/** The text to refuse the runs found with, or null. See the top of this file. */
+export async function unheld(found, system = SYSTEM) {
+  const open = new Map()
+  for (const { entry, held, override } of found) {
+    const byRun = !entry.only && held !== null &&
+      Object.entries(entry.names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
+    if (byRun) continue
+    if (entry.only ? await system.inFull(system.env().SAEN_LEASE ?? null).catch(() => false)
+      : await leaseHolds(entry.names, system)) continue
+    const text = entry.only ? (await kit('./broker-full-only.mjs')).onlyLine(entry.text)
+      : `run it through the broker: node .saen/broker.mjs run ${flagsOf(entry.names)} -- <command>`
+    const reason = overrideReason(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) // false: none
+    if (reason === null) return text
+    open.set(JSON.stringify([text, entry.text, reason]), { text, pattern: entry.text, reason })
+  }
+  // Every override is logged before the call passes; one that can't be is a refusal.
+  for (const { text, pattern, reason } of open.values()) if (!(await logOverride(pattern, reason, system))) return text
+  return null
 }
 
 // ── the command ──────────────────────────────────────────────────────────────

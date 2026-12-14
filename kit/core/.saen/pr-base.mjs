@@ -25,8 +25,15 @@
 //                                     of the head), or null when the head has no merge base with a default ref.
 //                                     how: 'given' (the asked base counts) or 'default'. why: null, or one line on why
 //                                     the asked base was not taken; the caller prints it first. It never throws.
+//   prHead(words), prBaseName(words) for the command guard, through check-gate.mjs: THE WORDS OF gh, below
 //   commitOf(git, name)               the full id of the commit git finds for `name`, or null
 //   defaultCommit(git)                the default ref's commit, or null. git: (...args) -> { status, stdout }
+//
+// THE WORDS OF gh. prHead(words): the head of `gh pr create|new <words>` as gh reads it (review A H2): the last --head
+// or -H (`--head=<b>`, `-H<b>`, `-H=<b>`, in a group of gh's switches `-dH <b>`), a value flag's value skipped;
+// undefined when none, null when it cannot be read (a head, or a word where a flag may be, that is not literal).
+//
+// prBaseName(words): the same for the last --base or -B.
 import { SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { isCommitName } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
@@ -137,4 +144,32 @@ export function prBase({ top, head, asked, epic }, system = SYSTEM) {
   const merged = at === null || main === null ? null : git('merge-base', at, main.id)
   const id = merged?.stdout.trim() ?? ''
   return { commit: merged?.status === 0 && COMMIT.test(id) ? id : null, how: 'default', why }
+}
+
+// ── the PR's head (the command guard) ────────────────────────────────────────
+const VALUE_FLAG = /^(?:-[dfwe]*[aBbFHlmprRtT]|--(?:assignee|base|body|body-file|head|label|milestone|project|recover|reviewer|repo|template|title))$/
+/** The head of `gh pr create <words>`, words [{ value, literal }]: a text, undefined, or null (see the top). */
+export const prHead = (words) => lastFlag(words, 'head', 'H')
+/** Its base, read in the same way. */
+export const prBaseName = (words) => lastFlag(words, 'base', 'B')
+function lastFlag(words, name, letter) {
+  const [long, some] = [new RegExp(`^--${name}(?:=(.*))?$`, 's'), new RegExp(`^-[dfwe]*${letter}(?:=?(.+))?$`, 's')]
+  let found
+  for (let i = 0; i < words.length; i++) {
+    const { value, literal } = words[i]
+    if (!literal) {
+      if (/^--[a-z][a-z-]*=/.test(value) && !value.startsWith(`--${name}=`)) continue // a literal flag name with a value that is not
+      return null
+    }
+    if (value === '--') break
+    const m = long.exec(value) ?? some.exec(value)
+    if (m === null) {
+      if (VALUE_FLAG.test(value)) i++
+      continue
+    }
+    const next = m[1] === undefined && !value.endsWith('=') ? words[++i] : { value: m[1] ?? '', literal: true }
+    if (next === undefined || !next.literal || next.value === '') return null
+    found = next.value
+  }
+  return found
 }
