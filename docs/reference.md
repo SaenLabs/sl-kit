@@ -799,12 +799,12 @@ a loaded or cut run. `docs/workflow/finish-and-release.md`, "Final gate", has th
 ### Usage and the token hook
 
 `node .saen/usage.mjs <epic folder> [--json]` reads the epic's `_evidence/agent-runs.jsonl` and the record store and
-prints three tables: "By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release, other, lead and total,
-with the agents, minutes, first start, last end, output tokens, new input (input plus cache write), cache read and
-models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has no token split: its tokens go to a note
-under the first table. With no token log it prints `usage: no token log for <folder> (turn the hook on: node
-.saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5 MiB. The
-release report carries the same tables under `## Usage by stage`.
+prints three tables: "By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release,
+other, lead and total, with the agents, minutes, first start, last end, output tokens, new input (input plus cache
+write), cache read and models), "By story" and "Check runs". Times are UTC. A line from kit 1.7.0 has no token split:
+its tokens go to a note under the first table. With no token log it prints `usage: no token log for <folder> (turn the
+hook on: node .saen/watchman.mjs hooks --print)` and exits 1; it exits 2 for a bad folder name, a link or a log over 5
+MiB. The release report carries the same tables under `## Usage by stage`.
 
 Before the PR, `node .saen/agent-runs.mjs so-far --epic <folder> [--session <id>]` writes the main session's usage so
 far; the line written at its end adds only what came after, so a cleared or resumed session is never counted twice.

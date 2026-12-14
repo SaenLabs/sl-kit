@@ -145,7 +145,7 @@ const PINS = [
   ['R8', F.REFERENCE, 'records', '`node .saen/check-gate.mjs batch|pr --epic <folder>` prints the same lines and exits 0 or 1, in a repo without the `guard` layer too; 2 for a bad folder name and 3 for settings in error.'],
   ['R9', F.REFERENCE, 'records', '`command-guard: the check records are written by the broker only`. Reading passes.'],
   ['R10', F.REFERENCE, 'records', 'A run that exits 0 with cut lines has result `cut`, never `passed`;'],
-  ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, build, batch check, final, review, fix, release, other, lead and total,'],
+  ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release, other, lead and total,'],
   ['R12', F.REFERENCE, 'usage', 'With no token log it prints `usage: no token log for <folder> (turn the hook on: node .saen/watchman.mjs hooks --print)` and exits 1;'],
   ['R13', F.REFERENCE, 'usage', 'The log is written by the token hook: two entries in the repo\'s committed `.claude/settings.json`'],
   ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` or `release`; any other word is no stage.'],
