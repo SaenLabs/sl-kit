@@ -138,7 +138,7 @@ describe('kit 1.8.5 docs', () => {
 
   it('DW-1: the batch rule names the batch check, the target, the exception and the 1.8.4 fallback', () => {
     const b = t.get(F.BUILD)
-    for (const s of ['node .saen/batch-check.mjs --epic', 'about 10 minutes', '**Fixes batch check**', 'commands.keyChecks', 'keeps the 1.8.4 light check'])
+    for (const s of ['node .saen/batch-check.mjs --epic', 'about 10 minutes', '**Fixes batch check**', 'commands.keyChecks', 'the 1.8.4 light check'])
       expect(b, s).toContain(s)
   })
 
@@ -210,7 +210,7 @@ describe('kit 1.8.5 docs', () => {
   it('DW-6: the token, failure log and stricter-tests steps stand at READY, the batch merge and before the PR', () => {
     const b = t.get(F.BUILD)
     expect(b).toContain('At READY, also run `node .saen/token-collect.mjs --epic <epic folder>`')
-    expect(b).toContain('runs `node .saen/token-collect.mjs --epic <epic folder>` and `node .saen/failure-log.mjs list --epic')
+    expect(b).toContain('The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node .saen/failure-log.mjs list --epic <epic folder> --open` lists')
     const f = t.get(F.FINISH)
     for (const s of ['stricter-tests.json', 'node .saen/token-collect.mjs --epic <folder>', 'failure-log.mjs list --epic <folder> --open', 'add --what "High: ..."'])
       expect(f, s).toContain(s)

@@ -318,7 +318,8 @@ to `main` treats each epic's final gate as its release.
 - **The release browser run is quiet.** It starts as `node .saen/broker.mjs run --class release --what <label> --quiet
   docker -- <command>`, so a run marked `--changes docker` and the kit's own container steps wait until it ends, and
   the Docker events of the run are recorded.
-- A release with a migration proves a fresh backup first.
+
+A release with a migration proves a fresh backup first.
 
 ### The release report
 
