@@ -1808,7 +1808,6 @@ function show(settings, listed = false) {
     `nightly.turn: ${text(nightly.turn)}`,
     `nightly.branch: ${text(nightly.branch)}`,
     `story.companions: ${list(story.companions)}`,
-    ...lines185(settings),
     `workers.max: ${workers.max}`,
     `workers.maxLoad: ${workers.maxLoad}`,
     `broker.reserveCpu: ${broker.reserveCpu}`,
@@ -1839,6 +1838,7 @@ function show(settings, listed = false) {
     `watchman.sessionIdleMinutes: ${watchman.sessionIdleMinutes}`,
     `drift.allow: ${settings.drift.allow.length} entries`,
     sessionsLine(settings.sessions),
+    ...lines185(settings),
     approvalsLine(settings.approvals, listed),
   ]
 }

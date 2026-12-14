@@ -302,6 +302,8 @@ const BESIDE_HIDDEN = HIDDEN_RANGES.flatMap(([first, last]) => [first - 1, last 
 const rangeName = (first, last) => `U+${first.toString(16)} to U+${last.toString(16)}`
 
 const ALL_ON = Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, true]))
+/** The commands of 1.8.5 (story 111.1). */
+const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks']
 /** An exception to the quality floor with every field, good (story 101.1). */
 const EXCEPTION = { reason: 'the linter is added in epic 102', approvedBy: 'the owner', date: '2026-12-04', reviewBy: '2027-01-04' }
 const EVERYTHING = {
@@ -463,6 +465,17 @@ describe('off by default (DW-1)', () => {
         'watchman.sessionIdleMinutes: 45',
         'drift.allow: 1 entries',
         'sessions.mode: pair (not enforced: no guard layer)',
+        // story 111.1
+        'commands.unitAll: npm test',
+        'commands.unitShared: npm run test:shared',
+        'commands.keyChecks: npm run e2e:key',
+        'batchCheck.targetMinutes: 15',
+        'batchCheck.mapMaxCommits: 30',
+        'fullCheck.minShards: 8',
+        'fullCheck.cpuPerShard: 3',
+        'fullCheck.only: ["npm run e2e*"]',
+        'broker.stackHoldMinutes: 45',
+        'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
       ].join('\n'),
@@ -482,7 +495,8 @@ describe('off by default (DW-1)', () => {
 
   it('a missing memoryMaxGb is null ("not set") beside a timeout that is set', () => {
     const dir = repo(withKeys({ fullCheck: { timeoutMinutes: 5 } }))
-    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null, timeScale: 'load', maxScale: 3 })
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null, timeScale: 'load', maxScale: 3,
+      minShards: 6, cpuPerShard: 2, only: [] }) // the last three: story 111.1
   })
 })
 
@@ -2509,8 +2523,9 @@ describe('story 101.1, DW-2: every new key set to a good value', () => {
       // and the reader returns what was written
       const { settings } = api(dir, 'm.readWorkTreeSettings()')
       const [[group, value]] = Object.entries(keys)
-      // and the two hooks of story 104.5, and the four of story 106.5
-      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown', 'stackUp', 'stackDown', 'stackReset', 'stackDoctor']
+      // and the two hooks of story 104.5, the four of story 106.5 and the three commands of story 111.1
+      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown', 'stackUp', 'stackDown', 'stackReset', 'stackDoctor',
+        ...COMMANDS_185]
       const floor = (commands) => Object.fromEntries(read.map((key) => [key, commands[key] ?? null]))
       if (group === 'commands') expect(settings.commands).toEqual(floor(value))
       else if (Array.isArray(value)) expect(settings[group]).toEqual(value)
@@ -3007,10 +3022,10 @@ const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWe
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
-  ...Object.fromEntries(Object.entries(settings).filter(([key]) => !NEW_TOP.includes(key))),
-  broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => !NEW_BROKER.includes(key))),
-  commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => !STACK_HOOKS.includes(key))),
-  fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale'].includes(key))), // 1.8.2
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced'].includes(key))),
+  broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => ![...NEW_BROKER, 'stackHoldMinutes'].includes(key))),
+  commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => ![...STACK_HOOKS, ...COMMANDS_185].includes(key))),
+  fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'].includes(key))), // 1.8.2, 1.8.5
 })
 /** The 1.7.0 part of EVERYTHING: every key of 1.7.0 set, none of 1.8.0. */
 const EVERYTHING_17 = without18(EVERYTHING)
@@ -3244,7 +3259,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
     const reading = api(dir, 'm.readWorkTreeSettings()')
     expect(reading).toMatchObject({ ok: true, errors: [] })
     expect(without18(reading.settings)).toEqual(EVERYTHING_17)
-    expect(reading.settings.broker).toEqual({ ...EVERYTHING_17.broker, ...KIT18_DEFAULTS.broker })
+    expect(reading.settings.broker).toEqual({ ...EVERYTHING_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 })
     const shown = optIn(dir, ['show'])
     expect(shown.status, shown.stderr).toBe(0)
     const lines = shown.stdout.trimEnd().split('\n')
@@ -3496,7 +3511,8 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(63) // the last, approvals, by story 107.1; 5 before it by 108.1
+      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 are printed only when they are set
+      expect(lines).toHaveLength(keys === EVERYTHING ? 73 : 63)
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
@@ -4050,7 +4066,7 @@ describe('story 111.1, DW-9: the keys of kit 1.8.5', () => {
     const dir = repo(withKeys({ settingsSilenced }))
     expect(api(dir, 'm.readWorkTreeSettings()')).toMatchObject({ ok: true, errors: [], settings: { settingsSilenced } })
     expect(optIn(dir, ['show']).stdout).toContain('\nsettingsSilenced.commands.failureList: 1234567890\n')
-    expectError(repo(withKeys({ settingSilenced: {} })), [], 'settingSilenced: unknown key')
+    expectError(repo(withKeys({ 'settings-silenced': {} })), [], 'settings-silenced: unknown key')
   })
 
   it('a near miss of a name and a command given twice are errors; a top-level only is another script\'s', () => {
