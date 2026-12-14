@@ -185,8 +185,8 @@ describe('DW-4: a main session is split at the Ready answer', () => {
     session(w, 'f', SESSION, [user(0, 'idea', at(w)), reply(1, 'a', use(1, 1), at(w)), reply(4, 'b', use(2, 2), at(w)), answer, reply(6, 'c', use(4, 4), at(w)), reply(8, 'd', use(8, 8), at(w))])
     collect(w)
     const [plan, lead] = byId(w, SESSION)
-    expect(plan).toMatchObject({ stage: 'plan', inTokens: 3, outTokens: 3, end: stamp(5) })
-    expect(lead).toMatchObject({ stage: 'lead', inTokens: 12, outTokens: 12, after: plan.end, start: stamp(5), end: stamp(8) })
+    expect(plan).toMatchObject({ stage: 'plan', inTokens: 3, outTokens: 3, end: stamp(4) })
+    expect(lead).toMatchObject({ stage: 'lead', inTokens: 12, outTokens: 12, after: plan.end, start: stamp(6), end: stamp(8) })
   })
 
   it('with no answer all of it is plan; a refusal is not an answer', () => {
@@ -233,7 +233,7 @@ describe('DW-6: unreadable logs are named and counted', () => {
     expect(collect(w)).toBe(0)
     expect(w.system.said).toMatch(/cannot read dd1: cannot be read/)
     expect(w.system.said).toMatch(/cannot read 22222222-2222-4222-8222-222222222222/)
-    expect(w.system.said.trim().split('\n').at(-1)).toMatch(/2 unreadable$/)
+    expect(w.system.said.trim().split('\n').at(-1)).toMatch(/2 unreadable, /)
   })
 
   it('refuses a log file that is a link, writes nothing and exits 1', () => {
@@ -260,5 +260,78 @@ describe('DW-7: no text of a log is written or printed', () => {
     expect(readFileSync(w.log, 'utf8')).not.toContain(PLANT)
     expect(w.system.said).not.toContain(PLANT)
     expect(w.system.said).not.toContain('Stage:')
+  })
+})
+
+describe('R2: a main session counts for one epic only', () => {
+  const at = (w) => ({ cwd: w.wt, gitBranch: 'main' })
+  const typed = (n, text, w) => ({ ...user(n, text, at(w)), origin: { kind: 'human' } })
+  const ask = (n, w, answer) => ({
+    ...user(n, 'x', at(w)),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] },
+    toolUseResult: { answers: { 'Ready to implement?': answer } },
+  })
+  const withTool = (n, id, input, w) => {
+    const line = reply(n, id, use(1, 1), at(w))
+    line.message.content = [{ type: 'tool_use', id: `t${n}`, name: 'Agent', input }]
+    return line
+  }
+  const both = (w) => {
+    mkdirSync(join(w.root, 'docs', 'epics', '8-other', '_evidence'), { recursive: true })
+    const run = (folder) => {
+      const file = join(w.base, `out-${folder}.jsonl`)
+      main(['--epic', folder, '--out', file], w.system)
+      return readFileSync(file, 'utf8').trim().split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l))
+    }
+    return [run('7-demo'), run('8-other')]
+  }
+  const sum = (found) => found.reduce((n, l) => n + l.inTokens + l.outTokens, 0)
+
+  it('one session on two epics: the two collections equal the log', () => {
+    const w = world()
+    mkdirSync(join(w.root, 'docs', 'epics', '8-other', '_evidence'), { recursive: true })
+    session(w, 'f', SESSION, [
+      typed(0, 'work on docs/epics/7-demo', w), reply(1, 'a', use(1, 1), at(w)), reply(2, 'b', use(2, 2), at(w)),
+      typed(3, 'now epic-8 please', w), reply(4, 'c', use(4, 4), at(w)), reply(5, 'd', use(8, 8), at(w)),
+    ])
+    const [one, two] = both(w)
+    expect(sum(one)).toBe(6)
+    expect(sum(two)).toBe(24)
+    expect(sum(one) + sum(two)).toBe(30)
+  })
+
+  it('a Ready answer for the other epic does not end this plan', () => {
+    const w = world()
+    mkdirSync(join(w.root, 'docs', 'epics', '8-other', '_evidence'), { recursive: true })
+    session(w, 'f', SESSION, [
+      typed(0, 'docs/epics/8-other', w), reply(1, 'a', use(1, 1), at(w)), ask(2, w, 'Yes'),
+      typed(3, 'docs/epics/7-demo', w), reply(4, 'b', use(2, 2), at(w)), reply(5, 'c', use(4, 4), at(w)),
+    ])
+    const [one, two] = both(w)
+    expect(one.map((l) => l.stage)).toEqual(['plan'])
+    expect(sum(one)).toBe(12)
+    expect(two.map((l) => l.stage)).toEqual(['plan'])
+  })
+
+  it('an idle night adds no minutes', () => {
+    const w = world()
+    session(w, 'f', SESSION, [
+      typed(0, 'docs/epics/7-demo', w), reply(1, 'a', use(1, 1), at(w)), reply(5, 'b', use(1, 1), at(w)), reply(700, 'c', use(1, 1), at(w)), reply(703, 'd', use(1, 1), at(w)),
+    ])
+    const [one] = both(w)
+    expect(one[0].minutes).toBe(7) // 1 to 5 and 700 to 703: 4 + 3; the night between is not work
+  })
+
+  it('a tool result naming another epic changes nothing; a tool input does', () => {
+    const w = world()
+    mkdirSync(join(w.root, 'docs', 'epics', '8-other', '_evidence'), { recursive: true })
+    const result = { ...user(2, 'x', at(w)), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'see docs/epics/8-other and epic-8' }] } }
+    session(w, 'f', SESSION, [
+      typed(0, 'docs/epics/7-demo', w), reply(1, 'a', use(1, 1), at(w)), result, reply(3, 'b', use(2, 2), at(w)),
+      withTool(4, 'c', { prompt: 'Build STORY-8.2' }, w), reply(5, 'd', use(4, 4), at(w)),
+    ])
+    const [one, two] = both(w)
+    expect(sum(one)).toBe(2 + 4 + 2) // a, b and c (the message that holds the tool input is still on epic 7)
+    expect(sum(two)).toBe(8)
   })
 })

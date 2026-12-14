@@ -51,6 +51,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
+import { activeMinutes, branchEpic, markOf, partsFor } from './token-sessions.mjs'
 import { commonDir, EPIC_FOLDER } from './usage-lines.mjs'
 
 const MIB = 1024 * 1024
@@ -73,7 +74,6 @@ const STORY_IN_BRIEF = /(?<![A-Za-z])story[-/ ]?(\d+\.\d+)/gi
 const STORY_LINE = /^[ \t]*Story:[ \t]*(?:story[-/ ]?)?(\d+\.\d+)/im
 const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
-const EPIC_REF = /(?:^|[\\/-])epic[-/](\d+)(?!\d)/
 const READY = /ready to implement/
 const REFUSAL = /^(?:no|not|nope|don't|dont|do not|wait|stop|change|hold)(?![\p{L}\p{N}])/u
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -169,18 +169,22 @@ function take(facts, value) {
     if (facts.first === null) facts.first = time
     facts.last = time
   }
-  if (typeof value.gitBranch === 'string' && value.gitBranch !== '') facts.branch = value.gitBranch
+  if (typeof value.gitBranch === 'string' && value.gitBranch !== '') {
+    facts.branch = value.gitBranch
+    if (!facts.marked) facts.epic = branchEpic(value.gitBranch)
+  }
   if (typeof value.cwd === 'string' && value.cwd !== '') facts.cwd = value.cwd
   const message = isObject(value.message) ? value.message : null
   if (value.type === 'user' && message !== null) {
     const typed = isObject(value.origin) && value.origin.kind === 'human'
     const owner = value.isSidechain !== true && value.agentId === undefined && value.isMeta !== true && value.isCompactSummary !== true
     if (facts.brief === null) facts.brief = textOf(message.content).slice(0, SYSTEM.limits.brief)
-    if (facts.main && owner && facts.ready === null && Number.isFinite(time)) {
+    if (facts.main && owner && typed) mark(facts, markOf(textOf(message.content)))
+    if (facts.main && owner && facts.epic !== null && !facts.ready.has(facts.epic) && Number.isFinite(time)) {
       const answers = isObject(value.toolUseResult) && isObject(value.toolUseResult.answers) ? Object.entries(value.toolUseResult.answers) : []
       const said = typed ? [[textOf(message.content), textOf(message.content)]] : answers.filter(([, a]) => typeof a === 'string').map(([q, a]) => [q, a])
       for (const [question, answer] of said) {
-        if (READY.test(norm(question)) && !REFUSAL.test(norm(answer).replace(/^[^\p{L}\p{N}]+/u, ''))) facts.ready = time
+        if (READY.test(norm(question)) && !REFUSAL.test(norm(answer).replace(/^[^\p{L}\p{N}]+/u, ''))) facts.ready.set(facts.epic, time)
       }
     }
   }
@@ -193,11 +197,21 @@ function take(facts, value) {
   if (seen !== undefined) {
     seen.tokens = tokens.map((n, i) => Math.max(n, seen.tokens[i]))
     if (safeModel !== null) seen.model = safeModel
-    return
+  } else {
+    const entry = { tokens, time: Number.isFinite(time) ? time : null, model: safeModel, epic: facts.epic }
+    if (typeof message.id === 'string' && message.id !== '') facts.ids.set(message.id, entry)
+    facts.messages.push(entry)
   }
-  const entry = { tokens, time: Number.isFinite(time) ? time : null, model: safeModel }
-  if (typeof message.id === 'string' && message.id !== '') facts.ids.set(message.id, entry)
-  facts.messages.push(entry)
+  if (facts.main && Array.isArray(message.content)) {
+    for (const part of message.content) if (isObject(part) && part.type === 'tool_use') mark(facts, markOf(JSON.stringify(part.input ?? '')))
+  }
+}
+
+/** A mark of an epic: the epic the session is on from the next message. */
+function mark(facts, epic) {
+  if (epic === null) return
+  facts.epic = epic
+  facts.marked = true
 }
 
 /** The facts of the log at `path`, or { why }. Streams it; never keeps a line's text beyond the brief's patterns. */
@@ -208,7 +222,7 @@ function readLog(path, main) {
     if (!info.isFile()) return { why: info.isSymbolicLink() ? 'a link' : 'not a plain file' }
     fd = openSync(path, 'r')
     const { limits } = SYSTEM
-    const facts = { main, first: null, last: null, branch: null, cwd: null, brief: null, ready: null, ids: new Map(), messages: [] }
+    const facts = { main, first: null, last: null, branch: null, cwd: null, brief: null, ready: new Map(), epic: null, marked: false, ids: new Map(), messages: [] }
     const decoder = new StringDecoder('utf8')
     const buffer = Buffer.alloc(MIB)
     const total = Math.min(info.size, limits.log)
@@ -287,21 +301,22 @@ function lineOf(facts, who, messages, span, extra) {
     outTokens: sums[1],
     cacheRead: sums[2],
     cacheWrite: sums[3],
-    minutes: first === null ? 0 : Math.max(0, Math.round((Math.max(last, first) - first) / 6000) / 10),
+    minutes: extra.minutes ?? (first === null ? 0 : Math.max(0, Math.round((Math.max(last, first) - first) / 6000) / 10)),
     ...(first === null ? {} : { start: iso(first), end: iso(Math.max(last, first)) }),
     ...(extra.after ? { after: extra.after } : {}),
   }
 }
 
-/** The lines of a main session: plan up to the Ready answer, lead after it. */
-function mainLines(facts, id) {
-  const { ready } = facts
+/** The lines of a main session for one epic: plan up to the Ready answer given on it, lead after it. */
+function mainLines(facts, id, epic) {
+  const { plan, lead } = partsFor(facts.messages, facts.ready, epic)
   const who = { id, type: 'main' }
-  const early = facts.messages.filter((m) => ready === null || (m.time ?? 0) < ready)
-  const late = ready === null ? [] : facts.messages.filter((m) => (m.time ?? 0) >= ready)
-  const plan = lineOf(facts, who, early, [facts.first, ready ?? facts.last ?? facts.first], { stage: 'plan' })
-  const lead = lineOf(facts, who, late, [ready, facts.last ?? ready], { stage: 'lead', after: plan?.end })
-  return [plan, lead].filter((line) => line !== null)
+  const make = (messages, extra) => {
+    const times = messages.map((m) => m.time).filter((t) => t !== null).sort((x, y) => x - y)
+    return lineOf(facts, who, messages, [times[0] ?? null, times.at(-1) ?? null], { ...extra, minutes: activeMinutes(times) })
+  }
+  const first = make(plan, { stage: 'plan' })
+  return [first, make(lead, { stage: 'lead', after: first?.end })].filter((line) => line !== null)
 }
 
 // ── the run ──
@@ -395,7 +410,7 @@ export function main(args, system = SYSTEM) {
   }
   const epicNumber = Number(parsed.folder.split('-')[0])
   const owns = ownership(system.root)
-  const stats = { collected: 0, left: 0, other: 0, unreadable: [] }
+  const stats = { collected: 0, left: 0, other: 0, noEpic: 0, unreadable: [] }
   const fresh = []
   const note = (id, why) => (stats.unreadable.push(id), system.out(`token-collect: cannot read ${plain(id)}: ${why}\n`))
 
@@ -423,9 +438,11 @@ export function main(args, system = SYSTEM) {
     else {
       const read = readLog(log.path, true)
       if (read.why !== undefined) note(log.session, read.why)
-      else if (mine.length > 0 || Number(EPIC_REF.exec(read.facts.branch ?? '')?.[1] ?? EPIC_REF.exec(read.facts.cwd ?? '')?.[1]) === epicNumber) {
-        fresh.push(...mainLines(read.facts, log.session))
-      } else stats.left += 1
+      else {
+        const lines = mainLines(read.facts, log.session, epicNumber)
+        fresh.push(...lines)
+        stats.noEpic += read.facts.messages.filter((m) => m.epic === null).length
+      }
     }
     fresh.push(...mine)
   }
@@ -438,7 +455,7 @@ export function main(args, system = SYSTEM) {
   } catch (error) {
     return refuse(`cannot write (${error?.code ?? 'error'})`)
   }
-  system.out(`token-collect: ${stats.collected} lines collected, ${stats.left} left out, ${stats.other} logs of other repos not read, ${stats.unreadable.length} unreadable\n`)
+  system.out(`token-collect: ${stats.collected} lines collected, ${stats.left} left out, ${stats.other} logs of other repos not read, ${stats.unreadable.length} unreadable, ${stats.noEpic} main messages with no epic\n`)
   return 0
 }
 
