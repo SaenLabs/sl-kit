@@ -53,11 +53,12 @@
 // did not run; anything else is not proven.
 //
 // Exports: Doubt, tools, defaultRefCommits, defaultCommands, chainLines, lightLinks, newRules, newTipLines, startLines,
-// advised, linkCovers, joinsFixes, perFileLines, uncleared.
-import { COMMAND_KEYS, commandHashes, rerunLines } from './rerun-records.mjs'
+// advised, linkCovers, joinsFixes, perFileLines, uncleared; for rerun.mjs rerunFacts, touchedBy.
+import { COMMAND_KEYS, commandHashes, epicOf, rerunLines } from './rerun-records.mjs'
 import { batchFacts, batchLines, builtBefore, Doubt, fixProblem, later, linkOf, namedFix, newestRun, readLinks,
   redStart, rulesOf, unitsLines } from './chain-links.mjs'
-import { isTestFile, PROBED } from './check-records.mjs'
+import { findMap, isDocument } from './change-map.mjs'
+import { isTestFile, PROBED, read as readRecords } from './check-records.mjs'
 import { defaultCommit } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -206,7 +207,9 @@ export function newRules({ git, top, epic, tip }, system) {
   const main = defaultCommit(git)
   const found = rulesOf({ git, tip, main })
   if (found.line || !found.now) return found
-  const facts = batchFacts({ top, epic, refs: defaultRefCommits(git) }, { ...system, git: (_top, args) => git(...args) })
+  const refs = defaultRefCommits(git)
+  if (!refs.includes(main)) return { ...found, line: 'checks: the default branch moved while it was read: run this again' }
+  const facts = batchFacts({ top, epic, refs }, { ...system, git: (_top, args) => git(...args) })
   if (facts.line) return { ...found, line: facts.line }
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
   let links = null
@@ -344,6 +347,63 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
     if (error instanceof Doubt) return [`checks: ${safeText(error.message)}: ${FULL}`]
     throw error
   }
+}
+
+// ── rerun.mjs ────────────────────────────────────────────────────────────────
+/**
+ * What a re-run needs to know at HEAD: null under the 1.8.4 rules, else { head, full (the newest full run in HEAD's
+ * history, or null), failed (with `saved`, the failed checks to run; else null) }. Throws a Doubt, the refusal: an epic
+ * that is not known; units or units-shared not green on HEAD; with `saved`, a `since` that is neither the commit of that
+ * full run (red with its complete list: every check of it; green: none) nor of a re-run that passed after it (none).
+ */
+export function rerunFacts({ top, since, epic, saved, commands }, system) {
+  const git = (...args) => system.git(top, args)
+  const head = git('rev-parse', '--verify', '-q', 'HEAD^{commit}').stdout.trim()
+  const found = epicOf(top, epic, system)
+  const rules = newRules({ git, top, epic: found.epic ?? '0-none', tip: head }, system)
+  const no = (text) => { throw new Doubt(text.replace(/^checks: /, '')) }
+  if (rules.now === false) return null
+  if (rules.line) no(rules.line)
+  if (found.why !== undefined) no(found.why)
+  const { t } = rules
+  unitsLines(t, rules.facts, head).forEach(no)
+  const runs = readRecords({ epic: found.epic }, system).map((r, n) => ({ ...r, n }))
+    .filter((r) => r.kind === 'full-run' && t.isAncestor(r.commit, head))
+  const F = runs.length === 0 ? null : newestRun(runs, t)
+  if (!saved) return { head, full: F, failed: null }
+  if (F === null) no(`no full run of the epic is in this branch's history: ${FULL}`)
+  if (t.covers(F.commit, since)) {
+    if (F.what === 'pass' || F.what === 'cut') return { head, full: F, failed: [] }
+    if (F.what !== 'fail') no(`the full run on ${short(F.commit)} is ${F.what}: ${FULL}`)
+    const start = redStart(F, { top, epic: found.epic, failureList: commandHashes(commands).failureList }, system)
+    if (start.line) no(start.line)
+    return { head, full: F, failed: start.checks }
+  }
+  const last = rerunLines({ epic: found.epic }, system).findLast((r) => r.commit === since)
+  const passed = last?.verdict === 'pass' && last.clean && rules.links !== null && linkOf(rules.links, last) !== undefined
+  if (passed && t.isAncestor(F.commit, since)) return { head, full: F, failed: [] }
+  return no(`--since is neither the newest full run nor a passing re-run after it: use --since ${short(F.commit)}`)
+}
+/**
+ * The checks that the fix touches: a list, or a text: why the full check is needed. ask(env): the answer of
+ * commands.checksForChange, 'FULL' or its lines. Under the 1.8.5 rules (chain: rerunFacts) it gets SAEN_MAP_DIR, and no
+ * map, an old one, or no check named for changed code needs the full check. SHARED needs it under both sets of rules.
+ */
+export function touchedBy({ top, since, settings, chain, ask }, system) {
+  const said = 'commands.checksForChange'
+  const map = chain === null ? {} : findMap({ top, base: since, head: chain.head,
+    maxCommits: settings.batchCheck.mapMaxCommits, chain: chain.full?.commit }, system)
+  if (map.why !== undefined) return `the checks for the fix cannot be told: ${map.why}`
+  const all = ask(chain === null ? {} : { SAEN_MAP_DIR: map.dir })
+  if (all === 'FULL') return `${said} says FULL: the fix touches a shared file`
+  if (all.some((line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'SHARED')) {
+    return `${said} says SHARED: the fix touches something every screen uses`
+  }
+  if (chain === null || all.length > 0) return all
+  const diff = system.git(top, ['diff', '--name-only', '--no-renames', '-z', since, chain.head, '--'])
+  const isCode = (path) => !isDocument(path) && !isTestFile(path, settings.checks.testFiles)
+  const code = diff.status !== 0 || diff.stdout.split('\0').filter(Boolean).some(isCode)
+  return code ? `${said} named no check for changed code` : all
 }
 
 /**

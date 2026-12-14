@@ -196,6 +196,8 @@ describe('R12: the ways to make a batch line say more than it proves', () => {
     const M1 = lab.merge('12.1')
     lab.merge('12.2')
     lab.green({ base: M1 })
+    expect(lab.batch().lines).toEqual([noBatch(M1, 'merge story 12.1')])
+    lab.commit('status', `docs/epics/${EPIC}/STATUS.md`) // now a batch check would start from M2, which is green
     expect(lab.batch().lines).toEqual([noBatch(M1, 'merge story 12.1', { from: ` --base ${s12(lab.base)}` })])
     lab.part('screens', { base: lab.base })
     expect(lab.batch()).toEqual({ ok: true, lines: [] })
@@ -209,7 +211,7 @@ describe('R12: the ways to make a batch line say more than it proves', () => {
     lab.git('checkout', '-q', BRANCH)
     lab.git('merge', '-q', '--no-ff', '-m', 'merge story 12.2', 'story/12.2-a')
     lab.green({ base: own })
-    expect(lab.batch().lines).toEqual([noBatch(own, 'story 12.2', { kind: 'commit', from: ` --base ${s12(lab.base)}` })])
+    expect(lab.batch().lines).toEqual([noBatch(own, 'story 12.2', { kind: 'commit' })])
   })
   it('scope full covers every ancestor, whatever its base', () => {
     const lab = new Lab()
@@ -259,7 +261,7 @@ describe('R12: the ways to make a batch line say more than it proves', () => {
     lab.green()
     expect(lab.batch().lines).toEqual(['checks: the default branches set different batch check commands: make them the same'])
   })
-  it('the default branch moves while the rule reads it: one answer, from the commit first read', () => {
+  it('the default branch moves while the rule reads it: it is refused, never read by halves', () => {
     const lab = new Lab()
     lab.merge('12.1')
     lab.green()
@@ -272,7 +274,8 @@ describe('R12: the ways to make a batch line say more than it proves', () => {
       if (args.includes('refs/heads/main') && ++reads === 1) lab.git('update-ref', 'refs/heads/main', next)
       return got
     }
-    expect(batchGate({ repo: lab.repo, epic: EPIC }, { ...lab.system, git })).toEqual({ ok: true, lines: [] })
+    expect(batchGate({ repo: lab.repo, epic: EPIC }, { ...lab.system, git })).toEqual({ ok: false,
+      lines: ['checks: the default branch moved while it was read: run this again'] })
     expect(reads).toBeGreaterThan(0)
   })
 })
@@ -311,7 +314,7 @@ describe('DW-9 and R13: an epic in progress keeps the 1.8.4 rules', () => {
     lab.commit('no unitAll', '.saen/process.json', JSON.stringify(OLD))
     lab.record()
     expect(lab.batch().lines.at(-1)).toBe(advice)
-    lab.onMain('no unitAll', '.saen/process.json', JSON.stringify(OLD))
+    lab.onMain('main takes unitAll out', '.saen/process.json', JSON.stringify(OLD))
     expect(lab.batch().lines).toEqual(['checks: the default branch no longer sets commands.unitAll: merge the default branch'])
   })
 })
@@ -499,7 +502,7 @@ describe('DW-6: the PR\'s base', () => {
     writeFileSync(join(saen, 'release-report.mjs'), 'export const prGate = (_system, options) => ({ refused: true, ' +
       'lines: [JSON.stringify({ head: options.branch, base: options.base })] })\n')
     const ask = (command) => spawnSync(process.execPath, [join(saen, 'command-guard.mjs')], {
-      cwd: lab.repo, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', cwd: lab.repo, tool_input: { command } }),
+      cwd: lab.repo, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: lab.repo, tool_input: { command } }),
       env: { PATH: process.env.PATH, HOME: lab.root, SAEN_STATE_DIR: lab.state },
     })
     for (const flag of [`--base ${UNDER}`, `-B ${UNDER}`, `--base=${UNDER}`]) {

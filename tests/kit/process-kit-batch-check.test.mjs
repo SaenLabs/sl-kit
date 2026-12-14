@@ -312,6 +312,7 @@ describe('DW-5: without a good map every check runs, and one line says why', () 
   it('a map of a commit that is not in the history', () => {
     const lab = new Lab({ map: false })
     lab.git('checkout', '-q', '--detach', lab.base)
+    lab.write('aside.js', 'x') // a tree no commit of the base's history has (story 111.8, R16)
     const aside = lab.commit('aside')
     lab.git('checkout', '-q', `feature/epic-${EPIC}`)
     saveMap(join(lab.dir, 'map'), aside, lab.system)
