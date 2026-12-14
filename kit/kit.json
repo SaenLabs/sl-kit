@@ -100,7 +100,15 @@
         ".saen/epic-compare.mjs",
         ".saen/epic-data.mjs",
         ".saen/skipped-tests.mjs",
-        ".saen/work-state.mjs"
+        ".saen/work-state.mjs",
+        ".saen/batch-check.mjs",
+        ".saen/batch-records.mjs",
+        ".saen/broker-full-only.mjs",
+        ".saen/change-map.mjs",
+        ".saen/failure-log.mjs",
+        ".saen/settings-advice.mjs",
+        ".saen/token-collect.mjs",
+        ".saen/token-sessions.mjs"
       ]
     },
     "checkpoint": {
