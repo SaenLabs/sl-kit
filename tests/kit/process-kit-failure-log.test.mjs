@@ -329,7 +329,7 @@ describe('111.14: one explain command for several failures of one cause', () => 
   it('DW-4: it prints each explained failure as list does and the number still open; none found is exit 1', async () => {
     const { lab, ids } = await many()
     expect(await lab.run('explain', ids[0], ids[1], ...T3)).toBe(0)
-    expect(lab.out).toContain(`${ids[0]} ${T} run 12.1 explained first a.b run`)
+    expect(lab.out).toContain(`${ids[0]} ${T} run 12.1 explained own-tests run (first a.b run) exited 1`)
     expect(lab.out).toContain(`${ids[1]} `)
     expect(lab.out).not.toContain(`${ids[2]} `)
     expect(lab.out).toContain('2 explained, 1 still open')
