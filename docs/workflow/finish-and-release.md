@@ -69,25 +69,22 @@ same lines (for a repo without the `guard` layer), until:
 
 1. The unit tests are green on that commit first: `node .saen/batch-check.mjs --epic <folder> --parts
    units,units-shared`. A full run is refused without them.
-2. ONE full browser run: `node .saen/full-check.mjs start --epic <folder>`. It waits until there is room for 6 shards
-   (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs) and is refused only when started inside a lease with fewer
-   CPUs; it leaves CPUs free, it goes on after a red part and it lists every failure. What the repo's commands must do
-   for that: `docs/reference.md`, "The batch check and the full run". It is refused while re-runs can continue the
-   newest full run (green, or red with its complete list); `--again "<reason>"` (10 to 300 characters, logged) starts
-   one anyway.
+2. ONE full browser run: `node .saen/full-check.mjs start --epic <folder>`. It waits for room for 6 shards
+   (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs), goes on after a red part and lists every failure. It is
+   refused inside a lease with fewer CPUs, and while re-runs can continue the newest full run (green, or red with its
+   complete list); `--again "<reason>"` (10 to 300 characters, logged) starts one anyway. What the repo's commands
+   must do: `docs/reference.md`, "The batch check and the full run".
 3. Red: fix all the listed failures together and commit. Then run the unit tests again (step 1) and `node
-   .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix touches.
-   A story that was built after the full run is refused unless it has an own-tests record on an ancestor of the full
-   run, or the line `**Fixes full run**: <first 12 of the full run commit>` in a story file that is new since that
-   commit. A new full run only when the fix touches something every screen uses (`SHARED` or `FULL`) or the list is not
-   complete. A red run whose command did not write `complete` is not complete: it starts no chain and needs a whole new
-   full run, which costs hours. No fix needed (a server was down)? The same `rerun.mjs` on the same code runs the whole
-   list and clears it; the failure still needs its cause in the failure log.
+   .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix
+   touches. A story that was built after the full run is refused unless it has an own-tests record on an ancestor of
+   the full run, or the line `**Fixes full run**: <first 12 of the full run commit>` in a story file that is new since
+   that commit. No fix needed (a server was down)? The same re-run on the same code runs the whole list and clears it;
+   its cause still goes in the failure log. A new full run, which costs hours, only when the fix touches something
+   every screen uses (`SHARED` or `FULL`) or the list is not complete (the command did not write `complete`).
 4. Green: a later fix is covered by the same chain of re-runs (`rerun.mjs --allow-empty` after a green run); one with
-   nothing to run counts when only documents or test files changed and the unit tests are green. The
-   chain is unbroken from the full run to the head (documents aside), each link passing and clean, on the same
-   `failureList`, `checksForChange` and `runChecks` as on every default ref. Any doubt about a link, a record or the
-   list asks for a full run, in one line.
+   nothing to run counts when only documents or test files changed and the unit tests are green. The chain is unbroken
+   from the full run to the head (documents aside), each link passing and clean, on the same `failureList`,
+   `checksForChange` and `runChecks` as on every default ref. Any doubt is named in one line.
 
 `pr-base.mjs` takes a PR stacked on another epic's branch from that branch (`--base`); other epics' documents that are
 as on the default branch void nothing. A test made only stricter is listed in `docs/epics/<folder>/stricter-tests.json`;

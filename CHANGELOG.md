@@ -23,8 +23,8 @@ What is new:
   than 6 shards (`fullCheck.minShards`, `fullCheck.cpuPerShard`). It goes on after a red part and lists every failure.
 - After a red full run whose list is complete: fix every failure, run the unit tests, then `rerun.mjs`. A new full run
   is asked for only when the fix touches something every screen uses, or when a list, link or record is in doubt.
-- `fullCheck.only` names the commands that run only inside `full-check.mjs`; the command guard and the broker refuse them
-  elsewhere.
+- `fullCheck.only` names the commands that run only inside `full-check.mjs`; the command guard and the
+  broker refuse them elsewhere.
 - A second full run is refused while re-runs can continue the last one; `full-check.mjs start --again "<reason>"`
   starts it all the same and is logged.
 - The command guard no longer takes words in a `sed` script, or in `git log --grep`, for commands.

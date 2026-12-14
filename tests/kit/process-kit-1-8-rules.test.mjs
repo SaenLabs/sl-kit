@@ -277,7 +277,7 @@ const CONTRACT = [
 const SOURCES = [
   [join(SAEN, 'broker.mjs'), 'min idle (rule 6); do not retry, report it'],
   [join(SAEN, 'require-lease.mjs'), '${who}: run it through the broker: node .saen/broker.mjs run ${flagsOf(names)} -- <command>'],
-  [join(KIT, 'guard', '.saen', 'command-guard.mjs'), 'run it through the broker: node .saen/broker.mjs run'],
+  [join(SAEN, 'require-lease.mjs'), '`run it through the broker: node .saen/broker.mjs run ${flagsOf(entry.names)} -- <command>`'], // the guard's
   [join(SAEN, 'watch-agent.mjs'), 'node .saen/watch-agent.mjs <output-file> <done-file> [--stale 15m]'],
   [join(SAEN, 'stack-doctor.mjs'), 'stack-doctor: commands.stackDoctor failed ('],
   [join(SAEN, 'story-ready.mjs'), 'story-ready: unticked: <ID>'],
