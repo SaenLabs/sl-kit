@@ -1,7 +1,7 @@
 // approvals-transcript.mjs: reads the owner's own messages from a Claude Code session log, for approvals.mjs.
 //
-// Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins only. It reads the log in place and never copies its text anywhere.
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. It reads the log in place and
+// never copies its text anywhere.
 //
 // OWNER MESSAGES. A line of the log counts only when it parses as an object with `type: "user"`, `isSidechain` not
 // true, no `agentId`, `isMeta` not true, `isCompactSummary` not true, an `origin` that is absent or of kind `human`,
@@ -15,40 +15,39 @@
 // (`origin.kind` `peer`, `task-notification`), a line with no origin that is no answer, a sidechain line. This shape
 // was read from Claude Code's logs (2.1.331 and 2.1.332); it is not a documented contract.
 //
-// THE FILE. Only a regular file of this user (never a link, a folder or another user's file), read up to its last
-// line break (L14: a line still being written is left for the next read; the cache records the size read). It is read in a stream of 1 MiB pieces, however long; a line over 4 MiB is
-// skipped. After each `maxRead` bytes (256 MiB) the offsets reached are saved, so a read cut short goes on next time.
+// THE FILE. Only a regular file of this user (never a link), read to its last line break (L14: a line still being
+// written is left for the next read), in pieces of 1 MiB, however long; a line over 4 MiB is skipped. After each
+// `maxRead` bytes (256 MiB) the offsets reached are saved, so a read cut short goes on next time.
 //
 // THE CACHE (`system.cacheDir`, null for none): `<cacheDir>/<session>.json`, folder 0700 and file 0600, holds
-// `{ dev, ino, size, mark, offsets }`: the byte offsets of the candidate lines (owner messages and AskUserQuestion
-// lines), the size read to, and `mark`, a SHA-256 of the first and the last 4 KiB before that size; never any text.
-// A changed dev or ino, a smaller size, a mark the log's bytes no longer give (a log written again in place, or a new
-// log that reuses the old inode, with any size and mtime), or a cache that is not this shape reads the log from 0.
-// Every line at a cached offset is read and tested again when it is used, so a forged offset that points at any other
-// line counts for nothing.
+// `{ dev, ino, size, mark, offsets }`: the byte offsets of the candidate lines, the size read to, and `mark`, a SHA-256
+// of the first and the last 4 KiB before that size; never any text. A changed dev or ino, a smaller size, a mark the
+// log no longer gives, or another shape reads the log from 0. Every line at a cached offset is tested again when used,
+// so a forged offset counts for nothing.
 //
-// WHICH MESSAGE FITS A RECORD (R7 of the epic that made this file). Its words are in the message (wordsFit) and its date
-// is within a day of it (dateFits); the message or the question it answers holds the record's key (keyFits: `plan`;
-// `screen`, `mockup` or `ui`; `ready to implement`); it does not start with a refusal (refusalStart: no, not, don't,
-// wait, stop, change, hold); it names no other epic (namesOtherEpic: `epic <N>` or `epics/<N>-`, none of them this
-// one); it is not older than the epic folder's first commit; no other epic's README quotes it. With the records in
-// order, each message comes after the one before it: later in the log in one session, later in time across two.
-// Plan and Ready share one message only with no screens (R1). Each question-and-answer pair of one question box is a
-// message of its own, in the order of the box, and must hold its own key (kit 1.8.4).
+// WHICH MESSAGE FITS A RECORD (R7). Its words are in the message (wordsFit) and its date is within a day of it
+// (dateFits); the message or the question it answers holds the record's key (keyFits); it does not start with a refusal
+// (refusalStart); it names no other epic (namesOtherEpic); it is not older than the epic folder's first commit; no
+// other epic's README quotes it. With the records in order, each message comes after the one before it: later in the
+// log in one session, later in time across two. Each record takes the newest message that fits and keeps that order,
+// the last record first (kit 1.8.5): asking again repairs a record, and an answer newer than a later record is not
+// taken for an earlier one. Plan and Ready share one message only with no screens (R1). Each question-and-answer pair
+// of one question box is a message of its own, in the order of the box, and must hold its own key (kit 1.8.4).
 //
-// WHICH LOG. `sessions.mode` "single": the caller's log, or the one a record names beside it. "pair": the lead's, by
-// the rules of approvals-sessions.mjs; a message another epic's README quotes then fits no record, whichever sessions
-// the two records name (a forked session's log repeats the lines of the first). When the kit lock (the work tree's or
-// a default branch's) lists a script of the pair rules and it cannot be loaded, nothing is approved in either mode.
+// WHICH LOG. `sessions.mode` "single": the caller's log, or the one a record names, found as by hand (kit 1.8.5:
+// session-roles.mjs findSessionLog, every folder of this repo's worktrees): found twice, in another repo's folder or
+// a link is a refusal. Only when the caller's log is outside ~/.claude/projects and the named one is not found there
+// is it read beside the caller's. "pair": the lead's, by the rules of approvals-sessions.mjs; a message another epic's
+// README quotes then fits no record, whichever sessions the two records name (a forked log repeats the first's lines).
+// When the kit lock (the work tree's or a default branch's) lists a script of the pair rules and it cannot be loaded,
+// nothing is approved in either mode.
 // BY HAND (kit 1.8.4: `tsys.find`, no transcript): the log a record names, else `tsys.caller`'s; unread: UNCHECKED.
 //
-// Exports: SYSTEM, ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question? }] } or
-// { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); mainTranscript(path)
-// -> the main session's log for a subagent's; sessionOf(path); sessionPath(main, id); normalise(text); wordsFit(words,
-// message); keyFits(message, record); refusalStart(message); namesOtherEpic(message, epic); dateFits(date, time);
-// checkWords (the records' messages, for approvals.mjs); TITLE; UNCHECKED; show. Importing this file runs nothing.
+// Exports, beside those explained where they stand: ownerMessages(path, system) -> { ok: true, messages: [{ n, time,
+// text, kind, question? }] } or { ok: false, why } (n is the line's byte offset, so messages are in log order; time is
+// in ms); checkWords (the records' messages, for approvals.mjs). Importing this file runs nothing.
 import { spawnSync } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
@@ -57,6 +56,7 @@ import { gitEnv, SAFE_GIT } from './opt-in.mjs'
 
 /** The pair rules, or null when approvals-sessions.mjs or session-roles.mjs cannot be loaded (unloaded() below). */
 const PAIR = await import('./approvals-sessions.mjs').catch(() => null)
+const ROLES = await import('./session-roles.mjs').catch(() => null)
 const LOADED = ['.saen/approvals-sessions.mjs', '.saen/session-roles.mjs']
 const BESIDE = ['.saen/sessions.mjs', '.saen/pair-guard.mjs']
 const LOCK = '.saen/process-kit.lock.json'
@@ -66,13 +66,11 @@ export const MAX_READ = 256 * 1024 * 1024
 export const MAX_LINE = 4 * 1024 * 1024
 const CHUNK = 1024 * 1024
 const FIRST_READ = 64 * 1024 // a candidate line is read this far first (L13)
-const MAX_CACHE = 16 * 1024 * 1024
-const MARK = 4096
-const DAY = 86_400_000
+const [MAX_CACHE, MARK, DAY] = [16 * 1024 * 1024, 4096, 86_400_000]
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const NEWLINE = 0x0a
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g // eslint-disable-line no-control-regex
-/** The records' names, and what a record that comes too early says. */
+/** The records' names. */
 export const TITLE = Object.freeze({ plan: 'Plan approved', ui: 'UI approved', ready: 'Ready to implement' })
 const PRIOR = { plan: 'before the plan approval', ui: 'before the UI approval' }
 const NO_OWNER = 'no owner message found; if Claude Code changed its log format, use the override'
@@ -107,15 +105,9 @@ export const sessionPath = (main, id) => (UUID.test(id) ? join(dirname(main), `$
 // ── matching ─────────────────────────────────────────────────────────────────
 
 /** NFC, curly quotes made straight, white space runs to one space, trimmed, lower case. */
-export function normalise(text) {
-  return String(text)
-    .normalize('NFC')
-    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
-    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-}
+export const normalise = (text) => String(text).normalize('NFC')
+  .replace(/[\u2018\u2019\u201a\u201b]/g, "'").replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+  .replace(/\s+/g, ' ').trim().toLowerCase()
 
 /** What a message, or the question it answers, must hold for each record (R7 a). */
 const KEYS = {
@@ -123,18 +115,16 @@ const KEYS = {
   ui: /(?<![\p{L}\p{N}])(?:screen|mockup|ui(?![\p{L}\p{N}]))/u,
   ready: /ready to implement/u,
 }
-/** What the record needs, as the refusal names it. */
 const KEY_NAMES = { plan: '"plan"', ui: '"screen", "mockup" or "ui"', ready: '"ready to implement"' }
 const REFUSAL = /^(?:no|not|nope|don't|dont|do not|wait|stop|change|hold)(?![\p{L}\p{N}])/u
 const EPIC_NAMED = /(?<![\p{L}\p{N}])epic #?0*(\d{1,4})(?!\d)|epics\/0*(\d{1,4})-/gu
 
-/** The length limits of the words: 3 to 500 characters; under 12 they must be a whole message. */
+/** The words: 3 to 500 characters; under 12 they must be a whole message. */
 export const WORDS = Object.freeze({ min: 3, whole: 12, max: 500 })
 
 /** True when the record's `words` are in `message` ("Words match"). */
 export function wordsFit(words, message) {
-  const want = normalise(words)
-  const text = normalise(message.text)
+  const [want, text] = [normalise(words), normalise(message.text)]
   const length = [...want].length
   if (length < WORDS.min || length > WORDS.max) return false
   return length < WORDS.whole ? text === want : text.includes(want)
@@ -194,19 +184,14 @@ function openLog(path, system) {
 function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
   let next = from + every
   const buffer = Buffer.alloc(CHUNK)
-  let parts = []
-  let length = 0
-  let start = from
-  let skip = false
+  let [parts, length, start, skip] = [[], 0, from, false]
   for (let at = from; at < to; ) {
     const got = readSync(fd, buffer, 0, Math.min(CHUNK, to - at), at)
     if (got <= 0) break
     let cut = 0
     for (let i = buffer.indexOf(NEWLINE, 0); i !== -1 && i < got; i = buffer.indexOf(NEWLINE, i + 1)) {
       if (!skip && length + i - cut <= MAX_LINE) each(start, Buffer.concat([...parts, buffer.subarray(cut, i)]))
-      parts = []
-      length = 0
-      skip = false
+      ;[parts, length, skip] = [[], 0, false]
       cut = i + 1
       start = at + i + 1
     }
@@ -226,8 +211,7 @@ function eachLine(fd, from, to, each, every = Infinity, saved = () => {}) {
   return start
 }
 
-/** The one line that starts at `offset` (a line start), or null. FIRST_READ bytes first, the rest only when no line
- * break is in them (review C L13: a 4 MiB read for each candidate line made a later call of a long log slow). */
+/** The one line that starts at `offset` (a line start), or null: FIRST_READ bytes first, the rest only when needed. */
 function lineAt(fd, offset, size) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size) return null
   if (offset > 0) {
@@ -341,9 +325,7 @@ function saveCache(file, fd, stat, size, offsets) {
     const data = JSON.stringify({ dev: stat.dev, ino: stat.ino, size, mark, offsets })
     writeFileSync(temp, data, { mode: 0o600, flag: 'wx' })
     renameSync(temp, file)
-  } catch {
-    // the cache only saves time
-  }
+  } catch { /* the cache only saves time */ }
 }
 
 // ── reading ──────────────────────────────────────────────────────────────────
@@ -366,8 +348,7 @@ export function ownerMessages(path, system = SYSTEM) {
     const saved = (reached) => saveCache(file, fd, stat, reached, [...offsets].sort((a, b) => a - b))
     size = eachLine(fd, cached.from, size, each, Math.max(CHUNK, system.maxRead ?? MAX_READ), saved) // L14: to the last line break
     const sorted = [...offsets].sort((a, b) => a - b)
-    const asks = new Set()
-    const messages = []
+    const [asks, messages] = [new Set(), []]
     for (const offset of sorted) {
       const bytes = lineAt(fd, offset, size)
       const line = bytes === null ? null : parse(bytes)
@@ -433,11 +414,10 @@ function unloaded(top) {
 }
 
 /**
- * Sets `states[key]` for each dated record with no owner message that fits it (WHICH MESSAGE FITS). `scope`:
- * { epic, start (ms of the epic folder's first commit, null for none), others() -> [{ folder, epic, words, date,
- * session }] } (the records of the other epics' READMEs, read only when needed). `tsys`: SYSTEM's, with the repo `top`,
- * `words` (false reads no log), and the epic `found` and its `screens` for a pair refusal. Returns a whole verdict when
- * the pair rules refuse (WHICH LOG), else null.
+ * Sets `states[key]` for each dated record with no owner message that fits it. `scope`: { epic, start (ms of the epic
+ * folder's first commit, or null), others() -> [{ folder, epic, words, date, session }] (the other epics' records) }.
+ * `tsys`: SYSTEM's, with the repo `top`, `words` (false reads no log), and the epic `found` and its `screens` for a
+ * pair refusal. Returns a whole verdict when the pair rules refuse (WHICH LOG), else null.
  */
 export function checkWords(records, keys, r1, transcriptPath, tsys, states, scope) {
   const gone = unloaded(tsys.top)
@@ -452,11 +432,24 @@ export function checkWords(records, keys, r1, transcriptPath, tsys, states, scop
   return pair ? PAIR.pairVerdict(keys, states, TITLE, tsys) : null
 }
 
+const realOf = (path) => { try { return realpathSync(path) } catch { return null } }
+
+/** The log of the session a record names, for a hook whose caller's log is `main` (WHICH LOG): { path } or { why }. */
+function namedLog(session, main, tsys) {
+  if (ROLES === null) return { why: 'session-roles.mjs cannot be loaded' }
+  const system = { uid: tsys.uid ?? ROLES.SYSTEM.uid, home: tsys.home ?? ROLES.SYSTEM.home }
+  const found = ROLES.findSessionLog(session, tsys.top, system)
+  if (realOf(dirname(dirname(main))) === realOf(join(system.home(), '.claude', 'projects'))) return found
+  const beside = sessionPath(main, session)
+  if (found.why) return found.why === 'not found' ? { path: beside } : found
+  return lstatSync(beside, { throwIfNoEntry: false }) === undefined ? found : { why: 'found twice' }
+}
+
 /** The owner's messages of the log a record is read from (WHICH LOG, BY HAND); by hand a failure is unchecked. */
 function readLog(session, record, main, tsys, pair) {
-  const found = main === null ? tsys.find(session, tsys.top) : null
-  const path = found ? found.path : record.session ? sessionPath(main, session) : main
-  const log = found?.why ? found : pair ? pair.logOf(session) : { path }
+  const byHand = main === null ? tsys.find(session, tsys.top) : null
+  const named = () => (record.session ? namedLog(session, main, tsys) : { path: main })
+  const log = byHand?.why ? byHand : pair ? pair.logOf(session) : byHand ?? named()
   const read = log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys)
   return read.ok || main !== null ? read : { ...read, unchecked: true }
 }
@@ -465,6 +458,12 @@ function readLog(session, record, main, tsys, pair) {
 function readWords(records, keys, r1, main, tsys, states, scope, pair) {
   const logs = new Map()
   const chosen = (scope.chosen = [])
+  // R7 of kit 1.8.4: each answer of one box is a message of its own
+  const at = (one) => logs.get(one.session).messages.indexOf(one.message)
+  const shared = (one, next) => r1 && one.key === 'plan' && next.key === 'ready' && one.message === next.message
+  const before = (one, next) => (one.session !== next.session
+    ? one.message.time < next.message.time
+    : at(one) < at(next) || shared(one, next))
   for (const key of keys) {
     const record = records[key]
     if (states[key]) continue
@@ -479,22 +478,23 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     let fits = read.messages
     for (const [test, why] of fitTests(record, key, session, scope, pair)) {
       const kept = fits.filter(test)
-      if (kept.length === 0) {
-        states[key] = why(fits)
-        break
-      }
+      if (kept.length === 0) states[key] = why(fits)
+      if (states[key]) break
       fits = kept
     }
     if (states[key]) continue
-    const prior = chosen[chosen.length - 1]
-    const same = r1 && key === 'ready' && prior?.key === 'plan'
-    const at = (m) => read.messages.indexOf(m) // R7 of kit 1.8.4: each answer of one box is a message of its own
-    const later = (m) => at(m) > at(prior.message) || (same && m === prior.message)
-    const after = (m) => !prior || (prior.session === session ? later(m) : m.time > prior.message.time)
-    const pick = fits.find(after)
+    const options = fits.map((message) => ({ key, session, message }))
+    const prior = chosen.at(-1)
+    const pick = options.find((one) => !prior || before(prior, one))
     if (!pick) {
       const earlier = chosen.find((c) => c.session === session && fits.includes(c.message))
       states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
-    } else chosen.push({ key, session, message: pick })
+    } else chosen.push({ ...pick, options })
+  }
+  // The order holds. Now the newest message that keeps it, the last record first (WHICH MESSAGE FITS).
+  for (let i = chosen.length - 1, next = null; i >= 0; next = chosen[i], i--) {
+    const newest = chosen[i].options.findLast((one) => next === null || before(one, next))
+    if (newest) chosen[i] = newest
+    else states[next.key] = PRIOR[chosen[i].key] // times that go back inside a log: no order is sure
   }
 }

@@ -68,6 +68,9 @@
  *
  * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
+ *
+ * TMUX (kit 1.8.5). `tmux kill-server` and `kill-session` (tmux also takes a shorter `kill-ses`) are refused unless a
+ * socket of their own, -L <name> or -S <path>, comes before them: the default server holds every session here.
  */
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -89,6 +92,7 @@ const REASONS = {
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
   kill: 'stop processes by PID or port: kill <pid>, kill $(lsof -ti :<port>) or pkill -P <pid>. A name or pattern also matches other sessions.',
+  tmux: 'the default tmux server holds every session on this computer. End only your own: tmux -L <your socket> kill-server.',
   redefine: 'a program this guard checks must not be redefined as a function or an alias.',
   shell: 'the text given to a shell cannot be read. Run the command directly.',
   inline: 'an inline program must not name hook, gate, git push or commit, or process-stopping actions.',
@@ -686,6 +690,7 @@ function checkCommand(cmd, previous, ctx) {
         const container = i === at + 1 && (program === 'docker' || program === 'podman')
         checkKill(name, words.slice(i + 1), i > xargsIndex ? xargs : '', ctx, container)
       }
+      else if (name === 'tmux') checkTmux(words, i, ctx)
       else if (name === 'env') checkEnv(words, i, ctx)
       else if (SHELLS.has(name)) findShellText(words, i, shellText, scan)
       else findInline(name, words, i, inline, scan)
@@ -928,6 +933,24 @@ function checkKill(name, args, xargs, ctx, container) {
       }
     })
   }
+}
+/** kill-server, kill-session, a shorter form, or a kill- word that can't be known, anywhere in a tmux command's words. */
+const TMUX_KILL = /(?:^|[;{\s])kill-(?:s|$|[^a-z])/
+const TMUX_DEFAULT = /^(?:default)?$|(?:^|\/)tmux-[^/]*\/default$/ // the default server's socket is no name of one's own
+/** See TMUX at the top. The options before the first command are read as tmux's getopt does; -S wins over -L. */
+function checkTmux(words, i, ctx) {
+  const socket = {}
+  let j = i + 1
+  for (; /^-./s.test(words[j]?.value ?? ''); j++) {
+    const v = words[j].value
+    if (v === '--') break
+    const n = v.slice(1).search(/[cfLST]/) + 1 // the first option that takes a value: the rest of the word, or the next
+    if (n > 0) socket[v[n]] = v.slice(n + 1) || (words[++j]?.value ?? '')
+  }
+  ctx.budget.work += words.length - i
+  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
+  if (!TMUX_DEFAULT.test(socket.S ?? socket.L ?? '')) return
+  if (words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, '')))) refuse('tmux')
 }
 /** 'port' when xargs reads its PIDs straight from the exact lsof command, else 'other'. */
 function xargsFrom(cmd, index, previous) {
