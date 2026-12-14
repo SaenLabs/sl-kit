@@ -109,7 +109,7 @@
     ".saen/watchman.mjs": "sha256-6bce337619f7f2c7ea6362d84d32882bad18c2657a28e28ded49593ef900301e",
     ".saen/work-state.mjs": "sha256-7aaaadb00dbb07cbd9f7eded0c3e8123ab10c011389d5a0b26da094901d197d8",
     ".saen/workers.mjs": "sha256-02fa5b2116cfd20d736ebf554204fc42ff8d8a371983dbddc8187b14cd367627",
-    "docs/WORKFLOW.md": "sha256-122257002217dd2b19b1399135c0102cdc98dd61fe8fbc880af614099ffe6e47",
+    "docs/WORKFLOW.md": "sha256-4969c862f634484219d1e0a4049db66a91f09bf5d041674f7a3d7f082546bfc1",
     "docs/epics/EPIC-BLUEPRINT.md": "sha256-971a16c159b2740b38787cff49ada853d58c78bab75ade0be82f4ccc9d5ef8e2",
     "docs/epics/_batches-template.md": "sha256-951e5ce1537fd9f7a83c56b14ae2ca436164d5fdce3deed57271b367534a326e",
     "docs/epics/_brief-template.md": "sha256-af9f44b34e8f883ce64b27f8a5701ab52cec60e694967b0bd9dfb5ebc1ef000c",
