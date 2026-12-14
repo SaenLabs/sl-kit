@@ -6,7 +6,8 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.8.5
 
-Not released yet: the release date and the sha256 of `saenlabs-kit-1.8.5.tgz` are written here when it is packed.
+Released 2026-12-14. Tarball `saenlabs-kit-1.8.5.tgz`, sha256
+`821ece1923ce6d200e254e58c49792654c186d773bf17406414246617d49e236`.
 
 One complete check for each batch, one full browser run for each epic, and records that write themselves. A red full
 run no longer asks for a second one: its failures are fixed together and only what the fix touches runs again. New
