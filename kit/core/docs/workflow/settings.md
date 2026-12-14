@@ -74,7 +74,7 @@ name, and what each holds.
 | `batchCheck.targetMinutes` | optional: a whole number from 1 to 720; 10 when missing: printed beside the batch check's time, never a limit |
 | `batchCheck.mapMaxCommits` | optional: a whole number from 1 to 10000; 60 when missing: the commits on the app after which the saved map counts as old |
 | `fullCheck.minShards`, `fullCheck.cpuPerShard` | optional: whole numbers from 1 to 64; 6 and 2 when missing: the least room a full run starts with |
-| `fullCheck.only` | optional: 0 to 64 command patterns, as `broker.commands` has them; none when missing: commands refused outside `full-check.mjs` (the full browser run) |
+| `fullCheck.only` | optional: 0 to 64 command patterns, as `broker.commands` has them; none when missing: commands refused outside `full-check.mjs` (the full browser run), by the command guard and `broker.mjs run`, also through a package.json script; a logged `SAEN_GUARD_OVERRIDE` passes the guard only |
 | `broker.stackHoldMinutes` | optional: a whole number from 1 to 1440; 30 when missing: after this a holder of a shared name is named to everyone who waits |
 | `settingsSilenced` | optional: an object, `{}` when missing: the full name of a setting the repo does not need (`"commands.failureList"`) with a reason of 10 to 300 characters; `saenlabs-kit sync` names the settings left unset and what they cost, except the silenced ones |
 | `watchman.sessionIdleMinutes` | optional: a whole number from 5 to 240; 20 when missing: the minutes a main session with work in flight may show no change before the watchman reports rule `session-idle` (level `owner`); read with the rest of the `watchman` group: off until `watchman.enabled` is set |

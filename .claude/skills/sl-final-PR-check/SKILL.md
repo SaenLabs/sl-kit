@@ -200,9 +200,12 @@ Skip it only when the diff is pure prose with no code, SQL or script, and say so
   inside the repo (this skill is report-only), and check it with `tsc -p` against a config that
   extends the project's, never `tsc <file>` (which ignores `tsconfig.json`, its paths and its
   strictness).
-- **The repo's own gates**: the full check, `commands.verifyPr`, on the exact commit to be pushed
-  (the block below). This is the final gate's one `commands.verifyPr` run; do not run it a second
-  time on the same commit. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0` in the branch's
+- **The repo's own gates**: the full check, `commands.verifyPr`, on the exact commit to be pushed (the block below).
+  This is the final gate's one `commands.verifyPr` run; do not run it a second time on the same commit. Where
+  `commands.unitAll` is set, the block reads the full run's record first and starts nothing when a full run and its
+  re-runs cover the commit; with no full run it takes the steps of the PR rule (`docs/workflow/finish-and-release.md`,
+  "The PR's checks"), so the run leaves its record. Anything else (a red run, a gap after a fix) is printed as a
+  finding, and the PR rule says what to run. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0` in the branch's
   commits, scripts or CI: a branch that only passes because a gate was bypassed is not clean.
 
 A cited TS block, type-checked with the project's own config (`APP` is the folder holding the
@@ -222,9 +225,29 @@ JSON
 node "$APP/node_modules/typescript/bin/tsc" -p "$T/tsconfig.json"; rm -rf "$T"
 ```
 
-The full check, from the repo root, in the same call as Step 0:
+The full check, from the repo root, in the same call as Step 0, with `EPIC` set to the epic folder's name where
+`commands.unitAll` is set. A run can take long: start the call in the background and wait for it once.
 
 ```bash
+# With commands.unitAll set: the record first, then the PR rule's own steps, never commands.verifyPr by hand.
+UNIT_ALL="$(node "$ROOT/.saen/read-process.mjs" commands.unitAll 2>/dev/null)" || UNIT_ALL=""
+if [ -n "$UNIT_ALL" ] && [ "$UNIT_ALL" != null ]; then
+  case "${EPIC:-}" in ''|-*|*[!A-Za-z0-9._-]*) echo "STOP: set EPIC to the epic folder's name under docs/epics/ (the value given is not shown)" >&2; exit 1 ;; esac
+  SAID="$(node "$ROOT/.saen/check-gate.mjs" pr --epic "$EPIC")"; rc=$?
+  [ "$rc" -le 1 ] || { echo "full check: the record cannot be read (check-gate.mjs exit $rc)" >&2; exit "$rc"; }
+  # the lines about the fail-before runs and the batch checks are not about the full run; every other line is
+  LEFT="$(printf '%s\n' "$SAID" | grep -vE '^$|^checks: (no fail-before (run|record) |the fail-before run of |no test file added or changed since |batch |… and |the unit tests are not green on )|^checks: .* passed on the base$')"
+  if [ -z "$LEFT" ]; then echo "full check: its record covers $(git rev-parse HEAD); nothing was run"; exit 0; fi
+  case "$LEFT" in
+    'checks: no full run '*) ;;
+    *) printf '%s\n' "$LEFT"; echo "full check: not covered; docs/workflow/finish-and-release.md, The PR's checks, says what to run"; exit 1 ;;
+  esac
+  set -- start --epic "$EPIC"
+  [ -z "${STORY_ID:-}" ] || set -- "$@" --story "$STORY_ID"
+  [ -z "${PORT:-}" ] || set -- "$@" --port "$PORT"
+  node "$ROOT/.saen/full-check.mjs" "$@" || exit $?
+  node "$ROOT/.saen/full-check.mjs" wait; rc=$?; echo "full check exit: $rc"; exit $rc
+fi
 VERIFY_PR="$(node "$ROOT/.saen/read-process.mjs" commands.verifyPr)" || exit 1
 # The command may hold {story} and {port}, which the coordinator fills in (docs/WORKFLOW.md):
 # pass them as STORY_ID and PORT. An unfilled placeholder stops here, not inside a broken command.

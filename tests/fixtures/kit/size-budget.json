@@ -105,7 +105,8 @@
       { "lines": 1306, "bytes": 67171, "reason": "kit 1.8.0 batch 3 (Epic 106)" }
     ],
     "core/.saen/rerun.mjs": [
-      { "lines": 389, "bytes": 19234, "reason": "the size at kit 1.4.0 (4b1a12f)" }
+      { "lines": 389, "bytes": 19234, "reason": "the size at kit 1.4.0 (4b1a12f)" },
+      { "lines": 350, "bytes": 18238, "reason": "1.8.5: the final review's fixes" }
     ],
     "core/.saen/known-failures.mjs": [
       { "lines": 520, "bytes": 29350, "reason": "the size at kit 1.4.0 (4b1a12f)" }
@@ -144,7 +145,8 @@
     ],
     "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
       { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
-      { "lines": 328, "bytes": 21005, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" }
+      { "lines": 328, "bytes": 21005, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" },
+      { "lines": 353, "bytes": 23458, "reason": "1.8.5: the final review's fixes" }
     ],
     "skills/.claude/skills/sl-next/SKILL.md": [
       { "lines": 174, "bytes": 8916, "reason": "the size at kit 1.4.0 (4b1a12f)" }

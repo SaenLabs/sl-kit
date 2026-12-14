@@ -808,7 +808,7 @@ files the scripts keep. Nothing here applies until `commands.unitAll` is set; be
 | Script | What it does |
 |---|---|
 | `batch-check.mjs --epic <folder> [--base <commit>] [--parts <list>]` | the batch check: parts `units`, `units-shared` and `screens` side by side, one record each |
-| `full-check.mjs start` | the one full browser run; refused without green unit tests; it waits for room for `fullCheck.minShards` shards, and is refused inside a lease with less |
+| `full-check.mjs start` | the one full browser run; refused without green unit tests (made with the default branch's commands) and while re-runs can continue the last one (`--again "<reason>"` starts it anyway, logged); it waits for room for `fullCheck.minShards` shards, and is refused inside a lease with less |
 | `rerun.mjs --run <dir> --since <commit>` | after a red full run: the failed checks and the ones the fix touches; one link of the chain |
 | `change-map.mjs`, `pr-base.mjs`, `stricter-tests.mjs` | the saved map of which checks a change touches; the base of a stacked PR; the list of tests made only stricter |
 | `token-collect.mjs --epic <folder>` | writes the epic's token lines from Claude Code's own logs (a step of its own at READY, at each batch merge and before the PR: no check runs it) |
@@ -835,7 +835,8 @@ What the repo's commands get, in environment variables (never in the command tex
 
 `commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
 read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`. A red full run whose `verifyPr` wrote no `complete` cannot
-start a chain of re-runs (the PR rule says what that costs).
+start a chain of re-runs (the PR rule says what that costs). A clean, green full run counts as the `screens` part of
+its commit.
 
 The kit's own files, all in its state folder: `check-records/<repo id>.batches.jsonl` (one line for each part of each
 batch check), `<repo id>.fullfails.jsonl` (the saved list of a red full run), `<repo id>.links.jsonl` (the links of a
