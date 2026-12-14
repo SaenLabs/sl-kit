@@ -246,7 +246,8 @@ describe('DW-3: every other red full run, and a link that proves less, are refus
   it('a link with no line in the links store', () => {
     const lab = new Red()
     lab.link(lab.A, lab.C1, { checks: null })
-    expect(lab.pr().lines).toContain(`checks: the re-run on ${s12(lab.C1)} left no list of the checks it ran: ${FULL}`)
+    expect(lab.pr().lines).toContain(`checks: the re-run on ${s12(lab.C1)} left no list of the checks it ran: run node ` +
+      `.saen/rerun.mjs --since ${s12(lab.A)}`)
   })
   it.each([['no units', null, 'units: no record; units-shared: no record'], ['red units', { exit: 1 },
     'units: exit 1; units-shared: exit 1']])('a link with %s', (_name, over, why) => {
@@ -301,18 +302,20 @@ describe('DW-11 and R18: stories built after a red full run', () => {
     return lab
   }
   const refused = (lab) => `checks: story 12.7 was built after the full run on ${s12(lab.A)}: ${FULL}`
+  const toldLine = (lab) => `checks: story 12.7 was built after the full run on ${s12(lab.A)}: when it fixes that run, ` +
+    `its committed story file needs the one line **Fixes full run**: ${s12(lab.A)}` // kit 1.8.5 A2
   it('a new story that names the red run passes; one that names nothing, or another commit, is refused', () => {
     expect(after().pr()).toEqual(PASS)
     for (const text of [() => 'a new feature', () => '**Fixes full run**: 0123456789ab', (lab) => `**Fixes full run**: ${lab.A}`,
       (lab) => `**Fixes batch check**: ${s12(lab.A)}`]) {
       const lab = after(text)
-      expect(lab.pr().lines).toEqual([refused(lab)])
+      expect(lab.pr().lines).toEqual([toldLine(lab)])
     }
   })
   it('a line that is not committed does not count', () => {
     const lab = after(() => 'a new feature')
     lab.story('12.7', `**Fixes full run**: ${s12(lab.A)}`)
-    expect(lab.pr().lines).toEqual([refused(lab)])
+    expect(lab.pr().lines).toEqual([toldLine(lab)])
   })
   it('a story whose file was there at the red run is refused, also with the line and a new file name', () => {
     const lab = new Lab()
@@ -351,7 +354,7 @@ describe('DW-11 and R18: stories built after a red full run', () => {
     }
     expect(story().pr()).toEqual(PASS)
     for (const lab of [story({ exit: 1 }), story({ clean: false }), story({}, true)]) {
-      expect(lab.pr().lines).toEqual([refused(lab)])
+      expect(lab.pr().lines).toEqual([toldLine(lab)])
     }
   })
 })
@@ -424,5 +427,191 @@ describe('DW-5: rerun.mjs takes the list the full check saved', () => {
     const r = lab.go('--since', lab.base)
     expect(r.status).toBe(1)
     expect(r.all).toContain(`use --since ${s12(lab.A)}`)
+  })
+  it('kit 1.8.5 A7: after a passing re-run the refusal names the commit of that re-run', () => {
+    const lab = setUp()
+    expect(lab.go('--since', lab.A).status).toBe(0)
+    lab.commit('fix two', 'src/b.js')
+    lab.units({}, lab.commands)
+    const r = lab.go('--since', lab.base)
+    expect([r.status, r.all]).toEqual([1, expect.stringContaining(`use --since ${s12(lab.C1)}`)])
+    expect(lab.go('--since', lab.C1).status).toBe(0)
+  })
+  it('kit 1.8.5 S3: with no fix it runs the whole saved list on the red run\'s code, without a map, and the PR rule passes', () => {
+    const lab = setUp({ map: false })
+    lab.git('reset', '-q', '--hard', lab.A)
+    lab.units({}, lab.commands)
+    lab.part('screens', {}, lab.commands)
+    expect(lab.pr().ok).toBe(false)
+    const r = lab.go('--since', lab.A)
+    expect(r.status, r.all).toBe(0)
+    expect(lab.ran()).toBe('a\nb\n')
+    expect(lab.pr()).toEqual(PASS)
+  })
+})
+
+describe('kit 1.8.5 S3: a re-run of the whole list on the red run\'s own code', () => {
+  const onRed = (options) => {
+    const lab = new Red(options)
+    lab.git('reset', '-q', '--hard', lab.A)
+    return lab
+  }
+  const isFail = (lab) => `checks: the full run on ${s12(lab.A)} is fail: fix every check that node .saen/full-check.mjs ` +
+    'status names; it also says whether a re-run is enough'
+  it('clears it, on its commit and on one that only adds documents', () => {
+    const lab = onRed()
+    expect(lab.pr().lines).toEqual([isFail(lab)])
+    lab.link(lab.A, lab.A, { checks: ['a', 'b'] })
+    expect(lab.pr()).toEqual(PASS)
+    lab.commit('status', `docs/epics/${EPIC}/STATUS.md`)
+    expect(lab.pr()).toEqual(PASS)
+    const later = onRed()
+    const D = later.commit('status', `docs/epics/${EPIC}/STATUS.md`)
+    later.link(later.A, D, { checks: ['a', 'b'] })
+    expect(later.pr()).toEqual(PASS)
+  })
+  it.each([
+    ['a list that left one out', { checks: ['a'] }],
+    ['a dirty tree', { clean: false }],
+    ['other commands', { commands: commandHashes({ ...COMMANDS, runChecks: 'true' }) }],
+    ['no line in the links store', { checks: null }],
+    ['a red one', { verdict: 'fail', exit: 1, checks: null }],
+    ['one that ran nothing', { verdict: 'empty', failed: 0, touched: 0, checks: null }],
+    ['one from before the full run', { time: '2026-12-09T00:00:00.000Z' }],
+  ])('does not count: %s', (_name, over) => {
+    const lab = onRed()
+    lab.link(lab.A, lab.A, over)
+    expect(lab.pr().lines).toEqual([isFail(lab)])
+  })
+  it('nor with red units, with a fix after it, or for a list that is not complete', () => {
+    const red = onRed()
+    red.link(red.A, red.A)
+    red.units({ exit: 1 })
+    expect(red.pr().ok).toBe(false)
+    const fixed = onRed()
+    fixed.link(fixed.A, fixed.A)
+    fixed.commit('a fix', 'src/a.js')
+    fixed.green()
+    expect(fixed.pr().lines).toEqual([expect.stringContaining('no passing re-run continues the chain')])
+    const cut = onRed({ list: { complete: false } })
+    cut.link(cut.A, cut.A)
+    expect(cut.pr().lines).toEqual([isFail(cut)])
+  })
+  it('a newer red full run on the same code is not cleared by a re-run from before it', () => {
+    const lab = onRed()
+    lab.link(lab.A, lab.A)
+    lab.fullRun({ time: '2026-12-10T02:00:00.000Z' })
+    expect(lab.pr().lines).toEqual([isFail(lab)])
+    lab.link(lab.A, lab.A, { time: '2026-12-10T03:00:00.000Z' })
+    expect(lab.pr()).toEqual(PASS)
+  })
+})
+
+describe('kit 1.8.5 S4 and A3: a re-run that had nothing to run', () => {
+  const EMPTY = { verdict: 'empty', failed: 0, touched: 0, checks: null }
+  /** A green full run on A, then a commit of these paths, each with a fail-before proof when it is a test file. */
+  const after = (paths, over = {}, settings) => {
+    const lab = new Red({ run: { what: 'pass', exit: 0 }, save: false, ...(settings ? { settings } : {}) })
+    lab.git('reset', '-q', '--hard', lab.A)
+    for (const path of paths) path.startsWith('tests/') ? lab.proven(lab.base, path) : lab.write(path, 'more\n')
+    lab.T = lab.commit('more')
+    lab.link(lab.A, lab.T, { ...EMPTY, ...over })
+    return lab
+  }
+  it.each([[['tests/new.test.mjs']], [['README.md']], [['docs/guide.md', 'tests/new.test.mjs']]])('%j: it is a link and ' +
+    'the light check', (paths) => {
+    const lab = after(paths)
+    expect(lab.pr()).toEqual(PASS)
+    expect(lab.batch()).toEqual(PASS)
+  })
+  it.each([
+    ['a code file too', ['tests/new.test.mjs', 'src/b.js'], {}],
+    ['code alone', ['src/b.js'], {}],
+    ['a dirty tree', ['tests/new.test.mjs'], { clean: false }],
+    ['other commands', ['tests/new.test.mjs'], { commands: commandHashes({ ...COMMANDS, checksForChange: 'true' }) }],
+    ['no green units', ['tests/new.test.mjs'], { units: false }],
+    ['a count that is not 0', ['tests/new.test.mjs'], { touched: 1 }],
+    ['FULL', ['tests/new.test.mjs'], { verdict: 'full', exit: 3 }],
+  ])('refused: %s', (_name, paths, over) => {
+    const lab = after(paths, over)
+    expect(lab.pr().ok).toBe(false)
+    expect(lab.batch().ok).toBe(false)
+  })
+  it('red units on its commit refuse it, and so does a red full run before it', () => {
+    const lab = after(['tests/new.test.mjs'])
+    lab.units({ exit: 1 })
+    expect(lab.pr().ok).toBe(false)
+    const red = new Red()
+    red.git('reset', '-q', '--hard', red.A)
+    red.proven(red.base, 'tests/new.test.mjs')
+    red.link(red.A, red.commit('a test'), EMPTY)
+    expect(red.pr().lines).toEqual([expect.stringContaining('left out 2 of the checks')])
+  })
+  it('a pattern for test files that only the branch sets does not widen it', () => {
+    const lab = after(['lib/x.js'])
+    lab.write('.saen/process.json', JSON.stringify({ ...SETTINGS, checks: { testFiles: ['lib/**'] } }))
+    lab.link(lab.A, lab.commit('patterns'), EMPTY)
+    expect(lab.pr().ok).toBe(false)
+  })
+  it('the 1.8.4 rules still refuse it', () => {
+    const { unitAll, ...old } = COMMANDS
+    expect(unitAll).toBeTruthy()
+    const lab = after(['tests/new.test.mjs'], {}, { ...SETTINGS, commands: old })
+    expect(lab.pr().lines).toContain(`checks: the re-run on ${s12(lab.T)} ran no check over a code change: ${FULL}`)
+  })
+})
+
+describe('kit 1.8.5 A4: one line for a commit after the full run', () => {
+  it('the chain names the re-run; no line asks for a batch check of the same commit', () => {
+    const lab = new Red()
+    lab.units()
+    expect(lab.pr().lines).toEqual([`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(lab.C1)}: ` +
+      `run node .saen/rerun.mjs --since ${s12(lab.A)}`])
+    expect(lab.batch().lines).toEqual([expect.stringContaining('has no green batch check')]) // the batch rule keeps its own
+  })
+  it('a commit up to the full run keeps its line', () => {
+    const lab = new Red()
+    lab.part('screens', { commit: lab.A, exit: 1 })
+    lab.units()
+    const { lines } = lab.pr()
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toContain(`checks: batch commit ${s12(lab.A)}`)
+  })
+})
+
+describe('kit 1.8.5 A8: a full run that passed is the screens check of its commit', () => {
+  const lab = (run = {}, units = true) => {
+    const one = new Lab()
+    one.X = one.commit('one', 'src/a.js')
+    one.Y = one.commit('two', 'src/b.js')
+    if (units) one.units()
+    one.record({ kind: 'full-run', what: 'pass', ...run })
+    return one
+  }
+  it('it covers the commits up to it, and a red screens line from before it', () => {
+    expect(lab().batch()).toEqual(PASS)
+    const one = lab()
+    one.part('screens', { exit: 1, time: '2026-12-09T00:00:00.000Z' })
+    expect(one.batch()).toEqual(PASS)
+  })
+  it.each([
+    ['a cut one', { what: 'cut', files: [{ path: 'a', sha256: sha256('a') }] }], ['a red one', { what: 'fail', exit: 1 }],
+    ['a dirty tree', { clean: false }], ['another epic', { epic: '13-y' }], ['a signal', { signal: 'SIGTERM' }],
+    ['an exit code', { exit: 1 }], ['another commit', { commit: 'c'.repeat(40) }],
+  ])('not: %s', (_name, run) => {
+    expect(lab(run).batch().lines).toEqual([expect.stringContaining('has no green batch check'), expect.stringContaining('has no green batch check')])
+  })
+  it('not without the units, for a commit after it, or with a later red check or full run on its commit', () => {
+    expect(lab({}, false).batch().lines).toEqual([expect.stringContaining('the unit tests are not green')])
+    const next = lab()
+    next.commit('three', 'src/c.js')
+    next.units()
+    expect(next.batch().lines).toEqual([expect.stringContaining('(three) has no green batch check')])
+    const red = lab()
+    red.part('screens', { exit: 1 })
+    expect(red.batch().ok).toBe(false)
+    const again = lab()
+    again.record({ kind: 'full-run', what: 'fail', exit: 1, time: '2026-12-10T05:00:00.000Z' })
+    expect(again.batch().ok).toBe(false)
   })
 })

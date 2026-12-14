@@ -451,6 +451,8 @@ describe('values reach the commands only as SAEN_RUN_DIR, SAEN_BASE and SAEN_FIL
     ['an empty line', 'a\tFAIL one\n\nb\tFAIL two\n'],
     ['a name with a carriage return', 'a\r\tFAIL one\n'],
     ['a name with another control character', 'a\u0007b\tFAIL one\n'],
+    ['a name with a leading dash', '--update\tFAIL one\n'],
+    ['a name with a leading dash after a space', ' -u\tFAIL one\n'],
     ['a name of more than 1024 characters', `${'n'.repeat(1025)}\tFAIL one\n`],
     ['text that is not UTF-8', null],
   ]) {

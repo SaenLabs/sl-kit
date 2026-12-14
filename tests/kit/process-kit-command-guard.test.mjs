@@ -2083,7 +2083,7 @@ describe('broker commands (106.9)', () => {
     return { env: { PATH: `${bin}:${process.env.PATH}` }, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0) }
   }
   const emptyTable = (root) => writeFileSync(join(root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [] } }))
-  it("DW-2 (R50): HEAD's table is read once per commit and cached in <stateDir>/guard-cache/<commit>.json (0600); a cache hit spawns no git", async () => {
+  it("DW-2 (R50): HEAD's table is read once per commit and cached in <stateDir>/guard-cache/<commit>.only.json (0600); a cache hit spawns no git", async () => {
     const repo = repoWith({ broker: { commands: TABLE } })
     const { env, calls } = countedGit(repo)
     expect(await results(repo, ['ls -la'], env)).toEqual(want(['ls -la'], 0, ''))
@@ -2091,7 +2091,7 @@ describe('broker commands (106.9)', () => {
     expect(miss).toBeGreaterThan(0)
     const cache = readdirSync(join(repo.state, 'guard-cache'))
     expect(cache.length).toBe(1)
-    expect(cache[0]).toMatch(/^[0-9a-f]{40}\.json$/)
+    expect(cache[0]).toMatch(/^[0-9a-f]{40}\.only\.json$/)
     expect(statSync(join(repo.state, 'guard-cache', cache[0])).mode & 0o777).toBe(0o600)
     expect(await results(repo, bash('git status', 'npm run e2e'), env)).toEqual(want(['git status', 'npm run e2e'], 0, ''))
     expect((await inRepo(repo, 'npx playwright test', env)).stderr).toBe(NEEDS_STACK)
@@ -2107,6 +2107,63 @@ describe('broker commands (106.9)', () => {
     // An uncommitted edit adds to HEAD's table and never takes from it (the union).
     writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ broker: { commands: [{ pattern: 'playwright test' }, { pattern: 'cypress run' }] } }))
     expect(await results(repo, bash('npx playwright test', 'cypress run'))).toEqual([['npx playwright test', 2, '', NEEDS_STACK], ['cypress run', 2, '', line('--class builder')]])
+  }, 60_000)
+  describe('kit 1.8.5 L1: a command of fullCheck.only is refused before it starts', () => {
+    const ONLY = ['npm run e2e', 'run-shards.mjs', 'pnpm run full:*']
+    const only = (pattern) => `command-guard: '${pattern}' runs only in a full check (fullCheck.only): ` +
+      'node .saen/full-check.mjs start --epic <epic folder>\n'
+    let repo
+    const onlyRepo = () => {
+      if (repo) return repo
+      repo = repoWith({ broker: { commands: TABLE }, fullCheck: { only: ONLY } })
+      writeFileSync(join(repo.root, 'package.json'), JSON.stringify({ scripts: { all: 'npm run e2e -- --x', shards: 'node scripts/run-shards.mjs' } }))
+      return repo
+    }
+    it.each([
+      ['npm run e2e', 0], ['npm run e2e -- --shard 1/2', 0], ['npm --prefix app run e2e', 0], ['npm run all', 0],
+      ['env A=1 npm run e2e', 0], ['bash -c "npm run e2e"', 0], ['node .saen/broker.mjs run --needs stack -- npm run e2e', 0],
+      ['node scripts/run-shards.mjs', 1], ['node --import x ./scripts/run-shards.mjs --all', 1], ['npm run shards', 1],
+      ['./scripts/run-shards.mjs', 1], ['pnpm full:a', 2], ['pnpm run full:b', 2],
+    ])('%s', async (command, at) => {
+      expect(await results(onlyRepo(), [command])).toEqual(want([command], 2, only(ONLY[at])))
+    })
+    it('text, a syntax check, a reader and the full check itself pass; broker.commands stay as they are', async () => {
+      const free = ['echo npm run e2e', 'git commit -m "fix npm run e2e"', 'node --check scripts/run-shards.mjs', 'npm run lint',
+        'cat scripts/run-shards.mjs', 'npm run e2e:list', 'node .saen/full-check.mjs start --epic 1-a', 'node "$SCRIPT" a']
+      expect(await results(onlyRepo(), free)).toEqual(want(free, 0, ''))
+      expect(await results(onlyRepo(), ['npx playwright test'])).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+      const held = ['node .saen/broker.mjs run --needs stack -- npx playwright test']
+      expect(await results(onlyRepo(), held)).toEqual(want(held, 0, ''))
+    })
+    it('a good override passes and is logged once; a bad one does not', async () => {
+      const own = repoWith({ fullCheck: { only: ONLY } })
+      expect((await inRepo(own, 'SAEN_GUARD_OVERRIDE=x npm run e2e')).stderr).toBe(only(ONLY[0]))
+      expect((await inRepo(own, 'SAEN_GUARD_OVERRIDE="trying one spec" npm run e2e')).status).toBe(0)
+      const log = readFileSync(join(own.state, 'guard-overrides.jsonl'), 'utf8').trim().split('\n').map((row) => JSON.parse(row))
+      expect(log).toMatchObject([{ pattern: 'npm run e2e', reason: 'trying one spec' }])
+    })
+    it('the table a 1.8.4 guard kept for this commit does not hide them, nor does an uncommitted edit', async () => {
+      const own = repoWith({ fullCheck: { only: ONLY } })
+      mkdirSync(join(own.state, 'guard-cache'), { mode: 0o700 })
+      const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: own.root, encoding: 'utf8' }).stdout.trim()
+      writeFileSync(join(own.state, 'guard-cache', `${head}.json`), JSON.stringify({ commands: [] }), { mode: 0o600 })
+      expect((await inRepo(own, 'npm run e2e')).stderr).toBe(only(ONLY[0]))
+      writeFileSync(join(own.root, '.saen', 'process.json'), '{}')
+      expect((await inRepo(own, 'npm run e2e')).stderr).toBe(only(ONLY[0]))
+      const added = repoWith({})
+      writeFileSync(join(added.root, '.saen', 'process.json'), JSON.stringify({ fullCheck: { only: ONLY } }))
+      expect((await inRepo(added, 'npm run e2e')).stderr).toBe(only(ONLY[0]))
+    })
+  })
+  it('kit 1.8.5 L3: a stop word in the text of a sed script or of git log is no command; a real one is', async () => {
+    const free = ["sed -e '/skill node/d' a.md", "sed -i 's#- skill #- y #' a.md", "sed -n '/skill/,/kill 1/p' a.md | head -3",
+      "sed -i.bak -E -e 's/pkill node/x/g; /killall/d' a.md", "ls | xargs sed -i 's#- skill #- y #'", "sed --expression='/pkill node/d' a.md",
+      'git log --grep "pkill node"', 'git log -S "skill node" --oneline | wc -l']
+    const real = ["sed 's/a/pkill node/e' a.md", "sed '1e pkill node' a.md", "sed -e 's/a/b/;e skill node' a.md", "sed 's/a/skill node/' a.md | sh",
+      "sed 's/a/b/w x' a.md; skill node", 'skill node', 'env pkill node', 'echo 1 | xargs skill', 'sh -c "skill node"', 'sed "$(skill node)" a.md',
+      "sed 's/x/HUSKY=0/' a.md", "PATH=/x sed -e '/skill node/d' a.md", 'git log --grep "$(pkill node)"', "git log --format='skill node' | sh"]
+    for (const command of free) expect([command, (await guard(payload(command))).status]).toEqual([command, 0])
+    for (const command of real) expect([command, (await guard(payload(command))).status]).toEqual([command, 2])
   }, 60_000)
   it("DW-2 (R50) break-it: an uncommitted edit that empties the table does not get past HEAD's table (loose and packed refs)", async () => {
     const repo = repoWith({ broker: { commands: TABLE } })

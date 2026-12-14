@@ -31,6 +31,8 @@ describe('DW-7: ending the default tmux server or a session of it is refused wit
     'tmux ls \\; kill-server', "tmux ls ';' kill-session", 'tmux kill-session -L x', 'tmux "kill-server"', 't"mu"x kill\\-server',
     'bash -c "tmux kill-server"', "tmux new -d 'tmux kill-server'", 'tmux kill-$WHAT', 'tmux kill-{server,session}',
     'tmux -L default kill-server', 'tmux -L "" kill-server', 'tmux -S /tmp/tmux-1000/default kill-server',
+    'tmux -S /tmp/mine/default kill-server', 'tmux -S default kill-session', 'tmux -S "$DIR/default" kill-server',
+    'tmux kill-s', 'tmux kill-se$X', 'tmux kill-[s]erver', 'tmux new -s kill-switch \\; kill-server',
   ])('%s', (command) => {
     expect(ask(command)).toEqual({ status: 2, stderr: LINE })
   })
@@ -40,7 +42,9 @@ describe('DW-7: a named socket, another tmux command, and text that is not run p
   it.each([
     'tmux -L x kill-server', 'tmux -Lx kill-session -t y', 'tmux -S /tmp/mine.sock kill-server', 'tmux -2 -f a.conf -L x kill-server',
     'env tmux -L x kill-server', 'sudo tmux -L x kill-ses', 'tmux -uL x kill-server', 'tmux -L "$SOCK" kill-server',
-    'tmux ls', 'tmux kill-pane -t x', 'tmux kill-window -t x', 'tmux new -s work',
+    'tmux ls', 'tmux kill-pane -t x', 'tmux kill-window -t x', 'tmux new -s work', 'tmux new -s kill-switch',
+    'tmux -S /tmp/mine/default2 kill-server', 'git log --grep "tmux kill-server"', 'git log --grep="tmux kill-server" | head',
+    "git log -S 'tmux kill-session' --oneline",
     'git commit -m "never run tmux kill-server"', 'grep -rn "tmux kill-server" docs', 'echo tmux kill-server',
     "git commit -m \"$(cat <<'EOF'\nfix: tmux kill-server is refused\nEOF\n)\"", "cat > a.md <<'EOF'\ntmux kill-server\nEOF",
   ])('%s', (command) => {

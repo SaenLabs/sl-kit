@@ -678,7 +678,8 @@ describe('R12: the machine CPUs are the machine\'s, never a control group\'s quo
 // ── story 110.13: one rule for a class's CPUs (classRange) ──────────────────
 
 describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release CPUs without --cpu', () => {
-  const DEFAULT = { broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
+  const commands = { unitAll: 'npm test' }
+  const DEFAULT = { commands, broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
   // CPUs, release, final: 111.2 gives final 6 shards x 2 CPUs at least or, on a smaller computer, the most it has
   const TABLE = [
     [1, [1, 1], [1, 1]], [2, [1, 1], [1, 1]], [4, [1, 3], [3, 3]], [8, [3, 4], [6, 6]], [16, [6, 9], [12, 12]],
@@ -687,7 +688,7 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
   it.each(TABLE)('with the default settings, %i CPUs give release %j and final %j', (cpus, release, final) => {
     for (const [cls, [min, max]] of [['release', release], ['final', final]]) {
       expect(caps.classRange(cls, DEFAULT, cpus), `${cls}`).toEqual({ min, max })
-      expect(caps.classRange(cls, {}, cpus), `${cls}, no broker group`).toEqual({ min, max })
+      expect(caps.classRange(cls, { commands }, cpus), `${cls}, no broker group`).toEqual({ min, max })
     }
   })
 
@@ -700,6 +701,19 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
     expect(caps.classRange('builder', set({ minShards: 12 }), 32)).toEqual({ min: 1, max: 4 })
   })
 
+  it('kit 1.8.5 A5: without commands.unitAll final has the range of kit 1.8.4, as release has, on 1 to 128 CPUs', async () => {
+    const old = await import(join(__dirname, '..', 'fixtures', 'kit', 'kit-1.8.4', 'broker-caps.mjs'))
+    for (let cpus = 1; cpus <= 128; cpus += 1) {
+      for (const settings of [{}, { commands: { unitAll: null } }, { broker: DEFAULT.broker, fullCheck: { minShards: 12, cpuPerShard: 3 } }]) {
+        for (const cls of ['final', 'release']) {
+          expect(caps.classRange(cls, settings, cpus), `${cls}, ${cpus}`).toEqual(old.classRange(cls, settings, cpus))
+        }
+      }
+    }
+    expect(caps.classRange('final', {}, 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.leastCpus({})).toBe(0)
+  })
+
   it('broker.mjs run --class final and --class release without --cpu use it', async () => {
     for (const [cpus, release, final] of TABLE) {
       for (const [cls, want] of [['release', release], ['final', final]]) {
@@ -707,7 +721,7 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
         const system = {
           ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
           memory: () => ({ total: 256 * GIB, available: 200 * GIB }), memoryUse: () => 0,
-          settings: () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
+          settings: () => ({ ok: true, errors: [], settings: { commands, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
           here: () => state, repo: () => ({}), err: () => {},
         }
         const lease = await broker.acquire({ class: cls, what: 'x' }, system)

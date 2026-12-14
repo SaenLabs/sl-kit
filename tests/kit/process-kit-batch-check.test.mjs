@@ -128,6 +128,8 @@ describe('DW-1: side by side, each part in a lease of its own', () => {
     expect(lab.lines()[0]).toMatchObject({ part: 'units', exit: 0, clean: true })
     const waiting = await until('the waiting run', () => readdirSync(join(lab.state, 'leases'))
       .filter((name) => name.endsWith('.wait')).map((name) => readFileSync(join(lab.state, 'leases', name), 'utf8'))[0])
+    // kit 1.8.5 A6: the terminal says who holds it, not only the part's log
+    await until('the wait line', () => /units-shared: .* waits \d+ min: stack held by builder/.test(check.text()))
     expect(JSON.parse(waiting)).toMatchObject({ what: 'batch units-shared', needs: ['stack'] })
     expect(lab.ran('shared')).toBe(null)
     writeFileSync(free, '')
