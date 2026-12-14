@@ -187,7 +187,6 @@ describe('111.5 DW-4 to DW-6: report and list --open', () => {
   async function seeded() {
     const lab = new Lab()
     for (const w of ['one', 'two', 'three']) await lab.run('add', '--epic', EPIC, '--what', `problem ${w} of the rules`)
-    const ids = [...lab.out.matchAll(/added (\S+)/g)].map((m) => m[1])
     lab.out = ''
     await lab.run('list', '--epic', EPIC)
     return { lab, ids: lab.ids() }
