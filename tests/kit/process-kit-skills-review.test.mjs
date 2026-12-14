@@ -29,7 +29,7 @@ const PINNED = [
   'The disprove pass ends with the line [DISPROVE-PASS] <head sha>.',
   'No marker for the commit under review, no verdict: the report says review incomplete.',
   // Changed by kit 1.8.1 R11 (the check order): the fixes are not reviewed again.
-  'After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.',
+  'After the final-gate fixes, nothing is reviewed again: only the checks run again, as "The PR\'s checks" in',
 ]
 
 /** The sentences the 1.5 rules replace: gone from the skill that held them (DW-3). */

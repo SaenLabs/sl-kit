@@ -441,9 +441,8 @@ file exist and pass?
 
 Then run only what the repo declares (read the package manifest's `scripts` first):
 - `plan`: nothing is built yet; check only that every command a Done When names exists.
-- `batch`: `commands.verifyCommit`, once, on the integration branch (the batch gate runs
-  `commands.verifyPr` only when the batch changed the router, the store, the app shell, the database
-  schema or a migration, `docs/WORKFLOW.md` § 2 step 5).
+- `batch`: `commands.verifyCommit`, once, on the integration branch; never `commands.verifyPr`. The batch check itself
+  is the batch gate's (`docs/workflow/build.md`, "Batch gate"): read its records, do not run it again.
 - `PR#<n>`: `commands.verifyPr` on the PR head, only when the trust check of Phase 1 passed (or the
   user in this session said to run the PR); otherwise report it as skipped, with the reason.
 
@@ -622,7 +621,8 @@ marker itself.
 
 **The fixes.** Each fix is built once. Then:
 
-- After the final-gate fixes, nothing is reviewed again: only the tests the fixes touch re-run, and the full suite when a fix touches a shared file.
+- After the final-gate fixes, nothing is reviewed again: only the checks run again, as "The PR's checks" in
+  `docs/workflow/finish-and-release.md` says.
 
 ## Phase 5: Reconciliation and report
 

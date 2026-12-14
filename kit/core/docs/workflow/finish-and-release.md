@@ -64,19 +64,38 @@ same lines (for a repo without the `guard` layer), until:
   <sha 12> is <result>`;
 - every cut file is cleared (below): `checks: cut file not cleared: <path>`.
 
-**A fix after a green full run is covered by a chain of re-runs, not a new full run,** when the repo sets
-`commands.failureList`, `commands.checksForChange` and `commands.runChecks` (the same text on every default ref). Only a
-green full run (or a cut one with every cut file cleared) starts a chain: after a red one the fix needs a new full run
-on the fixed commit. The chain starts from the full run on the newest commit of the head's history, never the newest one
-written; a red full run on a commit that run does not hold, or a full run with no epic code in it (on the default
-branch's history), asks for a full run. A doubt about the re-run commands or records refuses only the chain: the batch
-rule then reads the light-check records alone. Each fix is run as `node .saen/rerun.mjs --run <dir> --since <commit>`,
-which writes a re-run record; after a green run it needs `--allow-empty`. The chain is unbroken from the full run to the
-head (docs-only changes aside), each link passing and clean. A full run is asked for, in one line, when a re-run said
-`FULL` (a shared file changed), a link failed or is missing, a re-run found nothing to run where code changed, two fix
-branches were merged with no re-run on the merge, the three commands are missing or differ, the records cannot be read,
-or a story was built after the full run: `checks: story <id> was built after the full run on <sha>: run the full check`.
-`optIn.localGate`'s push rule still counts only a full pass.
+**The PR's checks** (this is the PR rule; it stands here only, and every other file points here). Where
+`commands.unitAll` is set:
+
+1. The unit tests are green on that commit first: `node .saen/batch-check.mjs --epic <folder> --parts
+   units,units-shared`. A full run is refused without them.
+2. ONE full browser run: `node .saen/full-check.mjs start --epic <folder>`. It is refused with room for fewer than 6
+   shards (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs), it leaves CPUs free, it goes on after a red part and
+   it lists every failure. What the repo's commands must do for that: `docs/reference.md`, "The batch check and the
+   full run".
+3. Red: fix all the listed failures together and commit. Then run the unit tests again (step 1) and `node
+   .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix touches.
+   A story that was built after the full run is refused unless it has an own-tests record on an ancestor of the full
+   run or the line `**Fixes full run**: <first 12 of the full run commit>`. A new full run only when the fix touches
+   something every screen uses (`SHARED` or `FULL`) or the list is not complete. A red run whose command did not write
+   `complete` is not complete: it starts no chain and needs a whole new full run, which costs hours.
+4. Green: a later fix is covered by the same chain of re-runs (`rerun.mjs --allow-empty` after a green run). The
+   chain is unbroken from the full run to the head (documents aside), each link passing and clean, on the same
+   `failureList`, `checksForChange` and `runChecks` as on every default ref. Any doubt about a link, a record or the
+   list asks for a full run, in one line.
+
+`pr-base.mjs` takes a PR stacked on another epic's branch from that branch (`--base`); other epics' documents that are
+as on the default branch void nothing. A test made only stricter is listed in `docs/epics/<folder>/stricter-tests.json`;
+the owner answers each in the PR report. Before the PR, run `node .saen/token-collect.mjs --epic <folder>` and explain
+every open failure (`node .saen/failure-log.mjs list --epic <folder> --open`, then `explain`); a review finding is
+added as `failure-log.mjs add --what "High: ..."` (or `Medium`).
+
+Without `commands.unitAll` the 1.8.4 rule holds. Only a green full run (or a cut one with every cut file cleared)
+starts a chain of re-runs; after a red one the fix needs a new full run on the fixed commit. Each re-run is `node
+.saen/rerun.mjs --run <dir> --since <commit>`; after a green run it needs `--allow-empty`. A full run is asked for when
+a re-run said `FULL`, a link failed or is missing, the records cannot be read, or a story was built after the full run:
+`checks: story <id> was built after the full run on <sha>: run the full check`. `optIn.localGate`'s push rule still
+counts only a full pass.
 
 These lines print before `release-report.mjs`'s own. `SAEN_GUARD_OVERRIDE=<reason>` passes them and is logged, as for
 the approvals gate. A record is the proof that a command ran on a commit and how it ended, not that it tested anything:
@@ -121,8 +140,8 @@ repo's own script applies it.
    (`node --check`, `tsc --noEmit`), and records its build start and end times in the story evidence.
 2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.
 3. The full run is from a clean build, with no build output or cache.
-4. A fix that touches a shared file (the router, the store, the app shell, the schema, a migration, the command guard,
-   a kit script other scripts load) re-runs the full suite, not only the touched tests.
+4. Every fix is followed by all the unit tests, never only the touched ones, and by the browser tests that "The PR's
+   checks" asks for.
 5. The reviews are unchanged: the security review where its trigger holds or a guard changed, and the final review.
    Their findings are fixed with tests.
 6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never
@@ -170,10 +189,8 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
 - **Before a browser failure is called new,** read the Docker events recorded for that run: `node .saen/broker.mjs
   status` lists them while the run lives, and `<stateDir>/quiet/<lease id>.jsonl` keeps them. A failure that a recorded
   network or container event caused is labelled with that event, not counted as new.
-- **After a red full run:** fix, commit, then run `node .saen/rerun.mjs --run <dir> --since <commit>` once: it runs the
-  checks that failed and the checks the fix touches. Re-running only what failed misses what the fix broke. The PR
-  then needs a new full run on the fixed commit, since a red run starts no chain; the full chain also runs again when
-  the fix touches a shared file (`FULL`).
+- **After a red full run:** the rule is step 3 of "The PR's checks", above: fix everything together, then the unit
+  tests, then `rerun.mjs`; no second full run for it.
 - **A failure not fixed the same day** gets a register entry (`.saen/known-failures.json`) with the exact failure line,
   the ruling, who ruled (`by`) and the story that fixes it. Only the owner or the coordinator adds an entry, and only
   the owner rules one `accepted`; a builder never adds one. The code cannot check that `by` is the owner: the commit
@@ -195,9 +212,7 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   (on **Opus** for a Sonnet story). The fixer also runs every test that
   `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
   its result.
-- The fix pass re-runs only the tests it touches, with no re-review: `node .saen/rerun.mjs` runs what failed and what
-  the fixes touch (the chain above), and the full suite when a fix touches a shared file (item 4 of "What still guards
-  quality"). Nothing is re-reviewed or re-walked.
+- The fix pass ends with the checks that step 3 of "The PR's checks" asks for. Nothing is re-reviewed or re-walked.
 - A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
   if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 
@@ -281,6 +296,8 @@ The coordinator publishes a **report** for the owner. It covers:
 The owner tries it and says "merge". Only the owner merges to `main`.
 
 ## 4. Release
+
+A release with a migration proves a fresh backup first.
 
 A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge
 to `main` treats each epic's final gate as its release.

@@ -25,10 +25,10 @@ from its tip at the start of its batch, in its own worktree under `worktreeRoot`
 Batches are as big as file independence allows: prefer fewer, bigger batches, usually 2 or 3 per epic.
 
 Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run their own new or changed test files
-once; each story passes the coordinator's READY check before its merge; each batch merge gets one light check, run
-once by the merger (the sync check, a type or syntax check of the changed files, the batch's new tests and the tests
-that run the files it changed), with no reviewer; at the end, the fail-before run, one full run on the final commit
-with the reviews beside it, and a fix pass that re-runs only the tests it touches.
+once; each story passes the coordinator's READY check before its merge; each batch merge gets one batch check, run
+once by the merger (all unit tests and the browser tests of the changed screens), with no reviewer and no full browser
+run; at the end, the fail-before run, one full run on the final commit with the reviews beside it, and a fix pass that
+re-runs the unit tests and the checks it touches.
 
 ## Contracts fixed by this plan
 
@@ -64,10 +64,8 @@ story that changes one names that test in its Done When.
 | XX.1 [short title] | sonnet | `path/to/new.ts`, `path/to/new.test.ts`; modify `path/to/existing.ts` | none |
 | XX.2 [short title] | opus | `path/to/migration.sql`, `path/to/schema.test.ts` | none |
 
-**Batch gate:** one light check, as `docs/WORKFLOW.md` § 2 step 5 describes: each story READY; the sync check, a type
-or syntax check of the changed files, the batch's new tests and the tests that run the files it changed, in one run;
-`commands.verifyPr` once at this merge, because XX.2 adds a migration (a shared file); no reviewer.
-[Anything this batch adds.]
+**Batch gate:** the batch check, as `docs/workflow/build.md`, "Batch gate" sets it: each story READY; then
+`batch-check.mjs`; no reviewer. [Anything this batch adds.]
 
 ## Batch 2: [what this batch builds]
 
@@ -76,12 +74,11 @@ or syntax check of the changed files, the batch's new tests and the tests that r
 | XX.3 [short title] | sonnet | `path/to/page.tsx`, `path/to/page.test.ts` | XX.1 |
 | XX.4 [short title] | sonnet | `path/to/other.ts`, `path/to/other.test.ts` | XX.2; XX.3 (follows the tip) |
 
-**Batch gate:** one light check, as `docs/WORKFLOW.md` § 2 step 5 describes: each story READY; the sync check, a type
-or syntax check of the changed files, the batch's new tests and the tests that run the files it changed, in one run;
-no reviewer (no shared file changed, so no full suite).
+**Batch gate:** the batch check, as in batch 1; no reviewer.
 
 **Final gate (once, before the PR; `docs/WORKFLOW.md` § 3):** the fail-before run of the test files the epic added or
-changed against the base commit; one full run (`commands.verifyPr`) on the final commit, from a clean build; one walk of
+changed against the base commit; the one full run on the final commit, from a clean build ("The PR's checks",
+`docs/workflow/finish-and-release.md`); one walk of
 every screen the epic touched, each persona, as one journey; one security review on **Fable** where the epic changes
 sign-in, user data or money, or publishes something or makes it public [or: none, and why]; the final review the PR's
 review tier sets (tier A: two stages, the first finds, split between one **Fable** agent with a security lens over the
@@ -89,7 +86,7 @@ risky stories and shared files and one **Opus** agent over the rest, so every ch
 tries to disprove each finding on **Opus**; tier B: one narrow review on **Sonnet**; tier C: none), its brief carrying
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list; each fix built once,
-with no re-review, and only the tests it touches re-run (the full suite when it touches a shared file); then the retro
+with no re-review, and the unit tests and the checks it touches re-run; then the retro
 and one PR. A later release re-runs only what changed (`docs/WORKFLOW.md` § 4).
 
 ## Checked mechanically
