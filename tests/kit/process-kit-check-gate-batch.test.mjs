@@ -428,7 +428,8 @@ describe('DW-7 and R19: documents of another epic', () => {
     lab.git('merge', '-q', '--no-ff', '-m', 'merge main', 'main')
     const hand = lab.commit('by hand', README)
     const { lines } = lab.pr()
-    expect(lines).toContain(`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(hand)}: ${FULL}`)
+    expect(lines).toContain(`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(hand)}: ` +
+      `run node .saen/rerun.mjs --since ${s12(lab.A)}`)
     expect(lines).toContain(noBatch(hand, 'by hand', { kind: 'commit' }))
   })
   it.each(['.saen/hooks.mjs', 'docs/guide.md', 'src/main.js'])('%s from the default branch voids it', (path) => {

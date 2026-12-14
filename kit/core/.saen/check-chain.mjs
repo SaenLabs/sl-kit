@@ -67,6 +67,8 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const short = (sha) => String(sha).slice(0, 12)
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const FULL = 'run the full check'
+/** What to do after a red full run, for check-gate.mjs. */
+export const FIX_NEXT = 'fix every check that node .saen/full-check.mjs status names; it also says whether a re-run is enough'
 
 export { Doubt } // git could not answer a question the rule needs: the caller asks for a full run
 
