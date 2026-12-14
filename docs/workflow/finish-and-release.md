@@ -72,8 +72,8 @@ same lines (for a repo without the `guard` layer), until:
 2. ONE full browser run: `node .saen/full-check.mjs start --epic <folder>`. It waits until there is room for 6 shards
    (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs), goes on after a red part and lists every failure. It is
    refused inside a lease with fewer CPUs, and while re-runs can continue the newest full run (green, or red with its
-   complete list); `--again "<reason>"` (10 to 300 characters, logged) starts one anyway. What the repo's commands must
-   do: `docs/reference.md`, "The batch check and the full run".
+   complete list); `--again "<reason>"` (logged) starts one anyway. What the repo's commands must do:
+   `docs/reference.md`, "The batch check and the full run".
 3. Red: fix all the listed failures together and commit. Then run the unit tests again (step 1) and `node
    .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix touches.
    No fix needed (a server was down)? The same re-run on the same code runs the whole list and clears it. A story built
@@ -84,8 +84,7 @@ same lines (for a repo without the `guard` layer), until:
    hours.
 4. Green: a later fix is covered by the same chain (`rerun.mjs --allow-empty`); a re-run with nothing to run counts when
    only documents or test files changed and the unit tests are green. The chain is unbroken from the full run to the
-   head (documents aside), each link passing and clean, on the same `failureList`, `checksForChange` and `runChecks` as
-   on every default ref. Any doubt is named in one line.
+   head (documents aside), each link passing and clean, with the same three commands as on every default ref.
 
 `pr-base.mjs` takes a PR stacked on another epic's branch from that branch (`--base`); other epics' documents that are
 as on the default branch void nothing. A test made only stricter is listed in `docs/epics/<folder>/stricter-tests.json`;
