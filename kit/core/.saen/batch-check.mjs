@@ -7,11 +7,14 @@
 // commands (never with any other text): a check name, folder or commit reaches a command only as an environment
 // variable or inside the file that one names.
 //
-//   node .saen/batch-check.mjs --epic <folder> [--base <commit>]
+//   node .saen/batch-check.mjs --epic <folder> [--base <commit>] [--parts <part>,<part>]
 //
 //   --epic <folder>   the epic of the batch, docs/epics/<folder>
 //   --base <commit>   where the batch starts: an ancestor of HEAD. Without it, the newest commit before HEAD whose
 //                     batch check of this epic is green, else the merge base with the default branch
+//   --parts <list>    only these of units, units-shared and screens, each once; only they get a line. One that the
+//                     settings do not set is left out, with a line that says so. Before a full run and before a re-run:
+//                     --parts units,units-shared
 //
 // Exit codes: 0 every part is green; 1 a part is red, or the check was refused; 2 bad arguments, or not started from
 // its file; 3 the settings at HEAD are in error.
@@ -55,7 +58,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { machineCpus } from './broker-caps.mjs'
 import { grantOf, reserveOf } from './broker.mjs'
-import { appendPart, batchState, commandHash, commandsAt, partsOf, readBatches,
+import { appendPart, batchState, commandHash, commandsAt, PARTS, partsOf, readBatches,
   SYSTEM as RECORDS_SYSTEM } from './batch-records.mjs'
 import { findMap, isDocument } from './change-map.mjs'
 import { headState, isTestFile } from './check-records.mjs'
@@ -67,7 +70,8 @@ import { closeSkips, skipCheck } from './skipped-tests.mjs'
 import { workState } from './work-state.mjs'
 
 const NAME = 'batch-check'
-const USAGE = 'usage: node .saen/batch-check.mjs --epic <folder> [--base <commit>]'
+const USAGE = 'usage: node .saen/batch-check.mjs --epic <folder> [--base <commit>] ' +
+  '[--parts units,units-shared]'
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const PASSED_IN = ['SAEN_BASE', 'SAEN_FILES', 'SAEN_MAP_DIR', 'SAEN_LEASE', 'SAEN_REPORT_DIR']
@@ -122,13 +126,18 @@ export const SYSTEM = Object.freeze({
 })
 
 // ── the arguments and the facts ──────────────────────────────────────────────
-/** { epic, base }, or null when they are badly shaped. */
+/** { epic, base, parts (a list, or undefined) }, or null when they are badly shaped. */
 function parse(args) {
   const found = {}
   for (let at = 0; at < args.length; at += 2) {
-    const key = ['--epic', '--base'].includes(args[at]) ? args[at].slice(2) : null
+    const key = ['--epic', '--base', '--parts'].includes(args[at]) ? args[at].slice(2) : null
     if (key === null || args[at + 1] === undefined || Object.hasOwn(found, key)) return null
     found[key] = args[at + 1]
+  }
+  if (found.parts !== undefined) {
+    found.parts = found.parts.split(',')
+    const { parts } = found
+    if (new Set(parts).size !== parts.length || !parts.every((part) => PARTS.includes(part))) return null
   }
   return EPIC.test(found.epic ?? '') && (found.base === undefined || isCommitName(found.base)) ? found : null
 }
@@ -359,12 +368,15 @@ async function check(asked, given) {
   if (at === null) throw new Refusal(1, 'git cannot read HEAD')
   const { ok, errors, settings, commands } = commandsAt(top, at.commit, system)
   if (!ok) throw new Refusal(3, `the settings at HEAD are in error: ${errors.join('; ')}`)
-  const parts = partsOf(commands)
-  if (parts.length === 0) {
+  const all = partsOf(commands)
+  const parts = all.filter((part) => asked.parts === undefined || asked.parts.includes(part))
+  const unset = (asked.parts ?? []).filter((part) => !all.includes(part))
+  if (all.length === 0) {
     throw new Refusal(1, 'commands.unitAll is not set, so the light check of kit 1.8.4 still applies (broker.mjs run ' +
       '--record light-check); to use this one, set commands.unitAll in .saen/process.json to the command that runs ' +
       'every unit test')
   }
+  if (parts.length === 0) throw new Refusal(1, `the settings do not set the part ${unset.join(', ')}; nothing ran`)
   const found = epicOf(top, asked.epic, system)
   if (found.why !== undefined) throw new Refusal(1, found.why)
   const env = system.env()
@@ -373,7 +385,7 @@ async function check(asked, given) {
     throw new Refusal(1, 'this runs inside a lease; start it by itself, because each part takes a lease of its own')
   }
   for (const name of PASSED_IN) delete env[name]
-  const base = baseOf(asked, { top, head: at.commit, parts }, system)
+  const base = baseOf(asked, { top, head: at.commit, parts: all }, system)
   const say = (text) => system.out(`${NAME}: ${safeText(text)}\n`)
   const ctx = { top, system, say, env, settings, commands, epic: found.epic, head: at.commit, base: base.commit,
     running: new Set(), stopped: null, notChecked: null, logs: {} }
@@ -392,6 +404,7 @@ async function check(asked, given) {
   }
   say(`epic ${ctx.epic}, commit ${short(ctx.head)}, base ${short(ctx.base)} (${base.how}); parts: ${parts.join(', ')}; ` +
     `logs in ${ctx.folder}`)
+  if (unset.length > 0) say(`not set, so not run: ${unset.join(', ')}`)
   return runAll(ctx, parts)
 }
 
