@@ -49,7 +49,7 @@
 // GIT_* and the SAEN_* values named here: each command gets only its own.
 //
 // THE 1.8.5 RULES: check-chain.mjs, rerunFacts and touchedBy. The units must be green on HEAD, commands.checksForChange
-// gets SAEN_MAP_DIR too, and --run is not needed: the failed checks are the list the full check saved. `SHARED` is FULL.
+// gets SAEN_MAP_DIR too, and the failed checks are the list the full check saved, also with --run. `SHARED` is FULL.
 //
 // FAILURE LIST. Only the check names are used; the failure lines are not read. Every line must hold a tab, and the
 // check name before it must not be blank, must be at most 1024 characters and must hold no control character (so
@@ -262,7 +262,7 @@ export function parseFailureList(bytes) {
   })
 }
 
-/** True when a line of commands.checksForChange is `FULL`: white space around it, its case and a leading BOM aside. */
+/** True when a line of commands.checksForChange is `FULL`. */
 const isFull = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'FULL'
 
 /** commands.checksForChange's output: 'FULL', or the check names. Throws a Refusal. */
@@ -312,12 +312,12 @@ function rerun(cwd, asked, out, err) {
   const written = (link) => chain !== null && appendLink({ ...link, checks: names }, system)
   const note = recorder({ top, epic: asked.epic, since: base, commands, out, err, written })
   if (note.stuck) refuse(note.stuck)
-  const chain = rerunFacts({ top, since: base, epic: asked.epic, saved: run === null, commands }, system)
+  const chain = rerunFacts({ top, since: base, epic: asked.epic, commands }, system)
   if (chain === null && run === null) throw new BadArguments()
   const verdict = (name, code, touched = 0, signal = null) =>
     note({ verdict: name, failed: failed.length, touched, exit: code, signal })
   const failed = chain?.failed ?? [...new Set(parseFailureList(readCommand(top, { name: 'failureList', command: commands.failureList }, { SAEN_RUN_DIR: run })))]
-  if (run !== null && failed.length === 0 && !asked.allowEmpty) {
+  if (chain === null && failed.length === 0 && !asked.allowEmpty) {
     refuse(
       'commands.failureList printed no failure; if the run really had none, give --allow-empty (a run that did not ' +
         'finish must make commands.failureList exit non-zero); no check was run',

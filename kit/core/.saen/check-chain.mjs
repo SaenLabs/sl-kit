@@ -352,11 +352,11 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
 // ── rerun.mjs ────────────────────────────────────────────────────────────────
 /**
  * What a re-run needs to know at HEAD: null under the 1.8.4 rules, else { head, full (the newest full run in HEAD's
- * history, or null), failed (with `saved`, the failed checks to run; else null) }. Throws a Doubt, the refusal: an epic
- * that is not known; units or units-shared not green on HEAD; with `saved`, a `since` that is neither the commit of that
+ * history), failed (the failed checks to run, from the saved list) }. Throws a Doubt, the refusal: an epic
+ * that is not known; units or units-shared not green on HEAD; no full run; a `since` that is neither the commit of that
  * full run (red with its complete list: every check of it; green: none) nor of a re-run that passed after it (none).
  */
-export function rerunFacts({ top, since, epic, saved, commands }, system) {
+export function rerunFacts({ top, since, epic, commands }, system) {
   const git = (...args) => system.git(top, args)
   const head = git('rev-parse', '--verify', '-q', 'HEAD^{commit}').stdout.trim()
   const found = epicOf(top, epic, system)
@@ -370,7 +370,6 @@ export function rerunFacts({ top, since, epic, saved, commands }, system) {
   const runs = readRecords({ epic: found.epic }, system).map((r, n) => ({ ...r, n }))
     .filter((r) => r.kind === 'full-run' && t.isAncestor(r.commit, head))
   const F = runs.length === 0 ? null : newestRun(runs, t)
-  if (!saved) return { head, full: F, failed: null }
   if (F === null) no(`no full run of the epic is in this branch's history: ${FULL}`)
   if (t.covers(F.commit, since)) {
     if (F.what === 'pass' || F.what === 'cut') return { head, full: F, failed: [] }
@@ -392,7 +391,7 @@ export function rerunFacts({ top, since, epic, saved, commands }, system) {
 export function touchedBy({ top, since, settings, chain, ask }, system) {
   const said = 'commands.checksForChange'
   const map = chain === null ? {} : findMap({ top, base: since, head: chain.head,
-    maxCommits: settings.batchCheck.mapMaxCommits, chain: chain.full?.commit }, system)
+    maxCommits: settings.batchCheck.mapMaxCommits, chain: chain.full.commit }, system)
   if (map.why !== undefined) return `the checks for the fix cannot be told: ${map.why}`
   const all = ask(chain === null ? {} : { SAEN_MAP_DIR: map.dir })
   if (all === 'FULL') return `${said} says FULL: the fix touches a shared file`

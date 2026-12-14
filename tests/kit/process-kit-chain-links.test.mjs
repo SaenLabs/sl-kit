@@ -105,8 +105,8 @@ class Lab {
       scope: part === 'screens' ? 'names' : 'full', ...over,
     }, this.system)
   }
-  units(over) {
-    for (const part of ['units', 'units-shared']) this.part(part, over)
+  units(over, commands) {
+    for (const part of ['units', 'units-shared']) this.part(part, over, commands)
   }
   green(over) {
     this.units(over)
@@ -376,6 +376,19 @@ describe('DW-5: rerun.mjs takes the list the full check saved', () => {
     expect(lab.ran()).toBe('a\nb\nc\n')
     expect([...readLinks({ top: lab.repo, epic: EPIC }, lab.system).values()]).toMatchObject([
       { since: lab.A, commit: lab.C1, checks: ['a', 'b', 'c'] }])
+    expect(lab.pr()).toEqual(PASS)
+  })
+  it('with --run the saved list still says what runs; a second fix continues from the first re-run', () => {
+    const lab = setUp()
+    const r = lab.go('--run', lab.root, '--since', lab.A) // commands.failureList would fail here
+    expect(r.status, r.all).toBe(0)
+    expect(lab.ran()).toBe('a\nb\nc\n')
+    const C2 = lab.commit('fix two', 'src/b.js')
+    lab.units({}, lab.commands)
+    const next = lab.go('--since', lab.C1)
+    expect(next.status, next.all).toBe(0)
+    expect(lab.ran()).toBe('c\n')
+    expect(lab.head()).toBe(C2)
     expect(lab.pr()).toEqual(PASS)
   })
   it.each([

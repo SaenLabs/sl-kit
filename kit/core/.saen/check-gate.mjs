@@ -9,9 +9,8 @@
 //   node .saen/check-gate.mjs batch --epic <folder>     the batch rule for the epic's integration branch
 //   node .saen/check-gate.mjs pr --epic <folder> [--head <branch>] [--base <branch>]
 //       the PR rule for HEAD, or for the local branch --head names (as `gh pr create` has it); one that is not here:
-//       `checks: the PR's head branch <branch> is not in this repo: fetch it, or run gh pr create from that branch`
-//       --base: the PR's base. One that counts (pr-base.mjs) narrows the files and commits below to the PR's own;
-//       for another, the first line says why not
+//       a line. --base: the PR's base. One that counts (pr-base.mjs) narrows the files and commits below to the PR's
+//       own; for another, the first line says why not
 // Each prints its `checks:` lines (none when the rule holds), whatever checks.* says. Exit codes: 0 the rule holds; 1
 // lines printed; 2 bad arguments, or a folder that is not a real folder under docs/epics/; 3 the default branch's
 // settings are in error.
@@ -103,7 +102,7 @@ const MAX_MERGES = 20
 const MAX_COMMITS = 10_000
 const MAX_BLOB = 64 * 1024 * 1024
 const MAX_LINKS = 40
-const why = (error) => (error instanceof Error ? error.message : String(error))
+const why = (error) => error?.message ?? String(error)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const short = (sha) => String(sha).slice(0, 12)
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -354,7 +353,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   if (settings.error) return { ok: false, lines: [settingsLine(settings.error)] }
   const from = prBase({ top, head: at, asked, epic }, withGit(system, git))
   const note = from.why === null ? undefined : `checks: ${from.why}`
-  const { commit: base } = from
+  const base = from.commit
   const rules = newRules({ git, top, epic, tip: at }, system)
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
   const lines = []
@@ -369,8 +368,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   asking(() => failBeforeLines({ git, top, epic, head: at, settings, base, rules }, system))
   if (rules.line) lines.push(rules.line)
   else if (rules.now) {
-    const own = { ...rules, base: from.how === 'given' ? base : null }
-    asking(() => fullRunLines(git, top, epic, at, allow, system, own))
+    asking(() => fullRunLines(git, top, epic, at, allow, system, { ...rules, base: from.how === 'given' ? base : null }))
     lines.push(...newTipLines({ git, top, epic, tip: at, base, rules }, system))
   } else {
     const light = recordsOf({ kind: 'light-check', epic }, top, system)
