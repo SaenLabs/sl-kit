@@ -162,7 +162,7 @@ export function uncleared(run, records) {
 const green = (run, records) => run.clean === true && (run.what === 'pass' ||
   (run.what === 'cut' && uncleared(run, records).length === 0))
 
-/** The re-run records of E, each with the `hash` of its stored line, or { line } when the store cannot be read (rule 10). */
+/** The re-run records of E, each with its stored line's `hash`, or { line } when the store cannot be read (rule 10). */
 function rerunsOf(epic, top, system) {
   try {
     return { reruns: rerunLines({ epic }, { ...system, cwd: () => top }) }
@@ -201,14 +201,15 @@ export function lightLinks({ git, top, epic, allow, main = null }, system) {
     throw error
   }
 }
-/** The 1.8.5 rules' facts for the epic at `tip`: null (the 1.8.4 rules), { line }, or { main, facts, links, allow, t,
- * advice } (links: null when the links store cannot be read). advice goes last in every refusal, also with null rules. */
+/** The 1.8.5 rules' facts for the epic at `tip`: { now: false } (the 1.8.4 rules), { line }, or { main, facts, links, allow, t,
+ * advice } (links: null when the links store cannot be read). advice goes last in every refusal. */
 export function newRules({ git, top, epic, tip }, system) {
   const main = defaultCommit(git)
   const found = rulesOf({ git, tip, main })
   if (found.line || !found.now) return found
   const refs = defaultRefCommits(git)
-  if (!refs.includes(main)) return { ...found, line: 'checks: the default branch moved while it was read: run this again' }
+  const moved = 'checks: the default branch moved while it was read: run this again'
+  if (!refs.includes(main)) return { ...found, line: moved }
   const facts = batchFacts({ top, epic, refs }, { ...system, git: (_top, args) => git(...args) })
   if (facts.line) return { ...found, line: facts.line }
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
@@ -230,14 +231,15 @@ export function newTipLines({ git, top, epic, tip, base, rules }, system) {
     throw error
   }
 }
-/** The lines of one tip for a start of the stories `starts`: none when its one story is the fix of a red batch check. */
+/** The lines of one tip for a start of the stories `starts`: none when its one story fixes a red batch check. */
 export function startLines({ git, tip, rules, starts, lines, hasBranch }) {
   if (lines.length === 0 || starts.length === 0) return lines
   try {
     const found = starts.map((story) => fixProblem({ git, t: rules.t, tip, facts: rules.facts, story,
       hasBranch }))
     if (starts.length === 1 && found[0] === null) return []
-    const many = starts.length > 1 && found[0] !== undefined ? ['checks: one story at a time may fix a red batch check'] : []
+    const many = starts.length > 1 && found[0] !== undefined
+      ? ['checks: one story at a time may fix a red batch check'] : []
     return [...lines, ...many, ...found.filter(Boolean)]
   } catch (error) {
     if (error instanceof Doubt) return [...lines, `checks: ${safeText(error.message)}`]
@@ -379,7 +381,8 @@ export function rerunFacts({ top, since, epic, commands }, system) {
     return { head, full: F, failed: start.checks }
   }
   const last = rerunLines({ epic: found.epic }, system).findLast((r) => r.commit === since)
-  const passed = last?.verdict === 'pass' && last.clean && rules.links !== null && linkOf(rules.links, last) !== undefined
+  const passed = last?.verdict === 'pass' && last.clean && rules.links !== null &&
+    linkOf(rules.links, last) !== undefined
   if (passed && t.isAncestor(F.commit, since)) return { head, full: F, failed: [] }
   return no(`--since is neither the newest full run nor a passing re-run after it: use --since ${short(F.commit)}`)
 }

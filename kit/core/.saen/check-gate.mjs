@@ -3,8 +3,8 @@
 // the full runs (full-check.mjs), and the records folder guard the command guard asks.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's scripts beside it. It starts only git, from a list of arguments and never through
-// a shell. It only reads. Importing it runs nothing; the system argument of each function is for tests.
+// It uses Node built-ins and the kit's scripts beside it. It starts only git, from a list of arguments and never
+// through a shell. It only reads. Importing it runs nothing; the system argument of each function is for tests.
 //
 //   node .saen/check-gate.mjs batch --epic <folder>     the batch rule for the epic's integration branch
 //   node .saen/check-gate.mjs pr --epic <folder> [--head <branch>] [--base <branch>]
@@ -46,8 +46,8 @@
 //       proved (check-chain.mjs perFileLines): `checks: no fail-before run of <path>: run node .saen/fail-before.mjs
 //       run --epic <folder> -- <command>`, `checks: <path> passed on the base`, `checks: the fail-before run of <path>
 //       is not proven (...)`. With none added or changed, nothing can prove a test fails on the base, and a record
-//       with no test file is never a pass (a changed test that stricter-tests.mjs counts may pass on the base): `checks: no test file added or changed since <base 12>: a fail-before run
-//       needs one`;
+//       with no test file is never a pass: `checks: no test file added or changed since <base 12>: a fail-before run
+//       needs one`. A changed test that stricter-tests.mjs counts may pass on the base;
 //   (2) the newest `full-run` record of E (check-records.mjs; written by full-check.mjs's runner, review A M2: no file
 //       of the run folder is read) whose commit covers H (check-records.mjs covers), clean, whose what is `pass`, or
 //       `cut` with every cut file cleared: a later `cut-rerun` record with exit 0, no signal, clean, on the run's very
@@ -309,7 +309,7 @@ function failBeforeLines({ git, top, epic, head, settings, base, rules }, system
   if (!stricter.ok) return [`checks: ${safeText(stricter.why)}`]
   return tests.flatMap((path) => {
     const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles })
-    // a changed test that was only made stricter: it ran, and passed on the base (the owner answers for it in the report)
+    // a changed test that was only made stricter: it ran and passed on the base (the owner answers for it)
     return stricter.counted.has(path) && lines[0] === `checks: ${safeText(path)} passed on the base` ? [] : lines
   })
 }
@@ -368,7 +368,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   asking(() => failBeforeLines({ git, top, epic, head: at, settings, base, rules }, system))
   if (rules.line) lines.push(rules.line)
   else if (rules.now) {
-    asking(() => fullRunLines(git, top, epic, at, allow, system, { ...rules, base: from.how === 'given' ? base : null }))
+    asking(() => fullRunLines(git, top, epic, at, allow, system, { ...rules, base: from.how === 'given' && base }))
     lines.push(...newTipLines({ git, top, epic, tip: at, base, rules }, system))
   } else {
     const light = recordsOf({ kind: 'light-check', epic }, top, system)
