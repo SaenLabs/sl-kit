@@ -23,13 +23,13 @@ flowchart TB
     subgraph BUILD["2. Build, batch by batch"]
         direction LR
         F["Builders, one per story,<br/>own tests: own-tests record"] --> G["READY check"]
-        G --> H["Batch merge, one light check:<br/>light-check record"]
+        G --> H["Batch merge, one batch check:<br/>batch records"]
         G -->|"not ready"| F
         H -->|"next batch"| F
     end
     subgraph FINISH["3. Finish and ship"]
         direction LR
-        I["Fail-before run and<br/>one full run, once"] --> J["Final review<br/>find, then disprove"]
+        I["Fail-before run and<br/>one full browser run, once"] --> J["Final review<br/>find, then disprove"]
         J --> L["Fixes"] --> M["One pull<br/>request"] --> N{{"Owner merges"}} --> O(["Release"])
         I -.-> K["Security review<br/>sign-in, data, money,<br/>publishing only"] -.-> L
     end
@@ -68,9 +68,9 @@ Each check runs once, at one place, and leaves a record that a script reads befo
 |---|---|---|---|---|
 | The story's new or changed tests, once | builder | `own-tests` | `story-ready.mjs`, at READY | `checks.ready` |
 | A call to a live service the story names | builder | `live-call` | `story-ready.mjs`, at READY | `checks.ready` |
-| One light check per batch merge | merger | `light-check` | the command guard, at the next story | `checks.batch` |
+| One batch check per batch merge (all unit tests, the changed screens) | merger | batch records (`light-check` without `commands.unitAll`) | the command guard, at the next story | `checks.batch` |
 | Each new test file on the base commit, `node .saen/fail-before.mjs run` | lead | `fail-before` | the command guard, at `gh pr create` | `checks.pr` |
-| One full run on the final commit | lead | `full-run` | the same | `checks.pr` |
+| One full run on the final commit, after green unit tests | lead | `full-run` | the same | `checks.pr` |
 | A re-run of a file the time limit cut | lead | `cut-rerun` | the same | `checks.pr` |
 
 - A record is written only by the broker, after the command ends:

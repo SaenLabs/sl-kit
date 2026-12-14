@@ -796,6 +796,45 @@ run that exits 0 with cut lines has result `cut`, never `passed`; `node .saen/fu
 line, then `cut: <m> files on <commit 12>`, and exits 1 with any. A repo's own planner or time file saves no times from
 a loaded or cut run. `docs/workflow/finish-and-release.md`, "Final gate", has the rest.
 
+### The batch check and the full run (kit 1.8.5)
+
+The rules stand in two places: the batch rule in `docs/workflow/build.md`, "Batch gate", the PR rule in
+`docs/workflow/finish-and-release.md`, "The PR's checks". This section holds what a repo's commands must do and the
+files the scripts keep. Nothing here applies until `commands.unitAll` is set; before that a repo keeps the 1.8.4 rules.
+
+| Script | What it does |
+|---|---|
+| `batch-check.mjs --epic <folder> [--base <commit>] [--parts <list>]` | the batch check: parts `units`, `units-shared` and `screens` side by side, one record each |
+| `full-check.mjs start` | the one full browser run; refused without green unit tests or with room for fewer than `fullCheck.minShards` shards |
+| `rerun.mjs --run <dir> --since <commit>` | after a red full run: the failed checks and the ones the fix touches; one link of the chain |
+| `change-map.mjs`, `pr-base.mjs`, `stricter-tests.mjs` | the saved map of which checks a change touches; the base of a stacked PR; the list of tests made only stricter |
+| `token-collect.mjs --epic <folder>` | writes the epic's token lines from Claude Code's own logs (run at READY, each batch check and the PR) |
+| `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --what "High: ..."` |
+| `settings-advice.mjs` | names each setting a repo has not set and what it costs (at sync and at each check), unless `settingsSilenced` holds it |
+
+What the repo's commands get, in environment variables (never in the command text):
+
+| Variable | Gets it | Meaning |
+|---|---|---|
+| `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
+| `SAEN_FILES` | `runChecks` | a file of check names, one a line; the one line `FULL` means every browser check |
+| `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
+| `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
+| `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
+| `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
+| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there |
+| `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
+
+`commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
+read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`. A red full run whose `verifyPr` wrote no `complete` cannot
+start a chain of re-runs (the PR rule says what that costs).
+
+The kit's own files, all in its state folder: `check-records/<repo id>.batches.jsonl` (one line for each part of each
+batch check), `<repo id>.fullfails.jsonl` (the saved list of a red full run), `<repo id>.links.jsonl` (the links of a
+chain), `maps/<repo id>/<commit>/` (at most 5), `failures/<repo id>.jsonl`. In the repo: `docs/epics/<epic>/
+stricter-tests.json` (`{ "v": 1, "tests": [{ "path", "story", "reason" }] }`, each entry answered by the owner in the PR
+report) and `docs/epics/<epic>/_evidence/agent-runs.jsonl`.
+
 ### Usage and the token hook
 
 `node .saen/usage.mjs <epic folder> [--json]` reads the epic's `_evidence/agent-runs.jsonl` and the record store and

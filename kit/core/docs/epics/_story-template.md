@@ -73,7 +73,7 @@ indented `- → …` line. **Never reword a requirement to match what was built.
       its `own-tests` record (`docs/workflow/build.md`, worker rules)
 - [ ] No new console errors on any page this story touches
 - [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run, and the full run passes
-      on the final commit (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and
+      on the final commit (or its re-runs, after a red one) (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and
       the PR report records the results; `story-ready.mjs --story` skips it at READY)
 - [ ] **Test catalogue updated**: if this story created or deleted a test file, record it in
       whatever test catalogue this repo declares. If it declares none, say so here rather than
