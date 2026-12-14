@@ -15,7 +15,8 @@ const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const SCRIPT = join(CORE, 'batch-check.mjs')
 const BROKER = join(CORE, 'broker.mjs')
 const { main, SYSTEM, parseAnswer } = await import(SCRIPT)
-const { readBatches } = await import(join(CORE, 'batch-records.mjs'))
+const { readBatches, batchState } = await import(join(CORE, 'batch-records.mjs'))
+const { capsAvailable } = await import(join(CORE, 'broker-caps.mjs'))
 const { saveMap } = await import(join(CORE, 'change-map.mjs'))
 const EPIC = '12-x'
 const scratch = []
@@ -54,7 +55,7 @@ class Lab {
     writeFileSync(join(this.dir, 'map', 'map.json'), '{}')
     const all = {
       unitAll: 'echo units ran',
-      checksForChange: `printf '%s' "$SAEN_BASE" > '${this.out}/base'; cp "$SAEN_MAP_DIR/map.json" '${this.out}/map' && ` +
+      checksForChange: `printf '%s' "$SAEN_BASE" > '${this.out}/base'; cat "$SAEN_MAP_DIR/map.json" > '${this.out}/map' && ` +
         `cat '${this.dir}/answer.txt'`,
       runChecks: `cat "$SAEN_FILES"; cat "$SAEN_FILES" > '${this.out}/ran'`,
       ...commands,
@@ -378,6 +379,82 @@ describe('skipped tests: each part asks commands.skipList, as a light check does
     expect(r.stdout.split('\n').filter((line) => line.includes('skip')))
       .toEqual(['batch-check: skipped tests: not checked (commands.skipList is not set)'])
   })
+})
+
+describe('R6: the written line is never greener than the run', () => {
+  const alone = { checksForChange: null, runChecks: null }
+  /** Every red line of the run has a red line in the record, and the commit is not green. */
+  const bothRed = (lab, text, part, reason) => {
+    expect(text).toMatch(new RegExp(`red: ${part} \\(.*${reason}`))
+    const parts = [...new Set(lab.lines().map((line) => line.part))]
+    const state = batchState(lab.lines(), lab.head, parts)
+    expect(state.green).toBe(false)
+    expect(state.parts.find((one) => one.part === part)).toMatchObject({ state: 'red' })
+  }
+  it.each([
+    ['an exit code', 'units', { unitAll: 'echo x; exit 3' }, 'exit 3'],
+    ['a signal', 'units', { unitAll: 'echo x; kill -TERM $$' }, 'stopped by SIGTERM'],
+    ['no output', 'units', { unitAll: 'true' }, 'printed nothing'],
+    ['a tree that is not clean', 'units', { unitAll: 'echo x; echo x > left.txt' }, 'not clean'],
+    ['a HEAD that moved', 'units',
+      { unitAll: 'echo x; git -c user.name=k -c user.email=k@example.invalid commit -q --allow-empty -m moved' }, 'HEAD moved'],
+    ['a skip that is not allowed', 'units',
+      { unitAll: 'echo x', skipList: "printf 'unit\\tone\\n'" }, 'skipped tests: 1 not in'],
+    ['a choice of checks that failed', 'screens', { checksForChange: 'exit 7', runChecks: 'echo x' }, 'checksForChange failed'],
+    ['a bad check name', 'screens', { checksForChange: 'echo --list', runChecks: 'echo x' }, 'starts with a dash'],
+  ])('%s', (_what, part, commands, reason) => {
+    const lab = new Lab({ commands: { ...alone, ...commands } })
+    const r = lab.run()
+    expect(r.status).toBe(1)
+    bothRed(lab, r.stderr, part, reason)
+  })
+  // stand-ins for the broker: each exits 0, whatever became of the command
+  const spoil = (change) => `const a = process.argv.slice(process.argv.indexOf('--') + 1)
+    require('child_process').spawnSync(a[0], a.slice(1), { stdio: 'inherit' })
+    const fs = require('fs'); fs.writeFileSync(a[2], fs.readFileSync(a[2], 'utf8').replace(${change}))`
+  it.each([
+    ['a command that was never started', "console.log('nothing ran')", 'not known to have started'],
+    ['a status file whose start cannot be read', spoil("/start \\d+/, 'start $'"), 'not known to have started'],
+    ['a status file with no end', spoil("/end.*\\n/, ''"), 'did not say how it ended'],
+  ])('%s', async (_what, script, reason) => {
+    const lab = new Lab({ commands: alone })
+    const broker = join(lab.dir, 'broker.cjs')
+    writeFileSync(broker, script)
+    let text = ''
+    const system = { ...lab.system, env: () => ({ ...lab.env, SAEN_BROKER: 'off' }), broker: () => broker,
+      out: () => {}, err: (more) => (text += more) }
+    expect(await main(['--epic', EPIC], system)).toBe(1)
+    expect(lab.line('units')).toMatchObject({ exit: 1, clean: true, signal: null })
+    bothRed(lab, text, 'units', reason)
+  })
+})
+
+// the user's own session, as capsAvailable finds it; the other tests run without it, so without caps
+const SESSION = Object.fromEntries(['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']
+  .filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]))
+const CAPS = capsAvailable({ caps: 'auto' })
+if (!CAPS.on) console.log(`skipped: the batch check under live caps (${CAPS.reason})`)
+describe.skipIf(!CAPS.on)('R6: the real broker with live caps on', () => {
+  it('green and red parts are told apart, and the commands get their text unchanged', () => {
+    const pid = 'sh -c \'[ "$PPID" = "$0" ]\' $$'
+    const lab = new Lab({ commands: { unitAll: `echo "\${OUT}" $OUT; ${pid} && cat /proc/self/cgroup`,
+      unitShared: 'echo shared; exit 3' } })
+    const run = () => lab.run(undefined, { ...SESSION, OUT: 'from-the-shell' })
+    const r = run()
+    expect(r.status, r.stdout + r.stderr).toBe(1)
+    expect(r.stderr.trimEnd().split('\n')).toHaveLength(1)
+    expect(r.stderr).toContain('red: units-shared (exit 3), log: ')
+    const parts = batchState(lab.lines(), lab.head, ['units', 'units-shared', 'screens']).parts
+    expect(parts.map((one) => one.state)).toEqual(['green', 'red', 'green'])
+    const log = readFileSync(join(dirname(/log: (.+)$/m.exec(r.stderr)[1]), 'units.log'), 'utf8')
+    expect(log).toContain('from-the-shell from-the-shell')
+    expect(log, 'it ran in a scope: caps were on').toMatch(/saen-[0-9a-f-]{36}\.scope/)
+    lab.write('.saen/process.json', JSON.stringify({ commands: { ...lab.commands, unitShared: 'echo shared' } }))
+    lab.head = lab.commit('the fix')
+    const fixed = run()
+    expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0)
+    expect(batchState(lab.lines(), lab.head, ['units', 'units-shared', 'screens']).green).toBe(true)
+  }, 90_000)
 })
 
 describe('DW-7: commands.unitAll is not set', () => {
