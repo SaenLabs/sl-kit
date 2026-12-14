@@ -304,7 +304,8 @@ to `main` treats each epic's final gate as its release.
 
 - **One full run per epic.** The final gate's full run, on the final commit from a clean build, is the release run
   when that commit is released. A later release or re-vendor re-runs only what changed since it
-  (`node .saen/rerun.mjs --allow-empty`, since the run was green), and the full suite only when a shared file changed.
+  (`node .saen/rerun.mjs --allow-empty`, since the run was green); a new full run only as step 3 of
+  "The PR's checks" says.
   In `pair` mode the worker runs this release check and stays open until it has passed.
 - **Harder tests for risky code.** In the same run, each risky story's changed code gets mutation tests and property
   tests, where the repo has the tools (`sl-quality`). They run once, here.

@@ -191,7 +191,7 @@ const PINS = [
 PINS.push(
   ['W57', F.FINISH, 'gate', 'On tier B the final review is one narrow review, on **Sonnet**, of every path `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.'],
   // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
-  ['W58', F.FINISH, 'gate', '- The fix pass re-runs only the tests it touches, with no re-review:'],
+  ['W58', F.FINISH, 'gate', '- The fix pass ends with the checks that step 3 of "The PR\'s checks" asks for.'],
   ['W59', F.WORKFLOW, 'risk', 'the final review its review tier sets (on tier A, every changed line read once);'],
   // Changed by kit 1.8.1 R11 (the check order): no fix-diff review.
   ['W60', F.WORKFLOW, 'stage', 'the final review as the review tier sets it: on tier A, one **Fable** agent with a security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on **Sonnet**; on tier C, none (§ 3);'],

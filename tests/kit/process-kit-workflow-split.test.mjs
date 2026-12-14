@@ -189,7 +189,7 @@ export const KEY_LINES = [
   ['WORKFLOW.md', '**Check order:** builders write and commit their tests, run their own new or changed test and check files once (never the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times in the story evidence.'],
   ['WORKFLOW.md', 'Each batch merge gets one batch check: all unit tests and the browser tests of the changed screens, side by side; never a full browser run at a batch'],
   ['WORKFLOW.md', 'At the end, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), and one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it'],
-  ['WORKFLOW.md', 'the fix pass re-runs only the tests it touches (the full suite when it touches a shared file), with no re-review; a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
+  ['WORKFLOW.md', 'also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
   ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
   ['build.md', '- Write the tests and run your own new or changed test and check files once, through the broker: never the whole suite, and never zero runs.'],
   ['build.md', 'Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).'],
@@ -198,7 +198,7 @@ export const KEY_LINES = [
   ['finish-and-release.md', '- the fail-before run, once: `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>` makes a worktree of the base commit and runs each test file the epic added or changed on its own through the broker'],
   ['finish-and-release.md', 'A test that passes on the base commit proves nothing: it is fixed or replaced in the fix pass, never accepted;'],
   ['finish-and-release.md', '- the full run, once, on that exact commit, from a clean build (no build output or cache): `commands.verifyPr`.'],
-  ['finish-and-release.md', '- The fix pass re-runs only the tests it touches, with no re-review:'],
+  ['finish-and-release.md', '- The fix pass ends with the checks that step 3 of "The PR\'s checks" asks for.'],
   // what still guards quality
   ['finish-and-release.md', '**What still guards quality** when builders run only their own tests:'],
   ['finish-and-release.md', '1. Every Done When item still has a test, written by the builder;'],

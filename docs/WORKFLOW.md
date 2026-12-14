@@ -83,9 +83,9 @@ The model names in the kit are tiers. Use the closest model you have:
   fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), and
   one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it
   (§ 3; none per story or per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's
-  checks", also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for
-  guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still
-  guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+  checks", also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the
+  live-session gate runs once per epic, only for guard or hook changes. Each step's record is checked by a script
+  (`docs/workflow/build.md`, steps 4 and 5). What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.

@@ -123,7 +123,7 @@ const PLACED = [
   // part 3 of the batch gate
   { id: 'W8', file: BUILD, start: /^3\. Never the full suite at a batch merge/, end: /^4\. / },
   { id: 'W10', file: BUILD, start: /^### While a check runs \(step 8\)$/, end: NEXT },
-  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- The fix pass re-runs only/ },
+  { id: 'W11', file: FINISH, start: /^- A High or a Medium:/, end: /^- The fix pass ends with/ },
   { id: 'W13', file: RULES, start: /^1\. \*\*No AI authorship in commits\*\*/, end: /^2\. / },
   { id: 'W14', file: STORY_TEMPLATE, start: /^\*\*Must pass \(all stories\):\*\*$/, end: /^\*\*Story-specific\*\*/ },
   { id: 'W15', file: STORY_TEMPLATE, start: /^\*\*Batch\*\*:/, end: /^\*\*Model\*\*:/ },
