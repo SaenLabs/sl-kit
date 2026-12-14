@@ -262,17 +262,19 @@ const DEFAULTS_17 = {
 }
 const DEFAULTS = {
   ...DEFAULTS_17,
-  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands },
-  broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker },
+  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null },
+  broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 }, // story 111.1, and the three above
   reviewTiers: KIT18_DEFAULTS.reviewTiers,
   sizeLimit: KIT18_DEFAULTS.sizeLimit,
   kitFeedback: KIT18_DEFAULTS.kitFeedback,
   watchman: { ...KIT18_DEFAULTS.watchman, sessionIdleMinutes: 20 },
   tokenWeights: KIT18_DEFAULTS.tokenWeights,
   approvals: { since: null, storyBranch: 'story/{story}-*' },
-  fullCheck: { ...DEFAULTS_17.fullCheck, timeScale: 'load', maxScale: 3 },
+  fullCheck: { ...DEFAULTS_17.fullCheck, timeScale: 'load', maxScale: 3, minShards: 6, cpuPerShard: 2, only: [] },
   ...KIT182_DEFAULTS,
   sessions: { mode: 'single' }, // story 109.1
+  batchCheck: { targetMinutes: 10, mapMaxCommits: 60 }, // story 111.1
+  settingsSilenced: {},
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
 const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
@@ -300,11 +302,14 @@ const BESIDE_HIDDEN = HIDDEN_RANGES.flatMap(([first, last]) => [first - 1, last 
 const rangeName = (first, last) => `U+${first.toString(16)} to U+${last.toString(16)}`
 
 const ALL_ON = Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, true]))
+/** The commands of 1.8.5 (story 111.1). */
+const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks']
 /** An exception to the quality floor with every field, good (story 101.1). */
 const EXCEPTION = { reason: 'the linter is added in epic 102', approvedBy: 'the owner', date: '2026-12-04', reviewBy: '2027-01-04' }
 const EVERYTHING = {
   optIn: ALL_ON,
-  fullCheck: { timeoutMinutes: 30, memoryMaxGb: 16, timeScale: 'fixed', maxScale: 2.5 }, // the last two: story 108.1
+  fullCheck: { timeoutMinutes: 30, memoryMaxGb: 16, timeScale: 'fixed', maxScale: 2.5, // the last two: story 108.1
+    minShards: 8, cpuPerShard: 3, only: ['npm run e2e*'] }, // story 111.1
   fixLane: { riskPaths: ['src/auth/**', '**/*.sql'] },
   localGate: { lightBranches: ['docs/*', 'chore-*'], warnMinutes: 20 },
   standingServices: [{ port: 5432, name: 'database', stack: 'main-db' }, { port: 8080, name: 'proxy' }],
@@ -315,6 +320,7 @@ const EVERYTHING = {
     storyDbUp: 'scripts/db.sh up {story} {port}', storyDbDown: 'scripts/db.sh down {story} {port}',
     stackUp: 'scripts/stack.sh up {stack}', stackDown: 'scripts/stack.sh down {stack} {stack}',
     stackReset: 'scripts/stack.sh reset {stack}', stackDoctor: 'scripts/stack.sh doctor',
+    unitAll: 'npm test', unitShared: 'npm run test:shared', keyChecks: 'npm run e2e:key', // story 111.1
   },
   qualityFloor: { exceptions: { secrets: EXCEPTION }, baselines: [{ file: 'eslint-baseline.json', kind: 'eslint' }] },
   deps: { approvedFile: 'docs/approved-deps.json' },
@@ -330,6 +336,7 @@ const EVERYTHING = {
     psi: { holdAvg10: 5.5, disturbAvg10: 40 },
     commands: [{ pattern: 'npx playwright test', needs: 'stack,browser', quiet: ['db'] }, { pattern: 'docker compose up*', changes: 'ports' }],
     classCpu: { final: '2-8', release: 'half-3/4' },
+    stackHoldMinutes: 45, // story 111.1
   },
   story: { companions: ['docs/generated/**', '**/*.snap.txt'] },
   reviewTiers: { tierA: ['kit/**', 'src/auth/**'], rules: ['docs/**'] },
@@ -344,6 +351,8 @@ const EVERYTHING = {
   checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'] }, // story 108.1
   drift: { allow: ['CLAUDE.md:ai-trailer'] },
   sessions: { mode: 'pair' }, // story 109.1
+  batchCheck: { targetMinutes: 15, mapMaxCommits: 30 }, // story 111.1
+  settingsSilenced: { 'commands.sqlCheck': 'this repo has no database' },
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -456,6 +465,17 @@ describe('off by default (DW-1)', () => {
         'watchman.sessionIdleMinutes: 45',
         'drift.allow: 1 entries',
         'sessions.mode: pair (not enforced: no guard layer)',
+        // story 111.1
+        'commands.unitAll: npm test',
+        'commands.unitShared: npm run test:shared',
+        'commands.keyChecks: npm run e2e:key',
+        'batchCheck.targetMinutes: 15',
+        'batchCheck.mapMaxCommits: 30',
+        'fullCheck.minShards: 8',
+        'fullCheck.cpuPerShard: 3',
+        'fullCheck.only: ["npm run e2e*"]',
+        'broker.stackHoldMinutes: 45',
+        'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
       ].join('\n'),
@@ -475,7 +495,8 @@ describe('off by default (DW-1)', () => {
 
   it('a missing memoryMaxGb is null ("not set") beside a timeout that is set', () => {
     const dir = repo(withKeys({ fullCheck: { timeoutMinutes: 5 } }))
-    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null, timeScale: 'load', maxScale: 3 })
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.fullCheck).toEqual({ timeoutMinutes: 5, memoryMaxGb: null, timeScale: 'load', maxScale: 3,
+      minShards: 6, cpuPerShard: 2, only: [] }) // the last three: story 111.1
   })
 })
 
@@ -2502,8 +2523,9 @@ describe('story 101.1, DW-2: every new key set to a good value', () => {
       // and the reader returns what was written
       const { settings } = api(dir, 'm.readWorkTreeSettings()')
       const [[group, value]] = Object.entries(keys)
-      // and the two hooks of story 104.5, and the four of story 106.5
-      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown', 'stackUp', 'stackDown', 'stackReset', 'stackDoctor']
+      // and the two hooks of story 104.5, the four of story 106.5 and the three commands of story 111.1
+      const read = ['lint', 'typecheck', 'secrets', 'deps', 'storyDbUp', 'storyDbDown', 'stackUp', 'stackDown', 'stackReset', 'stackDoctor',
+        ...COMMANDS_185]
       const floor = (commands) => Object.fromEntries(read.map((key) => [key, commands[key] ?? null]))
       if (group === 'commands') expect(settings.commands).toEqual(floor(value))
       else if (Array.isArray(value)) expect(settings[group]).toEqual(value)
@@ -3000,10 +3022,10 @@ const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWe
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
-  ...Object.fromEntries(Object.entries(settings).filter(([key]) => !NEW_TOP.includes(key))),
-  broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => !NEW_BROKER.includes(key))),
-  commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => !STACK_HOOKS.includes(key))),
-  fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale'].includes(key))), // 1.8.2
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced'].includes(key))),
+  broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => ![...NEW_BROKER, 'stackHoldMinutes'].includes(key))),
+  commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => ![...STACK_HOOKS, ...COMMANDS_185].includes(key))),
+  fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'].includes(key))), // 1.8.2, 1.8.5
 })
 /** The 1.7.0 part of EVERYTHING: every key of 1.7.0 set, none of 1.8.0. */
 const EVERYTHING_17 = without18(EVERYTHING)
@@ -3237,7 +3259,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
     const reading = api(dir, 'm.readWorkTreeSettings()')
     expect(reading).toMatchObject({ ok: true, errors: [] })
     expect(without18(reading.settings)).toEqual(EVERYTHING_17)
-    expect(reading.settings.broker).toEqual({ ...EVERYTHING_17.broker, ...KIT18_DEFAULTS.broker })
+    expect(reading.settings.broker).toEqual({ ...EVERYTHING_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 })
     const shown = optIn(dir, ['show'])
     expect(shown.status, shown.stderr).toBe(0)
     const lines = shown.stdout.trimEnd().split('\n')
@@ -3489,7 +3511,8 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      expect(lines).toHaveLength(63) // the last, approvals, by story 107.1; 5 before it by 108.1
+      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 are printed only when they are set
+      expect(lines).toHaveLength(keys === EVERYTHING ? 73 : 63)
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
@@ -3983,5 +4006,80 @@ describe('story 110.13, DW-3: broker.ports', () => {
   it('the header of opt-in.mjs names the key of kit 1.8.4', () => {
     const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
     for (const text of ['The key of kit 1.8.4', 'broker.ports', '"20000-20999"', 'at most 4096 ports']) expect(header, text).toContain(text)
+  })
+})
+
+// ── story 111.1: the settings of kit 1.8.5 ────────────────────────────────────
+
+describe('story 111.1, DW-9: the keys of kit 1.8.5', () => {
+  const reading = (keys) => api(repo(withKeys(keys)), 'm.readWorkTreeSettings()')
+  const NEW = { commands: { unitAll: null, unitShared: null, keyChecks: null }, batchCheck: { targetMinutes: 10, mapMaxCommits: 60 },
+    fullCheck: { minShards: 6, cpuPerShard: 2, only: [] }, broker: { stackHoldMinutes: 30 } }
+
+  it('a missing key is its default', () => {
+    expect(reading({})).toMatchObject({ ok: true, settings: NEW })
+    expect(reading({}).settings.settingsSilenced).toEqual({})
+  })
+
+  it('good values are read at both ends of each range, and show prints those that are set', () => {
+    const low = { commands: { unitAll: 'a', unitShared: 'b', keyChecks: 'c' }, batchCheck: { targetMinutes: 1, mapMaxCommits: 1 },
+      fullCheck: { minShards: 1, cpuPerShard: 1, only: ['npx playwright test*'] }, broker: { stackHoldMinutes: 1 } }
+    const high = { commands: { unitAll: 'x'.repeat(4000) }, batchCheck: { targetMinutes: 720, mapMaxCommits: 10000 },
+      fullCheck: { minShards: 64, cpuPerShard: 64, only: Array.from({ length: 64 }, (_, i) => `run ${i}`) }, broker: { stackHoldMinutes: 1440 } }
+    for (const keys of [low, high]) expect(reading(keys)).toMatchObject({ ok: true, errors: [], settings: keys })
+    const shown = optIn(repo(withKeys(low)), ['show']).stdout.split('\n')
+    const lines = ['commands.unitAll: a', 'commands.unitShared: b', 'commands.keyChecks: c', 'batchCheck.targetMinutes: 1',
+      'batchCheck.mapMaxCommits: 1', 'fullCheck.minShards: 1', 'fullCheck.cpuPerShard: 1', 'fullCheck.only: ["npx playwright test*"]',
+      'broker.stackHoldMinutes: 1']
+    const at = shown.indexOf(lines[0])
+    expect(shown.slice(at, at + lines.length)).toEqual(lines)
+  })
+
+  const WHOLE = [['batchCheck', 'targetMinutes', 720], ['batchCheck', 'mapMaxCommits', 10000], ['fullCheck', 'minShards', 64],
+    ['fullCheck', 'cpuPerShard', 64], ['broker', 'stackHoldMinutes', 1440]]
+  it.each([
+    ...WHOLE.flatMap(([group, key, max]) => [0, max + 1, 1.5, '5', null].map((value) => [`${group}.${key}`, { [group]: { [key]: value } }])),
+    ...['unitAll', 'unitShared', 'keyChecks'].flatMap((key) => [7, '', ' ', null, ['a'], 'a\nb', 'a {story}', 'a {port}', 'a {stack}', 'x'.repeat(4001)]
+      .map((value) => [`commands.${key}`, { commands: { [key]: value } }])),
+    ['fullCheck.only', { fullCheck: { only: 'npm test' } }],
+    ['fullCheck.only', { fullCheck: { only: Array.from({ length: 65 }, () => 'a') } }],
+    ['fullCheck.only[1]', { fullCheck: { only: ['a', 'b  c'] } }],
+    ['fullCheck.only[0]', { fullCheck: { only: [7] } }],
+    ['batchCheck.minutes', { batchCheck: { minutes: 5 } }],
+    ['batchCheck', { batchCheck: 5 }],
+    ...['a text', [], null].map((value) => ['settingsSilenced', { settingsSilenced: value }]),
+    ...['failureList', 'commands.failurelist', 'commands', 'fullCheck', 'settingsSilenced', 'x.y', '']
+      .map((name) => [`settingsSilenced.${name}`, { settingsSilenced: { [name]: 'a good long reason' } }]),
+    ...['123456789', ' 12345678 ', 'x'.repeat(301), 'a reason\nof two lines', 12345678901, null]
+      .map((reason) => ['settingsSilenced.commands.failureList', { settingsSilenced: { 'commands.failureList': reason } }]),
+  ])('a wrong value is an error that names %s: %j', (name, keys) => {
+    const { ok, errors, settings } = reading(keys)
+    expect(ok).toBe(false)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].startsWith(`${name}: `), errors[0]).toBe(true)
+    expect(settings).toEqual(DEFAULTS)
+  })
+
+  it('settingsSilenced takes the full name of any setting with a reason of 10 to 300 characters, and show prints it', () => {
+    const settingsSilenced = { 'commands.failureList': '1234567890', 'fullCheck.only': 'x'.repeat(300), 'commands.unitShared': 'no shared stack',
+      judgeFiles: 'no judge files here' }
+    const dir = repo(withKeys({ settingsSilenced }))
+    expect(api(dir, 'm.readWorkTreeSettings()')).toMatchObject({ ok: true, errors: [], settings: { settingsSilenced } })
+    expect(optIn(dir, ['show']).stdout).toContain('\nsettingsSilenced.commands.failureList: 1234567890\n')
+    expectError(repo(withKeys({ 'settings-silenced': {} })), [], 'settings-silenced: unknown key')
+  })
+
+  it('a near miss of a name and a command given twice are errors; a top-level only is another script\'s', () => {
+    expectError(repo(withKeys({ 'batch-check': {} })), [], 'batch-check: unknown key')
+    expectError(repo('{ "commands": { "unitAll": "a", "unitAll": "b" } }'), [], 'commands.unitAll: the key is there twice')
+    expect(optIn(repo(withKeys({ only: [] })), ['check'])).toMatchObject({ status: 0, stderr: '' })
+  })
+
+  it('the header of opt-in.mjs names each key of kit 1.8.5', () => {
+    const header = readFileSync(SCRIPT, 'utf8').split('\nimport ')[0]
+    for (const key of ['The keys of kit 1.8.5', 'commands.unitAll, commands.unitShared, commands.keyChecks', 'batchCheck.targetMinutes',
+      'batchCheck.mapMaxCommits', 'fullCheck.minShards, fullCheck.cpuPerShard', 'fullCheck.only', 'broker.stackHoldMinutes', 'settingsSilenced']) {
+      expect(header, key).toContain(key)
+    }
   })
 })
