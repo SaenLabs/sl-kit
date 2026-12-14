@@ -28,7 +28,7 @@ describe('DW-7: ending the default tmux server or a session of it is refused wit
     'env tmux kill-server', 'env -u TMUX tmux kill-server', 'sudo tmux kill-server', 'sudo -u x /usr/bin/tmux kill-session -t y',
     'ls; tmux kill-server', 'true && tmux kill-server', '(tmux kill-server)', 'echo "$(tmux kill-server)"',
     'tmux -L x kill-server; tmux kill-server', 'tmux -f a.conf kill-server', 'tmux -2u kill-server', 'tmux -- kill-server',
-    'tmux ls \; kill-server', "tmux ls ';' kill-session", 'tmux kill-session -L x', 'tmux "kill-server"', 't"mu"x kill\\-server',
+    'tmux ls \\; kill-server', "tmux ls ';' kill-session", 'tmux kill-session -L x', 'tmux "kill-server"', 't"mu"x kill\\-server',
     'bash -c "tmux kill-server"', "tmux new -d 'tmux kill-server'", 'tmux kill-$WHAT', 'tmux kill-{server,session}',
     'tmux -L default kill-server', 'tmux -L "" kill-server', 'tmux -S /tmp/tmux-1000/default kill-server',
   ])('%s', (command) => {

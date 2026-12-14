@@ -12,54 +12,41 @@
  *   3. checkList   cuts the words into simple commands and checks each one. No structure is kept: cutting too
  *                  often only adds commands to check.
  *
- * BROKER COMMANDS (kit 1.8.0). With broker.commands set in the settings at HEAD, a simple command whose first words
- * match an entry's pattern (after leading assignments, wrappers such as env and timeout, corepack, npx, bunx, pnpx,
- * `node <x>/.bin/<program>`, and a package manager: pnpm, npm, yarn or bun with their flags and exec, x or dlx; the
- * words `<pm> <script> ...` of `<pm> run <script>`, of npm's test and start, and of pnpm, yarn or bun `<script>`;
- * and each such script's text in package.json, read by require-lease.mjs scriptTexts from the folder a `cd`, -C or
- * --dir names, and the workspace's packages with a workspace flag) is refused unless it is the command of
- * `node .saen/broker.mjs run <flags> --` whose flags hold every name the entry names (never when the command sets
- * SAEN_BROKER, SAEN_STATE_DIR or SAEN_LEASE anywhere: then only an override passes), the hook's SAEN_LEASE names a
- * live lease of this user that holds them (require-lease.mjs leaseHolds), or SAEN_GUARD_OVERRIDE=<reason>
- * (the command's leading assignment, else the hook's) is good and logged. The refusal is one fixed line built from the
- * entry, never from the command. The settings, the lease and the log are read by the kit's require-lease.mjs beside
- * this file (its one import); without that file, or with the table empty or the settings in error, nothing of this
- * applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit, so git runs
- * once per new commit, never per call.
+ * BROKER COMMANDS (kit 1.8.0). With broker.commands set, a simple command whose first words match an entry's pattern
+ * (after assignments, wrappers such as env and timeout, corepack, npx, bunx, pnpx, `node <x>/.bin/<program>`, and a
+ * package manager with its flags and exec, x or dlx; also `<pm> run <script>` and its short forms, and that script's
+ * text in package.json, read by require-lease.mjs scriptTexts from the folder a `cd`, -C or --dir names, and the
+ * workspace's packages with a workspace flag) is refused unless it is the command of `node .saen/broker.mjs run <flags>
+ * --` whose flags hold every name the entry names (never when the command sets SAEN_BROKER, SAEN_STATE_DIR or
+ * SAEN_LEASE anywhere: then only an override passes), the hook's SAEN_LEASE names a live lease of this user that holds
+ * them (leaseHolds), or SAEN_GUARD_OVERRIDE=<reason> (the command's leading assignment, else the hook's) is good and
+ * logged. The refusal is one fixed line built from the entry. The settings, the lease and the log are read by
+ * require-lease.mjs beside this file (its one import); without it, or with the table empty or the settings in error,
+ * nothing of this applies. The table is HEAD's and the working tree's together (R50); HEAD's is cached per commit.
  *
- * THE EPIC PR (kit 1.8.0, 106.22). A simple command whose words are `gh pr create` or `gh pr new` (matched as a broker
- * pattern is, after assignments, wrappers and launchers, inside a broker run and in every text a shell runs) is
- * refused, exit 2, when the branch it is for (its last --head or -H as gh reads them: `--head=`, `-H<b>`, `-dH <b>`;
- * else the branch of the folder a `cd` before it names, else the current one; a head, or a word where a flag may be,
- * that is not a literal word is unreadable: 108 review A, H2) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by default) and
- * `release-report.mjs check` for that
- * epic fails: the check's lines, then `command-guard: the epic PR waits for the release report and the owner's
- * answers`. The check is the kit's release-report.mjs beside this file (prGate, its second import); without that
- * file nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged by require-lease.mjs, as above; an
+ * THE EPIC PR (kit 1.8.0, 106.22). `gh pr create` or `gh pr new` (matched as a broker pattern is, inside a broker run
+ * and in every text a shell runs) is refused when the branch it is for (its last --head or -H as gh reads them, else
+ * the branch of the folder a `cd` before it names, else the current one; one that is not a literal word is unreadable:
+ * 108 review A, H2) is an epic integration branch (HEAD's integrationBranch before its first `{`, `feature/epic-` by
+ * default) and `release-report.mjs check` for that epic fails: the check's lines, then `command-guard: the epic PR
+ * waits for the release report and the owner's answers`. The check is release-report.mjs beside this file (prGate, its
+ * second import); without it nothing of this applies. SAEN_GUARD_OVERRIDE=<reason> passes and is logged, as above; an
  * override that cannot be logged is a refusal. Any other branch is never refused.
  *
- * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (the kit lock's approvalsExempt, or approvals.since), a git command
- * that makes a story branch or worktree, or makes a commit on a story branch, in a story worktree or on the epic's
- * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says
- * the epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The
- * repo and branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read (also
- * pushd, popd, `builtin cd`, and a cd after `||` or before `&` or `|`), and GIT_DIR=, GIT_WORK_TREE= or GIT_COMMON_DIR=
- * in the text, are refusals; a cd inside `( )` ends at the `)`. A git the scan cannot follow (after find -exec or
- * flock, after xargs with a gate verb, in an inline program, in text a shell reads from a pipe or a here-string) is
- * unreadable (M4). GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command, a write into the session logs' folder
- * (~/.claude/projects; through Bash, or the Write, Edit, MultiEdit and NotebookEdit tools: the hook entry's matcher is
- * `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`; R17: only a write counts, a redirection, tee, cp, mv, rm, mkdir,
- * touch, ln, sed -i, an inline program that writes, whose target is in the folder, or rm or mv of a folder above it;
- * L1: a path is read by its value, with `~`, `$HOME`, `..`, links, an `ln` earlier in the text and an earlier `cd`
- * followed, and a value that can't be known counts when the text names the logs' parent as a path; 1.8.2: the scan is
- * logs-guard.mjs beside this file, its fourth import, given this file's reader), `tmux send-keys` or `screen -X
- * stuff` (R7), a move of the default branch's refs (M5; 1.8.2: also origin's settings and remote, a fetch or push
- * from `.` or a path into refs/remotes/origin/, and a write under .git/refs/remotes or to .git/packed-refs), and a
- * text over 64 KiB that holds one of the words below (R17, M2) are refused with one fixed line each.
- * SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic and is logged with the pattern `approvals <folder>`. The
- * check is the kit's approvals-guard.mjs beside this file (its third import), run in a worker and given up after 8 s
- * with its own line; without it nothing of this applies. Only a text that holds `git` and a gate-point word, a date
- * variable, tmux or screen keys, `claude`, `projects`, `.jsonl` or the logs' parent as a path reads git.
+ * THE APPROVALS GATE (kit 1.8.1, 107.2). With the gate on (the kit lock's approvalsExempt, or approvals.since), a git
+ * command that makes a story branch or worktree, or a commit on a story branch, in a story worktree or on the epic's
+ * integration branch (a commit of docs/epics/<NN>-*\/ paths only passes), is refused while approvals.mjs gate() says the
+ * epic is not approved: its lines, then `command-guard: epic <folder> is not approved for building ...`. The repo and
+ * branch are those of the hook's cwd, then `cd <dir>`, then `git -C <dir>`; a `cd` it cannot read, and GIT_DIR=,
+ * GIT_WORK_TREE= or GIT_COMMON_DIR= in the text, are refusals, and a git the scan cannot follow (gateBlind) is
+ * unreadable (M4). Refused with one fixed line each: GIT_COMMITTER_DATE= or GIT_AUTHOR_DATE= with a git command; a
+ * write into the session logs' folder (~/.claude/projects; logs-guard.mjs, the fourth import, given this file's reader)
+ * through Bash or the write tools (the hook entry's matcher is `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`);
+ * `tmux send-keys` or `screen -X stuff` (R7); a move of the default branch's refs (M5; also origin's settings and
+ * remote, a fetch or push into refs/remotes/origin/, and a write to the ref files under .git); and a text over 64 KiB
+ * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic and is logged with
+ * the pattern `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a
+ * worker and given up after 8 s with its own line; without it nothing of this applies.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
@@ -69,12 +56,10 @@
  * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
  *
- * TMUX (kit 1.8.5). `tmux kill-server` and `kill-session` (tmux also takes a shorter `kill-ses`) are refused unless a
- * socket of their own, -L <name> or -S <path>, comes before them: the default server holds every session here.
+ * TMUX (kit 1.8.5). `tmux kill-server` and `kill-session` (or a shorter `kill-ses`) are refused unless a socket of
+ * one's own, -L <name> or -S <path>, comes before them: the default server holds every session on this computer.
  */
-const MAX_INPUT = 1024 * 1024
-const MAX_COMMAND = 128 * 1024
-const MAX_DEPTH = 20
+const [MAX_INPUT, MAX_COMMAND, MAX_DEPTH] = [1024 * 1024, 128 * 1024, 20]
 const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
 const INPUT_MS = 5000
 
@@ -934,23 +919,17 @@ function checkKill(name, args, xargs, ctx, container) {
     })
   }
 }
-/** kill-server, kill-session, a shorter form, or a kill- word that can't be known, anywhere in a tmux command's words. */
-const TMUX_KILL = /(?:^|[;{\s])kill-(?:s|$|[^a-z])/
-const TMUX_DEFAULT = /^(?:default)?$|(?:^|\/)tmux-[^/]*\/default$/ // the default server's socket is no name of one's own
-/** See TMUX at the top. The options before the first command are read as tmux's getopt does; -S wins over -L. */
-function checkTmux(words, i, ctx) {
+const TMUX_KILL = /(?:^|[;{\s])kill-(?:s|$|[^a-z])/ // kill-server, kill-session, shorter, or a kill- word that can't be known
+const TMUX_DEFAULT = /^(?:default)?$|(?:^|\/)tmux-[^/]*\/default$/ // no socket of one's own
+function checkTmux(words, i, ctx) { // TMUX at the top; -S wins over -L, as in tmux
+  if ((ctx.budget.work += words.length - i) > MAX_WORK) refuse('unreadable')
   const socket = {}
   let j = i + 1
-  for (; /^-./s.test(words[j]?.value ?? ''); j++) {
-    const v = words[j].value
-    if (v === '--') break
-    const n = v.slice(1).search(/[cfLST]/) + 1 // the first option that takes a value: the rest of the word, or the next
+  for (let v; (v = words[j]?.value ?? '').length > 1 && v[0] === '-' && v !== '--'; j++) {
+    const n = v.slice(1).search(/[cfLST]/) + 1 // the first option with a value: the rest of the word, or the next one
     if (n > 0) socket[v[n]] = v.slice(n + 1) || (words[++j]?.value ?? '')
   }
-  ctx.budget.work += words.length - i
-  if (ctx.budget.work > MAX_WORK) refuse('unreadable')
-  if (!TMUX_DEFAULT.test(socket.S ?? socket.L ?? '')) return
-  if (words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, '')))) refuse('tmux')
+  if (TMUX_DEFAULT.test(socket.S ?? socket.L ?? '') && words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, '')))) refuse('tmux')
 }
 /** 'port' when xargs reads its PIDs straight from the exact lsof command, else 'other'. */
 function xargsFrom(cmd, index, previous) {
