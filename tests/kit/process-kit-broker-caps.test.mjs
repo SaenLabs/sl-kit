@@ -625,7 +625,7 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'leastCpus', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
   })
 })
 
@@ -641,20 +641,32 @@ describe('R12: the machine CPUs are the machine\'s, never a control group\'s quo
 
 // ── story 110.13: one rule for a class's CPUs (classRange) ──────────────────
 
-describe('story 110.13, DW-1: classRange, the final and release CPUs without --cpu', () => {
+describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release CPUs without --cpu', () => {
   const DEFAULT = { broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
-  it.each([
-    [1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]],
-  ])('with the default settings, %i CPUs give %j', (cpus, [min, max]) => {
-    for (const cls of ['final', 'release']) {
+  // CPUs, release, final: 111.2 gives final 6 shards x 2 CPUs at least or, on a smaller computer, the most it has
+  const TABLE = [
+    [1, [1, 1], [1, 1]], [2, [1, 1], [1, 1]], [4, [1, 3], [3, 3]], [8, [3, 4], [6, 6]], [16, [6, 9], [12, 12]],
+    [32, [14, 21], [12, 21]], [64, [30, 45], [12, 45]],
+  ]
+  it.each(TABLE)('with the default settings, %i CPUs give release %j and final %j', (cpus, release, final) => {
+    for (const [cls, [min, max]] of [['release', release], ['final', final]]) {
       expect(caps.classRange(cls, DEFAULT, cpus), `${cls}`).toEqual({ min, max })
       expect(caps.classRange(cls, {}, cpus), `${cls}, no broker group`).toEqual({ min, max })
     }
   })
 
-  it('broker.mjs run --class final and --class release without --cpu use it (4 CPUs: 1-3, as the base gave 1-2)', async () => {
-    for (const [cpus, want] of [[1, [1, 1]], [2, [1, 1]], [4, [1, 3]], [8, [3, 4]], [16, [6, 9]], [32, [14, 21]], [64, [30, 45]]]) {
-      for (const cls of ['final', 'release']) {
+  it('111.2 DW-4: fullCheck.minShards x cpuPerShard is the least room of final, and of no other class', () => {
+    const set = (fullCheck) => ({ ...DEFAULT, fullCheck })
+    expect(caps.classRange('final', set({ minShards: 4, cpuPerShard: 3 }), 64)).toEqual({ min: 12, max: 45 })
+    expect(caps.classRange('final', set({ minShards: 2 }), 32)).toEqual({ min: 4, max: 21 })
+    expect(caps.classRange('final', set({ minShards: 12 }), 32)).toEqual({ min: 24, max: 24 })
+    expect(caps.classRange('release', set({ minShards: 12 }), 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.classRange('builder', set({ minShards: 12 }), 32)).toEqual({ min: 1, max: 4 })
+  })
+
+  it('broker.mjs run --class final and --class release without --cpu use it', async () => {
+    for (const [cpus, release, final] of TABLE) {
+      for (const [cls, want] of [['release', release], ['final', final]]) {
         const state = newState()
         const system = {
           ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],

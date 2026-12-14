@@ -1903,7 +1903,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(b.reports()).toEqual([])
   }, 90_000)
 
-  it('[real] F5 and 110.12 DW-12: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 14-21 CPUs (classRange) and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
+  it('[real] F5 and 110.12 DW-12: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 12-21 CPUs (classRange, 111.2) and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
     const settings = { broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
     const files = { '/proc/meminfo': `MemTotal:       ${59 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 8000 }, settings, { cpus: 32, loadavg: [0, 0, 0], memory: { totalGb: 59, availableGb: 24 }, files })
@@ -1917,7 +1917,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
       expect(started.status, started.stderr).toBe(0)
       expect(started.stdout).toMatch(/^started: /m) // not queued behind the builder
       const final = leasesOf(lab).find((one) => one.class === 'final')
-      expect(final).toMatchObject({ what: runIdOf(started), cpu: { min: 14, max: 21, grant: 21 }, mem: { min: 2, max: 7.3, grant: 7.3 } })
+      expect(final).toMatchObject({ what: runIdOf(started), cpu: { min: 12, max: 21, grant: 21 }, mem: { min: 2, max: 7.3, grant: 7.3 } })
       expect(final.scope).toBeUndefined()
       const stop = AbortSignal.timeout(5_000)
       const second = await builder(stop)
@@ -2142,7 +2142,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     }
   })
 
-  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks 1-3 CPUs (110.12: classRange) and 2-4 GB, which the room allows', async () => {
+  it('[real] DW-6: 4 CPUs and 8 GB with the default reserve: the final lease asks all 3 CPUs (classRange, 111.2) and 2-4 GB, which the room allows', async () => {
     const files = { '/proc/meminfo': `MemTotal:       ${8 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 300 }, {}, { cpus: 4, loadavg: [0, 0, 0], memory: { totalGb: 8, availableGb: 8 }, files })
     const started = lab.run(['start'])
@@ -2151,7 +2151,7 @@ describe('names, N5 and progress (story 106.7)', () => {
     expect(started.stderr).toBe('')
     const lease = lab.one().files.started.lease
     expect(lease).toMatch(/^[0-9a-f-]{36}$/)
-    expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 1, max: 3 }, mem: { min: 2, max: 4 } })
+    expect(leasesOf(lab).find((one) => one.id === lease)).toMatchObject({ cpu: { min: 3, max: 3 }, mem: { min: 2, max: 4 } })
     expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
 

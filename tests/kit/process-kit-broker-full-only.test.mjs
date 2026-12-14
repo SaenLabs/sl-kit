@@ -1,0 +1,266 @@
+/**
+ * process-kit-broker-full-only.test.mjs — story 111.2: the commands that run only in a full check
+ * (`fullCheck.only`), the line for a computer too small for a full run, and kit 1.8.4 beside this version.
+ *
+ * Every test has its own state folder under the system's temporary folder, a test system with its own CPUs, memory
+ * and settings, and fake children: no command really runs.
+ */
+import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const REPO = join(__dirname, '..', '..')
+const CORE = join(REPO, 'kit', 'core', '.saen')
+const OLD = join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.8.4')
+const GIB = 1024 ** 3
+const RUN = 'w0123456789ab-20261214T120000000-0123abcd'
+const START = 'node .saen/full-check.mjs start'
+
+const scratch = []
+afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
+function temp(prefix = 'kit-full-only-') {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  scratch.push(d)
+  if (!d.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('refused: not a temporary folder')
+  return d
+}
+const HOME = temp('kit-full-only-home-')
+const load = (dir, name) => import(/* @vite-ignore */ pathToFileURL(join(dir, name)).href)
+let broker
+beforeAll(async () => { broker = await load(CORE, 'broker.mjs') })
+
+async function until(test, what, limit = 30_000) {
+  const end = Date.now() + limit
+  while (!(await test())) {
+    if (Date.now() > end) throw new Error(`waited ${limit} ms for ${what}`)
+    await new Promise((done) => setTimeout(done, 10))
+  }
+}
+
+let nextPid = 2_146_000_000 // above any real PID: a signal to its group reaches no process
+function fakeChild() {
+  const child = new EventEmitter()
+  Object.assign(child, { pid: nextPid++, exitCode: null, signalCode: null, kill: () => {} })
+  child.end = (code) => (Object.assign(child, { exitCode: code }), child.emit('exit', code, null))
+  return child
+}
+/** A test system: 32 CPUs, reserve 4, 64 GB with 48 available, no load. Its children wait for end(code). */
+function lab({ state = temp('kit-full-only-state-'), only = ['npm run e2e'], cwd = HOME, env = {}, script = broker, cpus = 32, fullCheck = {}, bkr = {}, ok = true } = {}) {
+  const l = { state, out: '', err: '', spawned: [] }
+  const settings = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', ...bkr }, fullCheck: { only, ...fullCheck } }
+  const here = temp('kit-full-only-here-')
+  l.system = {
+    ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
+    memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0,
+    settings: () => (ok ? { ok: true, errors: [], settings } : { ok: false, errors: ['a bad key'] }),
+    env: () => ({ PATH: '/usr/bin:/bin', HOME, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,
+    out: (text) => (l.out += text), err: (text) => (l.err += text), onSignals: () => () => {},
+    spawn: (program, args, given) => {
+      const child = fakeChild()
+      l.spawned.push({ program, args, env: given, child })
+      return child
+    },
+  }
+  l.run = (...args) => script.main(args, l.system)
+  return l
+}
+/** Runs a command that must start; returns its exit code (0). */
+async function starts(l, ...args) {
+  const done = l.run('run', ...args)
+  await Promise.race([done, until(() => l.spawned.length === 1, `the start (${l.err})`)])
+  expect(l.spawned, `${args.join(' ')}: ${l.err}`).toHaveLength(1)
+  l.spawned[0].child.end(0)
+  return done
+}
+async function refused(l, ...args) {
+  const done = l.run('run', ...args)
+  await Promise.race([done, until(() => l.spawned.length > 0, 'an end')])
+  for (const one of l.spawned) one.child.end(0)
+  expect(await done, args.join(' ')).toBe(2)
+  expect(l.spawned).toEqual([])
+  expect(l.err).toContain(START)
+  expect(readdirSync(l.state)).not.toContain('leases')
+}
+const me = () => {
+  const { bootId, start } = broker.SYSTEM.identity(process.pid)
+  return { pid: process.pid, bootId, start }
+}
+function writeLease(state, more = {}) {
+  mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
+  const lease = { id: randomUUID(), ...me(), class: 'final', what: RUN, cpu: { min: 1, max: 2, grant: 2 }, mem: { min: 1, max: 2, grant: 2 }, since: Date.now(), ...more }
+  writeFileSync(join(state, 'leases', `${lease.id}.json`), JSON.stringify(lease), { mode: 0o600 })
+  return lease.id
+}
+/** A full check's folder, as full-check.mjs writes it. */
+function writeCheck(state, { result = false, run = RUN } = {}) {
+  const dir = join(state, 'checks', 'a'.repeat(64), run)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(join(dir, 'started'), '{}\n', { mode: 0o600 })
+  if (result) writeFileSync(join(dir, 'result'), '{}\n', { mode: 0o600 })
+  return dir
+}
+
+describe('DW-3: a command of fullCheck.only runs only in a full check', () => {
+  it('outside one: exit 2 before any lease, with the pattern and the full-check.mjs start command', async () => {
+    const l = lab()
+    await refused(l, '--', 'npm', 'run', 'e2e')
+    expect(l.err).toBe(`broker: 'npm run e2e' runs only in a full check (fullCheck.only): ${START} --epic <epic folder>\n`)
+    for (const args of [['--class', 'final', '--'], ['--class', 'nightly', '--cpu', '12', '--']]) await refused(lab(), ...args, 'npm', 'run', 'e2e')
+  })
+  it.each([
+    [['npm', 'run', 'e2e', '--', '--shard', '1/2']],
+    [['npm', '--silent', 'run', 'e2e']],
+    [['/usr/bin/env', 'CI=1', 'timeout', '60', '/opt/bin/npm', 'run-script', 'e2e']],
+    [['bash', '-lc', 'cd app && CI=1 npm run "e2e"']],
+    [['/bin/sh', '-o', 'errexit', '-c', 'true; (npm run e2e)']],
+    [['bash', '-c', 'echo start\nbash -c "npm run e2e"']],
+  ])('it is seen in %j', async (command) => {
+    await refused(lab(), '--', ...command)
+  })
+  it.each([
+    [['git', 'commit', '-m', 'fix npm run e2e']],
+    [['bash', '-c', 'echo "npm run e2e"']],
+    [['npm', 'run', 'e2e-unit']],
+    [['npm', 'test']],
+  ])('it is not seen in %j, which runs', async (command) => {
+    expect(await starts(lab(), '--', ...command)).toBe(0)
+  })
+  it('after `npm run`: the script, its pre script and the scripts it starts are read', async () => {
+    const cwd = temp()
+    const scripts = { all: 'npm run lint && npm run browser', browser: 'node ./scripts/run-shards.mjs --all', lint: 'true', pretest: 'npm run browser', test: 'true', loop: 'npm run loop' }
+    writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts }))
+    const only = ['run-shards.mjs']
+    for (const command of [['npm', 'run', 'all'], ['npm', 'test'], ['pnpm', 'browser'], ['yarn', 'run', 'all'], ['bash', '-c', 'npm run all']]) {
+      await refused(lab({ cwd, only }), '--', ...command)
+    }
+    for (const name of ['lint', 'loop', 'missing']) expect(await starts(lab({ cwd, only }), '--', 'npm', 'run', name)).toBe(0)
+    const top = temp()
+    mkdirSync(join(top, 'app'))
+    writeFileSync(join(top, 'app', 'package.json'), JSON.stringify({ scripts }))
+    await refused(lab({ cwd: top, only }), '--', 'npm', '--prefix', 'app', 'run', 'all')
+    await refused(lab({ cwd: top, only }), '--', 'bash', '-c', 'cd app && npm run all')
+  })
+  it('a `*` stands for the rest of a word', async () => {
+    await refused(lab({ only: ['npx playwright*'] }), '--', 'npx', 'playwright-all')
+    expect(await starts(lab({ only: ['npx playwright*'] }), '--', 'npx', 'vitest')).toBe(0)
+  })
+  it('no fullCheck.only, or none set: every command runs as before', async () => {
+    expect(await starts(lab({ only: [] }), '--', 'npm', 'run', 'e2e')).toBe(0)
+    expect(await starts(lab({ only: null }), '--', 'npm', 'run', 'e2e')).toBe(0)
+  })
+
+  it("inside a going full check's lease it runs", async () => {
+    const state = temp('kit-full-only-state-')
+    writeCheck(state)
+    const l = lab({ state, env: { SAEN_LEASE: writeLease(state) } })
+    expect(await starts(l, '--', 'npm', 'run', 'e2e')).toBe(0)
+    expect(l.err).toContain('running within its grant')
+  })
+  it("inside any other lease it is refused: a builder's, a final run's, one that only has a run's name, one that ended", async () => {
+    const cases = [
+      [{ class: 'builder', what: 'suite' }, {}], [{ what: 'gate' }, {}], [{}, null], [{}, { result: true }],
+      [{ class: 'builder' }, {}],
+    ]
+    for (const [lease, check] of cases) {
+      const state = temp('kit-full-only-state-')
+      if (check !== null) writeCheck(state, check)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, lease) } })
+      expect(await l.run('run', '--', 'npm', 'run', 'e2e'), JSON.stringify(lease)).toBe(2)
+      expect(l.spawned).toEqual([])
+      expect(l.err).toContain(START)
+    }
+  })
+  it('a full check with no lease of its own is known by its SAEN_CUT_FILE; one that ended, or elsewhere, is not', async () => {
+    const state = temp('kit-full-only-state-')
+    const cut = join(writeCheck(state), 'cut.txt')
+    expect(await starts(lab({ state, env: { SAEN_CUT_FILE: cut } }), '--', 'npm', 'run', 'e2e')).toBe(0)
+    for (const at of [join(temp(), RUN, 'cut.txt'), join(state, 'checks', 'cut.txt')]) {
+      await refused(lab({ env: { SAEN_CUT_FILE: at } }), '--', 'npm', 'run', 'e2e')
+    }
+    const ended = temp('kit-full-only-state-')
+    await refused(lab({ state: ended, env: { SAEN_CUT_FILE: join(writeCheck(ended, { result: true }), 'cut.txt') } }), '--', 'npm', 'run', 'e2e')
+  })
+  it('settings in error: exit 3, as before', async () => {
+    expect(await lab({ ok: false }).run('run', '--', 'npm', 'run', 'e2e')).toBe(3)
+  })
+})
+
+describe('DW-5: a computer too small for 6 shards gives the most it has, and one line says so', () => {
+  const line = (n) => `broker: a full run asks for at least 12 CPUs (fullCheck.minShards x cpuPerShard); this computer has ${n} beside the reserve, so it gets ${n}\n`
+  it('8 CPUs: 6 of 6, with one line; 32 CPUs: no line', async () => {
+    for (const [cpus, grant, said] of [[8, 6, line(6)], [4, 3, line(3)], [1, 1, line(1)], [16, 12, ''], [32, 21, '']]) {
+      const l = lab({ cpus })
+      const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
+      expect(lease.cpu.grant, `${cpus} CPUs`).toBe(grant)
+      expect(l.err).toBe(said)
+    }
+  })
+  it('no line with --cpu, a set broker.classCpu, another class, or a least room the computer has', async () => {
+    const cases = [
+      [{ class: 'final', cpu: { min: 1, max: 2 } }, {}], [{ class: 'builder' }, {}], [{ class: 'release' }, {}],
+      [{ class: 'final' }, { bkr: { classCpu: { final: '2-3' } } }], [{ class: 'final' }, { fullCheck: { minShards: 3 } }],
+    ]
+    for (const [spec, more] of cases) {
+      const l = lab({ cpus: 8, ...more })
+      await broker.acquire(spec, l.system)
+      expect(l.err).toBe('')
+    }
+  })
+})
+
+describe('DW-6: a worktree on 1.8.4 beside this version', () => {
+  it('reads the leases and the queue of this version, waits for its names in the same line, and the other way round', async () => {
+    const dir = temp('kit-full-only-1-8-4-')
+    cpSync(CORE, dir, { recursive: true })
+    // 1.8.4's own files, kept as fixtures: CI clones one commit, so git has no older one to show
+    for (const name of readdirSync(OLD)) writeFileSync(join(dir, name), readFileSync(join(OLD, name)))
+    const old = await load(dir, 'broker.mjs')
+    const state = temp('kit-full-only-state-')
+    const [now, before] = [lab({ state }), lab({ state, script: old })]
+    const ids = (view) => [view.leases.map((one) => one.what), view.queue.map((one) => one.what)]
+    const waits = () => readdirSync(join(state, 'leases')).filter((name) => name.endsWith('.wait')).length
+
+    const holder = writeLease(state, { class: 'builder', what: 'A', needs: ['stack'], quiet: [], changes: [], since: Date.now() - 45 * 60_000 })
+    const b = now.run('run', '--needs', 'stack', '--what', 'B', '--', 'node', 'x')
+    await until(() => waits() === 1, 'B waits')
+    const c = before.run('run', '--needs', 'stack', '--what', 'C', '--', 'node', 'x')
+    await until(() => waits() === 2, 'C waits')
+    expect(ids(old.snapshot(before.system))).toEqual([['A'], ['B', 'C']])
+    expect(old.snapshot(before.system)).toEqual(broker.snapshot(now.system))
+    expect(await before.run('status')).toBe(0)
+    expect(before.out).toContain("stack held by builder 'A'")
+    expect(before.out).not.toContain('long hold')
+    expect(await now.run('status')).toBe(0)
+    expect(now.out).toContain("long hold: stack held by builder 'A' for 45 min (over 30, broker.stackHoldMinutes); waiting: builder 'B', builder 'C'")
+
+    expect(await old.release(holder, before.system)).toBe(true)
+    await until(() => now.spawned.length === 1, 'B starts first')
+    expect(before.spawned).toEqual([])
+    now.spawned[0].child.end(0)
+    expect(await b).toBe(0)
+    await until(() => before.spawned.length === 1, 'C starts')
+    before.spawned[0].child.end(0)
+    expect(await c).toBe(0)
+
+    const final = await broker.acquire({ class: 'final', what: 'F' }, now.system) // the new least room, read by 1.8.4
+    expect(old.grantOf(final.id, before.system)).toEqual({ cpu: 21, mem: 4 })
+    expect(old.snapshot(before.system).leases[0].cpu).toEqual({ min: 12, max: 21, grant: 21 })
+  })
+})
+
+describe('the shape of broker-full-only.mjs', () => {
+  it('at most 500 lines and 40,960 bytes; node: modules and the kit only; no shell', () => {
+    const file = join(CORE, 'broker-full-only.mjs')
+    expect(existsSync(file)).toBe(true)
+    const text = readFileSync(file, 'utf8')
+    expect(text.split('\n').length - 1).toBeLessThanOrEqual(500)
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_960)
+    const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/(?:broker-caps|run-ledger)\.mjs)$/)
+    expect(text).not.toMatch(/shell: true|execSync|child_process/)
+  })
+})
