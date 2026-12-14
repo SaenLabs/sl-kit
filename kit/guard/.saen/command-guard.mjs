@@ -1421,9 +1421,9 @@ async function checkEpicPr(command) {
   if (report === null || typeof report.prGate !== 'function') return
   // the branch the PR is for (review B M8): its last --head (-H), as gh reads it (check-gate.mjs prHead, H2), else the folder's
   const checkGate = await (await approvalsHelper())?.kitModule('./check-gate.mjs') // through approvals-guard.mjs
-  const headOf = (words) => ((h) => (h === null ? refuse('unreadable') : h))(checkGate?.prHead(words.slice(3).map((w) => ({ value: w.value, literal: isLiteral(w) }))))
+  const flagOf = (words, read) => ((h) => (h === null ? refuse('unreadable') : h))(read?.(words.slice(3).map((w) => ({ value: w.value, literal: isLiteral(w) }))))
   let gate = { refused: false }
-  for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: headOf(one.words) })
+  for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: flagOf(one.words, checkGate?.prHead), base: flagOf(one.words, checkGate?.prBaseName) })
   if (!gate.refused) return
   const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
   const helper = await brokerHelper()
