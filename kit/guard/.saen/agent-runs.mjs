@@ -70,8 +70,8 @@
  * line of a running session to docs/epics/<folder>/_evidence/agent-runs.jsonl (a real folder). The session is
  * --session, else CLAUDE_CODE_SESSION_ID; neither, or no session id: usage, exit 2. Its log is found by session-roles
  * findSessionLog; another repo's, a link or none: exit 1, the reason, nothing written. A session's first main line has
- * the keys above; a later one (so-far's or the session end's) also has `after`, the `end` of the line before (the
- * mark of usage-lines.mjs, else the session's last line in the repo's token logs), and counts only messages whose
+ * the keys above; a later one (so-far's or the session end's) also has `after`, the `end` of the line before (the later
+ * of usage-lines.mjs's mark and the session's last line in the repo's token logs), and counts only messages whose
  * first transcript line is later. so-far leaves out the last message when no user line follows it (still being
  * written); its `end` is then just before it. Nothing new: no line, `nothing new since <end>`, exit 0. A transcript
  * ending before that `end`: no line, the reason, exit 1. A session end on a branch that names no epic goes to the
@@ -383,7 +383,8 @@ const folderOfLog = (root, file) => (file.startsWith(join(root, 'docs', 'epics')
 function sessionLine(system, lines, session, path, folder, open) {
   const common = lines.commonDir(system.root)
   return lines.withLock(common, session, () => {
-    const mark = lines.readMark(common, session) ?? lines.lastLine(system.root, session)
+    const ends = [lines.readMark(common, session), lines.lastLine(system.root, session)].filter((one) => one !== null)
+    const mark = ends.sort((a, b) => Date.parse(b.end) - Date.parse(a.end))[0] ?? null // token-collect.mjs writes no mark
     const after = mark?.end ?? null
     const read = readTranscript(path, system.limits, after === null ? null : Date.parse(after), open)
     if (read === null) return { why: 'the transcript cannot be read' }

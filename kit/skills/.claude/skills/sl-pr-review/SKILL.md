@@ -144,6 +144,16 @@ of whatever is checked out, so a plain checkout of the PR, or a switch away from
 PR's own hooks before the full check and before the user has confirmed anything. `gh pr checkout`
 runs them, so it is not used.
 
+**The record first.** Where `commands.unitAll` is set, the full check may have run on this computer already, and one
+more run costs hours. Before the checkout, from your own branch (its scripts, never the PR's), run `node
+.saen/check-records.mjs list --kind full-run` and look for the newest line whose commit is the first 12 characters of
+the PR's `headRefOid`. `clean` with `result pass`: the full check has passed; do not run step 3's block, and report
+PASS with that line. `result fail`: it has failed; report FAIL with that line, and do not run it again. No such line,
+another result or `dirty`: where the PR's branch is a local branch at that commit, `node .saen/check-gate.mjs pr
+--epic <folder> --head <branch>` says whether a full run and its re-runs cover it (no line about a full run, a re-run
+or a cut file); else run step 3's block. A record is of the PR's own command: when the PR changes
+`.saen/process.json`, it does not count, and the base's command runs, as step 3 has it.
+
 1. **Baseline on the base branch.** Fetch the base and switch to it, detached, with hooks off, with
    `PR` set to the PR number. The block reads the base name itself, from `gh`; a `BASE` already set
    is overwritten, and no name is typed into a command. The name comes from the PR's data, so the
@@ -185,22 +195,20 @@ runs them, so it is not used.
 
    No later step needs the PR's branch name: the checks run on the detached head, and step 5
    switches back to the branch you noted.
-3. **The full check on the PR head**: `commands.verifyPr`, the repo's full check, from the repo
-   root, with `BASE_REF` set by copying the `BASE_REF=` line step 1's base block printed (the base,
-   fetched with hooks off by step 1). Run the block below as its own call, without Step 0 pasted
-   above it, and run nothing with Step 0 between step 2 and this block: after the checkout, `.saen/read-process.mjs`, `.saen/read-config.mjs` and
-   `.saen/process.json` on disk are the PR's files, and Step 0 would run them before anything has
-   checked the command. The block needs no value from Step 0 (run before step 2, its values still
-   hold for the later steps): it sets `ROOT` itself, runs no file of the PR's tree, reads the base's
-   reader and settings and the PR's settings from their commits with `git show` (never through the
-   work tree, where the PR may commit a file as a symbolic link to one outside the repo), and runs
-   every git command with hooks off (`git diff` and `git status` run an in-tree `post-index-change`
-   hook). The command is read from the base branch, never from the PR's own `.saen/process.json`; a
-   PR that changes any key under `commands` is named in the report as a finding for a human to
-   approve (the `FINDING:` lines, which print each value as ASCII-only JSON, so a value holding ESC,
-   CR or LF cannot forge or erase a line), and the base's command still runs. This step executes the
-   PR's own scripts (the package manifest's scripts are the PR's), which is why the trust check
-   comes first.
+3. **The full check on the PR head** (not when its record counted, above): `commands.verifyPr`, the repo's full check,
+   from the repo root, with `BASE_REF` set by copying the `BASE_REF=` line step 1's base block printed (the base,
+   fetched with hooks off by step 1). Run the block below as its own call, without Step 0 pasted above it, and run
+   nothing with Step 0 between step 2 and this block: after the checkout, `.saen/read-process.mjs`,
+   `.saen/read-config.mjs` and `.saen/process.json` on disk are the PR's files, and Step 0 would run them before
+   anything has checked the command. The block needs no value from Step 0 (run before step 2, its values still hold
+   for the later steps): it sets `ROOT` itself, runs no file of the PR's tree, reads the base's reader and settings
+   and the PR's settings from their commits with `git show` (never through the work tree, where the PR may commit a
+   file as a symbolic link to one outside the repo), and runs every git command with hooks off (`git diff` and `git
+   status` run an in-tree `post-index-change` hook). The command is read from the base branch, never from the PR's own
+   `.saen/process.json`; a PR that changes any key under `commands` is named in the report as a finding for a human to
+   approve (the `FINDING:` lines, which print each value as ASCII-only JSON, so a value holding ESC, CR or LF cannot
+   forge or erase a line), and the base's command still runs. This step executes the PR's own scripts (the package
+   manifest's scripts are the PR's), which is why the trust check comes first.
 
    **When the base branch has no `.saen/process.json`** (a PR that adopts the process kit, so the
    only command is the PR's own): the block prints a `FINDING:` line saying so, shows the PR's
@@ -302,13 +310,12 @@ runs them, so it is not used.
    in the base branch's settings (none when unset), which the block reads with the base's own reader from the
    base commit, as step 3 does, so a PR cannot choose what runs. It runs on the PR head, so it runs on its
    own, never with Step 0 above it (Step 0 would run the PR's reader and `read-config.mjs`), and
-   only after step 3 ran the full check: set `FULL_CHECK=ran` when step 3's block printed
-   `full check exit:`. When the full check was skipped (the trust check stopped, or the base has no
-   settings and the user did not confirm the PR's command), the block prints
-   `SQL Guard: skipped — …` and runs nothing; put that line in the report. The app root is read
-   from the PR's committed `.saen/product.json` and parsed as JSON in the block itself, so no
-   reader of the PR runs; a value that is not a plain folder inside the repo (an absolute path, a
-   `..` part, a leading `-`, any character outside `A-Z a-z 0-9 . _ / -`) stops it (exit 1).
+   only after step 3 ran the full check: set `FULL_CHECK=ran` when step 3's block printed `full check exit:`, or when
+   step 3 took the record of a full run. When the full check was skipped (the trust check stopped, or the base has no
+   settings and the user did not confirm the PR's command), the block prints `SQL Guard: skipped — …` and runs
+   nothing; put that line in the report. The app root is read from the PR's committed `.saen/product.json` and parsed
+   as JSON in the block itself, so no reader of the PR runs; a value that is not a plain folder inside the repo (an
+   absolute path, a `..` part, a leading `-`, any character outside `A-Z a-z 0-9 . _ / -`) stops it (exit 1).
 
    ```bash
    # Run on its own, after step 3, never with Step 0 above it: the PR head is checked out. Hooks off

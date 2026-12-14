@@ -443,8 +443,18 @@ Then run only what the repo declares (read the package manifest's `scripts` firs
 - `plan`: nothing is built yet; check only that every command a Done When names exists.
 - `batch`: `commands.verifyCommit`, once, on the integration branch; never `commands.verifyPr`. The batch check itself
   is the batch gate's (`docs/workflow/build.md`, "Batch gate"): read its records, do not run it again.
-- `PR#<n>`: `commands.verifyPr` on the PR head, only when the trust check of Phase 1 passed (or the
-  user in this session said to run the PR); otherwise report it as skipped, with the reason.
+- `PR#<n>`: the full run's record, else `commands.verifyPr` on the PR head, only when the trust check of Phase 1
+  passed (or the user in this session said to run the PR); otherwise report it as skipped, with the reason.
+
+**The record first.** Where `commands.unitAll` is set, the full check may have run on this computer already, and one
+more run costs hours. Before the checkout, from your own branch (its scripts, never the PR's), run `node
+.saen/check-records.mjs list --kind full-run` and look for the newest line whose commit is the first 12 characters of
+the PR's `headRefOid`. `clean` with `result pass`: the full check has passed; do not run the block below, and report
+PASS with that line. `result fail`: it has failed; report FAIL with that line, and do not run it again. No such line,
+another result or `dirty`: where the PR's branch is a local branch at that commit, `node .saen/check-gate.mjs pr
+--epic <folder> --head <branch>` says whether a full run and its re-runs cover it (no line about a full run, a re-run
+or a cut file); else run the block. A record is of the PR's own command: when the PR changes `.saen/process.json`, it
+does not count, and the base's command runs as below.
 
 **`PR#<n>` mode.** Start from a clean tree (`git status --porcelain` prints nothing; if it does,
 stop and ask) and note the current branch. Check out the PR head with the block below (`PR` set to

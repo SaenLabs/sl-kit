@@ -463,7 +463,7 @@ export function fixStories(top, folder) {
     const text = readFileSync(path, 'utf8').split(/\r?\n/)
     for (const [kind, label] of [['batch check', 'Fixes batch check'], ['full run', 'Fixes full run']]) {
       const line = text.find((l) => l.startsWith(`**${label}**:`))
-      const commit = line?.slice(label.length + 5).trim().match(/^[0-9a-f]{7,64}\b/)?.[0]
+      const commit = line?.slice(label.length + 5).trim().match(/^`?([0-9a-f]{7,64})\b/)?.[1]
       if (commit !== undefined) found.push({ story: id, kind, commit: commit.slice(0, 12) })
     }
   }

@@ -284,7 +284,8 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
    - Green: every part is green on that commit. The next batch starts only on green.
    - Red: fix everything together, then run the same complete check again, never one part alone. The one exception: a
-     fix story with `**Fixes batch check**: <first 12 of the red commit>` in its committed file may start meanwhile.
+     fix story with `**Fixes batch check**: <first 12 of the red commit>` in its committed file may start meanwhile. Its
+     file is a new one, not yet there on the red commit, and only one such story runs at a time.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses
      adds `commands.keyChecks` to the changed screens' tests; with no map or an old one, every browser test runs.
    A failure goes back to the story's worker. A timing failure is compared with the last release before it is called

@@ -719,7 +719,8 @@ command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` 
 written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit code. At 16 MiB
 the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped when read. `node
 .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
-<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`.
+<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A
+`full-run` line also has `result <pass|cut|changed|incomplete|fail>` before its `skips`.
 
 **READY** (`checks.ready`). `node .saen/story-ready.mjs --story <story file> --base <ref>` also needs, for the story's
 tip: an `own-tests` record of the story, exit 0 and clean, on that commit or on an ancestor with only
@@ -757,18 +758,18 @@ proven (...)`, `checks: no full run covering <sha 12> (node
 `SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
 cannot be logged is refused.
 
-**Fixes after a green full run.** Where the repo sets `commands.failureList`, `commands.checksForChange` and
-`commands.runChecks` (the same text on every default ref), a green full run (or a cut one with every cut file cleared)
-plus an unbroken chain of passing, clean `node .saen/rerun.mjs --run <dir> --since <commit>` records up to the head
-counts in place of a new full run; after a green run `rerun.mjs` needs `--allow-empty`. A new full run is asked for,
-in one line, after a red or unclean full run (a red one starts no chain), a re-run that said `FULL`, a failed or
-missing link, an empty re-run where code changed, a merge of two fix branches with no re-run on it, a story built after
-the full run (`checks: story <id> was built after the full run on <sha>: run the full check`), the three commands
-missing or different, or records that cannot be read. The chain starts from the full run on the newest commit of the
-head's history, never the newest one written; a red full run on a commit that run does not hold, or a full run with no
-epic code in it (on the default branch's history), asks for a full run. A doubt about the re-run commands or records
-refuses only the chain: the batch rule then reads the light-check records alone. `optIn.localGate`'s push rule still
-counts only a full pass.
+**Fixes after a full run.** What a red full run needs, what a fix after a green one needs and when a new full run is
+asked for is the PR rule: `docs/workflow/finish-and-release.md`, "The PR's checks". Its records: where the repo sets
+`commands.failureList`, `commands.checksForChange` and `commands.runChecks` (the same text on every default ref), an
+unbroken chain of passing, clean `node .saen/rerun.mjs --run <dir> --since <commit>` records up to the head counts in
+place of a new full run; after a green run `rerun.mjs` needs `--allow-empty`. One line asks for a full run after a
+re-run that said `FULL`, a failed or missing link, an empty re-run where code changed, a merge of two fix branches with
+no re-run on it, a story built after the full run (`checks: story <id> was built after the full run on <sha>: run the
+full check`), the three commands missing or different, or records that cannot be read. The chain starts from the full
+run on the newest commit of the head's history, never the newest one written; a red full run on a commit that run does
+not hold, or a full run with no epic code in it (on the default branch's history), asks for a full run. A doubt about
+the re-run commands or records refuses only the chain: the batch rule then reads the batch or light-check records
+alone. `optIn.localGate`'s push rule still counts only a full pass.
 
 **Skipped tests.** `commands.skipList` (`docs/workflow/settings.md`) prints one `<check><TAB><test>` line per skipped
 test of the run, reading the reports the run wrote to `SAEN_REPORT_DIR`, and exits non-zero when it cannot read the
@@ -807,12 +808,12 @@ files the scripts keep. Nothing here applies until `commands.unitAll` is set; be
 | Script | What it does |
 |---|---|
 | `batch-check.mjs --epic <folder> [--base <commit>] [--parts <list>]` | the batch check: parts `units`, `units-shared` and `screens` side by side, one record each |
-| `full-check.mjs start` | the one full browser run; refused without green unit tests or with room for fewer than `fullCheck.minShards` shards |
+| `full-check.mjs start` | the one full browser run; refused without green unit tests; it waits for room for `fullCheck.minShards` shards, and is refused inside a lease with less |
 | `rerun.mjs --run <dir> --since <commit>` | after a red full run: the failed checks and the ones the fix touches; one link of the chain |
 | `change-map.mjs`, `pr-base.mjs`, `stricter-tests.mjs` | the saved map of which checks a change touches; the base of a stacked PR; the list of tests made only stricter |
-| `token-collect.mjs --epic <folder>` | writes the epic's token lines from Claude Code's own logs (run at READY, each batch check and the PR) |
-| `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --what "High: ..."` |
-| `settings-advice.mjs` | names each setting a repo has not set and what it costs (at sync and at each check), unless `settingsSilenced` holds it |
+| `token-collect.mjs --epic <folder>` | writes the epic's token lines from Claude Code's own logs (a step of its own at READY, at each batch merge and before the PR: no check runs it) |
+| `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --epic <folder> --what "High: ..."` |
+| `settings-advice.mjs` | names each setting a repo has not set and what it costs (`saenlabs-kit sync` prints it; no check does), unless `settingsSilenced` holds it |
 
 The 1.8.4 light check, for a repo with no `commands.unitAll`: run once on the merged tip as `node .saen/broker.mjs run
 --record light-check --epic <folder> --what <batch>-check -- <command>`, with the sync check

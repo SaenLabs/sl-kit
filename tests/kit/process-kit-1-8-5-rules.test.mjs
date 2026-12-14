@@ -146,7 +146,7 @@ describe('kit 1.8.5 docs', () => {
 
   it('DW-1: the PR rule has the shard minimum, the re-run, the full run list and the cost of a missing complete', () => {
     const f = t.get(F.FINISH)
-    for (const s of ['fewer than 6 shards', 'rerun.mjs --run <dir> --since <full run commit>', '--parts units,units-shared', 'lists every failure', '`complete`'])
+    for (const s of ['room for 6 shards', 'rerun.mjs --run <dir> --since <full run commit>', '--parts units,units-shared', 'lists every failure', '`complete`'])
       expect(f, s).toContain(s)
   })
 

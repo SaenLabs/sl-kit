@@ -132,6 +132,8 @@
 //     has no owner answer` (<n> counts the rows of those tables in the file, from 1). The epic's RETRO.md is not
 //     read: its rows go in the report and the PR, and the owner answers them after; they do not block the PR (owner,
 //     2026-12-08);
+//   - a test that the epic's stricter-tests.json lists at the commit judged (the --head branch's tip, else HEAD) has no
+//     answered row of its path in the report's table of tests made stricter, or that list cannot be read;
 //   - the epic's token log has no line: `no token lines for <epic>`; a story file of the epic whose **Status** is Done
 //     has no `build` line naming it: `<x.y> has no build line`; no `agentType: main` line: `no main-session line for
 //     <epic>`; a 1.7.0 line has null tokens and a null note: `line <n> has no tokens and no note`;
@@ -164,6 +166,7 @@ import { githubRepo } from './local-gate.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
+import { readStricter } from './stricter-tests.mjs'
 import { collectTokens, failureRows } from './usage.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
@@ -290,9 +293,12 @@ function escapeText(text) {
 /** Text from a file or from GitHub, for a table cell: cut at MAX_CELL characters, then escaped. */
 function cell(text) {
   const chars = [...String(text)]
-  const cut = chars.length > MAX_CELL ? `${chars.slice(0, MAX_CELL).join('')}…` : chars.join('')
+  return wholeCell(chars.length > MAX_CELL ? `${chars.slice(0, MAX_CELL).join('')}…` : chars.join(''))
+}
+/** The same, never cut: for a text that `check` compares again. */
+function wholeCell(text) {
   // one pass, the \ among them, so a \ in the text cannot undo an escape; escapeText's own \xNN come after
-  return escapeText(cut.replace(/[\\|`[\]]/g, '\\$&')).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return escapeText(text.replace(/[\\|`[\]]/g, '\\$&')).replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 /** A real date, YYYY-MM-DD. */
@@ -511,20 +517,21 @@ function usagePart(system, top, epics) {
   return parts.join('\n\n')
 }
 
+const STRICTER_HEAD = ['Test', 'Story', 'Reason', 'Answer']
 /** Kit 1.8.5: each High and Medium finding with its story and build model, and the epic's tests made stricter. */
 async function findingsPart(system, top, epics, entries, head) {
   const script = join(top, '.saen', 'failure-log.mjs')
-  const stricter = system.readStricter ?? (await import('./stricter-tests.mjs').catch(() => null))?.readStricter
+  const stricter = system.readStricter ?? readStricter
   const out = ['### Findings and tests made stricter']
   for (const epic of epics) {
     const ran = readRegular(script, MAX_REPORT).bytes === undefined ? { code: null } : system.runNode([script, 'list', '--epic', epic], top)
     const found = failureRows(ran.code === 0 ? ran.stdout.toString('utf8') : '').filter((r) => r.source === 'by-hand' && /^(?:high|medium)\b/i.test(r.what))
     const model = (r) => [...new Set(entries.filter((e) => e.story === r.story && e.stage === 'build').map((e) => e.model))].join(', ') || 'not recorded'
-    const got = stricter === undefined ? { ok: false, why: 'stricter-tests.mjs is not there' } : await stricter(top, head, epic)
+    const got = await stricter(top, head, epic)
     out.push('', `#### ${epic}`, '', ran.code !== 0 ? 'Findings: not read (failure-log.mjs did not list the failures).'
       : found.length === 0 ? 'Findings: none recorded.' : table(['Finding', 'Story', 'Build model', 'What'], found.map((r) => [r.id, r.story ?? 'no story', cell(model(r)), cell(r.what)])))
     out.push('', !got.ok ? `Tests made stricter: not read (${cell(got.why)}).` : got.tests.length === 0 ? 'Tests made stricter: none.'
-      : table(['Test', 'Story', 'Reason', 'Answer'], got.tests.map((t) => [cell(t.path), cell(t.story), cell(t.reason), ''])))
+      : table(STRICTER_HEAD, got.tests.map((t) => [wholeCell(t.path), cell(t.story), cell(t.reason), ''])))
     const fixes = fixStories(top, epic).map((f) => `- ${f.story}: fixes ${f.kind} ${f.commit}`)
     out.push('', fixes.length === 0 ? 'Fix stories: none.' : ['Fix stories:', ...fixes].join('\n'))
   }
@@ -1483,18 +1490,19 @@ const cellsOf = (line) =>
     .split(/(?<!\\)\|/)
     .map((cell) => cell.trim())
 
-/** The rows of every table of a text that has an `Answer` column: [{ n, cells, answer }], n counted from 1. */
+/** The rows of every table of a text that has an `Answer` column: [{ n, head, cells, answer }], n counted from 1. */
 function answerRows(text) {
   const rows = []
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].trim().startsWith('|') || !/^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? '')) continue
-    const at = cellsOf(lines[i]).indexOf('Answer')
+    const head = cellsOf(lines[i])
+    const at = head.indexOf('Answer')
     let j = i + 2
     for (; j < lines.length && lines[j].trim().startsWith('|'); j++) {
       if (at === -1) continue
       const cells = cellsOf(lines[j])
-      rows.push({ n: rows.length + 1, cells, answer: cells[at] ?? '' })
+      rows.push({ n: rows.length + 1, head, cells, answer: cells[at] ?? '' })
     }
     i = j - 1
   }
@@ -1642,7 +1650,19 @@ function checkLines(system, top, asked) {
   }
   const report = asked.version === null ? all.filter(named).pop() : all.find((one) => one.version === asked.version)
   if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
-  else for (const row of answerRows(report.text() ?? '')) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+  else {
+    const rows = answerRows(report.text() ?? '')
+    for (const row of rows) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+    // each test listed as made stricter at the commit judged needs an answered row of its own: one listed after the
+    // report was written has none (S1)
+    const answered = new Set(rows.filter((row) => row.head.join() === STRICTER_HEAD.join() && !noAnswer(row.answer)).map((row) => row.cells[0]))
+    const tip = asked.head ? commitId(top, `refs/heads/${asked.head}`) : head
+    for (const epic of asked.epics) {
+      const list = readStricter(top, tip, epic)
+      if (!list.ok) fail(`${epic}: ${escapeText(list.why)}`)
+      else for (const one of list.tests.filter((t) => !answered.has(wholeCell(t.path)))) fail(`${epic}: no owner answer for the test made stricter ${wholeCell(one.path)}: write the report again and have its row answered`)
+    }
+  }
   // the token lines
   for (const epic of asked.epics) {
     const entries = readLogs(top, [epic], [])
