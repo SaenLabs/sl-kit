@@ -385,7 +385,8 @@ describe('break-it: refusals before anything is made', () => {
     const l = lab()
     const r = run(l, ['--help'])
     expect([r.status, r.out]).toEqual([0,
-      'usage: node .saen/fail-before.mjs run --epic <folder> [--all] -- <command with {file}> [args]\n'])
+      'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- <command with {file}> ' +
+      '[args]\n'])
   }, 60_000)
 })
 
@@ -439,5 +440,113 @@ describe('fix pass A (FR-L1): what one file\'s run leaves in the base worktree n
     expect(r.out).toContain('fail-before: tests/b.test.mjs: failed on the base (exit 1)\n')
     expect(r.status).toBe(0)
     expect(records(l)).toHaveLength(2)
+  }, 60_000)
+})
+
+describe('111.10 DW-1: --base, the PR\'s base', () => {
+  const OTHER = 'feature/epic-11-first'
+  /** The epic branch stands on another epic's commit, which origin has as its integration branch. */
+  const stacked = () => {
+    const l = lab({ added: { 'tests/first.test.mjs': FAILS } })
+    const other = git(l.repo, 'rev-parse', 'HEAD')
+    git(l.repo, 'update-ref', `refs/remotes/origin/${OTHER}`, other)
+    put(l.repo, { 'src/second.mjs': 'export const s = 1\n', 'tests/second.test.mjs': "import '../src/second.mjs'\n" })
+    git(l.repo, 'add', '-A')
+    git(l.repo, 'commit', '-q', '-m', 'second')
+    return { ...l, other }
+  }
+  const based = (base) => ['run', '--epic', EPIC, '--base', base, '--', 'node', '{file}']
+  it('a stacked PR proves only its own tests, on the base branch\'s commit', () => {
+    const l = stacked()
+    const r = run(l, based(OTHER))
+    expect([r.status, r.err]).toEqual([0, ''])
+    expect(records(l).map((x) => [x.commit, x.files.map((f) => f.path), x.exit])).toEqual([
+      [l.other, ['tests/second.test.mjs'], 1]])
+  }, 60_000)
+  it('a base that does not count: said first, and the files since the default branch run', () => {
+    const l = stacked()
+    git(l.repo, 'update-ref', '-d', `refs/remotes/origin/${OTHER}`)
+    git(l.repo, 'tag', OTHER, 'HEAD')
+    git(l.repo, 'branch', OTHER, 'HEAD')
+    const r = run(l, based(OTHER))
+    expect(r.status).toBe(0)
+    expect(r.out.split('\n')[0]).toBe(`fail-before: the base ${OTHER} is not taken, the default branch is: ` +
+      `origin/${OTHER} is not in this repo: fetch it`)
+    expect(records(l).map((x) => [x.commit, x.files[0].path])).toEqual([
+      [l.base, 'tests/first.test.mjs'], [l.base, 'tests/second.test.mjs']])
+  }, 60_000)
+  it('--base with no name, with an option for one, or twice: usage, exit 2', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    for (const words of [['--base'], ['--base', ''], ['--base', '--all'], ['--base', 'a', '--base', 'b']]) {
+      const r = run(l, ['run', '--epic', EPIC, ...words, '--', 'node', '{file}'])
+      expect([r.status, r.err.split('\n')[0]]).toEqual([2, 'fail-before: the options are --epic <folder name>, ' +
+        '--base <branch> and --all, each once, then --'])
+    }
+    expect(records(l)).toEqual([])
+  }, 60_000)
+})
+
+describe('111.10 DW-2, DW-3, DW-4: a test that was only made stricter', () => {
+  const LIST = `docs/epics/${EPIC}/stricter-tests.json`
+  const STRICTER = `${PASSES}// one more case\n`
+  const entry = (more) => ({ path: 'tests/old.test.mjs', story: '12.1', reason: 'one more case', ...more })
+  const list = (...tests) => ({ [LIST]: JSON.stringify({ v: 1, tests }) })
+  const HOW = `fail-before: one that was only made stricter goes in ${LIST} with its story and a reason; then ` +
+    'commit and run again; the owner answers for each in the PR report'
+  const after = (r) => {
+    const lines = r.out.trim().split('\n')
+    return lines.slice(lines.indexOf('fail-before: passed on the base:'))
+  }
+
+  it('not listed: refused, and the last lines say which may be listed and which may not', () => {
+    const l = lab({ added: { 'tests/old.test.mjs': STRICTER, 'tests/new.test.mjs': PASSES,
+      'tests/z.test.mjs': FAILS } })
+    const r = run(l, nodeRun)
+    expect(r.status).toBe(1)
+    expect(after(r)).toEqual([
+      'fail-before: passed on the base:',
+      'fail-before:   tests/new.test.mjs: may not be listed: a new test file must fail on the base',
+      'fail-before:   tests/old.test.mjs: may be listed: a changed test file',
+      HOW,
+    ])
+  }, 60_000)
+  it('listed: a changed file that passes on the base counts, exit 0', () => {
+    const l = lab({ added: { 'tests/old.test.mjs': STRICTER, 'tests/z.test.mjs': FAILS, ...list(entry()) } })
+    const r = run(l, nodeRun)
+    expect([r.status, r.err]).toEqual([0, ''])
+    expect(after(r)).toEqual(['fail-before: passed on the base:',
+      'fail-before:   tests/old.test.mjs: counts: listed for story 12.1'])
+    expect(records(l).map((x) => [x.files[0].path, x.exit])).toEqual([
+      ['tests/old.test.mjs', 0], ['tests/z.test.mjs', 1]])
+  }, 60_000)
+  it('listed, but new or moved to a new name: never counts', () => {
+    const l = lab({ added: { 'tests/new.test.mjs': PASSES, ...list(entry({ path: 'tests/new.test.mjs' }),
+      entry({ path: 'tests/moved.test.mjs' })) } })
+    git(l.repo, 'mv', 'tests/old.test.mjs', 'tests/moved.test.mjs')
+    git(l.repo, 'commit', '-q', '-m', 'move')
+    const r = run(l, nodeRun)
+    expect(r.status).toBe(1)
+    expect(after(r).slice(1)).toEqual(['moved', 'new'].map((name) =>
+      `fail-before:   tests/${name}.test.mjs: may not be listed: a new test file must fail on the base`))
+  }, 60_000)
+  it('listed, but not proven on the base: the entry does not help', () => {
+    const l = lab({ added: { 'tests/old.test.mjs': 'process.exit(2)\n', ...list(entry()) } })
+    const r = run(l, nodeRun)
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('tests/old.test.mjs: not proven (exit 3)')
+  }, 60_000)
+  it('no reason, another epic\'s story or a file that is not run: refused before anything is made', () => {
+    for (const [bad, reason] of [
+      [entry({ reason: ' ' }), 'entry 1: tests/old.test.mjs: needs a reason, one line of at most 500 characters'],
+      [entry({ story: '11.1' }), 'entry 1: tests/old.test.mjs: story 11.1 is not of this epic'],
+      [entry({ path: 'tests/other.test.mjs' }),
+        'tests/other.test.mjs is not among the test files added or changed since the base'],
+    ]) {
+      const l = lab({ added: { 'tests/old.test.mjs': STRICTER, ...list(bad) } })
+      const r = run(l, nodeRun)
+      expect([r.status, r.err]).toEqual([1, `fail-before: refused: stricter-tests.json: ${reason}\n`])
+      expect(records(l)).toEqual([])
+      expect(tmpLeft(l)).toEqual([])
+    }
   }, 60_000)
 })
