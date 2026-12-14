@@ -29,12 +29,12 @@
 // (dateFits); the message or the question it answers holds the record's key (keyFits); it does not start with a refusal
 // (refusalStart); it names no other epic (namesOtherEpic); it is not older than the epic folder's first commit; no
 // other epic's README quotes it. With the records in order, each message comes after the one before it: later in the
-// log in one session, later in time across two. Each record takes the newest message that fits and keeps that order,
-// the last record first (kit 1.8.5): asking again repairs a record, and an answer newer than a later record is not
-// taken for an earlier one. Plan and Ready share one message only with no screens (R1). Each question-and-answer pair
-// of one question box is a message of its own, in the order of the box, and must hold its own key (kit 1.8.4).
+// log in one session, later in time across two. Of the messages that keep it, a record takes the first, or the newest
+// that is a question-box answer or whose whole text is the record's words, the last record first (kit 1.8.5): asking
+// again repairs a record, and a typed message that only quotes the words moves no time. Plan and Ready share a message
+// only with no screens (R1). Each answer of one question box is a message of its own, with its own key (kit 1.8.4).
 //
-// WHICH LOG. `sessions.mode` "single": the caller's log, or the one a record names, found as by hand (kit 1.8.5:
+// WHICH LOG. `sessions.mode` "single": the caller's log, or another one a record names, found as by hand (kit 1.8.5:
 // session-roles.mjs findSessionLog, every folder of this repo's worktrees): found twice, in another repo's folder or
 // a link is a refusal. Only when the caller's log is outside ~/.claude/projects and the named one is not found there
 // is it read beside the caller's. "pair": the lead's, by the rules of approvals-sessions.mjs; a message another epic's
@@ -434,7 +434,7 @@ export function checkWords(records, keys, r1, transcriptPath, tsys, states, scop
 
 const realOf = (path) => { try { return realpathSync(path) } catch { return null } }
 
-/** The log of the session a record names, for a hook whose caller's log is `main` (WHICH LOG): { path } or { why }. */
+/** The log of another session a record names, for a hook whose caller's log is `main`: { path } or { why }. */
 function namedLog(session, main, tsys) {
   if (ROLES === null) return { why: 'session-roles.mjs cannot be loaded' }
   const system = { uid: tsys.uid ?? ROLES.SYSTEM.uid, home: tsys.home ?? ROLES.SYSTEM.home }
@@ -446,9 +446,9 @@ function namedLog(session, main, tsys) {
 }
 
 /** The owner's messages of the log a record is read from (WHICH LOG, BY HAND); by hand a failure is unchecked. */
-function readLog(session, record, main, tsys, pair) {
+function readLog(session, main, tsys, pair) {
   const byHand = main === null ? tsys.find(session, tsys.top) : null
-  const named = () => (record.session ? namedLog(session, main, tsys) : { path: main })
+  const named = () => (session === sessionOf(main) ? { path: main } : namedLog(session, main, tsys))
   const log = byHand?.why ? byHand : pair ? pair.logOf(session) : byHand ?? named()
   const read = log.why ? { ok: false, why: log.why } : ownerMessages(log.path, tsys)
   return read.ok || main !== null ? read : { ...read, unchecked: true }
@@ -458,7 +458,7 @@ function readLog(session, record, main, tsys, pair) {
 function readWords(records, keys, r1, main, tsys, states, scope, pair) {
   const logs = new Map()
   const chosen = (scope.chosen = [])
-  // R7 of kit 1.8.4: each answer of one box is a message of its own
+  const moves = (m, words) => m.kind === 'answer' || normalise(m.text) === normalise(words) // may be the newer one
   const at = (one) => logs.get(one.session).messages.indexOf(one.message)
   const shared = (one, next) => r1 && one.key === 'plan' && next.key === 'ready' && one.message === next.message
   const before = (one, next) => (one.session !== next.session
@@ -469,7 +469,7 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     if (states[key]) continue
     if (main === null && !tsys.find) { states[key] = 'session log cannot be read (no transcript path)'; continue }
     const session = record.session ?? (main === null ? tsys.caller ?? null : sessionOf(main))
-    if (!logs.has(session)) logs.set(session, readLog(session, record, main, tsys, pair))
+    if (!logs.has(session)) logs.set(session, readLog(session, main, tsys, pair))
     const read = logs.get(session)
     const why = read.ok ? null : show(read.why)
     if (!read.ok) states[key] = read.unchecked ? (scope.unchecked ??= new Set()).add(key) && `${UNCHECKED}${why})` : `session log cannot be read (${why})`
@@ -489,9 +489,9 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     if (!pick) {
       const earlier = chosen.find((c) => c.session === session && fits.includes(c.message))
       states[key] = earlier ? `same owner message as ${TITLE[earlier.key]}` : PRIOR[prior.key]
-    } else chosen.push({ ...pick, options })
+    } else chosen.push({ ...pick, options: options.filter((one) => one === pick || moves(one.message, record.words)) })
   }
-  // The order holds. Now the newest message that keeps it, the last record first (WHICH MESSAGE FITS).
+  // The order holds. Now the newest answer that keeps it, the last record first (WHICH MESSAGE FITS).
   for (let i = chosen.length - 1, next = null; i >= 0; next = chosen[i], i--) {
     const newest = chosen[i].options.findLast((one) => next === null || before(one, next))
     if (newest) chosen[i] = newest

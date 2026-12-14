@@ -327,12 +327,12 @@ describe('109 live gate O4: which README holds the records', () => {
 
 describe('109.5 DW-7: single mode, and a mode that cannot be known', () => {
   const lockOf = (names) => ({ files: Object.fromEntries(names.map((n) => [`.saen/${n}.mjs`, 'sha256-x'])) })
-  it('single mode: a record\'s session is looked for beside the caller\'s log only', () => {
+  it('single mode: a record\'s session is found in any folder of the repo\'s worktrees; twice is refused', () => {
     for (const mode of ['single', null]) {
       const t = approved({ mode })
-      expect(t.gate().lines).toEqual(unread('no such file'))
-      t.log('tree', LEAD, APPROVED)
       expect(t.gate()).toEqual(OK)
+      t.log('tree', LEAD, APPROVED)
+      expect(t.gate().lines).toEqual(unread('found twice'))
     }
   })
   it('a bad sessions group, or no default ref with pair in the work tree, is settings in error', () => {

@@ -150,6 +150,17 @@ describe('DW-2: a log that is not surely this repo\'s is refused with the reason
   })
 })
 
+describe('R4 (c): a record that names the caller\'s own session is read from the caller\'s log', () => {
+  it('a session opened in a subfolder of the repo is allowed; another session\'s log there is not found', () => {
+    const t = lab()
+    const sub = join(t.root, 'packages', 'app')
+    const own = t.log(S1, WORDS, sub)
+    expect(t.hook(own)).toMatchObject(OK)
+    expect(t.hook(join(dirname(own), S1, 'subagents', 'agent-x.jsonl'))).toMatchObject(OK)
+    expect(t.hook(t.log(S2, [], sub)).lines).toEqual(unread('not a session of this repo'))
+  })
+})
+
 // ── which answer ─────────────────────────────────────────────────────────────
 
 const MOCKUP = (name) => `${EPIC}/_evidence/mockups/${name}.png`
@@ -186,6 +197,28 @@ describe('DW-3: the newest answer that keeps the records in order is taken', () 
     expect(t.hook(path).lines).toEqual(LATE)
     appendFileSync(path, '\n')
     expect(t.hook(path)).toMatchObject(OK)
+  })
+})
+
+describe('R4 (b): a typed message that only holds the words never moves an approval', () => {
+  const first = [typed(PLAN, 1), typed(UI, 2)]
+  it.each([`why did "${UI}" not count?`, `${UI}, I said`])('%s: still refused', (text) => {
+    expect(screensLab().verdict([...first, typed(text, 7), typed(READY, 8)]).lines).toEqual(LATE)
+  })
+  it('the question answered again in the box: allowed', () => {
+    const asked = { type: 'assistant', timestamp: at(6), message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: {} }] } }
+    const answer = {
+      type: 'user', timestamp: at(7), message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'answered' }] },
+      toolUseResult: { answers: { 'Is the new mockup right?': `Yes, ${UI}` } },
+    }
+    expect(screensLab().verdict([...first, asked, answer, typed(READY, 8)])).toMatchObject(OK)
+  })
+  it('the exact words typed alone, in any case and spacing: allowed', () => {
+    expect(screensLab().verdict([...first, typed(' The  screens are approved\n', 7), typed(READY, 8)])).toMatchObject(OK)
+  })
+  it('a quote after the second answer does not hide that answer', () => {
+    const lines = [...first, typed(UI, 6), typed(`did "${UI}" count now?`, 7), typed(READY, 8)]
+    expect(screensLab().verdict(lines)).toMatchObject(OK)
   })
 })
 
