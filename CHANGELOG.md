@@ -4,6 +4,69 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.5
+
+Not released yet: the release date and the sha256 of `saenlabs-kit-1.8.5.tgz` are written here when it is packed.
+
+One complete check for each batch, one full browser run for each epic, and records that write themselves. A red full
+run no longer asks for a second one: its failures are fixed together and only what the fix touches runs again. New
+scripts in `core`: `.saen/batch-check.mjs`, `.saen/change-map.mjs`, `.saen/failure-log.mjs`,
+`.saen/token-collect.mjs`, `.saen/settings-advice.mjs`, `.saen/pr-base.mjs`, `.saen/stricter-tests.mjs` and the
+modules they use. Linux and macOS only, as before.
+
+What is new:
+
+- `node .saen/batch-check.mjs --epic <folder>` is the one check after a batch merge: all unit tests and the browser
+  tests of the changed screens, side by side, with one record for each part. The target is about 10 minutes; it is
+  printed, never a limit. With `checks.batch` on, the next batch waits until every part is green.
+- `node .saen/full-check.mjs start` is refused until the unit tests are green on that commit, and with room for fewer
+  than 6 shards (`fullCheck.minShards`, `fullCheck.cpuPerShard`). It goes on after a red part and lists every failure.
+- After a red full run whose list is complete: fix every failure, run the unit tests, then `rerun.mjs`. A new full run
+  is asked for only when the fix touches something every screen uses, or when a list, link or record is in doubt.
+- `fullCheck.only` names the commands that run only inside `full-check.mjs`; the broker refuses them elsewhere.
+- The broker counts who can start, names a holder that keeps a shared name too long (`broker.stackHoldMinutes`), and
+  hands a command's arguments on unchanged where it limits CPU and memory through systemd.
+- A saved map of which checks touch which app files is kept for the repo's `commands.checksForChange`. With no map, or
+  one older than `batchCheck.mapMaxCommits`, every browser test runs.
+- `node .saen/token-collect.mjs --epic <folder>` writes the epic's token lines from Claude Code's own logs. A main
+  session counts for one epic at a time.
+- `node .saen/failure-log.mjs` lists every failed run and guard override of an epic, and holds the cause, fix and
+  prevention of each. For an epic under the new rules, the release report is refused while one has no cause.
+- A PR stacked on another epic's branch is counted from that branch. A test that was only made stricter is listed in
+  `stricter-tests.json`, and the owner answers for each in the PR report.
+- Approvals: an answer given again in the question box repairs a record, a typed message that only quotes the words
+  moves no approval, and the log a record names is found in any folder of the repo's worktrees.
+- The command guard refuses `tmux kill-server` and `tmux kill-session` on the default server, which holds every session
+  of the computer; `tmux -L <your socket>` is free.
+- The sync names each setting the repo has not set and what that costs; `settingsSilenced` holds the ones it does not
+  need, each with a reason.
+
+Adopting:
+
+- By itself, on the next sync: the new scripts and docs, the approvals, `tmux` and broker changes, and the advice on
+  settings. **A repo without `commands.unitAll` keeps the 1.8.4 rules** for the batch check, the full run and the PR.
+- Set in `.saen/process.json`, with the sync. An older kit calls the new settings that are not commands unknown
+  (`fullCheck.only` here, and `settingsSilenced`): set those only once every worktree has 1.8.5.
+
+  | Setting | What the repo gives |
+  |---|---|
+  | `commands.unitAll` | every unit test that needs no shared stack; this one turns the new rules on |
+  | `commands.unitShared` | the few unit tests that need the shared stack |
+  | `commands.checksForChange` | prints the browser tests a change touches, or `SHARED`, or `FULL` |
+  | `commands.runChecks` | runs the tests named in `$SAEN_FILES`; the one line `FULL` there means every browser test |
+  | `commands.keyChecks` | the key journeys, run when a change touches something every screen uses |
+  | `commands.failureList` | prints `name<TAB>text` for each failed check of the run in `$SAEN_RUN_DIR` |
+  | `fullCheck.only` | the commands that start the full browser run, refused outside `full-check.mjs` |
+
+- `unitAll`, `unitShared`, `runChecks` and `keyChecks` read their CPUs from `$SAEN_CPUS`; `{cpus}` is not filled in.
+- `commands.verifyPr` goes on after a red part and writes three things: the results of every part to the folder
+  `$SAEN_RUN_DIR`; the one line `complete` to the file `$SAEN_COMPLETE_FILE`, only when every part and shard ran; and
+  its map of which checks run which app files to the folder `$SAEN_MAP_DIR`. Without `complete`, a red run needs a
+  whole new full run. It reads the number of shards from `$SAEN_SHARDS`.
+- An epic in progress goes on under the 1.8.4 rules until its branch has merged a default branch that sets
+  `commands.unitAll`. Old records are read as they are. `docs/reference.md`, "The batch check and the full run", has
+  each variable and file.
+
 ## 1.8.4
 
 Released 2026-12-11. Tarball `saenlabs-kit-1.8.4.tgz`, sha256
