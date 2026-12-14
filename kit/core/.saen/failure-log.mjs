@@ -16,8 +16,8 @@
 //       share the same texts; all or none: an unknown, badly shaped or repeated id writes nothing and is named.
 //   node .saen/failure-log.mjs explain --open --epic E (--story S | --what TEXT) --cause T --fix T --prevent T [--kit]
 //       the same for the open failures of story S, or whose shown text holds TEXT (plain text). One that already has
-//       a cause is left alone. --open alone is refused. It prints each failure it explained as `list` does, then the
-//       number still open; none found is exit 1.
+//       a cause is left alone. --open alone, or a TEXT under 4 characters, is refused. It prints each failure it
+//       explained as `list` does, then the number still open; none found is exit 1.
 //   node .saen/failure-log.mjs add --epic E --what TEXT [--story S] [--kit]
 //       adds a problem no script saw, such as an unclear rule; prints its id.
 //   node .saen/failure-log.mjs report --epic E
@@ -57,6 +57,7 @@ const ID = /^[a-z]-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const VALUE_FLAGS = ['epic', 'story', 'cause', 'fix', 'prevent', 'what']
 const MIN_TEXT = 10
+const MIN_WHAT = 4 // less of a text would fit nearly every failure
 const MAX_TEXT = 500
 const MAX_CHECKS = 200
 const OVERRIDES = 'guard-overrides.jsonl'
@@ -364,7 +365,7 @@ function parse(args) {
   const fits = { list: epicOk, report: epicOk, add: epicOk && opts.what !== undefined,
     explain: (opts.epic === undefined || epicOk) && (opts.open
       ? epicOk && opts.ids === undefined && (opts.story === undefined) !== (opts.what === undefined) &&
-        (opts.story === undefined || STORY.test(opts.story))
+        (opts.story === undefined || STORY.test(opts.story)) && (opts.what === undefined || opts.what.trim().length >= MIN_WHAT)
       : opts.ids !== undefined && opts.story === undefined && opts.what === undefined) }[command]
   return fits ? { command, opts } : null
 }

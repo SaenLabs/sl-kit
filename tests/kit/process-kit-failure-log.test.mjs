@@ -322,6 +322,7 @@ describe('111.14: one explain command for several failures of one cause', () => 
     expect(lab.out).toContain('first a.b run')
     expect(stored(lab)).toHaveLength(1)
     expect(await lab.run('explain', '--open', '--epic', EPIC, ...T3)).toBe(2)
+    for (const what of ['', '   ', 'run']) expect(await lab.run('explain', '--open', '--what', what, '--epic', EPIC, ...T3)).toBe(2)
     expect(await lab.run('explain', '--open', '--story', '12.1', ...T3)).toBe(2)
     expect(await lab.run('explain', '--what', 'run', '--epic', EPIC, ...T3)).toBe(2)
     expect(stored(lab)).toHaveLength(1)
