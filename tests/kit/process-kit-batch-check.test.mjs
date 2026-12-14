@@ -121,7 +121,7 @@ describe('DW-1: side by side, each part in a lease of its own', () => {
       unitShared: 'echo shared; printf %s "$SAEN_LEASE" > "$OUT/shared"' } })
     const free = join(lab.dir, 'free')
     const hold = `echo holding; while [ ! -e '${free}' ]; do sleep 0.05; done`
-    const holder = lab.start(BROKER, ['run', '--cpu', '1', '--needs', 'stack', '--', '/bin/bash', '-c', hold])
+    const holder = lab.start(BROKER, ['run', '--cpu', '1-1', '--needs', 'stack', '--', '/bin/bash', '-c', hold])
     await until('the holder', () => holder.text().includes('holding'))
     const check = lab.start(SCRIPT, ['--epic', EPIC], { OUT: lab.out })
     await until('the units line', () => lab.lines().length === 1)
