@@ -566,3 +566,36 @@ describe('break-it', () => {
     expect(new Lab({ commands: { runChecks: null } }).run().stderr).toContain('commands.runChecks: missing')
   })
 })
+
+describe('story 111.9 DW-10: --parts runs and records only the named parts', () => {
+  it('units,units-shared: two lines, no browser check, and the last line names them', () => {
+    const lab = new Lab({ commands: { unitShared: 'echo shared ran' } })
+    const r = lab.run(['--epic', EPIC, '--parts', 'units-shared,units'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(lab.lines().map((one) => one.part).sort()).toEqual(['units', 'units-shared'])
+    expect([lab.ran(), lab.ran('base')]).toEqual([null, null])
+    expect(r.stdout).toContain('green: units, units-shared on ')
+  })
+  it('a part that is not set is left out with a line; with none left it is refused', () => {
+    const lab = new Lab()
+    const r = lab.run(['--epic', EPIC, '--parts', 'units,units-shared'])
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('not set, so not run: units-shared')
+    expect(lab.lines().map((one) => one.part)).toEqual(['units'])
+    const none = lab.run(['--epic', EPIC, '--parts', 'units-shared'])
+    expect([none.status, lab.lines().length]).toEqual([1, 1])
+  })
+  it('a red part is red, and units alone are no base for the next batch check', () => {
+    const red = new Lab({ commands: { unitAll: 'echo no; exit 1' } })
+    expect(red.run(['--epic', EPIC, '--parts', 'units']).status).toBe(1)
+    const lab = new Lab()
+    expect(lab.run(['--epic', EPIC, '--parts', 'units']).status).toBe(0)
+    lab.write('next.js', 'next\n')
+    lab.commit('next')
+    expect(lab.run().status).toBe(0)
+    expect(lab.line('screens').base).toBe(lab.base)
+  })
+  it.each(['', 'unit', 'units,units', 'units,'])('--parts "%s" is bad arguments', (parts) => {
+    expect(new Lab().run(['--epic', EPIC, '--parts', parts]).status).toBe(2)
+  })
+})

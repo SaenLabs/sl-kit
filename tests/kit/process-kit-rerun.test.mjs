@@ -604,3 +604,13 @@ describe('110.12: a re-run names its skipped tests', () => {
     expect(e.stdout.trimEnd().split('\n').at(-1)).toBe('skipped tests: not checked (no test ran)')
   })
 })
+
+describe('story 111.9 DW-4: SHARED after a full run is FULL', () => {
+  it.each(['SHARED\n', 'c\n shared \n'])('%j: exit 3, and no check runs', (touched) => {
+    const lab = new Lab({ touched })
+    const r = lab.rerun()
+    expect(r.status, r.all).toBe(3)
+    expect(r.stderr).toContain('says SHARED: the fix touches something every screen uses, so run the full chain')
+    expect(lab.received()).toBeNull()
+  })
+})
