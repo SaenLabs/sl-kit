@@ -3,8 +3,7 @@
 // writes, and the epic's check runs from the broker's record store.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins only; reads
-// only. Importing it runs nothing; its exports also serve epic-data.mjs, release-report.mjs and story-ready-records.mjs
-// (kit 1.8.5: collectTokens, batchRows, failureRows); a test passes its own system to main.
+// only. Importing it runs nothing; collectTokens, batchRows and failureRows serve the other reports (kit 1.8.5).
 //
 //   node .saen/usage.mjs <epic folder> [--json]
 //
@@ -29,8 +28,7 @@
 // WHAT IT PRINTS. Table "By stage", one row a group, in this order, each row always shown:
 //   plan (stories, plan, design-attack), research, build (build, tests), merge, checks (checks, batch-check), final,
 //   walk, review (security-review, final-review, fix-review), fix, release, other (any other stage, or none), lead
-//   (agentType `main`, whatever its stage), total; planning, research, merges, checks, reviews and the walk each have
-//   a row of their own (kit 1.8.5).
+//   (agentType `main`), total: planning, research, merges, checks, reviews and the walk have a row each (kit 1.8.5).
 //   | Stage | Agents | Minutes | First start | Last end | Output | New input | Cache read | Models |
 //   Each agent run counts once (kit 1.8.2, R13 M2): the lines are read by usage-lines.mjs's reader, so a line with no
 //   `after` replaces the run's earlier lines and one with `after` (kit 1.8.4) adds to them; Agents counts runs. New
@@ -417,13 +415,12 @@ export function usageMarkdown(usage, level = 2) {
 }
 
 // ── for epic-data.mjs, release-report.mjs and story-ready-records.mjs (kit 1.8.5) ──
-
 /** Runs token-collect.mjs for an epic of the repo at `top`: { ok: true }, or { ok: false, why }. Never throws. */
 export function collectTokens(top, folder) {
   if (COLLECT === null) return { ok: false, why: 'token-collect.mjs is not there' }
   let said = ''
-  const take = (text) => { said += text }
   try {
+    const take = (text) => { said += text }
     const code = COLLECT.main(['--epic', folder], { ...COLLECT.SYSTEM, root: top, out: take, err: take })
     return code === 0 ? { ok: true } : { ok: false, why: `exit ${code}: ${cell(said.trim().split('\n')[0])}` }
   } catch (error) {
@@ -433,29 +430,31 @@ export function collectTokens(top, folder) {
 
 /** The batch runs by part: [{ part, runs, failed, ranS, waitedS }]. `raw`: the broker's events text, or null. */
 export function batchRows(records, raw) {
-  const grants = (raw ?? '').split('\n').flatMap((line) => {
-    const v = (() => { try { return JSON.parse(line) } catch { return null } })()
-    return v?.type === 'grant' && typeof v.what === 'string' && Number.isFinite(v.waitedS) ? [{ ...v, at: Date.parse(v.time) }] : []
-  })
+  const parse = (line) => { try { return JSON.parse(line) } catch { return null } }
+  const grants = (raw ?? '').split('\n').map(parse)
+    .filter((v) => v?.type === 'grant' && typeof v.what === 'string' && Number.isFinite(v.waitedS))
   const used = new Set()
+  const add = (rows, key) => rows.reduce((total, row) => total + row[key], 0)
   return ['units', 'units-shared', 'screens'].flatMap((part) => {
     const mine = records.filter((r) => r.part === part)
-    let [found, waited] = [0, 0]
-    for (const r of mine) { // the grant labelled `batch <part>` that began this run: before its end, about ranS earlier
+    const found = mine.flatMap((r) => { // the grant labelled `batch <part>` that began this run
       const end = Date.parse(r.time)
-      const g = grants.find((e) => !used.has(e) && e.what === `batch ${part}` && e.at <= end && e.at >= end - (r.ranS + 60) * 1000)
-      if (g !== undefined) { used.add(g); found += 1; waited += g.waitedS }
-    }
-    const why = raw === null ? 'no broker event log' : `no broker grant for ${mine.length - found} of ${mine.length} runs`
+      const g = grants.find((e) => !used.has(e) && e.what === `batch ${part}` && Date.parse(e.time) <= end &&
+        Date.parse(e.time) >= end - (r.ranS + 60) * 1000)
+      return g === undefined ? [] : (used.add(g), [g])
+    })
+    const gap = mine.length - found.length
+    const why = raw === null ? 'no broker event log' : `no broker grant for ${gap} of ${mine.length} runs`
     const failed = mine.filter((r) => r.exit !== 0 || r.signal !== null || !r.clean).length
-    return mine.length === 0 ? [] : [{ part, runs: mine.length, failed, ranS: round1(mine.reduce((t, r) => t + r.ranS, 0)),
-      waitedS: found === mine.length ? waited : { missing: why } }]
+    const waitedS = gap === 0 ? add(found, 'waitedS') : { missing: why }
+    return mine.length === 0 ? [] : [{ part, runs: mine.length, failed, ranS: round1(add(mine, 'ranS')), waitedS }]
   })
 }
 
 /** The failures of `failure-log.mjs list` output: [{ id, source, story, open, kit, what }]. */
-export const failureRows = (text) => String(text).split('\n').map((line) => FAILURE.exec(line)).filter(Boolean).map((m) => ({
-  id: m[1], source: m[2], story: m[3] === '-' ? null : m[3], open: m[4] === 'open', kit: m[5] !== undefined, what: m[6] }))
+export const failureRows = (text) => String(text).split('\n').map((line) => FAILURE.exec(line)).filter(Boolean)
+  .map((m) => ({ id: m[1], source: m[2], story: m[3] === '-' ? null : m[3], open: m[4] === 'open',
+    kit: m[5] !== undefined, what: m[6] }))
 
 // ── the command ──
 

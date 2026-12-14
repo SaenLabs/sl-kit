@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -265,7 +265,8 @@ describe('DW-2: a bad log line is skipped and named; a bad log is not read', () 
   it('a log of exactly 5 MiB is read', () => {
     const lab = new Lab()
     const line = `${JSON.stringify(logLine({ tokens: 3 }))}\n`
-    lab.epic('101-alpha', line + ' '.repeat(5 * 1024 * 1024 - line.length))
+    // the token collector ends the log with one newline, so it is 5 MiB when it is read (111.11)
+    lab.epic('101-alpha', line + ' '.repeat(5 * 1024 * 1024 - line.length - 1))
     const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha'])
     expect(r.status, r.stderr).toBe(0)
     expect(r.report).toContain('Release total: **3** tokens reported on 1 line;')
@@ -901,11 +902,12 @@ describe('DW-11: the template', () => {
 describe('DW-12: the script conventions', () => {
   const source = () => readFileSync(SCRIPT, 'utf8')
 
-  it('imports only Node built-ins, ./opt-in.mjs, ./local-gate.mjs and ./usage-lines.mjs (110.5)', () => {
+  it('imports only Node built-ins and the kit scripts beside it (110.5; 111.11 adds usage.mjs and story-ready-records.mjs)', () => {
     const from = [...source().matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs)$/)
-    expect(source()).not.toMatch(/\bimport\(|\brequire\(/)
+    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs)$/)
+    // the one dynamic import is stricter-tests.mjs, loaded when it is there (111.11, R8)
+    expect(source().replace("import('./stricter-tests.mjs')", '')).not.toMatch(/\bimport\(|\brequire\(/)
   })
 
   it('every git command has SAFE_GIT and gitEnv()', () => {
@@ -929,7 +931,7 @@ describe('DW-12: the script conventions', () => {
 
   it('started as a folder: exit 2, nothing done', () => {
     const folder = temp('kit-release-report-folder-')
-    for (const name of ['release-report.mjs', 'opt-in.mjs', 'local-gate.mjs', 'run-ledger.mjs', 'usage-lines.mjs']) copyFileSync(name === 'release-report.mjs' ? SCRIPT : join(KIT_SAEN, name), join(folder, name))
+    for (const name of readdirSync(KIT_SAEN).filter((n) => n.endsWith('.mjs'))) copyFileSync(name === 'release-report.mjs' ? SCRIPT : join(KIT_SAEN, name), join(folder, name))
     writeFileSync(join(folder, 'package.json'), JSON.stringify({ type: 'module', main: 'release-report.mjs' }))
     const r = spawnSync(process.execPath, [folder, '--version', '1.5.0', '--epic', '101-alpha'], { cwd: folder, encoding: 'utf8', env: { PATH: GIT_BIN, ...BASE_ENV }, timeout: 30_000 })
     expect({ status: r.status, stderr: r.stderr.split('\n')[0] }).toEqual({ status: 2, stderr: NOT_ITS_FILE })
