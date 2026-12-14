@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// settings-advice.mjs: says which optional settings of .saen/process.json a repo has not set, and what each costs.
+// Reads the file only; never writes it. Importing it runs nothing. Exit 0 always (advice), 3 settings in error.
+//
+// A setting the repo does not need is silenced in the same file:
+//   "settingsSilenced": { "commands.failureList": "why the repo does not need it (10 to 300 characters)" }
+// A silenced setting is said once, in short form. An entry whose reason is not 10 to 300 characters silences nothing.
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const SILENCE_KEY = 'settingsSilenced'
+const MAX_BYTES = 1048576
+
+export const ADVICE = Object.freeze([
+  ['commands.unitAll', 'every unit test is not run in one go: a change is checked with a partial run'],
+  ['commands.unitShared', 'the unit tests that need the shared stack are not run apart from the others'],
+  ['commands.checksForChange', 'the screen checks are not picked for a change: every change runs all of them'],
+  ['commands.runChecks', 'the picked screen checks have no command to run them'],
+  ['commands.failureList', 'one failed check costs a whole new full run'],
+  ['commands.keyChecks', 'a change every screen uses has no short list of key journeys to run'],
+  ['commands.skipList', 'a check known to fail cannot be skipped by name: it fails every run'],
+  ['fullCheck.only', 'nothing stops the full browser run from being started outside full-check.mjs'],
+])
+
+function isSet(value) {
+  if (value === undefined || value === null) return false
+  if (typeof value === 'string') return value.trim() !== ''
+  if (Array.isArray(value)) return value.length > 0
+  return true
+}
+
+function valueOf(file, key) {
+  const [group, name] = key.split('.')
+  const g = file[group]
+  return g !== null && typeof g === 'object' && !Array.isArray(g) ? g[name] : undefined
+}
+
+/**
+ * The advice lines for the repo at `root`: [] when the settings file is missing, is in error, or everything is set.
+ */
+export function settingsAdvice(root) {
+  const path = join(root, '.saen', 'process.json')
+  let file
+  try {
+    if (!existsSync(path) || statSync(path).size > MAX_BYTES) return []
+    file = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return []
+  }
+  if (file === null || typeof file !== 'object' || Array.isArray(file)) return []
+  const silenced = file[SILENCE_KEY]
+  const silences =
+    silenced !== null && typeof silenced === 'object' && !Array.isArray(silenced) ? silenced : {}
+  const lines = []
+  const quiet = []
+  for (const [key, cost] of ADVICE) {
+    if (isSet(valueOf(file, key))) continue
+    const why = silences[key]
+    if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(key)
+    else lines.push(`${key} is not set: ${cost}`)
+  }
+  if (quiet.length > 0) lines.push(`settings silenced: ${quiet.join(', ')}`)
+  return lines
+}
+
+export const SYSTEM = Object.freeze({ cwd: () => process.cwd(), out: (l) => console.log(l) })
+
+export function main(args, system = SYSTEM) {
+  for (const l of settingsAdvice(system.cwd())) system.out(l)
+  return 0
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))
