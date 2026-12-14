@@ -49,9 +49,9 @@ function fakeChild() {
   return child
 }
 /** A test system: 32 CPUs, reserve 4, 64 GB with 48 available, no load. Its children wait for end(code). */
-function lab({ state = temp('kit-full-only-state-'), only = ['npm run e2e'], cwd = HOME, env = {}, script = broker, cpus = 32, fullCheck = {}, bkr = {}, ok = true } = {}) {
+function lab({ state = temp('kit-full-only-state-'), only = ['npm run e2e'], cwd = HOME, env = {}, script = broker, cpus = 32, fullCheck = {}, bkr = {}, ok = true, unitAll = 'npm test' } = {}) {
   const l = { state, out: '', err: '', spawned: [] }
-  const settings = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', ...bkr }, fullCheck: { only, ...fullCheck } }
+  const settings = { commands: { unitAll }, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', ...bkr }, fullCheck: { only, ...fullCheck } }
   const here = temp('kit-full-only-here-')
   l.system = {
     ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
@@ -197,6 +197,13 @@ describe('DW-5: a computer too small for 6 shards gives the most it has, and one
       const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
       expect(lease.cpu.grant, `${cpus} CPUs`).toBe(grant)
       expect(l.err).toBe(said)
+    }
+  })
+  it('kit 1.8.5 A5: a repo without commands.unitAll gets no line, and the room of kit 1.8.4', async () => {
+    for (const [cpus, min] of [[8, 3], [32, 14]]) {
+      const l = lab({ cpus, unitAll: null })
+      const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
+      expect([lease.cpu.min, l.err]).toEqual([min, ''])
     }
   })
   it('no line with --cpu, a set broker.classCpu, another class, or a least room the computer has', async () => {

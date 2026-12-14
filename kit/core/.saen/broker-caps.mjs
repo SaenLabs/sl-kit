@@ -62,22 +62,25 @@ export function reserveOf(settings, cpus, totalGb) {
   const { reserveCpu = 4, reserveMemGb = 8 } = settings?.broker ?? {}
   return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
 }
-/** The least CPUs of a full run: fullCheck.minShards (6) x fullCheck.cpuPerShard (2). */
+/** The least CPUs of a full run: fullCheck.minShards (6) x fullCheck.cpuPerShard (2); 0, no least, without
+ * commands.unitAll (the rules of 1.8.4). */
 export function leastCpus(settings) {
-  const { minShards, cpuPerShard } = settings?.fullCheck ?? {}
+  if (typeof settings?.commands?.unitAll !== 'string') return 0
+  const { minShards, cpuPerShard } = settings.fullCheck ?? {}
   const whole = (value, otherwise) => (Number.isInteger(value) && value > 0 ? value : otherwise)
   return whole(minShards, 6) * whole(cpuPerShard, 2)
 }
 /** A class's CPUs when `broker.mjs run` has no --cpu (one rule, BATCHES "The final class's CPUs and test ports"). room:
  * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = half the room,
- * at least 1, and for final leastCpus, at most the room (111.2: a full run never starts small); max = the largest of
- * min, three quarters of the room and a builder's maximum) or its `<min>[-<max>]`.
+ * at least 1, and for final, with commands.unitAll set, leastCpus, at most the room (111.2: a full run of the 1.8.5
+ * rules never starts small); max = the largest of min, three quarters of the room and a builder's maximum) or its
+ * `<min>[-<max>]`.
  * Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
 export function classRange(cls, settings, cpus) {
   const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
   const builder = { min: 1, max: Math.min(4, room) }
   const text = ['final', 'release'].includes(cls) ? String(settings?.broker?.classCpu?.[cls] ?? 'half-3/4') : ''
-  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
+  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' && leastCpus(settings) > 0 ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
   if (text === 'half-3/4') return { min, max: Math.max(min, Math.floor((3 * room) / 4), builder.max) }
   return match === null ? builder : { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
 }

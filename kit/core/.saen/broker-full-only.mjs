@@ -19,11 +19,16 @@
 // own (within another lease, or the broker refused it), its SAEN_CUT_FILE is in the folder of such a run.
 // With SAEN_BROKER=off broker.mjs reads no settings, so it does not ask here.
 //
+// command-guard.mjs refuses the same patterns before anything starts, through require-lease.mjs (fitsWord, inFullCheck,
+// onlyLine); it reads only the words of the command and its package.json scripts.
+//
+//   onlyLine(pattern)                the line for a command that holds it
 //   refusal(command, lease, system)  a promise of the text to refuse `command` (a list) with, or null. lease: the id
 //                                    of the live lease the caller is in, or null. Settings in error: null
 //                                    (broker.mjs says so itself)
 //   roomNote(spec, limits)           the line for a `final` run without --cpu that gets less than fullCheck.minShards x
-//                                    fullCheck.cpuPerShard CPUs, as the computer has no more; else null
+//                                    fullCheck.cpuPerShard CPUs, as the computer has no more (only where
+//                                    commands.unitAll is set); else null
 import { readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { classRange, leastCpus } from './broker-caps.mjs'
@@ -105,7 +110,7 @@ async function allCommands(words, dir, wide = false, seen = new Set(), depth = 0
 }
 
 /** Whether a word fits a pattern's word: as it is or, for a program or a file's name, as the end of a path. */
-function fitsWord(pattern, word, first) {
+export function fitsWord(pattern, word, first) {
   const stem = pattern.replace(/\*$/, '')
   const fits = (text) => (stem === pattern ? text === stem : text.startsWith(stem))
   if (fits(word)) return true
@@ -122,7 +127,7 @@ function going(state, runId) {
   })
 }
 /** Whether the caller runs in a full check. See the top of this file. */
-function inFullCheck(lease, system) {
+export function inFullCheck(lease, system) {
   const state = attempt(() => openState(system))
   if (state === null) return false
   const held = lease === null ? null : attempt(() => JSON.parse(state.read(`leases/${lease}.json`)?.toString() ?? 'null'))
@@ -132,6 +137,9 @@ function inFullCheck(lease, system) {
   return going(state, basename(resolve(cut, '..')))
 }
 
+export const onlyLine = (pattern) =>
+  `'${pattern}' runs only in a full check (fullCheck.only): node .saen/full-check.mjs start --epic <epic folder>`
+
 /** Why `broker.mjs run` refuses a command, or null. See the top of this file. */
 export async function refusal(command, lease, system) {
   const read = attempt(() => system.settings(system.cwd()))
@@ -139,8 +147,7 @@ export async function refusal(command, lease, system) {
   if (only.length === 0 || inFullCheck(lease, system)) return null
   const commands = await allCommands(command, system.cwd())
   const hit = only.find((one) => typeof one === 'string' && one !== '' && commands.some((words) => holds(words, one.split(' '))))
-  if (hit === undefined) return null
-  return `'${hit}' runs only in a full check (fullCheck.only): node .saen/full-check.mjs start --epic <epic folder>`
+  return hit === undefined ? null : onlyLine(hit)
 }
 
 /** The line for a computer too small for a full run's least room, or null. See the top of this file. */

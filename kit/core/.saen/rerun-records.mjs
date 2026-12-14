@@ -30,7 +30,8 @@
 // exit 1. A re-run that ran no check is `not-checked`. The skip line names the re-run record; its `skipped tests:`
 // line is the last line.
 //
-// Exports: SYSTEM, EPIC, VERDICTS, COMMAND_KEYS, isRerun, commandHashes, readReruns, rerunLines, appendRerun, epicOf, recorder.
+// Exports: SYSTEM, EPIC, VERDICTS, COMMAND_KEYS, isRerun, commandHashes, readReruns, rerunLines, appendRerun, epicOf,
+// recorder; for rerun.mjs its Refusal, refuse, utf8, HIDDEN, and parseFailureList and parseChecks, which read the two lists.
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,10 +55,69 @@ const SIGNAL = /^SIG[A-Z0-9]{1,12}$/
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const MAX_NAME = 1024
+// a control character, or one that changes how text is shown
+// eslint-disable-next-line no-control-regex
+export const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0
 const isText = (value, shape) => typeof value === 'string' && shape.test(value)
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
+// ── the two lists of checks (rerun.mjs, FAILURE LIST) ────────────────────────
+/** A re-run that is refused: nothing ran. */
+export class Refusal extends Error {}
+export const refuse = (text) => {
+  throw new Refusal(text)
+}
+export const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+
+/** The lines of a command's output: UTF-8, the last line break optional. Refuses for anything else. */
+function lines(bytes, key) {
+  let text
+  try {
+    text = utf8(bytes)
+  } catch {
+    refuse(`commands.${key} printed text that is not UTF-8; no check was run`)
+  }
+  if (text === '') return []
+  return (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n')
+}
+
+/** Null when `name` is a check name this script accepts, or what is wrong with it. */
+function nameProblem(name) {
+  if (name.trim() === '') return 'an empty check name'
+  if (name.length > MAX_NAME) return `a check name of more than ${MAX_NAME} characters`
+  if (HIDDEN.test(name)) return 'a check name with a control character'
+  if (name.trim().startsWith('-')) return 'a check name that starts with a dash'
+  return null
+}
+
+/** The check names of commands.failureList's output (FAILURE LIST at the top of this file). Throws a Refusal. */
+export function parseFailureList(bytes) {
+  return lines(bytes, 'failureList').map((line, i) => {
+    const tab = line.indexOf('\t')
+    if (tab === -1) refuse(`commands.failureList line ${i + 1} has no tab; no check was run`)
+    const problem = nameProblem(line.slice(0, tab))
+    if (problem !== null) refuse(`commands.failureList line ${i + 1} has ${problem}; no check was run`)
+    return line.slice(0, tab)
+  })
+}
+
+/** True when a line of commands.checksForChange is `FULL`. */
+const isFull = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'FULL'
+
+/** commands.checksForChange's output: 'FULL', or the check names. Throws a Refusal. */
+export function parseChecks(bytes) {
+  const all = lines(bytes, 'checksForChange')
+  if (all.some(isFull)) return 'FULL'
+  return all.map((line, i) => {
+    const problem = nameProblem(line)
+    if (problem !== null) refuse(`commands.checksForChange line ${i + 1} has ${problem}; no check was run`)
+    return line
+  })
+}
+
+// ── the store ────────────────────────────────────────────────────────────────
 /** check-records.mjs's system (git, state folder, uid, wall clock, repo id). Tests pass their own. */
 export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM })
 

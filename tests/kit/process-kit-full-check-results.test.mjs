@@ -19,6 +19,8 @@ const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const results = await import(join(CORE, 'full-check-results.mjs'))
 const { SYSTEM, MAX_NAMES, MAX_NAME, isFailList, saveList, readList } = results
 const { appendPart } = await import(join(CORE, 'batch-records.mjs'))
+const { append } = await import(join(CORE, 'check-records.mjs'))
+const { appendRerun, commandHashes } = await import(join(CORE, 'rerun-records.mjs'))
 const broker = await import(join(CORE, 'broker.mjs'))
 const caps = await import(join(CORE, 'broker-caps.mjs'))
 const { findMap } = await import(join(CORE, 'change-map.mjs'))
@@ -187,20 +189,20 @@ class Lab {
     return this.commit('.saen/process.json', JSON.stringify({ ...this.settings, commands: set }))
   }
   /** A batch line of a unit part on HEAD. */
-  units({ part = 'units', exit = 0, commit = this.head } = {}) {
+  units({ part = 'units', exit = 0, commit = this.head, command = 'npm test' } = {}) {
     appendPart({ v: 1, time: new Date().toISOString(), epic: EPIC, commit, base: commit, part, clean: true, exit,
-      signal: null, ranS: 1, command: sha256('npm test'), checks: null, scope: 'full' }, this.system)
+      signal: null, ranS: 1, command: sha256(part === 'units' ? command : this.commands.unitShared), checks: null, scope: 'full' }, this.system)
     return this
   }
   /** `start` with a runner that never starts: the refusal, or null when it would have started. */
-  async gate(env = {}, computer = COMPUTER) {
+  async gate(env = {}, computer = COMPUTER, args = []) {
     let [text, started] = ['', false]
     const system = { ...fullCheck.SYSTEM, cwd: () => this.top, stateDir: () => this.state, out: () => {},
       err: (line) => (text += line), env: () => env, cpus: () => computer.cpus,
       startRunner: () => void (started = true) }
-    const code = await fullCheck.main(['start'], system)
+    const code = await fullCheck.main(['start', ...args], system)
     if (started) return null
-    expect(code).toBe(3)
+    expect(code).toBe(text.includes('usage:') ? 2 : 3)
     return text
   }
   env(more = {}, computer = COMPUTER) {
@@ -312,6 +314,117 @@ describe('DW-1: a full run is refused until the unit parts are green on this com
     writeFileSync(file, readFileSync(file, 'utf8').replace('"exit":0', '"exit":2') + '{}\n')
     expect(await lab.gate()).toContain('refused: the batch records cannot be read: ')
   })
+})
+
+describe('kit 1.8.5 S6: unit lines made with another command than the default branch sets', () => {
+  it('they do not count, also beside a green one of an older run', async () => {
+    const lab = new Lab()
+    lab.units({ command: 'true' })
+    expect(await lab.gate()).toBe(refusal(lab, 'units: ran other commands than the default branch sets'))
+    lab.units()
+    expect(await lab.gate()).toBe(null)
+    const own = new Lab()
+    own.set({ unitAll: 'true' }) // the branch sets another one
+    own.units({ command: 'true' })
+    expect(await own.gate()).toContain('units: ran other commands than the default branch sets')
+  })
+})
+
+describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one', () => {
+  const COMMANDS = { checksForChange: 'node t.mjs', runChecks: 'node r.mjs' }
+  const at = (second) => new Date(Date.UTC(2026, 11, 10, 0, 0, second)).toISOString()
+  /** A lab with a full run on HEAD and, with `list`, its saved list. */
+  const after = (run = {}, list = null, options = {}) => {
+    const lab = new Lab({ ...options, commands: { ...COMMANDS, ...options.commands } })
+    lab.units()
+    lab.record = (over) => append({ v: 1, time: at(1), kind: 'full-run', story: null, epic: EPIC, commit: lab.head,
+      clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'pass', argv: '0'.repeat(64), ...over },
+    lab.system)
+    const record = lab.record(run)
+    lab.ran = lab.head
+    if (list !== null) saveList({ epic: EPIC, commit: lab.head, run: RUN, record, complete: true, checks: ['a'],
+      failureList: sha256(lab.commands.failureList), ...list }, lab.system)
+    return lab
+  }
+  const FAIL = { what: 'fail', exit: 1 }
+  const line = (lab, was) => `full-check: refused: the full run on ${lab.ran.slice(0, 12)} was ${was}: fix, then node ` +
+    `.saen/rerun.mjs --since ${lab.ran.slice(0, 12)}; for a change that needs a new full run: --again "<reason>"\n`
+  const fixed = (lab, path = 'app.js') => (lab.commit(path), lab.units())
+
+  it('a green one, and a red one with its complete list: refused, on its commit and after a fix', async () => {
+    const green = after()
+    expect(await green.gate()).toBe(line(green, 'green'))
+    expect(await fixed(green).gate()).toBe(line(green, 'green'))
+    const red = after(FAIL, {})
+    expect(await red.gate()).toBe(line(red, 'red with its complete list'))
+    expect(await fixed(red).gate()).toBe(line(red, 'red with its complete list'))
+  })
+  it('--again with a reason starts it and leaves one line in the override log; a short or unprintable one does not', async () => {
+    const lab = after()
+    const again = (reason) => lab.gate({}, COMPUTER, ['--again', reason])
+    for (const bad of ['short', '          ', 'a reason with a \u0007 in it', 'x'.repeat(301)]) expect(await again(bad), bad).toContain('usage:')
+    const log = join(lab.state, 'guard-overrides.jsonl')
+    expect(existsSync(log)).toBe(false)
+    expect(await again('a new screen for every product')).toBe(null)
+    const lines = readFileSync(log, 'utf8').trim().split('\n').map((row) => JSON.parse(row))
+    expect(lines).toMatchObject([{ pattern: 'full-check start --again', reason: 'a new screen for every product' }])
+  })
+  it('a reason that cannot be logged does not start it', async () => {
+    const lab = after()
+    mkdirSync(join(lab.state, 'guard-overrides.jsonl'))
+    expect(await lab.gate({}, COMPUTER, ['--again', 'a new screen for every product'])).toContain('cannot be written')
+  })
+  it.each([
+    ['cut short by a signal', { ...FAIL, exit: 143, signal: 'SIGTERM' }, {}],
+    ['a list that is not complete', FAIL, { complete: false }],
+    ['no list', FAIL, null],
+    ['a dirty tree', { ...FAIL, clean: false }, {}],
+    ['a green one on a dirty tree', { clean: false }, null],
+    ['another failureList', FAIL, { failureList: sha256('other') }],
+    ['incomplete', { what: 'incomplete', exit: 1 }, null],
+    ['cut files', { what: 'cut', files: [{ path: 'a.js', sha256: sha256('a') }] }, null],
+    ['another epic', { epic: '13-y' }, null],
+  ])('one that cannot be continued does not hold a new one back: %s', async (_name, run, list) => {
+    expect(await fixed(after(run, list)).gate()).toBe(null)
+  })
+  it('nor does one from before the epic, an epic of the 1.8.4 rules, or commands that are not the default branch\'s', async () => {
+    const old = after()
+    old.git('branch', '-f', 'main')
+    expect(await fixed(old).gate()).toBe(null)
+    expect(await after({}, null, { commands: { unitAll: null } }).gate()).toBe(null)
+    expect(await after({}, null, { commands: { runChecks: null, checksForChange: null } }).gate()).toBe(null)
+    const own = after()
+    own.set({ runChecks: 'true' })
+    expect(await own.units().gate()).toBe(null)
+  })
+  const rerun = (lab, over = {}) => appendRerun({ v: 1, time: at(9), kind: 'rerun', epic: EPIC, since: lab.ran,
+    commit: lab.head, clean: true, verdict: 'full', failed: 0, touched: 0, commands: commandHashes(lab.commands), exit: 3,
+    signal: null, ranS: 1, ...over }, lab.system)
+  it('a re-run that said FULL since, a story a green one did not hold, and stores that cannot be read: it starts', async () => {
+    const full = after()
+    fixed(full)
+    rerun(full)
+    expect(await full.gate()).toBe(null)
+    const story = after()
+    fixed(story)
+    story.record({ kind: 'own-tests', story: '12.7', what: 'own', time: at(5) })
+    expect(await story.gate()).toBe(null)
+    const broken = after(FAIL, {})
+    fixed(broken)
+    rerun(broken, { verdict: 'fail', exit: 1 })
+    expect(await broken.gate()).toBe(line(broken, 'red with its complete list')) // a red re-run: fix, and run it again
+    writeFileSync(join(broken.state, 'check-records', `${SYSTEM.repo(broken.top).repo}.reruns.jsonl`), '{}\n')
+    expect(await broken.gate()).toBe(null)
+  })
+  it('[real] the runner asks too, and takes the reason', () => {
+    const lab = new Lab({ commands: COMMANDS, script: MAP }).units()
+    expect(lab.full().result.state).toBe('passed')
+    const again = lab.run(['start'])
+    expect([again.status, again.stderr]).toEqual([3, line({ ran: lab.head }, 'green')])
+    const started = lab.run(['start', '--again', 'a new screen for every product'])
+    expect(started.status, started.stderr).toBe(0)
+    expect(lab.wait().result.state).toBe('passed')
+  }, 60_000)
 })
 
 const SEEN = 'printf "%s\\n" "$SAEN_SHARDS" "$SAEN_CPUS" > "$OUT/seen"'
@@ -515,7 +628,7 @@ describe('with the real broker and this computer', () => {
     expect(result).toMatchObject({ state: 'failed', complete: true, failed: ['a', 'b'] })
     const [shards, cpus] = lab.seen().map(Number)
     const cpuCount = caps.machineCpus()
-    const { min, max } = caps.classRange('final', { fullCheck: { minShards: 6, cpuPerShard: 2 } }, cpuCount)
+    const { min, max } = caps.classRange('final', { commands: { unitAll: 'x' }, fullCheck: { minShards: 6, cpuPerShard: 2 } }, cpuCount)
     expect(cpus).toBeGreaterThanOrEqual(min)
     expect(cpus).toBeLessThanOrEqual(max)
     expect(shards).toBe(Math.max(1, Math.floor(cpus / 2)))

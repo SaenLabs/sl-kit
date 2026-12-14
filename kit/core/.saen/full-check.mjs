@@ -7,7 +7,7 @@
 // tools run-ledger.mjs names. It changes no check, and decides nothing about a merge or a release.
 //
 //   node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]
-//                                   [--changes N]
+//                                   [--changes N] [--again "<reason>"]
 //       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
 //       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, whatever the reason: room
 //       (`<n> CPUs / <m> GB short`), a name (`stack held by builder '<what>'`) or another; `status` shows the same line.
@@ -66,6 +66,8 @@
 //
 // WITH commands.unitAll SET (kit 1.8.5; full-check-results.mjs): start refuses until the unit parts of the batch check
 // are green on this commit, and inside a lease with too few CPUs; the run waits for fullCheck.minShards x cpuPerShard CPUs;
+// start also refuses while re-runs can carry the epic's newest full run to HEAD; `--again "<reason>"` (10 to 300 printable
+// characters) starts one all the same, with a line in the override log (require-lease.mjs);
 // the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
 // checks are saved, and wait and status print each of them. Not set: none of this.
 //
@@ -157,6 +159,7 @@ const PORT = /^[1-9][0-9]{0,4}$/
 const EPIC_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // as check-records.mjs takes an epic folder
 const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const AGAIN = /^[^\p{C}\p{Zl}\p{Zp}]{10,300}$/u // the reason of --again: printable
 const RESULTS = ['refused', 'cancelled', 'timed-out', 'over-memory', 'failed', 'cut', 'incomplete', 'changed', 'passed']
 const GIB = 2 ** 30
 const ANSWER_WAIT_MS = 30_000
@@ -171,7 +174,7 @@ const MAX_NAMED = 5
 const SUMMARY = /^(?:skipped tests|skip line): / // a skip verdict's lines that wait and status print among the others
 const USAGE = [
   'usage: node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]',
-  '                                        [--changes N]',
+  '                                        [--changes N] [--again "<reason>"]',
   '       node .saen/full-check.mjs wait|status|stop|cut [--run ID]',
 ].join('\n')
 const KINDS = ['needs', 'quiet', 'changes']
@@ -795,7 +798,7 @@ function timeOf(settings, lease, system) {
 }
 
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
-async function runner({ run: runId, commit, story, epic: epicAsked, port, ports, names }, system) {
+async function runner({ run: runId, commit, story, epic: epicAsked, port, ports, names, again }, system) {
   const me = identity(system.pid, system)
   if (me.is !== 'running' || me.group !== system.pid) return 2 // only a runner that `start` started leads its group
   const top = findTop(system.cwd())
@@ -823,7 +826,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const cgroup = cgroupMemory(system)
     if (computer === null || cgroup === null) refuse('the memory the check can use cannot be read')
     limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib)
-    plan = AROUND.planOf({ settings, top, commit, epicAsked }, system)
+    plan = AROUND.planOf({ settings, top, commit, epicAsked, again }, system)
     if (plan.refused !== undefined) refuse(plan.refused)
   } catch (error) {
     why = error.message
@@ -1037,12 +1040,12 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
   const allowed = {
-    start: ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes'],
+    start: ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again'],
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
     cut: ['--run'],
-    _runner: ['--run', '--commit', '--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes'],
+    _runner: ['--run', '--commit', '--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again'],
   }[command]
   if (!Array.isArray(allowed)) return null
   const good = {
@@ -1052,6 +1055,7 @@ function parse([command, ...args]) {
     '--ports': (value) => PORTS.countOf(value) !== null,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
+    '--again': (value) => AGAIN.test(value) && value.trim().length >= 10,
     ...Object.fromEntries(KINDS.map((kind) => [`--${kind}`, (value) => value !== ''])),
   }
   const options = { command }
@@ -1185,14 +1189,16 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     const missing = await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // nothing is written when it refuses
     if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   }
-  const plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic }, system)
+  const plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic, again: asked.again }, system)
   if (plan.refused !== undefined) refuse(plan.refused)
+  if (asked.again !== undefined && !(await AROUND.logAgain(top, asked.again, state))) refuse('the reason of --again cannot be written to the override log')
   if (plan.note) err(plan.note)
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
   if (asked.story !== undefined) args.push('--story', asked.story)
   if (asked.epic !== undefined) args.push('--epic', asked.epic)
+  if (asked.again !== undefined) args.push('--again', asked.again)
   if (asked.port !== undefined) args.push('--port', String(asked.port))
   if (asked.ports !== undefined) args.push('--ports', String(asked.ports))
   for (const kind of KINDS) if (asked.names[kind]?.length > 0) args.push(`--${kind}`, asked.names[kind].join(','))

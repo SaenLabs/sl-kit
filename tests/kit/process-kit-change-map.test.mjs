@@ -194,6 +194,28 @@ describe('story 111.8 DW-8: after a squash merge the map is found by its tree', 
     expect(lab.find(base, { head, maxCommits: 1 }).why).toContain('is 2 commits old')
   })
 
+  it('kit 1.8.5 A1: after a commit of documents only the squash merge still finds it; with code in it, not', () => {
+    const merge = (moved) => {
+      const lab = new Lab()
+      lab.commit('start.js')
+      lab.git('checkout', '-q', '-b', 'side')
+      const tip = lab.commit('b.js')
+      lab.save(tip)
+      lab.git('checkout', '-q', 'main')
+      for (const path of moved) lab.commit(path)
+      lab.git('merge', '-q', '--squash', 'side')
+      lab.git('commit', '-q', '-m', 'squashed')
+      return { lab, tip, merged: lab.git('rev-parse', 'HEAD') }
+    }
+    const { lab, tip, merged } = merge(['docs/plan.md', 'README.md'])
+    expect(lab.find(merged)).toMatchObject({ commit: tip, age: 0 })
+    const base = lab.commit('c.js')
+    expect(lab.find(base)).toMatchObject({ commit: tip, age: 1 })
+    expect(lab.find(base, { maxCommits: 0 }).why).toContain('is 1 commits old')
+    const other = merge(['docs/plan.md', 'other.js'])
+    expect(other.lab.find(other.merged)).toEqual({ why: "no map's commit is in the history of the base" })
+  })
+
   it('a map of another tree is not taken', () => {
     const lab = new Lab()
     const { merged } = squashed(lab, { moved: true })

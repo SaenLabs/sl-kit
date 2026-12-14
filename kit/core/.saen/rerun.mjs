@@ -53,8 +53,8 @@
 //
 // FAILURE LIST. Only the check names are used; the failure lines are not read. Every line must hold a tab, and the
 // check name before it must not be blank, must be at most 1024 characters and must hold no control character (so
-// no carriage return). One bad line refuses the whole list. The same holds for each line of
-// commands.checksForChange (where a tab is a control character).
+// no carriage return) and no leading dash (an option to a test runner). One bad line refuses the whole list. The
+// same holds for each line of commands.checksForChange (where a tab is a control character).
 // Output that is not UTF-8 is refused. An empty failure list is refused unless --allow-empty is given.
 //
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; a relative --run is read from there too.
@@ -75,29 +75,22 @@ import { fileURLToPath } from 'node:url'
 import { appendLink, Doubt } from './chain-links.mjs'
 import { rerunFacts, touchedBy } from './check-chain.mjs'
 import { gitEnv, isCommitName, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
-import { EPIC, recorder, SYSTEM } from './rerun-records.mjs'
+import { EPIC, HIDDEN, parseChecks, parseFailureList, recorder, Refusal, refuse, SYSTEM, utf8 } from './rerun-records.mjs'
 import { safeText } from './run-ledger.mjs'
 
+export { parseChecks, parseFailureList } // rerun-records.mjs; full-check-results.mjs and batch-check.mjs use them too
 const NAME = 'rerun'
 const SETTINGS_FILE = '.saen/process.json'
 const KEYS = ['failureList', 'checksForChange', 'runChecks']
 const PASSED_IN = ['SAEN_RUN_DIR', 'SAEN_BASE', 'SAEN_FILES', 'SAEN_REPORT_DIR', 'SAEN_MAP_DIR']
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-// a control character, or one that changes how text is shown
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u // eslint-disable-line no-control-regex
-const MAX_NAME = 1024
 const MAX_OUTPUT = 16 * 1024 * 1024
 const MAX_SETTINGS = 1024 * 1024
 const GIT_TIMEOUT_MS = 60_000
 const USAGE = 'usage: node .saen/rerun.mjs [--run <folder>] --since <commit> [--allow-empty] [--epic <folder>]'
 
-class Refusal extends Error {}
-const refuse = (why) => {
-  throw new Refusal(why)
-}
 class BadArguments extends Error {}
 
-const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -229,51 +222,6 @@ function readCommand(top, key, extra) {
   if (ran.error) refuse(`commands.${key.name} could not be started with /bin/bash; no check was run`)
   if (ran.status !== 0) refuse(`commands.${key.name} failed (${ending(ran)}); no check was run`)
   return ran.stdout
-}
-
-/** The lines of a command's output: UTF-8, the last line break optional. Refuses for anything else. */
-function lines(bytes, key) {
-  let text
-  try {
-    text = utf8(bytes)
-  } catch {
-    refuse(`commands.${key} printed text that is not UTF-8; no check was run`)
-  }
-  if (text === '') return []
-  return (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n')
-}
-
-/** Null when `name` is a check name this script accepts, or what is wrong with it. */
-function nameProblem(name) {
-  if (name.trim() === '') return 'an empty check name'
-  if (name.length > MAX_NAME) return `a check name of more than ${MAX_NAME} characters`
-  if (HIDDEN.test(name)) return 'a check name with a control character'
-  return null
-}
-
-/** The check names of commands.failureList's output (FAILURE LIST at the top of this file). Throws a Refusal. */
-export function parseFailureList(bytes) {
-  return lines(bytes, 'failureList').map((line, i) => {
-    const tab = line.indexOf('\t')
-    if (tab === -1) refuse(`commands.failureList line ${i + 1} has no tab; no check was run`)
-    const problem = nameProblem(line.slice(0, tab))
-    if (problem !== null) refuse(`commands.failureList line ${i + 1} has ${problem}; no check was run`)
-    return line.slice(0, tab)
-  })
-}
-
-/** True when a line of commands.checksForChange is `FULL`. */
-const isFull = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'FULL'
-
-/** commands.checksForChange's output: 'FULL', or the check names. Throws a Refusal. */
-export function parseChecks(bytes) {
-  const all = lines(bytes, 'checksForChange')
-  if (all.some(isFull)) return 'FULL'
-  return all.map((line, i) => {
-    const problem = nameProblem(line)
-    if (problem !== null) refuse(`commands.checksForChange line ${i + 1} has ${problem}; no check was run`)
-    return line
-  })
 }
 
 /** Writes the list to a file in a new private folder, runs commands.runChecks with it, and deletes the folder. */

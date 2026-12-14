@@ -34,10 +34,13 @@
 //   Every refusal names its reason in one line and asks for the full run.
 // UNDER THE 1.8.5 RULES (chain-links.mjs rulesOf; `rules` in chainLines) there is more:
 //   A red F may start a chain too, when chain-links.mjs redStart gives its complete list. A link that starts at that F
-//   must have run every check of the list.
-//   Every link has its line in the links store, and units and units-shared are green on its commit (unitsLines).
+//   must have run every check of the list. Such a link on F's own code (its commit, or one that only follows it with
+//   documents), written after F's record, clears F: no fix was needed. Without one a red F never covers H.
+//   Every link has its line in the links store, and units and units-shared are green on its commit (unitsLines). An
+//   `empty` re-run is a link too, without that line, when its change holds only documents and test files (onlyTests).
 //   A story whose own-tests are after F does not refuse when it was built before F (builtBefore), or when F was red and
-//   its committed file names F (namedFix).
+//   its committed file names F (namedFix). A story with no file in F's tree is told that line, not a full run.
+//   Only a `full` re-run, a story a green F did not hold, or a full run that starts no chain asks for a full run.
 //   A document of another epic counts as a document when it is as it is on the default branch (tools, `main`).
 //   Everything else above holds as it stands.
 // THE LIGHT CHECK. A link (as above, with no F needed) is the light check of a first-parent commit c when its since
@@ -53,12 +56,14 @@
 // did not run; anything else is not proven.
 //
 // Exports: Doubt, tools, defaultRefCommits, defaultCommands, chainLines, lightLinks, newRules, newTipLines, startLines,
-// advised, linkCovers, joinsFixes, perFileLines, uncleared; for rerun.mjs rerunFacts, touchedBy.
+// advised, linkCovers, joinsFixes, perFileLines, uncleared; for rerun.mjs rerunFacts, touchedBy; for
+// full-check-results.mjs noNewRun.
 import { COMMAND_KEYS, commandHashes, epicOf, rerunLines } from './rerun-records.mjs'
-import { batchFacts, batchLines, builtBefore, Doubt, fixProblem, later, linkOf, namedFix, newestRun, readLinks,
-  redStart, rulesOf, unitsLines } from './chain-links.mjs'
+import { batchFacts, batchLines, builtBefore, Doubt, FIXES_FULL, fixProblem, later, linkOf, namedFix, newestRun,
+  newStory, onlyTests, readLinks, redStart, rulesOf, unitsLines } from './chain-links.mjs'
 import { findMap, isDocument } from './change-map.mjs'
 import { isTestFile, PROBED, read as readRecords } from './check-records.mjs'
+import { readDefaultChecks } from './opt-in.mjs'
 import { defaultCommit } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -67,6 +72,7 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const short = (sha) => String(sha).slice(0, 12)
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const FULL = 'run the full check'
+const ONLY_FULL = /(?:run the full check(?: on the fixed commit)?|^checks: cut file not cleared: .*)$/
 /** What to do after a red full run, for check-gate.mjs. */
 export const FIX_NEXT = 'fix every check that node .saen/full-check.mjs status names; it also says whether a re-run is enough'
 
@@ -173,10 +179,10 @@ function rerunsOf(epic, top, system) {
   }
 }
 
-/** Why a deciding re-run record is no link, or null when it is one. */
-function noLink(r, t, hashes) {
+/** Why a deciding re-run record is no link, or null when it is one. quiet(r): an `empty` one that counts. */
+function noLink(r, t, hashes, quiet = () => false) {
   if (r.verdict === 'fail') return 'failed'
-  if (r.verdict === 'empty') return 'ran no check over a code change'
+  if (r.verdict === 'empty' && !quiet(r)) return 'ran no check over a code change'
   if (r.verdict === 'full') return 'said FULL (a shared file changed)'
   if (!r.clean) return 'ran on a dirty tree'
   if (!t.isAncestor(r.since, r.commit)) return `starts from ${short(r.since)}, which is not an ancestor of it`
@@ -190,21 +196,22 @@ const deciding = (reruns) => [...new Map(reruns.map((r) => [r.commit, r])).value
 
 /** The links of epic E for the light check (no F needed): { links }. [] when the commands are not set, and on any
  * doubt (the commands differ, the store cannot be read, git cannot answer): the light-check records then decide. */
-export function lightLinks({ git, top, epic, allow, main = null }, system) {
+export function lightLinks({ git, top, epic, allow, main = null, quiet }, system) {
   try {
     const commands = defaultCommands(git)
     if (commands.off || commands.line) return { links: [] }
     const got = rerunsOf(epic, top, system)
     if (got.line) return { links: [] }
     const t = tools(git, allow, main)
-    return { links: deciding(got.reruns).filter((r) => noLink(r, t, commands.hashes) === null) }
+    return { links: deciding(got.reruns).filter((r) => noLink(r, t, commands.hashes, quiet) === null) }
   } catch (error) {
     if (error instanceof Doubt) return { links: [] }
     throw error
   }
 }
 /** The 1.8.5 rules' facts for the epic at `tip`: { now: false } (the 1.8.4 rules), { line }, or { main, facts, links, allow, t,
- * advice } (links: null when the links store cannot be read). advice goes last in every refusal. */
+ * quiet, advice } (links: null when the links store cannot be read; quiet: for noLink). advice goes last in every
+ * refusal. */
 export function newRules({ git, top, epic, tip }, system) {
   const main = defaultCommit(git)
   const found = rulesOf({ git, tip, main })
@@ -219,15 +226,18 @@ export function newRules({ git, top, epic, tip }, system) {
   try {
     links = readLinks({ top, epic }, system)
   } catch { /* null: the chain refuses, and no link covers a commit */ }
-  return { ...found, main, facts, links, allow, t: tools(git, allow, main) }
+  const t = tools(git, allow, main)
+  const tests = readDefaultChecks(top, git).checks?.testFiles ?? null
+  return { ...found, main, facts, links, allow, t, quiet: (r) => tests !== null && onlyTests(git, t, r, tests) }
 }
-/** The batch rule's lines of the 1.8.5 rules; base: where the commits to judge start. */
-export function newTipLines({ git, top, epic, tip, base, rules }, system) {
+/** The batch rule's lines of the 1.8.5 rules; base: where the commits to judge start; ran: batchLines. */
+export function newTipLines({ git, top, epic, tip, base, rules, ran = null }, system) {
   try {
-    const { t, facts, main, allow } = rules
-    const linked = rules.links === null ? [] : lightLinks({ git, top, epic, allow, main }, system).links
-      .filter((one) => linkOf(rules.links, one) !== undefined)
-    return batchLines({ git, t, tip, base, facts, links: linked })
+    const { t, facts, main, allow, quiet } = rules
+    const linked = rules.links === null ? [] : lightLinks({ git, top, epic, allow, main, quiet }, system).links
+      .filter((one) => (one.verdict === 'empty' ? unitsLines(t, facts, one.commit).length === 0
+        : linkOf(rules.links, one) !== undefined))
+    return batchLines({ git, t, tip, base, facts, links: linked, ran })
   } catch (error) {
     if (error instanceof Doubt) return [`checks: ${safeText(error.message)}: no batch check can be read`]
     throw error
@@ -265,9 +275,9 @@ export const joinsFixes = (t, links, c, parent) => typeof parent === 'string' &&
  * The chain rule's lines for head H when no full run covers it. records: the check records of E with their store
  * index n; hashes: defaultCommands(git).hashes; noRun: the line when there is no full run at all. rules: null for the
  * 1.8.4 rules, else { main, facts (chain-links.mjs batchFacts), links (readLinks, or null when they cannot be read),
- * base (where the PR's commits start) }.
+ * base (where the PR's commits start) } and what newRules gives. told: gets `ran`, F's commit.
  */
-export function chainLines({ git, top, epic, head, records, allow, hashes, noRun, rules = null }, system) {
+export function chainLines({ git, top, epic, head, records, allow, hashes, noRun, rules = null, told = {} }, system) {
   try {
     const t = tools(git, allow, rules?.main ?? null)
     const onH = (sha) => t.isAncestor(sha, head)
@@ -275,6 +285,7 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
     const mine = runs.filter((r) => onH(r.commit))
     if (mine.length === 0) return [noRun]
     const F = newestRun(mine, t)
+    told.ran = F.commit
     const at = short(F.commit)
     const red = (r) => `checks: the full run on ${short(r.commit)} was red`
     const lines = [
@@ -299,7 +310,9 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
     for (const story of new Set(stories)) {
       if (rules !== null && (builtBefore(records, story, F, t) ||
         (F.what === 'fail' && namedFix(git, { head, epic, story, full: F })))) continue
-      lines.push(`checks: story ${safeText(story)} was built after the full run on ${at}: ${FULL}`)
+      const fix = rules !== null && F.what === 'fail' && newStory(git, { epic, story, full: F })
+        ? `when it fixes that run, its committed story file needs the one line **${FIXES_FULL}**: ${at}` : FULL
+      lines.push(`checks: story ${safeText(story)} was built after the full run on ${at}: ${fix}`)
     }
     const got = rerunsOf(epic, top, system)
     if (got.line) return [...lines, got.line]
@@ -310,9 +323,11 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
         lines.push(`checks: the re-run on ${short(r.commit)} said FULL since ${short(r.since)}: ${FULL}`)
       }
     }
-    const inRange = deciding(got.reruns).filter((r) => onH(r.commit) && after(r.commit))
-    const problems = new Map(inRange.map((r) => [r, noLink(r, t, hashes) ?? (rules === null ? null
-      : linkOf(rules.links, r) === undefined ? 'left no list of the checks it ran' : null)]))
+    const own = (r) => start !== null && t.covers(F.commit, r.commit) // a re-run on the red run's own code
+    const inRange = deciding(got.reruns).filter((r) => onH(r.commit) && (after(r.commit) || own(r)))
+      .filter((r) => !own(r) || Date.parse(r.time) > Date.parse(F.time)) // one from before F proves nothing of it
+    const problems = new Map(inRange.map((r) => [r, noLink(r, t, hashes, rules?.quiet) ?? (rules === null ||
+      r.verdict === 'empty' || linkOf(rules.links, r) !== undefined ? null : 'left no list of the checks it ran')]))
     const links = inRange.filter((r) => problems.get(r) === null)
     const units = new Map() // under the 1.8.5 rules: the lines of a link whose unit tests are not green
     const noUnits = (link) => {
@@ -321,27 +336,29 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
     }
     const out = new Set()
     const leftOut = (link) => { // the first link runs every check that failed in a red F
-      const ran = new Set(start === null ? [] : linkOf(rules.links, link).checks)
+      const ran = new Set(start === null ? [] : linkOf(rules.links, link)?.checks ?? [])
       const left = start === null ? [] : start.checks.filter((one) => !ran.has(one))
       if (left.length > 0) out.add(`checks: the re-run on ${short(link.commit)} left out ${left.length} of the checks ` +
         `that failed on ${at} (${safeText(left[0]).slice(0, 100)}): ${FULL}, or run it again with --since ${at}`)
       return left.length > 0
     }
+    let cleared = start === null
     const reached = [F.commit]
     for (let i = 0; i < reached.length; i++) {
       const from = reached[i]
       for (const link of links) {
-        if (reached.includes(link.commit)) continue
+        if (reached.includes(link.commit) && (cleared || link.commit !== F.commit)) continue
         if (link.since !== from && !t.covers(from, link.since) && !t.covers(link.since, from)) continue
         if ((from === F.commit && leftOut(link)) || noUnits(link)) continue
-        reached.push(link.commit)
+        if (link.commit === F.commit) cleared = true
+        else reached.push(link.commit)
       }
     }
-    if (reached.some((sha) => t.covers(sha, head))) return [...new Set(lines)]
+    if (reached.some((sha) => (cleared || sha !== F.commit) && t.covers(sha, head))) return [...new Set(lines)]
     const again = `run node .saen/rerun.mjs --since ${at}` // the 1.8.5 rules: never a whole new full run for a fix
     const broken = [...problems].filter(([, reason]) => reason !== null)
-      .map(([r, reason]) => `checks: the re-run on ${short(r.commit)} ${reason}: ${rules !== null && reason === 'failed'
-        ? `fix what failed, then ${again}` : FULL}`)
+      .map(([r, reason]) => `checks: the re-run on ${short(r.commit)} ${reason}: ${rules === null || r.verdict === 'full' ? FULL
+        : reason === 'failed' ? `fix what failed, then ${again}` : again}`)
     const last = short(reached.at(-1))
     const gap = `checks: no passing re-run continues the chain from ${last} to ${short(head)}: ${rules === null ? FULL : again}`
     const early = links.filter((r) => !reached.includes(r.commit) && r.since !== F.commit &&
@@ -358,8 +375,8 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
 // ── rerun.mjs ────────────────────────────────────────────────────────────────
 /**
  * What a re-run needs to know at HEAD: null under the 1.8.4 rules, else { head, full (the newest full run in HEAD's
- * history), failed (the failed checks to run, from the saved list) }. Throws a Doubt, the refusal: an epic
- * that is not known; units or units-shared not green on HEAD; no full run; a `since` that is neither the commit of that
+ * history), failed (the failed checks to run, from the saved list), same (a red one's
+ * own code: nothing is touched) }. Throws a Doubt, the refusal: an epic that is not known; units or units-shared not green on HEAD; no full run; a `since` that is neither the commit of that
  * full run (red with its complete list: every check of it; green: none) nor of a re-run that passed after it (none).
  */
 export function rerunFacts({ top, since, epic, commands }, system) {
@@ -382,13 +399,39 @@ export function rerunFacts({ top, since, epic, commands }, system) {
     if (F.what !== 'fail') no(`the full run on ${short(F.commit)} is ${F.what}: ${FULL}`)
     const start = redStart(F, { top, epic: found.epic, failureList: commandHashes(commands).failureList }, system)
     if (start.line) no(start.line)
-    return { head, full: F, failed: start.checks }
+    return { head, full: F, failed: start.checks, same: t.covers(since, head) }
   }
-  const last = rerunLines({ epic: found.epic }, system).findLast((r) => r.commit === since)
-  const passed = last?.verdict === 'pass' && last.clean && rules.links !== null &&
-    linkOf(rules.links, last) !== undefined
-  if (passed && t.isAncestor(F.commit, since)) return { head, full: F, failed: [] }
-  return no(`--since is neither the newest full run nor a passing re-run after it: use --since ${short(F.commit)}`)
+  const passed = deciding(rerunLines({ epic: found.epic }, system)).map((r, n) => ({ ...r, n }))
+    .filter((r) => r.verdict === 'pass' && r.clean && rules.links !== null && linkOf(rules.links, r) !== undefined &&
+      t.isAncestor(F.commit, r.commit))
+  if (passed.some((r) => r.commit === since)) return { head, full: F, failed: [] }
+  const here = passed.filter((r) => t.isAncestor(r.commit, head))
+  const use = short(here.length === 0 ? F.commit : newestRun(here, t).commit)
+  return no(`--since is neither the newest full run nor a passing re-run after it: use --since ${use}`)
+}
+/**
+ * Why no new full run of the commit `head` is needed, or null: under the 1.8.5 rules, the newest full run in its history
+ * passed or left its complete list, and re-runs can carry it to `head` (no line of chainLines asks for a full run).
+ * commands: the commit's three commands. What cannot be read is null: a doubt never holds a full run back.
+ */
+export function noNewRun({ top, epic, head, commands }, system) {
+  try {
+    const git = (...args) => system.git(top, args)
+    const [rules, set] = [newRules({ git, top, epic, tip: head }, system), defaultCommands(git)]
+    if (!rules.t || !set.hashes || JSON.stringify(commandHashes(commands)) !== JSON.stringify(set.hashes)) return null
+    const records = readRecords({ epic }, system).map((r, n) => ({ ...r, n }))
+    const runs = records.filter((r) => r.kind === 'full-run' && rules.t.isAncestor(r.commit, head))
+    if (runs.length === 0) return null
+    const lines = chainLines({ git, top, epic, head, records, allow: rules.allow, hashes: set.hashes, noRun: FULL,
+      rules }, system)
+    if (lines.some((line) => ONLY_FULL.test(line))) return null
+    const F = newestRun(runs, rules.t)
+    const [at, was] = [short(F.commit), F.what === 'fail' ? 'red with its complete list' : 'green']
+    return `the full run on ${at} was ${was}: fix, then node .saen/rerun.mjs --since ${at}; for a change that needs a ` +
+      'new full run: --again "<reason>"'
+  } catch {
+    return null
+  }
 }
 /**
  * The checks that the fix touches: a list, or a text: why the full check is needed. ask(env): the answer of
@@ -396,6 +439,7 @@ export function rerunFacts({ top, since, epic, commands }, system) {
  * map, an old one, or no check named for changed code needs the full check. SHARED needs it under both sets of rules.
  */
 export function touchedBy({ top, since, settings, chain, ask }, system) {
+  if (chain?.same === true) return []
   const said = 'commands.checksForChange'
   const map = chain === null ? {} : findMap({ top, base: since, head: chain.head,
     maxCommits: settings.batchCheck.mapMaxCommits, chain: chain.full.commit }, system)

@@ -13,7 +13,8 @@
 // refusal also says to merge the default branch.
 // A BATCH LINE (batch-records.mjs) counts only when its `command` is commandHash of the default refs' commands. A
 // green `screens` line covers the commits after its base up to its commit; with scope full, every ancestor of its
-// commit. The newest line of a part on a commit decides there. `units` and `units-shared` are green on a commit when
+// commit. A clean full run that passed counts as such a line of scope full, at its time among them; the units are still
+// asked for. The newest line of a part on a commit decides there. `units` and `units-shared` are green on a commit when
 // the newest line on it, or on a commit it only follows with documents, is green.
 // THE BATCH RULE (batchLines): every commit since the base, on a merged branch too, that changes more than documents
 // needs a green screens line (when the repo sets that part) or a passing link that covers it; and the units parts must
@@ -37,8 +38,10 @@
 //   checks   every check it gave to commands.runChecks, sorted, each once
 // A re-run without its line here is no link under the 1.8.5 rules.
 import { createHash } from 'node:crypto'
+import { isDocument } from './change-map.mjs'
 import { batchState, commandHash, commandsAt, partsOf, readBatches } from './batch-records.mjs'
-import { appendChained, chained, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { appendChained, chained, isTestFile, read as readRecords, storeName,
+  SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readList } from './full-check-results.mjs'
 import { defaultCommit } from './pr-base.mjs'
 import { openState, safeText } from './run-ledger.mjs'
@@ -116,7 +119,7 @@ export function epicRules({ top, tip }, system = SYSTEM) {
 
 // ── the batch lines ──────────────────────────────────────────────────────────
 /** The default refs' batch commands: { parts, hashes }, or { line }. refs: the default refs' commits. */
-function batchCommands(top, refs, system) {
+export function batchCommands(top, refs, system) {
   const sets = []
   for (const commit of refs) {
     const listed = system.git(top, ['ls-tree', '--full-tree', '--name-only', commit, '--', SETTINGS])
@@ -134,6 +137,23 @@ function batchCommands(top, refs, system) {
   }
   return sets[0]
 }
+/** The lines with a `screens` line for each commit whose newest full run is clean and passed: each after every batch
+ * line from before it, so that a later one still decides. A store that cannot be read adds none. */
+function withFullRuns(lines, { top, epic, command }, system) {
+  let runs = []
+  try {
+    runs = readRecords({ kind: 'full-run', epic }, at(top, system))
+  } catch { /* the lines alone decide */ }
+  const all = [...lines]
+  for (const run of new Map(runs.map((one) => [one.commit, one])).values()) {
+    if (run.what !== 'pass' || !run.clean || run.exit !== 0 || run.signal !== null) continue
+    const { v, time, commit, clean, exit, signal, ranS } = run
+    const before = all.findLastIndex((line) => Date.parse(line.time) < Date.parse(time))
+    all.splice(before + 1, 0, { v, time, epic, commit, base: commit, part: 'screens', clean, exit, signal, ranS,
+      command, checks: null, scope: 'full' })
+  }
+  return all
+}
 /** What the batch rules read: { epic, parts, lines (those with the default refs' commands, oldest first), other (the
  * lines with other commands) }, or { line }. */
 export function batchFacts({ top, epic, refs }, system = SYSTEM) {
@@ -142,7 +162,10 @@ export function batchFacts({ top, epic, refs }, system = SYSTEM) {
   try {
     const all = readBatches({ epic }, at(top, system))
     const fits = (line) => commands.hashes[line.part] === line.command
-    return { epic, parts: commands.parts, lines: all.filter(fits), other: all.filter((line) => !fits(line)) }
+    const { parts, hashes } = commands
+    const own = all.filter(fits)
+    const lines = parts.includes('screens') ? withFullRuns(own, { top, epic, command: hashes.screens }, system) : own
+    return { epic, parts, lines, other: all.filter((line) => !fits(line)) }
   } catch (error) {
     return { line: `checks: the batch records cannot be read: ${why(error)}` }
   }
@@ -185,8 +208,9 @@ function historyOf(git, t, tip, base) {
 }
 
 /** The batch rule's lines for `tip`. t: check-chain.mjs tools; base: where the epic's (or the PR's) commits start, or
- * null; links: the passing links (check-chain.mjs lightLinks) that have their line in the links store. */
-export function batchLines({ git, t, tip, base, facts, links }) {
+ * null; links: the passing links (check-chain.mjs lightLinks) that have their line in the links store; ran: null, or the
+ * full run's commit when the chain from it has lines of its own: the commits after it are the chain's to name. */
+export function batchLines({ git, t, tip, base, facts, links, ran = null }) {
   const history = historyOf(git, t, tip, base)
   const code = history.filter((one) => one.code)
   if (code.length === 0) return []
@@ -209,6 +233,7 @@ export function batchLines({ git, t, tip, base, facts, links }) {
       t.covers(link.commit, one.id) // the merge that brought the fix in, with nothing else
     open = open.filter((one) => !covered.has(one.id) && !merged(one))
   }
+  if (ran !== null) open = open.filter((one) => t.isAncestor(one.id, ran))
   const shown = (open.some((one) => one.first) ? open.filter((one) => one.first) : open).reverse() // oldest first
   const done = new Set(facts.lines.map((line) => line.commit).filter((sha) => sha !== tip && known.has(sha) &&
     batchState(facts.lines, sha, facts.parts).green))
@@ -275,6 +300,10 @@ function notNamed(git, { tip, epic, story, red, label }) {
 export const namedFix = (git, { head, epic, story, full }) =>
   notNamed(git, { tip: head, epic, story, red: full.commit, label: FIXES_FULL }) === null
 
+/** True when `story` has no file in the tree of the full run `full`: it may be its fix. */
+export const newStory = (git, { epic, story, full }) => storyId(story) !== null &&
+  !storyFiles(git, full.commit, epic).has(storyId(story))
+
 /** Whether `story` may start while the batch check is red: null (yes), a line why not, or undefined when no red check
  * is on record for this code. hasBranch(id): a branch of that story is there. */
 export function fixProblem({ git, t, tip, facts, story, hasBranch }) {
@@ -333,6 +362,13 @@ export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
   if (list.commit !== F.commit) return no('its list of failed checks is of another commit')
   if (list.failureList !== failureList) return no('its list came from another commands.failureList than the default')
   return { checks: list.checks }
+}
+/** True when a re-run that ran no check needed none: nothing failed, nothing was touched, and every path that changed
+ * since its start is a document or a test file (patterns: the default refs' checks.testFiles). */
+export function onlyTests(git, t, { since, commit, failed, touched, exit, signal }, patterns) {
+  if (failed !== 0 || touched !== 0 || exit !== 0 || signal !== null || !t.isAncestor(since, commit)) return false
+  return ask(git, `the change up to ${short(commit)}`, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '-z',
+    since, commit, '--').split('\0').filter(Boolean).every((path) => isDocument(path) || isTestFile(path, patterns))
 }
 /** True when `story` was built before the full run F: a green own-tests record on an ancestor of it, written first. */
 export const builtBefore = (records, story, F, t) => records.some((r) => r.kind === 'own-tests' && r.story === story &&
