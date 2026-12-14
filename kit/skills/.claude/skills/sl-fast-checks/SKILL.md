@@ -272,9 +272,9 @@ the queue. Use one name for one database.
 
 ### The three repo commands
 
-A repo sets them in `.saen/process.json`, next to `commands.verifyPr`, `unitAll` and `unitShared` (the variables each gets:
-`docs/reference.md`, "The batch check and the full run"). All three are optional, and `rerun.mjs` names the one it needs if it is
-missing. Each gets its value in an environment variable, never in the command text.
+A repo sets them in `.saen/process.json`, next to `commands.verifyPr`, `unitAll` and `unitShared` (the variables each
+gets: `docs/reference.md`, "The batch check and the full run"). All three are optional, and `rerun.mjs` names the one
+it needs if it is missing. Each gets its value in an environment variable, never in the command text.
 
 ```json
 "commands": {

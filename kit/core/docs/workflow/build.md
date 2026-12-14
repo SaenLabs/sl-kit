@@ -230,9 +230,8 @@ review and the final review, and for a missing or unreadable token log.
 Run `node .saen/story-ready.mjs --story <story file>` before those three checks: it prints `story-ready: unticked:
 <ID>`, `story-ready: no evidence: <ID>` or `story-ready: missing: <path> (<ID>)` for each finding, or `story-ready:
 ready (<n> items)`, and a story with a finding is not READY. An item marked `**Final gate:**` is skipped at READY and
-ticked at the final gate. At READY the coordinator also runs `node .saen/token-collect.mjs --epic <epic folder>` (the
-token lines are read from Claude Code's own logs, no hook needed). A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what
-the builder staged is not swept in.
+ticked at the final gate. A lead that commits in a builder's worktree names the file, `git commit -- <file>`, so what
+the builder staged is not swept in. At READY, also run `node .saen/token-collect.mjs --epic <epic folder>`.
 
 Where `checks.ready` is on (the default with the `guard` layer; `docs/workflow/settings.md`), run it as `node
 .saen/story-ready.mjs --story <story file> --base <integration branch>`. It then also refuses a story with no passing,
@@ -274,43 +273,34 @@ of an integration branch goes onto a new branch name, or the owner runs it.
 
 ### Batch gate (step 5)
 
-Each batch merge gets one check, run by the coordinator or the merger, never by builders. It has four parts:
+Each batch merge gets one batch check, run by the coordinator or the merger, never by builders. It has four parts:
 
 1. Each story is READY (step 4).
-2. **The batch rule** (it stands here only; every other file points here). On the merged tip, with a clean tree and the
-   generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`. It runs, side by
-   side, all unit tests (`commands.unitAll`, and `commands.unitShared` for the few that need the shared stack) and the
-   browser tests of the changed screens (`commands.checksForChange`, then `commands.runChecks`), and writes one record
-   for each part. The target is about 10 minutes (`batchCheck.targetMinutes`); it is printed, never a limit, and the
-   check never drops a test.
+2. **The batch rule** (stated here only; every other file points here). On the merged tip, with a clean tree and the
+   generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`. All unit tests
+   (`commands.unitAll`, and `commands.unitShared` for those that need the shared stack) and the browser tests of the
+   changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
+   part. The target is about 10 minutes (`batchCheck.targetMinutes`: printed, never a limit; no test is dropped). What
+   the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
    - Green: every part is green on that commit. The next batch starts only on green.
-   - Red: fix everything together, then run the same complete check again, never one part alone. The one exception is
-     a fix story whose committed file has the line `**Fixes batch check**: <first 12 of the red commit>`: it may start
-     while that check is red, one story at a time for each red commit.
+   - Red: fix everything together, then run the same complete check again, never one part alone. The one exception: a
+     fix story with `**Fixes batch check**: <first 12 of the red commit>` in its committed file may start meanwhile.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses
-     makes `checksForChange` print `SHARED`: the batch then runs those names plus `commands.keyChecks` (every browser
-     test where that is not set), and the one full run waits for the PR. With no map, an old map or a file the map
-     does not know, the answer is `FULL`: more tests, never fewer.
-   - What the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
+     adds `commands.keyChecks` to the changed screens' tests; with no map or an old one, every browser test runs.
    A failure goes back to the story's worker. A timing failure is compared with the last release before it is called
    load: the same command at the previous release tag, three runs, their median beside the failure; "flaky" without
    that comparison is not accepted (`docs/workflow/finish-and-release.md`, "What still guards quality", item 7).
-3. Where `commands.unitAll` is not set, the repo keeps the 1.8.4 rules: one light check through the broker
-   (`node .saen/broker.mjs run --record light-check --epic <epic folder> --what <batch>-check -- <command>`): the sync
-   check (`node .saen/process-kit-check.mjs`), a type or syntax check of the changed files, and the batch's new tests
-   with the existing tests that run the files it changed (`node .saen/affected-tests.mjs --base <the integration tip
-   before the batch>`). Never the full suite at a batch merge. No reviewer, no security review, no walk and no
-   verification agent run at a batch merge (`docs/WORKFLOW.md`, "Check order"). The next batch branches once parts 1
-   and 2 pass.
-4. The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>` and `node .saen/failure-log.mjs list --epic
-   <epic folder> --open`, adds the cause, fix and prevention of each open failure (`failure-log.mjs explain`), writes
-   the journal entries and `STATUS.md`, and checks that each document describing code the batch changed was updated.
+3. Never the full suite at a batch merge. No reviewer, no security review, no walk and no verification agent run at a
+   batch merge (`docs/WORKFLOW.md`, "Check order"). The next batch branches once parts 1 and 2 pass. Without
+   `commands.unitAll` the repo keeps the 1.8.4 light check (`docs/reference.md`, "The batch check and the full run").
+4. The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node
+   .saen/failure-log.mjs list --epic <epic folder> --open` lists, writes the journal and `STATUS.md`, and checks that
+   each document describing code the batch changed was updated.
 
 Where `checks.batch` is on, the command guard refuses the next story branch or worktree while a merge commit of the
-integration branch has no green batch record (under 1.8.4 rules: no passing, clean `light-check` record) on it or
-after it: `checks: batch merge <sha 12> (<subject, 60 chars>) ...`, then the last line `command-guard: epic <folder>
-waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused. `node
-.saen/check-gate.mjs batch --epic <folder>` prints the same lines for a repo without the `guard` layer.
+integration branch has no green batch record on it or after it (with no `commands.unitAll`: no passing `light-check`
+record), then prints `command-guard: epic <folder> waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>,
+logged.` The merge itself is never refused; `node .saen/check-gate.mjs batch --epic <folder>` prints the same lines.
 
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
 `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not

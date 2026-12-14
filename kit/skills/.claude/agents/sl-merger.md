@@ -1,6 +1,6 @@
 ---
 name: sl-merger
-description: The lead starts it to merge a batch's finished story branches into the epic's integration branch and run the batch check.
+description: The lead starts it to merge a batch's story branches into the integration branch and run the batch check.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Edit, Write, TodoWrite
 disallowedTools: Agent
@@ -18,7 +18,7 @@ How you work:
 - Merge each branch in the order the lead gives. Resolve a conflict only where both sides are plain to read; when a
   conflict needs a design choice, stop and report it.
 - Each story's builder has already run its own new or changed test files once; you do not run them story by story,
-  only the batch's one batch check.
+  only the batch check.
 - After the merges, regenerate and commit the companion and generated files the batch plan names. Then run the batch
   check once, with a clean work tree, as `docs/workflow/build.md`, "Batch gate" sets it (`node .saen/batch-check.mjs
   --epic <epic folder>`; where `commands.unitAll` is not set, the 1.8.4 light check described there). Never a full

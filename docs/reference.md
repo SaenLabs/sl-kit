@@ -812,6 +812,11 @@ files the scripts keep. Nothing here applies until `commands.unitAll` is set; be
 | `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --what "High: ..."` |
 | `settings-advice.mjs` | names each setting a repo has not set and what it costs (at sync and at each check), unless `settingsSilenced` holds it |
 
+The 1.8.4 light check, for a repo with no `commands.unitAll`: run once on the merged tip as `node .saen/broker.mjs run
+--record light-check --epic <folder> --what <batch>-check -- <command>`, with the sync check
+(`node .saen/process-kit-check.mjs`), a type or syntax check of the changed files, and the batch's new tests with the
+tests of the files it changed (`node .saen/affected-tests.mjs --base <the integration tip before the batch>`).
+
 What the repo's commands get, in environment variables (never in the command text):
 
 | Variable | Gets it | Meaning |
