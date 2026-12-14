@@ -204,8 +204,8 @@ const LIST_STUB = (rows, code) => `process.stdout.write(${JSON.stringify(rows)})
 const FINDINGS = 'h-11111111 2026-12-09T10:00:00Z by-hand 9.1 explained High: the check ignored a signal\n' +
   'h-22222222 2026-12-09T10:01:00Z by-hand - open Medium: a rule is unclear\nh-33333333 2026-12-09T10:02:00Z by-hand 9.2 explained Low: a typo\n' +
   'r-44444444 2026-12-09T10:03:00Z run 9.1 explained a run failed\nfailure-log: 4 failures, 1 without a cause\n'
-function reportLab(stub) {
-  const files = { '.saen/process.json': { schemaVersion: 1 }, [`docs/epics/${EPIC}/README.md`]: '# Epic\n',
+function reportLab(stub, settings = {}) {
+  const files = { '.saen/process.json': { schemaVersion: 1, ...settings }, [`docs/epics/${EPIC}/README.md`]: '# Epic\n',
     'docs/epics/_release-report-template.md': readFileSync(join(CORE, 'docs', 'epics', '_release-report-template.md'), 'utf8'),
     [`docs/epics/${EPIC}/_evidence/agent-runs.jsonl`]: jsonl([hook({ model: 'sonnet-x' }), hook({ agentId: 'm', agentType: 'main', stage: null, story: undefined, model: 'opus-x' })]),
     [`docs/epics/${EPIC}/stories/STORY-9.3-fix-a.md`]: '# Story 9.3\n\n**Fixes batch check**: abcdef0123456789\n',
@@ -271,10 +271,23 @@ describe('DW-5: findings with their story and build model, the stricter tests as
 describe('DW-4: check refuses while an open failure is found', () => {
   it('names each open failure with its id and the explain command', async () => {
     const open = 'r-aaaaaaaa 2026-12-09T10:00:00Z run 9.1 open a check run exited 1\nfailure-log: 1 failures, 1 without a cause\n'
-    const root = reportLab(LIST_STUB(open, 1))
+    const root = reportLab(LIST_STUB(open, 1), { commands: { unitAll: 'npm test' } })
     const c = await report(root, {}, ['check', '--epic', EPIC])
     expect(c.code).toBe(1)
     expect(c.out).toContain(`release-report: failure r-aaaaaaaa has no cause: node .saen/failure-log.mjs explain r-aaaaaaaa --epic ${EPIC} --cause TEXT --fix TEXT --prevent TEXT`)
+  })
+  it('an epic that began before commands.unitAll was set: the number, and no refusal (R22 d)', async () => {
+    const open = 'r-aaaaaaaa 2026-12-09T10:00:00Z run 9.1 open a check run exited 1\nfailure-log: 1 failures, 1 without a cause\n'
+    const c = await report(reportLab(LIST_STUB(open, 1)), {}, ['check', '--epic', EPIC])
+    expect(c.out).not.toContain('r-aaaaaaaa')
+    expect(c.err).toContain(`release-report: ${EPIC}: 1 failures have no cause`)
+  })
+  it('settings that cannot be read: refused, as for a new epic', async () => {
+    const open = 'r-aaaaaaaa 2026-12-09T10:00:00Z run 9.1 open a check run exited 1\nfailure-log: 1 failures, 1 without a cause\n'
+    const root = reportLab(LIST_STUB(open, 1))
+    put(root, { '.saen/process.json': '{ not json' })
+    git(root, 'commit', '-qam', 'broken')
+    expect((await report(root, {}, ['check', '--epic', EPIC])).out).toContain('failure r-aaaaaaaa has no cause')
   })
   it('says nothing about failures when none is open, or when failure-log.mjs is not there', async () => {
     const none = await report(reportLab(LIST_STUB('failure-log: 0 failures, 0 without a cause\n', 0)), {}, ['check', '--epic', EPIC])

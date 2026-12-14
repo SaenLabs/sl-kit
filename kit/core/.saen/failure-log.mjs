@@ -189,8 +189,15 @@ function collect(epic, system) {
   const state = openState(system)
   const { list, loose } = derived(epic, system, state)
   const store = lines(state, storeOf(system), system)
-  const all = [...list, ...store.filter((l) => typeof l.what === 'string' && typeof l.id === 'string' &&
-    (epic === null || l.epic === epic))]
+  const added = store.filter((l) => typeof l.what === 'string' && typeof l.id === 'string' &&
+    (epic === null || l.epic === epic))
+  // a red full run under the 1.8.5 rules adds its own failure, with the names: its check record is not shown as well
+  for (const l of added.filter((one) => one.source === 'run' && one.what.startsWith('full run: '))) {
+    const at = list.findLastIndex((r) => r.what.startsWith('full-run run ') && r.epic === l.epic &&
+      r.commit === l.commit && r.time <= l.time)
+    if (at >= 0) list.splice(at, 1)
+  }
+  const all = [...list, ...added]
   const byId = new Map(all.map((one) => [one.id, one]))
   for (const line of store) {
     const one = line.explain === true ? byId.get(line.id) : undefined

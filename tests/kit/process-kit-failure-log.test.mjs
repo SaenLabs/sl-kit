@@ -125,6 +125,20 @@ describe('111.5 DW-1: list reads the other stores', () => {
   })
 })
 
+describe('R23 c: one red full run is one failure', () => {
+  it('the entry with the names stands for the check record of the same run, and for no other', async () => {
+    const lab = new Lab()
+    lab.check({ kind: 'full-run', story: null, what: 'fail' })
+    lab.check({ kind: 'full-run', story: null, what: 'fail', commit: 'e'.repeat(40) })
+    FL.addFailure({ epic: EPIC, story: null, source: 'run', what: 'full run: 2 failed checks', commit: COMMIT, complete: true,
+      checks: ['a', 'b'] }, lab.system)
+    await lab.run('list', '--epic', EPIC)
+    expect(lab.out).toContain('failure-log: 2 failures, 2 without a cause')
+    expect(lab.out).toContain('full run: 2 failed checks')
+    expect(lab.out.match(/full-run run/g)).toHaveLength(1)
+  })
+})
+
 describe('111.5 DW-2 and DW-3: explain and add', () => {
   it('explain adds the three texts, a second call replaces them, and a listed failure shows it', async () => {
     const lab = new Lab()

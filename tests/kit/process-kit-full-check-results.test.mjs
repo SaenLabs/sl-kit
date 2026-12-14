@@ -133,7 +133,9 @@ const system = { ...SYSTEM, cpus: () => cpus, loadavg: () => [load, load, load],
     child.unref()
     return child.pid
   } }
-process.exit(await main(process.argv.slice(2), system))
+const code = await main(process.argv.slice(2), system)
+if (process.argv[2] === '_runner') process.exit(code)
+process.exitCode = code // as full-check.mjs does: process.exit can cut the output off
 `
 const RED = `printf 'b\tone\na\ttwo\nb\tthree\n' > "$SAEN_RUN_DIR/failures.txt"`
 const MAP = 'echo map > "$SAEN_MAP_DIR/map.json"'

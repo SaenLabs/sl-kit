@@ -113,8 +113,9 @@
 // KIT 1.8.5. Before reading the logs the report runs token-collect.mjs per --epic (not with --print); a failure is
 // named on stderr and it goes on. The Usage section ends with each epic's High and Medium findings (failures added by
 // hand whose text starts High or Medium) with story and build model, its tests made stricter (rows with an empty
-// Answer), and its fix stories. `check` refuses an open failure (its id and the explain command); prGate's `base`
-// goes to check-gate.mjs pr --base.
+// Answer), and its fix stories. `check` refuses an open failure (its id and the explain command) of an
+// epic that has the 1.8.5 rules (chain-links.mjs epicRules; a doubt refuses); for another it prints the number and goes
+// on. prGate's `base` goes to check-gate.mjs pr --base.
 //
 // NOT COVERED. The log is a record, not a proof; CI minutes are job durations. It trusts git, node, gh and this user.
 //
@@ -162,6 +163,7 @@ import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
+import { epicRules } from './chain-links.mjs'
 import { collectTokens, failureRows } from './usage.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
@@ -1608,6 +1610,7 @@ function hookEntries(system, top, head) {
 /** { lines, ready }: the lines of the check, each `release-report: …` (or model-check's own), [] when ready; the ready line. */
 function checkLines(system, top, asked) {
   const lines = []
+  const notes = []
   const fail = (text) => lines.push(`${NAME}: ${text}`)
   const head = commitId(top, 'HEAD')
   if (head === null) return { lines: [`${NAME}: git cannot read HEAD`] }
@@ -1672,6 +1675,11 @@ function checkLines(system, top, asked) {
     const ran = system.runNode([failureLog, 'list', '--epic', epic, '--open'], top)
     const open = failureRows(ran.stdout.toString('utf8'))
     if (ran.code === 0) continue
+    const tip = asked.head ? commitId(top, `refs/heads/${asked.head}`) : head
+    if (open.length > 0 && tip !== null && epicRules({ top, tip }).now === false) {
+      notes.push(`${NAME}: ${epic}: ${open.length} failures have no cause (the epic began before commands.unitAll was set: not refused)`)
+      continue
+    }
     for (const one of open) fail(`failure ${one.id} has no cause: node .saen/failure-log.mjs explain ${one.id} --epic ${epic} --cause TEXT --fix TEXT --prevent TEXT`)
     if (open.length === 0) fail(`failure-log.mjs list --epic ${epic} --open ended with ${ran.code}`)
   }
@@ -1688,7 +1696,7 @@ function checkLines(system, top, asked) {
   const cut = lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
   const sources = new Set(found.map(([, source]) => source))
   const held = sources.size === 1 ? `hook entries in ${found[0][1]}` : found.map(([event, source]) => `${event} in ${source}`).join('; ')
-  return { lines: cut, ready: `${NAME}: ready (${held})` }
+  return { lines: cut, notes, ready: `${NAME}: ready (${held})` }
 }
 
 /** `check`: prints its lines, or `release-report: ready`; the exit code. */
@@ -1702,7 +1710,8 @@ function runCheck(argv, system) {
   }
   try {
     const { top } = openTop(system)
-    const { lines, ready } = checkLines(system, top, asked)
+    const { lines, ready, notes = [] } = checkLines(system, top, asked)
+    for (const note of notes) system.err(`${note}\n`)
     system.out(lines.length === 0 ? `${ready}\n` : `${lines.join('\n')}\n`)
     return lines.length === 0 ? 0 : 1
   } catch (error) {
