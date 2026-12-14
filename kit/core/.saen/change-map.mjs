@@ -10,18 +10,26 @@
 // THE STORE: `<state folder>/maps/<repo id>/<commit>/`, one folder per full run, at most 5 (KEEP), the newest by the
 // time they were saved. Each folder of it must be this user's own, mode 0700 and no link, and a map holds only folders
 // and regular files: anything else is refused, never followed.
+// The map of a red full run is for its own chain of re-runs only: it is in `<repo id>/chains/<commit>/`, at most 5 too,
+// which findMap reads only when it is asked for that commit's chain.
 //
 // Exports:
 //   SYSTEM, KEEP
-//   saveMap(source, commit, system)   copies the folder `source` in as the map of `commit` (a full id), in place of an
+//   saveMap(source, commit, system, { chain })
+//                                     copies the folder `source` in as the map of `commit` (a full id), in place of an
 //                                     older one of it, then removes all but the newest 5. { dir } or { why }: an empty
 //                                     folder, a link or a special file in it, more than 64 MiB or 10,000 entries.
-//                                     Which run may keep its map is the caller's rule (full-check.mjs)
-//   findMap({ top, base, head, maxCommits }, system)
-//                                     the newest map whose commit is `base` or an ancestor of it: { dir, commit, age }.
+//                                     chain true: kept for the chain of that full run only. Which run may keep its
+//                                     map is the caller's rule (full-check.mjs)
+//   findMap({ top, base, head, maxCommits, chain }, system)
+//                                     the newest map whose commit is `base` or an ancestor of it, or has the same tree
+//                                     as one of the newest 500 commits of base's first-parent history (a squash
+//                                     merge): { dir, commit, age }. chain: the full id of a full run's commit, whose
+//                                     own chain map then comes first.
 //                                     { why }, one line, when there is none, when the one found is more than maxCommits
-//                                     commits old, or when the store is refused. age: the commits from the map's to
-//                                     `head` that change anything but documents (docs/, *.md), merges not counted
+//                                     commits old, or when the store is refused. age: the commits from the map's (or
+//                                     from the one with its tree) to `head` that change anything but
+//                                     documents (docs/, *.md), merges not counted
 //   isDocument(path)                  true for a document: under docs/, or *.md
 import { randomUUID } from 'node:crypto'
 import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync,
@@ -32,6 +40,8 @@ import { openState, safeText } from './run-ledger.mjs'
 
 export const KEEP = 5
 const FOLDER = 'maps'
+const CHAINS = 'chains'
+const TREES = 500 // how far back a squash merge is looked for
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const MAX_BYTES = 64 * 1024 * 1024
 const MAX_ENTRIES = 10_000
@@ -54,12 +64,13 @@ function ownFolder(path, system) {
   return true
 }
 
-/** The repo's map folder, checked from the state folder down; null when it is missing and `make` is not set. */
-function store(system, make) {
+/** The repo's map folder (chain: the one of the chain maps), checked from the state folder down; null when it is
+ * missing and `make` is not set. */
+function store(system, make, chain = false) {
   const id = system.repo(system.cwd()).repo
   if (typeof id !== 'string' || id === '') throw new Error('the working folder is not in a git repo')
   let path = openState(system).path
-  for (const name of [null, FOLDER, id]) {
+  for (const name of [null, FOLDER, id, ...(chain ? [CHAINS] : [])]) {
     if (name !== null) path = join(path, name)
     if (ownFolder(path, system)) continue
     if (!make) return null
@@ -98,14 +109,14 @@ function mapsIn(path, system) {
 }
 
 /** Keeps a full run's map. See the top of this file. */
-export function saveMap(source, commit, system = SYSTEM) {
+export function saveMap(source, commit, system = SYSTEM, { chain = false } = {}) {
   let draft = null
   try {
     if (!COMMIT.test(commit)) throw new Error('the commit is not a full id')
     if (!lstatSync(source).isDirectory()) throw new Error('the map is not a folder')
     const entries = entriesOf(source)
     if (!entries.some((one) => !one.folder)) return { why: 'the run wrote no map' }
-    const path = store(system, true)
+    const path = store(system, true, chain)
     mapsIn(path, system) // a store that is refused is left as it is
     draft = join(path, `.${randomUUID()}`)
     mkdirSync(draft, { mode: 0o700 })
@@ -131,16 +142,39 @@ export function saveMap(source, commit, system = SYSTEM) {
   }
 }
 
+/** A function that gives the commit of base's history that a map's commit stands for: itself when it is an ancestor of
+ * base, else the newest one with its tree (findMap), else undefined. */
+function standsFor(git, base) {
+  let trees = null
+  const read = () => {
+    const ran = git('rev-list', '--first-parent', `--max-count=${TREES}`, '--format=%T %H', base, '--')
+    const found = new Map()
+    for (const line of ran.status === 0 ? ran.stdout.split('\n') : []) {
+      const [tree, commit] = line.split(' ')
+      if (COMMIT.test(tree) && !found.has(tree)) found.set(tree, commit)
+    }
+    return found
+  }
+  return (commit) => {
+    if (git('merge-base', '--is-ancestor', commit, base).status === 0) return commit
+    const tree = git('rev-parse', '--verify', '--quiet', `${commit}^{tree}`)
+    return tree.status === 0 ? (trees ??= read()).get(tree.stdout.trim()) : undefined
+  }
+}
+
 /** The map to choose checks with. See the top of this file. */
-export function findMap({ top, base, head, maxCommits }, system = SYSTEM) {
+export function findMap({ top, base, head, maxCommits, chain }, system = SYSTEM) {
   try {
-    const path = store(system, false)
-    const maps = path === null ? [] : mapsIn(path, system)
+    const listed = (path) => (path === null ? [] : mapsIn(path, system))
+    const own = chain === undefined ? [] : listed(store(system, false, true)).filter((one) => one.commit === chain)
+    const maps = [...own, ...listed(store(system, false))]
     if (maps.length === 0) return { why: 'there is no map yet (a green full run saves one)' }
     const git = (...args) => system.git(top, args)
-    const map = maps.find((one) => git('merge-base', '--is-ancestor', one.commit, base).status === 0)
+    const at = standsFor(git, base)
+    let from
+    const map = maps.find((one) => (from = at(one.commit)) !== undefined)
     if (map === undefined) return { why: "no map's commit is in the history of the base" }
-    const range = `${map.commit}..${head}`
+    const range = `${from}..${head}`
     const counted = git('rev-list', '--count', '--no-merges', '--full-history', range, '--', ...NOT_DOCUMENTS)
     const age = Number(counted.stdout.trim())
     if (counted.status !== 0 || !/^\d+\n?$/.test(counted.stdout)) return { why: "the map's age cannot be read" }
