@@ -149,10 +149,11 @@ more run costs hours. Before the checkout, from your own branch (its scripts, ne
 .saen/check-records.mjs list --kind full-run` and look for the newest line whose commit is the first 12 characters of
 the PR's `headRefOid`. `clean` with `result pass`: the full check has passed; do not run step 3's block, and report
 PASS with that line. `result fail`: it has failed; report FAIL with that line, and do not run it again. No such line,
-another result or `dirty`: where the PR's branch is a local branch at that commit, `node .saen/check-gate.mjs pr
---epic <folder> --head <branch>` says whether a full run and its re-runs cover it (no line about a full run, a re-run
-or a cut file); else run step 3's block. A record is of the PR's own command: when the PR changes
-`.saen/process.json`, it does not count, and the base's command runs, as step 3 has it.
+another result or `dirty`: where a local branch is at that commit, `node .saen/check-gate.mjs pr`, given the epic
+folder (`--epic`) and that branch (`--head`, only a name of letters, digits and `. _ / -`), says whether a full run
+and its re-runs cover it (no line about a full run, a re-run or a cut file); else run step 3's block. A record is of
+the PR's own command: when the PR changes `.saen/process.json`, it does not count, and the base's command runs, as
+step 3 has it.
 
 1. **Baseline on the base branch.** Fetch the base and switch to it, detached, with hooks off, with
    `PR` set to the PR number. The block reads the base name itself, from `gh`; a `BASE` already set

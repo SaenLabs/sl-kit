@@ -213,7 +213,7 @@ describe('DW-5: the counts equal agent-runs.mjs', () => {
     const expected = JSON.parse(written)
     const dir = join(w.projects, 'f', SESSION, 'subagents')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-x1.jsonl'), `${text.replace(/^(\{"type":"user".*?)"content":"[^"]*"/, '$1"content":"STORY-7.1"')}`)
+    writeFileSync(join(dir, 'agent-x1.jsonl'), `${text.replace(/^(\{"type":"user".*?)"content":"[^"]*"/, '$1"content":"Story: 7.1"')}`)
     writeFileSync(join(w.projects, 'f', `${SESSION}.jsonl`), jsonl([user(0, 'x', { cwd: w.wt })]))
     collect(w)
     const got = byId(w, 'x1')[0]

@@ -160,7 +160,7 @@ describe('C11: /clear, and a session end after a collection', () => {
     writeMark(commonDir(w.root), SESSION, stamp(1), EPIC)
     w.collect()
     w.session(SESSION, [...lines, user(4, 'z', at), reply(5, 'c', at, 4)])
-    await HOOK.main([], { ...HOOK.SYSTEM, root: w.root, err: () => {}, readInput: async () => JSON.stringify({
+    await HOOK.main([], { ...HOOK.SYSTEM, root: w.root, load, err: () => {}, readInput: async () => JSON.stringify({
       hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: join(w.projects, 'f', `${SESSION}.jsonl`) }) })
     const own = readFileSync(w.log(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.agentId === SESSION)
     expect(own.map((l) => l.inTokens)).toEqual([3, 4])
@@ -422,7 +422,7 @@ describe('C7, C10: the documents say what the scripts do', () => {
     expect(REFERENCE).toContain('no check runs it')
   })
   it('a fix story has a new file, and one runs at a time during a red batch', () => {
-    expect(BUILD).toContain('not yet there on the red commit, and only one such story runs at a time')
+    expect(BUILD).toContain('Meanwhile one fix story at a time may start: its file is new since the red commit')
     expect(FINISH).toContain('in a story file that is new since that commit')
   })
 })

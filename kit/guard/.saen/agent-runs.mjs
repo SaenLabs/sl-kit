@@ -383,8 +383,7 @@ const folderOfLog = (root, file) => (file.startsWith(join(root, 'docs', 'epics')
 function sessionLine(system, lines, session, path, folder, open) {
   const common = lines.commonDir(system.root)
   return lines.withLock(common, session, () => {
-    const ends = [lines.readMark(common, session), lines.lastLine(system.root, session)].filter((one) => one !== null)
-    const mark = ends.sort((a, b) => Date.parse(b.end) - Date.parse(a.end))[0] ?? null // token-collect.mjs writes no mark
+    const mark = [lines.readMark(common, session), lines.lastLine(system.root, session)].filter(Boolean).sort((a, b) => Date.parse(b.end) - Date.parse(a.end))[0] ?? null
     const after = mark?.end ?? null
     const read = readTranscript(path, system.limits, after === null ? null : Date.parse(after), open)
     if (read === null) return { why: 'the transcript cannot be read' }

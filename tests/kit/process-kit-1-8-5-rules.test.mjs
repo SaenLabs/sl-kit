@@ -216,7 +216,7 @@ describe('kit 1.8.5 docs', () => {
     expect(b).toContain('At READY, also run `node .saen/token-collect.mjs --epic <epic folder>`')
     expect(b).toContain('The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node .saen/failure-log.mjs list --epic <epic folder> --open` lists')
     const f = t.get(F.FINISH)
-    for (const s of ['stricter-tests.json', 'node .saen/token-collect.mjs --epic <folder>', 'failure-log.mjs list --epic <folder> --open', 'add --what "High: ..."'])
+    for (const s of ['stricter-tests.json', 'node .saen/token-collect.mjs --epic <folder>', 'failure-log.mjs list --epic <folder> --open', 'add --epic <folder> --what "High: ..."'])
       expect(f, s).toContain(s)
   })
 
