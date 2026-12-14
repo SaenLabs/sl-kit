@@ -13,13 +13,13 @@ export const SILENCE_KEY = 'settingsSilenced'
 const MAX_BYTES = 1048576
 
 export const ADVICE = Object.freeze([
-  ['commands.unitAll', 'every unit test is not run in one go: a change is checked with a partial run'],
+  ['commands.unitAll', 'a batch is checked with the tests someone picks, not with every unit test'],
   ['commands.unitShared', 'the unit tests that need the shared stack are not run apart from the others'],
-  ['commands.checksForChange', 'the screen checks are not picked for a change: every change runs all of them'],
+  ['commands.checksForChange', 'the browser tests a change touches are not known, so each batch needs all of them'],
   ['commands.runChecks', 'the picked screen checks have no command to run them'],
   ['commands.failureList', 'one failed check costs a whole new full run'],
   ['commands.keyChecks', 'a change every screen uses has no short list of key journeys to run'],
-  ['commands.skipList', 'a check known to fail cannot be skipped by name: it fails every run'],
+  ['commands.skipList', 'a run that skipped tests still counts as passed, and nothing names them'],
   ['fullCheck.only', 'nothing stops the full browser run from being started outside full-check.mjs'],
 ])
 
