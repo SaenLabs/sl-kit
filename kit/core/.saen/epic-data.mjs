@@ -3,9 +3,7 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins and sibling kit
 // scripts only; it starts no process. Importing it runs nothing; a test passes its own system to main.
-//
 //   node .saen/epic-data.mjs <epic folder>
-//
 // <epic folder> is a folder name under docs/epics/ (also `docs/epics/<name>`). It first runs token-collect.mjs for the
 // epic (when that fails it says so on stderr and goes on), then writes docs/epics/<folder>/_evidence/epic-data.json
 // (v 1, at most 1 MiB; keys and parts: the kit 1.8.4 batch plan, "The epic data file"): tokens by stage and model, runs
@@ -385,25 +383,27 @@ function questionsOf(root, folder) {
   return out
 }
 
-/** The lessons part: the rows of the retro's lesson table. */
+/** The lessons part: the rows of the retro's lesson tables (kit 1.8.5: `### For this project` and `### For the kit`). */
 function lessonsOf(root, folder, scrub) {
   const retro = readText(join(root, 'docs', 'epics', folder, 'RETRO.md'), 'RETRO.md')
   if (retro.why !== undefined) return miss(retro.why)
   const lines = retro.text.split(/\r?\n/)
-  const head = lines.findIndex((l) => /^\|\s*Lesson\s*\|/.test(l))
-  const rows = []
+  const heads = lines.flatMap((l, i) => (/^\|\s*Lesson\s*\|/.test(l) ? [i] : []))
+  const [rows, parts] = [[], { 'For this project': 'project', 'For the kit': 'kit' }]
   let skipped = 0
-  if (head >= 0) {
+  for (const head of heads) {
+    const kind = parts[lines.slice(0, head).findLast((l) => l.startsWith('### '))?.slice(4).trim()]
     for (const line of lines.slice(head + 1)) {
       if (!line.startsWith('|')) break
       const cells = line.replace(/^\||\|\s*$/g, '').split(/(?<!\\)\|/).map((c) => c.trim())
       if (cells.every((c) => /^:?-+:?$/.test(c)) || cells.every((c) => c === '')) continue
       if (cells.length < 5 || cells[0] === '') { skipped += 1; continue }
       if (/^\[.*\]$/.test(cells[0])) continue // the template's own row
-      rows.push({ lesson: scrub(cells[0]), source: scrub(cells[1]), action: scrub(cells[2]), answer: scrub(cells[4]) })
+      const row = { lesson: scrub(cells[0]), source: scrub(cells[1]), action: scrub(cells[2]), answer: scrub(cells[4]) }
+      rows.push(kind ? { ...row, part: kind } : row)
     }
   }
-  if (rows.length === 0 && skipped === 0 && !/^No repeat problems found\.\s*$/m.test(retro.text) && head < 0) {
+  if (rows.length === 0 && skipped === 0 && !/^No repeat problems found\.\s*$/m.test(retro.text) && heads.length === 0) {
     return miss('RETRO.md has no lesson table and no "No repeat problems found." line')
   }
   return part(rows, skipped)

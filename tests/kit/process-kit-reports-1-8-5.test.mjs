@@ -303,3 +303,46 @@ describe('DW-8: prGate passes its base to check-gate.mjs pr --base', () => {
     expect((await gate({ base: '--evil' })).includes('--base')).toBe(false)
   })
 })
+
+// ── the retro template and its lessons (DW-6) ────────────────────────────────
+
+const RETRO_ROW = '| Lesson | Source | Action | Where / why | Answer |'
+describe('DW-6: the retro template takes its lessons from the failure log', () => {
+  const template = readFileSync(join(CORE, 'docs', 'epics', '_retro-template.md'), 'utf8')
+  it('says to run failure-log.mjs report first and take one row a cause from failures.md', () => {
+    const text = template.replace(/\n> /g, ' ').replace(/\s+/g, ' ')
+    expect(text).toContain('run `node .saen/failure-log.mjs report --epic <epic folder>`')
+    expect(text).toContain('`_evidence/failures.md`: one row for each cause, not for each failure')
+  })
+  it('has a project part and a kit part, with the same columns, and the kit row names its draft', () => {
+    const at = (h) => template.indexOf(`\n### ${h}\n`)
+    expect(at('For this project')).toBeGreaterThan(0)
+    expect(at('For the kit')).toBeGreaterThan(at('For this project'))
+    expect(template.split(RETRO_ROW)).toHaveLength(3)
+    const kit = template.slice(at('For the kit'), template.indexOf('\n## Stop'))
+    expect(kit).toContain('| kit-feedback | [the draft\'s path] |')
+  })
+  it('keeps the note that the rows do not block the PR, once', () => {
+    expect(template.split('The rows do not block the PR').length).toBe(2)
+  })
+})
+
+describe('DW-6: epic-data reads both lesson tables, and an old RETRO.md with one table as before', () => {
+  const table = (rows) => `${RETRO_ROW}\n|---|---|---|---|---|\n${rows.map((r) => `| ${r} | s | check | w | approve |`).join('\n')}\n`
+  const lessons = async (retro) => {
+    const root = epicRoot({ [`docs/epics/${EPIC}/RETRO.md`]: retro })
+    return (await writeData(root, {})).data.lessons
+  }
+  it('both tables: every row, each with its part', async () => {
+    const got = await lessons(`# R\n\n### For this project\n\n${table(['a'])}\n### For the kit\n\n${table(['b', 'c'])}`)
+    expect(got.map((r) => [r.lesson, r.part])).toEqual([['a', 'project'], ['b', 'kit'], ['c', 'kit']])
+  })
+  it('an old file with one table: the rows have no part', async () => {
+    const got = await lessons(`# R\n\n${table(['a'])}`)
+    expect(got).toEqual([{ lesson: 'a', source: 's', action: 'check', answer: 'approve' }])
+  })
+  it('the template\'s own rows are not lessons', async () => {
+    const template = readFileSync(join(CORE, 'docs', 'epics', '_retro-template.md'), 'utf8')
+    expect(await lessons(template)).toEqual([])
+  })
+})
