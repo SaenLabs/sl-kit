@@ -1,6 +1,7 @@
 /**
  * process-kit-change-map.test.mjs — story 111.1, DW-6 and the map half of DW-5: the store of the maps that say which
- * browser checks a change touches (change-map.mjs). Each test has a git repo and a state folder of its own.
+ * browser checks a change touches (change-map.mjs). Story 111.8, DW-5 and DW-8: the map of a red full run, and the map
+ * after a squash merge. Each test has a git repo and a state folder of its own.
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -42,11 +43,11 @@ class Lab {
     this.git('commit', '-q', '-m', path)
     return this.git('rev-parse', 'HEAD')
   }
-  save(commit) {
-    return saveMap(this.source, commit, this.system)
+  save(commit, more) {
+    return saveMap(this.source, commit, this.system, more)
   }
-  find(base, { head = base, maxCommits = 60, system = this.system } = {}) {
-    return findMap({ top: this.top, base, head, maxCommits }, system)
+  find(base, { head = base, maxCommits = 60, system = this.system, chain } = {}) {
+    return findMap({ top: this.top, base, head, maxCommits, chain }, system)
   }
 }
 
@@ -136,5 +137,75 @@ describe('DW-5: when there is no map to use, one line says why', () => {
     const why = `the map of ${commit.slice(0, 12)} is 2 commits old (most: 1)`
     expect(lab.find(commit, { head, maxCommits: 1 })).toEqual({ why })
     expect(lab.find(commit, { head, maxCommits: 2 })).toMatchObject({ age: 2 })
+  })
+})
+
+describe('story 111.8 DW-5: the map of a red full run is for its own chain only', () => {
+  it('only a reader that names that full run gets it, and it never takes the place of a map for all', () => {
+    const lab = new Lab()
+    const [green, red, fix] = [lab.commit(), lab.commit(), lab.commit()]
+    lab.save(green)
+    const { dir } = lab.save(red, { chain: true })
+    expect(readFileSync(join(dir, 'sub', 'map.json'), 'utf8')).toBe('the map')
+    expect(lab.find(fix)).toMatchObject({ commit: green })
+    expect(lab.find(fix, { chain: green })).toMatchObject({ commit: green })
+    expect(lab.find(fix, { chain: red })).toEqual({ dir, commit: red, age: 1 })
+    expect(lab.find(green, { chain: red })).toMatchObject({ commit: green }) // not in the history of that base
+    expect(readdirSync(lab.store).sort()).toEqual([green, 'chains'].sort())
+  })
+
+  it('with no map for all, another reader is told there is none; at most 5 are kept; a link is refused', () => {
+    const lab = new Lab()
+    const commits = Array.from({ length: KEEP + 1 }, () => lab.commit())
+    for (const commit of commits) lab.save(commit, { chain: true })
+    const base = commits.at(-1)
+    expect(lab.find(base).why).toContain('there is no map yet')
+    expect(lab.find(base, { chain: commits[0] }).why).toContain('there is no map yet')
+    expect(lab.find(base, { chain: commits[1] })).toMatchObject({ commit: commits[1] })
+    const chains = join(lab.store, 'chains')
+    renameSync(chains, join(lab.dir, 'moved'))
+    symlinkSync(join(lab.dir, 'moved'), chains)
+    expect(lab.find(base, { chain: base }).why).toContain('symbolic link')
+    expect(lab.save(base, { chain: true }).why).toContain('symbolic link')
+  })
+})
+
+describe('story 111.8 DW-8: after a squash merge the map is found by its tree', () => {
+  /** A branch of two commits with a map of its tip, squashed onto main: { tip, merged }. */
+  const squashed = (lab, { moved = false } = {}) => {
+    lab.commit('start.js')
+    lab.git('checkout', '-q', '-b', 'side')
+    lab.commit('a.js')
+    const tip = lab.commit('b.js')
+    lab.save(tip)
+    lab.git('checkout', '-q', 'main')
+    if (moved) lab.commit('other.js')
+    lab.git('merge', '-q', '--squash', 'side')
+    lab.git('commit', '-q', '-m', 'squashed')
+    return { tip, merged: lab.git('rev-parse', 'HEAD') }
+  }
+
+  it('its age counts from the squash commit', () => {
+    const lab = new Lab()
+    const { tip, merged } = squashed(lab)
+    expect(lab.find(merged)).toEqual({ dir: join(lab.store, tip), commit: tip, age: 0 })
+    const [base, head] = [lab.commit('c.js'), lab.commit('d.js')]
+    expect(lab.find(base, { head })).toMatchObject({ commit: tip, age: 2 })
+    expect(lab.find(base, { head, maxCommits: 1 }).why).toContain('is 2 commits old')
+  })
+
+  it('a map of another tree is not taken', () => {
+    const lab = new Lab()
+    const { merged } = squashed(lab, { moved: true })
+    expect(lab.find(merged)).toEqual({ why: "no map's commit is in the history of the base" })
+  })
+
+  it('only the first-parent history of the base counts', () => {
+    const lab = new Lab()
+    const { merged } = squashed(lab)
+    lab.git('checkout', '-q', '-b', 'apart', `${merged}~1`)
+    lab.commit('apart.js')
+    lab.git('merge', '-q', '--no-ff', '-m', 'merge', 'main')
+    expect(lab.find(lab.git('rev-parse', 'HEAD')).why).toContain('in the history of the base')
   })
 })
