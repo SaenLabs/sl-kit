@@ -270,8 +270,8 @@ describe('111.14: one explain command for several failures of one cause', () => 
   const T3 = ['--cause', TEXT.cause, '--fix', TEXT.fix, '--prevent', TEXT.prevent]
   async function many() {
     const lab = new Lab()
-    lab.check({ story: '12.1', what: 'first [x] run' })
-    lab.check({ story: '12.1', what: 'second run', time: '2026-12-14T10:01:00.000Z' })
+    lab.check({ story: '12.1', what: 'first a.b run' })
+    lab.check({ story: '12.1', what: 'second aXb run', time: '2026-12-14T10:01:00.000Z' })
     lab.check({ story: '12.2', what: 'third run', time: '2026-12-14T10:02:00.000Z' })
     await lab.run('list', '--epic', EPIC)
     return { lab, ids: lab.ids() }
@@ -318,8 +318,8 @@ describe('111.14: one explain command for several failures of one cause', () => 
   })
   it('DW-3: --what is plain text, and --open alone or without --epic is refused', async () => {
     const { lab } = await many()
-    expect(await lab.run('explain', '--open', '--what', '[x]', '--epic', EPIC, ...T3)).toBe(0)
-    expect(lab.out).toContain('first [x] run')
+    expect(await lab.run('explain', '--open', '--what', 'a.b', '--epic', EPIC, ...T3)).toBe(0)
+    expect(lab.out).toContain('first a.b run')
     expect(stored(lab)).toHaveLength(1)
     expect(await lab.run('explain', '--open', '--epic', EPIC, ...T3)).toBe(2)
     expect(await lab.run('explain', '--open', '--story', '12.1', ...T3)).toBe(2)
@@ -329,7 +329,7 @@ describe('111.14: one explain command for several failures of one cause', () => 
   it('DW-4: it prints each explained failure as list does and the number still open; none found is exit 1', async () => {
     const { lab, ids } = await many()
     expect(await lab.run('explain', ids[0], ids[1], ...T3)).toBe(0)
-    expect(lab.out).toContain(`${ids[0]} ${T} run 12.1 explained first [x] run`)
+    expect(lab.out).toContain(`${ids[0]} ${T} run 12.1 explained first a.b run`)
     expect(lab.out).toContain(`${ids[1]} `)
     expect(lab.out).not.toContain(`${ids[2]} `)
     expect(lab.out).toContain('2 explained, 1 still open')
