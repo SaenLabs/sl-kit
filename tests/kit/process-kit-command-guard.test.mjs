@@ -330,7 +330,7 @@ const UNFINISHED = {
 const EVERYDAY = bash(
   'git status && git diff --stat && git log -1 --format="%H (commit)"', 'git add -A && git commit -q -m "fix: don\'t push" && git push -u origin feature/x',
   'git rev-parse "HEAD^{commit}"', 'for f in a b; do echo "commit $f"; done', 'if git diff --quiet; then echo "nothing to commit"; fi',
-  'pnpm add -D husky', 'cat .husky/pre-push', 'tmux kill-session -t x', "jq '.commits[0].sha' x.json", "awk '/commit/ {print $2}' log.txt",
+  'pnpm add -D husky', 'cat .husky/pre-push', 'tmux -L mine kill-session -t x', "jq '.commits[0].sha' x.json", "awk '/commit/ {print $2}' log.txt",
   "sed -n '/commit/p' x", 'gh pr view 5 --json commits', 'git show "HEAD:a/b" | head -5', 'x=(a b); git commit -m x',
   'git branch --list "x*" # commit', 'git commit -m x 2>&1 | tail -3', 'case "$X" in *commit*) echo y ;; *) echo n ;; esac',
   'git commit -m x -- src/{a,b}.ts', 'echo \'{}\' > x && git commit -am x', 'arr=("$@"); echo "${arr[0]} commit"',
