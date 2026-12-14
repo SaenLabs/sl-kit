@@ -103,7 +103,7 @@ function lab({ settings = { schemaVersion: 1, layers: ['core', 'guard'] }, base 
     const counted = { reads: 0 }
     const system = {
       cwd: () => repo, out: (t) => out.push(t), err: (t) => err.push(t),
-      records: { ...ready.SYSTEM.records, stateDir: () => state,
+      records: { ...ready.SYSTEM.records, stateDir: () => state, collect: () => ({ ok: true }),
         readRecords: (filter, sys) => (counted.reads += 1, ready.SYSTEM.records.readRecords(filter, sys)) },
     }
     const code = await ready.main(['--story', made.story, ...args], system)
@@ -346,7 +346,7 @@ describe('108.4 break-it list', () => {
     writeFileSync(outside, storyText(TIP_ITEMS))
     const out = []
     const system = { cwd: () => made.repo, out: (t) => out.push(t), err: () => {},
-      records: { ...ready.SYSTEM.records, stateDir: () => made.state } }
+      records: { ...ready.SYSTEM.records, stateDir: () => made.state, collect: () => ({ ok: true }) } }
     expect(await ready.main(['--story', outside, '--base', 'main'], system)).toBe(1)
     expect(out.join('')).toContain('story-ready: the story file is not in this repo')
   })

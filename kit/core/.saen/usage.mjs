@@ -2,9 +2,9 @@
 // usage.mjs: the real usage of one epic, per stage and per story, from the token log that the agent-runs.mjs hook
 // writes, and the epic's check runs from the broker's record store.
 //
-// Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins only,
-// starts no process, reads only and writes nothing but its output. Importing it runs nothing; release-report.mjs
-// imports it for its `## Usage by stage` section, and a test passes its own system to main.
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins only; reads
+// only. Importing it runs nothing; its exports also serve epic-data.mjs, release-report.mjs and story-ready-records.mjs
+// (kit 1.8.5: collectTokens, batchRows, failureRows); a test passes its own system to main.
 //
 //   node .saen/usage.mjs <epic folder> [--json]
 //
@@ -27,9 +27,10 @@
 //     When it is not there, or it throws: `Check runs: not read (<why>)`; the other tables still print.
 //
 // WHAT IT PRINTS. Table "By stage", one row a group, in this order, each row always shown:
-//   plan (research, stories, plan, design-attack), build (build, tests), batch check (merge, checks, batch-check),
-//   final (final, walk), review (security-review, final-review, fix-review), fix (fix), release (release), other
-//   (any other stage, or none), lead (agentType `main`, whatever its stage), total.
+//   plan (stories, plan, design-attack), research, build (build, tests), merge, checks (checks, batch-check), final,
+//   walk, review (security-review, final-review, fix-review), fix, release, other (any other stage, or none), lead
+//   (agentType `main`, whatever its stage), total; planning, research, merges, checks, reviews and the walk each have
+//   a row of their own (kit 1.8.5).
 //   | Stage | Agents | Minutes | First start | Last end | Output | New input | Cache read | Models |
 //   Each agent run counts once (kit 1.8.2, R13 M2): the lines are read by usage-lines.mjs's reader, so a line with no
 //   `after` replaces the run's earlier lines and one with `after` (kit 1.8.4) adds to them; Agents counts runs. New
@@ -57,10 +58,13 @@ const FIGURES = ['inTokens', 'outTokens', 'cacheRead', 'cacheWrite']
 const OLD_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 /** The groups of the "By stage" table, in order, and the stages each holds. */
 export const GROUPS = Object.freeze([
-  ['plan', ['research', 'stories', 'plan', 'design-attack']],
+  ['plan', ['stories', 'plan', 'design-attack']],
+  ['research', ['research']],
   ['build', ['build', 'tests']],
-  ['batch check', ['merge', 'checks', 'batch-check']],
-  ['final', ['final', 'walk']],
+  ['merge', ['merge']],
+  ['checks', ['checks', 'batch-check']],
+  ['final', ['final']],
+  ['walk', ['walk']],
   ['review', ['security-review', 'final-review', 'fix-review']],
   ['fix', ['fix']],
   ['release', ['release']],
@@ -76,6 +80,8 @@ const CHECK_HEAD = ['Kind', 'Story or epic', 'Commit', 'Exit', 'Minutes', 'Time'
 // eslint-disable-next-line no-control-regex
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu
 const HERE = dirname(fileURLToPath(import.meta.url))
+const COLLECT = await import('./token-collect.mjs').catch(() => null)
+const FAILURE = /^([a-z]-[0-9a-f]{8}) \S+ (\S+) (\S+) (open|explained)( kit)? (.*)$/
 
 // ── the system ──
 
@@ -409,6 +415,47 @@ export function usageMarkdown(usage, level = 2) {
   }
   return out.join('\n')
 }
+
+// ── for epic-data.mjs, release-report.mjs and story-ready-records.mjs (kit 1.8.5) ──
+
+/** Runs token-collect.mjs for an epic of the repo at `top`: { ok: true }, or { ok: false, why }. Never throws. */
+export function collectTokens(top, folder) {
+  if (COLLECT === null) return { ok: false, why: 'token-collect.mjs is not there' }
+  let said = ''
+  const take = (text) => { said += text }
+  try {
+    const code = COLLECT.main(['--epic', folder], { ...COLLECT.SYSTEM, root: top, out: take, err: take })
+    return code === 0 ? { ok: true } : { ok: false, why: `exit ${code}: ${cell(said.trim().split('\n')[0])}` }
+  } catch (error) {
+    return { ok: false, why: cell(error?.message ?? error) }
+  }
+}
+
+/** The batch runs by part: [{ part, runs, failed, ranS, waitedS }]. `raw`: the broker's events text, or null. */
+export function batchRows(records, raw) {
+  const grants = (raw ?? '').split('\n').flatMap((line) => {
+    const v = (() => { try { return JSON.parse(line) } catch { return null } })()
+    return v?.type === 'grant' && typeof v.what === 'string' && Number.isFinite(v.waitedS) ? [{ ...v, at: Date.parse(v.time) }] : []
+  })
+  const used = new Set()
+  return ['units', 'units-shared', 'screens'].flatMap((part) => {
+    const mine = records.filter((r) => r.part === part)
+    let [found, waited] = [0, 0]
+    for (const r of mine) { // the grant labelled `batch <part>` that began this run: before its end, about ranS earlier
+      const end = Date.parse(r.time)
+      const g = grants.find((e) => !used.has(e) && e.what === `batch ${part}` && e.at <= end && e.at >= end - (r.ranS + 60) * 1000)
+      if (g !== undefined) { used.add(g); found += 1; waited += g.waitedS }
+    }
+    const why = raw === null ? 'no broker event log' : `no broker grant for ${mine.length - found} of ${mine.length} runs`
+    const failed = mine.filter((r) => r.exit !== 0 || r.signal !== null || !r.clean).length
+    return mine.length === 0 ? [] : [{ part, runs: mine.length, failed, ranS: round1(mine.reduce((t, r) => t + r.ranS, 0)),
+      waitedS: found === mine.length ? waited : { missing: why } }]
+  })
+}
+
+/** The failures of `failure-log.mjs list` output: [{ id, source, story, open, kit, what }]. */
+export const failureRows = (text) => String(text).split('\n').map((line) => FAILURE.exec(line)).filter(Boolean).map((m) => ({
+  id: m[1], source: m[2], story: m[3] === '-' ? null : m[3], open: m[4] === 'open', kit: m[5] !== undefined, what: m[6] }))
 
 // ── the command ──
 
