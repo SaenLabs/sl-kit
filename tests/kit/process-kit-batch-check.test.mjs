@@ -318,6 +318,68 @@ describe('DW-5: without a good map every check runs, and one line says why', () 
   })
 })
 
+describe('skipped tests: each part asks commands.skipList, as a light check does', () => {
+  const skipped = (name) => `echo ${name}; printf 'unit\\t${name}\\n' > "$SAEN_REPORT_DIR/skips"`
+  const skipList = `echo asked >> "$OUT/asked"; echo "$SAEN_REPORT_DIR" >> "$OUT/folders"; cat "$SAEN_REPORT_DIR"/*`
+  const make = (commands, allowed) => {
+    const lab = new Lab({ commands: { unitAll: skipped('one'), runChecks: skipped('two'), skipList, ...commands } })
+    if (allowed.length > 0) {
+      const entries = allowed.map((test) => ({ check: 'unit', test, reason: 'a reason that is long enough' }))
+      lab.write(`docs/epics/${EPIC}/skips-allowed.json`, JSON.stringify({ v: 1, allowed: entries }))
+      lab.head = lab.commit('allow')
+    }
+    return lab
+  }
+  const run = (lab, env = {}) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out, ...env })
+  it('allowed skips are green, and the folders are gone', () => {
+    const lab = make({}, ['one', 'two'])
+    const r = run(lab, { SAEN_REPORT_DIR: lab.out })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    for (const part of ['units', 'screens']) expect(r.stdout).toContain(`${part}: skipped tests: 1, all allowed`)
+    expect(r.stdout).not.toContain('was not skipped')
+    const folders = lab.ran('folders').trimEnd().split('\n')
+    expect(new Set(folders).size).toBe(2)
+    for (const folder of folders) expect(existsSync(folder), folder).toBe(false)
+    const store = readdirSync(join(lab.state, 'check-records')).find((name) => name.endsWith('.skips.jsonl'))
+    expect(readFileSync(join(lab.state, 'check-records', store), 'utf8').trimEnd().split('\n')).toHaveLength(2)
+  })
+  it('one that is not allowed makes its own part red and is named; the reports of two parts do not mix', () => {
+    const lab = make({}, ['one'])
+    const r = run(lab)
+    expect(r.status).toBe(1)
+    expect(lab.line('units')).toMatchObject({ exit: 0 })
+    expect(lab.line('screens')).toMatchObject({ exit: 1, signal: null })
+    const last = r.stderr.trimEnd().split('\n')
+    expect(last[0]).toBe('batch-check: screens: skipped: unit two is not in skips-allowed.json')
+    expect(last.at(-1)).toMatch(/^batch-check: red: screens \(exit 1; skipped tests: 1 not in skips-allowed\.json\), log: /)
+    expect(r.stderr).not.toContain('unit one')
+  })
+  it('a commands.skipList that fails is red, with the reason', () => {
+    const r = run(make({ skipList: 'exit 5' }, []))
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('red: units (exit 1; skipped tests: commands.skipList failed (exit 5))')
+  })
+  it('a red command and a stopped one do not ask', async () => {
+    const red = make({ unitAll: 'echo x; exit 3', checksForChange: null, runChecks: null }, [])
+    expect(run(red).status).toBe(1)
+    expect([red.ran('asked'), red.line('units').exit]).toEqual([null, 3])
+    const lab = make({ unitAll: `trap 'exit 0' INT; echo on > "$OUT/units"; echo on; while :; do sleep 0.1; done`,
+      checksForChange: null, runChecks: null }, [])
+    const check = lab.start(SCRIPT, ['--epic', EPIC], { SAEN_BROKER: 'off', OUT: lab.out })
+    await until('the command', () => lab.ran('units'))
+    check.child.kill('SIGINT')
+    expect(await check.ended).toBe(1)
+    expect(lab.ran('asked')).toBe(null)
+    expect(lab.line('units')).toMatchObject({ signal: 'SIGINT', exit: 130 })
+  }, 60_000)
+  it('not set: one line, and the result does not change', () => {
+    const r = new Lab().run()
+    expect(r.status).toBe(0)
+    expect(r.stdout.split('\n').filter((line) => line.includes('skip')))
+      .toEqual(['batch-check: skipped tests: not checked (commands.skipList is not set)'])
+  })
+})
+
 describe('DW-7: commands.unitAll is not set', () => {
   it('one line, exit 1, no record', () => {
     const lab = new Lab({ commands: { unitAll: null } })
