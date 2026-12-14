@@ -55,7 +55,7 @@ class Lab {
     writeFileSync(join(this.dir, 'map', 'map.json'), '{}')
     const all = {
       unitAll: 'echo units ran',
-      checksForChange: `printf '%s' "$SAEN_BASE" > '${this.out}/base'; cp "$SAEN_MAP_DIR/map.json" '${this.out}/map' && ` +
+      checksForChange: `printf '%s' "$SAEN_BASE" > '${this.out}/base'; cat "$SAEN_MAP_DIR/map.json" > '${this.out}/map' && ` +
         `cat '${this.dir}/answer.txt'`,
       runChecks: `cat "$SAEN_FILES"; cat "$SAEN_FILES" > '${this.out}/ran'`,
       ...commands,
