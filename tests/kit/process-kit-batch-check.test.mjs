@@ -1,0 +1,429 @@
+/**
+ * process-kit-batch-check.test.mjs — story 111.1: the one check after a batch (batch-check.mjs).
+ *
+ * Each test makes a git repo in a temporary folder on feature/epic-12-x with stand-in commands, and a state folder of
+ * its own (SAEN_STATE_DIR). The real batch-check.mjs runs with node. Only the lease tests use the real broker; the
+ * others run with SAEN_BROKER=off, so this computer's load cannot hold them.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
+const SCRIPT = join(CORE, 'batch-check.mjs')
+const BROKER = join(CORE, 'broker.mjs')
+const { main, SYSTEM, parseAnswer } = await import(SCRIPT)
+const { readBatches } = await import(join(CORE, 'batch-records.mjs'))
+const { saveMap } = await import(join(CORE, 'change-map.mjs'))
+const EPIC = '12-x'
+const scratch = []
+const children = []
+afterAll(() => {
+  for (const child of children) if (child.exitCode === null) child.kill('SIGKILL')
+  for (const dir of scratch) rmSync(dir, { recursive: true, force: true })
+})
+const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false',
+  '-c', 'core.hooksPath=/dev/null']
+const FULL = 'every browser check: '
+
+async function until(what, test, ms = 30_000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const value = test()
+    if (value) return value
+    if (Date.now() > end) throw new Error(`waited ${ms} ms for ${what}`)
+    await new Promise((done) => setTimeout(done, 25))
+  }
+}
+
+class Lab {
+  /** `answer`: what checksForChange prints; `change`: the path the batch changes; `map`: a map of the base. */
+  constructor({ commands = {}, answer = 'b\na\n', change = 'app.js', map = true, settings = {} } = {}) {
+    this.dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-batch-check-')))
+    scratch.push(this.dir)
+    for (const name of ['repo/.saen', `repo/docs/epics/${EPIC}`, 'home', 'tmp', 'map', 'out']) {
+      mkdirSync(join(this.dir, name), { recursive: true })
+    }
+    this.repo = join(this.dir, 'repo')
+    this.state = join(this.dir, 'state')
+    this.out = join(this.dir, 'out')
+    mkdirSync(this.state, { mode: 0o700 })
+    writeFileSync(join(this.dir, 'answer.txt'), answer)
+    writeFileSync(join(this.dir, 'map', 'map.json'), '{}')
+    const all = {
+      unitAll: 'echo units ran',
+      checksForChange: `printf '%s' "$SAEN_BASE" > '${this.out}/base'; cp "$SAEN_MAP_DIR/map.json" '${this.out}/map' && ` +
+        `cat '${this.dir}/answer.txt'`,
+      runChecks: `cat "$SAEN_FILES"; cat "$SAEN_FILES" > '${this.out}/ran'`,
+      ...commands,
+    }
+    this.commands = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null))
+    this.write('.saen/process.json', JSON.stringify({ ...settings, commands: this.commands }))
+    this.write(`docs/epics/${EPIC}/README.md`, '# epic\n')
+    this.git('init', '-q', '-b', 'main')
+    this.base = this.commit('base')
+    this.git('checkout', '-q', '-b', `feature/epic-${EPIC}`)
+    this.write(change, 'changed\n')
+    this.head = this.commit('the batch')
+    this.env = { PATH: process.env.PATH, HOME: join(this.dir, 'home'), TMPDIR: join(this.dir, 'tmp'), LC_ALL: 'C',
+      SAEN_STATE_DIR: this.state }
+    this.system = { ...SYSTEM, stateDir: () => this.state, cwd: () => this.repo }
+    if (map) expect(saveMap(join(this.dir, 'map'), this.base, this.system)).toHaveProperty('dir')
+  }
+  write(path, text) {
+    mkdirSync(dirname(join(this.repo, path)), { recursive: true })
+    writeFileSync(join(this.repo, path), text)
+  }
+  git(...args) {
+    const r = spawnSync('git', [...IDENTITY, ...args], { cwd: this.repo, encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+    return r.stdout.trim()
+  }
+  commit(message) {
+    this.git('add', '-A')
+    this.git('commit', '-q', '--allow-empty', '-m', message)
+    return this.git('rev-parse', 'HEAD')
+  }
+  run(args = ['--epic', EPIC], env = { SAEN_BROKER: 'off' }) {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd: this.repo, encoding: 'utf8', timeout: 60_000, env: { ...this.env, ...env },
+    })
+    expect(r.error).toBeUndefined()
+    return r
+  }
+  /** Starts a script of the kit and does not wait: { child, text(), ended }. */
+  start(script, args, env = {}) {
+    const child = spawn(process.execPath, [script, ...args], { cwd: this.repo, env: { ...this.env, ...env } })
+    children.push(child)
+    let text = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (text += chunk))
+    return { child, text: () => text, ended: new Promise((done) => child.on('close', done)) }
+  }
+  lines() {
+    return readBatches({}, this.system)
+  }
+  line(part) {
+    return this.lines().findLast((one) => one.part === part)
+  }
+  ran(name = 'ran') {
+    const path = join(this.out, name)
+    return existsSync(path) ? readFileSync(path, 'utf8') : null
+  }
+}
+
+describe('DW-1: side by side, each part in a lease of its own', () => {
+  it('units ends while units-shared still waits for the stack that another run holds', async () => {
+    const lab = new Lab({ commands: { checksForChange: null, runChecks: null,
+      unitAll: 'echo "lease $SAEN_LEASE"; printf %s "$SAEN_LEASE" > "$OUT/units"',
+      unitShared: 'echo shared; printf %s "$SAEN_LEASE" > "$OUT/shared"' } })
+    const free = join(lab.dir, 'free')
+    const hold = `echo holding; while [ ! -e '${free}' ]; do sleep 0.05; done`
+    const holder = lab.start(BROKER, ['run', '--cpu', '1', '--needs', 'stack', '--', '/bin/bash', '-c', hold])
+    await until('the holder', () => holder.text().includes('holding'))
+    const check = lab.start(SCRIPT, ['--epic', EPIC], { OUT: lab.out })
+    await until('the units line', () => lab.lines().length === 1)
+    expect(lab.lines()[0]).toMatchObject({ part: 'units', exit: 0, clean: true })
+    const waiting = await until('the waiting run', () => readdirSync(join(lab.state, 'leases'))
+      .filter((name) => name.endsWith('.wait')).map((name) => readFileSync(join(lab.state, 'leases', name), 'utf8'))[0])
+    expect(JSON.parse(waiting)).toMatchObject({ what: 'batch units-shared', needs: ['stack'] })
+    expect(lab.ran('shared')).toBe(null)
+    writeFileSync(free, '')
+    expect(await check.ended, check.text()).toBe(0)
+    expect(await holder.ended).toBe(0)
+    expect(lab.line('units-shared')).toMatchObject({ exit: 0, clean: true })
+    expect(lab.ran('units')).toMatch(/^[0-9a-f-]{36}$/)
+    expect(lab.ran('shared')).toMatch(/^[0-9a-f-]{36}$/)
+    expect(lab.ran('shared')).not.toBe(lab.ran('units'))
+  }, 90_000)
+
+  it('the three parts run at the same time, and units-shared alone asks for the stack', async () => {
+    const meet = (name) => `touch "$OUT/${name}"; echo ${name}; for i in $(seq 400); do ` +
+      '[ -e "$OUT/a" ] && [ -e "$OUT/b" ] && [ -e "$OUT/c" ] && exit 0; sleep 0.05; done; exit 9'
+    const lab = new Lab({ commands: { unitAll: meet('a'), unitShared: meet('b'), runChecks: meet('c') } })
+    const asked = []
+    const spawnIt = (program, args, options) => {
+      if (args[1] === 'run') asked.push(args.slice(1, args.indexOf('--')))
+      return spawn(program, args, { ...options, detached: true })
+    }
+    const env = () => ({ ...lab.env, OUT: lab.out, SAEN_BROKER: 'off' })
+    const said = []
+    const system = { ...lab.system, env, spawn: spawnIt, share: () => 3, tmp: () => join(lab.dir, 'tmp'),
+      out: (text) => said.push(text), err: (text) => said.push(text) }
+    expect(await main(['--epic', EPIC], system), said.join('')).toBe(0)
+    expect(asked).toHaveLength(3)
+    const of = (part) => asked.find((args) => args.includes(`batch ${part}`))
+    expect(of('units-shared')).toEqual(['run', '--cpu', '1-3', '--what', 'batch units-shared', '--needs', 'stack'])
+    for (const part of ['units', 'screens']) expect(of(part)).toEqual(['run', '--cpu', '1-3', '--what', `batch ${part}`])
+  }, 60_000)
+
+  it('is refused inside a lease', () => {
+    const lab = new Lab()
+    const r = spawnSync(process.execPath, [BROKER, 'run', '--cpu', '1', '--', process.execPath, SCRIPT, '--epic', EPIC],
+      { cwd: lab.repo, encoding: 'utf8', timeout: 60_000, env: lab.env })
+    expect(r.status, r.stderr).toBe(1)
+    expect(r.stderr).toContain('refused: this runs inside a lease')
+    expect(lab.lines()).toEqual([])
+  }, 60_000)
+})
+
+describe('DW-2: a red part stops no other', () => {
+  it('the last lines name every red part and its log', () => {
+    const lab = new Lab({ commands: { unitAll: 'echo first red; exit 3', unitShared: 'sleep 1; echo shared ran',
+      runChecks: 'sleep 1; echo the checks ran; exit 1' } })
+    const r = lab.run()
+    expect(r.status).toBe(1)
+    expect(lab.line('units-shared')).toMatchObject({ exit: 0 })
+    const last = r.stderr.trimEnd().split('\n')
+    expect(last).toHaveLength(2)
+    const logs = last.map((line) => /^batch-check: red: (\S+) \(exit (\d)\), log: (.+)$/.exec(line).slice(1))
+    expect(logs.map(([part, exit]) => [part, exit])).toEqual([['units', '3'], ['screens', '1']])
+    expect(readFileSync(logs[0][2], 'utf8')).toContain('first red')
+    expect(readFileSync(logs[1][2], 'utf8')).toContain('the checks ran')
+  })
+})
+
+describe('DW-3: the record', () => {
+  it('each part writes its line, and a green check leaves no folder', () => {
+    const lab = new Lab({ commands: { unitShared: 'echo shared' } })
+    const r = lab.run()
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stderr).toBe('')
+    const lines = lab.lines()
+    expect(lines.map((line) => line.part).sort()).toEqual(['screens', 'units', 'units-shared'])
+    for (const line of lines) {
+      expect(Object.keys(line)).toEqual(['v', 'time', 'epic', 'commit', 'base', 'part', 'clean', 'exit', 'signal',
+        'ranS', 'command', 'checks', 'scope'])
+      expect(line).toMatchObject({ v: 1, epic: EPIC, commit: lab.head, base: lab.base, clean: true, exit: 0, signal: null })
+    }
+    expect(lab.line('screens')).toMatchObject({ checks: 2, scope: 'names' })
+    expect(lab.line('units')).toMatchObject({ checks: null, scope: 'full' })
+    expect(readdirSync(join(lab.dir, 'tmp'))).toEqual([])
+  })
+  it('a tree that is not clean at the start: nothing runs, every line says clean false, exit 1', () => {
+    const lab = new Lab({ commands: { unitAll: 'echo ran > "$OUT/units"' } })
+    lab.write('app.js', 'not committed\n')
+    const r = lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('the work tree is not clean (1 path); finish it, then run again. Nothing ran')
+    expect(lab.lines().map(({ part, clean, exit }) => [part, clean, exit])).toEqual([['units', false, 1], ['screens', false, 1]])
+    expect([lab.ran('units'), lab.ran()]).toEqual([null, null])
+  })
+  it.each([
+    ['a file left in the tree', 'echo x; echo x > left.txt'],
+    ['a HEAD that moved', 'echo x; git -c user.name=k -c user.email=k@example.invalid commit -q --allow-empty -m moved'],
+  ])('%s gives clean false and exit 1', (_what, unitAll) => {
+    const lab = new Lab({ commands: { unitAll, checksForChange: null, runChecks: null } })
+    const r = lab.run()
+    expect(r.status, r.stdout).toBe(1)
+    expect(lab.lines()).toHaveLength(1)
+    expect(lab.line('units')).toMatchObject({ commit: lab.head, clean: false, exit: 0 })
+    expect(r.stderr).toContain('the tree is not clean or HEAD moved')
+  })
+})
+
+describe('DW-4: the scope of the screens', () => {
+  const keyChecks = 'echo key; echo "files ${SAEN_FILES-none}" > "$OUT/key"'
+  const run = (lab) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
+  it('names only: commands.runChecks gets them, sorted and once each, with the base and the map handed on', () => {
+    const lab = new Lab({ answer: 'b c\na\nb c\n', commands: { keyChecks } })
+    expect(run(lab).status).toBe(0)
+    expect(lab.ran()).toBe('a\nb c\n')
+    expect([lab.ran('base'), lab.ran('map'), lab.ran('key')]).toEqual([lab.base, '{}', null])
+    expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 2 })
+  })
+  it('SHARED runs the names and commands.keyChecks', () => {
+    const lab = new Lab({ answer: 'a\n shared \n', commands: { keyChecks } })
+    expect(run(lab).status).toBe(0)
+    expect([lab.ran(), lab.ran('key')]).toEqual(['a\n', 'files none\n'])
+    expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 1 })
+  })
+  it('SHARED with red names still runs the key checks, and stays red', () => {
+    const lab = new Lab({ answer: 'a\nSHARED\n', commands: { keyChecks, runChecks: 'echo red; exit 4' } })
+    expect(run(lab).status).toBe(1)
+    expect(lab.ran('key')).toBe('files none\n')
+    expect(lab.line('screens')).toMatchObject({ scope: 'shared', exit: 4 })
+  })
+  it('SHARED without commands.keyChecks runs every check', () => {
+    const lab = new Lab({ answer: 'a\nSHARED\n' })
+    const r = run(lab)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('commands.keyChecks is not set')
+    expect(lab.ran()).toBe('FULL\n')
+    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+  })
+  it('FULL runs every check', () => {
+    const lab = new Lab({ answer: 'a\nFULL\n', commands: { keyChecks } })
+    const r = run(lab)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain(`${FULL}commands.checksForChange says FULL`)
+    expect([lab.ran(), lab.ran('key')]).toEqual(['FULL\n', null])
+    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+  })
+  it('an empty answer for changed code runs every check', () => {
+    const lab = new Lab({ answer: '', commands: { keyChecks } })
+    const r = run(lab)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain(`${FULL}no check was named for changed code`)
+    expect(lab.ran()).toBe('FULL\n')
+  })
+  it.each(['docs/a.md', 'src/app.test.js'])('an empty answer for %s alone runs the key checks: no part runs nothing', (change) => {
+    const lab = new Lab({ answer: '', change, commands: { keyChecks } })
+    expect(run(lab).status).toBe(0)
+    expect([lab.ran(), lab.ran('key')]).toEqual([null, 'files none\n'])
+    expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 0 })
+  })
+  it('a name with a space is taken; a leading dash or a control character is not', () => {
+    expect(parseAnswer(Buffer.from('a b\n'))).toEqual({ scope: 'names', names: ['a b'] })
+    for (const bad of ['--list\n', ' -x\n', 'a\tb\n', 'a\u001b[0m\n', 'a\r\n']) {
+      expect(() => parseAnswer(Buffer.from(bad)), JSON.stringify(bad)).toThrow('no check was run')
+    }
+  })
+  it('a commands.checksForChange that fails is a red part, and the units still run', () => {
+    const lab = new Lab({ commands: { checksForChange: 'echo a; exit 7' } })
+    const r = run(lab)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('commands.checksForChange failed (exit 7)')
+    expect(lab.ran()).toBe(null)
+    expect(lab.line('screens')).toMatchObject({ exit: 1, scope: 'names', checks: 0 })
+    expect(lab.line('units')).toMatchObject({ exit: 0 })
+  })
+})
+
+describe('DW-5: without a good map every check runs, and one line says why', () => {
+  const said = (r) => r.stdout.split('\n').filter((line) => line.includes(FULL))
+  const full = (lab, reason) => {
+    const r = lab.run()
+    expect(r.status, r.stderr).toBe(0)
+    expect(said(r)).toHaveLength(1)
+    expect(said(r)[0]).toContain(reason)
+    expect([lab.ran(), lab.ran('base')]).toEqual(['FULL\n', null])
+    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+  }
+  it('no map', () => full(new Lab({ map: false }), 'there is no map yet'))
+  it('a map older than batchCheck.mapMaxCommits', () => {
+    const lab = new Lab({ settings: { batchCheck: { mapMaxCommits: 1 } } })
+    lab.write('more.js', 'x')
+    lab.commit('more')
+    full(lab, 'is 2 commits old (most: 1)')
+  })
+  it('a map of a commit that is not in the history', () => {
+    const lab = new Lab({ map: false })
+    lab.git('checkout', '-q', '--detach', lab.base)
+    const aside = lab.commit('aside')
+    lab.git('checkout', '-q', `feature/epic-${EPIC}`)
+    saveMap(join(lab.dir, 'map'), aside, lab.system)
+    full(lab, "no map's commit is in the history of the base")
+  })
+})
+
+describe('DW-7: commands.unitAll is not set', () => {
+  it('one line, exit 1, no record', () => {
+    const lab = new Lab({ commands: { unitAll: null } })
+    const r = lab.run()
+    expect([r.status, r.stdout]).toEqual([1, ''])
+    expect(r.stderr.trimEnd().split('\n')).toHaveLength(1)
+    for (const text of ['light check of kit 1.8.4 still applies', 'set commands.unitAll in .saen/process.json']) {
+      expect(r.stderr).toContain(text)
+    }
+    expect(existsSync(join(lab.state, 'check-records'))).toBe(false)
+  })
+})
+
+describe('DW-8: the end', () => {
+  it('prints the time, the target and the slowest part; over the target changes no result', async () => {
+    const lab = new Lab({ commands: { unitAll: 'sleep 1; echo units' }, settings: { batchCheck: { targetMinutes: 1 } } })
+    const r = lab.run()
+    expect(r.status).toBe(0)
+    expect(r.stdout).toMatch(/took 0\.\d min, target 1 min; slowest part: units, /)
+    let [now, text] = [Date.now(), '']
+    const system = { ...lab.system, env: () => ({ ...lab.env, SAEN_BROKER: 'off' }), wall: () => (now += 120_000),
+      out: (more) => (text += more), err: (more) => (text += more) }
+    expect(await main(['--epic', EPIC], system), text).toBe(0)
+    expect(text).toMatch(/took \d+\.\d min, target 1 min \(over it\); slowest part: /)
+    expect(text).toContain(`green: units, screens on ${lab.head.slice(0, 12)}`)
+  })
+})
+
+describe('the base', () => {
+  it('is the last green batch check, not a red one; --base wins', () => {
+    const lab = new Lab()
+    expect(lab.run().status).toBe(0)
+    lab.write('app.js', 'two\n')
+    const second = lab.commit('second')
+    expect(lab.run().stdout).toContain(`base ${lab.head.slice(0, 12)} (the last green batch check)`)
+    expect(lab.ran('base')).toBe(lab.head)
+    expect(lab.run(['--epic', EPIC, '--base', lab.base]).stdout).toContain(`base ${lab.base.slice(0, 12)} (given)`)
+    writeFileSync(join(lab.dir, 'answer.txt'), '-bad\n')
+    lab.write('app.js', 'three\n')
+    lab.commit('third')
+    expect(lab.run().status).toBe(1)
+    writeFileSync(join(lab.dir, 'answer.txt'), 'a\n')
+    lab.commit('fourth')
+    expect(lab.run().stdout).toContain(`base ${second.slice(0, 12)} `)
+  })
+  it.each([['HEAD', 'and not HEAD itself'], ['nothing-here', 'does not name a commit']])('--base %s is refused', (base, text) => {
+    const lab = new Lab()
+    const r = lab.run(['--epic', EPIC, '--base', base])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(text)
+    expect(lab.lines()).toEqual([])
+  })
+})
+
+describe('break-it', () => {
+  it('a command that exits 0 and printed nothing is not green', () => {
+    const lab = new Lab({ commands: { unitAll: 'true' } })
+    const r = lab.run()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('exited 0 and printed nothing')
+    expect(lab.line('units')).toMatchObject({ exit: 1 })
+  })
+  it('two batch checks of one commit at once write whole lines', async () => {
+    const lab = new Lab()
+    const both = [1, 2].map(() => lab.start(SCRIPT, ['--epic', EPIC], { SAEN_BROKER: 'off' }))
+    for (const one of both) expect(await one.ended, one.text()).toBe(0)
+    expect(lab.lines()).toHaveLength(4) // readBatches throws for a broken chain
+  })
+  it('Ctrl-C stops every part, also one that ignores it, and writes no green line', async () => {
+    const sleeper = (name) => `trap 'exit 0' INT; echo $$ > "$OUT/${name}"; echo ${name}; while :; do sleep 0.1; done`
+    const lab = new Lab({ commands: { unitAll: sleeper('units'), unitShared: sleeper('shared'), runChecks: sleeper('ran'),
+      keyChecks: 'echo key > "$OUT/key"' }, answer: 'a\nSHARED\n' })
+    const check = lab.start(SCRIPT, ['--epic', EPIC], { SAEN_BROKER: 'off', OUT: lab.out })
+    await until('the parts', () => ['units', 'shared', 'ran'].every((name) => lab.ran(name)?.endsWith('\n')))
+    const pids = ['units', 'shared', 'ran'].map((name) => Number(lab.ran(name)))
+    check.child.kill('SIGINT')
+    expect(await check.ended, check.text()).toBe(1)
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow('ESRCH')
+    expect(lab.ran('key'), 'no second command after the signal').toBe(null)
+    expect(lab.lines()).toHaveLength(3)
+    for (const line of lab.lines()) expect(line).toMatchObject({ signal: 'SIGINT', exit: 130 })
+  }, 60_000)
+  it('a command that ignores every signal is killed', async () => {
+    const lab = new Lab({ commands: { checksForChange: null, runChecks: null,
+      unitAll: 'trap "" INT TERM; echo $$ > "$OUT/units"; echo on; while :; do sleep 0.1; done' } })
+    let stop = null
+    const system = { ...lab.system, env: () => ({ ...lab.env, OUT: lab.out, SAEN_BROKER: 'off' }), killAfterMs: 300,
+      onSignals: (handler) => ((stop = handler), () => {}), out: () => {}, err: () => {} }
+    const ended = main(['--epic', EPIC], system)
+    const pid = Number(await until('the command', () => lab.ran('units')?.endsWith('\n') && lab.ran('units')))
+    stop('SIGINT')
+    expect(await ended).toBe(1)
+    await until('its end', () => { try { return process.kill(pid, 0), false } catch { return true } })
+    expect(lab.line('units')).toMatchObject({ signal: 'SIGINT' })
+    expect(lab.line('units').exit).toBeGreaterThan(0)
+  }, 60_000)
+  it('bad arguments exit 2, bad settings exit 3, an epic that is not there exits 1', () => {
+    const lab = new Lab()
+    for (const args of [[], ['--epic'], ['--epic', '../x'], ['--epic', EPIC, '--epic', EPIC], ['--epic', EPIC, '--base', '-x'],
+      ['--run', 'x']]) {
+      expect(lab.run(args).status, args.join(' ')).toBe(2)
+    }
+    expect(lab.run(['--epic', '13-y']).status).toBe(1)
+    const bad = new Lab({ settings: { batchCheck: { targetMinutes: 0 } } }).run()
+    expect(bad.status).toBe(3)
+    expect(bad.stderr).toContain('batchCheck.targetMinutes: must be a whole number from 1 to 720')
+    expect(new Lab({ commands: { runChecks: null } }).run().stderr).toContain('commands.runChecks: missing')
+  })
+})

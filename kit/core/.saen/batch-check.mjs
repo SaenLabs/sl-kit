@@ -1,0 +1,443 @@
+#!/usr/bin/env node
+// batch-check.mjs: the one check after a batch is merged: every unit test and the browser checks of the changed
+// screens, side by side, with one record (batch-records.mjs) that the gates read.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and the kit's scripts beside it. It starts git, broker.mjs, and /bin/bash with the repo's own
+// commands (never with any other text): a check name, folder or commit reaches a command only as an environment
+// variable or inside the file that one names.
+//
+//   node .saen/batch-check.mjs --epic <folder> [--base <commit>]
+//
+//   --epic <folder>   the epic of the batch, docs/epics/<folder>
+//   --base <commit>   where the batch starts: an ancestor of HEAD. Without it, the newest commit before HEAD whose
+//                     batch check of this epic is green, else the merge base with the default branch
+//
+// Exit codes: 0 every part is green; 1 a part is red, or the check was refused; 2 bad arguments, or not started from
+// its file; 3 the settings at HEAD are in error.
+//
+// THE PARTS, each set by its commands (read at HEAD). They start together, each in a lease of its own (`broker.mjs
+// run`, at most an equal share of the CPUs); one that is red or waits never stops another:
+//   units         commands.unitAll. Not set: nothing runs, one line says that the 1.8.4 light check still applies
+//   units-shared  commands.unitShared, with --needs stack
+//   screens       commands.checksForChange, then commands.runChecks
+// WHICH SCREENS. commands.checksForChange gets SAEN_BASE (the base's full id) and SAEN_MAP_DIR (change-map.mjs), and
+// prints check names, one a line, and may print SHARED or FULL on a line (white space and letter case aside):
+//   names   commands.runChecks gets them in the file $SAEN_FILES, one a line
+//   SHARED  the names as above, then commands.keyChecks; every check when that is not set
+//   FULL    every check: the file $SAEN_FILES then holds the one line FULL, which is never a check's name
+// Every check runs too when there is no map or it is old, and when the answer is empty though code outside tests and
+// documents changed; a line says why. An empty answer for tests and documents alone runs as SHARED: a part that ran
+// nothing is never green. A name with a leading dash (an option to a test runner) or a control character is refused.
+//
+// GREEN. A part passes when its command exits 0 and printed something (a test run that prints nothing is not known to
+// have run a test), on a clean tree whose HEAD did not move. A tree that is not clean at the start: nothing runs and
+// each part gets a red line with clean false. SIGINT, SIGTERM and SIGHUP stop every part (SIGKILL after 10 s) and
+// write red lines only. The last lines name each red part and its log, a file in a private folder in the temp folder,
+// which is kept when a part is red.
+//
+// WHAT THIS DOES NOT COVER. It trusts the repo's commands: a commands.checksForChange that misses a check lets it go
+// unrun until the full run. commands.skipList is not asked here. Parts share one work tree: a command that leaves
+// files in it makes the parts that end meanwhile not clean.
+//
+// Importing this file runs nothing. It exports SYSTEM, main and parseAnswer, for its tests.
+import { spawn } from 'node:child_process'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync,
+  writeSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { constants as osConstants, tmpdir } from 'node:os'
+import { basename, isAbsolute, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { machineCpus } from './broker-caps.mjs'
+import { grantOf, reserveOf } from './broker.mjs'
+import { appendPart, batchState, commandHash, commandsAt, partsOf, readBatches,
+  SYSTEM as RECORDS_SYSTEM } from './batch-records.mjs'
+import { findMap, isDocument } from './change-map.mjs'
+import { headState, isTestFile } from './check-records.mjs'
+import { gitEnv, isCommitName, openRepo } from './opt-in.mjs'
+import { EPIC, epicOf } from './rerun-records.mjs'
+import { parseChecks } from './rerun.mjs'
+import { safeText } from './run-ledger.mjs'
+import { workState } from './work-state.mjs'
+
+const NAME = 'batch-check'
+const USAGE = 'usage: node .saen/batch-check.mjs --epic <folder> [--base <commit>]'
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
+const PASSED_IN = ['SAEN_BASE', 'SAEN_FILES', 'SAEN_MAP_DIR', 'SAEN_LEASE']
+const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master',
+  'refs/heads/main', 'refs/heads/master']
+const MAX_ANSWER = 16 * 1024 * 1024
+const READ_LOG = 1024 * 1024
+/**
+ * What each lease runs: $1 a status file, $2 a command, $3 a second one or ''. Both run unless a signal came; the
+ * first exit code that is not 0 counts. The status file says that the command started (its PID leads the group), when,
+ * and how it ended.
+ */
+const RUN = [
+  "stop=0; trap 'stop=1' INT TERM HUP",
+  'printf \'start %s %s\\n\' "$$" "$(date +%s)" > "$1" || exit 1',
+  '/bin/bash -c "$2"; code=$?',
+  'if [ "$stop" = 0 ] && [ -n "$3" ]; then',
+  '  unset SAEN_FILES; /bin/bash -c "$3"; second=$?',
+  '  if [ "$code" = 0 ]; then code=$second; fi',
+  'fi',
+  'if [ "$stop" = 1 ] && [ "$code" = 0 ]; then code=130; fi',
+  'printf \'end %s %s\\n\' "$code" "$(date +%s)" >> "$1"',
+  'exit "$code"',
+].join('\n')
+
+class Refusal extends Error { constructor(exit, message) { super(message); this.exit = exit } }
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const why = (error) => safeText(error instanceof Error ? error.message : String(error)).slice(0, 500)
+const short = (commit) => commit.slice(0, 12)
+const minutes = (ms) => `${(ms / 60_000).toFixed(1)} min`
+
+/** batch-records.mjs's system and what this script needs besides. Tests pass their own. */
+export const SYSTEM = Object.freeze({
+  ...RECORDS_SYSTEM,
+  env: () => gitEnv(),
+  tmp: () => tmpdir(),
+  broker: () => fileURLToPath(new URL('./broker.mjs', import.meta.url)),
+  /** The most CPUs one of `parts` parts may take. */
+  share: (settings, parts) => Math.max(1, Math.floor((machineCpus() - reserveOf(settings).reserveCpu) / parts)),
+  inLease: (id) => grantOf(id) !== null,
+  /** A child that leads its own group, so that a Ctrl-C reaches it once, from here. */
+  spawn: (program, args, options) => spawn(program, args, { ...options, shell: false, detached: true }),
+  kill: (pid, name) => process.kill(pid, name),
+  killAfterMs: 10_000,
+  onSignals: (handler) => {
+    for (const name of SIGNALS) process.on(name, handler)
+    return () => SIGNALS.forEach((name) => process.off(name, handler))
+  },
+})
+
+// ── the arguments and the facts ──────────────────────────────────────────────
+/** { epic, base }, or null when they are badly shaped. */
+function parse(args) {
+  const found = {}
+  for (let at = 0; at < args.length; at += 2) {
+    const key = ['--epic', '--base'].includes(args[at]) ? args[at].slice(2) : null
+    if (key === null || args[at + 1] === undefined || Object.hasOwn(found, key)) return null
+    found[key] = args[at + 1]
+  }
+  return EPIC.test(found.epic ?? '') && (found.base === undefined || isCommitName(found.base)) ? found : null
+}
+
+/** The batch's base: { commit, how }; throws a Refusal. */
+function baseOf(asked, { top, head, parts }, system) {
+  const git = (...args) => system.git(top, args)
+  const inHistory = (commit) => commit !== head && git('merge-base', '--is-ancestor', commit, head).status === 0
+  const commitOf = (name) => {
+    const ran = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`)
+    return ran.status === 0 && COMMIT.test(ran.stdout.trim()) ? ran.stdout.trim() : null
+  }
+  if (asked.base !== undefined) {
+    const commit = commitOf(asked.base)
+    if (commit === null) throw new Refusal(1, '--base does not name a commit in this repo')
+    if (!inHistory(commit)) throw new Refusal(1, '--base must be an ancestor of HEAD, and not HEAD itself')
+    return { commit, how: 'given' }
+  }
+  let lines
+  try {
+    lines = readBatches({ epic: asked.epic }, system)
+  } catch (error) {
+    throw new Refusal(1, `the batch records cannot be read: ${why(error)}`)
+  }
+  for (const commit of new Set(lines.map((line) => line.commit).reverse())) {
+    if (!batchState(lines, commit, parts).green || !inHistory(commit)) continue
+    return { commit, how: 'the last green batch check' }
+  }
+  const main = DEFAULT_REFS.map(commitOf).find((one) => one !== null)
+  const merged = main === undefined ? '' : git('merge-base', main, head).stdout.trim()
+  if (COMMIT.test(merged) && merged !== head) return { commit: merged, how: 'the merge base with the default branch' }
+  throw new Refusal(1, 'no commit to compare with was found; name where the batch starts with --base <commit>')
+}
+
+// ── which browser checks ─────────────────────────────────────────────────────
+/** The answer of commands.checksForChange: { scope: names | shared | full, names }; throws for a bad line. */
+export function parseAnswer(bytes) {
+  const all = parseChecks(bytes) // rerun.mjs: 'FULL', or every line checked
+  if (all === 'FULL') return { scope: 'full', names: [] }
+  const isShared = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'SHARED'
+  const names = [...new Set(all.filter((line) => !isShared(line)))].sort()
+  if (names.some((name) => name.trim().startsWith('-'))) {
+    throw new Error('commands.checksForChange printed a check name that starts with a dash; no check was run')
+  }
+  return { scope: all.some(isShared) ? 'shared' : 'names', names }
+}
+
+/** What the screens part runs: { scope, names, said }; throws when the repo's command fails. */
+async function choose(ctx) {
+  const { top, base, head, settings, commands, system } = ctx
+  const full = (said) => ({ scope: 'full', names: [], said: `every browser check: ${said}` })
+  const map = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, system)
+  if (map.why !== undefined) return full(map.why)
+  const { scope, names } = parseAnswer(await answerOf(ctx, { SAEN_BASE: base, SAEN_MAP_DIR: map.dir }))
+  if (scope === 'full') return full('commands.checksForChange says FULL')
+  const empty = scope === 'names' && names.length === 0
+  if (empty) {
+    const diff = system.git(top, ['diff', '--name-only', '--no-renames', '-z', base, head, '--'])
+    const isCode = (path) => !isDocument(path) && !isTestFile(path, settings.checks.testFiles)
+    if (diff.status !== 0) return full('the changed files cannot be read')
+    if (diff.stdout.split('\0').filter(Boolean).some(isCode)) return full('no check was named for changed code')
+  }
+  if (scope === 'names' && !empty) return { scope, names, said: `${names.length} checks` }
+  const about = empty ? 'only tests and documents changed' : 'the change touches something every screen uses'
+  if (commands.keyChecks === null) return full(`${about}, and commands.keyChecks is not set`)
+  return { scope: 'shared', names, said: `${names.length} checks and commands.keyChecks: ${about}` }
+}
+
+/** Runs commands.checksForChange: its output as bytes. */
+function answerOf(ctx, extra) {
+  return new Promise((done, fail) => {
+    const options = { cwd: ctx.top, env: { ...ctx.env, ...extra }, stdio: ['ignore', 'pipe', ctx.logs.screens.fd] }
+    const child = ctx.system.spawn('/bin/bash', ['-c', ctx.commands.checksForChange], options)
+    const [chunks, stop] = [[], (name) => attempt(() => ctx.system.kill(-child.pid, name))]
+    let size = 0
+    const over = () => ctx.running.delete(stop)
+    ctx.running.add(stop)
+    child.stdout.on('data', (chunk) => {
+      size += chunk.length
+      if (size <= MAX_ANSWER) chunks.push(chunk)
+      else stop('SIGKILL')
+    })
+    child.on('error', () => (over(), fail(new Error('commands.checksForChange could not be started'))))
+    child.on('close', (code, signal) => {
+      over()
+      if (size > MAX_ANSWER) fail(new Error('commands.checksForChange printed more than 16 MiB'))
+      else if (code !== 0) fail(new Error(`commands.checksForChange failed (${signal ?? `exit ${code}`})`))
+      else done(Buffer.concat(chunks))
+    })
+  })
+}
+
+// ── one part ─────────────────────────────────────────────────────────────────
+/** What the status file of RUN says: { pid, startS, exit, endS }, each undefined when not there yet. */
+function statusOf(file) {
+  const text = attempt(() => readFileSync(file, 'utf8'), '')
+  const [, pid, startS] = /^start (\d+) (\d+)$/m.exec(text) ?? []
+  const [, exit, endS] = /^end (\d+) (\d+)$/m.exec(text) ?? []
+  const number = (value) => (value === undefined ? undefined : Number(value))
+  return { pid: number(pid), startS: number(startS), exit: number(exit), endS: number(endS) }
+}
+
+/** True when the log holds a line that is not the broker's own. */
+function printed(file) {
+  const fd = openSync(file, 'r')
+  try {
+    const bytes = Buffer.alloc(READ_LOG)
+    const text = bytes.toString('utf8', 0, readSync(fd, bytes, 0, READ_LOG, 0))
+    return text.split('\n').some((line) => line.trim() !== '' && !/^(?:broker: |Running (?:as unit|scope))/.test(line))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Runs `first` (then `second`) in a lease of its own: { exit, signal, ranS, note }. */
+function inLease(ctx, part, [first, second = ''], extra) {
+  const { system } = ctx
+  const status = join(ctx.folder, `${part}.status`)
+  const needs = part === 'units-shared' ? ['--needs', 'stack'] : []
+  const args = [system.broker(), 'run', '--cpu', `1-${ctx.share}`, '--what', `batch ${part}`, ...needs, '--',
+    '/bin/bash', '-c', RUN, 'batch-check', status, first, second]
+  return new Promise((done) => {
+    const stdio = ['ignore', ctx.logs[part].fd, ctx.logs[part].fd]
+    const child = system.spawn(process.execPath, args, { cwd: ctx.top, env: { ...ctx.env, ...extra }, stdio })
+    // the broker passes a signal on to the command's group; SIGKILL goes to that group itself, which the broker reaps
+    const stop = (name) => attempt(() => {
+      const { pid, exit } = name === 'SIGKILL' ? statusOf(status) : {}
+      system.kill(pid !== undefined && pid > 1 && exit === undefined ? -pid : child.pid, name)
+    })
+    ctx.running.add(stop)
+    const ended = (code, signal) => {
+      ctx.running.delete(stop)
+      const ran = statusOf(status)
+      const until = ran.endS ?? Math.floor(Date.now() / 1000)
+      const ranS = ran.startS === undefined ? 0 : Math.max(0, until - ran.startS)
+      let exit = Number.isInteger(code) && code !== 0 ? code : (ran.exit ?? 1)
+      let note = ran.startS === undefined ? 'its command never started' : null
+      if (exit === 0 && !printed(ctx.logs[part].path)) {
+        ;[exit, note] = [1, 'its command exited 0 and printed nothing, so no test is known to have run']
+      }
+      const number = (ran.exit ?? exit) - 128
+      const named = Object.entries(osConstants.signals).find(([, value]) => value === number)?.[0]
+      done({ exit, signal: signal ?? named ?? null, ranS, note })
+    }
+    child.on('error', () => ended(126, null)).on('exit', ended)
+  })
+}
+
+/** Runs one part and writes its line: { part, ok, why, tookMs, ranS }. */
+async function runPart(ctx, part) {
+  const { system, commands, say } = ctx
+  const since = system.wall()
+  let [choice, ran] = [{ scope: 'full', names: [] }, null]
+  try {
+    if (part === 'screens') {
+      choice = { scope: 'names', names: [] } // what a choice that failed is recorded as: nothing ran
+      choice = await choose(ctx)
+      say(`screens: ${choice.said}`)
+    }
+    if (ctx.stopped === null) {
+      const list = join(ctx.folder, 'checks.txt')
+      if (part === 'screens') {
+        const lines = choice.scope === 'full' ? ['FULL'] : choice.names
+        writeFileSync(list, lines.map((line) => `${line}\n`).join(''), { flag: 'wx', mode: 0o600 })
+      }
+      const { unitAll, unitShared, runChecks, keyChecks } = commands
+      const texts = part === 'units' ? [unitAll] : part === 'units-shared' ? [unitShared]
+        : choice.scope !== 'shared' ? [runChecks] : choice.names.length > 0 ? [runChecks, keyChecks] : [keyChecks]
+      ran = await inLease(ctx, part, texts, part === 'screens' && texts[0] === runChecks ? { SAEN_FILES: list } : {})
+    }
+  } catch (error) {
+    ran = { exit: 1, signal: null, ranS: 0, note: why(error) }
+    attempt(() => writeSync(ctx.logs[part].fd, `${NAME}: ${ran.note}\n`))
+  }
+  if (ctx.stopped !== null) { // whatever its command made of the signal
+    const code = 128 + (osConstants.signals[ctx.stopped] ?? 0)
+    ran = { ranS: 0, note: null, ...ran, exit: ran === null || ran.exit === 0 ? code : ran.exit, signal: ctx.stopped }
+  }
+  const now = attempt(() => headState(ctx.top, system))
+  const clean = now !== null && now.clean && now.commit === ctx.head
+  const checks = part === 'screens' && choice.scope !== 'full' ? choice.names.length : null
+  const problem = record(ctx, part, { ...ran, clean, checks, scope: choice.scope })
+  const red = ran.signal !== null ? `stopped by ${ran.signal}` : ran.exit !== 0 ? `exit ${ran.exit}` : null
+  const reasons = [red, ran.note, clean ? null : 'the tree is not clean or HEAD moved', problem].filter(Boolean)
+  const tookMs = system.wall() - since
+  say(`${part}: ${reasons.length === 0 ? 'passed' : `red (${reasons.join('; ')})`} after ${minutes(tookMs)}`)
+  return { part, ok: reasons.length === 0, why: reasons.join('; '), tookMs, ranS: ran.ranS }
+}
+
+/** Writes a part's line: null, or why it could not. */
+function record(ctx, part, { clean, exit, signal, ranS, checks, scope }) {
+  try {
+    appendPart({
+      v: 1, time: new Date(ctx.system.wall()).toISOString(), epic: ctx.epic, commit: ctx.head, base: ctx.base, part,
+      clean, exit, signal, ranS, command: commandHash(part, ctx.commands), checks, scope,
+    }, ctx.system)
+    return null
+  } catch (error) {
+    return `no batch record written: ${why(error)}`
+  }
+}
+
+// ── the batch check ──────────────────────────────────────────────────────────
+async function check(asked, given) {
+  const opened = openRepo(given.cwd())
+  if (!opened.ok) throw new Refusal(1, opened.error)
+  const { top } = opened
+  const system = { ...given, cwd: () => top }
+  const at = headState(top, system)
+  if (at === null) throw new Refusal(1, 'git cannot read HEAD')
+  const { ok, errors, settings, commands } = commandsAt(top, at.commit, system)
+  if (!ok) throw new Refusal(3, `the settings at HEAD are in error: ${errors.join('; ')}`)
+  const parts = partsOf(commands)
+  if (parts.length === 0) {
+    throw new Refusal(1, 'commands.unitAll is not set, so the light check of kit 1.8.4 still applies (broker.mjs run ' +
+      '--record light-check); to use this one, set commands.unitAll in .saen/process.json to the command that runs ' +
+      'every unit test')
+  }
+  const found = epicOf(top, asked.epic, system)
+  if (found.why !== undefined) throw new Refusal(1, found.why)
+  const env = system.env()
+  const leased = env.SAEN_BROKER !== 'off' && env.SAEN_LEASE !== undefined
+  if (leased && attempt(() => system.inLease(env.SAEN_LEASE)) === true) {
+    throw new Refusal(1, 'this runs inside a lease; start it by itself, because each part takes a lease of its own')
+  }
+  for (const name of PASSED_IN) delete env[name]
+  const base = baseOf(asked, { top, head: at.commit, parts }, system)
+  const say = (text) => system.out(`${NAME}: ${safeText(text)}\n`)
+  const ctx = { top, system, say, env, settings, commands, epic: found.epic, head: at.commit, base: base.commit,
+    running: new Set(), stopped: null, logs: {} }
+  const stuck = at.clean ? workState(top) : (workState(top) ?? 'the work tree is not clean')
+  if (stuck !== null) {
+    const facts = { clean: false, exit: 1, signal: null, ranS: 0 }
+    const scopeOf = (part) => (part === 'screens' ? { checks: 0, scope: 'names' } : { checks: null, scope: 'full' })
+    const problems = parts.map((part) => record(ctx, part, { ...facts, ...scopeOf(part) })).filter(Boolean)
+    throw new Refusal(1, [`${stuck}; finish it, then run again. Nothing ran`, ...problems].join('; '))
+  }
+  ctx.share = system.share(settings, parts.length)
+  ctx.folder = mkdtempSync(join(system.tmp(), 'saen-batch-')) // 0700
+  for (const part of parts) {
+    const path = join(ctx.folder, `${part}.log`)
+    ctx.logs[part] = { path, fd: openSync(path, 'ax', 0o600) }
+  }
+  say(`epic ${ctx.epic}, commit ${short(ctx.head)}, base ${short(ctx.base)} (${base.how}); parts: ${parts.join(', ')}; ` +
+    `logs in ${ctx.folder}`)
+  return runAll(ctx, parts)
+}
+
+/** Runs the parts side by side and prints the end: the exit code. */
+async function runAll(ctx, parts) {
+  const { system, say, settings } = ctx
+  const since = system.wall()
+  let hard = null
+  const off = system.onSignals((name) => {
+    if (ctx.stopped !== null) return
+    ctx.stopped = name
+    for (const stop of ctx.running) stop(name)
+    hard = setTimeout(() => ctx.running.forEach((stop) => stop('SIGKILL')), system.killAfterMs)
+  })
+  let results
+  try {
+    results = await Promise.all(parts.map((part) => runPart(ctx, part)))
+  } finally {
+    off()
+    clearTimeout(hard)
+    for (const { fd } of Object.values(ctx.logs)) closeSync(fd)
+  }
+  const took = system.wall() - since
+  const { targetMinutes } = settings.batchCheck
+  const slowest = results.reduce((a, b) => (b.tookMs > a.tookMs ? b : a))
+  const waited = minutes(Math.max(0, slowest.tookMs - slowest.ranS * 1000))
+  say(`took ${minutes(took)}, target ${targetMinutes} min${took > targetMinutes * 60_000 ? ' (over it)' : ''}; slowest ` +
+    `part: ${slowest.part}, ${minutes(slowest.tookMs)} (${waited} of it not running its tests)`)
+  const red = results.filter((one) => !one.ok)
+  if (red.length === 0) {
+    attempt(() => rmSync(ctx.folder, { recursive: true, force: true }))
+    say(`green: ${parts.join(', ')} on ${short(ctx.head)}`)
+    return 0
+  }
+  for (const one of red) system.err(`${NAME}: red: ${one.part} (${safeText(one.why)}), log: ${ctx.logs[one.part].path}\n`)
+  return 1
+}
+
+/** Returns the exit code. */
+export async function main(args, system = SYSTEM) {
+  const asked = parse(args)
+  if (asked === null) { // never a value
+    return system.err(`${NAME}: the arguments are missing, unknown, repeated or badly shaped\n${USAGE}\n`), 2
+  }
+  try {
+    return await check(asked, system)
+  } catch (error) {
+    const refused = error instanceof Refusal
+    system.err(`${NAME}: ${refused ? 'refused' : 'an error'}: ${safeText(error?.message ?? String(error))}\n`)
+    return refused ? error.exit : 1
+  }
+}
+
+/** How node started this script: 'file', 'text', 'search', or null when imported. As check-records.mjs. */
+function startedFrom() {
+  try {
+    const own = fileURLToPath(import.meta.url)
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    const [, arg] = process.argv
+    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
+    const script = realpathSync(own)
+    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
+    if (!isAbsolute(arg)) return null
+    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
+  } catch {
+    return null
+  }
+}
+
+const started = startedFrom()
+if (started === 'file') process.exitCode = await main(process.argv.slice(2))
+else if (started !== null) {
+  const how = 'start this script from its file, by its full name, not from a folder, through stdin or with -e'
+  process.exitCode = (process.stderr.write(`${NAME}: ${how}\n${USAGE}\n`), 2)
+}
