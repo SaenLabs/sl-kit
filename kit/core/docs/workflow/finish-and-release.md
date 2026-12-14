@@ -299,6 +299,8 @@ The owner tries it and says "merge". Only the owner merges to `main`.
 
 ## 4. Release
 
+A release with a migration proves a fresh backup first.
+
 A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge
 to `main` treats each epic's final gate as its release.
 
@@ -318,8 +320,6 @@ to `main` treats each epic's final gate as its release.
 - **The release browser run is quiet.** It starts as `node .saen/broker.mjs run --class release --what <label> --quiet
   docker -- <command>`, so a run marked `--changes docker` and the kit's own container steps wait until it ends, and
   the Docker events of the run are recorded.
-
-A release with a migration proves a fresh backup first.
 
 ### The release report
 

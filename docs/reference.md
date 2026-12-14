@@ -738,8 +738,9 @@ branch's first-parent history since the default branch must be an ancestor of, o
 `light-check` record of the epic. Otherwise the command guard refuses with `checks: batch merge <sha 12> (<subject, 60
 chars>) has no light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic
 <folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
-SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges. With `commands.unitAll` set, the rule reads the green batch records of `batch-check.mjs` instead (see "The
-batch check and the full run").
+SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
+With `commands.unitAll` set, the rule reads the green batch records of `batch-check.mjs` instead (see "The batch
+check and the full run").
 
 **The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added or changed since the
 merge base, a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit
