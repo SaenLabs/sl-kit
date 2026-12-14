@@ -10,9 +10,14 @@
 //       one line a failure: `<id> <time> <source> <story or -> <open|explained> <what>`, oldest first, then a count and
 //       `not matched to an epic: <n> broker stops, <n> guard overrides`. --open lists only the failures with no cause
 //       and exits 1 while there is one; otherwise exit 0.
-//   node .saen/failure-log.mjs explain <id> --cause TEXT --fix TEXT --prevent TEXT [--kit] [--epic E]
+//   node .saen/failure-log.mjs explain <id> [<id> ...] --cause TEXT --fix TEXT --prevent TEXT [--kit] [--epic E]
 //       adds the three texts to a failure (10 to 500 characters each); a second call replaces them. --kit says the
-//       cause is the kit (once said it stays). --epic is needed for a broker stop or a guard override.
+//       cause is the kit (once said it stays). --epic is needed for a broker stop or a guard override. Up to 200 ids
+//       share the same texts; all or none: an unknown, badly shaped or repeated id writes nothing and is named.
+//   node .saen/failure-log.mjs explain --open --epic E (--story S | --what TEXT) --cause T --fix T --prevent T [--kit]
+//       the same for the open failures of story S, or whose shown text holds TEXT (plain text). One that already has
+//       a cause is left alone. --open alone, or a TEXT under 4 characters, is refused. It prints each failure it
+//       explained as `list` does, then the number still open; none found is exit 1.
 //   node .saen/failure-log.mjs add --epic E --what TEXT [--story S] [--kit]
 //       adds a problem no script saw, such as an unclear rule; prints its id.
 //   node .saen/failure-log.mjs report --epic E
@@ -43,8 +48,8 @@ import { EPIC, readReruns } from './rerun-records.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
 
 const NAME = 'failure-log'
-const USAGE = `usage: node .saen/${NAME}.mjs list --epic E [--open] | explain <id> --cause T --fix T --prevent T [--kit]` +
-  ` [--epic E] | add --epic E --what T [--story S] [--kit] | report --epic E`
+const USAGE = `usage: node .saen/${NAME}.mjs list --epic E [--open] | explain <id>... --cause T --fix T --prevent T [--kit]` +
+  ` [--epic E] | explain --open --epic E --story S|--what T --cause T ... | add --epic E --what T [--story S] [--kit] | report --epic E`
 export const SOURCES = Object.freeze(['run', 'override', 'broker-stop', 'by-hand'])
 const PREFIX = { run: 'r', override: 'o', 'broker-stop': 's', 'by-hand': 'h' }
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
@@ -52,6 +57,7 @@ const ID = /^[a-z]-[0-9a-f]{8}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const VALUE_FLAGS = ['epic', 'story', 'cause', 'fix', 'prevent', 'what']
 const MIN_TEXT = 10
+const MIN_WHAT = 4 // less of a text would fit nearly every failure
 const MAX_TEXT = 500
 const MAX_CHECKS = 200
 const OVERRIDES = 'guard-overrides.jsonl'
@@ -196,13 +202,12 @@ function collect(epic, system) {
 const isOpen = (one) => typeof one.cause !== 'string'
 
 // ── the commands ─────────────────────────────────────────────────────────────
+const show = (one) => `${one.id} ${one.time} ${one.source} ${one.story ?? '-'} ${isOpen(one) ? 'open' : 'explained'}` +
+  `${one.kit ? ' kit' : ''} ${clip(one.what, 120)}\n`
 function list(opts, system) {
   const { rows, loose } = collect(opts.epic, system)
   const shown = opts.open ? rows.filter(isOpen) : rows
-  for (const one of shown) {
-    system.out(`${one.id} ${one.time} ${one.source} ${one.story ?? '-'} ${isOpen(one) ? 'open' : 'explained'}${one.kit ? ' kit' : ''}` +
-      ` ${clip(one.what, 120)}\n`)
-  }
+  for (const one of shown) system.out(show(one))
   const open = rows.filter(isOpen).length
   system.out(`${NAME}: ${rows.length} failures, ${open} without a cause\n`)
   system.out(`${NAME}: not matched to an epic: ${loose.stops} broker stops, ${loose.overrides} guard overrides\n`)
@@ -216,15 +221,36 @@ function explain(opts, system) {
       return 2
     }
   }
-  const one = collect(opts.epic ?? null, system).rows.find((row) => row.id === opts.id)
-  if (one === undefined) {
-    system.err(`${NAME}: no failure ${clip(opts.id, 40)}${opts.epic ? '' : ' (a broker stop or an override needs --epic)'}\n`)
-    return 1
+  const { rows } = collect(opts.epic ?? null, system)
+  let picked
+  if (opts.open) {
+    const fits = (r) => isOpen(r) && (opts.story === undefined || r.story === opts.story) &&
+      (opts.what === undefined || clip(r.what, 120).includes(opts.what))
+    picked = rows.filter(fits)
+    if (picked.length === 0) { system.err(`${NAME}: no open failure fits\n`); return 1 }
+  } else {
+    const bad = opts.ids.filter((id) => !ID.test(id))
+    if (bad.length > 0) { system.err(`${NAME}: not an id: ${bad.map((id) => clip(id, 40)).join(', ')}\n`); return 2 }
+    const twice = opts.ids.filter((id, i) => opts.ids.indexOf(id) !== i)
+    const unknown = opts.ids.filter((id) => !rows.some((r) => r.id === id))
+    if (twice.length + unknown.length > 0) {
+      system.err(`${NAME}: nothing written; ` + [twice.length > 0 && `given twice: ${twice.join(', ')}`,
+        unknown.length > 0 && `no failure ${unknown.join(', ')}${opts.epic ? '' : ' (a broker stop or an override needs --epic)'}`]
+        .filter(Boolean).join('; ') + '\n')
+      return 1
+    }
+    picked = opts.ids.map((id) => rows.find((r) => r.id === id))
   }
-  appendLine(openState(system), storeOf(system), { v: 1, id: one.id, time: new Date(system.wall()).toISOString(),
-    epic: one.epic, source: one.source, kit: opts.kit === true || one.kit === true, cause: opts.cause, fix: opts.fix,
-    prevent: opts.prevent, explain: true })
-  system.out(`${NAME}: ${one.id} explained\n`)
+  if (picked.length > MAX_CHECKS) { system.err(`${NAME}: ${picked.length} failures; at most ${MAX_CHECKS} at once\n`); return 1 }
+  for (const one of picked) {
+    appendLine(openState(system), storeOf(system), { v: 1, id: one.id, time: new Date(system.wall()).toISOString(),
+      epic: one.epic, source: one.source, kit: opts.kit === true || one.kit === true, cause: opts.cause, fix: opts.fix,
+      prevent: opts.prevent, explain: true })
+  }
+  const after = collect(opts.epic ?? null, system).rows
+  const ids = new Set(picked.map((r) => r.id))
+  for (const one of after.filter((r) => ids.has(r.id))) system.out(show(one))
+  system.out(`${NAME}: ${picked.length} explained, ${after.filter((r) => isOpen(r)).length} still open\n`)
   return 0
 }
 
@@ -322,14 +348,14 @@ async function report(opts, system) {
 // ── the command line ─────────────────────────────────────────────────────────
 function parse(args) {
   const [command, ...rest] = args
-  const flags = { list: ['open'], add: ['kit'], explain: ['kit'], report: [] }[command]
+  const flags = { list: ['open'], add: ['kit'], explain: ['kit', 'open'], report: [] }[command]
   const values = { list: ['epic'], report: ['epic'], add: ['epic', 'what', 'story'],
-    explain: ['epic', 'cause', 'fix', 'prevent'] }[command]
+    explain: ['epic', 'cause', 'fix', 'prevent', 'story', 'what'] }[command]
   if (flags === undefined) return null
   const opts = {}
   for (let i = 0; i < rest.length; i += 1) {
     const key = rest[i].startsWith('--') ? rest[i].slice(2) : null
-    if (key === null && command === 'explain' && opts.id === undefined) opts.id = rest[i]
+    if (key === null && command === 'explain') (opts.ids ??= []).push(rest[i])
     else if (key === null || opts[key] !== undefined) return null
     else if (flags.includes(key)) opts[key] = true
     else if (values.includes(key) && rest[i + 1] !== undefined) opts[key] = rest[(i += 1)]
@@ -337,7 +363,10 @@ function parse(args) {
   }
   const epicOk = typeof opts.epic === 'string' && EPIC.test(opts.epic)
   const fits = { list: epicOk, report: epicOk, add: epicOk && opts.what !== undefined,
-    explain: ID.test(opts.id ?? '') && (opts.epic === undefined || epicOk) }[command]
+    explain: (opts.epic === undefined || epicOk) && (opts.open
+      ? epicOk && opts.ids === undefined && (opts.story === undefined) !== (opts.what === undefined) &&
+        (opts.story === undefined || STORY.test(opts.story)) && (opts.what === undefined || opts.what.trim().length >= MIN_WHAT)
+      : opts.ids !== undefined && opts.story === undefined && opts.what === undefined) }[command]
   return fits ? { command, opts } : null
 }
 
