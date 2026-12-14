@@ -339,7 +339,8 @@ describe('the stage words, the usage rows and the full run\'s texts are the scri
     const known = (/const STAGES = \[([^\]]*)\]/.exec(read(join(GUARD, 'agent-runs.mjs')))?.[1] ?? '').match(/'([a-z-]+)'/g).map((s) => s.slice(1, -1)).filter((s) => s !== 'other').sort()
     expect(known.length).toBeGreaterThan(10)
     expect([...(/`research`.*?`release`/.exec(textOf('R14'))?.[0] ?? '').matchAll(/`([a-z-]+)`/g)].map((m) => m[1]).sort()).toEqual(known)
-    expect(GROUPS.map(([g]) => g)).toEqual(['plan', 'build', 'batch check', 'final', 'review', 'fix', 'release', 'other', 'lead'])
+    expect(GROUPS.map(([g]) => g)).toEqual(['plan', 'research', 'build', 'merge', 'checks', 'final', 'walk', 'review', 'fix', 'release',
+      'other', 'lead'])
     expect(textOf('R11')).toContain(`the rows ${GROUPS.map(([g]) => g).join(', ').replace(', lead', ', lead and total')}`)
   })
 
