@@ -76,17 +76,20 @@ const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'r
 const MAX_ANSWER = 16 * 1024 * 1024
 const READ_LOG = 1024 * 1024
 /**
- * What each lease runs: $1 a status file, $2 a command, $3 a second one or ''. Both run unless a signal came; the
- * first exit code that is not 0 counts. The status file says that the command started (its PID leads the group), when,
- * and how it ended.
+ * What each lease runs: $1 a status file, $2 a file with a command, $3 a file with a second one (empty: none). Both run
+ * unless a signal came; the first exit code that is not 0 counts. The status file says that the command started (its PID
+ * leads the group), when, and how it ended. This script and the commands are files in the private folder, never
+ * arguments: what starts a lease's command may change a `$` in its arguments (systemd-run does), and `$$` is then
+ * this bash's own PID in every bash, 3.2 too (which has no BASHPID).
  */
 const RUN = [
   "stop=0; trap 'stop=1' INT TERM HUP",
   'printf \'start %s %s\\n\' "$$" "$(date +%s)" > "$1" || exit 1',
-  '/bin/bash -c "$2"; code=$?',
-  'if [ "$stop" = 0 ] && [ -n "$3" ]; then',
-  '  unset SAEN_FILES; /bin/bash -c "$3"; second=$?',
-  '  if [ "$code" = 0 ]; then code=$second; fi',
+  'first=$(cat "$2") && second=$(cat "$3") || exit 1',
+  '/bin/bash -c "$first"; code=$?',
+  'if [ "$stop" = 0 ] && [ -n "$second" ]; then',
+  '  unset SAEN_FILES; /bin/bash -c "$second"; more=$?',
+  '  if [ "$code" = 0 ]; then code=$more; fi',
   'fi',
   'if [ "$stop" = 1 ] && [ "$code" = 0 ]; then code=130; fi',
   'printf \'end %s %s\\n\' "$code" "$(date +%s)" >> "$1"',
@@ -244,9 +247,14 @@ function printed(file) {
 function inLease(ctx, part, [first, second = ''], extra) {
   const { system } = ctx
   const status = join(ctx.folder, `${part}.status`)
+  const files = Object.entries({ run: RUN, first, second }).map(([name, text]) => {
+    const path = join(ctx.folder, `${part}.${name}`)
+    writeFileSync(path, text, { flag: 'wx', mode: 0o600 })
+    return path
+  })
   const needs = part === 'units-shared' ? ['--needs', 'stack'] : []
   const args = [system.broker(), 'run', '--cpu', `1-${ctx.share}`, '--what', `batch ${part}`, ...needs, '--',
-    '/bin/bash', '-c', RUN, 'batch-check', status, first, second]
+    '/bin/bash', files[0], status, files[1], files[2]]
   return new Promise((done) => {
     const stdio = ['ignore', ctx.logs[part].fd, ctx.logs[part].fd]
     const child = system.spawn(process.execPath, args, { cwd: ctx.top, env: { ...ctx.env, ...extra }, stdio })
@@ -262,8 +270,9 @@ function inLease(ctx, part, [first, second = ''], extra) {
       const until = ran.endS ?? Math.floor(Date.now() / 1000)
       const ranS = ran.startS === undefined ? 0 : Math.max(0, until - ran.startS)
       let exit = Number.isInteger(code) && code !== 0 ? code : (ran.exit ?? 1)
-      let note = ran.startS === undefined ? 'its command never started' : null
-      if (exit === 0 && !printed(ctx.logs[part].path)) {
+      let note = ran.startS === undefined ? 'its command is not known to have started' : null
+      if (note === null && ran.exit === undefined) note = 'its command did not say how it ended'
+      if (exit === 0 && note === null && !printed(ctx.logs[part].path)) {
         ;[exit, note] = [1, 'its command exited 0 and printed nothing, so no test is known to have run']
       }
       const number = (ran.exit ?? exit) - 128
@@ -309,10 +318,12 @@ async function runPart(ctx, part) {
   }
   const verdict = skips.finish(ran.exit) // asks commands.skipList only after exit 0; removes the folder
   const refused = verdict.state === 'refused'
-  if (refused) ran = { ...ran, exit: 1, note: `skipped tests: ${verdict.why}` }
+  if (refused) ran = { ...ran, note: `skipped tests: ${verdict.why}` }
   const now = attempt(() => headState(ctx.top, system))
   const clean = now !== null && now.clean && now.commit === ctx.head
   const checks = part === 'screens' && choice.scope !== 'full' ? choice.names.length : null
+  // the line is never greener than what is said here: a reason for red that no other key holds is an exit that is not 0
+  if (ran.note !== null && ran.exit === 0) ran = { ...ran, exit: 1 }
   const { hash, problem } = record(ctx, part, { ...ran, clean, checks, scope: choice.scope })
   const lines = closeSkips(verdict, { of: 'light-check', record: hash, commit: ctx.head }, system)
     .filter((line) => !line.endsWith('but was not skipped')) // the allow list is for all parts: another may skip it
