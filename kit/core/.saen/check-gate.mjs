@@ -330,8 +330,7 @@ function fullRunLines(git, top, epic, head, allow, system, rules = null) {
   const run = runs.at(-1)
   if (!run.clean) return [`checks: the full run on ${short(run.commit)} ran on a dirty tree`]
   if (run.what === 'pass') return []
-  const next = rules && run.what === 'fail' ? `: ${FIX_NEXT}` : ''
-  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${next}`]
+  if (run.what !== 'cut') return [`checks: the full run on ${short(run.commit)} is ${run.what}${rules && run.what === 'fail' ? `: ${FIX_NEXT}` : ''}`]
   // M7 (R14) and R13 M1: a later re-run, on a clean tree at the run's very commit, of the same bytes
   return uncleared(run, records).map((f) => `checks: cut file not cleared: ${safeText(f.path)}`)
 }
