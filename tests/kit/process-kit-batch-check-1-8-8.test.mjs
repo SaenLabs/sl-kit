@@ -154,7 +154,7 @@ describe('DW-2: without commands.keyChecks the named checks only, every browser 
     const r = lab.run()
     expect(r.status, r.stderr).toBe(0)
     expect(lab.ran()).toBe(null)
-    expect(r.stdout).toContain(`screens: no check here; ${OWES}there is no map yet)`)
+    expect(r.stdout).toContain(`screens: no check here; ${OWES}there is no map yet`)
     expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 0, owed: 1, exit: 0 })
     expect(lab.owed()).toHaveLength(1)
   })
@@ -166,7 +166,7 @@ describe('DW-3: the screens part gets SAEN_SHARDS', () => {
     const r = await lab.inProcess(15)
     expect(r.status, r.text).toBe(0)
     expect([lab.ran('shards'), lab.ran('units')]).toEqual(['6', 'none'])
-    expect(r.text).toContain('screens 15 CPUs and 6 shards;')
+    expect(r.text).toContain('units 15 CPUs; screens 15 CPUs and 6 shards\n')
   })
   it('fewer when its share is smaller, and the line says so; checks.batchWorkers sets the most', async () => {
     const lab = new Lab()

@@ -177,8 +177,9 @@ describe('DW-7: nothing owed is dropped', () => {
     expect(lab.pr().lines).toEqual([`checks: the batch check of ${s12(lab.A)} owes 1 line to the full run and the owed ` +
       'record holds 0: it was changed or removed; nothing owed may be dropped, ask the owner'])
   })
-  it('an owed record edited by hand cannot be read, and refuses', () => {
+  it('an owed record edited by hand (a line before the newest) cannot be read, and refuses', () => {
     const lab = owing()
+    appendOwed({ epic: EPIC, commit: lab.A, checks: ['login'], reason: 'a second batch check' }, lab.system)
     lab.fullRun({ what: 'pass', exit: 0 }, null)
     const path = owedFile(lab)
     writeFileSync(path, readFileSync(path, 'utf8').replace(SHARED, 'nothing'))

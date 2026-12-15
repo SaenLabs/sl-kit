@@ -65,9 +65,10 @@ describe('DW-1: the owed line (contract C2)', () => {
     expect(isOwed({ v: 1, time: '2026-12-15T00:00:00.000Z', epic: EPIC, commit: C1, checks: ['a b'], reason: 'r' })).toBe(true)
     expect(isOwed({ v: 1, time: '2026-12-15T00:00:00.000Z', epic: EPIC, commit: C1, checks: [], reason: 'r' })).toBe(false)
   })
-  it('break-it: a line edited by hand breaks the chain, so the record cannot be read', () => {
+  it('break-it: a line edited by hand before the newest breaks the chain, so the record cannot be read', () => {
     const one = lab()
     appendOwed({ epic: EPIC, commit: C1, checks: ['a'], reason: 'r' }, one.system)
+    appendOwed({ epic: EPIC, commit: C1, checks: ['c'], reason: 'r' }, one.system)
     const path = storeOf(one)
     writeFileSync(path, readFileSync(path, 'utf8').replace('"a"', '"b"'))
     expect(() => readOwed({ epic: EPIC }, one.system)).toThrow('chain is broken')

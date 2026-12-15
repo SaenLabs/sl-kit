@@ -15,7 +15,8 @@
 // the CPUs is smaller than that many times fullCheck.cpuPerShard.
 //
 // THE OWED RECORD: `<state folder>/check-records/<repo id>.owed-<epic>.jsonl`, beside the check records, with their
-// modes, lock and `prev` chain (check-records.mjs), so a line edited by hand breaks the chain. A line, exactly:
+// modes, lock and `prev` chain (check-records.mjs): an edit by hand to any line but the newest breaks the chain, and a
+// line taken out shows in the batch records' counts (an edit to the newest line alone leaves no trace). A line, exactly:
 //   { v: 1, time, epic, commit, checks, reason }
 //   commit   HEAD of the batch check; checks: what it owes, sorted, each once: check names (1 to 200 characters, no
 //            leading or trailing white space, no leading dash, no control character), or the one name FULL, which is

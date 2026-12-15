@@ -3514,8 +3514,8 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 are printed only when they are set
-      expect(lines).toHaveLength(keys === EVERYTHING ? 73 : 63)
+      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 and the 4 of 112.3 only when set
+      expect(lines).toHaveLength(keys === EVERYTHING ? 77 : 63)
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
