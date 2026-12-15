@@ -27,7 +27,7 @@ afterAll(() => {
 })
 const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false',
   '-c', 'core.hooksPath=/dev/null']
-const FULL = 'every browser check: '
+const FULL = 'every other browser check is owed to the full run at the PR (' // story 112.3: never the full chain
 
 async function until(what, test, ms = 30_000) {
   const end = Date.now() + ms
@@ -180,7 +180,7 @@ describe('DW-2: a red part stops no other', () => {
     expect(lab.line('units-shared')).toMatchObject({ exit: 0 })
     const last = r.stderr.trimEnd().split('\n')
     expect(last).toHaveLength(2)
-    const logs = last.map((line) => /^batch-check: red: (\S+) \(exit (\d)\), log: (.+)$/.exec(line).slice(1))
+    const logs = last.map((line) => /^batch-check: red: (\S+) \(exit (\d)(?:; check `node --version`)?\), log: (.+)$/.exec(line).slice(1))
     expect(logs.map(([part, exit]) => [part, exit])).toEqual([['units', '3'], ['screens', '1']])
     expect(readFileSync(logs[0][2], 'utf8')).toContain('first red')
     expect(readFileSync(logs[1][2], 'utf8')).toContain('the checks ran')
@@ -197,7 +197,7 @@ describe('DW-3: the record', () => {
     expect(lines.map((line) => line.part).sort()).toEqual(['screens', 'units', 'units-shared'])
     for (const line of lines) {
       expect(Object.keys(line)).toEqual(['v', 'time', 'epic', 'commit', 'base', 'part', 'clean', 'exit', 'signal',
-        'ranS', 'command', 'checks', 'scope'])
+        'ranS', 'command', 'checks', 'scope', ...(line.part === 'screens' ? ['owed'] : [])]) // story 112.3
       expect(line).toMatchObject({ v: 1, epic: EPIC, commit: lab.head, base: lab.base, clean: true, exit: 0, signal: null })
     }
     expect(lab.line('screens')).toMatchObject({ checks: 2, scope: 'names' })
@@ -248,28 +248,28 @@ describe('DW-4: the scope of the screens', () => {
     expect(lab.ran('key')).toBe('files none\n')
     expect(lab.line('screens')).toMatchObject({ scope: 'shared', exit: 4 })
   })
-  it('SHARED without commands.keyChecks runs every check', () => {
+  it('SHARED without commands.keyChecks runs the named checks only, and owes the rest (story 112.3)', () => {
     const lab = new Lab({ answer: 'a\nSHARED\n' })
     const r = run(lab)
     expect(r.status).toBe(0)
-    expect(r.stdout).toContain('commands.keyChecks is not set')
-    expect(lab.ran()).toBe('FULL\n')
-    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+    expect(r.stdout).toContain('set commands.keyChecks in .saen/process.json')
+    expect(lab.ran()).toBe('a\n')
+    expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 1, owed: 1 })
   })
-  it('FULL runs every check', () => {
+  it('FULL runs the named checks and the key checks, and owes the rest (story 112.3)', () => {
     const lab = new Lab({ answer: 'a\nFULL\n', commands: { keyChecks } })
     const r = run(lab)
     expect(r.status).toBe(0)
-    expect(r.stdout).toContain(`${FULL}commands.checksForChange says FULL`)
-    expect([lab.ran(), lab.ran('key')]).toEqual(['FULL\n', null])
-    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+    expect(r.stdout).toContain(`${FULL}commands.checksForChange says FULL)`)
+    expect([lab.ran(), lab.ran('key')]).toEqual(['a\n', 'files none\n'])
+    expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 1, owed: 1 })
   })
-  it('an empty answer for changed code runs every check', () => {
+  it('an empty answer for changed code runs the key checks and owes the rest (story 112.3)', () => {
     const lab = new Lab({ answer: '', commands: { keyChecks } })
     const r = run(lab)
     expect(r.status).toBe(0)
-    expect(r.stdout).toContain(`${FULL}no check was named for changed code`)
-    expect(lab.ran()).toBe('FULL\n')
+    expect(r.stdout).toContain(`${FULL}no check was named for changed code)`)
+    expect([lab.ran(), lab.ran('key')]).toEqual([null, 'files none\n'])
   })
   it.each(['docs/a.md', 'src/app.test.js'])('an empty answer for %s alone runs the key checks: no part runs nothing', (change) => {
     const lab = new Lab({ answer: '', change, commands: { keyChecks } })
@@ -294,15 +294,15 @@ describe('DW-4: the scope of the screens', () => {
   })
 })
 
-describe('DW-5: without a good map every check runs, and one line says why', () => {
+describe('DW-5: without a good map nothing more runs, the rest is owed, and one line says why (story 112.3)', () => {
   const said = (r) => r.stdout.split('\n').filter((line) => line.includes(FULL))
   const full = (lab, reason) => {
     const r = lab.run()
     expect(r.status, r.stderr).toBe(0)
     expect(said(r)).toHaveLength(1)
     expect(said(r)[0]).toContain(reason)
-    expect([lab.ran(), lab.ran('base')]).toEqual(['FULL\n', null])
-    expect(lab.line('screens')).toMatchObject({ scope: 'full', checks: null })
+    expect([lab.ran(), lab.ran('base')]).toEqual([null, null])
+    expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 0, owed: 1, exit: 0 })
   }
   it('no map', () => full(new Lab({ map: false }), 'there is no map yet'))
   it('a map older than batchCheck.mapMaxCommits', () => {
