@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.8.6
 
 Released 2026-12-15. Tarball `saenlabs-kit-1.8.6.tgz`, sha256
-`SHA_PENDING`.
+`eb781688efcb2d852659f58ec3716c911c689613d54d689279cc0240d26b70c9`.
 
 A fix release for repos with a large epic, where the approvals check was too slow and every commit and merge was
 refused. Nothing else changes.
