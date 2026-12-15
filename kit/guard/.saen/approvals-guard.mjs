@@ -59,7 +59,7 @@ import { relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { classify, globals, writesOneOf } from './approvals-git.mjs'
+import { classify, globals, slowRefusals, writesOneOf } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
@@ -482,14 +482,14 @@ export async function settle(verdict, envOverride) {
   return null
 }
 
-/** 1.8.6: whether a check given up (withLimit's { slow }) passes by a logged override (docs/reference.md). */
+/** 1.8.6: whether a check given up (withLimit's { slow }) passes by a logged override (docs/reference.md; 1.8.7). */
 export async function settleSlow(request, gate, env = process.env.SAEN_GUARD_OVERRIDE) {
   const { kind, unreadable, gitEnv, dates, keys, big, refFiles, logs = [], gits = [] } = request
   if (kind !== 'command' || unreadable || gitEnv || dates || keys || big || refFiles) return false
   if (logs.some((c) => c.writes || c.paths.length > 0)) return false
-  const gated = gits.filter((g) => gate.test(g.args.map((a) => a.value).join(' ').toLowerCase()))
-  const refusals = (gated.length ? gated : [{}]).map((g) => ({ pattern: 'approvals slow check', override: g.override }))
-  return (await settle({ refusals }, env)) === null
+  const slow = slowRefusals(gits, gate) // 1.8.7: only what the not-approved path passes with an override
+  if (slow === null || slow.dirs.some((dir) => !existsSync(dir))) return false
+  return (await settle({ refusals: slow.refusals }, env)) === null
 }
 
 if (!isMainThread && workerData?.approvalsGuard) {

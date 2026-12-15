@@ -7,8 +7,9 @@
  * of git on its own. git is a wrapper on PATH that writes each call to a file, so the calls can be counted.
  *
  * Part 2, `kit/guard/.saen/command-guard.mjs` with `approvals-guard.mjs` settleSlow: a check given up after 8 s passes
- * with a good SAEN_GUARD_OVERRIDE (the command's leading assignment, else the hook's) and is logged as `approvals slow
- * check`; without one it refuses with the same line as before; a failed check and a fixed refusal take no override.
+ * with a good SAEN_GUARD_OVERRIDE (the command's leading assignment, else the hook's) and is logged (since 1.8.7 as
+ * `approvals slow check: git <verb> in <folder>`); without one it refuses with the same line as before; a failed check
+ * and a fixed refusal take no override.
  *
  * Each case makes a real git repo in a temporary folder. No case reads the real home, state folder or session logs.
  */
@@ -120,7 +121,7 @@ const BAD = (why, name) => `approvals: UI approved: 12.1's mockup _evidence/mock
 const LATE = (name) => BAD('was added after the approval; show it on the plan page and ask a new question that names what changed', name)
 /** The calls that read one mockup on its own (ls-tree of the file, log of the file), and the two of the folder index. */
 const perFile = (calls) => calls.filter((c) => new RegExp(` -- ${MOCKS}/[^ ]+$`).test(c) && /(^| )(ls-tree -l -z|log --diff-filter=A --format=%ct) /.test(c))
-const folderReads = (calls) => calls.filter((c) => c.endsWith(` -- docs/epics/${FOLDER}/`) && /(^| )(ls-tree -r|log --no-renames) /.test(c))
+const folderReads = (calls) => calls.filter((c) => c.endsWith(` -- docs/epics/${FOLDER}/`) && /(^| )(ls-tree -r|log (--full-history )?--no-renames) /.test(c))
 
 describe('1.8.6 part 1: the mockups of a large epic are read with one index, and the verdicts are the same', () => {
   it('20 committed mockups: approved, with the folder read once and no call per mockup', () => {
@@ -241,7 +242,8 @@ describe('1.8.6 part 2: a slow approvals check passes with a good override, logg
     ])
     expect(runs.map((r) => [r.status, r.text])).toEqual([[0, ''], [0, ''], [0, ''], [2, SLOW], [2, SLOW], [2, SLOW]])
     expect(overrides(repo).sort()).toEqual([
-      ['approvals slow check', 'only the commit'], ['approvals slow check', 'the hook says go'], ['approvals slow check', 'the owner said go'],
+      [`approvals slow check: git commit in ${repo.root}`, 'only the commit'], [`approvals slow check: git commit in ${repo.root}`, 'the hook says go'],
+      [`approvals slow check: git commit in ${repo.root}`, 'the owner said go'],
     ])
   }, 60_000)
   it('a text the check refuses with a fixed line (a commit date) is not passed by an override when slow', async () => {

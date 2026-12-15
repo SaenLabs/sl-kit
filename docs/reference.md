@@ -604,8 +604,11 @@ the question "Ready to implement?". The command and the prompt are never printed
 or in the hook's environment (for an agent start, the environment only). It passes and logs a line with the pattern
 `approvals <folder>` to `guard-overrides.jsonl` in the kit's state folder; an override that cannot be logged is refused.
 Use it when Claude Code changes its log format so that no owner message is found. From kit 1.8.6 it also passes a
-command whose approvals check takes over 8 seconds, logged with the pattern `approvals slow check`: each `git` call with
-a gate word needs a good override (its own, else the hook's), and a command with a fixed refusal below gets none.
+command whose approvals check takes over 8 seconds: each `git` call with a gate word needs a good override (its own,
+else the hook's), logged with the pattern `approvals slow check: git <verb> in <folder>`. From kit 1.8.7 it passes only
+what it would pass for an epic that is not approved: a command with a fixed refusal below, a `git` the guard cannot read
+or whose folder it cannot know, a write to a ref or the default branch's refs, a fetch or push from the repo itself, or
+a move to a branch it cannot name gets none.
 
 **Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or
 `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude
@@ -620,8 +623,8 @@ default branch or its remote-tracking ref (`main`, `master`, `origin/HEAD` and t
 -C`): a `git fetch` or `git pull` refspec whose target is one of them (also through `--refmap` or `-c
 remote.<name>.fetch`), a `git push` to `.` or a path, `git branch -f`, `-m`, `-M`, `-c` or `-C`, `git switch -C`, `git
 checkout -B`, `git worktree add -B`, `update-ref` and `symbolic-ref`. A plain `git fetch`, `git pull` or `git fetch
-origin main` passes. When the approvals check takes over 8 seconds the call or the start is refused. Each prints one
-fixed line and has no override line:
+origin main` passes. When the approvals check takes over 8 seconds the call or the start is refused; a good override
+passes such a command only as **The override** above says. Each prints one fixed line and has no override line:
 
 ```
 command-guard: GIT_COMMITTER_DATE and GIT_AUTHOR_DATE are not set for git while approvals are on: an epic starts at its commit dates.

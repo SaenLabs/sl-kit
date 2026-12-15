@@ -24,8 +24,8 @@
 // the path, over every local branch, the default ref and that commit, as approvals.mjs epicStart reads the folder's)
 // is in a second before the message's (git keeps whole seconds: the same second is doubt). A story whose section
 // says `No UI` needs none. Any doubt refuses. Since 1.8.6 the epic folder is read once (folderIndex: one ls-tree and
-// one log over the folder, the same refs) instead of two git calls per mockup; a path the index does not hold is asked
-// of git on its own, as before.
+// one log over the folder, the same refs) instead of two git calls per mockup; a path the index does not hold (since
+// 1.8.7 also one added more than once or ever deleted) is asked of git on its own, as before.
 //
 // Exports: UNCHECKED, byHand(system), kitStart(top), mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
@@ -202,7 +202,10 @@ function firstAdded(top, ref, commit, full, folder) {
  * The epic folder `dir` read once, so a large epic is not two git calls per mockup: `tree`, each file's ls-tree -l row
  * in `commit`; `added`, each file's oldest adding commit in ms, over the same refs as firstAdded. A path missing from a
  * map (or a git call that failed) is asked of git on its own, so a miss never changes a verdict. --no-renames: a file
- * renamed inside the folder counts as added at the rename, as it does under its own pathspec.
+ * renamed inside the folder counts as added at the rename, as it does under its own pathspec. --full-history (1.8.7):
+ * a merge where one side holds the folder unchanged does not hide the other side's adds, so the index's time is never
+ * later than the file's own log; a path added in more than one commit, or ever deleted, is left out (asked on its own),
+ * so a file deleted and added again after the approval is never taken at its first, older add.
  */
 function folderIndex(top, ref, commit, dir) {
   const tree = new Map()
@@ -211,20 +214,24 @@ function folderIndex(top, ref, commit, dir) {
     const tab = row.indexOf('\t')
     if (tab !== -1) tree.set(row.slice(tab + 1), row)
   }
-  const added = new Map()
+  const [added, again] = [new Map(), new Set()]
   const refs = ['--branches', ...(ref ? [ref.commit] : []), commit]
-  const args = ['log', '--no-renames', '--diff-filter=A', '--name-only', '-z', '--format=%x01%ct', ...refs, '--', dir]
+  const args = ['log', '--full-history', '--no-renames', '--diff-filter=AD', '--name-status', '-z', '--format=%x01%ct', ...refs, '--', dir]
   const l = git(top, args, 256 * 1024 * 1024, undefined, LOG_MS)
   if (l.ok) {
-    let time = null
+    let [time, status] = [null, null]
     for (const token of l.out.split('\0')) {
-      if (token.startsWith('\x01')) time = /^\x01(\d+)$/.test(token) ? Number(token.slice(1)) * 1000 : null
+      const word = token.replace(/^\n/, '')
+      if (token.startsWith('\x01')) [time, status] = [/^\x01(\d+)$/.test(token) ? Number(token.slice(1)) * 1000 : null, null]
+      else if (status === null) status = /^[AD]$/.test(word) ? word : null
       else {
-        const path = token.replace(/^\n/, '')
-        if (path && time !== null && (!added.has(path) || time < added.get(path))) added.set(path, time)
+        if (status === 'D' || time === null || added.has(word)) again.add(word)
+        else added.set(word, time)
+        status = null
       }
     }
   }
+  for (const path of again) added.delete(path)
   return { tree, added }
 }
 
