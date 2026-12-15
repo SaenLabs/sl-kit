@@ -90,6 +90,10 @@ export const RULES = Object.freeze([
   row('recurring', 'owner', 'an incident back a third time within 24 h after its fix', 'report'),
   row('fix-failed', 'owner', 'a fix that failed twice', 'report'),
   row('watchman-install-stale', 'owner', "the installed timer's settings or kit version differ from its installing repo's HEAD", 'report; run install again'),
+  row('run-lost', 'lead', 'a batch, full or nightly run killed by a reboot: its dead lease, or a part status with a start and no end, from another boot', 'report the run, its epic and the command that starts it again'),
+  row('guard-slow', 'lead', 'a guard check that took over half its time limit (guard-timing.jsonl)', 'report the guard, the part and the time'),
+  row('refusal-repeat', 'owner', 'the same guard refusal 3 times within 15 minutes (guard-refusals.jsonl)', 'report the guard and the key'),
+  row('owner-only', 'owner', 'a guard refusal that only the owner can pass (guard-refusals.jsonl, ownerOnly)', 'report the guard and the key'),
   row('timer-node-missing', 'owner', "the node folder recorded in the timer's timer.json is gone (watchman-install.mjs checkNode)", 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop'])

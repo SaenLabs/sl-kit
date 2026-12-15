@@ -56,7 +56,7 @@ import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
 import { decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
-import { browsers, drift, installStale, leftoverBrowsers } from './watchman-checks.mjs'
+import { browsers, drift, guardRecords, installStale, leftoverBrowsers, runLost } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
@@ -105,6 +105,8 @@ export const SYSTEM = Object.freeze({
   memory: () => readMemory(LEDGER_SYSTEM),
   disk: (path) => { const s = statfsSync(path); return { free: s.bavail * s.bsize, total: s.blocks * s.bsize } },
   processes: function () { return browsers(this) },
+  /** When this boot began (ms), from /proc/uptime; null where there is none. */
+  bootMs: () => { const up = Number(attempt(() => readFileSync('/proc/uptime', 'latin1').split(' ')[0], NaN)); return Number.isFinite(up) ? Date.now() - up * 1000 : null },
   /** The last `max` bytes of a regular file, never through a link; null otherwise. */
   tail: (path, max) => {
     const fd = attempt(() => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
@@ -205,7 +207,7 @@ async function contextOf(system, settings, flags) {
 function deadLeases(ctx) {
   const { system } = ctx
   const dir = join(ctx.state, 'leases')
-  const found = []
+  const [found, lost] = [[], []]
   for (const name of attempt(() => readdirSync(dir), [])) {
     const match = ENTRY.exec(name)
     const value = match === null ? null : readJson(join(dir, name), null)
@@ -216,9 +218,21 @@ function deadLeases(ctx) {
       return { ok: true, action: gone ? `removed ${name}` : 'gone already' }
     }
     if (!ctx.worktrees.has(value.repo)) ctx.worktrees.set(value.repo, value.worktree)
+    const again = rerun(value)
+    if (again !== null && value.bootId !== ctx.me.bootId) lost.push({ rule: 'run-lost', subject: name, repo: value.repo, action: `${value.class} '${value.what}' was killed by a reboot (epic ${again.epic}); start it again: ${again.command}` })
     found.push({ rule: 'dead-lease', subject: name, repo: value.repo, action: `pid ${value.pid} is gone or another process`, fix })
   }
   ctx.find('dead-lease', found)
+  ctx.find('run-lost', lost)
+}
+
+/** For a lease of a batch part, a full or release run, or a nightly run: { epic, command } to start it again; else null. */
+function rerun(lease) {
+  const epic = /^(\d{1,4}-[A-Za-z0-9._-]*)/.exec(basename(String(lease.worktree ?? '')))?.[1] ?? 'unknown'
+  const part = /^batch ([a-z][a-z0-9-]*)$/.exec(String(lease.what))?.[1]
+  if (part !== undefined) return { epic, command: `node .saen/batch-check.mjs --epic ${epic} --parts ${part}` }
+  if (lease.class === 'final' || lease.class === 'release') return { epic, command: 'node .saen/full-check.mjs' }
+  return lease.class === 'nightly' ? { epic, command: 'node .saen/nightly.mjs run' } : null
 }
 
 /** The rule 6 review, the expected time of each lease, and what each run that waits over 10 minutes gets. */
@@ -408,7 +422,7 @@ async function pass(flags, system) {
   if (lock.holder !== undefined) return (system.out(`${NAME}: a pass is running (pid ${lock.holder})\n`), 0)
   try {
     const ctx = await contextOf(system, settings, flags)
-    deadLeases(ctx), await runs(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
+    deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
     const known = knownRepos(ctx)
     if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known))
     await settle(ctx, known)
