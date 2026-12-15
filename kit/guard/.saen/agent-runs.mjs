@@ -38,10 +38,11 @@
  *   minutes   the last minus the first `timestamp` of the transcript, one decimal, never below 0.
  *   start, end  (kit 1.8.2) the first and the last `timestamp` of the transcript, ISO; both left out when the
  *             transcript has none. usage.mjs prints them per stage and per story.
- *   story     the first <digits>.<digits> that follows `story` or `STORY` (any case, then `-`, `/` or nothing, and not
- *             inside a longer word) in the branch, else in the last `cwd`; else a path part of the cwd that is
- *             <digits>.<digits>, alone or followed by `-` and more (the kit's worktrees are named by the story id).
- *             Neither: the key is left out.
+ *   story     (kit 1.8.8) from the agent's own brief first (outside code blocks): a `Story:` line, else a
+ *             `STORY-<id>...md` file name, else the first `story <id>`; only when the brief names none, the branch,
+ *             else the last `cwd` (`story` or `STORY` before the id), else a path part of the cwd that is the id,
+ *             alone or followed by `-` and more. An id is <digits>.<digits> and one optional letter (`17.27a`).
+ *             Neither: the key is left out. `stories` (only when over 1) is how many different ids the brief names.
  *
  * WHERE THE LINE GOES. <repo> is the folder that holds this script's `.saen` (as session-guard.mjs does). The epic is
  * the part before the dot of the story, else <n> of a branch `feature/epic-<n>-…` or `epic-<n>/…`. When
@@ -102,8 +103,14 @@ const STAGES = [
   'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
 ]
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
-const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
-const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
+// The story id is `\d+\.\d+[a-z]?` (as token-sessions.mjs STORY_ID: the guard layer cannot import it); idOf drops a second letter.
+const ID = '(\\d+\\.\\d+[a-z]*)'
+const STORY = new RegExp(`(?<![A-Za-z])story[-/]?${ID}`, 'i')
+const STORY_LOOSE = new RegExp(`(?<![A-Za-z])story[-/ ]?${ID}`, 'gi')
+const STORY_LINE = new RegExp(`^[ \\t]*Story:[ \\t]*(?:story[-/ ]?)?${ID}`, 'im')
+const STORY_FILE = new RegExp(`(?<![A-Za-z])STORY-${ID}[A-Za-z0-9._-]*\\.md(?![A-Za-z0-9])`, 'gi')
+const STORY_PART = new RegExp(`(?:^|[\\\\/])${ID}(?:-[^\\\\/]*)?(?:[\\\\/]|$)`)
+const MAX_BRIEF = 200_000
 const EPIC_BRANCH = /^(?:feature\/epic-(\d+)-|epic-(\d+)\/)/
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -283,9 +290,24 @@ function readTranscript(path, limits, after = null, open = false) {
 
 // ── the line ──
 
-/** The story id found in the branch, else the cwd, or null. */
-function storyOf(branch, cwd) {
-  return STORY.exec(branch ?? '')?.[1] ?? STORY.exec(cwd ?? '')?.[1] ?? STORY_PART.exec(cwd ?? '')?.[1] ?? null
+const idOf = (id) => (id === undefined ? undefined : /[a-z]{2}$/i.test(id) ? id.replace(/[a-z]+$/i, '') : id.toLowerCase())
+
+/** The brief without fenced code blocks; '' when it is over MAX_BRIEF characters. */
+function unfenced(brief) {
+  if (typeof brief !== 'string' || brief.length > MAX_BRIEF) return ''
+  let open = false
+  return brief.split('\n').filter((line) => (/^[ \t]*(```|~~~)/.test(line) ? ((open = !open), false) : !open)).join('\n')
+}
+
+/** The story of an agent: { story, stories }. The brief first (a `Story:` line, a `STORY-<id>` file name, the first loose id), the branch and cwd when it names none. */
+function storyOf(brief, branch, cwd) {
+  const text = unfenced(brief)
+  const ids = (pattern) => [...text.matchAll(pattern)].map((m) => idOf(m[1]))
+  const loose = ids(STORY_LOOSE)
+  const own = idOf(STORY.exec(branch ?? '')?.[1] ?? STORY.exec(cwd ?? '')?.[1] ?? STORY_PART.exec(cwd ?? '')?.[1])
+  const files = ids(STORY_FILE)
+  const story = idOf(STORY_LINE.exec(text)?.[1]) ?? files[0] ?? loose[0] ?? own ?? null
+  return { story, stories: new Set(loose).size }
 }
 
 /** The epic number from the story, else the branch, or null. */
@@ -313,7 +335,7 @@ const isoOf = (time) => new Date(time).toISOString()
 
 /** The line to write, from the facts of a transcript. */
 function lineOf(facts, who, now) {
-  const story = storyOf(facts.branch, facts.cwd)
+  const { story, stories } = storyOf(facts.brief, facts.branch, facts.cwd)
   const sums = zeros()
   const counted = [...facts.byId.values()].filter((message) => !message.skip).map((message) => message.tokens)
   for (const tokens of [facts.loose, ...counted]) tokens.forEach((n, i) => (sums[i] += n))
@@ -326,6 +348,7 @@ function lineOf(facts, who, now) {
     agentType: who.agentType,
     stage: who.main ? null : stageOf(who.agentType, facts.brief),
     ...(story === null ? {} : { story }),
+    ...(stories > 1 ? { stories } : {}),
     ...(facts.branch === null ? {} : { branch: text(facts.branch, null) }),
     model: facts.model === null ? null : text(facts.model, null),
     inTokens: sums[0],

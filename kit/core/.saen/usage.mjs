@@ -301,9 +301,9 @@ function rowOf(stage, entries) {
   }
 }
 
-/** Story ids in order: digits.digits by number, then other texts, then none. */
+/** Story ids in order: digits.digits and an optional letter by number then letter, then other texts, then none. */
 function storyOrder(a, b) {
-  const key = (s) => (s === null ? [2] : /^\d+\.\d+$/.test(s) ? [0, ...s.split('.').map(Number)] : [1, s])
+  const key = (s) => (s === null ? [2] : /^\d+\.\d+[a-z]?$/.test(s) ? [0, ...s.replace(/[a-z]$/, '').split('.').map(Number), s.slice(-1) >= 'a' ? s.slice(-1) : ''] : [1, s])
   const [x, y] = [key(a.story), key(b.story)]
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     if (x[i] === y[i]) continue
