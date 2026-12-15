@@ -4,6 +4,25 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.7
+
+Released 2026-12-15. Tarball `saenlabs-kit-1.8.7.tgz`, sha256
+`SHA_PENDING`.
+
+Fixes to 1.8.6, from its review. Nothing else changes.
+
+- A slow approvals check now passes by override only what an epic that is not approved would pass with one. In 1.8.6
+  a good override also passed, when the check was slow, a move of the default branch's refs (`git update-ref` under
+  `refs/remotes/`, `git remote set-head`), a write to a ref (`git branch -f main`, `git checkout -B main`), a fetch or
+  push from the repo itself, and a `git` whose folder the guard could not know or that does not exist; these are
+  refused again, with the slow line. The check's reading of each `git` is `slowRefusals` in
+  `.saen/approvals-git.mjs`.
+- The override log line of a slow check names what it passed: `approvals slow check: git <verb> in <folder>`.
+- The mockup check's one read of the epic folder (`.saen/approvals-mockups.mjs`) follows every side of a merge
+  (`--full-history`), and a mockup added in more than one commit, or ever deleted, is asked of git on its own. So a
+  mockup deleted on a side branch and added again after the owner's words is judged late, as its own log says.
+- `docs/reference.md` says how a slow check and the override go together.
+
 ## 1.8.6
 
 Released 2026-12-15. Tarball `saenlabs-kit-1.8.6.tgz`, sha256
