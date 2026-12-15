@@ -603,7 +603,9 @@ the question "Ready to implement?". The command and the prompt are never printed
 **The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 200 printable characters, as a leading assignment of the command
 or in the hook's environment (for an agent start, the environment only). It passes and logs a line with the pattern
 `approvals <folder>` to `guard-overrides.jsonl` in the kit's state folder; an override that cannot be logged is refused.
-Use it when Claude Code changes its log format so that no owner message is found.
+Use it when Claude Code changes its log format so that no owner message is found. From kit 1.8.6 it also passes a
+command whose approvals check takes over 8 seconds, logged with the pattern `approvals slow check`: each `git` call with
+a gate word needs a good override (its own, else the hook's), and a command with a fixed refusal below gets none.
 
 **Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or
 `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude
