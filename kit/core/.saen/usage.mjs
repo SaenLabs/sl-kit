@@ -301,14 +301,14 @@ function rowOf(stage, entries) {
   }
 }
 
-/** Story ids in order: digits.digits and an optional letter by number then letter, then other texts, then none. */
+/** Story ids in order: digits.digits and a letter by number, then letter; other texts; none. */
 function storyOrder(a, b) {
-  const key = (s) => (s === null ? [2] : /^\d+\.\d+[a-z]?$/.test(s) ? [0, ...s.replace(/[a-z]$/, '').split('.').map(Number), s.slice(-1) >= 'a' ? s.slice(-1) : ''] : [1, s])
+  const id = (s) => s?.match(/^(\d+)\.(\d+)([a-z]?)$/)
+  const key = (s) => (s === null ? [2] : id(s) ? [0, ...id(s).slice(1).map((v, i) => (i < 2 ? +v : v))] : [1, s])
   const [x, y] = [key(a.story), key(b.story)]
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     if (x[i] === y[i]) continue
-    if (x[i] === undefined) return -1
-    if (y[i] === undefined) return 1
+    if (x[i] === undefined || y[i] === undefined) return x[i] === undefined ? -1 : 1
     return x[i] < y[i] ? -1 : 1
   }
   const time = (e) => (e.start === null ? Number.POSITIVE_INFINITY : Date.parse(e.start))
