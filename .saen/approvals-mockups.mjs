@@ -23,7 +23,9 @@
 // can show (plan-page-mockups.mjs cannotShow), whose first commit (the committer time of the oldest commit that added
 // the path, over every local branch, the default ref and that commit, as approvals.mjs epicStart reads the folder's)
 // is in a second before the message's (git keeps whole seconds: the same second is doubt). A story whose section
-// says `No UI` needs none. Any doubt refuses.
+// says `No UI` needs none. Any doubt refuses. Since 1.8.6 the epic folder is read once (folderIndex: one ls-tree and
+// one log over the folder, the same refs) instead of two git calls per mockup; a path the index does not hold is asked
+// of git on its own, as before.
 //
 // Exports: UNCHECKED, byHand(system), kitStart(top), mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
@@ -159,11 +161,18 @@ export function kitStart(top) {
 
 // ── the mockups ──────────────────────────────────────────────────────────────
 
-/** Why a linked mockup cannot count in `commit` (a reason after "<story>'s mockup <path> "), or null. */
-function fileState(top, commit, root, full) {
-  const r = git(top, ['ls-tree', '-l', '-z', commit, '--', full])
-  if (!r.ok) return 'cannot be read from git'
-  const m = /^(\d{6}) (\w+) [0-9a-f]+ +(-|\d+)\t(.*)$/s.exec(r.out.split('\0')[0])
+/**
+ * Why a linked mockup cannot count in `commit` (a reason after "<story>'s mockup <path> "), or null. Its ls-tree row
+ * comes from `folder` (folderIndex) when the index holds it, else from its own ls-tree.
+ */
+function fileState(top, commit, root, full, folder) {
+  let row = folder?.tree?.get(full)
+  if (row === undefined) {
+    const r = git(top, ['ls-tree', '-l', '-z', commit, '--', full])
+    if (!r.ok) return 'cannot be read from git'
+    row = r.out.split('\0')[0]
+  }
+  const m = /^(\d{6}) (\w+) [0-9a-f]+ +(-|\d+)\t(.*)$/s.exec(row)
   if (!m || m[4] !== full) {
     const onDisk = root ? lstatSync(join(root, full), { throwIfNoEntry: false }) !== undefined : false
     return onDisk ? 'is not committed' : 'is missing'
@@ -175,13 +184,48 @@ function fileState(top, commit, root, full) {
   return cannot === null ? null : `is ${cannot}`
 }
 
-/** The ms of the oldest commit that added `full`, over every local branch, the default ref and `commit`; or null. */
-function firstAdded(top, ref, commit, full) {
+/**
+ * The ms of the oldest commit that added `full`, over every local branch, the default ref and `commit`; or null. From
+ * `folder` (folderIndex) when the index holds the path, else from its own log.
+ */
+function firstAdded(top, ref, commit, full, folder) {
+  const known = folder?.added?.get(full)
+  if (known !== undefined) return known
   const refs = ['--branches', ...(ref ? [ref.commit] : []), commit]
   const r = git(top, ['log', '--diff-filter=A', '--format=%ct', ...refs, '--', full], 64 * 1024 * 1024)
   let first = null
   for (const row of r.ok ? r.out.split('\n') : []) if (/^\d+$/.test(row) && (first === null || row * 1000 < first)) first = row * 1000
   return first
+}
+
+/**
+ * The epic folder `dir` read once, so a large epic is not two git calls per mockup: `tree`, each file's ls-tree -l row
+ * in `commit`; `added`, each file's oldest adding commit in ms, over the same refs as firstAdded. A path missing from a
+ * map (or a git call that failed) is asked of git on its own, so a miss never changes a verdict. --no-renames: a file
+ * renamed inside the folder counts as added at the rename, as it does under its own pathspec.
+ */
+function folderIndex(top, ref, commit, dir) {
+  const tree = new Map()
+  const t = git(top, ['ls-tree', '-r', '-l', '-z', commit, '--', dir], 64 * 1024 * 1024)
+  if (t.ok) for (const row of t.out.split('\0')) {
+    const tab = row.indexOf('\t')
+    if (tab !== -1) tree.set(row.slice(tab + 1), row)
+  }
+  const added = new Map()
+  const refs = ['--branches', ...(ref ? [ref.commit] : []), commit]
+  const args = ['log', '--no-renames', '--diff-filter=A', '--name-only', '-z', '--format=%x01%ct', ...refs, '--', dir]
+  const l = git(top, args, 256 * 1024 * 1024, undefined, LOG_MS)
+  if (l.ok) {
+    let time = null
+    for (const token of l.out.split('\0')) {
+      if (token.startsWith('\x01')) time = /^\x01(\d+)$/.test(token) ? Number(token.slice(1)) * 1000 : null
+      else {
+        const path = token.replace(/^\n/, '')
+        if (path && time !== null && (!added.has(path) || time < added.get(path))) added.set(path, time)
+      }
+    }
+  }
+  return { tree, added }
 }
 
 /** The commit the epic copy is read from: its commit, or HEAD of its work tree; null when git cannot say. */
@@ -203,6 +247,7 @@ export function mockupState({ found, top, ref, scope, stories, keys, records, st
   const start = kitStart(top)
   if (start === null || pick.message.time <= start) return // today's rule
   let commit = null
+  let index = null
   for (const story of stories) {
     if (hasScreens(story.text) !== true) continue
     const links = mockupLinks(story.text, found.folder)
@@ -215,10 +260,11 @@ export function mockupState({ found, top, ref, scope, stories, keys, records, st
       states.ui = `the commit of docs/epics/${show(found.folder)} cannot be read, so its mockups cannot be checked`
       return
     }
+    index ??= folderIndex(top, ref, commit, `docs/epics/${found.folder}/`)
     for (const { path } of links) {
       const full = `docs/epics/${found.folder}/${path}`
-      const why = fileState(top, commit, found.copy.root, full)
-      const added = why === null ? firstAdded(top, ref, commit, full) : null
+      const why = fileState(top, commit, found.copy.root, full, index)
+      const added = why === null ? firstAdded(top, ref, commit, full, index) : null
       const mockup = `${show(story.id)}'s mockup ${show(path)}`
       if (why !== null) states.ui = `${mockup} ${why}`
       else if (added === null) states.ui = `${mockup} has no commit that added it`

@@ -44,9 +44,9 @@
  * through Bash or the write tools (the hook entry's matcher is `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit`);
  * `tmux send-keys` or `screen -X stuff` (R7); a move of the default branch's refs (M5; also origin's settings and
  * remote, a fetch or push into refs/remotes/origin/, and a write to the ref files under .git); and a text over 64 KiB
- * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic and is logged with
- * the pattern `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a
- * worker and given up after 8 s with its own line; without it nothing of this applies.
+ * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic, logged as
+ * `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a worker; given up
+ * after 8 s, it has its own line, which an override passes too (1.8.6: settleSlow). Without it nothing of this applies.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
@@ -1569,6 +1569,7 @@ async function checkApprovals(command, input) {
     if (!gated && !other && !request.unreadable && !request.refFiles && !logWrite) return
   }
   const verdict = await helper.withLimit(helper.runWorker(request, true))
+  if (verdict.slow && (await helper.settleSlow?.(request, GATE_WORD))) return
   if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
   const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
   if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)

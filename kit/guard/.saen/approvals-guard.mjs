@@ -8,7 +8,7 @@
 // the worker it starts.
 //
 // decide(request) gives the verdict; runWorker(request) gives it from a worker thread, so withLimit(promise, ms) can
-// give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read.
+// give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read; settleSlow (1.8.6).
 //
 // A request is { kind, cwd, transcriptPath, ... }:
 //   command  gits: [{ cwd, args: [{ value, literal }], override, xargs }] (the words after `git`; cwd null when a
@@ -63,8 +63,7 @@ import { classify, globals, writesOneOf } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
-/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case; review C L10: 12.2A is
- * 12.2a). */
+/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any case; review C L10: 12.2A is 12.2a). */
 const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
 /** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
@@ -106,9 +105,7 @@ export async function kitModule(name) {
 export const logsGuard = () => kitModule('./logs-guard.mjs')
 
 /** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
-export async function available() {
-  return (await kitModule('./approvals.mjs')) !== null
-}
+export const available = async () => (await kitModule('./approvals.mjs')) !== null
 
 // ── the repo ─────────────────────────────────────────────────────────────────
 
@@ -483,6 +480,16 @@ export async function settle(verdict, envOverride) {
   // Every override is logged before the call passes; one that cannot be is a refusal.
   for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return refusal.lines
   return null
+}
+
+/** 1.8.6: whether a check given up (withLimit's { slow }) passes by a logged override (docs/reference.md). */
+export async function settleSlow(request, gate, env = process.env.SAEN_GUARD_OVERRIDE) {
+  const { kind, unreadable, gitEnv, dates, keys, big, refFiles, logs = [], gits = [] } = request
+  if (kind !== 'command' || unreadable || gitEnv || dates || keys || big || refFiles) return false
+  if (logs.some((c) => c.writes || c.paths.length > 0)) return false
+  const gated = gits.filter((g) => gate.test(g.args.map((a) => a.value).join(' ').toLowerCase()))
+  const refusals = (gated.length ? gated : [{}]).map((g) => ({ pattern: 'approvals slow check', override: g.override }))
+  return (await settle({ refusals }, env)) === null
 }
 
 if (!isMainThread && workerData?.approvalsGuard) {

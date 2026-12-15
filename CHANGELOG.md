@@ -4,6 +4,26 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.8.6
+
+Released 2026-12-15. Tarball `saenlabs-kit-1.8.6.tgz`, sha256
+`eb781688efcb2d852659f58ec3716c911c689613d54d689279cc0240d26b70c9`.
+
+A fix release for repos with a large epic, where the approvals check was too slow and every commit and merge was
+refused. Nothing else changes.
+
+- `.saen/approvals-mockups.mjs` reads the epic folder once, with one `git ls-tree` and one `git log`, instead of two
+  git calls for each mockup a story links. On an epic with a few hundred mockups the check took over 8 seconds and the
+  command guard refused every call; it now takes well under a second. The verdicts are the same: a mockup renamed
+  inside the folder still counts as added at the rename, and a path the folder read does not hold is asked of git on
+  its own, as before.
+- The command guard now lets a good `SAEN_GUARD_OVERRIDE=<reason>` pass a call whose approvals check took over 8
+  seconds, as it already did for an epic that is not approved. Each `git` call with a gate word needs the override
+  (its own leading assignment, else the hook's), and the pass is logged to `guard-overrides.jsonl` with the pattern
+  `approvals slow check`. Without an override the call is refused with the same line as before. A failed check, and
+  a command with a fixed refusal (a commit date, `GIT_DIR=`, a write to the session logs or to the ref files, keys
+  sent to another terminal, a text the guard cannot read or one over 64 KiB), take no override.
+
 ## 1.8.5
 
 Released 2026-12-14. Tarball `saenlabs-kit-1.8.5.tgz`, sha256

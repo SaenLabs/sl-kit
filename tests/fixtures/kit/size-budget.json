@@ -167,7 +167,8 @@
       { "lines": 1549, "bytes": 79719, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 1682, "bytes": 87662, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
       { "lines": 1750, "bytes": 93334, "reason": "kit 1.8.1 PR review C fix (R17): the logs rule reads writes only, a linear scan and a 64 KiB limit" },
-      { "lines": 1645, "bytes": 86684, "reason": "kit 1.8.2 batch 1 (Epic 108)" }
+      { "lines": 1645, "bytes": 86684, "reason": "kit 1.8.2 batch 1 (Epic 108)" },
+      { "lines": 1685, "bytes": 91057, "reason": "kit 1.8.6: a slow approvals check passes with the logged override" }
     ],
     "core/docs/epics/_brief-template.md": [
       { "lines": 72, "bytes": 2605, "reason": "added in kit 1.5.0 by 101.18; the size at the batch 2 merge" },
