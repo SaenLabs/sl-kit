@@ -20,10 +20,8 @@
  * Claude Code's own internal agents (prompt suggestions, side questions) may be the empty text, and is kept.
  *
  * THE LINE (one JSON object, one line):
- *   {time, agentId, agentType, stage, story?, branch?, model, inTokens, outTokens, cacheRead, cacheWrite, minutes,
- *    start?, end?}
- *   time      the hook's own time, ISO.   agentId  agent_id, or session_id for the main session.
- *   agentType agent_type, or `main` for the main session.
+ *   {time, agentId, agentType, stage, story?, stories?, branch?, model, inTokens, outTokens, cacheRead, cacheWrite, minutes, start?, end?}
+ *   time      the hook's own time, ISO.   agentId  agent_id, or session_id for the main session.   agentType agent_type, or `main`.
  *   stage     SubagentStop: from the agent type: sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger
  *             merge; for another type from a `Stage: <stage>` line of the agent's first user message, when it is one
  *             of the release report's stages or design-attack (R46), or (kit 1.8.2) plan, batch-check, final or
@@ -38,11 +36,10 @@
  *   minutes   the last minus the first `timestamp` of the transcript, one decimal, never below 0.
  *   start, end  (kit 1.8.2) the first and the last `timestamp` of the transcript, ISO; both left out when the
  *             transcript has none. usage.mjs prints them per stage and per story.
- *   story     (kit 1.8.8) from the agent's own brief first (outside code blocks): a `Story:` line, else a
- *             `STORY-<id>...md` file name, else the first `story <id>`; only when the brief names none, the branch,
- *             else the last `cwd` (`story` or `STORY` before the id), else a path part of the cwd that is the id,
- *             alone or followed by `-` and more. An id is <digits>.<digits> and one optional letter (`17.27a`).
- *             Neither: the key is left out. `stories` (only when over 1) is how many different ids the brief names.
+ *   story     (kit 1.8.8) the agent's own brief first (outside code blocks): a `Story:` line, else a `STORY-<id>...md`
+ *             name, else the first `story <id>`; only when it names none, the branch, the last `cwd`, or a path part of
+ *             the cwd that is the id. An id is <digits>.<digits> and one optional letter. None: the key is left out.
+ *             `stories` (only when over 1) is how many different ids the brief names.
  *
  * WHERE THE LINE GOES. <repo> is the folder that holds this script's `.saen` (as session-guard.mjs does). The epic is
  * the part before the dot of the story, else <n> of a branch `feature/epic-<n>-…` or `epic-<n>/…`. When
@@ -78,16 +75,12 @@
  * ending before that `end`: no line, the reason, exit 1. A session end on a branch that names no epic goes to the
  * mark's epic. Without usage-lines.mjs beside it the hook writes as 1.8.3 did, and so-far exits 1.
  *
- * WHAT IS CHECKED, AND WHAT IS NOT. Checked against the Claude Code hooks reference (code.claude.com/docs/en/hooks) on
- * 2026-12-08: SubagentStop input is the common fields plus stop_hook_active, agent_id, agent_type,
- * agent_transcript_path and last_assistant_message (agent_type may be empty for internal agents); SessionEnd input is
- * the common fields plus reason, and it has no decision control.
- *
- * The transcript format is Claude Code's own, read on this machine (2026-12-08, Claude Code 2.1.332), not a
- * documented contract: the fields used (type, timestamp, cwd, gitBranch, message.id, message.model, message.usage)
- * can change with any release, and a change reads as zeros and null, never as a failure. The transcript is written
- * asynchronously, so a hook may miss its last lines. A SessionEnd run was not yet seen on this machine: it is untested
- * against a real session end until the batch 1 merge records one real line. Nothing here knows what a token costs.
+ * WHAT IS CHECKED, AND WHAT IS NOT. The hook input fields above were checked against the Claude Code hooks reference
+ * (code.claude.com/docs/en/hooks) on 2026-12-08; SessionEnd has no decision control. The transcript format is Claude Code's own, read
+ * on this machine (2026-12-08, Claude Code 2.1.332), not a documented contract: the fields used (type, timestamp, cwd,
+ * gitBranch, message.id, message.model, message.usage) can change with any release, and a change reads as zeros and
+ * null, never as a failure. It is written asynchronously, so a hook may miss its last lines. Nothing here knows what a
+ * token costs.
  */
 import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -103,14 +96,12 @@ const STAGES = [
   'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
 ]
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
-// The story id is `\d+\.\d+[a-z]?` (as token-sessions.mjs STORY_ID: the guard layer cannot import it); idOf drops a second letter.
-const ID = '(\\d+\\.\\d+[a-z]*)'
-const STORY = new RegExp(`(?<![A-Za-z])story[-/]?${ID}`, 'i')
-const STORY_LOOSE = new RegExp(`(?<![A-Za-z])story[-/ ]?${ID}`, 'gi')
-const STORY_LINE = new RegExp(`^[ \\t]*Story:[ \\t]*(?:story[-/ ]?)?${ID}`, 'im')
-const STORY_FILE = new RegExp(`(?<![A-Za-z])STORY-${ID}[A-Za-z0-9._-]*\\.md(?![A-Za-z0-9])`, 'gi')
-const STORY_PART = new RegExp(`(?:^|[\\\\/])${ID}(?:-[^\\\\/]*)?(?:[\\\\/]|$)`)
-const MAX_BRIEF = 200_000
+// A story id is `\d+\.\d+[a-z]?` (token-sessions.mjs STORY_ID; this layer cannot import it); idOf drops a second letter.
+const re = (source, flags) => new RegExp(source.replace('ID', '(\\d+\\.\\d+[a-z]*)'), flags)
+const STORY = re('(?<![A-Za-z])story[-/ ]?ID', 'gi')
+const STORY_LINE = re('^[ \\t]*Story:[ \\t]*(?:story[-/ ]?)?ID', 'im')
+const STORY_FILE = re('(?<![A-Za-z])STORY-ID[A-Za-z0-9._-]*\\.md(?![A-Za-z0-9])', 'gi')
+const STORY_PART = re('(?:^|[\\\\/])ID(?:-[^\\\\/]*)?(?:[\\\\/]|$)')
 const EPIC_BRANCH = /^(?:feature\/epic-(\d+)-|epic-(\d+)\/)/
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -291,23 +282,15 @@ function readTranscript(path, limits, after = null, open = false) {
 // ── the line ──
 
 const idOf = (id) => (id === undefined ? undefined : /[a-z]{2}$/i.test(id) ? id.replace(/[a-z]+$/i, '') : id.toLowerCase())
-
-/** The brief without fenced code blocks; '' when it is over MAX_BRIEF characters. */
-function unfenced(brief) {
-  if (typeof brief !== 'string' || brief.length > MAX_BRIEF) return ''
-  let open = false
-  return brief.split('\n').filter((line) => (/^[ \t]*(```|~~~)/.test(line) ? ((open = !open), false) : !open)).join('\n')
-}
-
-/** The story of an agent: { story, stories }. The brief first (a `Story:` line, a `STORY-<id>` file name, the first loose id), the branch and cwd when it names none. */
+/** The story of an agent: { story, stories }: its brief first (outside code blocks, up to 200,000 characters), else the branch and cwd. */
 function storyOf(brief, branch, cwd) {
-  const text = unfenced(brief)
-  const ids = (pattern) => [...text.matchAll(pattern)].map((m) => idOf(m[1]))
-  const loose = ids(STORY_LOOSE)
-  const own = idOf(STORY.exec(branch ?? '')?.[1] ?? STORY.exec(cwd ?? '')?.[1] ?? STORY_PART.exec(cwd ?? '')?.[1])
-  const files = ids(STORY_FILE)
-  const story = idOf(STORY_LINE.exec(text)?.[1]) ?? files[0] ?? loose[0] ?? own ?? null
-  return { story, stories: new Set(loose).size }
+  let open = false
+  const keep = (line) => (/^[ \t]*(```|~~~)/.test(line) ? ((open = !open), false) : !open)
+  const text = typeof brief === 'string' && brief.length <= 200_000 ? brief.split('\n').filter(keep).join('\n') : ''
+  const ids = (pattern, from) => [...from.matchAll(pattern)].map((m) => idOf(m[1]))
+  const loose = ids(STORY, text)
+  const own = ids(STORY, branch ?? '')[0] ?? ids(STORY, cwd ?? '')[0] ?? idOf(STORY_PART.exec(cwd ?? '')?.[1])
+  return { story: idOf(STORY_LINE.exec(text)?.[1]) ?? ids(STORY_FILE, text)[0] ?? loose[0] ?? own ?? null, stories: new Set(loose).size }
 }
 
 /** The epic number from the story, else the branch, or null. */
@@ -319,14 +302,7 @@ function epicOf(story, branch) {
 
 /** The stage: the type's own (R26), else the first known `Stage:` line of the brief; sl-reviewer may be refined. */
 function stageOf(agentType, brief) {
-  let fromBrief = null
-  for (const match of (brief ?? '').matchAll(STAGE_LINE)) {
-    const stage = match[1].toLowerCase()
-    if (STAGES.includes(stage)) {
-      fromBrief = stage
-      break
-    }
-  }
+  const fromBrief = [...(brief ?? '').matchAll(STAGE_LINE)].map((m) => m[1].toLowerCase()).find((word) => STAGES.includes(word)) ?? null
   if (agentType === 'sl-reviewer' && (fromBrief === 'security-review' || fromBrief === 'design-attack')) return fromBrief
   return TYPE_STAGE.get(agentType) ?? fromBrief
 }
