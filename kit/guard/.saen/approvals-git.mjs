@@ -22,6 +22,11 @@
 //                        kind 'branch': a branch name, 'ref': a ref in any spelling). The guard says which of them is
 //                        the default branch or its remote-tracking ref.
 // create and move may come together (`git switch -c <name>`).
+//
+// slowRefusals(gits, gate) (kit 1.8.7) is what approvals-guard.mjs settleSlow may pass by override when the check was
+// given up: only what the not-approved path would pass with one.
+
+import { resolve } from 'node:path'
 
 const GLOBAL_VALUE = new Set(['-c', '--config-env', '--namespace', '--super-prefix', '--attr-source', '--shallow-file', '--exec-path'])
 const OTHER_REPO = /^--(git-dir|work-tree|namespace)(=|$)/
@@ -436,4 +441,29 @@ function shortFlags(c, v) {
     else if (f === 'S' || f === 'u') return false
   }
   return false
+}
+
+/**
+ * Kit 1.8.7, for approvals-guard.mjs settleSlow: null when one of the command's gits is a gate point the check refuses
+ * with no override (unreadable, run in a folder that can't be known, the default branch's refs moved, a ref written, a
+ * fetch or push from here, a move to a branch that can't be known); else `dirs`, the folders of its gate points (each
+ * must exist, as the check requires), and `refusals`, one for each git whose words `gate` matches, with its own
+ * override and a pattern naming its verb and folder (with none, one for the command, which takes the hook's override).
+ */
+export function slowRefusals(gits, gate) {
+  const [dirs, refusals] = [[], []]
+  for (const g of gits) {
+    const point = classify(g.args, g.xargs)
+    let dir = g.cwd
+    if (point !== null) {
+      if (g.cwd === null || point.unreadable || point.defaultRef || point.writes || point.tracking || point.move?.unknown) return null
+      dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
+      dirs.push(dir)
+    }
+    const words = g.args.map((a) => a.value)
+    if (!gate.test(words.join(' ').toLowerCase())) continue
+    const verb = words[globals(g.args).i] ?? '?'
+    refusals.push({ pattern: `approvals slow check: git ${verb} in ${dir ?? '?'}`, override: g.override })
+  }
+  return { dirs, refusals: refusals.length > 0 ? refusals : [{ pattern: 'approvals slow check', override: undefined }] }
 }
