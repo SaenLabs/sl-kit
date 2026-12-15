@@ -142,7 +142,7 @@ function survey(top, system) {
     const unseen = tools.filter((tool) => !runs.some((group) => takes(group.matcher, tool)))
     if (runs.length === 0 || unseen.length > 0) {
       const matcher = runs.length === 0 ? row.matcher ?? null : unseen.join('|')
-      missing.push({ event: row.event, matcher, script: row.script, file: HOOK_FILES[row.file], row })
+      missing.push({ event: row.event, matcher, script: row.script, file: HOOK_FILES[row.file], row, none: runs.length === 0 })
     }
   }
   return { missing, files }
@@ -153,6 +153,13 @@ export function missingHooks(top, system = SYSTEM) {
   const got = survey(top, system)
   if (got.why !== undefined) return { why: got.why }
   return { missing: got.missing.map(({ event, matcher, script, file }) => ({ event, matcher, script, file })) }
+}
+
+/** missingHooks, each entry also with `none`: no entry of the script was found at all (the watchman names that by its event). */
+export function missingHooksDetail(top, system = SYSTEM) {
+  const got = survey(top, system)
+  if (got.why !== undefined) return { why: got.why }
+  return { missing: got.missing.map(({ event, matcher, script, file, none }) => ({ event, matcher, script, file, none })) }
 }
 
 const line = (one) =>

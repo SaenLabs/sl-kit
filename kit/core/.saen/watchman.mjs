@@ -35,7 +35,8 @@
 // broker-psi.mjs pressure(); the state folder's free disk; browsers of ended leases (report only, R15, R56 M6); the
 // installed timer against its installing repo's HEAD (R56 M2); agent transcripts silent 15 minutes after a tool call
 // with no result, read only under ~/.claude/projects/ for the known repos' folders (R24); once a day per known repo
-// with watchman.enabled at HEAD, the drift (R20, R22, R27); the last three in watchman-checks.mjs. Main sessions
+// with watchman.enabled at HEAD, the drift (R20, R22, R27); the last three in watchman-checks.mjs. Kit 1.8.8: runs lost to a reboot
+// (`run-lost`), and the guard record files (`guard-slow`, `refusal-repeat`, `owner-only`, watchman-checks.mjs guardRecords). Main sessions
 // idle with work in flight (kit 1.8.2, rule `session-idle`, notes kept for status): watchman-sessions.mjs, when beside.
 // RULE 6 AND THE FIX MODE OF A LEASE are its own repo's: broker.idle and watchman.fix read at HEAD of the lease's
 // worktree (a repo whose watchman.enabled is not true there: report only; settings that cannot be read: the pass's,

@@ -35,7 +35,6 @@ import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, co
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, normalize } from 'node:path'
 import { behind, commandRefs, HOOK_EVENTS, newest } from './watchman-rules.mjs'
-import { missingHooks as surveyHooks } from './hooks.mjs'
 
 const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
@@ -111,15 +110,29 @@ function inPair(system, top) {
 const takes = (matcher, tool) => matcher === undefined || matcher === '' || matcher === '*' ||
   (typeof matcher === 'string' && matcher.length <= 1000 && attempt(() => new RegExp(`^(?:${matcher})$`).test(tool), false))
 
+/** What .claude/settings.json's `hooks` lacks of HOOK_EVENTS, as the finding names it (HEAD's file: the fallback of a copy with no hooks.mjs). */
+function missingFromHead(hooks, pair) {
+  return HOOK_EVENTS.flatMap(([event, script, , matcher]) => {
+    if (!pair && PAIR_ONLY.includes(script)) return []
+    const mine = [hooks?.[event] ?? []].flat().filter((one) => JSON.stringify(one ?? null).includes(`.saen/${script}`))
+    if (mine.length === 0) return [PAIR_ONLY.includes(script) ? `${event} (${script})` : event]
+    if (!pair || event !== 'PreToolUse') return []
+    const unseen = matcher.split('|').filter((tool) => !mine.some((one) => takes(one.matcher, tool)))
+    return unseen.length > 0 ? [`${event} (${script}: ${unseen.join(', ')})`] : []
+  })
+}
+
 /** What the kit's hook survey (hooks.mjs check: the repo's file, its local file, the user's file) lacks, as the finding names it. */
-function missingHooks(top, pair, system) {
-  const got = attempt(() => surveyHooks(top, { home: () => system.home() }), { why: 'unreadable' })
+async function missingHooks(top, pair, system, read) {
+  const hooks = await import('./hooks.mjs').catch(() => null)
+  if (hooks === null || typeof hooks.missingHooksDetail !== 'function') return missingFromHead(parsed(read('.claude/settings.json'))?.hooks, pair)
+  const got = attempt(() => hooks.missingHooksDetail(top, { home: () => system.home() }), { why: 'unreadable' })
   if (got.why !== undefined) return []
-  return got.missing.flatMap(({ event, matcher, script, file }) => {
+  return got.missing.flatMap(({ event, matcher, script, file, none }) => {
     const only = PAIR_ONLY.includes(script)
     if (!pair && only) return []
-    const whole = HOOK_EVENTS.find((one) => one[0] === event && one[1] === script)?.[3]
-    if (matcher !== null && matcher !== whole) return pair && event === 'PreToolUse' ? [`${event} (${script}: ${matcher.split('|').join(', ')})`] : []
+    if (!none && matcher !== null && event === 'PreToolUse') return pair ? [`${event} (${script}: ${matcher.split('|').join(', ')})`] : []
+    if (!none && matcher !== null) return []
     return [only || file !== '.claude/settings.json' ? `${event} (${script})` : event]
   })
 }
@@ -131,10 +144,11 @@ function readFrom(path, from) {
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) return null
-    const start = Math.max(from > stat.size ? 0 : from, stat.size - READ_MAX)
+    const begin = from > stat.size ? 0 : from // a file shorter than the offset was replaced: read it whole
+    const start = Math.max(begin, stat.size - READ_MAX)
     const bytes = Buffer.alloc(stat.size - start)
     readSync(fd, bytes, 0, bytes.length, start)
-    return { text: bytes.toString('utf8'), size: stat.size, start }
+    return { text: bytes.toString('utf8'), size: stat.size, cut: start > begin }
   } catch { return null } finally { closeSync(fd) }
 }
 
@@ -148,7 +162,7 @@ export function guardRecords(ctx) {
     const got = readFrom(join(ctx.state, GUARD_FILES[name]), Number.isSafeInteger(offsets?.[name]) ? offsets[name] : 0)
     if (got === null) { next[name] = 0; return [] }
     let text = got.text
-    if (got.start > 0 && !text.startsWith('\n')) text = text.slice(text.indexOf('\n') + 1 || text.length) // a cut first line
+    if (got.cut) text = text.slice(text.indexOf('\n') + 1 || text.length) // a cut first line
     const end = text.lastIndexOf('\n') + 1 // a last line still being written waits for the next pass
     next[name] = got.size - Buffer.byteLength(text.slice(end))
     return text.slice(0, end).split('\n').filter((line) => line !== '').flatMap((line) => {
@@ -254,7 +268,7 @@ export async function drift(ctx, known) {
     const idle = pool.find((one) => one?.repo === repo && one.state === 'free')
     const doctor = typeof settings.commands?.stackDoctor === 'string' && idle ? own('doctor', ['--stack', String(idle.stack)], top) : null
     if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
-    const missing = missingHooks(top, inPair(system, top), system)
+    const missing = await missingHooks(top, inPair(system, top), system, read)
     if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
     const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
     if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)
