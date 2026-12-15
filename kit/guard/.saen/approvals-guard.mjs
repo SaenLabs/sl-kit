@@ -8,8 +8,7 @@
 // the worker it starts.
 //
 // decide(request) gives the verdict; runWorker(request) gives it from a worker thread, so withLimit(promise, ms) can
-// give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read. The command guard
-// refuses a check given up, unless settleSlow passes it by a good override, logged as `approvals slow check` (1.8.6).
+// give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read; settleSlow (1.8.6).
 //
 // A request is { kind, cwd, transcriptPath, ... }:
 //   command  gits: [{ cwd, args: [{ value, literal }], override, xargs }] (the words after `git`; cwd null when a
@@ -64,8 +63,7 @@ import { classify, globals, writesOneOf } from './approvals-git.mjs'
 
 export const LIMIT_MS = 8000
 const GIT_MS = 5000
-/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any letter case; review C L10: 12.2A is
- * 12.2a). */
+/** A story named in a start's text: STORY-12.1, Story-12.1, story 12.1 (M9: any case; review C L10: 12.2A is 12.2a). */
 const STORY_WORD = /\bstory[-_ ]?(\d{1,4}\.\d{1,3}(?:[a-z](?![a-z]))?)(?!\d|\.\d)/gi
 const HAS_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/
 /** The folder above this file's .saen/: the repo whose kit runs the guard (L3). */
@@ -107,9 +105,7 @@ export async function kitModule(name) {
 export const logsGuard = () => kitModule('./logs-guard.mjs')
 
 /** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
-export async function available() {
-  return (await kitModule('./approvals.mjs')) !== null
-}
+export const available = async () => (await kitModule('./approvals.mjs')) !== null
 
 // ── the repo ─────────────────────────────────────────────────────────────────
 
@@ -486,21 +482,14 @@ export async function settle(verdict, envOverride) {
   return null
 }
 
-/**
- * Whether a check given up after 8 s (withLimit's { slow }) passes by override (kit 1.8.6), as a not-approved epic
- * does: only for a command request of plain gits (no date variable, GIT_DIR=, log or ref-file write, keys, unreadable
- * or long text: those refuse with a fixed line and take no override), and only when each git whose words match `gate`
- * (the command guard's gate words; with none, the command as a whole) has a good SAEN_GUARD_OVERRIDE, its own leading
- * assignment else the hook's. Each is logged by settle with the pattern `approvals slow check`; false: refused.
- */
-export async function settleSlow(request, gate, envOverride = process.env.SAEN_GUARD_OVERRIDE) {
-  const fixed = request.unreadable || request.gitEnv || request.dates || request.keys || request.big || request.refFiles
-  const logWrite = (request.logs ?? []).some((c) => c.writes || c.paths.length > 0)
-  if (request.kind !== 'command' || fixed || logWrite) return false
-  const gits = (request.gits ?? []).filter((g) => gate.test(g.args.map((a) => a.value).join(' ').toLowerCase()))
-  const asked = gits.length > 0 ? gits : [{ override: undefined }]
-  const refusals = asked.map((g) => ({ lines: [], pattern: 'approvals slow check', override: g.override }))
-  return (await settle({ refusals }, envOverride)) === null
+/** 1.8.6: whether a check given up (withLimit's { slow }) passes by a logged override (docs/reference.md). */
+export async function settleSlow(request, gate, env = process.env.SAEN_GUARD_OVERRIDE) {
+  const { kind, unreadable, gitEnv, dates, keys, big, refFiles, logs = [], gits = [] } = request
+  if (kind !== 'command' || unreadable || gitEnv || dates || keys || big || refFiles) return false
+  if (logs.some((c) => c.writes || c.paths.length > 0)) return false
+  const gated = gits.filter((g) => gate.test(g.args.map((a) => a.value).join(' ').toLowerCase()))
+  const refusals = (gated.length ? gated : [{}]).map((g) => ({ pattern: 'approvals slow check', override: g.override }))
+  return (await settle({ refusals }, env)) === null
 }
 
 if (!isMainThread && workerData?.approvalsGuard) {

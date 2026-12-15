@@ -160,9 +160,6 @@
       { "lines": 327, "bytes": 21872, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 327, "bytes": 21931, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
     ],
-    "guard/.saen/approvals-guard.mjs": [
-      { "lines": 511, "bytes": 30875, "reason": "kit 1.8.6: a slow approvals check passes with the logged override" }
-    ],
     "guard/.saen/command-guard.mjs": [
       { "lines": 1156, "bytes": 55029, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 1316, "bytes": 63916, "reason": "kit 1.8.0 batch 2 (Epic 106)" },
