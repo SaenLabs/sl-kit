@@ -234,7 +234,7 @@ describe('the kit lock in an approved epic (112.29)', () => {
 })
 
 describe('review fixes: the source must be on the default branch, a refused sync is put back whole', () => {
-  const ownerLine = /this repo's default branch holds no kit source: the owner syncs the kit here, in a terminal/
+  const ownerLine = /This repo's default branch holds no kit source: the owner syncs the kit here, in a terminal/
 
   it('security M1: in a repo with no kit source, a two-file kit folder committed in the integration worktree is not trusted', () => {
     const product = makeRepo(['core', 'guard', 'skills'], (c) => {
