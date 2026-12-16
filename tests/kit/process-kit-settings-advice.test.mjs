@@ -9,7 +9,7 @@ afterEach(cleanup)
 
 const KEYS = ADVICE.map(([k]) => k)
 const ALL_SET = () => ({
-  commands: { unitAll: 'a', unitShared: 'b', checksForChange: 'c', runChecks: 'd', failureList: 'e', keyChecks: 'f', skipList: 'g' },
+  commands: { unitAll: 'a', unitShared: 'b', checksForChange: 'c', runChecks: 'd', failureList: 'e', keyChecks: 'f', skipList: 'g', storyDbUp: 'i' },
   fullCheck: { only: 'h' },
   watchman: { enabled: true }, // 112.6: the advice also names a watchman that is off
 })
