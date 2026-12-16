@@ -98,17 +98,16 @@ describe('the measures', () => {
     expect(row({ queueIdle: [], watched: true }, IDLE)).toMatchObject({ value: 0, met: true })
     expect(row({ queueIdle: [], watched: false }, IDLE)).toMatchObject({ value: null, met: false })
   })
-  it('DW-6: from the first red line to the next green, the mean; green first time counts 0', () => {
-    const b = (base, time, part, exit) => ({ epic: '1-a', base, time: T(time), part, exit, clean: true, signal: null })
-    const batches = [
-      b('x', '10:00', 'units', 1), b('x', '10:00', 'screens', 0), b('x', '10:30', 'units', 0),
-      b('y', '11:00', 'units', 0),
-    ]
-    expect(row({ batches }, FIX)).toMatchObject({ value: 15, met: true })
-    expect(row({ batches: [b('z', '12:00', 'units', 1)] }, FIX)).toMatchObject({ value: null, why: '1 batch still red' })
-    const notes = []
-    S.speedTable({ template: TEMPLATE, batches: [b('q', '12:00', 'units', 1), b('q', '11:00', 'units', 0)] }, notes)
-    expect(notes.join()).toContain('negative')
+  it('DW-6: from the last merge to the first all-green commit; the mean; never 0 for no data', () => {
+    const l = (commit, time, part, exit) => ({ commit, time: T(time), part, exit, clean: true, signal: null })
+    const batch = (name, lines) => ({ name, at: Date.parse(T('10:00')), parts: ['units', 'screens'], lines })
+    const red = batch('batch 2', [l('a', '10:05', 'units', 1)])
+    const green = batch('batch 1', [l('a', '10:10', 'units', 0), l('a', '10:10', 'screens', 1), l('b', '10:20', 'screens', 0), l('b', '10:30', 'units', 0)])
+    expect(row({ batchMerges: [green] }, FIX)).toMatchObject({ value: 30, met: true, detail: 'batch 1: 30' })
+    expect(row({ batchMerges: [green, red] }, FIX)).toMatchObject({ value: 30, met: false })
+    expect(row({ batchMerges: [red, batch('batch 3', [])] }, FIX)).toMatchObject({ value: null, met: false, why: expect.stringContaining('outside') })
+    expect(row({ batchMerges: [batch('batch 4', [l('a', '09:00', 'units', 0), l('a', '09:00', 'screens', 0)])] }, FIX).why).toContain('clock')
+    expect(row({ batchMerges: 'the merges could not be read from git' }, FIX)).toMatchObject({ value: null, why: 'the merges could not be read from git' })
   })
   it('DW-7: two refusals of one guard and key with no pass between, up to the next pass', () => {
     const refusal = (time, key, guard = 'command-guard') => ({ time: T(time), guard, key })
@@ -250,6 +249,62 @@ describe('the report', () => {
     expect(lines('release-speed.mjs')).toBeLessThan(500)
     expect(lines('release-report.mjs')).toBeLessThanOrEqual(1964 + 30)
     expect(lines('check-gate.mjs')).toBeLessThanOrEqual(489)
+  })
+})
+
+describe('story 112.37: the fix time from git merges and batch records', () => {
+  const day = (hhmm, date = '10') => `2026-12-${date}T${hhmm}:00.000Z`
+  /** Batches 24 (two stories) and 25 of a made-up epic; batch 26's gate ran outside the batch check. */
+  async function lab() {
+    const B = await import(join(CORE, '.saen', 'batch-records.mjs'))
+    const root = join(temp(), 'repo')
+    const state = temp()
+    mkdirSync(root)
+    git(root, ['init', '-q', '-b', 'main'])
+    const story = (id, batch) => [`docs/epics/7-made-up/stories/STORY-${id}-x.md`, `# Story ${id}\n\n**Batch**: ${batch}\n`]
+    commit(root, Object.fromEntries([story('7.1', 24), story('7.2', 24), story('7.3', 25), story('7.4', 26), story('7.5', 27)]), day('01:00'))
+    const system = { ...B.SYSTEM, cwd: () => root, stateDir: () => state }
+    const head = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', env: ENV }).stdout.trim()
+    const merge = (id, time) => {
+      git(root, ['switch', '-q', '-c', `story/${id}-x`])
+      commit(root, { [`${id}.txt`]: id }, time)
+      git(root, ['switch', '-q', 'main'])
+      git(root, ['merge', '-q', '--no-ff', '-m', `merge(${id}): x`, `story/${id}-x`], at(time))
+    }
+    const check = (time, exit, base, part = 'units') => B.appendPart({
+      v: 1, time, epic: '7-made-up', commit: head(), base, part, clean: true, exit, signal: null, ranS: 1,
+      command: '0'.repeat(64), checks: null, scope: 'full',
+    }, system)
+    merge('7.1', day('02:00'))
+    merge('7.2', day('03:00'))
+    check(day('03:20'), 1, head())
+    commit(root, { 'fix.txt': '1' }, day('05:00'))
+    check(day('05:30'), 1, head())
+    commit(root, { 'fix.txt': '2' }, day('06:00'))
+    check(day('06:15'), 0, head())
+    merge('7.3', day('07:00'))
+    check(day('07:10'), 1, head())
+    commit(root, { 'fix.txt': '3' }, day('13:00'))
+    check(day('14:07'), 0, head())
+    merge('7.4', day('15:00'))
+    merge('7.5', day('16:00'))
+    check(day('16:05'), 0, head())
+    return { root, state }
+  }
+  const load = async (made) => S.loadSources(made.root, ['7-made-up'], {
+    since: Date.parse(day('00:00')), until: Date.parse(day('23:00')), template: TEMPLATE,
+    system: { home: () => HOME, stateDir: () => made.state },
+  })
+
+  it('DW-1 to DW-4: 195 and 427 from the last merge, several bases one batch, a gate outside not measured', async () => {
+    const found = row(await load(await lab()), FIX)
+    expect(found.detail).toContain('batch 24: 195; batch 25: 427; batch 26: not measured, no batch check after its last merge')
+    expect(found.detail).toContain('batch 27: 5')
+    expect(found).toMatchObject({ value: 209, met: false })
+  })
+  it('DW-2: merges that cannot be read are not measured', async () => {
+    const found = row(await load({ root: temp(), state: temp() }), FIX)
+    expect(found).toMatchObject({ value: null, why: 'the merges could not be read from git' })
   })
 })
 
