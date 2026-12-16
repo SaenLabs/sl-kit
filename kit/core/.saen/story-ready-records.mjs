@@ -14,14 +14,14 @@
 // THE RULES, for the story's tip T (HEAD of the working folder's repo) and the commit B that --base names:
 //   - --base is needed; a --base that names a file or folder of the top folder is exit 2 (a name git could read as a
 //     path); one that is no commit is one finding, and nothing else is checked. So is (R14 M3) a --base that holds T
-//     (HEAD, the story branch, or a branch after it: `story-ready: --base <base> holds the story tip <T 12>: ...`), and,
-//     when the epic has an integration branch here (the local branch HEAD's integrationBranch names for the story's
-//     epic folder, else each that fits it with the epic's number), a --base that is neither such a branch's tip nor
-//     its merge base with T: `story-ready: --base <base> is not the epic's integration branch (<names>) or its merge
-//     base with the story`. With no such branch here, only the first rule applies.
+//     (HEAD, the story branch, or a branch after it: `story-ready: --base <base> holds the story tip <T 12>: ...`),
+//     and, when the epic has an integration branch here (the local branch HEAD's integrationBranch names for the
+//     story's epic folder, else each that fits it with the epic's number), a --base that is neither such a branch's tip
+//     nor its merge base with T: `story-ready: --base <base> is not the epic's integration branch (<names>) or its
+//     merge base with the story`. With no such branch here, only the first rule applies.
 //   - The story file must be inside the top folder and committed at T; its name holds the story id
-//     (STORY-<epic>.<n>[a-z]-*.md). Its committed text at T is judged; when the work tree's copy differs, one line
-//     says so. Its epic folder is `docs/epics/<folder>/` when the file is under one (allowPaths: that folder).
+//     (STORY-<epic>.<n>[a-z]-*.md). Its committed text at T is judged; when the work tree's copy differs, one line says
+//     so. Its epic folder is `docs/epics/<folder>/` when the file is under one (allowPaths: that folder).
 //   - OWN TESTS: an `own-tests` record of the story (and of that epic folder) with exit 0, clean, that `covers` T,
 //     whose `files` hold every test file (check-records isTestFile with `checks.testFiles`) added or changed in
 //     `<merge-base of B and T>..T`. None: `story-ready: no own-tests record covering <T 12> (...)`. Records that pass
@@ -31,8 +31,8 @@
 //     story whose diff (merge base..T) adds a network call in a code file that is no test file (fetch(, an http, https,
 //     http2, net, tls or WebSocket client, axios and the like, Python's requests, httpx, aiohttp or urllib; NETWORK
 //     below) is a finding (R14 M4), one a file, at most 5: `story-ready: the story adds a network call but its Live
-//     service is none: <path>:<line>`. An empty name, one over 100
-//     characters or one with a control character: `story-ready: the Live service line holds no service name: ...`.
+//     service is none: <path>:<line>`. An empty name, one over 100 characters or one with a control character:
+//     `story-ready: the Live service line holds no service name: ...`.
 //   - DONE WHEN TEXT: each `DW-n` item's requirement text at T equals its text in the story file at B: its first line
 //     and the indented lines under it up to its first `- →` evidence line, without the box, whitespace runs made one
 //     space. Items are matched by id; items with no id are not compared. Lines: `story-ready: Done When changed: DW-n`,
@@ -43,26 +43,23 @@
 //     missingHooks lists no SubagentStop entry of agent-runs.mjs. Then the story needs a line of its epic's token log,
 //     docs/epics/<folder>/_evidence/agent-runs.jsonl (in the top folder, and in the epic's worktree or the main one:
 //     session-roles.mjs epicTree, where the hook of the lead's session writes), read as release-report.mjs reads it (a
-//     regular file of at most 5 MiB in a real `_evidence` folder, never a link; a line over 64 KiB or of another
-//     shape is skipped), with `story` its id and `stage` `build`: a hook line (it holds agentId), or a hand-written
-//     line (date, story, stage, model, tokens, minutes, kind, note) whose note is not empty, which READY names:
+//     regular file of at most 5 MiB in a real `_evidence` folder, never a link; a line over 64 KiB or of another shape
+//     is skipped), with `story` its id and `stage` `build`: a hook line (it holds agentId), or a hand-written line
+//     (date, story, stage, model, tokens, minutes, kind, note) whose note is not empty, which READY names:
 //     `story-ready: the token line of <id> is hand-written, with a note (<log> line <n>)`. None: `story-ready: no token
 //     line: <id> has no build line in <log>; the token hook wrote none (see its stderr line), add it by hand with a
 //     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
-//     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding.
-//     Kit 1.8.5: when the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it
-//     fails one line says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
-//   - UNIT SUITES (1.9.0, unless checks.unitsBeforeReady is false): commands.unitAll, and unitShared when set, of the
-//     settings at the merge base each need an own-tests or light-check record of exactly that command (`bash -c`, `sh -c`
-//     or its words), exit 0, clean, that `covers` T. Not checked, with one line on stderr: no unitAll, or a story cut
-//     from a kit without this rule (the merge base's copy of this file). builder-return.mjs asks the same.
+//     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding. Kit 1.8.5: when
+//     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it fails one line
+//     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
+//   - UNIT SUITES (1.9.0): a green record of the whole unit suite covering T: builder-return.mjs unitsCheck (its top).
 // Every printed value has its control characters and direction marks escaped.
-// Exports: SYSTEM, readySettings, readyFindings, unitFindings, requirementTexts, fixStories (release-report.mjs lists them).
+// Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { createHash } from 'node:crypto'
-import { readCommitSettings, readDefaultChecks } from './opt-in.mjs'
+import { unitsCheck } from './builder-return.mjs'
+import { readDefaultChecks } from './opt-in.mjs'
 import { collectTokens } from './usage.mjs'
 
 /** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
@@ -125,7 +122,7 @@ const attemptReal = (path) => { try { return realpathSync(path) } catch { return
 export function readySettings(top, system = SYSTEM) {
   const read = readDefaultChecks(top, (...args) => system.git(top, args))
   if (read.error !== undefined) return { error: read.error }
-  return { on: read.checks.ready === true, testFiles: read.checks.testFiles, units: read.checks.unitsBeforeReady !== false }
+  return { on: read.checks.ready === true, testFiles: read.checks.testFiles }
 }
 
 /** The `DW-n` items of `## Done When` (DONE WHEN TEXT above): [{ id, text }], in order; items with no id left out. */
@@ -261,27 +258,6 @@ function baseFinding(git, { base, from, tip, folder }) {
   return fits ? null : `--base ${show(base)} is not the epic's integration branch (${names}) or its merge base with the story`
 }
 
-/** UNIT SUITES above, for tip `tip` cut at merge base `from`: { lines (findings), said (for stderr) }. */
-export function unitFindings({ top, tip, from, id, folder }, records, system = SYSTEM) {
-  const skip = (text) => ({ lines: [], said: [`units not checked: ${text}`] })
-  const old = system.git(top, ['cat-file', 'blob', `${from}:.saen/story-ready-records.mjs`]) // the kit the story was cut from
-  if (old.status === 0 && !old.stdout.includes('unitsBeforeReady')) return skip('the story was cut before the kit had this rule')
-  const read = readCommitSettings(from, top)
-  const { commands } = read.settings // the defaults (no unitAll) when in error
-  if (!read.ok) return skip(`the settings at ${from.slice(0, 12)} are in error`)
-  if (commands.unitAll === null) return skip('commands.unitAll is not set')
-  const lines = []
-  for (const name of ['unitAll', 'unitShared'].filter((one) => commands[one])) {
-    const text = commands[name]
-    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
-    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
-    const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
-      argv.includes(r.argv) && covers(r, tip, folder === null ? [] : [`docs/epics/${folder}/`], top, system))
-    const run = `node .saen/broker.mjs run --record own-tests --story ${id} --class builder --what ${id}-units -- bash -c '${text.replaceAll("'", "'\\''")}'`
-    if (!green) lines.push(`no green unit record (commands.${name}) covering ${tip.slice(0, 12)}; run: ${show(run)}`)
-  }
-  return { lines, said: [] }
-}
 /** The own-tests and live-call findings, from the records of the story. */
 function recordFindings(context, records, system) {
   const { git, top, tip, mergeBase, id, folder, text, testFiles } = context
@@ -417,7 +393,7 @@ function tokenFindings(top, folder, id, system) {
  * path), --base `base` (null when not given): { lines, notes, text } (text: the story's committed text at T, or null
  * when it cannot be read), or { usage } for exit 2.
  */
-export function readyFindings({ top, storyPath, base, testFiles = [], units = true }, system = SYSTEM) {
+export function readyFindings({ top, storyPath, base, testFiles = [] }, system = SYSTEM) {
   const git = (...args) => system.git(top, args)
   const one = (line) => ({ lines: [`${NAME}: ${line}`], notes: [], text: null })
   if (base === null) return one('--base is needed while checks.ready is on (the branch the story was cut from)')
@@ -459,16 +435,18 @@ export function readyFindings({ top, storyPath, base, testFiles = [], units = tr
   const mergeBase = git('merge-base', from, tip).stdout.trim()
   const folder = EPIC_FOLDER.exec(path)?.[1] ?? null
   let records = null
+  let every = null
   let suites = { lines: [], said: [] }
   try {
-    records = system.readRecords({ story: id }, system).filter((r) => folder === null || r.epic === folder)
+    every = system.readRecords({}, system)
+    records = every.filter((r) => r.story === id && (folder === null || r.epic === folder))
   } catch (error) {
     lines.push(`${NAME}: check records cannot be read: ${show(why(error))}`)
   }
   if (!COMMIT.test(mergeBase)) lines.push(`${NAME}: ${show(base)} and ${tip.slice(0, 12)} have no merge base`)
   else if (records !== null) {
     lines.push(...recordFindings({ git, top, tip, mergeBase, id, folder, text, testFiles }, records, system))
-    if (units) suites = unitFindings({ top, tip, from: mergeBase, id, folder }, records, system)
+    suites = unitsCheck({ top, tip, base: mergeBase, story: id, epic: folder }, system, every)
     lines.push(...suites.lines.map((line) => `${NAME}: ${line}`))
   }
   const before = textAt(git, from, path)

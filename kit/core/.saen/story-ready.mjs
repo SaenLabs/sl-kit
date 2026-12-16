@@ -49,7 +49,7 @@
 // story-ready-records.mjs's rules (see its top) add their findings after the ones above: an `own-tests` record of
 // the story's tip holding its new or changed test files, a `live-call` record for a `**Live service**:` story, and
 // each `DW-n` item's requirement text unchanged since --base, and a green record of the whole unit suite covering the
-// tip (1.9.0, unless checks.unitsBeforeReady is false). The committed story at HEAD is then the one judged.
+// tip (1.9.0, unless the default branch's unitsBeforeReady is false). The committed story at HEAD is then the one judged.
 // Off, no record is read. Settings in error print `story-ready: settings in error: ...` (unless the approvals
 // lines say so) and exit 3, never ready.
 //
@@ -350,7 +350,7 @@ async function check(system, asked) {
   const root = realpathSync(top)
   const records = { ...(system.records ?? RECORDS_SYSTEM), cwd: () => root }
   const settings = readySettings(root, records) // in error: exit 3 below, after the approvals lines
-  const asks = { top: root, storyPath, base: asked.base, testFiles: settings.testFiles, units: settings.units }
+  const asks = { top: root, storyPath, base: asked.base, testFiles: settings.testFiles }
   const found = settings.on ? readyFindings(asks, records) : null
   if (found?.usage !== undefined) cannot(found.usage)
   text = found?.text ?? text

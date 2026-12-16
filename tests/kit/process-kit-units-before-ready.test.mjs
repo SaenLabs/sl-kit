@@ -1,9 +1,10 @@
 /**
  * process-kit-units-before-ready.test.mjs — story 112.31: no story and no fix is ready until the whole unit suite has a
- * green record at its tip. story-ready.mjs (the UNIT SUITES rule of story-ready-records.mjs) and builder-return.mjs
- * `check`, with the setting read by opt-in.mjs.
+ * green record at its tip. builder-return.mjs `unitsCheck`, as story-ready.mjs and builder-return.mjs `check` run it,
+ * with the setting read by opt-in.mjs.
  *
  * Each case makes a real git repo under the temporary folder (no real git config is read) and its own state folder.
+ * KIT_BROKER_DIR can name another copy of the kit's core scripts for the end-to-end case (another broker).
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -15,10 +16,12 @@ import * as ready from '../../kit/core/.saen/story-ready.mjs'
 import * as returns from '../../kit/core/.saen/builder-return.mjs'
 import * as records from '../../kit/core/.saen/check-records.mjs'
 
+const SCRIPTS = process.env.KIT_BROKER_DIR ?? join(__dirname, '../../kit/core/.saen')
 const ENV = { PATH: process.env.PATH ?? '', LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const FOLDER = '12-units'
 const STORY = `docs/epics/${FOLDER}/stories/STORY-12.1-a-story.md`
 const UNITS = 'node --test tests/'
+const OFF = 'only unitsBeforeReady: false committed on the default branch turns this off'
 const RECORD_KEYS = ['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease', 'what', 'argv']
 
 const scratch = []
@@ -91,11 +94,10 @@ function lab({ settings = {}, unitAll = UNITS, onMain = {}, onBranch = {} } = {}
   return { repo, git, commit, record, run, giveBack, recordSystem }
 }
 const refusal = (name) => `no green unit record (commands.${name}) covering`
+const printed = (out) => out.split('\n').find((l) => l.includes('run from the top folder: ')).split('run from the top folder: ')[1]
 /** The words after `--` of the command a refusal prints, as a shell reads them. */
-const printedWords = (out) => {
-  const tail = out.split('\n').find((l) => l.includes('; run: ')).split(' -- ')[1]
-  return spawnSync('bash', ['-c', `printf '%s\\0' ${tail}`], { encoding: 'utf8' }).stdout.split('\0').slice(0, -1)
-}
+const printedWords = (out) =>
+  spawnSync('bash', ['-c', `printf '%s\\0' ${printed(out).split(' -- ')[1]}`], { encoding: 'utf8' }).stdout.split('\0').slice(0, -1)
 
 describe('DW-1: READY needs a green, clean unit record covering the tip', () => {
   it('no record: refused, and the printed command makes the record that passes', async () => {
@@ -103,6 +105,7 @@ describe('DW-1: READY needs a green, clean unit record covering the tip', () => 
     const first = await made.run()
     expect(first.code).toBe(1)
     expect(first.out).toContain(`story-ready: ${refusal('unitAll')}`)
+    expect(first.out).toContain(OFF)
     expect(first.out).toContain('node .saen/broker.mjs run --record own-tests --story 12.1 --class builder --what 12.1-units -- bash -c ')
     expect(printedWords(first.out)).toEqual(['bash', '-c', "node --test 'tests/a b/'"])
     made.record(printedWords(first.out))
@@ -119,6 +122,13 @@ describe('DW-1: READY needs a green, clean unit record covering the tip', () => 
     made.commit({ 'src/x.mjs': 'export const x = 2\n' })
     expect((await made.run()).out).toContain(refusal('unitAll'))
   })
+  it('a run that counts no test is not green; one that counts tests is', async () => {
+    const made = lab()
+    made.record(undefined, { log: '/tmp/x.log', summary: { pass: 0, fail: 0, skip: 0 } })
+    expect((await made.run()).out).toContain(refusal('unitAll'))
+    made.record(undefined, { log: '/tmp/x.log', summary: { pass: 3, fail: 0, skip: 0 }, what: 'again' })
+    expect((await made.run()).code).toBe(0)
+  })
   it('commands.unitShared, when set, needs its own record', async () => {
     const made = lab({ settings: { commands: { unitAll: UNITS, unitShared: 'node --test shared/' } } })
     made.record()
@@ -128,15 +138,49 @@ describe('DW-1: READY needs a green, clean unit record covering the tip', () => 
     made.record(['bash', '-c', 'node --test shared/'])
     expect((await made.run()).code).toBe(0)
   })
+  it('unitShared set alone is still checked', async () => {
+    const made = lab({ unitAll: null, settings: { commands: { unitShared: 'node --test shared/' } } })
+    made.record(['true'])
+    expect((await made.run()).out).toContain(refusal('unitShared'))
+    made.record(['bash', '-c', 'node --test shared/'])
+    expect((await made.run()).code).toBe(0)
+  })
   it('the command is read at the merge base, not from the story branch', async () => {
     const made = lab({ onBranch: { '.saen/process.json': JSON.stringify({ schemaVersion: 1, layers: ['core', 'guard'], commands: { unitAll: 'true' } }) } })
     made.record(['bash', '-c', 'true'])
     expect((await made.run()).out).toContain(refusal('unitAll'))
   })
+  it('unitsCheck stands alone: a caller with no story id gets the command that makes the record', () => {
+    const made = lab()
+    const ask = () => returns.unitsCheck({ top: made.repo, tip: made.git('rev-parse', 'HEAD'), base: 'main', epic: FOLDER },
+      { ...records.SYSTEM, readRecords: (filter) => records.read(filter, made.recordSystem) })
+    expect(ask().runs).toEqual([`node .saen/broker.mjs run --record light-check --epic ${FOLDER} --what units -- bash -c '${UNITS}'`])
+    made.record(undefined, { kind: 'light-check', story: null })
+    expect(ask()).toEqual({ lines: [], said: [], runs: [] })
+  })
+})
+
+describe('the printed command, end to end', () => {
+  it('passes the broker\'s builder rule, and its record satisfies the check', () => {
+    const unitAll = "node --test 'tests/*.test.mjs'"
+    const made = lab({ unitAll, onMain: { 'tests/old.test.mjs': "import { it } from 'node:test'\nit('ok', () => {})\n" } })
+    const env = { ...ENV, HOME: temp('kit-units-home-') }
+    const sh = (command) => spawnSync('bash', ['-c', command], { cwd: made.repo, env, encoding: 'utf8', timeout: 100_000 })
+    const gate = () => sh(`node ${join(SCRIPTS, 'story-ready.mjs')} --story ${STORY} --base main`)
+    const first = gate()
+    expect(first.status).toBe(1)
+    const command = printed(first.stdout).replace('node .saen/broker.mjs', `node ${join(SCRIPTS, 'broker.mjs')}`)
+    // the rule is live here: the same suite by other words is refused
+    expect(sh(command.replace('tests/*.test.mjs', 'tests/*.mjs')).stderr).toContain('builder run refused')
+    const ran = sh(command)
+    expect(ran.stderr).not.toContain('refused')
+    expect(ran.status).toBe(0)
+    expect(gate().stdout).toContain('story-ready: ready (1 items)')
+  }, 120_000)
 })
 
 describe('DW-2: the record is an existing kind in the main store, with the old keys only', () => {
-  it('an own-tests record with 1.8.7\'s keys', async () => {
+  it('an own-tests record with 1.8.7\'s keys', () => {
     const made = lab()
     made.record()
     const [one] = records.readAll(made.recordSystem)
@@ -155,22 +199,38 @@ describe('DW-3: builder-return check asks the same of a done return', () => {
     made.record()
     expect(made.giveBack()).toMatchObject({ code: 0, err: '' })
   })
+  it('settings in error: a done return exits 3, as story-ready does', async () => {
+    const made = lab({ settings: { unitsBeforeReady: 'no' } })
+    const gate = await made.run()
+    expect(gate.code).toBe(3)
+    expect(gate.out).toContain('unitsBeforeReady: must be true or false')
+    const back = made.giveBack()
+    expect(back.code).toBe(3)
+    expect(back.out).toContain('UNITS: settings in error')
+    expect(made.giveBack('blocked').code).toBe(0)
+  })
 })
 
 describe('DW-4: on by default, off by the setting, quiet where it cannot apply', () => {
-  it.each([
-    ['unitsBeforeReady: false (top level, which 1.8.x passes over)', { unitsBeforeReady: false }],
-    ['checks.unitsBeforeReady: false', { checks: { unitsBeforeReady: false } }],
-  ])('%s', async (_, settings) => {
-    const made = lab({ settings })
+  it('a top-level unitsBeforeReady: false on the default branch turns it off (1.8.x passes over the key)', async () => {
+    const made = lab({ settings: { unitsBeforeReady: false } })
     made.record(['true']) // the story's own run, not the unit suite
     expect(await made.run()).toMatchObject({ code: 0, err: '' })
     expect(made.giveBack()).toMatchObject({ code: 0, err: '' })
   })
-  it('a value that is no boolean is a settings error', async () => {
-    const r = await lab({ settings: { unitsBeforeReady: 'no' } }).run()
+  it('one stale default ref with false does not turn it off while another has it on', async () => {
+    const made = lab({ settings: { unitsBeforeReady: false } })
+    made.git('update-ref', 'refs/remotes/origin/master', 'main')
+    made.git('switch', '-q', '-c', 'newer', 'main')
+    made.commit({ '.saen/process.json': JSON.stringify({ schemaVersion: 1, layers: ['core', 'guard'], commands: { unitAll: UNITS } }) })
+    made.git('update-ref', 'refs/remotes/origin/main', 'newer')
+    made.git('switch', '-q', 'story/12.1-a')
+    expect((await made.run()).out).toContain(refusal('unitAll'))
+  })
+  it('the key inside checks is refused, as 1.8.x refuses it', async () => {
+    const r = await lab({ settings: { checks: { unitsBeforeReady: false } } }).run()
     expect(r.code).toBe(3)
-    expect(r.out).toContain('checks.unitsBeforeReady: must be true or false')
+    expect(r.out).toContain('checks.unitsBeforeReady: unknown key')
   })
   it('no commands.unitAll: passes with one line', async () => {
     const made = lab({ unitAll: null })
@@ -183,14 +243,14 @@ describe('DW-4: on by default, off by the setting, quiet where it cannot apply',
     expect(made.giveBack()).toMatchObject({ code: 0, err: 'builder-return: units not checked: commands.unitAll is not set\n' })
   })
   it('a story cut from a kit without the rule is not refused later', async () => {
-    const made = lab({ onMain: { '.saen/story-ready-records.mjs': '// 1.9.0\n' } })
+    const made = lab({ onMain: { '.saen/builder-return.mjs': '// 1.9.0\n' } })
     made.record(['true'])
     expect(await made.run()).toMatchObject({ code: 0, err: expect.stringContaining('cut before the kit had this rule') })
     expect(made.giveBack().code).toBe(0)
   })
   it('a story cut from a kit with the rule is asked', async () => {
-    const own = readFileSync(join(__dirname, '../../kit/core/.saen/story-ready-records.mjs'), 'utf8')
-    const made = lab({ onMain: { '.saen/story-ready-records.mjs': own } })
+    const own = readFileSync(join(__dirname, '../../kit/core/.saen/builder-return.mjs'), 'utf8')
+    const made = lab({ onMain: { '.saen/builder-return.mjs': own } })
     expect((await made.run()).out).toContain(refusal('unitAll'))
   })
 })
