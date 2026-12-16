@@ -170,7 +170,7 @@ describe('DW-5: the starts the contract names are refused for an epic not approv
     const log = approvedLog(repo)
     const text = gateText(repo, log)
     expect(text.split('\n').at(-2)).toBe(AWAY) // DW-4
-    expect(text.split('\n').at(-3)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
+    expect(text.split('\n').at(-4)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
     expect(await results(repo, starts(repo), { transcript: log })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, starts(repo), { transcript: log, tool: 'Task' })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, OTHERS, { transcript: log })).toEqual(want(OTHERS, 0, ''))
