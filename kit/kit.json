@@ -122,7 +122,10 @@
         ".saen/test-db.mjs",
         ".saen/screen-collision.mjs",
         ".saen/approvals-after-ready.mjs",
-        ".saen/merge-check.mjs"
+        ".saen/merge-check.mjs",
+        ".saen/full-check-plan.mjs",
+        ".saen/gate-list.mjs",
+        ".saen/rule-units.mjs"
       ]
     },
     "checkpoint": {
