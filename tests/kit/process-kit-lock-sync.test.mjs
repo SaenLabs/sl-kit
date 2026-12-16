@@ -1,65 +1,99 @@
 /**
- * process-kit-lock-sync.test.mjs — the kit lock changes by sync only in an approved epic (story 112.29).
+ * process-kit-lock-sync.test.mjs — the kit lock changes by sync only in an approved epic (story 112.29, ruling R104).
  *
- * Each case is a call to the judge-file watch: its PreToolUse, then the test writes the lock itself (standing for what
- * the command did; the command is never run), then its PostToolUse with the command's text.
+ * A throwaway repo holds its own kit source in `kit/`, committed, and two epics: 7 approved by the owner's message in
+ * a session log, 8 with a record no message holds. Each case is a call to the judge-file watch: its PreToolUse, then
+ * what the call did (often the real `saenlabs-kit sync`), then its PostToolUse.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cleanup, makeRepo, put, scratch, sync, LOCK } from '../fixtures/cli/helpers.mjs'
+import { BIN, cleanup, makeRepo, put, scratch, sha, sync, LOCK } from '../fixtures/cli/helpers.mjs'
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-const APPROVED = '# Epic\n\n## Approvals\n\n- **Plan approved**: 2026-01-02, the owner: "Approve the plan, go ahead"\n'
+const WORDS = 'Approve the plan and be ready to implement'
+const record = (key, words) => `- **${key}**: 2026-12-08, the owner: "${words}"`
+const readme = (words) => ['# Epic', '', '## Approvals', '', record('Plan approved', words), '- **UI approved**: not needed: no screens', record('Ready to implement', words), ''].join('\n')
+const COPY = '.saen/session-guard.mjs' // a root copy the sync writes
+const SOURCE = `kit/guard/${COPY}`
 
 function g(cwd, ...args) {
-  const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })
+  const date = '2026-12-05T12:00:00Z'
+  const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+    cwd, env: { ...ENV, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, encoding: 'utf8',
+  })
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.trim()
 }
 
 let HOME
 let STATE
 let MAIN
+let LOG
 const WT = {}
 let calls = 0
 
-function watch(name, cwd, command, id) {
-  const r = spawnSync(process.execPath, [join(MAIN, '.saen', 'agent-lock.mjs'), 'watch'], {
-    cwd: MAIN,
-    env: { ...ENV, HOME, SAEN_STATE_DIR: STATE },
-    input: JSON.stringify({ hook_event_name: name, tool_name: 'Bash', tool_input: { command }, cwd, tool_use_id: id }),
-    encoding: 'utf8',
-  })
-  return r
+/** The real sync, run in `top` from the kit folder `kit`. */
+function realSync(top, kit = 'kit') {
+  const r = spawnSync(process.execPath, [BIN, 'sync', '--kit', kit], { cwd: top, env: { ...ENV, HOME }, encoding: 'utf8' })
+  expect([r.status, r.stderr]).toEqual([0, ''])
 }
+const bytesOf = (top, paths) => paths.map((p) => (existsSync(join(top, p)) ? readFileSync(join(top, p), 'utf8') : null))
 
-/** A call in the worktree `top` that changes its lock: { status, stderr, kept (the change stands) }. */
-function change(top, command, cwd = top) {
+/** One call in `top` that runs `act`: { status, stderr, kept: the paths left as `act` wrote them }. */
+function call(top, act, command = 'saenlabs-kit sync --kit kit') {
   const id = `call-${++calls}`
-  const path = join(top, LOCK)
-  const before = readFileSync(path, 'utf8')
-  expect(watch('PreToolUse', cwd, command, id).status).toBe(0)
-  const after = before.replace(/"kitVersion": "[^"]*"/, `"kitVersion": "9.0.${calls}"`)
-  expect(after).not.toBe(before)
-  writeFileSync(path, after)
-  const post = watch('PostToolUse', cwd, command, id)
-  const now = readFileSync(path, 'utf8')
-  expect([before, after]).toContain(now)
-  writeFileSync(path, before)
-  return { status: post.status, stderr: post.stderr, kept: now === after }
+  const watch = (name) =>
+    spawnSync(process.execPath, [join(MAIN, '.saen', 'agent-lock.mjs'), 'watch'], {
+      cwd: MAIN,
+      env: { ...ENV, HOME, SAEN_STATE_DIR: STATE },
+      input: JSON.stringify({ hook_event_name: name, tool_name: 'Bash', tool_input: { command }, cwd: top, tool_use_id: id, transcript_path: LOG }),
+      encoding: 'utf8',
+    })
+  const paths = [LOCK, COPY, 'docs/WORKFLOW.md', '.saen/process.json']
+  expect(watch('PreToolUse').status).toBe(0)
+  const before = bytesOf(top, paths)
+  act()
+  const after = bytesOf(top, paths)
+  const post = watch('PostToolUse')
+  const now = bytesOf(top, paths)
+  const changed = paths.filter((_, i) => after[i] !== before[i])
+  expect(changed.length).toBeGreaterThan(0)
+  for (let i = 0; i < paths.length; i++) expect([before[i], after[i]]).toContain(now[i])
+  return { status: post.status, stderr: post.stderr, changed, kept: paths.filter((_, i) => after[i] !== before[i] && now[i] === after[i]) }
 }
-const log = () => readFileSync(join(STATE, 'check-records', 'judge-watch', 'changes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+/** Commits a change to two kit source files in `top`, as a merged story would. */
+function newSource(top, commit = true) {
+  appendFileSync(join(top, SOURCE), `// change ${++calls}\n`)
+  appendFileSync(join(top, 'kit/core/docs/WORKFLOW.md'), `\nchange ${calls}\n`)
+  if (commit) g(top, 'commit', '-q', '-am', 'kit change')
+}
+const refused = (r) => expect([r.status, r.kept]).toEqual([2, []])
+
+/** Runs `test` in the worktree, then puts the worktree back. */
+function inTree(key, test) {
+  const top = WT[key]
+  const head = g(top, 'rev-parse', 'HEAD')
+  try {
+    test(top)
+  } finally {
+    g(top, 'reset', '-q', '--hard', head)
+    g(top, 'clean', '-qfd')
+  }
+}
 
 beforeAll(() => {
   HOME = scratch('lock-sync-home-')
   STATE = scratch('lock-sync-state-')
-  MAIN = makeRepo(['core', 'guard'])
-  const synced = sync(MAIN, [], KIT)
+  MAIN = makeRepo(['core', 'guard'], (c) => (c.approvals = { since: '2026-12-01' }))
+  cpSync(KIT, join(MAIN, 'kit'), { recursive: true })
+  const synced = sync(MAIN, [], join(MAIN, 'kit'))
   if (synced.code !== 0) throw new Error(synced.text)
-  for (const name of ['agent-lock.mjs', 'lock-sync.mjs']) if (existsSync(join(KIT, 'guard', '.saen', name))) copyFileSync(join(KIT, 'guard', '.saen', name), join(MAIN, '.saen', name)) // kit.json gets its line at the batch merge
+  // kit.json gets lock-sync.mjs's line at the batch merge
+  if (existsSync(join(KIT, 'guard/.saen/lock-sync.mjs'))) copyFileSync(join(KIT, 'guard/.saen/lock-sync.mjs'), join(MAIN, '.saen/lock-sync.mjs'))
   g(MAIN, 'init', '-q', '-b', 'main')
   g(MAIN, 'add', '-A')
   g(MAIN, 'commit', '-q', '-m', 'init')
@@ -67,79 +101,104 @@ beforeAll(() => {
   g(origin, 'init', '-q', '--bare')
   g(MAIN, 'remote', 'add', 'origin', origin)
   g(MAIN, 'push', '-q', 'origin', 'main')
-  for (const [epic, readme] of [['7-lock', APPROVED], ['8-draft', '# Epic\n\n## Approvals\n']]) {
+  for (const [epic, words] of [['7-lock', WORDS], ['8-draft', 'words the owner never wrote for this plan']]) {
     g(MAIN, 'switch', '-q', '-c', `feature/epic-${epic}`, 'main')
-    put(MAIN, `docs/epics/${epic}/README.md`, readme)
-    put(MAIN, `docs/epics/${epic}/stories/STORY-${epic[0]}.1-own.md`, `# Story\n\n## Files\n\n- Modify: \`${LOCK}\`\n`)
+    put(MAIN, `docs/epics/${epic}/README.md`, readme(words))
+    put(MAIN, `docs/epics/${epic}/stories/STORY-${epic[0]}.1-own.md`, `# Story\n\n## Screens and flow\n\nNo UI\n\n## Files\n\n- Modify: \`${LOCK}\`\n`)
     g(MAIN, 'add', '-A')
     g(MAIN, 'commit', '-q', '-m', 'plan')
   }
   g(MAIN, 'switch', '-q', '-c', 'feature/x', 'main')
   const root = scratch('lock-sync-wt-')
-  const trees = [['int', 'feature/epic-7-lock'], ['story', 'story/7.1-own'], ['draft', 'feature/epic-8-draft'], ['draftStory', 'story/8.1-own'], ['other', 'feature/other']]
-  for (const [key, branch] of trees) {
+  for (const [key, branch, from] of [['int', 'feature/epic-7-lock'], ['story', 'story/7.1-own', 'feature/epic-7-lock'], ['draft', 'feature/epic-8-draft'], ['draftStory', 'story/8.1-own', 'feature/epic-8-draft']]) {
     WT[key] = join(root, key)
-    const from = branch.startsWith('story/') ? [`feature/epic-${branch[6]}-${branch[6] === '7' ? 'lock' : 'draft'}`] : []
-    if (branch.startsWith('feature/epic-')) g(MAIN, 'worktree', 'add', '-q', WT[key], branch)
-    else g(MAIN, 'worktree', 'add', '-q', '-b', branch, WT[key], ...from)
+    if (from) g(MAIN, 'worktree', 'add', '-q', '-b', branch, WT[key], from)
+    else g(MAIN, 'worktree', 'add', '-q', WT[key], branch)
   }
+  LOG = join(scratch('lock-sync-log-'), '11111111-1111-4111-8111-111111111111.jsonl')
+  writeFileSync(LOG, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-12-08T10:00:00.000Z', message: { role: 'user', content: WORDS } })}\n`)
 }, 60_000)
 afterAll(cleanup)
 
-const SYNCS = [
-  'saenlabs-kit sync --kit kit',
-  'npx saenlabs-kit sync',
-  'nice -n 10 node bin/saenlabs-kit.mjs sync --kit kit 2>&1 | tail -20',
-  'node packages/x/cli/dist/cli.js process sync --kit process-kit',
-  'pnpm saen process sync',
-]
-
 describe('the kit lock in an approved epic (112.29)', () => {
-  it('DW-1: the sync command in the integration worktree stands, and is logged with the command and the worktree', () => {
-    for (const command of [...SYNCS, `cd ${WT.int} && saenlabs-kit sync --kit kit`]) {
-      const r = change(WT.int, command)
-      expect([command, r.status, r.stderr, r.kept]).toEqual([command, 0, '', true])
-      expect(log().findLast((e) => e.command === command)).toMatchObject({ path: LOCK, worktree: WT.int, done: 'taken as good: the sync command in the integration worktree' })
-    }
+  it('DW-1: a real sync of the committed kit source stands, lock and root copies, and is logged', () => {
+    inTree('int', (top) => {
+      newSource(top)
+      const r = call(top, () => realSync(top))
+      expect([r.status, r.stderr, r.kept]).toEqual([0, '', [LOCK, COPY, 'docs/WORKFLOW.md']])
+      const logged = readFileSync(join(STATE, 'check-records/judge-watch/changes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      expect(logged.findLast((e) => e.path === LOCK)).toMatchObject({ command: 'saenlabs-kit sync --kit kit', worktree: top, done: 'taken as good: it matches the committed kit source' })
+    })
   }, 60_000)
 
-  it('DW-2: a hand edit, a script, an interpreter run, a copy, or a sync with something else is put back there', () => {
-    const others = [
-      `echo x > ${LOCK}`,
-      'sh w.sh',
-      'node -e "1"',
-      `cp /tmp/a ${LOCK}`,
-      'saenlabs-kit sync; node w.js',
-      'saenlabs-kit sync && node w.js',
-      'saenlabs-kit sync\nnode w.js',
-      'node w.js saenlabs-kit sync',
-      `saenlabs-kit sync > ${LOCK}`,
-      'saenlabs-kit sync | tee w',
-      'echo saenlabs-kit sync',
-      `cd ${WT.story} && saenlabs-kit sync`,
-    ]
-    for (const command of others) {
-      const r = change(WT.int, command)
-      expect([command, r.status, r.kept]).toEqual([command, 2, false])
-      expect(r.stderr).not.toMatch(/sync the lock/)
-    }
+  it('DW-2: a lookalike sync script, a hand edit of the lock and a forged exemption are put back', () => {
+    inTree('int', (top) => {
+      const forge = () => {
+        writeFileSync(join(top, COPY), '// forged\n')
+        const lock = JSON.parse(readFileSync(join(top, LOCK), 'utf8'))
+        lock.files[COPY] = `sha256-${sha('// forged\n')}`
+        writeFileSync(join(top, LOCK), JSON.stringify(lock))
+      }
+      refused(call(top, forge, 'node /tmp/saenlabs-kit.mjs sync --kit kit'))
+      const edit = (change) => () => {
+        const lock = JSON.parse(readFileSync(join(top, LOCK), 'utf8'))
+        change(lock)
+        writeFileSync(join(top, LOCK), JSON.stringify(lock))
+      }
+      refused(call(top, edit((l) => delete l.files[COPY])))
+      refused(call(top, edit((l) => (l.approvalsExempt = ['9-free']))))
+      refused(call(top, edit((l) => (l.kitVersion = '9.0.0'))))
+    })
   }, 60_000)
 
-  it('DW-3: in a story worktree the sync command is put back with the line, though the story lists the lock', () => {
-    for (const command of SYNCS) {
-      const r = change(WT.story, command)
-      expect([command, r.status, r.kept]).toEqual([command, 2, false])
+  it('DW-2: a sync from a forged or uncommitted source, a stray write and a repo with no source are refused', () => {
+    inTree('int', (top) => {
+      const forged = scratch('lock-sync-forged-')
+      cpSync(join(top, 'kit'), forged, { recursive: true })
+      appendFileSync(join(forged, 'guard', COPY), '// forged\n')
+      refused(call(top, () => realSync(top, forged)))
+    })
+    inTree('int', (top) => {
+      newSource(top, false)
+      refused(call(top, () => realSync(top)))
+    })
+    inTree('int', (top) => {
+      newSource(top)
+      const stray = () => {
+        realSync(top)
+        appendFileSync(join(top, '.saen/process.json'), '\n')
+      }
+      refused(call(top, stray))
+    })
+    inTree('int', (top) => {
+      const outside = scratch('lock-sync-outside-')
+      newSource(top)
+      cpSync(join(top, 'kit'), outside, { recursive: true })
+      g(top, 'rm', '-qr', 'kit')
+      g(top, 'commit', '-q', '-m', 'no source')
+      refused(call(top, () => realSync(top, outside)))
+    })
+  }, 120_000)
+
+  it('DW-3: in a story worktree the sync is put back with the line, though the story lists the lock', () => {
+    inTree('story', (top) => {
+      newSource(top)
+      const r = call(top, () => realSync(top))
+      refused(r)
       expect(r.stderr).toMatch(/sync the lock in the integration worktree/)
-    }
+    })
   }, 60_000)
 
-  it('DW-4: outside an approved epic, nothing changes from 112.4', () => {
-    const owned = change(WT.draftStory, SYNCS[0]) // its story lists the lock, so 112.4 lets it stand
-    expect([owned.status, owned.kept]).toEqual([0, true])
-    for (const top of [WT.draft, WT.other, MAIN]) {
-      const r = change(top, SYNCS[0])
-      expect([top, r.status, r.kept]).toEqual([top, 2, false])
+  it('DW-4: in an epic whose approval the check does not accept, nothing changes from 112.4', () => {
+    inTree('draft', (top) => {
+      newSource(top)
+      const r = call(top, () => realSync(top))
+      refused(r)
       expect(r.stderr).not.toMatch(/sync the lock/)
-    }
+    })
+    inTree('draftStory', (top) => {
+      newSource(top)
+      expect(call(top, () => realSync(top)).kept).toEqual([LOCK]) // its story lists the lock, so 112.4 lets it stand
+    })
   }, 60_000)
 })

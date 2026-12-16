@@ -58,10 +58,10 @@
  * switch of branch). The call then gets exit 2 with one line, an owner-only line goes to
  * <state dir>/guard-refusals.jsonl (C1: { time, repo, guard, key, ms, line, ownerOnly: true }), and the bytes found are
  * kept for the owner. This catches any tool and any program: `node -e`, a script file, `git apply`, `git stash pop`,
- * `tar`, `npx saenlabs-kit sync`, an MCP server's write. One exception (story 112.29): the kit lock, changed by the
- * kit's sync command in the integration worktree of an epic whose plan is approved, stands and is logged in
- * changes.jsonl; the same command in such an epic's story worktree is put back, story or not (lock-sync.mjs, beside
- * this script; without it there is no exception). In a Claude settings file only `permissions.allow` and
+ * `tar`, `npx saenlabs-kit sync`, an MCP server's write. One exception (story 112.29): in the integration worktree
+ * of an approved epic, a change to the kit lock and its root copies that matches the kit source committed there stands
+ * and is logged in changes.jsonl; in such an epic's story worktree a lock change is put back, story or not
+ * (lock-sync.mjs, beside this script, says the rules; without it there is no exception). In a Claude settings file only `permissions.allow` and
  * `permissions.additionalDirectories` may change (Claude Code adds to them when the owner answers "don't ask again");
  * everything else in it is compared and put back.
  *   Its store: <state dir>/check-records/judge-watch/ (the state dir is $SAEN_STATE_DIR, else ~/.saen-kit), folders
@@ -2672,17 +2672,18 @@ function watchAfter(store, places, callId, tool, run) {
       takeAsGood(store, place, now, tool, 'after a call with no copy from before it')
       continue
     }
-    for (const rel of keysOf(before.files, now)) {
+    const changed = keysOf(before.files, now).filter((rel) => (before.files[rel] ?? ABSENT).key !== (now[rel] ?? ABSENT).key)
+    const sync = run && changed.includes(LOCK_FILE) ? lockSync(store, place, before.files, now, changed, run) : ''
+    for (const rel of changed) {
       const [was, is] = [before.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
-      if (was.key === is.key) continue
       const change = { top: place.top, path: shown(rel), before: was.sha ?? was.key, after: is.sha ?? is.key, when: 'during a call', tool }
-      const sync = rel === LOCK_FILE && is.kind === 'file' && run ? lockSync(place, run) : ''
       if (sync === 'integration') {
-        logChange(store, { ...change, command: shown(run.command), worktree: shown(place.top, 300), done: 'taken as good: the sync command in the integration worktree' })
+        logChange(store, { ...change, command: shown(run.command), worktree: shown(place.top, 300), done: 'taken as good: it matches the committed kit source' })
         alignCalls(store, callFile, placeId(place.top), rel, is)
         continue
       }
-      const why = sync === 'story' ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
+      const story = sync === 'story' && rel === LOCK_FILE
+      const why = story ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue
@@ -2692,7 +2693,7 @@ function watchAfter(store, places, callId, tool, run) {
       now[rel] = entryOf(join(place.top, rel), place.settings(rel))
       keepBlob(store, now[rel])
       if (back) alignCalls(store, callFile, placeId(place.top), rel, now[rel])
-      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null, story: sync === 'story' })
+      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null, story })
     }
     saveWhole(join(store.root, 'good', `${placeId(place.top)}.json`), JSON.stringify({ v: 1, top: place.top, files: stored(now) }))
   }
@@ -2702,12 +2703,14 @@ function watchAfter(store, places, callId, tool, run) {
 
 /** lock-sync.mjs's word for a call that changed the lock: `integration`, `story` or ''. Run, not imported, so the
  * lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. */
-function lockSync(place, run) {
-  if (place.ref === undefined) return ''
+function lockSync(store, place, files, now, changed, run) {
+  const oldLock = readBlob(store, files[LOCK_FILE]?.sha)
+  const lock = now[LOCK_FILE]?.bytes
+  if (place.ref === undefined || !oldLock || !lock) return ''
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./lock-sync.mjs', import.meta.url))], {
-    input: JSON.stringify({ ...run, top: place.top, ref: place.ref }),
+    input: JSON.stringify({ top: place.top, transcript: run.transcript, oldLock: oldLock.toString('utf8'), lock: lock.toString('utf8'), changed: changed.map((path) => ({ path, sha: now[path]?.kind === 'file' ? now[path].sha : null })) }),
     encoding: 'utf8',
-    timeout: 4000,
+    timeout: 6000,
   })
   return !result.error && result.status === 0 && ['integration', 'story'].includes(result.stdout) ? result.stdout : ''
 }
@@ -2816,8 +2819,7 @@ function watchPayload(bytes) {
     }
     return null
   }
-  const command = tool === 'Bash' || tool === 'Monitor' ? input.tool_input?.command : null
-  const run = cwd !== null && typeof command === 'string' && command.length <= MAX_PATH ? { command, cwd } : null
+  const run = { command: input.tool_input?.command ?? tool, transcript: input.transcript_path }
   const refused = watchAfter(store, places, callId, tool, run)
   if (!refused.length) return null
   const names = refused.slice(0, 3).map((r) => shown(r.rel, 120)).join(', ') + (refused.length > 3 ? `, and ${refused.length - 3} more` : '')
