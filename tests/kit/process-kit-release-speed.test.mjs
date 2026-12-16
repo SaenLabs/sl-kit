@@ -255,7 +255,7 @@ describe('the report', () => {
 describe('story 112.37: the fix time from git merges and batch records', () => {
   const day = (hhmm, date = '10') => `2026-12-${date}T${hhmm}:00.000Z`
   /** Batches 24 (two stories) and 25 of a made-up epic; batch 26's gate ran outside the batch check. */
-  async function lab() {
+  async function lab({ subject = (id) => `merge(${id}): x`, afterGreen } = {}) {
     const B = await import(join(CORE, '.saen', 'batch-records.mjs'))
     const root = join(temp(), 'repo')
     const state = temp()
@@ -269,7 +269,7 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
       git(root, ['switch', '-q', '-c', `story/${id}-x`])
       commit(root, { [`${id}.txt`]: id }, time)
       git(root, ['switch', '-q', 'main'])
-      git(root, ['merge', '-q', '--no-ff', '-m', `merge(${id}): x`, `story/${id}-x`], at(time))
+      git(root, ['merge', '-q', '--no-ff', '-m', subject(id), `story/${id}-x`], at(time))
     }
     const check = (time, exit, base, part = 'units') => B.appendPart({
       v: 1, time, epic: '7-made-up', commit: head(), base, part, clean: true, exit, signal: null, ranS: 1,
@@ -282,6 +282,7 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     check(day('05:30'), 1, head())
     commit(root, { 'fix.txt': '2' }, day('06:00'))
     check(day('06:15'), 0, head())
+    if (afterGreen) commit(root, { [afterGreen]: 'x' }, day('06:30'))
     merge('7.3', day('07:00'))
     check(day('07:10'), 1, head())
     commit(root, { 'fix.txt': '3' }, day('13:00'))
@@ -301,6 +302,18 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     expect(found.detail).toContain('batch 24: 195; batch 25: 427; batch 26: not measured, no batch check after its last merge')
     expect(found.detail).toContain('batch 27: 5')
     expect(found).toMatchObject({ value: 209, met: false })
+  })
+  it('a merge subject that names STORY-<id> is read', async () => {
+    const found = row(await load(await lab({ subject: (id) => `merge: STORY-${id} into the epic` })), FIX)
+    expect(found).toMatchObject({ value: 209 })
+    expect(found.detail).toContain('batch 24: 195')
+  })
+  it('DW-2: code changed after the green check and before the next batch is not measured; docs alone are not code', async () => {
+    const outside = row(await load(await lab({ afterGreen: 'app.mjs' })), FIX)
+    expect(outside.detail).toContain('batch 24: not measured, code changed after its first green batch check')
+    expect(outside.detail).toContain('batch 25: 427')
+    const notes = row(await load(await lab({ afterGreen: 'docs/epics/7-made-up/STATUS.md' })), FIX)
+    expect(notes.detail).toContain('batch 24: 195')
   })
   it('DW-2: merges that cannot be read are not measured', async () => {
     const root = temp()
