@@ -254,13 +254,15 @@
       { "lines": 63, "bytes": 14930, "reason": "kit 1.8.1 review D fixes" },
       { "lines": 71, "bytes": 18506, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
       { "lines": 74, "bytes": 21258, "reason": "110 batch 2 merge" },
-      { "lines": 83, "bytes": 23318, "reason": "111.12: the 1.8.5 check rules" }
+      { "lines": 83, "bytes": 23318, "reason": "111.12: the 1.8.5 check rules" },
+      { "lines": 106, "bytes": 25682, "reason": "112.14: the 1.9.0 settings, a size row per R106" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 150, "bytes": 11453, "reason": "kit 1.8.1 batch 2 (Epic 107)" },
       { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" },
-      { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" }
+      { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" },
+      { "lines": 204, "bytes": 16318, "reason": "112.14: the 1.9.0 plan rules, a size row per R106" }
     ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
@@ -269,7 +271,8 @@
       { "lines": 239, "bytes": 18611, "reason": "changed in kit 1.7.0 (104.10: the texts for companion files, the scope check at READY and the light push); the size at the story's tip" },
       { "lines": 302, "bytes": 24036, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
       { "lines": 318, "bytes": 25456, "reason": "kit 1.8.1 drift fixes (Epic 107): the stack doctor's failure forms, the recipes pointer, the model-check exit" },
-      { "lines": 349, "bytes": 28443, "reason": "kit 1.8.2 batch 2 (Epic 108)" }
+      { "lines": 349, "bytes": 28443, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
+      { "lines": 350, "bytes": 30208, "reason": "112.14: the 1.9.0 build rules" }
     ],
     "core/docs/workflow/finish-and-release.md": [
       { "lines": 163, "bytes": 12384, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
@@ -279,7 +282,8 @@
       { "lines": 239, "bytes": 19073, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
       { "lines": 292, "bytes": 23812, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
       { "lines": 324, "bytes": 27103, "reason": "110 batch 2 merge" },
-      { "lines": 347, "bytes": 28783, "reason": "111.12: the 1.8.5 check rules" }
+      { "lines": 347, "bytes": 28783, "reason": "111.12: the 1.8.5 check rules" },
+      { "lines": 350, "bytes": 30434, "reason": "112.14: the 1.9.0 finish and release rules" }
     ],
     "core/docs/workflow/bug-path.md": [
       { "lines": 55, "bytes": 4624, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
