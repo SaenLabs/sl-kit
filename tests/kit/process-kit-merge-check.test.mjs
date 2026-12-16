@@ -196,6 +196,14 @@ describe('DW-6: clear', () => {
     const accepted = lab.clear('--accept', 'known broken check, fixed in the next story')
     expect(accepted.stdout, accepted.text).toContain('12.1 passed by --accept')
     expect(accepted.status).toBe(1)
+    const line = /merge-readers: accepted: 12\.1 at [0-9a-f]{12}: known broken check, fixed in the next story/
+    expect(accepted.stdout).toMatch(line)
+    expect(lab.records('12.1').find((one) => one.what === 'merge-readers accept'))
+      .toMatchObject({ log: 'known broken check, fixed in the next story' })
+    const next = lab.clear() // one call only: the story blocks again, and stays listed
+    expect(next.text).toContain('12.1: its readers are red')
+    expect(next.stdout).toMatch(line)
+    expect(lab.readers('12.2').stdout).toMatch(line)
     expect(readdirSync(lab.state, { recursive: true }).some((f) => String(f).includes('override'))).toBe(true)
   }, 90_000)
 
@@ -205,6 +213,20 @@ describe('DW-6: clear', () => {
     lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
     expect(lab.readers('12.2').status).toBe(0)
     expect(lab.clear().status).toBe(0)
+  }, 90_000)
+})
+
+describe('R91: a unitAll that does not use $SAEN_FILES', () => {
+  it('says once that all units ran; a command that uses it gets no line', () => {
+    const line = /unitAll does not use \$SAEN_FILES: all units ran \(\d+ s\); see the docs/g
+    const lab = new Lab({ commands: { unitAll: 'echo every unit' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout.match(line)).toHaveLength(1)
+    const uses = new Lab()
+    uses.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(uses.readers('12.1').stdout).not.toMatch(line)
   }, 90_000)
 })
 

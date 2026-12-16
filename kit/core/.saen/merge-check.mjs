@@ -23,7 +23,8 @@
 // `merge-readers summary`) is written last: a run that was killed leaves none, and `clear` reports it as missing.
 // clear: exit 1 naming the story whose newest merge has a red summary, a not-checked one that no OWED line covers, or
 // none and no run under way. Only merges from the epic's first merge-readers record on count. --accept passes one
-// story and writes the reason to the override log (require-lease.mjs).
+// story, for this call only: the reason goes to the override log (require-lease.mjs) and to a merge-readers record
+// (`merge-readers accept`, the reason in its `log` key), and readers and clear list every accepted story with its reason.
 //
 // Exit codes: readers: 0 every set passed; 1 red, not checked, refused or not merged; 2 bad arguments.
 //             clear: 0 clear; 1 a story blocks; 2 bad arguments.
@@ -52,6 +53,7 @@ import { treeClean } from './work-state.mjs'
 
 const NAME = 'merge-readers'
 const SUMMARY = 'merge-readers summary'
+const ACCEPTED = 'merge-readers accept' // its `log` key holds --accept's reason
 const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [--accept "<reason>"]'
 const EPIC = /^(\d{1,4})-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
@@ -248,6 +250,13 @@ function summary(ctx, { exit, files, notChecked, system }) {
     what: SUMMARY, argv: sha256(SUMMARY), ...(notChecked ? { result: 'not-checked' } : {}) }, system)
 }
 
+/** One line for each story of the epic that --accept ever passed, with its reason. */
+function listAccepted(system, records) {
+  for (const one of records.filter((r) => r.what === ACCEPTED)) {
+    system.out(`${NAME}: accepted: ${one.story} at ${one.commit.slice(0, 12)}: ${safeText(one.log)}\n`)
+  }
+}
+
 /** The checks of the routes of the stories of this batch merged before this one. */
 function earlier(ctx, ref, stories, patterns) {
   const me = stories.find((one) => one.id === ctx.id)
@@ -289,13 +298,22 @@ async function readers(ctx, ref, stories) {
   const shards = shardsOf(settings, ctx.share).shards
   say(`${units.length} unit files, ${checks.length} checks (${extra.length} for earlier stories), ${shards} workers`)
   if (changed.length > 0 && code.length === 0) say('only Markdown changed, so no browser check runs')
+  listAccepted(system, read({ kind: 'merge-readers', epic: ctx.epic }, system))
 
   const sets = []
-  if (units.length > 0 && commands.unitAll !== null) sets.push(inBroker(ctx, 'units', commands.unitAll, units, {}))
+  let unitS = null
+  if (units.length > 0 && commands.unitAll !== null) {
+    const started = system.wall()
+    sets.push(inBroker(ctx, 'units', commands.unitAll, units, {})
+      .then((exit) => (unitS = Math.round((system.wall() - started) / 1000), exit)))
+  }
   if (checks.length > 0) sets.push(inBroker(ctx, 'checks', commands.runChecks, checks, { SAEN_SHARDS: String(shards) }))
   const exits = await Promise.all(sets)
   if (ctx.stopped) throw new Refusal(`stopped by ${ctx.stopped}; no summary is written, run again`)
   const red = exits.some((exit) => exit !== 0)
+  if (unitS !== null && !/\$\{?SAEN_FILES\b/.test(commands.unitAll)) {
+    say(`unitAll does not use $SAEN_FILES: all units ran (${unitS} s); see the docs`)
+  }
 
   const owes = [...unread, ...(browser && rest !== null ? [OWED_ALL] : [])]
   if (owes.length > 0) {
@@ -366,21 +384,27 @@ async function clear(system, top, epic, accept) {
     const last = records.findLast((one) => one.story === id && one.commit === merge.commit && one.what === SUMMARY)
     if (last === undefined) {
       if (underWay(top, epic, id, system)) system.out(`running: ${id}\n`)
-      else bad.push([id, 'no merge-readers record for its merge: run merge-check.mjs readers'])
+      else bad.push([id, 'no merge-readers record for its merge: run merge-check.mjs readers', merge.commit])
     } else if (last.result === 'not-checked') {
       const covered = last.files.every((file) => owed.some((one) => one.commit === merge.commit &&
         (one.checks.includes(file.path) || one.checks.includes(OWED_ALL))))
-      if (!covered) bad.push([id, 'not checked, and no OWED line covers it'])
-    } else if (last.exit !== 0) bad.push([id, 'its readers are red'])
+      if (!covered) bad.push([id, 'not checked, and no OWED line covers it', merge.commit])
+    } else if (last.exit !== 0) bad.push([id, 'its readers are red', merge.commit])
   }
   if (accept !== undefined && bad.length > 0) {
-    const [id, reason] = bad[0]
+    const [id, reason, commit] = bad[0]
     const logged = await logOverride(`merge-check clear ${epic} ${id} (${reason})`, accept,
       { ...LOG_SYSTEM, cwd: () => top })
     if (!logged) return system.err(`${NAME}: clear: the override could not be logged\n`), 1
+    const entry = { v: 1, time: new Date(system.wall()).toISOString(), kind: 'merge-readers', story: id, epic, commit,
+      clean: true, files: [], exit: 1, signal: null, ranS: 0, lease: null, what: ACCEPTED, argv: sha256(ACCEPTED),
+      log: accept }
+    append(entry, system)
+    records.push(entry)
     system.out(`${NAME}: clear: ${id} passed by --accept (logged)\n`)
     bad.shift()
   }
+  listAccepted(system, records)
   for (const [id, reason] of bad) system.err(`${NAME}: clear: ${id}: ${reason}\n`)
   if (bad.length === 0) system.out(`${NAME}: clear: the next merge may go ahead\n`)
   return bad.length === 0 ? 0 : 1
