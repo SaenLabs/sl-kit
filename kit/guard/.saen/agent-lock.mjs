@@ -45,8 +45,11 @@
  *
  *   "PreToolUse", "PostToolUse" and "PostToolUseFailure" each get, beside what is there:
  *   { "matcher": "*", "hooks": [{ "type": "command",
- *     "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\" watch",
+ *     "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; test -f \"$d/.saen/lock-sync.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\" watch",
  *     "timeout": 10, "onFailure": "block" }] }
+ *
+ * lock-sync.mjs came with the watch, so a repo or worktree still on an older kit (whose lock has no `watch`) runs
+ * nothing and prints nothing. Sync every repo and worktree before adding these entries.
  *
  * (Checked against code.claude.com/docs/en/hooks on 2026-12-15: "*" matches every tool; PostToolUse runs only after a
  * call that succeeded, PostToolUseFailure after one that failed, so both are needed; a hook's input holds tool_use_id.)
@@ -61,7 +64,8 @@
  * `tar`, `npx saenlabs-kit sync`, an MCP server's write. One exception (story 112.29): in the integration worktree
  * of an approved epic, a change to the kit lock and its root copies that matches the kit source committed there stands
  * and is logged in changes.jsonl; in such an epic's story worktree a lock change is put back, story or not
- * (lock-sync.mjs, beside this script, says the rules; without it there is no exception). In a Claude settings file only `permissions.allow` and
+ * (lock-sync.mjs, beside this script, says the rules; without it there is no exception); a repo whose default branch
+ * holds no kit source is synced by the owner only. In a Claude settings file only `permissions.allow` and
  * `permissions.additionalDirectories` may change (Claude Code adds to them when the owner answers "don't ask again");
  * everything else in it is compared and put back.
  *   Its store: <state dir>/check-records/judge-watch/ (the state dir is $SAEN_STATE_DIR, else ~/.saen-kit), folders
@@ -69,7 +73,8 @@
  * hashes before a call), blobs/<sha256> (the bytes, by hash) and changes.jsonl (each change seen, with where it was
  * seen). A change seen BEFORE a call (made between calls: by the owner, by Claude Code, by git in the owner's terminal,
  * or by a program left running) is taken as good and logged in changes.jsonl, never put back: the watch cannot tell
- * the owner's hand from an agent's there.
+ * the owner's hand from an agent's there. After a call with no copy from before it (its PreToolUse cut off, no
+ * tool_use_id, a result too large to read), the last-known-good hashes stand in for the copy and the change is put back.
  *   So the owner changes a judge file between an agent's calls. A change the owner makes while an agent's call runs
  * is put back like an agent's; its bytes stay in blobs/ and the refusal line names that copy.
  *   What the watch does not catch: a change made, used and put back inside one call; a program left running that
@@ -186,6 +191,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 
 const MAX_INPUT = 1024 * 1024
+const WATCH_INPUT = 16 * 1024 * 1024 // watch mode: a tool's whole result (an image, a PDF) comes after the call
 const MAX_COMMAND = 128 * 1024
 const MAX_PATH = 4096
 const MAX_DEPTH = 20
@@ -716,7 +722,7 @@ function checkCommand(cmd, ctx) {
     if (at >= words.length) {
       // GIT_DIR=x on its own sets it for later commands when it is already exported
       for (const w of words) if (GIT_PLACE.test(w.raw)) ctx.env.gitPlace = true
-      for (const w of words) if (/^NODE_OPTIONS\+?=/.test(w.raw)) ctx.env.nodeOptions = true
+      for (const w of words) if (/^NODE_OPTIONS\+?=/.test(w.raw)) setNodeOptions(w, ctx)
       return
     }
     if (!isLiteral(words[at])) {
@@ -763,7 +769,7 @@ function checkCommand(cmd, ctx) {
       const set = /^[^=+[]*/.exec(w.value)[0]
       checkName(set)
       if (GIT_PLACE.test(`${set}=`)) ctx.env.gitPlace = true
-      if (set === 'NODE_OPTIONS') ctx.env.nodeOptions = true
+      if (set === 'NODE_OPTIONS') setNodeOptions(w, ctx)
     }
   } else if (name === 'script') {
     const text = optionValue(args, 'c', '--command', 'EIOBTm')
@@ -820,7 +826,7 @@ function checkInterpreter(name, words, at, cmd, ctx) {
     if (!known(w)) preloads.push(null)
     else preloads.push(...preloadsIn(w.value.slice(w.value.indexOf('=') + 1).split(/\s+/)))
   }
-  if (ctx.env.nodeOptions && family === 'node') preloads.push(null)
+  if (ctx.env.nodeOptions && family === 'node') preloads.push(...ctx.env.nodeOptions)
   let i = 0
   if (name === 'deno') {
     const sub = args[0]?.value
@@ -881,6 +887,12 @@ function checkInterpreter(name, words, at, cmd, ctx) {
   if (listed && preloads.some((p) => p === null || !readOnly({ ...newWord(), raw: p, value: p }, ctx))) refuse('judge')
 }
 
+/** NODE_OPTIONS set by a word (`NODE_OPTIONS=v`, `+=v`, or the bare name): the files it preloads, null where unknown. */
+function setNodeOptions(w, ctx) {
+  const eq = w.value.indexOf('=')
+  const files = eq < 0 || !known(w) ? [null] : preloadsIn(w.value.slice(eq + 1).split(/\s+/).filter(Boolean))
+  ctx.env.nodeOptions = w.value[eq - 1] === '+' ? [...(ctx.env.nodeOptions ?? []), ...files] : files
+}
 /** The files among the values of -r, --require, --import, --loader (a package name is not a file); null when unknown. */
 function preloadsIn(values) {
   const files = []
@@ -2667,8 +2679,11 @@ function watchAfter(store, places, callId, tool, run) {
   for (const place of places) {
     const now = currentOf(place)
     for (const entry of Object.values(now)) keepBlob(store, entry)
-    const before = call?.places?.[placeId(place.top)]
-    if (!isObject(before) || before.top !== place.top || !isObject(before.files)) {
+    const usable = (one) => isObject(one) && one.top === place.top && isObject(one.files)
+    let before = call?.places?.[placeId(place.top)]
+    // no copy from before the call (its PreToolUse cut off, no id): the last-known-good hashes stand in for it
+    if (!usable(before)) before = readJson(join(store.root, 'good', `${placeId(place.top)}.json`))
+    if (!usable(before)) {
       takeAsGood(store, place, now, tool, 'after a call with no copy from before it')
       continue
     }
@@ -2682,7 +2697,7 @@ function watchAfter(store, places, callId, tool, run) {
         alignCalls(store, callFile, placeId(place.top), rel, is)
         continue
       }
-      const story = sync === 'story' && rel === LOCK_FILE
+      const story = (sync === 'story' || sync === 'owner') && rel === LOCK_FILE
       const why = story ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
@@ -2693,7 +2708,7 @@ function watchAfter(store, places, callId, tool, run) {
       now[rel] = entryOf(join(place.top, rel), place.settings(rel))
       keepBlob(store, now[rel])
       if (back) alignCalls(store, callFile, placeId(place.top), rel, now[rel])
-      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null, story })
+      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null, story: story && sync })
     }
     saveWhole(join(store.root, 'good', `${placeId(place.top)}.json`), JSON.stringify({ v: 1, top: place.top, files: stored(now) }))
   }
@@ -2701,18 +2716,20 @@ function watchAfter(store, places, callId, tool, run) {
   return refused
 }
 
-/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story` or ''. Run, not imported, so the
- * lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. */
+/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story`, `owner` or ''. Run, not imported, so
+ * the lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. LOCK_SYNC_MS stays
+ * well under the hook's 10 s, so the watch still puts files back after a slow check. */
+const LOCK_SYNC_MS = 4000
 function lockSync(store, place, files, now, changed, run) {
   const oldLock = readBlob(store, files[LOCK_FILE]?.sha)
   const lock = now[LOCK_FILE]?.bytes
   if (place.ref === undefined || !oldLock || !lock) return ''
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./lock-sync.mjs', import.meta.url))], {
-    input: JSON.stringify({ top: place.top, transcript: run.transcript, oldLock: oldLock.toString('utf8'), lock: lock.toString('utf8'), changed: changed.map((path) => ({ path, sha: now[path]?.kind === 'file' ? now[path].sha : null })) }),
+    input: JSON.stringify({ top: place.top, ref: place.ref, transcript: run.transcript, oldLock: oldLock.toString('utf8'), lock: lock.toString('utf8'), changed: changed.map((path) => ({ path, sha: now[path]?.kind === 'file' ? now[path].sha : null })) }),
     encoding: 'utf8',
-    timeout: 6000,
+    timeout: LOCK_SYNC_MS,
   })
-  return !result.error && result.status === 0 && ['integration', 'story'].includes(result.stdout) ? result.stdout : ''
+  return !result.error && result.status === 0 && ['integration', 'story', 'owner'].includes(result.stdout) ? result.stdout : ''
 }
 
 /** A call still running whose copy from before holds the change just put back (its Pre ran after the change was made)
@@ -2795,12 +2812,15 @@ function prune(store) {
   }
 }
 
-/** `watch` mode: the hook JSON of PreToolUse, PostToolUse or PostToolUseFailure. Returns the refusal line, or null. */
+/** `watch` mode: the hook JSON of PreToolUse, PostToolUse or PostToolUseFailure. Returns the refusal line, or null.
+ * null bytes: a payload over WATCH_INPUT, only ever a tool's result, so it is read as a PostToolUse of the hook's own
+ * folder with no id: the call's changes are found against the last-known-good hashes. */
 function watchPayload(bytes) {
   const started = Date.now()
-  let input
+  const dir = process.env.CLAUDE_PROJECT_DIR
+  let input = { hook_event_name: 'PostToolUse', tool_name: 'a call too large to read', cwd: dir && isAbsolute(dir) ? dir : process.cwd() }
   try {
-    input = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+    if (bytes !== null) input = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
   } catch {
     refuse('payload')
   }
@@ -2824,7 +2844,7 @@ function watchPayload(bytes) {
   if (!refused.length) return null
   const names = refused.slice(0, 3).map((r) => shown(r.rel, 120)).join(', ') + (refused.length > 3 ? `, and ${refused.length - 3} more` : '')
   const all = refused.every((r) => r.back)
-  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.${refused.some((r) => r.story) ? ' In a story worktree the kit lock does not change: sync the lock in the integration worktree.' : ''}`
+  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.${refused.some((r) => r.story === 'owner') ? " This repo's default branch holds no kit source: the owner syncs the kit here, in a terminal." : refused.some((r) => r.story) ? ' In a story worktree the kit lock does not change: sync the lock in the integration worktree.' : ''}`
   const kept = refused.map((r) => `${shown(r.rel, 120)} in ${shown(r.top, 300)}: ${r.back ? 'put back' : 'NOT put back'}${r.kept ? `, its changed copy ${r.kept}` : ''}`).join('; ')
   const record = { time: new Date().toISOString(), repo: refused[0].top, guard: 'agent-lock', key: 'judgeWatch', ms: Date.now() - started, line: `${line} ${kept}`, ownerOnly: true }
   appendFileSync(join(store.state, 'guard-refusals.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 })
@@ -2898,8 +2918,9 @@ else {
   process.stdin.on('error', () => finish('payload'))
   process.stdin.on('data', (chunk) => {
     size += chunk.length
-    if (size > MAX_INPUT) finish('payload')
-    else chunks.push(chunk)
+    if (size <= (MODE === 'watch' ? WATCH_INPUT : MAX_INPUT)) chunks.push(chunk)
+    else if (MODE === 'watch') chunks.length = 0 // read on and dropped: watchPayload(null) still compares
+    else finish('payload')
   })
   process.stdin.on('end', async () => {
     if (finished) return
@@ -2909,7 +2930,7 @@ else {
       // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
       kit = await import('./opt-in.mjs')
       if (MODE === 'watch') {
-        line = watchPayload(Buffer.concat(chunks)) ?? undefined
+        line = watchPayload(size > WATCH_INPUT ? null : Buffer.concat(chunks)) ?? undefined
         if (line) reason = 'judge'
       } else checkPayload(Buffer.concat(chunks))
     } catch (error) {

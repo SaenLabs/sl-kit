@@ -28,6 +28,9 @@ Not yet released. The release date and the tarball sha256 are added here when it
 - Builders: a fixed return block checked against git, and broker runs bounded to the story's own tests.
 - Test database: `test-db.mjs` gives each worktree its own database, so two never queue for one.
 - Kit lock: in an approved epic's integration worktree, a change is kept only when it matches the committed kit source.
+  A repo whose default branch holds no kit source is synced by the owner, in a terminal.
+- Upgrade order: sync every repo and every worktree to 1.9.0 before `node .saen/hooks.mjs add`. The new user-level
+  watch entries run only where `.saen/lock-sync.mjs` exists, so a repo or worktree still on 1.8.x sees nothing.
 - Docs: each new rule stands once and the other files point to it.
 
 ### Moved to later versions

@@ -6,16 +6,20 @@
  * It uses Node built-ins, git and the core layer's approvals.mjs; approvals.mjs may update its own cache.
  *
  * agent-lock.mjs's judge-file watch runs it, only when a call changed `.saen/process-kit.lock.json`: it reads
- * { top, transcript, oldLock, lock, changed: [{ path, sha }] } as JSON on stdin (oldLock, lock: the lock's text
- * before and after the call; sha: the file's SHA-256 now, null when it is no file) and prints one word, or nothing:
+ * { top, ref, transcript, oldLock, lock, changed: [{ path, sha }] } as JSON on stdin (ref: the default ref's commit;
+ * oldLock, lock: the lock's text before and after the call; sha: the file's SHA-256 now, null when it is no file) and
+ * prints one word, or nothing:
  *   integration  `top` is the linked worktree on the integration branch of an approved epic (approvals.mjs's whole
  *                check) and the result matches the kit source committed there: every change stands.
  *   story        `top` is a story worktree of an approved epic: the lock is put back.
+ *   owner        either of those two, in a repo whose default ref holds no kit source: the lock is put back, and the
+ *                owner syncs the kit there (adoption), in a terminal.
  *   (nothing)    anything else: the watch does what it did before (story 112.4).
  * A failure prints nothing.
  *
  * THE RESULT is judged, never the command. The kit source is the one folder of `kit/` and `process-kit/` whose
- * kit.json HEAD holds (none, or both: nothing stands). Then all of these hold:
+ * kit.json HEAD holds (none, or both: nothing stands), and the default ref holds that kit.json too, so a kit folder
+ * an agent commits in a repo that carries no kit is never trusted. Then all of these hold:
  *   - every changed path but the lock is listed in the new lock, is a file whose SHA-256 is the lock's, and is not
  *     .saen/process.json; under .claude/ only the kit's own skills and agents (.claude/skills/sl-*,
  *     .claude/agents/sl-*) may change (ruling R105);
@@ -44,10 +48,12 @@ const atHead = (top, path) => git(top, ['cat-file', 'blob', `HEAD:${path}`], 'bu
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 /** True when the call's result is what a sync of the committed kit source writes (THE RESULT above). */
-function matchesSource(top, oldLock, lock, changed) {
+const sources = (top, commit) => git(top, ['ls-tree', '--name-only', commit, '--', ...SOURCES.map((dir) => `${dir}/kit.json`)]).split('\n').filter(Boolean)
+
+function matchesSource(top, onRef, oldLock, lock, changed) {
   const [was, now] = [JSON.parse(oldLock), JSON.parse(lock)]
-  const found = git(top, ['ls-tree', '--name-only', 'HEAD', '--', ...SOURCES.map((dir) => `${dir}/kit.json`)]).split('\n').filter(Boolean)
-  if (found.length !== 1) return false
+  const found = sources(top, 'HEAD')
+  if (found.length !== 1 || !onRef.includes(found[0])) return false
   const dir = found[0].slice(0, -'/kit.json'.length)
   const kit = JSON.parse(atHead(top, found[0]))
   const config = JSON.parse(atHead(top, '.saen/process.json'))
@@ -68,8 +74,8 @@ function matchesSource(top, oldLock, lock, changed) {
   return Object.keys(was.files).every((path) => listed(path) !== null || !layerOf.has(path))
 }
 
-/** `integration`, `story` or '' (see the header). */
-function verdict({ top, transcript, oldLock, lock, changed }) {
+/** `integration`, `story`, `owner` or '' (see the header). */
+function verdict({ top, ref, transcript, oldLock, lock, changed }) {
   if (!lstatSync(join(top, '.git')).isFile()) return '' // the main checkout is neither
   const branch = git(top, ['symbolic-ref', '-q', 'HEAD']).trim().replace(/^refs\/heads\//, '')
   const settings = readSettings(top)
@@ -82,13 +88,18 @@ function verdict({ top, transcript, oldLock, lock, changed }) {
     const result = gate({ repo: top, epic, transcriptPath: transcript })
     return result.allowed && (result.why === 'approved' || result.why === 'bug lane')
   }
-  if (Number.isInteger(epicOf(branch))) return approved(epicOf(branch)) && matchesSource(top, oldLock, lock, changed) ? 'integration' : ''
+  const onRef = () => (typeof ref === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(ref) ? sources(top, ref) : [])
+  if (Number.isInteger(epicOf(branch))) {
+    if (!approved(epicOf(branch))) return ''
+    const kits = onRef()
+    return kits.length === 0 ? 'owner' : matchesSource(top, kits, oldLock, lock, changed) ? 'integration' : ''
+  }
   const id = /^story\/([A-Za-z0-9][A-Za-z0-9.]*)-\S+$/.exec(branch)?.[1]
   if (!id) return ''
   const story = new RegExp(`^docs/epics/\\d+-[^/]+/stories/STORY-${id.replaceAll('.', '\\.')}-[^/]*\\.md$`)
   for (const name of git(top, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/']).split('\n')) {
     const epic = epicOf(name)
-    if (Number.isInteger(epic) && git(top, ['ls-tree', '-r', '--name-only', `refs/heads/${name}`, '--', 'docs/epics/']).split('\n').some((path) => story.test(path)) && approved(epic)) return 'story'
+    if (Number.isInteger(epic) && git(top, ['ls-tree', '-r', '--name-only', `refs/heads/${name}`, '--', 'docs/epics/']).split('\n').some((path) => story.test(path)) && approved(epic)) return onRef().length ? 'story' : 'owner'
   }
   return ''
 }
