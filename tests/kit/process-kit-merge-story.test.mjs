@@ -178,6 +178,75 @@ describe('review: --accept is the named story\'s, and "not checked" is tried aga
   }, 90_000)
 })
 
+describe('DW-7: no merge without a green record of the whole unit suite at the story tip', () => {
+  const guard = (more = {}) => ({ layers: ['core', 'guard'], commands: { unitAll: 'grep -q good app.js' }, ...more })
+  /** A lab whose settings turn checks.ready on (the guard layer). */
+  const labWith = (settings) => {
+    const lab = new Lab()
+    lab.git('checkout', '-q', 'main')
+    lab.write('.saen/process.json', JSON.stringify(settings))
+    lab.commit('settings')
+    lab.git('checkout', '-q', MAIN)
+    lab.git('merge', '-q', '--ff-only', 'main')
+    return lab
+  }
+  /** Runs, on the story branch, the command a stop printed. */
+  const runPrinted = (lab, out) => {
+    const command = out.split('run from the top folder: ')[1].split('\n')[0]
+      .replace('node .saen/broker.mjs', `'${process.execPath}' '${join(REPO, 'kit', 'core', '.saen', 'broker.mjs')}'`)
+    lab.git('checkout', '-q', 'story/12.1-s')
+    const r = spawnSync('bash', ['-c', command], { cwd: lab.repo, env: lab.env, encoding: 'utf8', timeout: 90_000 })
+    lab.git('checkout', '-q', MAIN)
+    return r
+  }
+
+  it('stops on a missing and on a red record, and merges once the printed command is green', () => {
+    const lab = labWith(guard())
+    lab.branch('12.1', { 'app.js': 'export const a = "bad"\n' })
+    const missing = lab.run('12.1')
+    expect(missing.status, missing.text).toBe(1)
+    expect(missing.stdout).toContain('no green unit record (commands.unitAll)')
+    expect(missing.stdout).toContain('stopped at units')
+    expect(lab.merges()).toBe('0')
+    expect(runPrinted(lab, missing.stdout).status).toBe(1)
+    const red = lab.run('12.1')
+    expect(red.status, red.text).toBe(1)
+    expect(red.stdout).toContain('stopped at units')
+    expect(lab.merges()).toBe('0')
+    lab.git('checkout', '-q', 'story/12.1-s')
+    lab.write('app.js', 'export const a = "good"\n')
+    lab.commit('fix(12.1): green')
+    lab.git('checkout', '-q', MAIN)
+    const ran = runPrinted(lab, lab.run('12.1').stdout)
+    expect(ran.status, ran.stderr).toBe(0)
+    const merged = lab.run('12.1')
+    expect(merged.stdout).toContain('units: ok')
+    expect(lab.merges(), merged.text).toBe('1')
+  }, 120_000)
+
+  it('settings in error: exit 3 and no merge', () => {
+    const lab = labWith(guard({ unitsBeforeReady: 'no' }))
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = lab.run('12.1')
+    expect(r.status, r.text).toBe(3)
+    expect(r.stdout).toContain('units: failed (exit 3)')
+    expect(r.stdout).toContain('unitsBeforeReady: must be true or false')
+    expect(lab.merges()).toBe('0')
+  }, 90_000)
+
+  it('turned off: no line and the merge goes on; commands.unitAll not set: one line', () => {
+    for (const [settings, line] of [[guard({ unitsBeforeReady: false }), null],
+      [guard({ commands: {} }), 'units not checked: commands.unitAll is not set']]) {
+      const lab = labWith(settings)
+      lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+      const r = lab.run('12.1')
+      expect(lab.merges(), r.text).toBe('1')
+      if (line === null) expect(r.stdout).not.toMatch(/^merge-story: 12\.1: units/m)
+      else expect(r.stdout).toContain(line)
+    }
+  }, 120_000)
+})
+
 describe('DW-6: the merger names the one command', () => {
   it('has it in place of the eight, and is shorter', () => {
     const text = readFileSync(join(REPO, 'kit', 'skills', '.claude', 'agents', 'sl-merger.md'), 'utf8')

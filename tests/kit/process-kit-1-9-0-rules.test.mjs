@@ -98,13 +98,9 @@ describe('112.14: the kit 1.9.0 rules', () => {
       'sonnet | opus | sonnet + opus review (<reason>)', 'One builder works the tasks in order'])
   })
 
-  it('DW-9: the merger holds the six scripts and the run-ledger finish in one block', () => {
+  it('DW-9: the merger holds the one merge command in one block', () => {
     const block = /```\n([\s\S]*?)```/.exec(raw(F.MERGER).replace(/^ {2}/gm, ''))[1]
-    const order = ['builder-return.mjs check', 'screen-collision.mjs none', 'rule-units.mjs units',
-      'rule-units.mjs no-save', 'git merge --no-ff', 'merge-check.mjs readers', 'merge-check.mjs clear',
-      'run-ledger.mjs finish']
-    expect(order.map((one) => block.indexOf(one))).toEqual(order.map((one) => block.indexOf(one)).sort((a, b) => a - b))
-    expect(order.filter((one) => !block.includes(one))).toEqual([])
+    expect(block.trim()).toBe('node .saen/merge-story.mjs --epic <folder> --story <id> --reply <reply>')
     has(F.FAST, ['**Gate lanes (a repo change, not the kit\'s).**', 'one check per shard'])
     has(F.EPICNEW, ['**Screens**:', '- Screens:'])
   })

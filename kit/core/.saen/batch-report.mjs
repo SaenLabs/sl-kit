@@ -16,11 +16,14 @@
 // tests its log shows, at most 40, and how many more there are.
 // STORIES. Each story of the epic whose merge is in base..HEAD and has no `merge-readers summary` or `accept` record
 // at that merge or a later commit: one warning. It never refuses.
+// UNITS. Each of those merged stories with no green unit record of its story tip (the merge's second parent), as
+// builder-return.mjs unitsCheck judges it, with its setting and exemptions: one warning. It never refuses.
 //
 // Exports: KEEP, lessOf, report, readLog (test-summary.mjs's).
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { unitsCheck } from './builder-return.mjs'
 import { read } from './check-records.mjs'
 // merge-check.mjs imports batch-check.mjs, which imports this file: a cycle, safe while nothing is used at load time.
 // It must stay a static import: import() would wait for batch-check.mjs, which waits for this.
@@ -87,8 +90,8 @@ function sayPart(say, one, path) {
   if (more > 0) say(`${one.part}: and ${more} more skipped tests${shown.length === 0 ? ', which the log does not name' : ''}`)
 }
 
-/** The ids of the stories merged in base..head with no merge-readers summary. */
-function unread({ top, system, epic, base, head }) {
+/** The stories merged in base..head: { git, on(older, newer), stories: [{ id, merge }] }. */
+function mergedStories({ top, system, epic, base, head }) {
   const git = (...args) => {
     const ran = system.git(top, args)
     return ran.status === 0 ? ran.stdout : null
@@ -96,12 +99,30 @@ function unread({ top, system, epic, base, head }) {
   const files = readdirSync(join(top, 'docs', 'epics', epic, 'stories'))
   const ids = [...new Set(files.map((name) => STORY_FILE.exec(name)?.[1]).filter(Boolean))].sort()
   const on = (older, newer) => git('merge-base', '--is-ancestor', older, newer) !== null
-  const records = read({ kind: 'merge-readers', epic }, system)
+  const stories = ids.map((id) => ({ id, merge: findMerge(git, 'HEAD', id)?.commit ?? null }))
+    .filter(({ merge }) => merge !== null && !on(merge, base) && on(merge, head))
+  return { git, on, stories }
+}
+
+/** The ids of those with no merge-readers summary. */
+function unread(ctx) {
+  const { on, stories } = mergedStories(ctx)
+  const records = read({ kind: 'merge-readers', epic: ctx.epic }, ctx.system)
     .filter((one) => one.what === 'merge-readers summary' || one.what === 'merge-readers accept')
-  return ids.filter((id) => {
-    const merge = findMerge(git, 'HEAD', id)
-    if (merge === null || on(merge.commit, base) || !on(merge.commit, head)) return false
-    return !records.some((one) => one.story === id && on(merge.commit, one.commit) && on(one.commit, head))
+  return stories.filter(({ id, merge }) => !records.some((one) => one.story === id && on(merge, one.commit) &&
+    on(one.commit, ctx.head))).map(({ id }) => id)
+}
+
+/** Those with no green unit record of their tip: [{ id, tip }]. Throws when it cannot be judged. */
+function unitless(ctx) {
+  const { git, stories } = mergedStories(ctx)
+  const records = read({}, ctx.system)
+  return stories.flatMap(({ id, merge }) => {
+    const parent = git('rev-parse', '--verify', '--quiet', `${merge}^2`)?.trim()
+    const [tip, before] = parent ? [parent, `${merge}^1`] : [merge, ctx.base] // no second parent: a fast-forward
+    const found = unitsCheck({ top: ctx.top, tip, base: before, story: id, epic: ctx.epic }, ctx.system, records)
+    if (found.error !== undefined) throw new Error(`settings in error: ${found.error}`)
+    return found.lines.length === 0 ? [] : [{ id, tip }]
   })
 }
 
@@ -138,5 +159,12 @@ export function report(ctx, results) {
     }
   } catch (error) {
     say(`warning: the merged stories could not be checked for a merge-readers summary: ${why(error)}`)
+  }
+  try {
+    for (const { id, tip } of unitless(ctx)) {
+      say(`warning: ${id} was merged in this batch with no green unit record covering its tip ${tip.slice(0, 12)}`)
+    }
+  } catch (error) {
+    say(`warning: the merged stories could not be checked for a unit record: ${why(error)}`)
   }
 }
