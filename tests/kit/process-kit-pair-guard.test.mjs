@@ -365,7 +365,9 @@ describe('DW-7: the override', () => {
     expect(logged(repo)).toHaveLength(5)
     const unlogged = { env: { ...env, SAEN_STATE_DIR: join(repo.root, 'src', 'a.js') } }
     await all(bash, repo, [MAKE], [2, tree(IS_LEAD)], unlogged)
-    await all(start, repo, [BUILD], [2, agent(IS_LEAD)], unlogged)
+    // the start guard also names why the override was not logged
+    const cause = `override not logged: guard-overrides.jsonl: ${join(repo.root, 'src', 'a.js')} is not a folder\n`
+    await all(start, repo, [BUILD], [2, cause + agent(IS_LEAD)], unlogged)
   }, 60_000)
 })
 
