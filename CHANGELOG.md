@@ -265,8 +265,6 @@ What is new:
   lock file. A line added or changed by hand breaks the chain, and every check that reads the store then prints its
   "cannot be read" line instead of passing. `full-check.mjs` adds a sixth kind, `full-run`, after each run; it is
   never written through `--record`.
-- Check records, kit 1.9.0: the kinds `rule-units` and `merge-readers` (both with `--epic`) and the `not-checked`
-  result join the list above.
 - READY: with `checks.ready` on, `node .saen/story-ready.mjs --story <file> --base <ref>` also refuses a story with no
   passing, clean `own-tests` record that covers its tip and holds each new or changed test file (`checks.testFiles` adds
   patterns), a story whose header names a live service (`**Live service**: <name>`, new in the story template) with no

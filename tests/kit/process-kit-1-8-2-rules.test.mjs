@@ -457,7 +457,9 @@ describe('the changelog has a 1.8.2 section above 1.8.1 (DW-8)', () => {
       if (!SIBLINGS.has(file) || existsSync(join(KIT, layer, '.saen', file))) expect(existsSync(join(KIT, layer, '.saen', file)), `${layer}/${file}`).toBe(true)
     }
     expect(notes).toContain('`**Live service**: <name>`, new in the story template')
-    for (const kind of KINDS) expect(notes, kind).toContain(`\`${kind}\``)
+    const added = ['rule-units', 'merge-readers'] // kit 1.9.0's kinds are named in the 1.9.0 section
+    const news = joined(section(read(F.CHANGELOG), /^## 1\.9\.0\b/, H2))
+    for (const kind of KINDS) expect(added.includes(kind) ? news : notes, kind).toContain(`\`${kind}\``)
   })
 })
 
