@@ -163,6 +163,7 @@ describe('DW-4: on by default, off by the setting, quiet where it cannot apply',
     ['checks.unitsBeforeReady: false', { checks: { unitsBeforeReady: false } }],
   ])('%s', async (_, settings) => {
     const made = lab({ settings })
+    made.record(['true']) // the story's own run, not the unit suite
     expect(await made.run()).toMatchObject({ code: 0, err: '' })
     expect(made.giveBack()).toMatchObject({ code: 0, err: '' })
   })
