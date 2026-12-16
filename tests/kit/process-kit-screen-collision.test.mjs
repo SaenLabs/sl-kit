@@ -56,7 +56,7 @@ describe('DW-1: the Screens line', () => {
   it('matches a route as a whole word', () => {
     expect(mod.holdsRoute("goto('/settings')", '/settings')).toBe(true)
     expect(mod.holdsRoute("goto('/settings/')", '/settings')).toBe(true)
-    expect(mod.holdsRoute("goto('/settings/profile')", '/settings')).toBe(false)
+    expect(mod.holdsRoute("goto('/settings/profile')", '/settings')).toBe(true) // 112.35: a page under it
     expect(mod.holdsRoute("goto('/settings2')", '/settings')).toBe(false)
     expect(mod.holdsRoute("goto('/app/settings')", '/settings')).toBe(false)
   })
@@ -133,6 +133,61 @@ describe('DW-3 and DW-4: collision-check --screens', () => {
   })
 })
 
+describe('112.35: a screen and the pages under it', () => {
+  const pair = (a, b, extra = {}) => epic([{ id: '2.1', batch: '2', screens: a, ...extra.a }, { id: '2.2', batch: '2', screens: b, ...extra.b }])
+  const check = (dir, ...more) => run(COLLISION, [dir, '--screens', ...more], dir)
+
+  it('collides a route with a page under it, both ways, naming both routes and stories', () => {
+    const r = check(pair('/study/[skill]', '/study'))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('SCREEN /study/[skill] and /study: 2.1 and 2.2 in batch 2')
+    expect(check(pair('/study', '/study/maths/one')).out).toContain('SCREEN /study and /study/maths/one:')
+  })
+  it('matches a dynamic segment to any one segment, by whole segments only', () => {
+    expect(check(pair('/study/[skill]/end', '/study/maths')).code).toBe(1)
+    expect(check(pair('/study', '/studying')).code).toBe(0)
+    expect(check(pair('/study/[skill]', '/studying/maths')).code).toBe(0)
+    expect(check(pair('/a/[x]/b', '/a/one/c')).code).toBe(0)
+  })
+  it('keeps the follows-the-tip way of accepting it', () => {
+    expect(check(pair('/study', '/study/[skill]', { b: { depends: '2.1 (follows the tip)' } })).code).toBe(0)
+  })
+  it('relates / only to itself and prints no READS line for it', () => {
+    const dir = pair('/a', '/', { a: { files: '- Create: `tests/a.test.js`' } })
+    const wt = temp()
+    mkdirSync(join(wt, 'tests'))
+    writeFileSync(join(wt, 'tests', 'a.test.js'), "goto('/')")
+    const r = check(dir, '--worktree', wt)
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('READS')
+    expect(check(pair('/', '/')).out).toContain('SCREEN /: 2.1 and 2.2')
+  })
+  it('prints READS for a test file that holds a page under another story route', () => {
+    const dir = pair('/a', '/study', { a: { files: '- Create: `tests/a.test.js`' } })
+    const wt = temp()
+    mkdirSync(join(wt, 'tests'))
+    writeFileSync(join(wt, 'tests', 'a.test.js'), "goto('/study/maths')")
+    expect(check(dir, '--worktree', wt).out).toContain('READS 2.1 checks /study, a screen of 2.2')
+  })
+  it('finds the checks of the pages under a route, and leaves file paths exact', () => {
+    expect(mod.holdsRoute("goto('/study/maths')", '/study/[skill]')).toBe(true)
+    expect(mod.holdsRoute('goto(`/study/${skill}`)', '/study/maths')).toBe(true)
+    expect(mod.holdsRoute("goto('/study/maths/end')", '/study/[skill]')).toBe(true)
+    expect(mod.holdsRoute("goto('/study')", '/study/[skill]')).toBe(false)
+    expect(mod.holdsRoute("goto('/studying/maths')", '/study')).toBe(false)
+    expect(mod.holdsRoute("goto('/login')", '/[slug]')).toBe(false)
+    expect(mod.holdsRoute("goto('/a')", '/')).toBe(false)
+    expect(mod.holdsRoute("goto('/')", '/')).toBe(true)
+    expect(mod.holdsRoute("import 'app/other/page.tsx'", 'app/[slug]/page.tsx')).toBe(false)
+  })
+  it('finds / only as a quoted address, not in a comment, a division or a separator', () => {
+    const not = ['// a comment', '/* a / b */', "// open '/' first", "/*\n goto('/')\n*/", 'const half = total / 2', "path.split('/')", 'parts.join("/")']
+    for (const text of not) expect([text, mod.holdsRoute(text, '/')]).toEqual([text, false])
+    const opens = ["await page.goto('/') // home", 'goto("/?tab=1")', 'goto(`${BASE}/`)', "// don't\nconst HOME = '/'"]
+    for (const text of opens) expect([text, mod.holdsRoute(text, '/')]).toEqual([text, true])
+  })
+})
+
 describe('DW-7: the size of collision-check.mjs', () => {
   it('grows by at most 25 lines over the base', () => {
     const base = spawnSync('git', ['show', 'a9df871:kit/core/.saen/collision-check.mjs'], { cwd: CORE, encoding: 'utf8' })
@@ -205,7 +260,7 @@ describe('DW-6: checksForScreens', () => {
     writeFileSync(join(top, 'e2e', 'c.spec.js'), "goto('/billing')")
     symlinkSync(join(top, 'e2e', 'a.spec.js'), join(top, 'e2e', 'd.spec.js'))
     const files = ['e2e/a.spec.js', 'e2e/b.spec.js', 'e2e/c.spec.js', 'e2e/d.spec.js', '../x.spec.js', 'e2e/none.spec.js']
-    expect(mod.checksForScreens(top, ['/settings', '/billing'], files)).toEqual(['e2e/a.spec.js', 'e2e/c.spec.js'])
+    expect(mod.checksForScreens(top, ['/settings', '/billing'], files)).toEqual(['e2e/a.spec.js', 'e2e/b.spec.js', 'e2e/c.spec.js'])
     expect(mod.checksForScreens(top, ['/nowhere'], files)).toEqual([])
     expect(dirname(top)).toBeTruthy()
   })

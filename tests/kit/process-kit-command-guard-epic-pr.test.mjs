@@ -17,7 +17,9 @@ const CORE = join(KIT, 'core', '.saen')
 const EPIC = '106-kit'
 // Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
 const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
-const WAITS = `command-guard: the epic PR waits for the release report and the owner's answers\n${AWAY}\n`
+// Story 112.38: an owner-only refusal also asks for one push to the owner (alerts.ownerPush, on by default).
+const PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
+const WAITS = `command-guard: the epic PR waits for the release report and the owner's answers\n${PUSH}\n${AWAY}\n`
 const NO_REPORT = `release-report: no report for ${EPIC}: run release-report.mjs first\n`
 const RUNS = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/agent-runs.mjs" || exit 0; exec node "$d/.saen/agent-runs.mjs"'
 const HOOKS = { hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: RUNS }] }], SessionEnd: [{ hooks: [{ type: 'command', command: RUNS }] }] } }

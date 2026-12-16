@@ -129,7 +129,9 @@
         ".saen/merge-check.mjs",
         ".saen/full-check-plan.mjs",
         ".saen/gate-list.mjs",
-        ".saen/rule-units.mjs"
+        ".saen/rule-units.mjs",
+        ".saen/merge-story.mjs",
+        ".saen/batch-report.mjs"
       ]
     },
     "checkpoint": {

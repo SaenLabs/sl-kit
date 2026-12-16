@@ -15,21 +15,35 @@
 //                                                   exit code (the id is check-records.mjs recordId), run at
 //                                                   COMMIT or an ancestor of it
 //         OPEN: <one line> | none                   `none` is not allowed with blocked or stopped
+//       A done return, a fix return too, also needs a unit record at COMMIT (UNIT SUITES; `UNITS: ...`).
+//
+// UNIT SUITES (1.9.0): unitsCheck, for this script, story-ready.mjs, a merge script and the batch check. With
+// checks.ready on and no `unitsBeforeReady: false` committed on the default branch: commands.unitAll and unitShared,
+// each when set in the settings at the merge base, need an own-tests or light-check record (of any story) of exactly
+// that command (`bash -c`, `sh -c` or its words), exit 0, clean, that `covers` the tip and does not count zero tests.
+// Not checked, with one line on stderr: neither set, or work cut from a kit without this rule (the merge base's copy of
+// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
+// the environment, passes.
+//
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
 //       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
 //       Prints `builder-return: ok` (done with `CHECKS: none` also prints `builder-return: no checks recorded`) and
 //       exits 0, or one line per mismatch (`FILES: missing <path>`, `FILES: extra <path>`, `CHECKS: no record <id>`,
 //       ...) and exits 1. A reply over 64 KiB, or a block line with a control or direction character, is refused
 //       (exit 1) and the text shown escaped; no block at all prints `builder-return: no return block`.
-// Exit codes: 0 ok; 1 refused or mismatched; 2 bad arguments, or not started from its file.
+// Exit codes: 0 ok; 1 refused or mismatched; 2 bad arguments, or not started from its file; 3 a done return and the
+// default branch's settings in error (as story-ready.mjs).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { readAll, recordId } from './check-records.mjs'
+import { createHash } from 'node:crypto'
+import { covers, read, readAll, recordId, SYSTEM as RECORDS } from './check-records.mjs'
+import { readCommitSettings, readDefaultChecks } from './opt-in.mjs'
 
 const NAME = 'builder-return'
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const MAX_REPLY = 64 * 1024
 const KEYS = ['STATUS', 'COMMIT', 'FILES', 'CHECKS', 'OPEN']
 const WORDS = ['done', 'blocked', 'stopped']
@@ -47,6 +61,8 @@ function gitRun(args) {
     env: { PATH: process.env.PATH ?? '', LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' } })
   return { status: ran.error ? null : ran.status, stdout: ran.stdout ?? '' }
 }
+/** unitsCheck's system for a caller that passes none: check-records.mjs's, and its reader. */
+const CHECK_SYSTEM = Object.freeze({ ...RECORDS, readRecords: (filter, system) => read(filter, system) })
 /** The kit's own system; a test passes git, records (the store's lines) and its own out, err and input. */
 export const SYSTEM = Object.freeze({
   git: gitRun,
@@ -86,6 +102,64 @@ function integrationOf(settingsText, epic) {
   return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
 }
 
+/** True when the work at `from` was cut from a kit without the unit rule: its copy of this script lacks it, or it has
+ * no copy (kit 1.8.x had none) and its kit lock names a version before 1.9.0. No copy and no such lock: asked. */
+function cutBeforeRule(top, from, system) {
+  const own = system.git(top, ['cat-file', 'blob', `${from}:.saen/builder-return.mjs`])
+  if (own.status === 0) return !own.stdout.includes('unitsBeforeReady')
+  let version = null
+  try { version = JSON.parse(system.git(top, ['cat-file', 'blob', `${from}:.saen/process-kit.lock.json`]).stdout).kitVersion } catch { /* no lock */ }
+  const [, major, minor] = /^(\d+)\.(\d+)\.\d+/.exec(String(version)) ?? []
+  return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 9)
+}
+
+/** UNIT SUITES (the top of this file): tip `tip` against the branch or commit `base`. Returns { lines (findings), said
+ * (why nothing was checked), runs (commands that make the missing records), error (the default branch's settings in
+ * error: the caller exits 3) }. `records`: every record, when the caller has read them. */
+export function unitsCheck({ top, tip, base, story = null, epic = null }, system = CHECK_SYSTEM, records = null) {
+  const out = (more) => ({ lines: [], said: [], runs: [], ...more })
+  const skip = (text) => out({ said: [`units not checked: ${text}`] })
+  const settings = readDefaultChecks(top, (...args) => system.git(top, args))
+  if (settings.error !== undefined) return out({ error: settings.error })
+  if (settings.checks.ready !== true || settings.checks.unitsBeforeReady === false) return out()
+  const from = system.git(top, ['merge-base', base, tip]).stdout.trim()
+  if (!COMMIT.test(from)) return skip(`${esc(base)} and ${tip.slice(0, 12)} have no merge base`)
+  if (cutBeforeRule(top, from, system)) return skip('the story was cut before the kit had this rule')
+  const read = readCommitSettings(from, top)
+  if (!read.ok) return skip(`the settings at ${from.slice(0, 12)} are in error`)
+  const { commands } = read.settings
+  const names = ['unitAll', 'unitShared'].filter((name) => commands[name])
+  if (names.length === 0) return skip('commands.unitAll is not set')
+  try { records ??= system.readRecords({}, system) } catch (error) { return out({ lines: [`check records cannot be read: ${esc(error.message)}`] }) }
+  const found = out()
+  for (const name of names) {
+    const text = commands[name]
+    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
+    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
+    // a summary that counts no test passed or failed is a run of nothing
+    const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
+      argv.includes(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
+      covers(r, tip, epic === null ? [] : [`docs/epics/${epic}/`], top, system))
+    if (green) continue
+    const as = story === null ? `light-check --epic ${epic ?? '<epic folder>'} --what units` : `own-tests --story ${story} --class builder --what ${story}-units`
+    const run = `node .saen/broker.mjs run --record ${as} -- bash -c '${text.replaceAll("'", "'\\''")}'`
+    found.runs.push(run)
+    found.lines.push(`no green unit record (commands.${name}) covering ${tip.slice(0, 12)} (only unitsBeforeReady: false ` +
+      `committed on the default branch turns this off); run from the top folder: ${esc(run)}`)
+  }
+  return found
+}
+
+/** UNITS: unitsCheck for the returned commit `tip`: { lines, error }. */
+function units(tip, { story, epic, from }, system) {
+  const top = system.git(['rev-parse', '--show-toplevel']).stdout.trim()
+  if (top === '') return { lines: [] }
+  const found = unitsCheck({ top, tip, base: from, story, epic }, { git: (_, args) => system.git(args),
+    readRecords: () => system.records().map((one) => one.record) })
+  for (const line of found.said) system.err(`${NAME}: ${line}\n`)
+  return { lines: found.lines.map((line) => `UNITS: ${line}`), error: found.error }
+}
+
 /** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
  * for each accepted check: whether it ran at the returned commit or an earlier one. */
 export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
@@ -101,6 +175,12 @@ export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []
   else {
     full = tip.find((id) => id.startsWith(keys.COMMIT))
     const from = base ?? integrationOf(system.git(['show', 'HEAD:.saen/process.json']).stdout, epic)
+    const asked = keys.STATUS === 'done' ? units(full, { story, epic, from }, system) : { lines: [] }
+    out.push(...asked.lines)
+    if (asked.error !== undefined) {
+      out.push(`UNITS: settings in error: ${esc(asked.error)}`)
+      out.settingsError = true
+    }
     const diff = system.git(['diff', '--name-only', '--no-renames', '-z', `${from}...${full}`])
     if (diff.status !== 0) out.push(`FILES: git cannot diff ${esc(from)}...${keys.COMMIT}`)
     else {
@@ -153,7 +233,7 @@ export function main(args, system = SYSTEM) {
   }
   const notes = []
   const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base }, system, notes)
-  if (problems.length > 0) return system.out(`${problems.join('\n')}\n`), 1
+  if (problems.length > 0) return system.out(`${problems.join('\n')}\n`), problems.settingsError ? 3 : 1
   system.out(`${notes.map((n) => `${NAME}: ${n}\n`).join('')}${NAME}: ok\n${block.keys.STATUS === 'done' && block.keys.CHECKS === 'none' ? `${NAME}: no checks recorded\n` : ''}`)
   return 0
 }

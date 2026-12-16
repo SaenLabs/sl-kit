@@ -63,8 +63,9 @@
 //   OVERRIDABLE                  the patterns an override may pass (kit 1.9.0): `approvals <epic>`, `approvals slow
 //                                check`, `checks batch`, `pair <rule>`, `require-lease` and `gh pr create`; overridable(
 //                                pattern) tells whether a pattern begins with one of them; overrideFirst refuses others
-//   OWNER_AWAY, ownerAway(text), ownerAwayIn(text)  the owner-away words that end a refusal only the owner can pass,
-//                                the text with them added, and whether a text holds them
+//   OWNER_AWAY, ownerAway(text, cwd), ownerAwayIn(text)  the words that end an owner-only refusal; the text with them
+//                                added, OWNER_PUSH on the line before; whether a text holds them
+//   OWNER_PUSH, ownerPush(cwd)   the ask for one push to the owner (the kit sends nothing); null: alerts.ownerPush false
 //   ownerQuote(reason, path, since)  a promise: { offset } when the reason quotes 6 words in a row (or a whole shorter
 //                                sentence of 3 or more) of an owner message of the main session's log of `path` newer
 //                                than `since` (ms; the log's last 8 MiB), else null
@@ -285,7 +286,6 @@ export async function brokerTable(holds, system = SYSTEM) {
   table.push(...(await onlyEntries([...(head?.only ?? []), ...patternsOf(here?.fullCheck?.only)])))
   return table.some((entry) => holds(entry.words[0].replace(/\*$/, '').toLowerCase())) ? table : null
 }
-
 /** Whether pid is the caller or one of its parents (M8). */
 function ancestor(pid, system) {
   for (let at = system.pid, n = 0; Number.isSafeInteger(at) && at > 1 && n < 256; n += 1) {
@@ -299,7 +299,6 @@ const ours = async (one, system) => {
   const now = await system.identity(one?.pid).catch(() => null)
   return now?.is === 'running' && now.bootId === one.bootId && now.start === one.start && ancestor(one.pid, system)
 }
-
 /** True when SAEN_LEASE names a live lease of this user holding every name. See the top of this file. */
 export async function leaseHolds(names, system = SYSTEM) {
   const env = system.env()
@@ -325,7 +324,6 @@ export async function leaseHolds(names, system = SYSTEM) {
     return false
   }
 }
-
 /** The package.json files of dir and, wide, below it. */
 function packageFiles(dir, wide) {
   const found = []
@@ -370,7 +368,9 @@ const STEMS = OVERRIDABLE.map((one) => one.replace(/ <.*$/, ''))
 export const overridable = (pattern) => typeof pattern === 'string' && STEMS.some((stem) => pattern === stem || pattern.startsWith(`${stem} `))
 
 export const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
-export const ownerAway = (text) => (typeof text === 'string' && text !== '' ? `${text.replace(/ ?Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, '')}\n${OWNER_AWAY}` : OWNER_AWAY) // L1: no override line beside it
+export const OWNER_PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
+export const ownerPush = (cwd = process.cwd()) => (attempt(() => JSON.parse(textOf(join(SYSTEM.top(cwd), '.saen', 'process.json'))).alerts.ownerPush) === false ? null : OWNER_PUSH) // default: true
+export const ownerAway = (text, cwd) => [String(text ?? '').replace(/ ?Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, ''), ownerPush(cwd), OWNER_AWAY].filter(Boolean).join('\n') // L1: no override line beside it
 export const ownerAwayIn = (text) => typeof text === 'string' && text.includes(OWNER_AWAY)
 
 const [OWNER_WINDOW, REFUSALS_MAX] = [8 * 1024 * 1024, 8 * 1024 * 1024]

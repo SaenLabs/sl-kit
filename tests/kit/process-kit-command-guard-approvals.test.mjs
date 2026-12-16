@@ -136,12 +136,14 @@ async function results(repo, commands, options) {
   return got
 }
 const want = (commands, status, text) => commands.map((c) => [c, status, text])
+// Story 112.38: an owner-only refusal also asks for one push to the owner (alerts.ownerPush, on by default).
+const PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
 /** 107.1's own lines for this repo and log, as the guard must print them. */
 // Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
 const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
 // Review L1 (kit 1.9.0): above the owner-away words the refusal line has no "Override: ..." sentence.
 const gateText = (repo, transcriptPath, story = '12.1') =>
-  `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n').replace(/ Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, '')}\n${AWAY}\n`
+  `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n').replace(/ Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, '')}\n${PUSH}\n${AWAY}\n`
 
 // The gate points (a) of the contract, from the repo's top folder.
 const CREATE = ['git worktree add ../wt/12.1 -b story/12.1-a', 'git worktree add -b story/12.1-a ../x main', 'git worktree add ../x story/12.1-a',
@@ -212,6 +214,7 @@ describe('DW-2: each gate point of an epic not approved is refused with 107.1 li
       'command-guard: epic 12-demo is not approved for building. Show the owner the plan page with the one question ' +
         '"Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/12-demo/README.md ' +
         '(docs/workflow/plan.md, "Approvals").',
+      PUSH,
       AWAY,
       '',
     ].join('\n'))
@@ -497,7 +500,7 @@ describe("R-Q2: the session logs' folder is not written while the gate is on", (
 const INTERNAL = 'command-guard: the check failed, so the call is refused.\n'
 const SLOW_CALL = 'command-guard: the approvals check took over 8 s, so the call is refused.\n'
 // Epic 112 (R93, R89): a given-up check still reads the approvals from files; an epic not approved is owner-only.
-const SLOW_NOT_APPROVED = `command-guard: epic 12-demo is not approved for building (no approval found in its records and the session log; the full check took over 8 s).\n${AWAY}\n`
+const SLOW_NOT_APPROVED = `command-guard: epic 12-demo is not approved for building (no approval found in its records and the session log; the full check took over 8 s).\n${PUSH}\n${AWAY}\n`
 const DEFAULT_REF = "command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.\n"
 const KEYS = "command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.\n"
 const NOT_APPROVED = /command-guard: epic 12-demo is not approved for building\./
