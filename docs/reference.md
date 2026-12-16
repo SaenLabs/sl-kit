@@ -417,7 +417,8 @@ never remove the hook to get unstuck.
 What else the command guard refuses, each with one fixed line (one line when printed; wrapped here):
 
 - a process stopped by name or pattern (`killall`, `skill`, `pkill` without `-P <pid>`, `kill` with a name): stop it by
-  PID (`kill <pid>`), by port (`kill $(lsof -ti :<port>)`) or by parent (`pkill -P <pid>`);
+  PID (`kill <pid>`), by port (`node .saen/stop-server.mjs <port>`, your own listener only)
+  or by parent (`pkill -P <pid>`);
 - a checked program redefined as a function or an alias;
 - text given to a shell that the guard cannot read;
 - an inline program that names a hook, a gate, `git push` or `commit`, or a process-stopping action;
@@ -489,6 +490,22 @@ piped to a shell). Write it with literal words.
 agent-lock: the settings of this repo are in error, so every edit in it is refused: the owner fixes .saen/process.json.
 ```
 
+**Interpreter text** (kit 1.9.0). A script text given to `node`, `python`, `ruby`, `perl`, `php` and the like (`-e`,
+`-c`, stdin) that names a judge file and holds a word that writes is refused, names cut into string pieces included, and
+a script text that cannot be read is refused; `node --check`, `node --test` and reads are allowed. It does not catch a
+script file written first and run second, a name built at run time (from character codes, base64, a folder listing or
+`process.env`), or a write word it does not list. Past it, the judge-file watch compares the judge files before and
+after each call, puts a changed one back and refuses: it misses a change made and put back inside one call,
+and one made between two calls is taken as the owner's and logged.
+
+**The kit lock** (kit 1.9.0). In the integration worktree of an approved epic (the full approvals check), a change
+to the lock or a lock-listed file is judged by its result, not by the command that made it: it is kept only when the
+new lock lists the path, its bytes match the new hash and that hash matches the kit source committed at HEAD. With
+no committed source it is refused. Under `.claude/`, only lock-listed kit skills and `agents/sl-*.md` follow this
+rule; the settings files, `.saen/process.json` and anything the lock does not list stay refused. A forged kit source
+committed there is trusted: the PR's reviews and the owner's merge cover that. In a story worktree a lock change is
+refused with "sync the lock in the integration worktree".
+
 Turn it on once, for every repo: add this one entry to `hooks.PreToolUse` in your user-level Claude settings,
 `~/.claude/settings.json`, keeping what is there. It runs the lock only where the repo has `.saen/agent-lock.mjs`, and
 does nothing elsewhere. The sync never edits that file, and the lock refuses an agent's edit of it once it is on:
@@ -529,13 +546,16 @@ fix) needs `Plan approved` only, and `UI approved` too when a story has screens.
 `approvalsExempt` is exempt.
 
 **Mockups.** Each story with screens links its mockups from its `## Screens and flow`, never from `BRIEF.md` (an edit
-of it voids the plan answer). `UI approved` counts only when every such story links a non-empty mockup file under
-`_evidence/mockups/` that was committed before the owner's answer, else `approvals: UI approved: <story>'s mockup
+of its scope lines voids the plan answer). `UI approved` counts only when every such story links a non-empty mockup file
+under `_evidence/mockups/` that was committed before the owner's answer, else `approvals: UI approved: <story>'s mockup
 <path> was added after the approval; show it on the plan page and ask a new question that names what changed`
 (the ask guard refuses the same words twice). The plan page shows them. An epic whose
 `UI approved` message is older than the first commit that put kit 1.8.4 on a default branch keeps the old rule; git's
 commit times and the session log decide, with no lock field or list. Ask each approval in its own question until the
-repo runs 1.8.4: two in one box were read as one owner message.
+repo runs 1.8.4: two in one box were read as one owner message. After `Ready to implement`, a mockup rewritten in place,
+or the same file moved from a path committed at the UI answer, needs no new yes: the PR report lists it under "Mockups
+changed after approval" and `check-gate.mjs pr` refuses a report whose list differs from the PR head (`docs/workflow/
+plan.md`, "Approvals").
 
 **Which message fits.** The words are 3 to 500 characters, with case, spacing and curly quotes ignored (a record with
 fewer or more is a `bad line`), and words under 12 characters must be the whole message: a record of `yes` fits only a
@@ -547,7 +567,9 @@ epic folder's first commit; and no other epic's README quotes it (in a work tree
 integration branch). In order, each record's message comes after the one before it: later in the log in one session,
 later in time across two, so with screens "Ready to implement?" is answered after the mockups. With a `BRIEF.md`, the
 `Plan approved` line carries ` (brief <hex>)` after the words (`node .saen/approvals.mjs brief <epic folder>` prints
-it), and a brief changed since refuses until the plan is approved again. The record is written by the agent, so the
+it), and a brief changed since refuses until the plan is approved again only when a line under `In scope` or `Out of
+scope` changed or one of those headings is missing or doubled; other changes are listed in the PR report.
+The record is written by the agent, so the
 brief part guards against a forgotten re-approval, not against a forged one. A session log of any length is read, in
 a stream.
 
@@ -600,15 +622,32 @@ SAEN_GUARD_OVERRIDE=<reason>, logged.
 `<next>` names the first record missing: the plan page, every new or changed screen in each state with the flow, or
 the question "Ready to implement?". The command and the prompt are never printed.
 
-**The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 200 printable characters, as a leading assignment of the command
-or in the hook's environment (for an agent start, the environment only). It passes and logs a line with the pattern
-`approvals <folder>` to `guard-overrides.jsonl` in the kit's state folder; an override that cannot be logged is refused.
-Use it when Claude Code changes its log format so that no owner message is found. From kit 1.8.6 it also passes a
-command whose approvals check takes over 8 seconds: each `git` call with a gate word needs a good override (its own,
-else the hook's), logged with the pattern `approvals slow check: git <verb> in <folder>`. From kit 1.8.7 it passes only
-what it would pass for an epic that is not approved: a command with a fixed refusal below, a `git` the guard cannot read
-or whose folder it cannot know, a write to a ref or the default branch's refs, a fetch or push from the repo itself, or
-a move to a branch it cannot name gets none.
+**The override.** `SAEN_GUARD_OVERRIDE=<reason>`, 3 to 1000 characters with no control character (quotes allowed, logged
+whole), as a leading assignment of the command or in the hook's environment (for an agent start, the environment only).
+A value out of that range gets a line that says so. An override that cannot be logged is refused. A refusal that is not
+owner-only reads it before any slow work (`guard-overrides.jsonl`, `checked: false`). An approvals refusal of an epic is
+owner-only: it passes only after its check, when the reason quotes the owner's own words (6 words in a row, or a whole
+shorter sentence of 3 or more, from an owner message of the session log newer than the refusal); an agent's own reason
+never passes it, and its refusal ends with the owner-away words. Failed, internal and fixed refusal lines take no
+override. A check that takes over 8 seconds uses the last approved verdict when nothing it reads has changed; else it
+still reads the approvals from files, and what would refuse passes only on the owner's quote.
+
+**No override passes these**, and the refusal says so (`No override passes this refusal: <rule>.`):
+
+- a commit date set in the command;
+- GIT_DIR= or another git variable set in the command;
+- a write to a session log;
+- a write to a ref file;
+- keys sent to another terminal;
+- text the guard cannot read;
+- a ref write on a slow path.
+
+Each is one of the ways to change what the check reads, or the guard cannot judge it. So are the command guard's fixed
+refusals: `payload`, `internal` and `unreadable` (the call cannot be checked); `hooks`, `hooksOff` and `gates` (git
+hooks and quality gates stay on); `main`, `force`, `push` and `verb` (a push to `main`, a force push, a push that does
+not name its remote and branch, a git verb that is not literal); `kill` and `tmux` (stopping what other sessions run);
+`redefine`, `shell` and `inline` (a way to hide a command from the guard); and `records` (the broker writes the check
+records).
 
 **Other fixed refusals.** With the gate on in the repo the hook runs in, a command that sets `GIT_COMMITTER_DATE` or
 `GIT_AUTHOR_DATE` for `git` is refused, because an epic starts at its commit dates. A command that writes to Claude
@@ -704,7 +743,7 @@ boundary.
 | `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which runs, through its probe (`node .saen/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- ...`), each test file added or changed | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
 | `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
 | `rule-units` | `node .saen/broker.mjs run --record rule-units --epic <folder> -- <command>` | kit 1.9.0 | |
-| `merge-readers` | `node .saen/broker.mjs run --record merge-readers --epic <folder> -- <command>` | kit 1.9.0 | |
+| `merge-readers` | `node .saen/broker.mjs run --record merge-readers --epic <folder> -- <command>` (`merge-check.mjs readers` writes it) | `merge-check.mjs clear`, before the next merge | |
 
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
 the top-level `layers` holds `guard` and `false` otherwise, and `node .saen/opt-in.mjs show` prints `checks: ready on,
@@ -728,6 +767,11 @@ the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of an
 .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
 <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A
 `full-run` line also has `result <pass|cut|changed|incomplete|fail>` before its `skips`.
+
+**Two stores** (kit 1.9.0). 1.8.x takes a record with any other key or kind as a broken chain, so the main store keeps
+1.8.7's keys and kinds exactly. What 1.9.0 adds (the `log` and `summary` of a run, `rule-units`, `merge-readers`, a
+`not-checked` result and an accept's `reason`) goes to a second file, `<repo id>.v19.jsonl`, with a chain of its own
+that 1.8.x never reads; 1.9.0 gates read both.
 
 **READY** (`checks.ready`). `node .saen/story-ready.mjs --story <story file> --base <ref>` also needs, for the story's
 tip: an `own-tests` record of the story, exit 0 and clean, on that commit or on an ancestor with only
@@ -832,7 +876,7 @@ What the repo's commands get, in environment variables (never in the command tex
 | Variable | Gets it | Meaning |
 |---|---|---|
 | `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
-| `SAEN_FILES` | `runChecks` | a file of check names, one a line; the one line `FULL` means every browser check |
+| `SAEN_FILES` | `runChecks`, `unitAll` (at a story merge) | a file of check names (or, for `unitAll`, unit test files), one a line; for `runChecks` the one line `FULL` means every browser check. A `unitAll` that does not read it runs every unit test, and the check says so |
 | `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
@@ -889,6 +933,10 @@ the kit agent's type (`sl-builder` build, `sl-reviewer` final-review, `sl-walker
 `Stage: <stage>` line of the agent's first message, with the stage one of `research`, `stories`, `plan`,
 `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`,
 `fix`, `fix-review`, `diff-review` or `release`; any other word is no stage.
+
+A line finds its epic by the branch; else the one open epic; else (two or more open, or none) a per-repo file,
+`<git common dir>/saen/agent-runs.jsonl`, never a file inside a worktree. Lines there carry `epic: null` and the branch;
+`usage.mjs` and the release report list them as "not tied to an epic", with totals.
 
 ### Idle sessions, handoffs, repo drift and the exemption list
 

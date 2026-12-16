@@ -1,8 +1,8 @@
 # Workflow: sessions (the lead and the worker)
 
 Part of `docs/WORKFLOW.md`. Read it when the repo's `sessions.mode` is `pair`, or before the owner turns it on. With the
-default, `single`, nothing here applies: one coordinator session does everything, as "Sessions" in `docs/WORKFLOW.md`
-says.
+default, `single`, nothing here applies but its last section: one coordinator session does everything, as "Sessions" in
+`docs/WORKFLOW.md` says.
 
 ## What a pair is
 
@@ -298,3 +298,25 @@ analysed: an agent that rewrites `SESSION-ACTIVE.md` or a session log with a scr
 that are not hooked; the owner typing approval words into the worker's terminal and naming the worker in a record by
 hand (refused, but not hidden); who runs `escalate.mjs answer`: that the worker never answers its own escalation, or
 quotes the owner in one, is a rule of this page only, and an answer unlocks no build.
+
+## Every session: the owner away, slow checks, compaction and attention (kit 1.9.0)
+
+**The owner away.** A refusal only the owner can pass says so: tell the owner in your next message with that line, go on
+with the stories that are not blocked, and never set `SAEN_GUARD_OVERRIDE` for the owner. An override of an approvals
+refusal passes only when its reason quotes the owner's own words. The phone push comes in 1.9.1.
+
+**A slow check.** An approvals check that takes over its time limit uses the last approved verdict when nothing it reads
+has changed, and prints `... used the approved verdict of <time>`; a refusal is never cached.
+
+**The compaction reminder.** The status line writes the context size: `node .saen/hooks.mjs add`, which the owner runs,
+adds the `statusLine` entry that runs `statusline-context.mjs` when the settings have none; with a status line of your
+own, pipe its input through `node .saen/statusline-context.mjs --quiet`. At `context.remindAt` tokens (500000 when not
+set), after a merge into the integration branch, a `gh pr create` or an answered approval question, a hook reminds the
+session to write its state to files and run `/compact`; at compaction it names what the summary must keep.
+
+**Attention items** (where `watchman.enabled` is on). The watchman writes them to
+`<state folder>/check-records/attention/<repo id>/<epic>.jsonl`, for five reasons: `agent-idle`, `lease-overtime`,
+`queue-idle` (a run waits while CPUs are free), `stray-server` and `builder-heavy`. They go to the lead, each with what,
+why and a recommendation. Only the watchman closes one, when its reason no longer holds; an agent's write is refused.
+Each pass also writes `<epic>-status.md` beside it: the agents, leases, waiting runs and open items, under 8 KB.
+

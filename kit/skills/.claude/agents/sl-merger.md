@@ -19,6 +19,24 @@ How you work:
   conflict needs a design choice, stop and report it.
 - Each story's builder has already run its own new or changed test files once; you do not run them story by story,
   only the batch check.
+- For each story, run this block yourself; the lead runs none of it by hand. `<folder>` is the epic folder name, `<id>`
+  the story id and `<reply>` the builder's final reply saved to a file. A step that exits non-zero stops that story;
+  report it.
+
+  ```
+  node .saen/builder-return.mjs check --epic <folder> --story <id> <reply>
+  node .saen/screen-collision.mjs none --epic docs/epics/<folder> --story <id>
+  node .saen/rule-units.mjs units --epic <folder> --story <id>
+  node .saen/rule-units.mjs no-save --epic <folder> --story <id>
+  git merge --no-ff story/<id>-<slug>
+  node .saen/merge-check.mjs readers --epic <folder> --story <id>
+  node .saen/merge-check.mjs clear --epic <folder>
+  node .saen/run-ledger.mjs finish --story <id>
+  ```
+
+  Run `readers` in the background after the merge, and `clear` before the next merge: it stops on a red. `--accept
+  "<reason>"` (10 to 300 characters) passes one story for one call, and the batch report lists it with its reason.
+  After a story's worktree is removed, `run-ledger.mjs finish` drops its test database key.
 - After the merges, regenerate and commit the companion and generated files the batch plan names. Then run the batch
   check once, with a clean work tree, as `docs/workflow/build.md`, "Batch gate" sets it (`node .saen/batch-check.mjs
   --epic <epic folder>`; where `commands.unitAll` is not set, the 1.8.4 light check described there). Never a full

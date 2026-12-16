@@ -197,12 +197,14 @@ Then, at **scaffold time only**, fill the shell with Edit:
 - Status: `Pending`
 - Priority: `P0` or `P1`, your call (the plan answer covers it)
 - Batch and Depends on: left for Phase 2.5
+- Screens: the routes the story changes (each starts `/`), or `none`, taken from the request: no extra question
 - Goal: the one-sentence rough version from the brief's rough story list; Phase 2.5 names the brief
   items the story covers
 - Done When: keep the template's "Must pass (all stories)" block as it is; the story-specific items
   stay empty until Phase 2.5 fills them
 - Files: `TBD — filled during Phase 2.5`
 
+Every story keeps its `**Screens**:` line (the lead checks it with `screen-collision.mjs screens` before a batch).
 Domain sections (UI / API / Database / SSOT): **do not add them yet**. Phase 2.5 picks which apply
 per story.
 
