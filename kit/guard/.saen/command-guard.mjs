@@ -47,9 +47,7 @@
  * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic, logged as
  * `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a worker; given up
  * after 8 s, it has its own line, which an override passes too (1.8.6: settleSlow). Without it nothing of this applies.
- * 1.8.8 (guard-records.mjs beside this file; without it, as 1.8.7): a check given up first tries the last approved
- * verdict whose inputs have not changed (a logged pass with one line); a refusal for time names the slowest part; a
- * check past half its limit that passes prints its time; each check writes a timing line and each refusal a line.
+ * 1.8.8: the timing, the stored verdict and the records are guard-timing.mjs's (see its top), loaded through it.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
@@ -1571,40 +1569,15 @@ async function checkApprovals(command, input) {
     const logWrite = request.logs.some((c) => c.writes || c.paths.length > 0)
     if (!gated && !other && !request.unreadable && !request.refFiles && !logWrite) return
   }
-  const pending = helper.runWorker(request, true)
-  const verdict = await helper.withLimit(pending)
-  const R = await recordsHelper()
-  const t = R?.took(pending.progress)
-  const timed = (label) => noteCheck(R, 'command-guard', t, helper.LIMIT_MS, label, input)
-  if (verdict.slow && R && helper.slowPassable?.(request, GATE_WORD)) {
-    const cached = await R.cachedPass(request, t)
-    if (cached?.line) return (notes.push(cached.line), timed('cached'))
-  }
-  if (verdict.slow && (await helper.settleSlow?.(request, GATE_WORD))) return timed('override')
-  if (verdict.slow || verdict.failed || verdict.key) {
-    timed(verdict.slow ? 'slow' : 'failed')
-    if (verdict.slow && R) throw new Refusal('slow', R.slowLine(REASONS.slow, t))
-    refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
-  }
-  const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
-  timed(lines ? 'refused' : 'pass')
-  if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)
+  const timing = (await helper.kitModule('./guard-timing.mjs')) ?? refuse('internal') // ships with this file (1.9.0)
+  const found = await timing.timedVerdict(helper, request, { gate: GATE_WORD, input, notes, slow: REASONS.slow })
+  if (found) throw new Refusal(found.key, found.text, found.before)
 }
 
-// ── the records (kit 1.8.8, guard-records.mjs) ──────────────────────────────
+// ── the records (kit 1.8.8, guard-timing.mjs) ────────────────────────────────
 const STARTED = Date.now()
 const notes = [] // lines printed when the call passes
 let guardName = 'command-guard' // the guard a refusal is recorded for (the pair rules: pair-guard)
-const recordsHelper = () => approvalsHelper().then((A) => A?.kitModule('./guard-records.mjs')).catch(() => null) // no own import
-/** Only a hook call that names its session is recorded (a hand-run or test payload is not). */
-const recorded = (input) => typeof input?.session_id === 'string' && input.session_id !== ''
-/** One timing line of a check, and its line when it passed after half its limit. */
-function noteCheck(R, guard, t, limit, verdict, input) {
-  if (!R || !t) return
-  if (recorded(input)) R.timing({ repo: R.repoOf(input.cwd), guard, part: t.part, ms: t.ms, limit, verdict })
-  const warn = verdict === 'pass' ? R.warnLine(guard, t, limit) : null // an override after a slow check: as 1.8.7
-  if (warn) notes.push(warn)
-}
 
 // ── the check gates (kit 1.8.2, 108.5) ──────────────────────────────────────
 const BATCH_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout)(?:$|[^a-z0-9_-])/
@@ -1685,9 +1658,8 @@ if (!process.commandGuardLibrary) {
     if (!key && notes.length === 0) process.exit()
     if (!key) return process.stderr.write(`${notes.join('\n')}\n`, () => process.exit())
     const line = `command-guard: ${text ?? REASONS[key] ?? REASONS.internal}`
-    const input = hookInput
-    const kept = recorded(input) ? recordsHelper().then((R) => R?.refusal({ repo: R.repoOf(input.cwd), guard: guardName, key, ms: Date.now() - STARTED, line })) : null
-    Promise.resolve(kept).catch(() => {}).finally(() => process.stderr.write(`${before ? `${before}\n` : ''}${line}\n`, () => process.exit()))
+    const record = { guard: guardName, key, ms: Date.now() - STARTED, line } // guard-timing.mjs keepRefusal
+    approvalsHelper().then(async (A) => (await A?.kitModule('./guard-timing.mjs'))?.keepRefusal(A, hookInput, record)).catch(() => {}).finally(() => process.stderr.write(`${before ? `${before}\n` : ''}${line}\n`, () => process.exit()))
   }
   process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 
