@@ -25,17 +25,20 @@
 // epics it reads the rows under the epic's `**<folder>**` line. 112.24 calls it from `check-gate.mjs pr`. The UI
 // answer's time is the one given, else the time of the owner's message, read from the session log by the gate itself
 // (answerTime), so every move the gate let through is listed; a message that cannot be read is "could not be read".
+// With approvals off, or the epic exempt, nothing is tracked: the report says NOT_TRACKED and the check never refuses.
 // THE REPORT (withMockups). release-report.mjs fills the heading `## Mockups changed after approval` of its template.
 //
-// Exports: HEADING, NONE, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, answerTime, mockupLines,
+// Exports: HEADING, NONE, NOT_TRACKED, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, answerTime, mockupLines,
 // mockupSection, withMockups, prMockupCheck.
 import { gate, SYSTEM } from './approvals.mjs'
+import { EXEMPT_WHY } from './approvals-exempt.mjs'
 import { briefHash, hasScreens } from './approvals-records.mjs'
 import { openRepo } from './opt-in.mjs'
 import { baselineOf, byHand, changedSince, commitOf, firstAdded, git, storiesAt, textsAt } from './approvals-mockups.mjs'
 
 export const HEADING = '## Mockups changed after approval'
 export const NONE = 'No mockup changed after approval.'
+export const NOT_TRACKED = 'approvals off (or exempt): mockup and brief changes are not tracked'
 const MAX_BRIEFS = 300
 
 const lineSet = (lines) => {
@@ -207,17 +210,26 @@ export function uiTimeOf(top, commit, folder) {
   return time === null ? { none: true } : { time }
 }
 
+const epicNumber = (folder) => Number(/^\d+/.exec(folder)?.[0])
+
+/** True when the gate is off, or the epic `folder` is exempt from it. */
+function untracked(top, folder, given) {
+  const r = gate({ repo: top, epic: epicNumber(folder), folder, words: false }, { ...SYSTEM, ...given })
+  return r.allowed && (r.why === 'off' || r.why === EXEMPT_WHY)
+}
+
 /**
- * The UI answer's time for the report: as uiTimeOf for { none } and { unread }; else { time } of the owner's message
+ * The UI answer's time for the report: { off: true } when nothing is tracked (untracked); as uiTimeOf for { none } and { unread }; else { time } of the owner's message
  * the gate picks for the `UI approved` record (by hand: the log the record names, or the caller's), or { unread: true }
  * when the gate reads none.
  */
 export function answerTime(top, commit, folder, given = SYSTEM) {
+  if (untracked(top, folder, given)) return { off: true }
   const recorded = uiTimeOf(top, commit, folder)
   if (recorded.unread || recorded.none) return recorded
   const system = { ...SYSTEM, ...given }
   let time
-  gate({ repo: top, epic: Number(/^\d+/.exec(folder)?.[0]), folder }, { ...system, ...byHand(system), picked: (at) => (time = at) })
+  gate({ repo: top, epic: epicNumber(folder), folder }, { ...system, ...byHand(system), picked: (at) => (time = at) })
   return time === undefined ? { unread: true } : { time }
 }
 
@@ -227,9 +239,12 @@ export function mockupLines(top, commit, epics, system) {
   const unread = []
   for (const epic of epics) {
     const ui = answerTime(top, commit, epic, system)
-    const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder: epic }, top, ui.time)
+    const rows = ui.unread ? null : ui.none || ui.off ? [] : changedSince({ copy: { commit }, folder: epic }, top, ui.time)
     if (rows === null) unread.push(epic)
-    else lines.push(...(epics.length > 1 && rows.length > 0 ? [`**${clean(epic)}**`] : []), ...rows.map(mockupLine))
+    else {
+      const own = ui.off ? [NOT_TRACKED] : rows.map(mockupLine)
+      lines.push(...(epics.length > 1 && own.length > 0 ? [`**${clean(epic)}**`] : []), ...own)
+    }
   }
   return { lines: lines.length === 0 && unread.length === 0 ? [NONE] : lines, unread }
 }
@@ -270,6 +285,7 @@ export function prMockupCheck({ repo, folder, head, report, approvalTime, system
   const id = opened.ok ? git(opened.top, ['rev-parse', '--verify', '-q', `${head}^{commit}`]) : { ok: false }
   if (!opened.ok || !id.ok) return { ok: false, lines: [`refused: the PR head ${clean(head)} cannot be read from git`] }
   const commit = id.out.trim()
+  if (untracked(opened.top, folder, system)) return { ok: true, lines: [] }
   const ui = approvalTime === undefined ? answerTime(opened.top, commit, folder, system) : { time: approvalTime }
   const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder }, opened.top, ui.time)
   if (rows === null) return { ok: false, lines: [`refused: the changed mockups cannot be read at ${commit.slice(0, 12)}`] }

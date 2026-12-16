@@ -314,6 +314,20 @@ describe('DW-8: prMockupCheck at the PR head', () => {
     expect(pr.lines).toEqual([expect.stringContaining('cannot be read')])
   })
 
+  it('R87: with approvals off, or the epic exempt, the report says changes are not tracked and the check never refuses', () => {
+    const off = 'approvals off (or exempt): mockup and brief changes are not tracked'
+    for (const files of [{ '.saen/process.json': {} }, { '.saen/process-kit.lock.json': { schemaVersion: 1, kitVersion: '1.8.4', layers: ['core'], approvalsExempt: [FOLDER], files: {} } }]) {
+      const l = lab()
+      l.later(files, 4)
+      moved(l)
+      expect(R.mockupSection(l.root, [FOLDER], l.system)).toBe(off)
+      for (const approvalTime of [undefined, UI_TIME]) {
+        const got = R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: '## Review\n', approvalTime, system: l.system })
+        expect(got).toEqual({ ok: true, lines: [] })
+      }
+    }
+  })
+
   it('a path missing from the report, and one that is extra: one line each, 12 characters of the commit', () => {
     const l = lab()
     l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)

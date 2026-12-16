@@ -22,7 +22,7 @@
     ".claude/skills/sl-sync-it/SKILL.md": "sha256-49199844f2c954ba398da753e7a50f63ce90458c76cc72f06630cbc7e8832496",
     ".claude/skills/sl-verify-story/SKILL.md": "sha256-e067499be5676e0df6312ddd32ddf5685eca6b3a7c662c44fb55747d8a4632cc",
     ".saen/affected-tests.mjs": "sha256-6fac27f9c638350f6db9c77eb465e3ab208ebdda444f2c9f6bc270d467283d74",
-    ".saen/approvals-after-ready.mjs": "sha256-4f3cdbf669c868ff364d107b8ba90deac387d430dd138e8d6d65607a3e75c6ea",
+    ".saen/approvals-after-ready.mjs": "sha256-0471574ede13f1d096a5a3960bacf0d1326a68d5429cdca234238963200268a0",
     ".saen/approvals-exempt.mjs": "sha256-2e357cee48f84df7355fb801999f3bc692e7674d9035499c90874e7ba91c84e6",
     ".saen/approvals-mockups.mjs": "sha256-2953214254b3a02724b723054a2d06f69feb4f1a0ceaacfe8c983bc3dac5c09e",
     ".saen/approvals-records.mjs": "sha256-8d4ec6df1bac8ebe1e1dbd0662fd2fe3e78ed82edf7eb762de463247c66ca9e5",
