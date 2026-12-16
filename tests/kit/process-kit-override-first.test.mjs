@@ -54,7 +54,7 @@ const SLOW_REFUSALS = { dirs: [], refusals: [{ pattern: 'approvals slow check: g
 /** The helper guard-timing.mjs is given: a worker that never ends, and the kit's own files (guard-records.mjs is not given). */
 const helperOf = (slowPassable = () => SLOW_REFUSALS) => ({
   LIMIT_MS: 8000,
-  kitModule: async (name) => (name === './guard-records.mjs' ? null : import(join(name === './override-first.mjs' ? GUARD : CORE, name))),
+  kitModule: async (name) => (name === './guard-records.mjs' ? null : import(join(existsSync(join(GUARD, name)) ? GUARD : CORE, name))),
   runWorker: () => Object.assign(new Promise(() => {}), { progress: {} }),
   withLimit: async () => ({ slow: true }),
   slowPassable,
