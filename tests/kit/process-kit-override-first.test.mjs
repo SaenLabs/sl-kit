@@ -8,7 +8,7 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import * as lease from '../../kit/core/.saen/require-lease.mjs'
 
 const GUARD = join(__dirname, '..', '..', 'kit', 'guard', '.saen')
@@ -81,18 +81,10 @@ async function withOverride(value, fn) {
 const ask = { kind: 'command', gits: [{ cwd: '/x', args: [], override: undefined }], logs: [] }
 
 describe('T2: override first in the command guard (DW-1, DW-2)', () => {
-  it('DW-1: a good override passes within 1 s while the worker never ends, and is logged unchecked', async () => {
-    const began = Date.now()
-    const { result, logged } = await withOverride(REASON, () => timing.timedVerdict(helperOf(), ask, { gate: /x/, input: {}, notes: [], slow: 'slow' }))
-    expect(result).toBeNull()
-    expect(Date.now() - began).toBeLessThan(1000)
-    expect(logged.map(({ pattern, reason, checked, ownerOnly }) => ({ pattern, reason, checked, ownerOnly }))).toEqual([
-      { pattern: 'approvals slow check: git commit in /x', reason: REASON, checked: false, ownerOnly: true }])
-  })
-  it('without an override, or with one out of range, the slow check refuses as before and logs nothing', async () => {
-    for (const value of [undefined, 'ab']) {
+  it('an approvals check is never passed before it runs: a slow one refuses, override or not, and logs nothing', async () => {
+    for (const value of [undefined, 'ab', REASON]) {
       const { result, logged } = await withOverride(value, () => timing.timedVerdict(helperOf(), ask, { gate: /x/, input: {}, notes: [], slow: 'slow' }))
-      expect(result).toEqual({ key: 'slow' })
+      expect(result.key).toBe('slow')
       expect(logged).toEqual([])
     }
   })
@@ -109,6 +101,15 @@ describe('T2: override first in the command guard (DW-1, DW-2)', () => {
     const rule = first.HARD.find((one) => one.name === 'refWrite').rule // a ref write on a slow path: slowPassable gives null
     const { result } = await withOverride(REASON, () => timing.timedVerdict(helperOf(() => null), ask, { gate: /x/, input: {}, notes: [], slow: 'slow' }))
     expect(result.text).toBe(`No override passes this refusal: ${rule}.`)
+  })
+})
+
+describe('T2: the hard line on a fixed refusal line (DW-2)', () => {
+  it('a worker that answers with the fixed line still ends with the hard words', async () => {
+    const helper = { ...helperOf(() => null), runWorker: () => Object.assign(Promise.resolve({ line: 'command-guard: dates are not set.' }), { progress: {} }), withLimit: (p) => p }
+    const { result } = await withOverride(REASON, () => timing.timedVerdict(helper, { ...ask, dates: true }, { gate: /x/, input: {}, notes: [], slow: 'slow' }))
+    expect(result.text).toBe(`No override passes this refusal: ${first.HARD[0].rule}.`)
+    expect(result.before).toBe('dates are not set.')
   })
 })
 
@@ -141,7 +142,8 @@ describe('T2: the one list of refusal keys and the size caps (DW-9, DW-15)', () 
 // ── T3: the pair guard ───────────────────────────────────────────────────────
 
 describe('T3: override first in the pair guard; diff-review in its stage list (DW-1, DW-13)', () => {
-  const pairHelper = () => ({ kitModule: async (name) => import(join(name === './override-first.mjs' ? GUARD : CORE, name)) })
+  const pairHelper = (listed = false) => ({ KIT_TOP: temp(), PAIR_FILES: ['.saen/pair-guard.mjs'], kitListed: () => listed,
+    kitModule: async (name) => import(join(name === './override-first.mjs' ? GUARD : CORE, name)) })
   const request = (more = {}) => ({ unreadable: false, files: [], added: [], sessions: [], ...more })
   it('DW-1: a good override passes the pair rules unchecked, logged; none, a short one, or a rule with no override does not', async () => {
     const { result, logged } = await withOverride(REASON, () => first.pairFirst(pairHelper(), request()))
@@ -152,46 +154,43 @@ describe('T3: override first in the pair guard; diff-review in its stage list (D
       expect([value, run.result, run.logged]).toEqual([value, false, []])
     }
   })
+  it('a pair file the lock lists but that is gone takes no override', async () => {
+    const run = await withOverride(REASON, () => first.pairFirst(pairHelper(true), request()))
+    expect([run.result, run.logged]).toEqual([false, []])
+  })
   it('DW-13: the agent stage list holds diff-review', async () => {
     const { STAGES } = await import(join(GUARD, 'pair-guard.mjs'))
     expect(STAGES).toContain('diff-review')
   })
 })
 
-// ── T5: overrideFirst() in the agent-start guard and story-ready (DW-14) ─────
+// ── T5: the agent-start guard (R89) ─────────────────────────────────────────
 
-describe('T5: the agent-start guard and story-ready read the override first (DW-14)', () => {
-  /** A folder holding every kit file, as a repo's .saen/ does, so the guard finds require-lease.mjs beside it. */
-  async function lab() {
+describe('T5: the agent-start guard takes no override for an approvals, failed or fixed refusal', () => {
+  async function run(verdict, value = REASON) {
     const dir = join(temp(), '.saen')
     mkdirSync(dir, { recursive: true })
     for (const from of [CORE, GUARD]) for (const name of readdirSync(from).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(from, name), join(dir, name))
-    return dir
-  }
-  it('the agent-start guard passes a good override within 1 s while the check never ends, logged unchecked and owner-only', async () => {
-    const dir = await lab()
     const guard = await import(join(dir, 'agent-start-guard.mjs'))
     const payload = Buffer.from(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { prompt: 'p', subagent_type: 'x' }, cwd: '/x' }))
     const errors = []
-    const began = Date.now()
-    const { result, logged } = await withOverride(REASON, () => guard.main([], {
+    const { result, logged } = await withOverride(value, () => guard.main([], {
       stdin: async () => payload, err: (text) => errors.push(text), env: () => process.env, limitMs: 8000,
-      decide: () => new Promise(() => {}), records: () => null, settle: async () => null,
+      decide: async () => verdict, records: () => null,
     }))
-    expect(result).toBe(0)
-    expect(Date.now() - began).toBeLessThan(1000)
-    expect(errors).toEqual([])
-    expect(logged.map(({ pattern, checked, ownerOnly }) => ({ pattern, checked, ownerOnly }))).toEqual([{ pattern: 'approvals agent start', checked: false, ownerOnly: true }])
+    return { result, logged, errors: errors.join('') }
+  }
+  it('an approvals refusal is refused on the agent\'s own reason, with the owner-away words', async () => {
+    const got = await run({ refusals: [{ pattern: 'approvals 12-demo', lines: ['agent-start-guard: epic 12-demo is not approved.'] }] })
+    expect([got.result, got.logged]).toEqual([2, []])
+    expect(got.errors).toContain(lease.OWNER_AWAY)
   })
-  it('story-ready logs a good override before its check runs (a story that is not there still exits 2)', async () => {
-    const dir = await lab()
-    const ready = await import(join(dir, 'story-ready.mjs'))
-    const errors = []
-    const system = { ...ready.SYSTEM, cwd: () => dirname(dir), env: (name) => process.env[name], err: (text) => errors.push(text), out: () => {} }
-    const { result, logged } = await withOverride(REASON, () => ready.main(['--story', 'docs/epics/1-x/stories/STORY-1.1-a.md'], system))
-    expect(result).toBe(2)
-    expect(logged.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: 'approvals story-ready', checked: false }])
-    const none = await withOverride(undefined, () => ready.main(['--story', 'docs/epics/1-x/stories/STORY-1.1-a.md'], system))
-    expect(none.logged).toEqual([])
+  it('failed and fixed refusals take no override; a pair agent refusal does', async () => {
+    for (const verdict of [{ failed: true }, { key: 'internal' }, { line: 'agent-start-guard: a builder start must name its story (STORY-<id>)' }]) {
+      const got = await run(verdict)
+      expect([got.result, got.logged]).toEqual([2, []])
+    }
+    const pair = await run({ refusals: [{ pattern: 'pair agent', lines: ['agent-start-guard: not on the list.'] }] })
+    expect([pair.result, pair.logged.map((one) => one.pattern)]).toEqual([0, ['pair agent']])
   })
 })

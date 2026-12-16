@@ -64,7 +64,7 @@ const [MAX_INPUT, MAX_COMMAND, MAX_DEPTH] = [1024 * 1024, 128 * 1024, 20]
 const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
 const INPUT_MS = 5000
 
-const REASONS = {
+const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'; const REASONS = { // as the lease helper's OWNER_AWAY
   payload: 'the hook input is not one this guard can check, so the call is refused.',
   internal: 'the check failed, so the call is refused.',
   unreadable: 'this command holds something the guard cannot read with certainty. Write it more simply, or split it.',
@@ -73,7 +73,7 @@ const REASONS = {
     "hooks-off git is allowed only in the exact forms of the kit's PR skills: run the skill's block as written. " +
     'Never retry without -c core.hooksPath=/dev/null while a PR is checked out: its hooks would run.',
   gates: 'quality gates stay on: no SKIP_* variable may be set. The owner can run the command in their own terminal.',
-  main: 'pushing to main or master is not allowed. Push a feature branch and open a PR.',
+  main: `pushing to main or master is not allowed. Push a feature branch and open a PR.\n${OWNER_AWAY}`,
   force: 'force pushes are not allowed on any branch. The owner can run one in their own terminal.',
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
@@ -1433,7 +1433,7 @@ async function checkEpicPr(command) {
   let gate = { refused: false }
   for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: flagOf(one.words, checkGate?.prHead), base: flagOf(one.words, checkGate?.prBaseName) })
   if (!gate.refused) return
-  const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
+  const refusal = new Refusal('epicPr', `${EPIC_PR_WAITS}\n${OWNER_AWAY}`, gate.lines.join('\n'))
   if (!(await (await brokerHelper())?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
 }
 

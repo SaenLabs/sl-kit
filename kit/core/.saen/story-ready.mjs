@@ -56,9 +56,10 @@
 // for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
 // off; `approvals: approved` (or the exempt line, `bug lane`); or the `approvals: <record>: <state>`
 // lines and the `story-ready: epic <folder> is not approved for building. ...` line, with no `ready` line before
-// them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE. Kit 1.9.0 (override first): a good
-// SAEN_GUARD_OVERRIDE in the environment is read before the approvals check, logged `checked: false`, and the line
-// `story-ready: approvals not checked: SAEN_GUARD_OVERRIDE is set and logged` takes the place of the approvals lines. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
+// them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE. Kit 1.9.0: an
+// approvals refusal is owner-only. It ends with the owner-away words, and passes only when SAEN_GUARD_OVERRIDE quotes
+// the owner's own words (require-lease.mjs ownerPass; guard-records.mjs's first refusal line of the epic; the session
+// log), logged with ownerOnly. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
 // (kit 1.8.4) the words are read as `approvals.mjs check` reads them by hand: from the log of the session each record
 // names, else the caller's (CLAUDE_CODE_SESSION_ID), so invented words are refused. With no log to read it prints that
 // the owner's words were not checked; that alone is exit 0 when every default ref's kit lock lists the guard layer
@@ -340,7 +341,7 @@ function parse(args) {
 }
 
 /** Prints the findings or the ready line. Returns the exit code. */
-function check(system, asked) {
+async function check(system, asked) {
   const { ok, error, top } = openRepo(system.cwd())
   if (ok !== true || typeof top !== 'string') cannot(error || 'the repo cannot be read')
   const storyPath = resolve(system.cwd(), asked.story)
@@ -375,7 +376,7 @@ function check(system, asked) {
     }
   }
   findings.push(...(found?.lines ?? []))
-  const approved = approvals(system, asked, root)
+  const approved = await approvals(system, asked, root)
   const blocked = settings.error !== undefined
   if (findings.length === 0 && approved.allowed && !blocked) system.out(`${NAME}: ready (${counted} items)\n`)
   for (const line of findings) system.out(`${line}\n`)
@@ -387,8 +388,7 @@ function check(system, asked) {
 }
 
 /** approvals.mjs's verdict for the story's epic, as lines (APPROVALS above); none when the gate is off. */
-function approvals(system, asked, root) {
-  if (asked.unchecked) return { allowed: true, lines: [`${NAME}: approvals not checked: SAEN_GUARD_OVERRIDE is set and logged`] }
+async function approvals(system, asked, root) {
   const id = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/.exec(basename(asked.story))?.[1] ?? null
   const transcriptPath = asked.transcript !== null ? resolve(system.cwd(), asked.transcript) : null
   const lookup = transcriptPath === null ? byHand({ env: system.env, home: system.home }) : {}
@@ -396,7 +396,24 @@ function approvals(system, asked, root) {
   if (result.allowed && result.why === 'off') return { allowed: true, lines: [] }
   const lines = verdictLines(result, NAME, true).map((line) => line.replace(OVERRIDE, ''))
   const allowed = result.allowed || (onlyNotChecked(result) && guardListed(root))
+  if (!allowed && !result.settingsError && lease !== null) {
+    const value = system.env?.('SAEN_GUARD_OVERRIDE') ?? null
+    if (result.epic && (await ownerOverride(system, asked, root, result.epic, value))) return { allowed: true, lines: [`${NAME}: approvals passed by the owner's words in SAEN_GUARD_OVERRIDE, logged`] }
+    if (!onlyNotChecked(result)) lines.push(...[lease.rangeLine(value), lease.OWNER_AWAY].filter(Boolean))
+  }
   return { allowed, settingsError: result.settingsError === true, lines }
+}
+
+/** True when SAEN_GUARD_OVERRIDE quotes the owner (require-lease.mjs ownerPass, over the guard's refusal lines) and is
+ * logged: the only override an approvals refusal takes. Without guard-records.mjs or a session log, false. */
+async function ownerOverride(system, asked, root, epic, value) {
+  const reason = lease.overrideReason(value)
+  const records = reason === null ? null : await import('./guard-records.mjs').catch(() => null)
+  if (records === null) return false
+  const hand = byHand({ env: system.env, home: system.home })
+  const path = asked.transcript !== null ? resolve(system.cwd(), asked.transcript) : hand.find(hand.caller, root).path
+  const found = path ? await lease.ownerPass(records, root, `approvals ${epic}`, reason, path) : null
+  return found !== null && (await lease.logOverride(`approvals ${epic}`, reason, undefined, { ownerOnly: true, offset: found.offset }))
 }
 
 /** Returns the exit code. A test passes its own system; the command line cannot. */
@@ -413,8 +430,7 @@ export async function main(args, system = SYSTEM) {
     return found.code
   }
   try {
-    asked.unchecked = asked.epic === undefined && lease !== null && (await lease.overrideFirst('approvals story-ready', [system.env?.('SAEN_GUARD_OVERRIDE') ?? ''], { ownerOnly: true }).catch(() => false))
-    return check(system, asked)
+    return await check(system, asked)
   } catch (error) {
     if (error instanceof CannotCheck) system.err(`${NAME}: ${show(error.message)}\n`)
     else system.err(`${NAME}: an error: ${show(error instanceof Error ? error.message : String(error))}\n`)

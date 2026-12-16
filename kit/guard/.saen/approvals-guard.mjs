@@ -459,13 +459,14 @@ export function withLimit(promise, ms = LIMIT_MS) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
-/** Each refusal passes only with a good override, logged with the pattern `approvals <folder>`; else its lines. */
+/** Each refusal passes only with a good override, logged; else its lines. An `approvals <folder>` one never passes here:
+ * it is owner-only, and only override-first.mjs ownerBar passes it (kit 1.9.0). */
 export async function settle(verdict, envOverride) {
   const refusals = verdict.refusals ?? []
   if (refusals.length === 0) return null
   const lease = await kitModule('./require-lease.mjs')
   const reasons = refusals.map((r) => lease?.overrideReason(r.override === undefined ? envOverride : r.override) ?? null)
-  const unmet = reasons.findIndex((reason) => reason === null)
+  const unmet = reasons.findIndex((reason, n) => reason === null || /^approvals (?!slow check)/.test(refusals[n].pattern))
   if (unmet >= 0) return refusals[unmet].lines
   // Every override is logged before the call passes; one that cannot be is a refusal.
   for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return refusal.lines

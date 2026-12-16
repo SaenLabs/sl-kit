@@ -12,9 +12,9 @@
 // `notes`), then a logged override (1.8.6); a refusal for time is `slow` (the guard's line) with the slowest part; a
 // pass after half the limit puts its time in `notes`. A hook call that names its session writes one timing line.
 // It gives null to pass, or { key, text, before } to refuse (text undefined: the guard's fixed line for key).
-// Override first (kit 1.9.0, override-first.mjs beside this file): before the worker starts, a good override passes
-// what the 1.8.7 slow path would pass (logged `checked: false`); a refusal for a request that holds a hard rule says
-// that no override passes it; the approvals refusals are owner-only (the owner's quote, then the owner-away words).
+// Kit 1.9.0 (override-first.mjs beside this file): a refusal for a request that holds a hard rule says that no override
+// passes it; the approvals refusals of an epic are owner-only (the owner's quote, then the owner-away words), so no
+// override is taken before the check runs.
 // keepRefusal(helper, input, { guard, key, ms, line }) writes the refusal line of such a hook call; it never throws.
 import process from 'node:process'
 
@@ -26,7 +26,6 @@ const recordsOf = (helper) => helper.kitModule('./guard-records.mjs').catch(() =
 /** The approvals verdict of `request` for command-guard.mjs (see the top of this file). */
 export async function timedVerdict(helper, request, { gate, input, notes, slow }) {
   const F = await helper.kitModule('./override-first.mjs').catch(() => null)
-  if (await F?.first(helper, request, gate)) return null // override first
   const refused = async (result) => (F ? F.hardened(helper, request, gate, result) : result)
   const pending = helper.runWorker(request, true)
   const verdict = await helper.withLimit(pending)
@@ -58,12 +57,12 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
   }
   const bar = verdict.line || !verdict.refusals ? null : await F?.ownerBar(helper, verdict, input)
   if (bar?.pass) return timed('override'), null
-  const lines = bar ? [bar.text] : verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
+  const lines = bar ? [...bar.before, bar.text] : verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
   timed(lines ? 'refused' : 'pass')
   if (!lines) return null
   const last = lines.at(-1).replace(/^command-guard: /, '')
   const result = { key: 'approvals', text: bar || verdict.line ? last : await owner(helper, last), before: lines.slice(0, -1).join('\n') || undefined }
-  return verdict.line ? result : refused(result) // a fixed line is a hard refusal already: it names no override
+  return refused(result)
 }
 
 /** The refusal line of an approvals refusal with the owner-away words (override-first.mjs: only the owner can pass it). */

@@ -66,8 +66,10 @@
 //                                pattern) tells whether a pattern begins with one of them; overrideFirst refuses others
 //   OWNER_AWAY, ownerAway(text), ownerAwayIn(text)  the owner-away words that end a refusal only the owner can pass,
 //                                the text with them added, and whether a text holds them
-//   ownerQuote(reason, path, since, system)  a promise: { offset } when the reason quotes 3 words in a row of an owner
-//                                message of the log at path newer than `since` (ms; the log's last 8 MiB), else null
+//   ownerQuote(reason, path, since)  a promise: { offset } when the reason quotes 6 words in a row (or a whole shorter
+//                                sentence of 3 or more) of an owner message of the main session's log of `path` newer
+//                                than `since` (ms; the log's last 8 MiB), else null
+//   ownerPass(R, cwd, pattern, reason, path)  ownerQuote since the first approvals refusal line of the pattern's epic
 //   logOverride(pattern, reason, system, more)  a promise: true once the line is written (more: fields added to it),
 //                                false when it cannot be
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
@@ -371,23 +373,44 @@ export const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your 
 export const ownerAway = (text) => (typeof text === 'string' && text !== '' ? `${text}\n${OWNER_AWAY}` : OWNER_AWAY)
 export const ownerAwayIn = (text) => typeof text === 'string' && text.includes(OWNER_AWAY)
 
-const OWNER_WINDOW = 8 * 1024 * 1024
+const [OWNER_WINDOW, REFUSALS_MAX] = [8 * 1024 * 1024, 8 * 1024 * 1024]
+const wordsOf = (text) => String(text).toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
 /** { offset } when the reason quotes an owner message (see the top of this file), else null. */
-export async function ownerQuote(reason, path, since, system = SYSTEM) {
+export async function ownerQuote(reason, path, since) {
   try {
-    const words = (text) => String(text).toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
-    const mine = words(reason)
-    if (mine.length < 3 || !Number.isFinite(since)) return null
-    const read = (await kit('./approvals-transcript.mjs')).ownerMessages(path)
+    if (!Number.isFinite(since)) return null
+    const T = await kit('./approvals-transcript.mjs')
+    const main = T.mainTranscript(path) // a subagent's log is its main session's
+    const read = T.ownerMessages(main, { ...T.SYSTEM, since }) // only the part from `since` is read
     if (!read.ok) return null
-    const floor = Math.max(0, statSync(path).size - OWNER_WINDOW)
+    const [mine, floor] = [` ${wordsOf(reason).join(' ')} `, Math.max(0, statSync(main).size - OWNER_WINDOW)]
     for (const m of read.messages) {
       if (!(m.time > since) || m.n < floor) continue
-      const theirs = ` ${words(m.text).join(' ')} `
-      for (let n = 0; n + 3 <= mine.length; n++) if (theirs.includes(` ${mine.slice(n, n + 3).join(' ')} `)) return { offset: m.n }
+      for (const sentence of String(m.text).split(/[.!?\n]+/)) {
+        const theirs = wordsOf(sentence)
+        const need = Math.min(6, theirs.length) // 6 words in a row, or the whole sentence when it is shorter
+        for (let n = 0; need >= 3 && n + need <= theirs.length; n++) if (mine.includes(` ${theirs.slice(n, n + need).join(' ')} `)) return { offset: m.n }
+      }
     }
   } catch { /* no quote found */ }
   return null
+}
+
+/** The time (ms) of the first approvals refusal line of epic `folder` for the repo (guard-records.mjs R), or null. */
+function firstRefusal(R, repo, folder) {
+  const file = join(R.stateDir(), R.FILES.refusals)
+  if (!existsSync(file) || statSync(file).size > REFUSALS_MAX) return null
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const one = attempt(() => JSON.parse(line))
+    if (one?.key === 'approvals' && one.repo === repo && String(one.line).includes(`epic ${folder} `)) return Date.parse(one.time)
+  }
+  return null
+}
+
+/** { offset } when the reason quotes an owner message newer than the first refusal of `approvals <folder>`, else null. */
+export async function ownerPass(R, cwd, pattern, reason, path) {
+  const since = attempt(() => firstRefusal(R, R.repoOf(cwd), pattern.replace(/^approvals /, '')))
+  return since === null ? null : ownerQuote(reason, path, since)
 }
 
 /** The range line when one value is a text out of range (kit 1.9.0), else null. */

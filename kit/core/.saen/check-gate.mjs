@@ -280,8 +280,9 @@ export function guardBatch(gits, classify, system = SYSTEM) {
   }
   if (refused.length === 0) return null
   const folders = [...new Set(refused.map((one) => one.folder))].join(', ')
+  const bad = lease?.rangeLine(...refused.map((one) => (one.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : one.override)))
   return {
-    lines: refused.flatMap((one) => one.lines),
+    lines: [...refused.flatMap((one) => one.lines), ...(bad ? [bad] : [])],
     last: `epic ${folders} waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`,
     pattern: `checks batch ${folders}${refused.some((one) => one.first) ? ' (unchecked)' : ''}`, // require-lease.mjs allLogged: checked: false
     overrides: refused.map((one) => one.override),

@@ -21,8 +21,10 @@
 // workflow script that names `sl-builder` counts as a builder start.
 // THE PAIR RULES (kit 1.8.3), in pair mode, come first: outside the worker session a start passes only on the list in
 // pair-guard.mjs beside this file. The mode and the role are those of the repo whose .saen/ holds this file.
-// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 1000 characters; kit 1.9.0: read before the check) passes and is logged by
-// require-lease.mjs with the pattern `approvals <folder>` or `pair agent`; one that cannot be logged is a refusal.
+// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 1000 characters) passes a `pair agent` refusal, and an
+// `approvals <folder>` one only when it quotes the owner's own words (kit 1.9.0: owner-only, override-first.mjs); it is
+// logged by require-lease.mjs, and one that cannot be logged is a refusal. A failed check, a fixed line and a check
+// given up take no override.
 // 1.8.8, with guard-records.mjs beside this file: a start named by its session writes a timing line for the check and
 // a line for each refusal; a refusal for time names the slowest part; a start that passes after half the limit prints
 // its time. A start never uses a stored verdict.
@@ -41,6 +43,7 @@ const MAX_INPUT = 1024 * 1024
 const INPUT_MS = 5000
 const TOOLS = new Set(['Agent', 'Task', 'Workflow', 'EnterWorktree'])
 const MAX_DEPTH = 6
+const OWNER_ONLY = 'Only the owner can pass this.'
 const REASONS = {
   payload: `${NAME}: the hook input is not one this guard can check, so the start is refused.`,
   internal: `${NAME}: the check failed, so the start is refused.`,
@@ -124,6 +127,23 @@ function withLimit(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
+/** The refusal lines of a verdict's refusals, or null to pass. An approvals refusal is owner-only (kit 1.9.0): it
+ * passes only when SAEN_GUARD_OVERRIDE quotes the owner (override-first.mjs ownerBar), and ends with the owner-away words. */
+async function judge(system, v, request) {
+  const env = system.env().SAEN_GUARD_OVERRIDE
+  const guard = await helper().catch(() => null)
+  const F = await guard?.kitModule('./override-first.mjs')
+  const input = { cwd: request.cwd, session_id: request.sessionId, transcript_path: request.transcriptPath }
+  const bar = await F?.ownerBar(guard, v, input, env)
+  if (bar?.pass) return null
+  if (bar) return [...bar.before, bar.text]
+  const lines = await system.settle(v, env)
+  const refused = F && lines ? v.refusals.find((r) => r.lines === lines) : null
+  if (!refused || !F.ownerOnlyPattern(refused.pattern)) return lines
+  const lease = await guard.kitModule('./require-lease.mjs')
+  return lease ? [...lines.slice(0, -1), lease.ownerAway(lines.at(-1))] : lines
+}
+
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, given = SYSTEM) {
   const system = { ...SYSTEM, ...given }
@@ -131,7 +151,7 @@ export async function main(args, given = SYSTEM) {
   let [R, request] = [null, null]
   const named = () => R && typeof request?.sessionId === 'string' && request.sessionId !== ''
   const refuse = (lines, key) => {
-    if (named()) R.refusal({ repo: R.repoOf(request.cwd), guard: NAME, key, ms: Date.now() - started, line: lines.at(-1) })
+    if (named()) R.refusal({ repo: R.repoOf(request.cwd), guard: NAME, key, ms: Date.now() - started, line: lines.at(-1), ownerOnly: lines.at(-1).includes(OWNER_ONLY) })
     system.err(`${lines.join('\n')}\n`)
     return 2
   }
@@ -143,10 +163,8 @@ export async function main(args, given = SYSTEM) {
     if (request === null) return 0
     R = await Promise.resolve(system.records?.()).catch(() => null)
     const progress = { started: Date.now(), parts: {}, part: 'start', at: Date.now(), seen: false }
-    const lease = await (await helper().catch(() => null))?.kitModule('./require-lease.mjs') // kit 1.9.0: override first, before the check
-    if (await lease?.overrideFirst('approvals agent start', [system.env().SAEN_GUARD_OVERRIDE], { ownerOnly: true })) return 0
     const verdict = await withLimit(
-      Promise.resolve(system.decide({ kind: 'agent', ...request }, progress)).then(async (v) => ({ v, lines: v.refusals ? await system.settle(v, system.env().SAEN_GUARD_OVERRIDE) : null })),
+      Promise.resolve(system.decide({ kind: 'agent', ...request }, progress)).then(async (v) => ({ v, lines: v.refusals ? await judge(system, v, request) : null })),
       system.limitMs,
     )
     const t = R?.took(progress)
