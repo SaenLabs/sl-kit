@@ -112,7 +112,8 @@
         ".saen/chain-links.mjs",
         ".saen/full-check-results.mjs",
         ".saen/pr-base.mjs",
-        ".saen/stricter-tests.mjs"
+        ".saen/stricter-tests.mjs",
+        ".saen/owed.mjs"
       ]
     },
     "checkpoint": {
@@ -140,6 +141,7 @@
       "files": [
         ".saen/command-guard.mjs",
         ".saen/agent-lock.mjs",
+        ".saen/guard-records.mjs",
         ".saen/session-guard.mjs",
         ".saen/agent-runs.mjs",
         ".saen/agent-start-guard.mjs",
