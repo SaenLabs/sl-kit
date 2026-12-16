@@ -98,13 +98,17 @@ describe('112.36: the batch check', () => {
     const l = lab({ unitAll: `echo units ran && ${during}` })
     const head = l.sh('git rev-parse HEAD')
     const r = l.run('batch-check.mjs', ['--epic', EPIC])
-    return { r, head, line: readBatches({}, l.system).at(-1) }
+    return { l, r, head, line: readBatches({}, l.system).at(-1) }
   }
 
-  it('stays green over a notes commit, on the commit it started on', () => {
-    const { r, head, line } = batch(commit(`${NOTES}/HANDOFF.md`))
+  it('stays green over a notes commit, on the commit it started on, which a later check takes as its base', () => {
+    const { l, r, head, line } = batch(commit(`${NOTES}/HANDOFF.md`))
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(line).toMatchObject({ clean: true, commit: head })
+    const later = l.run('batch-check.mjs', ['--epic', EPIC])
+    expect(later.status, later.stdout + later.stderr).toBe(0)
+    expect(later.stdout).toContain(`base ${head.slice(0, 12)} (`)
+    expect(readBatches({}, l.system).at(-1)).toMatchObject({ base: head })
   })
 
   it('is voided by a code commit, with the same words', () => {
