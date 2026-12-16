@@ -258,15 +258,15 @@ What is new:
 
 - Check records: `node .saen/broker.mjs run --record <kind> ... -- <command>` writes one line to the repo's record store
   (`<state folder>/check-records/<repo id>.jsonl`, 16 MiB, one file kept) after the command ends: `own-tests` and
-  `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic` (1.9.0 adds `rule-units` and `merge-readers`, also with
-  `--epic`). A line holds the
-  commit,
+  `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic`. A line holds the commit,
   whether the work tree was clean, the exit code and each named file with its hash, never the arguments. `node
   .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints them (`docs/reference.md`, "Check records and
   the gates"). The store is a chain: each line carries `prev`, the sha256 of the line before it, and appends take a
   lock file. A line added or changed by hand breaks the chain, and every check that reads the store then prints its
   "cannot be read" line instead of passing. `full-check.mjs` adds a sixth kind, `full-run`, after each run; it is
   never written through `--record`.
+- Check records, kit 1.9.0: the kinds `rule-units` and `merge-readers` (both with `--epic`) and the `not-checked`
+  result join the list above.
 - READY: with `checks.ready` on, `node .saen/story-ready.mjs --story <file> --base <ref>` also refuses a story with no
   passing, clean `own-tests` record that covers its tip and holds each new or changed test file (`checks.testFiles` adds
   patterns), a story whose header names a live service (`**Live service**: <name>`, new in the story template) with no
