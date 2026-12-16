@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+// rule-units.mjs: two checks of a story's diff. `units` runs the repo's own rule tests when the story adds something
+// those tests read; `no-save` refuses a check that needs a package that npm was told not to save.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and the kit's scripts beside it. It starts only git, from a list of arguments and never
+// through a shell, and, for `units`, broker.mjs with the repo's own commands.ruleUnits. Importing it runs nothing.
+//
+//   node .saen/rule-units.mjs units   --epic <epic folder name> --story <id>
+//   node .saen/rule-units.mjs no-save --epic <epic folder name> --story <id>
+//
+// THE DIFF. The story branch is the one local branch that fits approvals.storyBranch (`story/{story}-*` when not set)
+// for the story id. It is compared with its merge base with the epic's integration branch (`feature/epic-<folder>`,
+// local or origin's), else with the default branch. A branch that is not found, found twice, or has no merge base:
+// exit 1 with the reason, never 0. At most the first 2000 changed paths are read; a longer diff names the rest as not
+// read and exits 1.
+//
+// UNITS. The story adds something the repo's rule tests read when its diff adds:
+//   - a check file: a new file under a folder named e2e, checks or tests, or a new file whose path the text of
+//     commands.checksForChange names;
+//   - an env name: a new `process.env.X` or `import.meta.env.X`, or a new `X=` line in a `.env.example`;
+//   - a port: a new number after `port` or `PORT` in a config file (a name with `config`, a .json .yml .yaml .toml
+//     or .ini file, a compose file or `.env.example`);
+//   - an import into scripts/: a new import or require line in a file under scripts/, or one anywhere that names scripts/.
+// When it finds one it runs commands.ruleUnits through broker.mjs (`run --record rule-units --story <id>`) and exits
+// with its code. With commands.ruleUnits not set it says so and exits 0. With nothing found it says so and exits 0.
+//
+// NO-SAVE. A check file the story adds or changes (a path under e2e, checks or tests, or named by
+// commands.checksForChange) may import or require only Node built-ins, relative paths and packages in the repo's
+// package.json `dependencies` or `devDependencies` (not peerDependencies: npm ci does not install them). A script
+// the story adds or changes (a path under scripts/) may not run `npm i`, `npm install` or `pnpm add` with
+// `--no-save`. Exit 1 names the file and line. A package named through a variable, as `import(name)`, is not found.
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { builtinModules, createRequire } from 'node:module'
+import { basename, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { gitEnv, matchesPath, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
+
+const NAME = 'rule-units'
+const USAGE = 'usage: node .saen/rule-units.mjs units|no-save --epic <epic folder name> --story <id>'
+const MAX_PATHS = 2000
+const MAX_BYTES = 256 * 1024 * 1024
+const GIT_TIMEOUT_MS = 120_000
+const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const CHECK_DIR = /(?:^|\/)(?:e2e|checks|tests)\//
+const CONFIG_FILE = /(?:^|\/)(?:[^/]*config[^/]*|[^/]*\.(?:json|ya?ml|toml|ini)|\.env\.example|docker-compose[^/]*|compose[^/]*\.ya?ml)$/i
+const ENV_USE = /process\.env\.([A-Za-z_][A-Za-z0-9_]*)|import\.meta\.env\.([A-Za-z_][A-Za-z0-9_]*)/
+const ENV_KEY = /^([A-Za-z_][A-Za-z0-9_]*)=/
+const PORT = /\bport\b["']?\s*[:=]\s*["']?\d{2,5}/i
+const IMPORT_LINE = /^\s*(?:import\b[^'"`]*['"`]([^'"`]+)['"`]|(?:export\b[^'"`]*from\s*)['"`]([^'"`]+)['"`])|\brequire\(\s*['"`]([^'"`]+)['"`]\s*\)|\bimport\(\s*['"`]([^'"`]+)['"`]\s*\)/
+const NO_SAVE = /\b(?:npm\s+(?:i|install)|pnpm\s+add)\b.*--no-save\b|--no-save\b.*\b(?:npm\s+(?:i|install)|pnpm\s+add)\b/
+const BUILTINS = new Set(builtinModules)
+
+/** What the real run uses; the tests pass their own. */
+export const SYSTEM = Object.freeze({
+  cwd: () => process.cwd(),
+  git(top, args) {
+    const r = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], {
+      cwd: top,
+      env: gitEnv({ LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: MAX_BYTES,
+      timeout: GIT_TIMEOUT_MS,
+    })
+    return { status: r.error ? null : r.status, stdout: r.stdout ? r.stdout.toString('utf8') : '', stderr: r.stderr ? r.stderr.toString('utf8') : '' }
+  },
+  broker: fileURLToPath(new URL('./broker.mjs', import.meta.url)),
+  /** Runs node with `args` in `cwd`, output shown; returns the exit code (1 when it was not run or was signalled). */
+  run(args, cwd) {
+    const r = spawnSync(process.execPath, args, { cwd, stdio: 'inherit' })
+    return r.error || r.status === null ? 1 : r.status
+  },
+  readFile: (path) => readFileSync(path, 'utf8'),
+  out: (text) => process.stdout.write(text),
+  err: (text) => process.stderr.write(text),
+})
+
+class Stop extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+const stop = (message) => new Stop(1, message)
+/** A path or text of the repo, made safe to print: no control character. */
+const safe = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?')
+
+/** The text of the git command, or a Stop. */
+function gitText(system, top, args, what) {
+  const r = system.git(top, args)
+  if (r.status !== 0) throw stop(`${what} failed: git could not answer`)
+  return String(r.stdout)
+}
+const commitOf = (system, top, ref) => {
+  const r = system.git(top, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
+  const id = String(r.stdout).trim()
+  return r.status === 0 && COMMIT.test(id) ? id : null
+}
+
+/** The story branch's commit and the commit its changes start from. Throws Stop. */
+function whereIs(system, top, settings, asked) {
+  const pattern = settings.approvals.storyBranch.split('{story}').join(asked.story)
+  const listed = gitText(system, top, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], 'listing the branches')
+  const branches = listed.split('\n').filter((name) => name !== '' && matchesPath(pattern, name))
+  if (branches.length === 0) throw stop(`no local branch fits ${safe(pattern)}, so the story ${asked.story} has no diff to read`)
+  if (branches.length > 1) throw stop(`more than one local branch fits ${safe(pattern)}: ${branches.map(safe).join(', ')}`)
+  const head = commitOf(system, top, `refs/heads/${branches[0]}`)
+  if (head === null) throw stop(`the branch ${safe(branches[0])} is not a commit`)
+  const names = [`refs/heads/feature/epic-${asked.epic}`, `refs/remotes/origin/feature/epic-${asked.epic}`,
+    'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+  for (const name of names) {
+    const base = commitOf(system, top, name)
+    if (base === null) continue
+    const merged = system.git(top, ['merge-base', base, head])
+    const id = String(merged.stdout).trim()
+    if (merged.status === 0 && COMMIT.test(id)) return { head, base: id, branch: branches[0] }
+  }
+  throw stop(`the branch ${safe(branches[0])} has no merge base with the epic's integration branch or the default branch`)
+}
+
+/** { files: [{ status, path }], added: Map path -> [{ line, text }] } of the diff; throws Stop. */
+function readDiff(system, top, where) {
+  const list = gitText(system, top, ['diff', '--name-status', '-z', '--no-renames', where.base, where.head, '--'], 'reading the changed paths')
+  const words = list.split('\0').filter((word) => word !== '')
+  const files = []
+  for (let i = 0; i + 1 < words.length; i += 2) files.push({ status: words[i], path: words[i + 1] })
+  if (files.length > MAX_PATHS) {
+    throw stop(`the diff changes ${files.length} paths; only the first ${MAX_PATHS} are read, so ${files.length - MAX_PATHS} were not read`)
+  }
+  const text = gitText(system, top, ['diff', '--no-color', '--no-renames', '--no-ext-diff', '-U0', '--src-prefix=a/', '--dst-prefix=b/', where.base, where.head, '--'], 'reading the diff')
+  const added = new Map()
+  let path = null
+  let line = 0
+  for (const row of text.split('\n')) {
+    if (row.startsWith('+++ ')) {
+      path = row === '+++ /dev/null' ? null : row.slice(6)
+      if (path !== null && path.startsWith('"')) path = null // a path git quotes (control or non-ASCII characters) is read through the name list only
+    } else if (row.startsWith('@@')) {
+      const m = /\+(\d+)/.exec(row)
+      line = m ? Number(m[1]) : 0
+    } else if (path !== null && row.startsWith('+') && !row.startsWith('+++')) {
+      if (!added.has(path)) added.set(path, [])
+      added.get(path).push({ line, text: row.slice(1) })
+      line++
+    }
+  }
+  return { files, added }
+}
+
+/** The facts of the run: settings, the diff; throws Stop. */
+function prepare(system, asked) {
+  const { ok, error, top } = openRepo(system.cwd())
+  if (ok !== true || typeof top !== 'string') throw stop(error || 'the repo cannot be read')
+  const read = readWorkTreeSettings(top)
+  if (!read.ok) throw stop(`the settings are in error: ${read.errors.map(safe).join('; ')}`)
+  const where = whereIs(system, top, read.settings, asked)
+  return { top, settings: read.settings, where, diff: readDiff(system, top, where) }
+}
+
+/** True when the path is a check file: under e2e, checks or tests, or named by the text of commands.checksForChange. */
+function isCheckFile(path, settings) {
+  if (CHECK_DIR.test(path)) return true
+  const named = settings.commands.checksForChange
+  return typeof named === 'string' && named.split(/[\s'"=:;|&()<>]+/).includes(path)
+}
+
+/** What the diff adds that the rule tests read: a list of "a check file x"-style texts. */
+export function addedThings({ files, added }, settings) {
+  const found = []
+  for (const { status, path } of files) {
+    if (status === 'A' && isCheckFile(path, settings)) found.push(`a check file ${safe(path)}`)
+  }
+  for (const [path, lines] of added) {
+    const env = new Set()
+    for (const { text } of lines) {
+      const use = ENV_USE.exec(text)
+      if (use) env.add(use[1] ?? use[2])
+      if (basename(path) === '.env.example') {
+        const key = ENV_KEY.exec(text)
+        if (key) env.add(key[1])
+      }
+    }
+    for (const name of env) found.push(`an env name ${safe(name)} in ${safe(path)}`)
+    if (CONFIG_FILE.test(path) && lines.some(({ text }) => PORT.test(text))) found.push(`a port in ${safe(path)}`)
+    const imports = lines.filter(({ text }) => {
+      const m = IMPORT_LINE.exec(text)
+      const spec = m ? m.slice(1).find((x) => x !== undefined) : undefined
+      return spec !== undefined && (path.startsWith('scripts/') || /(?:^|\/)scripts\//.test(spec))
+    })
+    if (imports.length > 0) found.push(`an import into scripts/ in ${safe(path)}`)
+  }
+  return found
+}
+
+/** `units`: returns the exit code. */
+function units(system, asked) {
+  const { top, settings, diff } = prepare(system, asked)
+  const found = addedThings(diff, settings)
+  if (found.length === 0) {
+    system.out(`${NAME}: nothing added that the rule tests read\n`)
+    return 0
+  }
+  const command = settings.commands.ruleUnits
+  if (command === null) {
+    system.out(`${NAME}: ${found.join(', ')}; set commands.ruleUnits to run the repo's rule tests\n`)
+    return 0
+  }
+  system.out(`${NAME}: ${found.join(', ')}; running commands.ruleUnits\n`)
+  return system.run([system.broker, 'run', '--record', 'rule-units', '--story', asked.story, '--', '/bin/bash', '-c', command], top)
+}
+
+/** The command line as { name, epic, story }, or null. */
+export function parseArgs(args) {
+  const [name, ...rest] = args
+  if (name !== 'units' && name !== 'no-save') return null
+  if (rest.length !== 4) return null
+  const asked = { name, epic: undefined, story: undefined }
+  for (let i = 0; i < 4; i += 2) {
+    if (rest[i] === '--epic' && asked.epic === undefined && FOLDER.test(rest[i + 1])) asked.epic = rest[i + 1]
+    else if (rest[i] === '--story' && asked.story === undefined && STORY.test(rest[i + 1])) asked.story = rest[i + 1]
+    else return null
+  }
+  return asked.epic !== undefined && asked.story !== undefined ? asked : null
+}
+
+/** Runs the command line `args`; returns the exit code. It never throws. */
+export function main(args, system = SYSTEM) {
+  const asked = parseArgs(args)
+  if (asked === null) {
+    system.err(`${NAME}: ${USAGE}\n`)
+    return 2
+  }
+  try {
+    return asked.name === 'units' ? units(system, asked) : noSave(system, asked)
+  } catch (error) {
+    if (error instanceof Stop) {
+      system.err(`${NAME}: ${error.message}\n`)
+      return error.code
+    }
+    system.err(`${NAME}: ${safe(error?.message ?? error)}\n`)
+    return 1
+  }
+}
+
+/** `no-save`: placeholder until the no-save check is added. */
+function noSave() {
+  throw stop('no-save is not built yet')
+}
+
+function startedFrom() {
+  try {
+    const arg = process.argv[1]
+    return arg !== undefined && realpathSync(arg) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+void [existsSync, createRequire, join, BUILTINS, NO_SAVE]
+
+if (startedFrom()) process.exitCode = main(process.argv.slice(2))

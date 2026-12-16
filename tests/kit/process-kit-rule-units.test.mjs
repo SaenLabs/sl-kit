@@ -5,14 +5,16 @@
  * Each case makes a git repo in a temporary folder and runs the script with node, as a repo runs it.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const REPO = join(__dirname, '..', '..')
 const KIT_SAEN = join(REPO, 'kit', 'core', '.saen')
 const OPT_IN = join(KIT_SAEN, 'opt-in.mjs')
+const RULE_UNITS = join(KIT_SAEN, 'rule-units.mjs')
 const SETTINGS = join('.saen', 'process.json')
 
 const scratch = []
@@ -148,3 +150,140 @@ describe('story 112.20 DW-8: riskyPaths', () => {
   })
 })
 
+
+// ── the checks (T2: units; T3: no-save) ─────────────────────────────────────────
+
+const mod = await import(pathToFileURL(RULE_UNITS).href)
+
+/** A repo on main with `base` files and the settings, and the branch story/1.1-x with `change` files on top. */
+function storyRepo({ settings = {}, base = { 'README.md': 'x\n' }, change = {}, branch = 'story/1.1-x' } = {}) {
+  const dir = repo(settings)
+  for (const [path, text] of Object.entries(base)) put(dir, path, text)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-q', '-m', 'base')
+  if (branch !== null) {
+    git(dir, 'checkout', '-q', '-b', branch)
+    for (const [path, text] of Object.entries(change)) put(dir, path, text)
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'story')
+  }
+  return dir
+}
+
+/** Runs main() in `dir` with a fake broker run; returns { code, out, err, ran }. */
+function check(dir, name, extra = {}) {
+  const out = []
+  const err = []
+  const ran = []
+  const system = {
+    ...mod.SYSTEM,
+    cwd: () => dir,
+    broker: '/kit/broker.mjs',
+    run: (args, cwd) => (ran.push({ args, cwd }), extra.exit ?? 0),
+    out: (t) => out.push(t),
+    err: (t) => err.push(t),
+  }
+  const code = mod.main([name, '--epic', 'e-1', '--story', extra.story ?? '1.1'], system)
+  return { code, out: out.join(''), err: err.join(''), ran }
+}
+
+describe('story 112.20 DW-2: rule-units finds what a story adds', () => {
+  const RULES = { commands: { ruleUnits: 'npm run test:rules' } }
+  const found = (change, settings = RULES, base) => {
+    const r = check(storyRepo({ settings, change, base }), 'units')
+    return r.ran.length > 0 || /set commands\.ruleUnits/.test(r.out)
+  }
+
+  it('a new check file under e2e, checks or tests', () => {
+    for (const path of ['e2e/a.spec.ts', 'src/checks/b.mjs', 'pkg/tests/c.test.js']) expect(found({ [path]: 'x\n' }), path).toBe(true)
+  })
+  it('a new file that commands.checksForChange names', () => {
+    const settings = { commands: { ruleUnits: 'x', checksForChange: 'node scripts/changed.mjs lib/gate.mjs' } }
+    expect(found({ 'lib/gate.mjs': 'x\n' }, settings)).toBe(true)
+    expect(found({ 'lib/other.mjs': 'x\n' }, settings)).toBe(false)
+  })
+  it('a changed (not new) check file is not an added one', () => {
+    expect(found({ 'tests/a.js': 'two\n' }, RULES, { 'README.md': 'x\n', 'tests/a.js': 'one\n' })).toBe(false)
+  })
+  it('a new env name: process.env.X, import.meta.env.X, a key in .env.example', () => {
+    expect(found({ 'src/a.js': 'const a = process.env.API_URL\n' })).toBe(true)
+    expect(found({ 'src/b.js': 'const a = import.meta.env.VITE_X\n' })).toBe(true)
+    expect(found({ '.env.example': 'DB_URL=x\n' })).toBe(true)
+    expect(found({ 'src/c.js': 'const a = env.API_URL\n' })).toBe(false)
+  })
+  it('a new port in a config file, not in code', () => {
+    expect(found({ 'app.config.js': 'export default { port: 4100 }\n' })).toBe(true)
+    expect(found({ 'compose.yml': 'ports:\n  port: 5433\n' })).toBe(true)
+    expect(found({ 'src/a.js': 'const port = 4100\n' })).toBe(false)
+  })
+  it('an import into scripts/', () => {
+    expect(found({ 'scripts/a.mjs': "import { x } from './b.mjs'\n" })).toBe(true)
+    expect(found({ 'scripts/c.cjs': "const x = require('node:fs')\n" })).toBe(true)
+    expect(found({ 'src/d.js': "import run from '../scripts/run.mjs'\n" })).toBe(true)
+    expect(found({ 'src/e.js': "import run from './run.mjs'\n" })).toBe(false)
+  })
+})
+
+describe('story 112.20 DW-3 and DW-4: the run, and the repo that has not set it', () => {
+  const change = { 'e2e/a.spec.ts': 'x\n' }
+
+  it('runs commands.ruleUnits through the broker as --record rule-units --story and exits with its code', () => {
+    const dir = storyRepo({ settings: { commands: { ruleUnits: 'npm run test:rules' } }, change })
+    for (const exit of [0, 3]) {
+      const r = check(dir, 'units', { exit })
+      expect(r.code).toBe(exit)
+      expect(r.ran).toHaveLength(1)
+      expect(r.ran[0].args).toEqual(['/kit/broker.mjs', 'run', '--record', 'rule-units', '--story', '1.1', '--', '/bin/bash', '-c', 'npm run test:rules'])
+    }
+  })
+
+  it('prints that nothing was added and exits 0, running nothing', () => {
+    const r = check(storyRepo({ settings: { commands: { ruleUnits: 'x' } }, change: { 'src/a.js': 'let a\n' } }), 'units')
+    expect(r).toMatchObject({ code: 0, out: 'rule-units: nothing added that the rule tests read\n', ran: [] })
+  })
+
+  it('names what was added and asks for commands.ruleUnits when it is not set, exit 0', () => {
+    const r = check(storyRepo({ change }), 'units')
+    expect(r.code).toBe(0)
+    expect(r.ran).toEqual([])
+    expect(r.out).toBe("rule-units: a check file e2e/a.spec.ts; set commands.ruleUnits to run the repo's rule tests\n")
+  })
+})
+
+describe('story 112.20 DW-6: the diff is read from git, and a missing branch is exit 1', () => {
+  it('a story branch that cannot be found exits 1 with the reason', () => {
+    const r = check(storyRepo({ branch: null, settings: { commands: { ruleUnits: 'x' } } }), 'units')
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('no local branch fits story/1.1-*')
+    expect(r.ran).toEqual([])
+  })
+  it('two branches that fit exit 1', () => {
+    const dir = storyRepo({ change: { 'e2e/a.js': 'x\n' } })
+    git(dir, 'branch', 'story/1.1-y')
+    const r = check(dir, 'units')
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('more than one local branch')
+  })
+  it('settings in error exit 1', () => {
+    const r = check(storyRepo({ settings: { commands: { ruleUnits: 7 } }, change: {} }), 'units')
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('commands.ruleUnits')
+  })
+  it('a diff of more than 2000 paths exits 1 naming the rest as not read', () => {
+    const change = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`f/${i}.txt`, 'x\n']))
+    const r = check(storyRepo({ change }), 'units')
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('1 were not read')
+  })
+  it('the command line: a bad one exits 2, and the real script runs as a file', () => {
+    expect(check(storyRepo({ change: {} }), 'bogus').code).toBe(2)
+    const dir = storyRepo({ branch: null })
+    const r = spawnSync(process.execPath, [RULE_UNITS, 'units', '--epic', 'e-1', '--story', '1.1'], { cwd: dir, encoding: 'utf8', env: ENV })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('no local branch fits')
+  })
+  it('it starts git without a shell (the script never imports a shell runner)', () => {
+    const text = readFileSync(RULE_UNITS, 'utf8')
+    expect(text).not.toMatch(/\bexec(?:Sync)?\(|shell:\s*true/)
+  })
+})
