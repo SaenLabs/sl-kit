@@ -12,6 +12,9 @@
 // `notes`), then a logged override (1.8.6); a refusal for time is `slow` (the guard's line) with the slowest part; a
 // pass after half the limit puts its time in `notes`. A hook call that names its session writes one timing line.
 // It gives null to pass, or { key, text, before } to refuse (text undefined: the guard's fixed line for key).
+// Override first (kit 1.9.0, override-first.mjs beside this file): before the worker starts, a good override passes
+// what the 1.8.7 slow path would pass (logged `checked: false`); a refusal for a request that holds a hard rule says
+// that no override passes it; the approvals refusals are owner-only (the owner's quote, then the owner-away words).
 // keepRefusal(helper, input, { guard, key, ms, line }) writes the refusal line of such a hook call; it never throws.
 import process from 'node:process'
 
@@ -22,6 +25,9 @@ const recordsOf = (helper) => helper.kitModule('./guard-records.mjs').catch(() =
 
 /** The approvals verdict of `request` for command-guard.mjs (see the top of this file). */
 export async function timedVerdict(helper, request, { gate, input, notes, slow }) {
+  const F = await helper.kitModule('./override-first.mjs').catch(() => null)
+  if (await F?.first(helper, request, gate)) return null // override first
+  const refused = async (result) => (F ? F.hardened(helper, request, gate, result) : result)
   const pending = helper.runWorker(request, true)
   const verdict = await helper.withLimit(pending)
   const R = await recordsOf(helper)
@@ -47,21 +53,28 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
   }
   if (verdict.slow || verdict.failed || verdict.key) {
     timed(verdict.slow ? 'slow' : 'failed')
-    if (verdict.slow && R) return { key: 'slow', text: R.slowLine(slow, t) }
-    return { key: verdict.slow ? 'slow' : (verdict.key ?? 'internal') }
+    if (verdict.slow && R) return refused({ key: 'slow', text: R.slowLine(slow, t) })
+    return refused({ key: verdict.slow ? 'slow' : (verdict.key ?? 'internal') })
   }
-  const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
+  const bar = verdict.line || !verdict.refusals ? null : await F?.ownerBar(helper, verdict, input)
+  if (bar?.pass) return timed('override'), null
+  const lines = bar ? [bar.text] : verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
   timed(lines ? 'refused' : 'pass')
   if (!lines) return null
-  return { key: 'approvals', text: lines.at(-1).replace(/^command-guard: /, ''), before: lines.slice(0, -1).join('\n') || undefined }
+  const last = lines.at(-1).replace(/^command-guard: /, '')
+  return refused({ key: 'approvals', text: bar ? last : await owner(helper, last), before: lines.slice(0, -1).join('\n') || undefined })
 }
+
+/** The refusal line of an approvals refusal with the owner-away words (override-first.mjs: only the owner can pass it). */
+const owner = async (helper, text) => (await helper.kitModule('./require-lease.mjs'))?.ownerAway(text) ?? text
 
 /** The refusal line of a hook call that names its session (guard-records.mjs refusal); a failure is left out. */
 export async function keepRefusal(helper, input, { guard, key, ms, line }) {
   if (!recorded(input)) return
   try {
     const R = await recordsOf(helper)
-    R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line })
+    const ownerOnly = (await helper.kitModule('./require-lease.mjs'))?.ownerAwayIn(line) ?? false // C1: ownerOnly
+    R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly })
   } catch {
     // a record never changes a decision
   }
