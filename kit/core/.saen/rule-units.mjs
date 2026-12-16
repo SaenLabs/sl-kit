@@ -26,14 +26,16 @@
 // with its code. With commands.ruleUnits not set it says so and exits 0. With nothing found it says so and exits 0.
 //
 // NO-SAVE. A check file the story adds or changes (a path under e2e, checks or tests, or named by
-// commands.checksForChange) may import or require only Node built-ins, relative paths and packages in the repo's
-// package.json `dependencies` or `devDependencies` (not peerDependencies: npm ci does not install them). A script
-// the story adds or changes (a path under scripts/) may not run `npm i`, `npm install` or `pnpm add` with
-// `--no-save`. Exit 1 names the file and line. A package named through a variable, as `import(name)`, is not found.
+// commands.checksForChange) may import or require only Node built-ins, relative paths, packages in the `dependencies`
+// or `devDependencies` of the nearest package.json above the file or of the root one (not peerDependencies: npm ci
+// does not install them), the names of the repo's workspace packages, and aliases (the keys of compilerOptions.paths
+// in tsconfig.json or jsconfig.json, and of `imports` in the nearest package.json). A script the story adds or changes
+// (a path under scripts/) may not run `npm i`, `npm install` or `pnpm add` with `--no-save`. Files are read at the
+// story's commit. Exit 1 names the file and line. A package named through a variable, as `import(name)`, is not found.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { builtinModules, createRequire } from 'node:module'
-import { basename, join } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { builtinModules } from 'node:module'
+import { basename, posix } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, matchesPath, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
@@ -246,9 +248,148 @@ export function main(args, system = SYSTEM) {
   }
 }
 
-/** `no-save`: placeholder until the no-save check is added. */
-function noSave() {
-  throw stop('no-save is not built yet')
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)\u0001(\d+)\u0001/g
+
+/** The module names a source text imports or requires, as [{ name, line }]. Comments and the insides of strings are
+ * set aside first, so an import written in a comment or a fixture string is not one. */
+function importsOf(text) {
+  const literals = []
+  const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?<=(?:^|[(,=:[!&|?{};])[ \t]*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+\/|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/gm
+  const code = text.replace(token, (found) => {
+    const lines = '\n'.repeat(found.split('\n').length - 1)
+    if (found[0] === '/') return ` ${lines}`
+    literals.push(found.slice(1, -1))
+    return `\u0001${literals.length - 1}\u0001${lines}`
+  })
+  return [...code.matchAll(SPECIFIER)].map((m) => ({ name: literals[Number(m[1])], line: code.slice(0, m.index).split('\n').length }))
+}
+
+/** A .json text as a value, comments and trailing commas allowed (tsconfig.json has both), or null. */
+function parseLoose(text) {
+  const bare = text.replace(/("(?:\\.|[^"\\\n])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, kept) => kept ?? ' ')
+    .replace(/("(?:\\.|[^"\\\n])*")|,(?=\s*[}\]])/g, (_, kept) => kept ?? '')
+  try {
+    return JSON.parse(bare)
+  } catch {
+    return null
+  }
+}
+
+/** Reads the files of the story's commit: { has(path), text(path), json(path) }. */
+function commitFiles(system, top, head) {
+  const all = new Set(gitText(system, top, ['ls-tree', '-r', '-z', '--name-only', head], 'listing the files').split('\0').filter(Boolean))
+  const text = (path) => gitText(system, top, ['cat-file', 'blob', `${head}:${path}`], `reading ${safe(path)}`)
+  const json = (path) => {
+    if (!all.has(path)) return null
+    const value = parseLoose(text(path))
+    if (value === null || typeof value !== 'object') throw stop(`${safe(path)} is not JSON`)
+    return value
+  }
+  return { all, has: (path) => all.has(path), text, json }
+}
+
+/** The names of the repo's workspace packages. */
+function workspaceNames(files) {
+  const root = files.json('package.json')?.workspaces
+  const globs = [...(Array.isArray(root) ? root : (root?.packages ?? []))]
+  if (files.has('pnpm-workspace.yaml')) {
+    let inList = false
+    for (const row of files.text('pnpm-workspace.yaml').split('\n')) {
+      if (/^\S/.test(row)) inList = row.startsWith('packages:')
+      const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(row)
+      if (inList && item) globs.push(item[1])
+    }
+  }
+  const clean = (glob) => String(glob).replace(/^\.\//, '').replace(/\/$/, '')
+  const out = globs.filter((g) => !String(g).startsWith('!')).map(clean)
+  const not = globs.filter((g) => String(g).startsWith('!')).map((g) => clean(String(g).slice(1)))
+  const names = new Set()
+  for (const path of files.all) {
+    if (!path.endsWith('/package.json') || path.includes('node_modules/')) continue
+    const folder = posix.dirname(path)
+    if (!out.some((g) => matchesPath(g, folder)) || not.some((g) => matchesPath(g, folder))) continue
+    const name = files.json(path).name
+    if (typeof name === 'string') names.add(name)
+  }
+  return names
+}
+
+/** The nearest path `<folder above the file>/<name>` that the commit has, or null. */
+function nearest(files, path, name) {
+  for (let folder = posix.dirname(path); ; folder = posix.dirname(folder)) {
+    const found = folder === '.' ? name : `${folder}/${name}`
+    if (files.has(found)) return found
+    if (folder === '.') return null
+  }
+}
+
+/** True when the module name fits an alias key: exact, or the text around its one `*`. */
+function aliased(keys, name) {
+  return keys.some((key) => {
+    const [before, after] = key.split('*')
+    return after === undefined ? name === key : name.startsWith(before) && name.endsWith(after)
+  })
+}
+
+/** The module names of the check file at `path` that nothing saved provides: ["path:line: ..."]. */
+function unsaved(files, path, workspaces) {
+  const own = nearest(files, path, 'package.json')
+  const manifests = [own === null ? null : files.json(own), files.json('package.json')].filter(Boolean)
+  const saved = new Set(manifests.flatMap((m) => Object.keys({ ...m.dependencies, ...m.devDependencies })))
+  const keys = Object.keys((own === null ? null : files.json(own).imports) ?? {})
+  for (const config of ['tsconfig.json', 'jsconfig.json']) {
+    for (const found of new Set([nearest(files, path, config), files.has(config) ? config : null])) {
+      if (found !== null) keys.push(...Object.keys(parseLoose(files.text(found))?.compilerOptions?.paths ?? {}))
+    }
+  }
+  const bad = []
+  for (const { name, line } of importsOf(files.text(path))) {
+    if (/^[./]/.test(name) || name.includes(':') || name === '' || aliased(keys, name)) continue
+    const pkg = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')
+    if (BUILTINS.has(pkg) || saved.has(pkg) || workspaces.has(pkg)) continue
+    bad.push(`${safe(path)}:${line}: the package ${safe(pkg)} is not in the dependencies or devDependencies of package.json`)
+  }
+  return bad
+}
+
+/** The `--no-save` installs of the script at `path`: ["path:line: ..."]. A line ending in `\` goes on. */
+function notSaving(files, path) {
+  const bad = []
+  let held = ''
+  let at = 0
+  files.text(path).split('\n').forEach((row, i) => {
+    if (held === '') at = i + 1
+    if (row.endsWith('\\')) {
+      held += `${row.slice(0, -1)} `
+      return
+    }
+    const whole = held + row
+    held = ''
+    if (/^\s*(?:#|\/\/|\*|\/\*)/.test(whole)) return
+    // quotes, commas and brackets go, so the argument list ['install', '--no-save'] reads like a command line
+    if (NO_SAVE.test(whole.replace(/['"`,[\]]/g, ' '))) bad.push(`${safe(path)}:${at}: installs a package with --no-save`)
+  })
+  return bad
+}
+
+/** `no-save`: returns the exit code. */
+function noSave(system, asked) {
+  const { top, settings, where, diff } = prepare(system, asked)
+  const files = commitFiles(system, top, where.head)
+  const workspaces = workspaceNames(files)
+  const bad = []
+  for (const { status, path } of diff.files) {
+    if (status === 'D' || !files.has(path)) continue
+    if (isCheckFile(path, settings) && CODE_FILE.test(path)) bad.push(...unsaved(files, path, workspaces))
+    if (path.startsWith('scripts/')) bad.push(...notSaving(files, path))
+  }
+  if (bad.length === 0) {
+    system.out(`${NAME}: no check needs a package that is not saved\n`)
+    return 0
+  }
+  for (const text of bad) system.err(`${NAME}: ${text}\n`)
+  return 1
 }
 
 function startedFrom() {
@@ -259,6 +400,5 @@ function startedFrom() {
     return false
   }
 }
-void [existsSync, createRequire, join, BUILTINS, NO_SAVE]
 
 if (startedFrom()) process.exitCode = main(process.argv.slice(2))

@@ -287,3 +287,84 @@ describe('story 112.20 DW-6: the diff is read from git, and a missing branch is 
     expect(text).not.toMatch(/\bexec(?:Sync)?\(|shell:\s*true/)
   })
 })
+
+describe('story 112.20 DW-5: no-save', () => {
+  const PKG = { name: 'root', dependencies: { left: '1' }, devDependencies: { vitest: '1' }, peerDependencies: { peer: '1' } }
+  const noSave = (change, base = {}, settings = {}) =>
+    check(storyRepo({ settings, base: { 'package.json': JSON.stringify(PKG), ...base }, change }), 'no-save')
+  const passes = (change, base) => {
+    const r = noSave(change, base)
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+  }
+
+  it('refuses a package that is in no package.json, naming the file and line, in every import form', () => {
+    const text = [
+      "import a from 'ghost'", 'import {', '  b,', "} from '@scope/ghost2/sub'", "const c = require('ghost3')",
+      "const d = await import('ghost4')", "import 'ghost5'", "export { e } from 'ghost6'",
+    ].join('\n')
+    const r = noSave({ 'tests/a.test.ts': `${text}\n` })
+    expect(r.code).toBe(1)
+    for (const [line, name] of [[1, 'ghost'], [4, '@scope/ghost2'], [5, 'ghost3'], [6, 'ghost4'], [7, 'ghost5'], [8, 'ghost6']]) {
+      expect(r.err).toContain(`tests/a.test.ts:${line}: the package ${name} is not`)
+    }
+  })
+
+  it('a peer dependency only is refused', () => {
+    expect(noSave({ 'e2e/a.js': "import 'peer'\n" }).code).toBe(1)
+  })
+
+  it('passes dependencies, devDependencies, sub paths and the nearest package.json', () => {
+    passes({ 'pkg/tests/a.js': "import 'left/x'\nimport 'vitest'\nimport 'own'\n" },
+      { 'pkg/package.json': JSON.stringify({ dependencies: { own: '1' } }) })
+  })
+
+  it('passes Node built-ins', () => passes({ 'tests/a.js': "import 'node:fs'\nimport 'path'\nimport 'fs/promises'\n" }))
+  it('passes relative paths', () => passes({ 'tests/a.js': "import './b.js'\nimport '../c.js'\n" }))
+  it('passes workspace packages of package.json workspaces', () => {
+    passes({ 'tests/a.js': "import '@w/one'\n" }, {
+      'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+      'packages/one/package.json': JSON.stringify({ name: '@w/one' }),
+    })
+  })
+  it('passes workspace packages of pnpm-workspace.yaml', () => {
+    passes({ 'tests/a.js': "import '@w/two'\n" }, {
+      'pnpm-workspace.yaml': "packages:\n  - 'libs/*' # the libraries\n",
+      'libs/two/package.json': JSON.stringify({ name: '@w/two' }),
+    })
+  })
+  it('passes aliases of tsconfig.json paths (comments allowed)', () => {
+    passes({ 'tests/a.ts': "import '@/x'\nimport 'exact'\n" },
+      { 'tsconfig.json': '{\n  // c\n  "compilerOptions": { "paths": { "@/*": ["src/*"], "exact": ["src/e"], }, },\n}\n' })
+  })
+  it('passes aliases of jsconfig.json paths', () => {
+    passes({ 'tests/a.js': "import '~/x'\n" }, { 'jsconfig.json': '{ "compilerOptions": { "paths": { "~/*": ["src/*"] } } }' })
+  })
+  it('passes the imports of the nearest package.json', () => {
+    passes({ 'tests/a.js': "import '#x'\n" }, { 'package.json': JSON.stringify({ imports: { '#x': './x.js' } }) })
+  })
+
+  it('an import in a comment or a string is not one, nor import(name)', () => {
+    passes({ 'tests/a.js': "// import 'ghost'\nconst s = \"require('ghost')\"\nconst t = `\nimport x from 'ghost'\n`\nawait import(name)\n" })
+  })
+
+  it('reads only check files the story adds or changes', () => {
+    passes({ 'src/a.js': "import 'ghost'\n" }, { 'tests/old.js': "import 'ghost'\n" })
+    expect(noSave({ 'tests/old.js': "import 'ghost' // changed\n" }, { 'tests/old.js': "import 'ghost'\n" }).code).toBe(1)
+    expect(noSave({ 'lib/gate.mjs': "import 'ghost'\n" }, {}, { commands: { checksForChange: 'node lib/gate.mjs' } }).code).toBe(1)
+  })
+
+  it('refuses a script the story adds that installs with --no-save, naming the line', () => {
+    const r = noSave({
+      'scripts/a.sh': 'set -e\nnpm install --no-save ghost\n',
+      'scripts/b.sh': 'npm i \\\n  ghost --no-save\n',
+      'scripts/c.mjs': "spawnSync('pnpm', ['add', '--no-save', 'ghost'])\n",
+    })
+    expect(r.code).toBe(1)
+    for (const at of ['scripts/a.sh:2', 'scripts/b.sh:1', 'scripts/c.mjs:1']) expect(r.err).toContain(`${at}: installs a package with --no-save`)
+  })
+
+  it('passes a script that saves, or only says so in a comment', () => {
+    passes({ 'scripts/a.sh': '# never npm install --no-save\nnpm install ghost\nnpm ci\n' })
+  })
+})
