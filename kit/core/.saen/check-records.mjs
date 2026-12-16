@@ -29,7 +29,7 @@
 //
 // A RECORD: one JSON object, exactly
 //   { v: 1, time, kind, story, epic, commit, clean, files: [{ path, sha256 }], exit, signal, ranS, lease, what, argv }
-//   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS, the kinds `broker.mjs run --record`
+//   kind     own-tests, light-check, fail-before, cut-rerun, live-call, rule-units or merge-readers (KINDS, the kinds `broker.mjs run --record`
 //            takes), or full-run (ALL_KINDS; never through --record)
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
 //   commit   HEAD of the command's top folder at the start; clean: the tree clean at the start and at the end
@@ -40,6 +40,8 @@
 //   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
+//   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: with exit
+//   over 0 and files naming what no check read, so it is never green for a reader)
 // A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
 // --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
 // was clean at it, files the cut files ([] when none), what one of pass, cut, changed, incomplete, fail (FULL_RUN),
@@ -84,7 +86,8 @@ import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'check-records'
-export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call', 'rule-units',
+  'merge-readers'])
 export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
 export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
 /** The what of a fail-before record that fail-before.mjs's probe ran: the only kind the PR rule takes as proof. */
@@ -110,6 +113,7 @@ const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 const KEYS = ['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease',
   'what', 'argv']
+const OPTIONAL = ['log', 'summary', 'result'] // 1.9.0's; a record without them reads as before
 // the kit's test-file rule, as affected-tests.mjs has it (a test pins the two equal)
 const JS = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts']
 const TEST_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.(?:test|spec)\\.(?:${JS.join('|')})|test_[^/]*\\.py|[^/]+_test\\.py)$`)
@@ -143,10 +147,31 @@ const isFileEntry = (entry) =>
 const isText = (value, shape) => typeof value === 'string' && shape.test(value)
 const isOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0
+/** The optional keys: `log` a path, `summary` null or counts, `result` only `not-checked` (never exit 0, with files). */
+function isOptionalOk({ log, summary, result, exit, files }) {
+  const counts = summary === undefined || summary === null || (typeof summary === 'object' &&
+    Object.keys(summary).join() === 'pass,fail,skip' && Object.values(summary).every(isCount))
+  return counts && (log === undefined || (typeof log === 'string' && log.length <= 4096 && !HIDDEN.test(log))) &&
+    (result === undefined || (result === 'not-checked' && exit > 0 && Array.isArray(files) && files.length > 0))
+}
+/** The id of a stored record: the first 12 hex of the sha256 of its line (what `append` returns); a log is `<id>.log`. */
+export const recordId = (line) => sha256(line).slice(0, 12)
+/** For test-summary.mjs's pruneLogs: true for the log of a red record of an epic whose integration branch exists. */
+export function logKeeper(system = SYSTEM) {
+  const top = openRepo(system.cwd())
+  const live = new Map()
+  const branch = (epic) => live.get(epic) ?? (live.set(epic, top.ok && system.git(top.top,
+    ['rev-parse', '--verify', '--quiet', `refs/heads/feature/epic-${epic}`]).status === 0), live.get(epic))
+  const red = chained(openState(system), storeName(system)).filter((one) => one.record.exit !== 0 && one.record.epic !== null)
+  const keep = new Set(red.filter((one) => branch(one.record.epic)).map((one) => recordId(one.line)))
+  return (id) => keep.has(id)
+}
 /** True when `value` is a record of the shape at the top of this file, with exactly its keys. */
 export function isRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  if (Object.keys(value).length !== KEYS.length || !KEYS.every((key) => isOwn(value, key))) return false
+  if (!KEYS.every((key) => isOwn(value, key))) return false
+  if (Object.keys(value).some((k) => !KEYS.includes(k) && !OPTIONAL.includes(k))) return false
+  if (!isOptionalOk(value)) return false
   const run = value.kind === 'full-run'
   if (run && (value.story !== null || value.epic === null || !FULL_RUN.includes(value.what))) return false
   const { v, time, kind, story, epic, commit, clean, files, exit, signal, ranS, lease, what, argv } = value
