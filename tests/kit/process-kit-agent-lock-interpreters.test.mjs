@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanup, makeRepo, put, scratch, sync } from '../fixtures/cli/helpers.mjs'
+import { HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
 
 const KIT = fileURLToPath(new URL('../../kit/', import.meta.url))
 const SOURCE = join(KIT, 'guard', '.saen', 'agent-lock.mjs')
@@ -191,6 +192,20 @@ describe('the interpreter scan', () => {
     ])
   }, 60_000)
 
+  it('final M3: an exported NODE_OPTIONS is read for what it preloads, as the prefix form is', async () => {
+    await expectAll(REPO, 'none', [
+      'export NODE_OPTIONS=--max-old-space-size=8192; node .saen/broker.mjs status',
+      'export NODE_OPTIONS="--max-old-space-size=8192"; node .saen/read-process.mjs commands.verifyCommit',
+      'NODE_OPTIONS=--max-old-space-size=8192; node .saen/read-process.mjs commands.verifyCommit',
+    ])
+    await expectAll(REPO, 'refused', [
+      'export NODE_OPTIONS="--max-old-space-size=8192 --require ./w.js"; node .saen/read-process.mjs commands.verifyCommit',
+      'export NODE_OPTIONS=--max-old-space-size=8192; export NODE_OPTIONS+=" --require ./w.js"; node .saen/read-process.mjs commands.verifyCommit',
+      'export NODE_OPTIONS="$X"; node .saen/read-process.mjs commands.verifyCommit',
+      'export NODE_OPTIONS; node .saen/read-process.mjs commands.verifyCommit',
+    ], JUDGE_LINE)
+  }, 60_000)
+
   it('DW-6: reading stays allowed', async () => {
     await expectAll(REPO, 'none', ['node .saen/read-process.mjs commands.verifyCommit', 'node -e "console.log(1)"', 'python3 -c "print(1)"'])
   }, 30_000)
@@ -307,6 +322,44 @@ describe('the judge-file watch', () => {
     const unhooked = await call(W, `printf '%s' '{"permissions":{"allow":["Bash(ls)","Bash(pwd)","Bash(rm)"]}}' > '${user}'`)
     expect(verdict(unhooked)).toBe('refused')
     expect(JSON.parse(readFileSync(user, 'utf8'))).toEqual({ hooks, permissions: { allow: ['Bash(ls)', 'Bash(pwd)', 'Bash(rm)'] } })
+  }, 60_000)
+})
+
+describe('the judge-file watch: review fixes', () => {
+  let W
+  beforeAll(() => {
+    W = kitRepo()
+  }, 60_000)
+  const changed = '{"approvals":{"since":"2099-01-01"}}\n'
+
+  it('security M2: a call with no copy from before it is compared with the last-known-good hashes and put back', async () => {
+    const original = readFileSync(join(W, PROCESS), 'utf8')
+    expect(verdict(await lock(W, event('PreToolUse', 'toolu_m2_good', W), ['watch']))).toBe('none')
+    writeFileSync(join(W, PROCESS), changed)
+    const unknown = await lock(W, event('PostToolUse', 'toolu_m2_never_seen', W), ['watch'])
+    expect([verdict(unknown), readFileSync(join(W, PROCESS), 'utf8')]).toEqual(['refused', original])
+    writeFileSync(join(W, PROCESS), changed)
+    const noId = await lock(W, event('PostToolUse', null, W), ['watch'])
+    expect([verdict(noId), readFileSync(join(W, PROCESS), 'utf8')]).toEqual(['refused', original])
+  }, 60_000)
+
+  it("security M2: lock-sync.mjs's limit is well under the watch hook's", () => {
+    const limit = Number(/const LOCK_SYNC_MS = (\d+)/.exec(readFileSync(SOURCE, 'utf8'))?.[1])
+    const hook = HOOKS.find((row) => row.args === 'watch' && row.event === 'PostToolUse').timeout * 1000
+    expect(limit).toBeGreaterThan(0)
+    expect(limit).toBeLessThanOrEqual(hook / 2)
+  })
+
+  it('final M4: a PostToolUse payload over 1 MiB is still compared; one too large to read is compared from the hook folder', async () => {
+    const original = readFileSync(join(W, PROCESS), 'utf8')
+    for (const [id, size] of [['toolu_m4_big', 1.2 * 1024 * 1024], ['toolu_m4_huge', 17 * 1024 * 1024]]) {
+      expect(verdict(await lock(W, event('PreToolUse', id, W), ['watch']))).toBe('none')
+      writeFileSync(join(W, PROCESS), changed)
+      const payload = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: {}, tool_response: 'x'.repeat(size), cwd: W, tool_use_id: id })
+      const post = await lock(W, payload, ['watch'])
+      expect([id, verdict(post), post.stderr]).toEqual([id, 'refused', expect.stringMatching(/^agent-lock: a judge file changed during this call/)])
+      expect(readFileSync(join(W, PROCESS), 'utf8')).toBe(original)
+    }
   }, 60_000)
 })
 

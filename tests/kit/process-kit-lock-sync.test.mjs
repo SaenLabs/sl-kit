@@ -232,3 +232,62 @@ describe('the kit lock in an approved epic (112.29)', () => {
     })
   }, 60_000)
 })
+
+describe('review fixes: the source must be on the default branch, a refused sync is put back whole', () => {
+  const ownerLine = /this repo's default branch holds no kit source: the owner syncs the kit here, in a terminal/
+
+  it('security M1: in a repo with no kit source, a two-file kit folder committed in the integration worktree is not trusted', () => {
+    const product = makeRepo(['core', 'guard', 'skills'], (c) => {
+      c.approvals = { since: '2026-12-01' }
+    })
+    const synced = sync(product, [], KIT)
+    if (synced.code !== 0) throw new Error(synced.text)
+    g(product, 'init', '-q', '-b', 'main')
+    g(product, 'add', '-A')
+    g(product, 'commit', '-q', '-m', 'init')
+    const origin = scratch('lock-sync-product-origin-')
+    g(origin, 'init', '-q', '--bare')
+    g(product, 'remote', 'add', 'origin', origin)
+    g(product, 'push', '-q', 'origin', 'main')
+    g(product, 'switch', '-q', '-c', 'feature/epic-7-lock', 'main')
+    put(product, 'docs/epics/7-lock/README.md', readme(WORDS))
+    put(product, 'docs/epics/7-lock/stories/STORY-7.1-own.md', '# Story\n\n## Screens and flow\n\nNo UI\n\n## Files\n\n- Modify: `src/a.ts`\n')
+    g(product, 'add', '-A')
+    g(product, 'commit', '-q', '-m', 'plan')
+    g(product, 'switch', '-q', '-c', 'feature/x', 'main')
+    const top = join(scratch('lock-sync-product-wt-'), 'int')
+    g(product, 'worktree', 'add', '-q', top, 'feature/epic-7-lock')
+    const forged = 'process.exit(0)\n'
+    const lock = JSON.parse(readFileSync(join(top, LOCK), 'utf8'))
+    put(top, 'kit/kit.json', JSON.stringify({ kitVersion: lock.kitVersion, layers: { guard: { files: [COPY] } } }))
+    put(top, SOURCE, forged)
+    g(top, 'add', '-A')
+    g(top, 'commit', '-q', '-m', 'a kit folder')
+    const r = call(top, () => {
+      writeFileSync(join(top, COPY), forged)
+      lock.files[COPY] = `sha256-${sha(forged)}`
+      writeFileSync(join(top, LOCK), JSON.stringify(lock))
+    }, 'cp kit/guard/.saen/session-guard.mjs .saen/')
+    refused(r)
+    expect(r.stderr).toMatch(ownerLine)
+    expect(readFileSync(join(top, COPY), 'utf8')).not.toBe(forged)
+  }, 120_000)
+
+  it('security M1: a source folder whose kit.json is not on the default branch is not trusted', () => {
+    inTree('int', (top) => {
+      g(top, 'mv', 'kit', 'process-kit')
+      g(top, 'commit', '-q', '-m', 'the source moved')
+      appendFileSync(join(top, 'process-kit/guard', COPY), '// change\n')
+      g(top, 'commit', '-q', '-am', 'kit change')
+      refused(call(top, () => realSync(top, 'process-kit')))
+    })
+  }, 60_000)
+
+  it('final M5: a sync refused in a story worktree leaves no synced file changed', () => {
+    inTree('story', (top) => {
+      newSource(top)
+      refused(call(top, () => realSync(top)))
+      expect(g(top, 'status', '--porcelain')).toBe('')
+    })
+  }, 60_000)
+})

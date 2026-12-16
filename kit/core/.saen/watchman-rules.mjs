@@ -207,10 +207,12 @@ export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '
 export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'guard' && one.file === 'repo')
   .map((one) => Object.freeze([one.event, one.script, one.timeout, ...(one.matcher ? [one.matcher] : [])])))
 
-/** The settings entry of a row of HOOKS. See the top of this file. */
+/** The settings entry of a row of HOOKS. See the top of this file. A `watch` row also tests for lock-sync.mjs, a file
+ * only a guard layer with the watch has, so a repo or worktree still on an older kit runs nothing and prints nothing. */
 export function entryOf(row) {
   const file = `"$d/.saen/${row.script}"`
-  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0; exec node ${file}${row.args ? ` ${row.args}` : ''}`
+  const needs = row.args === 'watch' ? ' test -f "$d/.saen/lock-sync.mjs" || exit 0;' : ''
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0;${needs} exec node ${file}${row.args ? ` ${row.args}` : ''}`
   const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
   return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
 }

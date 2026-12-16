@@ -394,3 +394,24 @@ describe('SYSTEM.ask in a real terminal', () => {
     expect(out).toContain('GOT "yes"')
   }, 30_000)
 })
+
+describe('the user-level watch entries in a repo on an older kit (final review H1)', () => {
+  // An older agent lock has no `watch`: run with it, it refuses after every call. The stub stands in for it.
+  const OLD_LOCK = "process.stderr.write('agent-lock: the hook input is not one this lock can check, so the call is refused.\\n'); process.exit(2)\n"
+  const run = (repo, row) => spawnSync('sh', ['-c', entryOf(row).hooks[0].command], {
+    cwd: repo, env: { ...process.env, CLAUDE_PROJECT_DIR: repo }, input: '{"hook_event_name":"PostToolUse"}', encoding: 'utf8',
+  })
+  const watchRows = HOOKS.filter((row) => row.args === 'watch')
+
+  it('each watch entry does nothing, quietly, where .saen/lock-sync.mjs is absent; it runs the lock where it is there', () => {
+    expect(watchRows.map((row) => row.event)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
+    const repo = temp('kit-hooks-old-')
+    put(join(repo, '.saen', 'agent-lock.mjs'), OLD_LOCK)
+    for (const row of watchRows) expect([row.event, run(repo, row).status, run(repo, row).stdout, run(repo, row).stderr]).toEqual([row.event, 0, '', ''])
+    put(join(repo, '.saen', 'lock-sync.mjs'), '')
+    for (const row of watchRows) expect([row.event, run(repo, row).status]).toEqual([row.event, 2])
+    // the lock's own entry is unchanged: it never needed the watch
+    const own = HOOKS.find((row) => row.script === 'agent-lock.mjs' && row.args === undefined)
+    expect(entryOf(own).hooks[0].command).not.toContain('lock-sync.mjs')
+  })
+})
