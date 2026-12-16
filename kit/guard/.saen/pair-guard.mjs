@@ -289,13 +289,15 @@ export async function checkCommand(command, input, P, lease) {
   const t = R?.took(pending.progress)
   const timed = (label) => {
     if (R && typeof input.session_id === 'string' && input.session_id !== '') {
-      R.timing({ repo: R.repoOf(cwd), guard: 'pair-guard', part: t.part, ms: t.ms, limit: gate.LIMIT_MS, verdict: label })
+      R.timing({ repo: R.repoOf(cwd), guard: 'pair-guard', part: t.part, ms: t.ms, limit: gate.LIMIT_MS,
+        verdict: label })
     }
     return label === 'pass' ? (R?.warnLine('pair-guard', t, gate.LIMIT_MS) ?? null) : null
   }
   if (verdict.slow || verdict.failed || verdict.key) {
     timed(verdict.slow ? 'slow' : 'failed')
-    return { key: verdict.slow ? 'slow' : (verdict.key ?? 'internal'), ...(verdict.slow && R ? { text: R.slowLine(SLOW, t) } : {}) }
+    const key = verdict.slow ? 'slow' : (verdict.key ?? 'internal')
+    return { key, ...(verdict.slow && R ? { text: R.slowLine(SLOW, t) } : {}) }
   }
   const lines = verdict.line ? [verdict.line] : await gate.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
   const note = timed(lines ? 'refused' : 'pass')
