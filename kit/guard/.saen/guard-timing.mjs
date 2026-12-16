@@ -13,7 +13,7 @@
 // pass after half the limit puts its time in `notes`. A hook call that names its session writes one timing line.
 // It gives null to pass, or { key, text, before } to refuse (text undefined: the guard's fixed line for key).
 // Kit 1.9.0 (override-first.mjs beside this file): a refusal for a request that holds a hard rule says that no override
-// passes it; the approvals refusals of an epic are owner-only (the owner's quote, then the owner-away words), so no
+// passes it; a check given up still reads the approvals from files (R93); the approvals refusals of an epic are owner-only (the owner's quote, then the owner-away words), so no
 // override is taken before the check runs.
 // keepRefusal(helper, input, { guard, key, ms, line }) writes the refusal line of such a hook call; it never throws.
 import process from 'node:process'
@@ -28,7 +28,7 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
   const F = await helper.kitModule('./override-first.mjs').catch(() => null)
   const refused = async (result) => (F ? F.hardened(helper, request, gate, result) : result)
   const pending = helper.runWorker(request, true)
-  const verdict = await helper.withLimit(pending)
+  let verdict = await helper.withLimit(pending)
   const R = await recordsOf(helper)
   const t = R?.took(pending.progress)
   const timed = (label) => {
@@ -45,6 +45,10 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
       timed('cached')
       return null
     }
+  }
+  if (verdict.slow && F && helper.slowPassable?.(request, gate)) {
+    const refusals = await F.slowApprovals(helper, request) // the approvals part, from files: what it refuses is owner-only
+    if (refusals.length > 0) verdict = { refusals }
   }
   if (verdict.slow && (await helper.settleSlow?.(request, gate))) {
     timed('override')

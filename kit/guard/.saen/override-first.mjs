@@ -21,14 +21,15 @@
 //                        (never when the request writes a file the rules guard, holds a sessions.mjs command or an
 //                        unreadable text: `file` and `claim` take no override; never when a pair file or the mode cannot
 //                        be read)
+//   slowApprovals(helper, request)  a promise of the approvals refusals of a check given up, read from files alone (R93)
 //   ownerOnlyPattern(pattern)  whether a refusal's pattern is owner-only
 //   hardened(helper, request, gate, result, env)  the refusal `result` with the hard line as its last line when an override
 //                        is set and the request holds a hard rule, else the result
 //   ownerBar(helper, verdict, input, env)  a promise: null to go on, { pass: true } when the owner's quote passes the
 //                        refusals (logged with ownerOnly, session and offset), else { text, before }: the refusal's
 //                        last line with the owner-away words, and the lines before it
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 
 export const HARD = Object.freeze([
@@ -51,6 +52,107 @@ export const HARD_KEYS = Object.freeze(['payload', 'internal', 'unreadable', 'ho
   'kill', 'tmux', 'redefine', 'shell', 'inline', 'records'])
 
 const reasonOf = (lease, value) => lease.overrideReason(value ?? null)
+
+// ── R93: the approvals part of a check given up ──────────────────────────────
+
+const textOr = (path) => {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+}
+const listOf = (dir) => {
+  try {
+    return readdirSync(dir).sort()
+  } catch {
+    return []
+  }
+}
+const jsonOr = (path) => {
+  try {
+    return JSON.parse(textOr(path))
+  } catch {
+    return null
+  }
+}
+
+/** Whether the epic folder's records in the work tree `tree` are all there, each found in the owner's messages. */
+function approvedIn(kit, tree, folder, epic, transcript, common) {
+  const { A, T } = kit
+  const at = (path) => textOr(join(tree, path))
+  const readme = at(`docs/epics/${folder}/README.md`)
+  if (readme === null) return false
+  const records = A.parseRecords(readme)
+  const dir = `docs/epics/${folder}/stories`
+  const stories = listOf(join(tree, dir)).filter((n) => /^STORY-.*\.md$/.test(n)).map((n) => ({ text: at(`${dir}/${n}`) ?? '' }))
+  const screens = stories.some((s) => A.hasScreens(s.text) === true)
+  const keys = A.isBugLane({ read: at }, folder, stories) ? ['plan', ...(screens ? ['ui'] : [])] : A.RECORDS.map(([key]) => key)
+  const main = T.mainTranscript(transcript)
+  const logs = new Map()
+  return keys.every((key) => {
+    const record = records[key]
+    if (record?.notNeeded) return !screens
+    const path = record?.words && main ? (record.session ? T.sessionPath(main, record.session) : main) : null
+    if (!path) return false
+    if (!logs.has(path)) logs.set(path, T.ownerMessages(path, { ...T.SYSTEM, cacheDir: join(common, 'saen-approvals') }))
+    return (logs.get(path).messages ?? []).some((m) => T.wordsFit(record.words, m) && T.dateFits(record.date, m.time) && T.keyFits(m, key) &&
+      !T.refusalStart(m) && !T.namesOtherEpic(m, epic))
+  })
+}
+
+/** The epics a branch or folder name stands for in the work tree `top`, as approvals.mjs storyOf reads them. */
+function epicsOfName(kit, top, name, templates) {
+  const { E } = kit
+  const onEpic = new RegExp(`^${templates.integration.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace('{NN}', '(\\d{1,4})').replace('{slug}', '[^/]+')}$`).exec(name)
+  if (onEpic) return [Number(onEpic[1])]
+  const fit = E.patternId(templates.story, name)
+  if (fit) return [fit.epic]
+  if (E.notStory(name)) return []
+  return E.storyIds(name).filter(({ id, epic }) => listOf(join(top, 'docs', 'epics')).filter((n) => Number(/^(\d+)-/.exec(n)?.[1]) === epic)
+    .some((folder) => listOf(join(top, 'docs', 'epics', folder, 'stories')).some((file) => file.toLowerCase().startsWith(`story-${id}-`)))).map((one) => one.epic)
+}
+
+async function slowRefusalsOf(helper, request) {
+  const names = ['./guard-records.mjs', './approvals-git.mjs', './approvals-records.mjs', './approvals-exempt.mjs', './approvals-transcript.mjs']
+  const [R, G, A, E, T] = await Promise.all(names.map((name) => helper.kitModule(name)))
+  const kit = { A, E, T }
+  const found = new Map()
+  const moved = new Map() // top: the branches an earlier switch or checkout of the text names
+  for (const g of request.gits ?? []) {
+    const point = G.classify(g.args, g.xargs)
+    if (!point?.create && !point?.branch && !point?.move) continue
+    const git = R.gitOf((point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd))
+    if (!git) continue
+    const settings = jsonOr(join(git.top, '.saen', 'process.json'))
+    const exempt = jsonOr(join(git.top, '.saen', 'process-kit.lock.json'))?.approvalsExempt
+    if (!settings?.approvals?.since && !Array.isArray(exempt)) continue // the gate is off
+    const templates = { story: settings?.approvals?.storyBranch ?? 'story/{story}-*', integration: settings?.integrationBranch || 'feature/epic-{NN}-{slug}' }
+    if (point.move) moved.set(git.top, [...(moved.get(git.top) ?? []), ...(point.move.names ?? [])])
+    let targets
+    if (point.create) targets = [...point.create.names, ...point.create.paths.map((path) => basename(path))]
+    else if (point.branch) {
+      const branch = /^ref: refs\/heads\/(\S+)$/.exec((textOr(join(git.gitDir, 'HEAD')) ?? '').trim())?.[1]
+      targets = [basename(git.top), ...(branch ? [branch] : []), ...(moved.get(git.top) ?? [])]
+    } else continue
+    const trees = [git.top, ...(basename(git.common) === '.git' ? [dirname(git.common)] : []),
+      ...listOf(join(git.common, 'worktrees')).map((n) => dirname((textOr(join(git.common, 'worktrees', n, 'gitdir')) ?? '').trim()))]
+    for (const epic of new Set(targets.flatMap((name) => epicsOfName(kit, git.top, name, templates)))) {
+      const folders = [...new Set(trees.flatMap((tree) => listOf(join(tree, 'docs', 'epics')).filter((n) => Number(/^(\d+)-/.exec(n)?.[1]) === epic)))]
+      const approved = folders.length === 1 && (exempt?.includes(folders[0]) || trees.some((tree) => approvedIn(kit, tree, folders[0], epic, request.transcriptPath, git.common)))
+      const folder = folders.length === 1 ? folders[0] : `epic ${epic}`
+      if (!approved && !found.has(folder)) found.set(folder, g.override)
+    }
+  }
+  return [...found].map(([folder, override]) => refusalFor(folder, override))
+}
+
+const refusalFor = (folder, override) => ({ pattern: `approvals ${folder}`, override,
+  lines: [`command-guard: epic ${folder} is not approved for building (no approval found in its records and the session log; the full check took over 8 s).`] })
+
+/** R93: a refusal for each epic a gated command of the request acts on whose approvals the files do not show; [] when
+ * none. Files only, no git; doubt refuses. */
+export const slowApprovals = (helper, request) => slowRefusalsOf(helper, request).catch(() => [refusalFor('unknown', undefined)])
 
 /** True when the files and mode the pair rules need load, as approvals-guard.mjs decidePair asks of them (no git else). */
 async function pairLoads(helper) {

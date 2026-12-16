@@ -216,7 +216,7 @@ describe('T6: the guard logs are written by the kit only (DW-12)', () => {
 describe('an approvals refusal passes only with the owner\'s own words, at the command guard and story-ready', () => {
   const STORY = 'docs/epics/12-demo/stories/STORY-12.1-a.md'
   const WORDS_SAID = 'carry on with the demo building tonight please'
-  function lab() {
+  function lab({ readme = '# Epic 12\n\n## Approvals\n\n', slow = false } = {}) {
     const root = temp()
     const repo = join(root, 'repo')
     mkdirSync(join(repo, '.saen'), { recursive: true })
@@ -226,7 +226,7 @@ describe('an approvals refusal passes only with the owner\'s own words, at the c
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', 'kit')
     mkdirSync(join(repo, 'docs', 'epics', '12-demo', 'stories'), { recursive: true })
-    writeFileSync(join(repo, 'docs', 'epics', '12-demo', 'README.md'), '# Epic 12\n\n## Approvals\n\n')
+    writeFileSync(join(repo, 'docs', 'epics', '12-demo', 'README.md'), readme)
     writeFileSync(join(repo, STORY), '# Story 12.1: a\n\n## Screens and flow\n\nNo UI\n\n## Done When\n\n- [x] **DW-1** a\n  - → `.saen/process.json`\n')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', 'epic')
@@ -238,9 +238,15 @@ describe('an approvals refusal passes only with the owner\'s own words, at the c
     mkdirSync(logs, { recursive: true })
     const transcript = join(logs, `${input.session_id}.jsonl`)
     writeFileSync(transcript, '')
+    const bin = join(root, 'bin')
+    if (slow) { // a git that waits 3 s a call: the check is given up after 8 s
+      mkdirSync(bin)
+      const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\nsleep 3\nexec '${real}' "$@"\n`, { mode: 0o755 })
+    }
     const run = (args, stdin, override) => spawnSync(process.execPath, args, {
       cwd: repo, encoding: 'utf8', input: stdin,
-      env: { PATH: process.env.PATH, HOME: root, SAEN_STATE_DIR: state, ...(override ? { SAEN_GUARD_OVERRIDE: override } : {}) },
+      env: { PATH: slow ? `${bin}:${process.env.PATH}` : process.env.PATH, HOME: root, SAEN_STATE_DIR: state, ...(override ? { SAEN_GUARD_OVERRIDE: override } : {}) },
     })
     const guard = (command, override) => run([join(repo, '.saen', 'command-guard.mjs')],
       JSON.stringify({ ...input, cwd: repo, transcript_path: transcript, tool_name: 'Bash', tool_input: { command } }), override)
@@ -270,4 +276,23 @@ describe('an approvals refusal passes only with the owner\'s own words, at the c
     expect(got.stdout).toContain('approvals passed by the owner\'s words')
     expect(got.status, got.stdout).toBe(0)
   }, 60_000)
+  const SLOW_CREATE = 'git commit -m x'
+  it('R93: a slow check of an epic the files do not show approved takes only the owner\'s quote', () => {
+    const { guard, say } = lab({ slow: true })
+    const own = guard(SLOW_CREATE, 'the owner said yes to it all')
+    expect(own.status, own.stderr).toBe(2)
+    expect(own.stderr).toContain(lease.OWNER_AWAY)
+    say(WORDS_SAID)
+    const quoted = guard(SLOW_CREATE, `owner: "${WORDS_SAID}"`)
+    expect(quoted.status, quoted.stderr).toBe(0)
+  }, 90_000)
+  it('R93: a slow check of an epic the files show approved passes on free text, as 1.8.6', () => {
+    const said = 'approve the demo plan; ready to implement'
+    const record = (key) => `- **${key}**: ${new Date(Date.now() + 1000).toISOString().slice(0, 10)}, the owner: "${said}"`
+    const readme = ['# Epic 12', '', '## Approvals', '', record('Plan approved'), '- **UI approved**: not needed: no screens', record('Ready to implement'), ''].join('\n')
+    const { guard, say } = lab({ slow: true, readme })
+    say(said)
+    const got = guard(SLOW_CREATE, 'the owner said yes to it all')
+    expect(got.status, got.stderr).toBe(0)
+  }, 90_000)
 })
