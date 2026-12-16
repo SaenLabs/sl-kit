@@ -104,7 +104,7 @@ class Lab {
 }
 
 describe('DW-1, DW-2, DW-4: the merge commit, its readers, and the run in its own worktree', () => {
-  it('runs the unit tests and checks that read the change, at the merge commit, and removes the worktree', () => {
+  it('runs the unit tests and checks that read the change, at the merge commit, in a kept worktree', () => {
     const lab = new Lab()
     const merge = lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
     lab.write('later.txt', 'the next commit\n')
@@ -117,7 +117,7 @@ describe('DW-1, DW-2, DW-4: the merge commit, its readers, and the run in its ow
     expect(lab.ran('pwd').trim()).not.toBe(lab.repo)
     expect(lab.summary('12.1')).toMatchObject({ commit: merge, exit: 0 })
     expect(lab.records('12.1').map((one) => one.what).sort()).toContain('merge-readers 12.1 checks')
-    expect(lab.git('worktree', 'list').split('\n')).toHaveLength(1)
+    expect(lab.git('worktree', 'list').split('\n')).toHaveLength(2) // the epic's own
   }, 90_000)
 
   it('a changed test file is always run; a file the map does not hold runs the story route checks', async () => {
@@ -273,17 +273,72 @@ describe('review fixes: M11 a fix on the branch, M13 browser specs, M6 the reser
   }, 90_000)
 })
 
-describe('R91: a unitAll that does not use $SAEN_FILES', () => {
-  it('says once that all units ran; a command that uses it gets no line', () => {
-    const line = /unitAll does not use \$SAEN_FILES: all units ran \(\d+ s\); see the docs/g
-    const lab = new Lab({ commands: { unitAll: 'echo every unit' } })
+describe('R114: a unitAll that does not name SAEN_FILES waits for the batch check', () => {
+  it('does not run it, says so, and clear does not block; a command that names the variable runs', () => {
+    const lab = new Lab({ commands: { unitAll: 'echo every unit; exit 1' } })
     lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
     const r = lab.readers('12.1')
     expect(r.status, r.text).toBe(0)
-    expect(r.stdout.match(line)).toHaveLength(1)
+    expect(r.stdout).toContain('merge-readers: 12.1: units: at the batch check')
+    expect(r.text).not.toContain('all units ran')
+    expect(lab.records('12.1').map((one) => one.what)).not.toContain('merge-readers 12.1 units')
+    expect(lab.clear().status).toBe(0)
     const uses = new Lab()
     uses.merge('12.1', { 'app.js': 'export const a = 2\n' })
-    expect(uses.readers('12.1').stdout).not.toMatch(line)
+    expect(uses.readers('12.1').stdout).not.toContain('units: at the batch check')
+    expect(uses.ran('units')).toBe('app.test.js\n')
+  }, 90_000)
+})
+
+describe('R114: one worktree an epic, set up again only when a lock file or package.json changed', () => {
+  const made = () => {
+    const lab = new Lab()
+    const file = join(lab.repo, '.saen', 'process.json')
+    const all = JSON.parse(readFileSync(file, 'utf8'))
+    all.commands.worktreeSetup = `mkdir -p node_modules; echo set >> '${lab.out}/setup'`
+    writeFileSync(file, JSON.stringify(all))
+    lab.commit('setup')
+    return lab
+  }
+  const setups = (lab) => lab.ran('setup').split('\n').filter(Boolean).length
+  const trees = (lab) => lab.git('worktree', 'list').split('\n').length - 1
+  const change = (lab, files) => {
+    lab.merge('12.1', files)
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    return r
+  }
+
+  it('keeps the tree, reruns the setup for a manifest only, and clean removes it', () => {
+    const lab = made()
+    change(lab, { 'app.js': 'export const a = 2\n' })
+    const first = lab.ran('pwd')
+    const again = change(lab, { 'app.js': 'export const a = 3\n' })
+    expect(lab.ran('pwd')).toBe(first)
+    expect(again.stdout).toContain('worktreeSetup: not run again')
+    expect(setups(lab)).toBe(1)
+    lab.merge('12.1', { 'package.json': '{"name":"x"}\n' })
+    lab.readers('12.1')
+    expect(setups(lab)).toBe(2)
+    expect(trees(lab)).toBe(1)
+    expect(lab.run(['clean', '--epic', EPIC]).status).toBe(0)
+    expect(trees(lab)).toBe(0)
+  }, 90_000)
+
+  it('a killed run stops nothing: its lock is taken over and a broken tree is made again', () => {
+    const lab = made()
+    change(lab, { 'app.js': 'export const a = 2\n' })
+    const dir = join(lab.state, 'merge-check')
+    const tree = join(dir, readdirSync(dir).find((name) => name.endsWith('-tree')))
+    writeFileSync(`${tree}.lock`, '999999999\n')
+    rmSync(join(tree, '.git'))
+    change(lab, { 'app.js': 'export const a = 3\n' })
+    expect(setups(lab)).toBe(2)
+    expect(existsSync(`${tree}.lock`)).toBe(false)
+    writeFileSync(`${tree}.lock`, `${process.pid}\n`) // a live run holds it: this one gets a tree of its own
+    change(lab, { 'app.js': 'export const a = 4\n' })
+    expect(lab.ran('pwd').trim()).not.toBe(tree)
+    expect(trees(lab)).toBe(1)
   }, 90_000)
 })
 
