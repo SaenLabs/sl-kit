@@ -791,7 +791,8 @@ commit, is one finding, never a pass.
 `light-check` record of exactly `commands.unitAll`, and of `commands.unitShared` when set, as the settings at the
 merge base have them: exit 0, clean, covering the tip, and not a run that counted zero tests. Run it from the top
 folder as `bash -c '<command>'`; the finding prints the full `broker.mjs run --record` line. With neither command
-set, or a story cut from a kit without this rule, one line says the units were not checked.
+set, or work cut from a kit without this rule, one line says the units were not checked. That is work whose merge base
+has a `builder-return.mjs` without the rule, or none and a kit lock before 1.9.0, so work cut on 1.8.x is exempt.
 
 **The batch** (`checks.batch`). At the next story branch or worktree of an epic, every merge commit on the integration
 branch's first-parent history since the default branch must be an ancestor of, or equal to, a passing, clean
@@ -883,7 +884,9 @@ is not repeated and a story is never merged twice. A conflict is aborted, never 
 worktree per epic. It runs `commands.worktreeSetup` again only when the command's text, a lock file, a `package.json`
 or another install or tool settings file (`.npmrc`, `.nvmrc`, `go.mod`, `requirements*.txt` and the like) changed; a
 setup that leaves more than installed packages (a build) runs every time. `merge-check.mjs clean --epic <folder>`
-removes the worktree after a green batch check.
+removes the worktree after a green batch check. A red that `--accept` passed does not stop a later story's merge until
+that story has a newer red summary; `merge-check.mjs clear` run by hand passes it for that call only, unless given
+`--keep-accepted`.
 
 **What a batch check says** (kit 1.9.0). Each part's test totals; with `commands.skipList` unset, up to 40 skipped
 tests by name. A green run keeps its logs in the state folder (the newest 5 runs of an epic) and prints the path.
@@ -896,9 +899,11 @@ warns, and never refuses, for a story merged in the batch with no `merge-readers
 (`/study` and `/study/[skill]`, not `/studying`); a dynamic segment matches any one; `/` only itself. The search for
 a route's checks reads the pages under it the same way.
 
-**Builder runs** (kit 1.9.0). For the `--class builder` limit only, a code file under a folder `e2e`, `checks`,
-`journeys` or `browser` is a check file (helpers, by folder or name, are not), so is a script given a whole check
-folder. A check that imports or names a changed file counts as the story's own.
+**Builder runs** (kit 1.9.0). For the `--class builder` limit only, every code file under a folder `e2e`, `checks`,
+`journeys` or `browser` is a check file (helpers, by folder or name, configs and build output are not), so is a script
+given a whole check folder. A check that imports or names a changed file counts as the story's own. The script a command
+executes (no test run), under `e2e` or `browser` and in no `checks` or `journeys` folder, passes as a runner only when
+the command also names, after it, one of the story's own check files; alone it is refused, and `--why` is the way out.
 
 `stack-doctor.mjs` prints `stack-doctor: ok` (with `--stack <n>`: `stack-doctor: ok (stack <n>)`); a failure line may
 end `(timed out after 300 s)` or `(interrupted by <signal>)`.
