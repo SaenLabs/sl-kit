@@ -336,7 +336,7 @@ async function runPart(ctx, part) {
   const verdict = ran.none ? { state: 'not-checked' } : skips.finish(ran.exit) // skipList only after exit 0
   const refused = verdict.state === 'refused'
   if (refused) ran = { ...ran, note: `skipped tests: ${verdict.why}` }
-  const now = attempt(() => headState(ctx.top, system))
+  const now = attempt(() => headState(ctx.top, system, ctx.start))
   const clean = now !== null && now.clean && now.commit === ctx.head
   const checks = part === 'screens' && choice.scope !== 'full' ? choice.names.length : null
   // the line is never greener than what is said here: a reason for red that no other key holds is an exit that is not 0
@@ -400,7 +400,7 @@ async function check(asked, given) {
   const base = baseOf(asked, { top, head: at.commit, parts: all }, system)
   const say = (text) => system.out(`${NAME}: ${safeText(text)}\n`)
   const ctx = { top, system, say, env, settings, commands, epic: found.epic, head: at.commit, base: base.commit,
-    running: new Set(), stopped: null, notChecked: null, logs: {} }
+    start: at, running: new Set(), stopped: null, notChecked: null, logs: {} }
   const stuck = at.clean ? workState(top) : (workState(top) ?? 'the work tree is not clean')
   if (stuck !== null) {
     const facts = { clean: false, exit: 1, signal: null, ranS: 0 }
