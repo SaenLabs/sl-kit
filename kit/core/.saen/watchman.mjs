@@ -227,9 +227,12 @@ function deadLeases(ctx) {
   ctx.find('run-lost', lost)
 }
 
-/** For a lease of a batch part, a full or release run, or a nightly run: { epic, command } to start it again; else null. */
+/** For a lease of a batch part, a full or release run, or a nightly run: { epic, command } to start it again; else null.
+ * The epic is the worktree's docs/epics/<n>-… folder for the number its folder name starts with, else that name. */
 function rerun(lease) {
-  const epic = /^(\d{1,4}-[A-Za-z0-9._-]*)/.exec(basename(String(lease.worktree ?? '')))?.[1] ?? 'unknown'
+  const name = /^(\d{1,4})-[A-Za-z0-9._-]*/.exec(basename(String(lease.worktree ?? '')))
+  const folder = name && isAbsolute(String(lease.worktree)) ? attempt(() => readdirSync(join(lease.worktree, 'docs', 'epics')), []).find((one) => one.startsWith(`${name[1]}-`) && /^[A-Za-z0-9._-]+$/.test(one)) : undefined
+  const epic = folder ?? name?.[0] ?? 'unknown'
   const part = /^batch ([a-z][a-z0-9-]*)$/.exec(String(lease.what))?.[1]
   if (part !== undefined) return { epic, command: `node .saen/batch-check.mjs --epic ${epic} --parts ${part}` }
   if (lease.class === 'final' || lease.class === 'release') return { epic, command: 'node .saen/full-check.mjs' }

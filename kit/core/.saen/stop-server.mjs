@@ -5,18 +5,20 @@
 // only lsof (or ss where lsof is missing) and, where /proc is missing, ps, each from a list of arguments.
 //
 //   node .saen/stop-server.mjs <port>   SIGTERM to each process LISTENING on the port that is this user's, never a
-//                                       connected client, never this process or an ancestor of it. Exit 0: each
+//                                       connected client, never this process or an ancestor of it, and only one whose
+//                                       working folder is inside the git work tree this command runs in. Exit 0: each
 //                                       signalled, one line. Exit 1, one line: a port that is no number 1 to 65535, no
 //                                       listener, a listener of another user, a container or tunnel program (CARRIERS:
-//                                       stopping it cuts more than one server) or one with no readable name (then
-//                                       nothing is signalled), a failed signal (saying what was stopped), or no lsof
-//                                       and no ss.
+//                                       stopping it cuts more than one server) or one with no readable name, a
+//                                       listener whose working folder cannot be read or is outside this work tree
+//                                       (naming its pid and program), no work tree here (then nothing is signalled),
+//                                       a failed signal (saying what was stopped), or no lsof and no ss.
 //
 // FOR TESTS. Importing this file runs nothing; the system argument of main is for tests.
 import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import process from 'node:process'
-import { basename } from 'node:path'
+import { basename, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SYSTEM = Object.freeze({
@@ -39,11 +41,24 @@ export const SYSTEM = Object.freeze({
     const got = run('ps', ['-o', 'ppid=', '-p', String(pid)])
     return got.status === 0 && got.stdout.trim() !== '' ? Number(got.stdout.trim()) : null
   },
+  /** The real path of a process's working folder, or null when it cannot be read. */
+  cwdOf: (pid, run) => {
+    try { return realpathSync(`/proc/${pid}/cwd`) } catch {}
+    const got = run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'])
+    const path = got.status === 0 ? String(got.stdout).split('\n').find((one) => one.startsWith('n/'))?.slice(1) : undefined
+    try { return path === undefined ? null : realpathSync(path) } catch { return null }
+  },
+  /** The real path of the git work tree this command runs in, or null. */
+  tree: (run) => {
+    const got = run('git', ['rev-parse', '--show-toplevel'])
+    try { return got.status === 0 && got.stdout.trim() !== '' ? realpathSync(got.stdout.trim()) : null } catch { return null }
+  },
   uid: process.getuid?.(), pid: process.pid,
   kill: (pid) => process.kill(pid, 'SIGTERM'),
   out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text),
 })
 
+const inside = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
 const CARRIERS = /^(?:rootless(?:kit|port)|docker|containerd|slirp4netns|pasta|passt|vpnkit|conmon|podman|gvproxy|ssh|autossh|cloudflared|ngrok|com\.docker|kubectl)/
 
 /** This process and every ancestor of it. */
@@ -74,9 +89,13 @@ export function main(args, system = SYSTEM) {
   const pids = found.filter((pid) => !own.has(pid) && pid > 1)
   if (pids.length === 0) return no(`nothing of yours listens on port ${port}`)
   if (pids.some((pid) => system.uidOf(pid, system.run) !== system.uid)) return no(`the listener on port ${port} is another user's`)
+  const tree = system.tree(system.run)
+  if (tree === null) return no('not inside a git work tree: nothing stopped')
   for (const pid of pids) {
     const name = system.nameOf(pid, system.run)
     if (name === null || CARRIERS.test(name)) return no(`port ${port} is held by ${name === null ? 'a program with no readable name' : `${name.replace(/[^A-Za-z0-9._-]/g, '?')}, a container or tunnel program`}: nothing stopped`)
+    const cwd = system.cwdOf(pid, system.run)
+    if (cwd === null || !inside(cwd, tree)) return no(`port ${port}: pid ${pid} (${name.replace(/[^A-Za-z0-9._-]/g, '?')}) ${cwd === null ? 'has a working folder that cannot be read' : 'runs outside this work tree'}: nothing stopped`)
   }
   const done = []
   for (const pid of pids) {

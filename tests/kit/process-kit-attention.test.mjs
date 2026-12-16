@@ -38,7 +38,9 @@ function world(o = {}) {
   w.system = {
     platform: 'linux', pid: 4242, uid: process.getuid(), home: () => home, stateDir: () => state, cpus: () => 32, tmpdir: () => o.tmp ?? '/nowhere-tmp',
     out: (t) => w.out.push(t), err: (t) => w.out.push(t), listeners: () => w.scanned,
-    git: (top, args) => (args[0] === 'worktree' ? { ok: true, text: (o.trees ?? []).map((t) => `worktree ${t}\n`).join('') } : { ok: false, text: '' }),
+    git: (top, args) => (args[0] === 'worktree' ? { ok: true, text: (o.trees ?? []).map((t) => `worktree ${t}\n`).join('') }
+      : args[0] === 'symbolic-ref' && o.branch ? { ok: true, text: `${o.branch}\n` } : { ok: false, text: '' }),
+    settings: (at) => (o.settingsAt ? o.settingsAt(at) : { ok: true, settings: { standingServices: o.standing ?? [] } }),
   }
   w.run = async (at = w.now, known = o.known ?? new Map([['app', new Set(['/nowhere/app'])]]), flags = {}) => {
     const ctx = {
@@ -83,6 +85,15 @@ describe('DW-10 the store', () => {
 })
 
 describe('DW-11 only the watchman closes', () => {
+  it('a repo whose name starts with _ opens and closes the same incident', async () => {
+    const w = world({ leases: [lease({ ends: ends(-1), repo: '_app' })] })
+    await w.run(NOW, new Map([['_app', new Set(['/nowhere/app'])]]))
+    w.snap.leases = []
+    await w.run(NOW + MIN, new Map([['_app', new Set(['/nowhere/app'])]]))
+    const lines = w.incidents()
+    expect(lines.map((l) => l.state)).toEqual(['open', 'done'])
+    expect(lines[0].id).toBe(lines[1].id)
+  })
   it('closes at the first pass where the reason no longer holds', async () => {
     const w = world({ leases: [lease({ ends: ends(-1) })] })
     await w.run()
@@ -175,6 +186,20 @@ describe('DW-25 builder-heavy', () => {
     expect(heavy()[0].why).toContain('61 minutes')
     expect(heavy()[0].what).toContain('9 CPUs')
   })
+  it('after a dip the time counts again from the pass before, not from the lease start (40, a dip, 45, 65)', async () => {
+    const big = () => [lease({ cpu: { grant: 6 }, since: NOW - 40 * MIN }), lease({ id: 'l2', cpu: { grant: 3 }, since: NOW - 40 * MIN })]
+    const w = world({ leases: big() })
+    const heavy = () => w.lines().filter((l) => l.reason === 'builder-heavy')
+    await w.run()
+    w.snap.leases = [lease({ cpu: { grant: 2 }, since: NOW - 40 * MIN })]
+    await w.run(NOW + 5 * MIN)
+    w.snap.leases = big()
+    await w.run(NOW + 10 * MIN)
+    expect(heavy()).toEqual([])
+    await w.run(NOW + 30 * MIN)
+    expect(heavy()).toHaveLength(1)
+    expect(heavy()[0].why).toContain('for 65 minutes')
+  })
   it('exactly a quarter is not heavy', async () => {
     const w = world({ leases: [lease({ cpu: { grant: 8 }, since: NOW - 120 * MIN })] })
     await w.run()
@@ -206,6 +231,26 @@ describe('DW-23 stray-server', () => {
     expect((await stray({ scanned: [server()], leases: [lease({ pgid: 77 })] })).found).toEqual([])
     expect((await stray({ scanned: [server()], leases: [lease({ ports: [5000] })] })).found).toEqual([])
     expect((await stray({ scanned: [server({ cwd: '/elsewhere' })] })).found).toEqual([])
+  })
+  it('reads standingServices of the own repo of the server at its worktree, not the settings of the pass; unreadable: not reported', async () => {
+    const own = (port) => (at) => ({ ok: true, settings: { standingServices: at === '/nowhere/wt' ? [{ port }] : [] } })
+    expect((await stray({ scanned: [server()], settingsAt: own(5000) })).found).toEqual([])
+    expect((await stray({ scanned: [server()], settingsAt: own(6000) })).found).toHaveLength(1)
+    expect((await stray({ scanned: [server()], settingsAt: () => ({ ok: false, errors: ['bad'] }) })).found).toEqual([])
+    const temp = (at) => ({ ok: true, settings: { standingServices: at === '/nowhere/app' ? [{ port: 5000 }] : [] } })
+    expect((await stray({ scanned: [server({ cwd: '/nowhere-tmp/app-run' })], settingsAt: temp })).found).toEqual([])
+  })
+  it('a server in a story worktree goes to the story and its epic file, by folder name or by story branch', async () => {
+    for (const [o, cwd] of [[{ trees: ['/nowhere/wt-12.1'] }, '/nowhere/wt-12.1/web'], [{ trees: ['/nowhere/wt'], branch: 'story/12.1-a' }, '/nowhere/wt/x']]) {
+      const { w, found } = await stray({ scanned: [server({ cwd })], ...o })
+      expect(found).toHaveLength(1)
+      expect(found[0]).toMatchObject({ story: '12.1', epic: '12' })
+      expect(found[0].recommend).toBe(`stop it from ${o.trees[0]} with: node .saen/stop-server.mjs 5000`)
+      expect(readdirSync(w.dir)).toContain('12.jsonl')
+      expect(readdirSync(w.dir)).not.toContain('unknown.jsonl')
+    }
+    const { found } = await stray({ scanned: [server({ cwd: '/nowhere-tmp/app-run' })] })
+    expect(found[0].recommend).toContain('stop it by hand')
   })
   it('a system where nothing answers prints one not-checked line', async () => {
     const { w, found } = await stray({})

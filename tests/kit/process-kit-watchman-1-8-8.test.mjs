@@ -69,6 +69,15 @@ describe('DW-1 run-lost', () => {
     expect(lost[0].action).toContain('epic 112-kit-1.8.8')
     expect(lost[0].action).toContain('node .saen/batch-check.mjs --epic 112-kit-1.8.8 --parts units')
   })
+  it('the epic is the docs/epics folder of the worktree for its number, not the worktree folder name', async () => {
+    const w = world()
+    const tree = join(temp('kit-w188-wt-'), '112-int')
+    mkdirSync(join(tree, 'docs', 'epics', '112-kit-x'), { recursive: true })
+    leaseFile(w, `${L1}.json`, lease(L1, { what: 'batch units', worktree: tree }))
+    await w.run('pass')
+    const [lost] = w.incidents().filter((l) => l.rule === 'run-lost')
+    expect(lost.action).toContain('node .saen/batch-check.mjs --epic 112-kit-x --parts units')
+  })
   it('a full, a release and a nightly run name their own command', async () => {
     const w = world()
     leaseFile(w, `${L1}.json`, lease(L1, { class: 'final', what: 'run-1' }))
