@@ -40,6 +40,42 @@
  *   - exit 2 from PreToolUse blocks the call, with stderr as the reason. The input holds hook_event_name, tool_name,
  *     tool_input and cwd.
  *
+ * THE JUDGE-FILE WATCH (kit 1.8.8, story 112.4; design attack R12). `node .saen/agent-lock.mjs watch` is a second
+ * mode of this script, for three more entries in the same user-level settings, each with matcher "*" (every tool):
+ *
+ *   "PreToolUse", "PostToolUse" and "PostToolUseFailure" each get, beside what is there:
+ *   { "matcher": "*", "hooks": [{ "type": "command",
+ *     "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\" watch",
+ *     "timeout": 10, "onFailure": "block" }] }
+ *
+ * (Checked against code.claude.com/docs/en/hooks on 2026-12-15: "*" matches every tool; PostToolUse runs only after a
+ * call that succeeded, PostToolUseFailure after one that failed, so both are needed; a hook's input holds tool_use_id.)
+ * Before each call it keeps the SHA-256 and the bytes of every judge file of the call's repo (the worktree of the
+ * payload's cwd, and the repo's main checkout when that is another folder) and of ~/.claude/settings.json and
+ * ~/.claude/settings.local.json, under the call's tool_use_id; after the call it reads them again. A file that changed
+ * during the call is put back from the copy, unless the story of the cwd's worktree owns it (R13, as for an edit) or
+ * its new bytes are the file as committed on the default ref or on a local integration branch (a merge, a pull, a
+ * switch of branch). The call then gets exit 2 with one line, an owner-only line goes to
+ * <state dir>/guard-refusals.jsonl (C1: { time, repo, guard, key, ms, line, ownerOnly: true }), and the bytes found are
+ * kept for the owner. This catches any tool and any program: `node -e`, a script file, `git apply`, `git stash pop`,
+ * `tar`, `npx saenlabs-kit sync`, an MCP server's write. In a Claude settings file only `permissions.allow` and
+ * `permissions.additionalDirectories` may change (Claude Code adds to them when the owner answers "don't ask again");
+ * everything else in it is compared and put back.
+ *   Its store: <state dir>/check-records/judge-watch/ (the state dir is $SAEN_STATE_DIR, else ~/.saen-kit), folders
+ * 0700 and files 0600: good/<top hash>.json (the last-known-good hashes of each folder), calls/<tool_use_id>.json (the
+ * hashes before a call), blobs/<sha256> (the bytes, by hash) and changes.jsonl (each change seen, with where it was
+ * seen). A change seen BEFORE a call (made between calls: by the owner, by Claude Code, by git in the owner's terminal,
+ * or by a program left running) is taken as good and logged in changes.jsonl, never put back: the watch cannot tell
+ * the owner's hand from an agent's there.
+ *   So the owner changes a judge file between an agent's calls. A change the owner makes while an agent's call runs
+ * is put back like an agent's; its bytes stay in blobs/ and the refusal line names that copy.
+ *   What the watch does not catch: a change made, used and put back inside one call; a program left running that
+ * changes a file between two calls (it is logged at the next call, after it may have been used); a change committed
+ * in the same call that makes it (the work tree is put back, the commit stays for review) and then merged into an
+ * integration branch; a judge pattern that starts with a glob (`**` or `*`), which it cannot list; a folder outside
+ * the cwd's worktree and the main checkout (another linked worktree). File modes are not a boundary either: the
+ * owner's `chattr +i` (root) on a judge file is the only change an agent cannot undo.
+ *
  * WHAT IT REFUSES
  *   Commands (Bash, and Monitor with a command). The text is read into words by Bash's quoting rules ($'…' escapes
  *   read), cut at ; && || | & and newlines, and read again inside $(…), backticks, `bash -c` text, `eval`, a heredoc
@@ -84,6 +120,16 @@
  *     file there); `git init` or `git clone` that makes a repo in a folder that may hold a judge file (an inner
  *     repo would hide it): the folder named, or the current one after cd, -C, env -C or sudo -D, a value of
  *     GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR, or --separate-git-dir; one it cannot tell is refused too;
+ *   - an interpreter (node, nodejs, bun, deno, python, python3, pypy, ruby, perl, php, lua, osascript) whose script
+ *     text (-e, --eval, -p, --print, -c, php's -r, `deno eval`, or the text given on stdin by a heredoc, a here-string,
+ *     or a pipe from echo or printf) names a judge path or its file name and holds a word that writes (write, append,
+ *     copy, rename, unlink, remove, open with w, a or x, exec, spawn, system, …): letter case folded, and joins between
+ *     string literals taken out first ('a'+'b', "a" "b", 'a'.'b'), so a name cut in two is found. A script text it
+ *     cannot read (a variable, $(…)) is refused. A read (no write word) is allowed. A script FILE run with a judge path
+ *     as an argument is refused unless it is on the read-only list: the files the kit lock lists whose bytes match
+ *     the lock's hash (`node .saen/read-process.mjs …`, every kit script run by its own path). With a listed script, a
+ *     file it loads first (-r, --require, --import, --loader, or NODE_OPTIONS) that is not listed is refused.
+ *     `node --check <path>` and `node --test` are allowed;
  *   - a word it cannot know where it decides ($VAR, $(…), an unmatched glob in git's paths, eval of a variable, text
  *     piped to a shell, `base64 -d | sh`). Text it cannot read at all is refused only when it holds a word one of the
  *     rules is about.
@@ -111,9 +157,13 @@
  *     `## Files` (collision-check.mjs's rules: backticked spans outside parentheses; items starting `Read only` or
  *     `Not` skipped). So in the main checkout, where the coordinator works, every judge-file edit is refused.
  *
- * WHAT IT CATCHES, AND WHAT IT DOES NOT. It catches the direct forms an agent types by mistake or by habit. A
- * determined agent can get past it: a script file it wrote and runs (./do.sh, `bash do.sh`), another language
- * (python -c building the word), an alias or function from the shell profile or ~/.gitconfig, a tool that is not
+ * WHAT IT CATCHES, AND WHAT IT DOES NOT. It catches the direct forms an agent types by mistake or by habit; the
+ * judge-file watch (above) then catches a judge file changed by any form, after the call, and puts it back. The
+ * interpreter scan cannot catch: a script file written first and run second (./do.sh, `bash do.sh`, `node w.js`,
+ * `python3 -c "exec(open('w.py').read())"`); a name built at run time from parts that are not literals
+ * (String.fromCharCode, base64, a path read from a file or a folder listing, ['process','json'].join('.'),
+ * process.env); a write word it does not list. Past both, a determined agent can still use what the watch's own
+ * limits leave open (above), an alias or function from the shell profile or ~/.gitconfig, a tool that is not
  * hooked (an MCP server with GitHub write access), a repo made inside this one by a program other than git (mkdir
  * and cp of a .git folder, a tar or unzip), `git apply` or `patch` of a diff that touches a judge file, a variable
  * in a git fetch word that holds a `:` destination or an option, `git push` with the repo's own path (not `.`) as the
@@ -126,7 +176,8 @@
  * the owner's review (decision 1); until then, branch protection and the owner's merge are the boundary.
  */
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -158,6 +209,7 @@ const REASONS = {
   refs: 'the remote-tracking refs come from the remote with git fetch, and the default branch and the integration branches move only by a merge: agents do not set, reset or delete their refs. Put a rewrite on a new branch name, or the owner runs it.',
   status: 'agents do not post commit statuses or check runs: the checks post their own.',
   approve: 'agents do not approve pull requests: the owner reviews and merges.',
+  watch: 'the judge-file watch cannot keep its copies in the state folder (check-records/judge-watch), so the call is refused: the owner fixes the folder.',
 }
 class Refusal extends Error {
   constructor(key) {
@@ -609,8 +661,11 @@ function cutCommands({ tokens }) {
   }
   start()
   for (const t of tokens) {
-    if (t.op !== undefined && !t.redirect) start()
-    else if (t.redirect) cmd.redirects.push(t)
+    if (t.op !== undefined && !t.redirect) {
+      const before = cmd
+      start()
+      if (t.op === '|' || t.op === '|&') cmd.pipedFrom = before // the command whose output this one reads (112.4)
+    } else if (t.redirect) cmd.redirects.push(t)
     else if (!cmd.words.length && !cmd.redirects.length && (KEYWORDS.has(t.raw) || t.raw === '{' || t.raw === '}')) start(t.raw)
     else cmd.words.push(t)
   }
@@ -657,6 +712,7 @@ function checkCommand(cmd, ctx) {
     if (at >= words.length) {
       // GIT_DIR=x on its own sets it for later commands when it is already exported
       for (const w of words) if (GIT_PLACE.test(w.raw)) ctx.env.gitPlace = true
+      for (const w of words) if (/^NODE_OPTIONS\+?=/.test(w.raw)) ctx.env.nodeOptions = true
       return
     }
     if (!isLiteral(words[at])) {
@@ -703,6 +759,7 @@ function checkCommand(cmd, ctx) {
       const set = /^[^=+[]*/.exec(w.value)[0]
       checkName(set)
       if (GIT_PLACE.test(`${set}=`)) ctx.env.gitPlace = true
+      if (set === 'NODE_OPTIONS') ctx.env.nodeOptions = true
     }
   } else if (name === 'script') {
     const text = optionValue(args, 'c', '--command', 'EIOBTm')
@@ -715,7 +772,204 @@ function checkCommand(cmd, ctx) {
     if (viaXargs) refuse('unknown')
     checkPathArgs(args, ctx)
   }
+  if (INTERPRETER.test(name)) checkInterpreter(name, words, at, cmd, ctx)
 }
+
+// ── interpreters (kit 1.8.8, story 112.4) ───────────────────────────────────
+
+const INTERPRETER = /^(node|nodejs|bun|deno|(python|pypy)[0-9.]*|ruby|perl|php|lua[0-9.]*|luajit|osascript)$/
+/**
+ * Each family: its options that take the script text (long, and short letters that may end a group), the options whose
+ * value is a file it loads first, and the other options that take the next word as a value.
+ */
+const FAMILIES = {
+  node: { inline: ['--eval', '--print'], letters: 'ep', glued: '', preload: ['-r', '--require', '--import', '--loader', '--experimental-loader'], value: ['--input-type', '--env-file', '-C', '--conditions', '--title', '--stack-size', '--test-reporter', '--test-reporter-destination', '--test-name-pattern'] },
+  python: { inline: [], letters: 'c', glued: 'WX', preload: [], value: ['-W', '-X', '-Q'] },
+  ruby: { inline: [], letters: 'e', glued: 'rICEF', preload: ['-r'], value: ['-I', '-C', '-E', '-F'] },
+  perl: { inline: [], letters: 'eE', glued: 'MmI', preload: [], value: ['-I', '-M', '-m'] },
+  php: { inline: [], letters: 'r', glued: 'd', preload: [], value: ['-d', '-c'] },
+  lua: { inline: [], letters: 'e', glued: 'l', preload: ['-l'], value: [] },
+  osascript: { inline: [], letters: 'e', glued: '', preload: [], value: ['-l', '-s'] },
+}
+const familyOf = (name) =>
+  /^(node|nodejs|bun|deno)$/.test(name) ? 'node' : /^(python|pypy)/.test(name) ? 'python' : /^lua/.test(name) ? 'lua' : name
+/** A word in a script text that writes, removes, moves or runs something (on the text in lower case). */
+const WRITE_WORD =
+  /write|append|copy|copyfile|rename|unlink|remove|delete|truncate|symlink|linksync|\.link\(|chmod|chown|utimes|shutil|move|\bmv\b|\bcp(sync)?\s*\(|\brm(sync|dir|tree)?\s*\(|os\.replace|exec|spawn|system|popen|subprocess|child_process|fileutils|put_contents|fopen|shell script|createwritestream|['"`]\s*>|['"`][rwaxbt]{0,2}[wax+][rwaxbt+]{0,2}['"`]/
+/** The text with joins between string literals taken out: 'a'+'b', "a" . "b", 'a'..'b', "a" "b" (DW-2). */
+const joinLiterals = (text) => text.toLowerCase().replace(/['"`]\s*(?:\+|\.{1,2})?\s*['"`]/g, '')
+
+/**
+ * node, python, ruby, perl, php, lua and osascript (see WHAT IT REFUSES): the script text, a script file given a judge
+ * path, and a file loaded before a listed script. The judge-file watch catches what this cannot read.
+ */
+function checkInterpreter(name, words, at, cmd, ctx) {
+  const family = familyOf(name)
+  const f = FAMILIES[family]
+  const args = words.slice(at + 1)
+  const texts = []
+  const preloads = []
+  let checkOnly = false
+  let stdin = false
+  for (const w of words.slice(0, at)) {
+    if (!/^NODE_OPTIONS\+?=/.test(w.raw)) continue
+    if (!known(w)) preloads.push(null)
+    else preloads.push(...preloadsIn(w.value.slice(w.value.indexOf('=') + 1).split(/\s+/)))
+  }
+  if (ctx.env.nodeOptions && family === 'node') preloads.push(null)
+  let i = 0
+  if (name === 'deno') {
+    const sub = args[0]?.value
+    if (sub === 'eval') texts.push(args[1] ?? refuse('unknown'))
+    i = sub === 'eval' ? args.length : sub === 'run' ? 1 : 0
+  }
+  for (; i < args.length; i++) {
+    const w = args[i]
+    const v = w.value
+    if (!v.startsWith('-') || texts.length) break
+    if (!known(w)) refuse('unknown')
+    if (v === '-') {
+      stdin = true
+      break
+    }
+    if (v === '--') {
+      i++
+      break
+    }
+    const eq = v.startsWith('--') ? v.indexOf('=') : -1
+    const option = eq > 0 ? v.slice(0, eq) : v
+    const glued = eq > 0 ? { ...w, value: v.slice(eq + 1) } : null
+    if (f.inline.includes(option)) texts.push(glued ?? args[++i] ?? refuse('unknown'))
+    else if (f.preload.includes(option)) preloads.push(...preloadsIn([glued ? glued.value : args[++i]?.value ?? null]))
+    else if (family === 'node' && /^(--check|-c|--test)$/.test(v)) checkOnly = true
+    else if ((family === 'python' && v === '-m') || (family === 'php' && v === '-f')) {
+      i++ // the module or the script file: run as a script that is not on the read-only list
+      break
+    } else if (f.value.includes(option)) i += glued ? 0 : 1
+    else if (v.length > 2 && f.glued.includes(v[1])) continue // a value glued to its letter: -MFile::Copy, -rjson
+    else if (/^-[A-Za-z0-9]/.test(v)) {
+      // a group of short letters: the first that takes the text ends the group (-pe, -Bc, -lne, python's -cprint(1))
+      for (let k = 1; k < v.length; k++) {
+        if (!f.letters.includes(v[k])) continue
+        const rest = v.slice(k + 1)
+        texts.push(rest && !(family === 'node' && /^[ep]+$/.test(rest)) ? { ...w, value: rest } : (args[++i] ?? refuse('unknown')))
+        break
+      }
+    }
+  }
+  if (checkOnly) return
+  // after the text come its arguments; otherwise the script (or `-`) is at i, and its arguments after it
+  const rest = args.slice(texts.length ? i : i + 1)
+  const fromStdin = !texts.length && (stdin || i >= args.length || /^\/dev\/(stdin|fd\/0)$/.test(args[i]?.value ?? ''))
+  if (fromStdin) texts.push(...stdinTexts(cmd))
+  const names = texts.length ? judgeNames(ctx) : []
+  for (const t of texts) {
+    if (!known(t)) refuse('unknown')
+    const plainText = joinLiterals(t.value)
+    if (!WRITE_WORD.test(plainText)) continue
+    if (names.some((n) => plainText.includes(n))) refuse('judge')
+    if (rest.some((w) => judgeArgument(w, ctx))) refuse('judge') // the text is given a judge path to write
+  }
+  if (texts.length || stdin || i >= args.length) return
+  const script = args[i]
+  const listed = readOnly(script, ctx)
+  if (!listed && rest.some((w) => judgeArgument(w, ctx))) refuse('judge')
+  if (listed && preloads.some((p) => p === null || !readOnly({ ...newWord(), raw: p, value: p }, ctx))) refuse('judge')
+}
+
+/** The files among the values of -r, --require, --import, --loader (a package name is not a file); null when unknown. */
+function preloadsIn(values) {
+  const files = []
+  for (let k = 0; k < values.length; k++) {
+    let v = values[k]
+    if (v === null || v === undefined) {
+      files.push(null)
+      continue
+    }
+    const option = /^(-r|--require|--import|--loader|--experimental-loader)(=(.*))?$/.exec(v)
+    if (option && values !== undefined && option[3] === undefined && values.length > 1) v = values[++k] ?? null
+    else if (option) v = option[3] ?? null
+    if (v !== null && (/^[./~]/.test(v) || /\.(m?js|cjs|m?ts|py|rb)$/.test(v))) files.push(v)
+  }
+  return files
+}
+
+/** The text a command reads on stdin: a heredoc, a here-string, or the words of echo or printf piped into it. */
+function stdinTexts(cmd) {
+  const texts = []
+  for (const r of cmd.redirects.filter((x) => /^0?<(<-?|<<)?$/.test(x.op))) {
+    if (r.heredoc) texts.push({ ...newWord(), value: r.heredoc.body })
+    else if (r.op.endsWith('<<<')) texts.push(r.target)
+  }
+  const from = cmd.pipedFrom
+  const program = from?.words.length ? programName(from.words[0]) : ''
+  if (program === 'echo' || program === 'printf') {
+    const words = from.words.slice(1)
+    texts.push(words.every(known) ? { ...newWord(), value: words.map((w) => w.value).join(' ') } : { ...newWord(), value: VAR })
+  }
+  return texts
+}
+
+/** The judge paths of the repos the command may run in, in lower case: each literal path, its file name, and the
+ * literal folder before a glob (`.github/workflows`). Names under 4 characters are left out. */
+function judgeNames(ctx) {
+  const names = new Set(['.claude/settings.json', '.claude/settings.local.json', 'settings.json', 'settings.local.json'])
+  for (const c of ctx.folders.unknown ? [ctx.cwd] : ctx.folders.list) {
+    let patterns = BUILT_IN
+    try {
+      const found = kit.findTop(c)
+      if (found.ok) patterns = repoInfo(found.top).patterns
+    } catch {
+      // a repo it cannot read: the built-in names
+    }
+    for (const p of patterns) {
+      const parts = p.toLowerCase().split('/')
+      const firstGlob = parts.findIndex((x) => /[*?[]/.test(x))
+      if (firstGlob < 0) names.add(parts.join('/'))
+      else if (firstGlob > 0) names.add(parts.slice(0, firstGlob).join('/'))
+      if (!/[*?[]/.test(parts.at(-1))) names.add(parts.at(-1))
+    }
+  }
+  return [...names].filter((n) => n.length >= 4)
+}
+
+/** True when a literal word (or an option's =value) is a judge file a write to which is refused (not a folder). */
+function judgeArgument(w, ctx) {
+  if (!isLiteral(w)) return false
+  const v = w.value.startsWith('-') ? (w.value.includes('=') ? w.value.slice(w.value.indexOf('=') + 1) : '') : w.value
+  if (v === '' || (!isAbsolute(v) && ctx.folders.unknown)) return false
+  for (const c of isAbsolute(v) ? ['/'] : ctx.folders.list) {
+    const path = resolve(c, v)
+    if (isFolder(path)) continue
+    try {
+      const reason = judgeVerdict(path, ctx)
+      if (reason === 'judge' || reason === 'userSettings') return true
+    } catch {
+      return true // a path it cannot tell
+    }
+  }
+  return false
+}
+
+/** DW-4/DW-11: a script on the read-only list, a file the repo's kit lock (on disk) lists whose bytes match its hash. */
+function readOnly(w, ctx) {
+  if (!isLiteral(w) || w.value.startsWith('~')) return false
+  for (const c of isAbsolute(w.value) ? ['/'] : ctx.folders.unknown ? [] : ctx.folders.list) {
+    const path = resolve(c, w.value)
+    try {
+      const found = kit.findTop(dirname(path))
+      if (!found.ok) return false
+      const rel = relative(found.top, resolveLinks(path)).split(sep).join('/')
+      const lock = JSON.parse(readFileSync(join(found.top, LOCK_FILE), 'utf8')).files
+      const want = isObject(lock) && typeof lock[rel] === 'string' ? lock[rel] : null
+      if (want === null || want !== `sha256-${sha256(readFileSync(path))}`) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 /** Text a program hands to a shell (flock -c, script -c, watch): read as commands. */
 function shellText(word, ctx) {
@@ -2149,6 +2403,407 @@ function filesPaths(text) {
   return paths
 }
 
+// ── the judge-file watch (kit 1.8.8, story 112.4; see THE JUDGE-FILE WATCH above) ──
+
+const WATCH_FILE_MAX = 8 * 1024 * 1024 // a larger judge file is compared by size and time, and put back from no copy
+const WATCH_FILES_MAX = 5000
+const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
+const ABSENT = Object.freeze({ kind: 'absent', key: 'absent' })
+const SETTINGS_RELS = new Set(['.claude/settings.json', '.claude/settings.local.json'])
+const DAY_MS = 24 * 60 * 60 * 1000
+const KEEP_MS = 30 * DAY_MS // a copy no record names is removed after this
+const EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
+
+/** The watch's folder, <state dir>/check-records/judge-watch: each folder made 0700, and this user's own. */
+function watchStore() {
+  const given = process.env.SAEN_STATE_DIR
+  const state = given !== undefined && isAbsolute(given) ? resolve(given) : join(homedir(), '.saen-kit')
+  const root = join(state, 'check-records', 'judge-watch')
+  for (const folder of [state, join(state, 'check-records'), root, join(root, 'good'), join(root, 'calls'), join(root, 'blobs')]) {
+    try {
+      mkdirSync(folder, { mode: 0o700 })
+    } catch (error) {
+      if (error.code !== 'EEXIST') refuse('watch')
+    }
+    const stat = lstatSync(folder)
+    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) refuse('watch')
+  }
+  return { state, root }
+}
+
+/** Writes a whole file under a new name, then moves it over `path`, so a reader never sees half of it. */
+function saveWhole(path, data, mode = 0o600) {
+  const draft = join(dirname(path), `.${basename(path)}.${randomUUID()}.draft`)
+  try {
+    writeFileSync(draft, data, { mode, flag: 'wx' })
+    chmodSync(draft, mode) // the umask may have taken bits away
+    renameSync(draft, path)
+  } finally {
+    rmSync(draft, { force: true })
+  }
+}
+function readJson(path) {
+  try {
+    const stat = lstatSync(path)
+    return stat.isFile() && stat.size <= 64 * MAX_FILE ? JSON.parse(readFileSync(path, 'utf8')) : null
+  } catch {
+    return null
+  }
+}
+function keepBlob(store, entry) {
+  if (entry.kind !== 'file') return
+  const path = join(store.root, 'blobs', entry.sha)
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) return
+  saveWhole(path, entry.bytes)
+}
+function readBlob(store, sha) {
+  if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) return null
+  try {
+    const bytes = readFileSync(join(store.root, 'blobs', sha))
+    return sha256(bytes) === sha ? bytes : null
+  } catch {
+    return null
+  }
+}
+
+/** A Claude settings file read as { value, part }: part is the value without permissions.allow and
+ * permissions.additionalDirectories, the two lists Claude Code itself adds to; undefined when it is not a JSON object. */
+function settingsPart(bytes) {
+  try {
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (!isObject(value)) return undefined
+    const part = structuredClone(value)
+    if (isObject(part.permissions)) {
+      delete part.permissions.allow
+      delete part.permissions.additionalDirectories
+      if (Object.keys(part.permissions).length === 0) delete part.permissions
+    }
+    return { value, part }
+  } catch {
+    return undefined
+  }
+}
+const stable = (v) =>
+  Array.isArray(v) ? `[${v.map(stable).join(',')}]` : isObject(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}` : JSON.stringify(v)
+function settingsKey(bytes) {
+  const read = settingsPart(bytes)
+  if (read === undefined) return `raw ${sha256(bytes)}`
+  return Object.keys(read.part).length ? `json ${sha256(stable(read.part))}` : 'absent'
+}
+
+/** What is at a path now: { kind: file|absent|other, key (what is compared), sha, mode, bytes }. */
+function entryOf(abs, settings) {
+  let stat
+  try {
+    stat = lstatSync(abs)
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? ABSENT : { kind: 'other', key: `error ${error.code}` }
+  }
+  if (stat.isSymbolicLink()) {
+    let to = '?'
+    try {
+      to = readlinkSync(abs)
+    } catch {
+      // the link's text cannot be read: '?' still differs from a file
+    }
+    return { kind: 'other', key: `link ${to}` }
+  }
+  if (!stat.isFile()) return { kind: 'other', key: stat.isDirectory() ? 'folder' : 'special' }
+  if (stat.size > WATCH_FILE_MAX) return { kind: 'other', key: `big ${stat.size} ${stat.mtimeMs}` }
+  const bytes = readFileSync(abs)
+  const sha = sha256(bytes)
+  return { kind: 'file', key: settings ? settingsKey(bytes) : sha, sha, mode: stat.mode & 0o7777, bytes }
+}
+const stored = (files) => Object.fromEntries(Object.entries(files).map(([rel, { bytes, ...rest }]) => [rel, rest]))
+const keysOf = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
+const placeId = (top) => sha256(top).slice(0, 24)
+
+/** The places a call may change: ~/.claude's two settings files, the cwd's worktree and the repo's main checkout. */
+function watchPlaces(cwd) {
+  const places = [{ top: join(homedir(), '.claude'), files: ['settings.json', 'settings.local.json'], settings: () => true, owns: () => false, onBranch: () => false }]
+  const found = cwd === null ? { ok: false } : kit.findTop(cwd)
+  if (!found.ok) return places
+  const tops = [found.top]
+  const main = mainCheckout(found.top)
+  if (main !== null && main !== found.top) tops.push(main)
+  for (const top of tops) {
+    let info = { patterns: BUILT_IN, ref: null, integration: [] }
+    try {
+      info = repoInfo(top)
+    } catch {
+      // a repo it cannot read: its built-in judge paths are still watched
+    }
+    places.push({
+      top,
+      files: watchList(top, info.patterns),
+      settings: (rel) => SETTINGS_RELS.has(rel.toLowerCase()),
+      owns: (rel) => {
+        try {
+          return storyOwns(rel, top, { cwd })
+        } catch {
+          return false
+        }
+      },
+      onBranch: (rel, entry) => onBranch(top, info, rel, entry),
+    })
+  }
+  return places
+}
+function mainCheckout(top) {
+  try {
+    const common = git(top, ['rev-parse', '--git-common-dir'])
+    const dir = common.ok ? resolve(top, lines(common.out)[0] ?? '') : ''
+    return basename(dir) === '.git' && isFolder(dirname(dir)) ? realpathSync(dirname(dir)) : null
+  } catch {
+    return null
+  }
+}
+/** The judge paths of a folder to watch: each literal pattern (there or not), and the files a glob pattern fits below
+ * its literal folder. A pattern that starts with a glob is not listed (the header says so). */
+function watchList(top, patterns) {
+  const files = new Set()
+  const list = (folder) => {
+    try {
+      return lstatSync(join(top, folder)).isSymbolicLink() ? [] : readdirSync(join(top, folder))
+    } catch {
+      return []
+    }
+  }
+  for (const pattern of patterns) {
+    const parts = pattern.split('/')
+    const firstGlob = parts.findIndex((p) => /[*?[]/.test(p))
+    if (firstGlob < 0) files.add(pattern)
+    if (firstGlob <= 0) continue
+    let bases = ['']
+    for (const part of parts.slice(0, firstGlob)) bases = bases.flatMap((b) => list(b).filter((n) => fold(n) === fold(part)).map((n) => (b ? `${b}/${n}` : n)))
+    const queue = [...bases]
+    while (queue.length && files.size < WATCH_FILES_MAX) {
+      const folder = queue.shift()
+      for (const n of list(folder)) {
+        const rel = `${folder}/${n}`
+        if (kit.matchesPath(pattern, rel)) files.add(rel)
+        if (isFolder(join(top, rel))) queue.push(rel)
+      }
+    }
+  }
+  return [...files].slice(0, WATCH_FILES_MAX)
+}
+/** True when the file's new state is the one committed on the default ref or on a local integration branch. */
+function onBranch(top, info, rel, entry) {
+  if (entry.kind !== 'file' && entry.kind !== 'absent') return false
+  try {
+    const refs = info.ref ? [info.ref.commit] : []
+    if (info.integration.length) {
+      for (const ref of lines(git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).out)) {
+        if (info.integration.some((re) => re.test(ref.slice('refs/heads/'.length)))) refs.push(ref)
+      }
+    }
+    // a file gone is taken as good only when one of the branches lacks it and another has it (a switch of branch), so
+    // a file no branch holds (a local settings file) is put back
+    let lacks = false
+    let holds = false
+    for (const ref of refs) {
+      const there = treeEntry(top, ref, rel)
+      if (there === null) lacks = true
+      else holds = true
+      if (entry.kind === 'file' && there !== null && there.id === gitBlobId(entry.bytes, there.id.length)) return true
+    }
+    return entry.kind === 'absent' && lacks && holds
+  } catch {
+    // a branch it cannot read is not one the file is on
+  }
+  return false
+}
+const gitBlobId = (bytes, length) =>
+  createHash(length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+
+function currentOf(place) {
+  const now = {}
+  for (const rel of place.files) now[rel] = entryOf(join(place.top, rel), place.settings(rel))
+  return now
+}
+const shown = (text, max = 200) => String(text).replace(/[^\P{Cc}]/gu, '?').slice(0, max)
+function logChange(store, change) {
+  appendFileSync(join(store.root, 'changes.jsonl'), `${JSON.stringify({ time: new Date().toISOString(), ...change })}\n`, { mode: 0o600 })
+}
+/** The last-known-good hashes of a place become `now`; a change from them is logged first (made between calls). */
+function takeAsGood(store, place, now, tool, when) {
+  const path = join(store.root, 'good', `${placeId(place.top)}.json`)
+  const good = readJson(path)
+  if (good?.top === place.top && isObject(good.files)) {
+    for (const rel of keysOf(good.files, now)) {
+      const [before, after] = [good.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
+      if (before.key !== after.key) logChange(store, { top: place.top, path: shown(rel), before: before.sha ?? before.key, after: after.sha ?? after.key, when, tool, done: 'taken as good' })
+    }
+  }
+  saveWhole(path, JSON.stringify({ v: 1, top: place.top, files: stored(now) }))
+}
+
+/** Before a call: each place's hashes and bytes are kept, under the call's id; a change made since the last call is
+ * taken as good and logged. */
+function watchBefore(store, places, callId, tool) {
+  const snapshot = {}
+  for (const place of places) {
+    const now = currentOf(place)
+    for (const entry of Object.values(now)) keepBlob(store, entry)
+    takeAsGood(store, place, now, tool, 'between calls')
+    snapshot[placeId(place.top)] = { top: place.top, files: stored(now) }
+  }
+  if (callId) saveWhole(join(store.root, 'calls', `${callId}.json`), JSON.stringify({ v: 1, time: new Date().toISOString(), places: snapshot }))
+  prune(store)
+}
+
+/** After a call: each judge file that changed during it, no story owning it and no branch holding it, is put back.
+ * Returns [{ top, rel, back, kept }], one for each file put back (or that could not be). */
+function watchAfter(store, places, callId, tool) {
+  const callFile = callId ? join(store.root, 'calls', `${callId}.json`) : null
+  const call = callFile ? readJson(callFile) : null
+  const refused = []
+  for (const place of places) {
+    const now = currentOf(place)
+    for (const entry of Object.values(now)) keepBlob(store, entry)
+    const before = call?.places?.[placeId(place.top)]
+    if (!isObject(before) || before.top !== place.top || !isObject(before.files)) {
+      takeAsGood(store, place, now, tool, 'after a call with no copy from before it')
+      continue
+    }
+    for (const rel of keysOf(before.files, now)) {
+      const [was, is] = [before.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
+      if (was.key === is.key) continue
+      const change = { top: place.top, path: shown(rel), before: was.sha ?? was.key, after: is.sha ?? is.key, when: 'during a call', tool }
+      const why = place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
+      if (why) {
+        logChange(store, { ...change, done: `taken as good: ${why}` })
+        continue
+      }
+      const back = putBack(store, place, rel, was, is)
+      logChange(store, { ...change, done: back ? 'put back' : 'could not be put back' })
+      now[rel] = entryOf(join(place.top, rel), place.settings(rel))
+      keepBlob(store, now[rel])
+      if (back) alignCalls(store, callFile, placeId(place.top), rel, now[rel])
+      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null })
+    }
+    saveWhole(join(store.root, 'good', `${placeId(place.top)}.json`), JSON.stringify({ v: 1, top: place.top, files: stored(now) }))
+  }
+  if (callFile) rmSync(callFile, { force: true })
+  return refused
+}
+
+/** A call still running whose copy from before holds the change just put back (its Pre ran after the change was made)
+ * gets the file as put back, so that its Post does not bring the change again. */
+function alignCalls(store, own, id, rel, entry) {
+  const folder = join(store.root, 'calls')
+  for (const n of readdirSync(folder)) {
+    const path = join(folder, n)
+    if (path === own || !n.endsWith('.json')) continue
+    const call = readJson(path)
+    const files = call?.places?.[id]?.files
+    if (!isObject(files) || (files[rel] ?? ABSENT).key === entry.key) continue
+    files[rel] = stored({ [rel]: entry })[rel]
+    try {
+      saveWhole(path, JSON.stringify(call))
+    } catch {
+      // that call ended meanwhile
+    }
+  }
+}
+
+/** Puts a file back as it was before the call: true when done. A folder or a link from before is left to the owner. */
+function putBack(store, place, rel, was, is) {
+  const abs = join(place.top, rel)
+  try {
+    if (is.key === 'folder' || is.key === 'special' || is.key.startsWith('error ')) return false
+    let bytes = null
+    if (was.kind === 'file') {
+      bytes = readBlob(store, was.sha)
+      if (bytes === null) return false
+    } else if (was.kind !== 'absent') return false
+    if (place.settings(rel)) bytes = withAllowLists(bytes, is)
+    if (is.kind !== 'absent') rmSync(abs, { force: true })
+    if (bytes === null) return true
+    mkdirSync(dirname(abs), { recursive: true })
+    saveWhole(abs, bytes, was.mode ?? 0o644)
+    return true
+  } catch {
+    return false
+  }
+}
+/** A settings file's bytes from before, with the allow lists as they are now (Claude Code may have added to them while
+ * the call waited for the owner's answer). null: no file. */
+function withAllowLists(bytes, is) {
+  const now = is.kind === 'file' ? settingsPart(is.bytes) : undefined
+  const then = bytes === null ? { value: {} } : settingsPart(bytes)
+  if (then === undefined || now === undefined || !isObject(now.value.permissions)) return bytes
+  const out = then.value
+  const permissions = isObject(out.permissions) ? out.permissions : {}
+  for (const key of ['allow', 'additionalDirectories']) {
+    if (Object.hasOwn(now.value.permissions, key)) permissions[key] = now.value.permissions[key]
+    else delete permissions[key]
+  }
+  if (Object.keys(permissions).length) out.permissions = permissions
+  else delete out.permissions
+  return Object.keys(out).length || bytes !== null ? Buffer.from(`${JSON.stringify(out, null, 2)}\n`) : null
+}
+
+/** Once a day: a call's copy older than a day is removed, and a kept file no record names after KEEP_MS. */
+function prune(store) {
+  const mark = join(store.root, 'pruned')
+  const age = (path) => Date.now() - (lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0)
+  if (age(mark) < DAY_MS) return
+  saveWhole(mark, new Date().toISOString())
+  const named = new Set()
+  const collect = (record) => {
+    for (const place of Object.values(isObject(record?.places) ? record.places : record ? { one: record } : {})) {
+      for (const entry of Object.values(isObject(place?.files) ? place.files : {})) if (typeof entry?.sha === 'string') named.add(entry.sha)
+    }
+  }
+  for (const n of readdirSync(join(store.root, 'calls'))) {
+    const path = join(store.root, 'calls', n)
+    if (age(path) > DAY_MS) rmSync(path, { force: true })
+    else collect(readJson(path))
+  }
+  for (const n of readdirSync(join(store.root, 'good'))) collect(readJson(join(store.root, 'good', n)))
+  for (const n of readdirSync(join(store.root, 'blobs'))) {
+    const path = join(store.root, 'blobs', n)
+    if (!named.has(n) && age(path) > KEEP_MS) rmSync(path, { force: true })
+  }
+}
+
+/** `watch` mode: the hook JSON of PreToolUse, PostToolUse or PostToolUseFailure. Returns the refusal line, or null. */
+function watchPayload(bytes) {
+  const started = Date.now()
+  let input
+  try {
+    input = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+  } catch {
+    refuse('payload')
+  }
+  if (!isObject(input) || !EVENTS.has(input.hook_event_name) || typeof input.tool_name !== 'string') refuse('payload')
+  const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) && input.cwd.length <= MAX_PATH && !HIDDEN.test(input.cwd) ? input.cwd : null
+  const callId = typeof input.tool_use_id === 'string' && CALL_ID.test(input.tool_use_id) ? input.tool_use_id : null
+  const tool = shown(input.tool_name, 64)
+  const store = watchStore()
+  const places = watchPlaces(cwd)
+  if (input.hook_event_name === 'PreToolUse') {
+    try {
+      watchBefore(store, places, callId, tool)
+    } catch (error) {
+      if (error instanceof Refusal) throw error
+      refuse('watch')
+    }
+    return null
+  }
+  const refused = watchAfter(store, places, callId, tool)
+  if (!refused.length) return null
+  const names = refused.slice(0, 3).map((r) => shown(r.rel, 120)).join(', ') + (refused.length > 3 ? `, and ${refused.length - 3} more` : '')
+  const all = refused.every((r) => r.back)
+  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.`
+  const kept = refused.map((r) => `${shown(r.rel, 120)} in ${shown(r.top, 300)}: ${r.back ? 'put back' : 'NOT put back'}${r.kept ? `, its changed copy ${r.kept}` : ''}`).join('; ')
+  const record = { time: new Date().toISOString(), repo: refused[0].top, guard: 'agent-lock', key: 'judgeWatch', ms: Date.now() - started, line: `${line} ${kept}`, ownerOnly: true }
+  appendFileSync(join(store.state, 'guard-refusals.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 })
+  return line
+}
+
 // ── the payload ─────────────────────────────────────────────────────────────
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -2195,34 +2850,45 @@ function checkPayload(bytes) {
 // The exit code is 2 until a check finishes; a finished check sets it to 0.
 process.exitCode = 2
 let finished = false
-function finish(key) {
+/** Ends the run: exit 0 with no output when `key` is empty, else exit 2 with one line (`text`, or the key's reason). */
+function finish(key, text) {
   if (finished) return
   finished = true
   process.exitCode = key ? 2 : 0
   if (!key) process.exit()
-  process.stderr.write(`agent-lock: ${REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
+  process.stderr.write(`agent-lock: ${text ?? REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
 }
 process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 process.on('unhandledRejection', () => (finished ? process.exit(2) : finish('internal')))
 
-const chunks = []
-let size = 0
-setTimeout(() => finish('payload'), INPUT_MS)
-process.stdin.on('error', () => finish('payload'))
-process.stdin.on('data', (chunk) => {
-  size += chunk.length
-  if (size > MAX_INPUT) finish('payload')
-  else chunks.push(chunk)
-})
-process.stdin.on('end', async () => {
-  if (finished) return
-  let reason = ''
-  try {
-    // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
-    kit = await import('./opt-in.mjs')
-    checkPayload(Buffer.concat(chunks))
-  } catch (error) {
-    reason = error instanceof Refusal ? error.key : 'internal'
-  }
-  finish(reason)
-})
+// No argument: the lock (PreToolUse). `watch`: the judge-file watch.
+const MODE = process.argv[2]
+if (process.argv.length > 3 || (MODE !== undefined && MODE !== 'watch')) finish('payload')
+else {
+  const chunks = []
+  let size = 0
+  setTimeout(() => finish('payload'), INPUT_MS)
+  process.stdin.on('error', () => finish('payload'))
+  process.stdin.on('data', (chunk) => {
+    size += chunk.length
+    if (size > MAX_INPUT) finish('payload')
+    else chunks.push(chunk)
+  })
+  process.stdin.on('end', async () => {
+    if (finished) return
+    let reason = ''
+    let line
+    try {
+      // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
+      kit = await import('./opt-in.mjs')
+      if (MODE === 'watch') {
+        line = watchPayload(Buffer.concat(chunks)) ?? undefined
+        if (line) reason = 'judge'
+      } else checkPayload(Buffer.concat(chunks))
+    } catch (error) {
+      reason = error instanceof Refusal ? error.key : 'internal'
+      line = undefined
+    }
+    finish(reason, line)
+  })
+}
