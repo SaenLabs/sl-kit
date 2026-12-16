@@ -70,7 +70,7 @@ describe('L1: the owner-away words never stand beside an override line', () => {
   it('ownerAway drops the trailing "Override: SAEN_GUARD_OVERRIDE=<reason>, logged."', () => {
     const text = lease.ownerAway('epic 12-demo is not approved for building. Show the owner the plan. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.')
     expect(text).not.toContain('Override: SAEN_GUARD_OVERRIDE')
-    expect(text).toBe(`epic 12-demo is not approved for building. Show the owner the plan.\n${lease.OWNER_AWAY}`)
+    expect(text).toBe(`epic 12-demo is not approved for building. Show the owner the plan.\n${lease.OWNER_PUSH}\n${lease.OWNER_AWAY}`)
   })
 })
 
