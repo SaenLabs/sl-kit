@@ -379,6 +379,32 @@ describe('112.32: a code file under e2e, checks, journeys or browser is a check 
     refusedRun(r)
     expect(r.l.err).toContain(name)
   })
+  describe('R124: the executed script is a runner only when the command also names the story\'s own check', () => {
+    const [RUN, SHARDS, SMOKE] = ['tests/e2e/webkit/run.mjs', 'tests/e2e/run-shards.mjs', 'tests/e2e/smoke.mjs']
+    const made = () => {
+      const { dir, put } = story([OTHER, RUN, SHARDS, SMOKE, 'tests/e2e/run-changed.mjs', 'tests/e2e/checks/run.mjs'])
+      put(OWN, '')
+      put('lanes.txt', `${OWN}\n`)
+      put('mixed.txt', `${OWN}\n${OTHER}\n`)
+      return dir
+    }
+    it.each([
+      ['an own check by path', ['node', RUN, OWN]],
+      ['an own check by bare name', ['node', RUN, 'own']],
+      ['a list of own checks', ['node', SHARDS, 'lanes.txt']],
+      ['through a shell text', ['bash', '-c', `nice -n 10 node ${RUN} own`]],
+    ])('a runner with %s passes', async (_, command) => { expect((await ran(command, { dir: made() })).code).toBe(0) })
+    it.each([
+      ['a list with a foreign entry', ['node', SHARDS, 'mixed.txt']],
+      ['smoke alone', ['node', SMOKE]],
+      ['run-changed alone', ['node', 'tests/e2e/run-changed.mjs']],
+      ['run-shards alone', ['node', SHARDS]],
+      ['smoke, an own check and an older check', ['node', SMOKE, OWN, OTHER]],
+      ['a runner in a checks folder', ['node', 'tests/e2e/checks/run.mjs', 'own']],
+      ['an own check run by another command', ['bash', '-c', `node ${SMOKE}; node ${OWN}`]],
+      ['a test run', ['node', '--test', SMOKE, OWN]],
+    ])('%s is refused', async (_, command) => { refusedRun(await ran(command, { dir: made() })) })
+  })
   it('isTestFile itself does not change', async () => {
     const { isTestFile } = await load('check-records.mjs')
     expect(isTestFile(OTHER, [])).toBe(false)

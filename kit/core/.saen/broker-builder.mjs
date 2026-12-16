@@ -11,6 +11,9 @@
 // command that names no such file (a build, a stack, a server) passes. A CHECK OR TEST FILE is one by check-records.mjs isTestFile (with checks.testFiles) or, here
 // only, a code file or run-all script under a folder e2e, checks, journeys or browser: never a helper (by folder or name: setup, server, fixtures, utils and the like),
 // a *.config.*, a .d.ts, a build output or node_modules; in a command or a list only when on disk; not a word of git, cat, a linter, `node --check`, or a loaded --import.
+// A RUNNER: the script a command executes (no test run), under e2e or browser and in no checks or journeys folder, passes when that command also names, after it, one of
+// the story's own checks (a path, a bare name without extension, or in a list file). Alone it is a check. Judged by the command, never by a file's text.
+// KNOWN LIMIT: a bare word equal to the story's own check name lets a runner pass though it may run more (it stops habit, not a deliberate trick).
 // THE UNIT SUITES. A run that is exactly commands.unitAll or commands.unitShared (words joined by one space, or `bash|sh -c` and the text) of the settings committed
 // at THE BASE (never HEAD or the work tree; no base, no pass) passes, logged as a `why` line with its name; never a browser or e2e run (playwright, cypress and the
 // like, an e2e word, --browser). THE BASE: the nearest, by commits, local or remote branch other than the current one that fits the settings' integrationBranch or
@@ -22,9 +25,8 @@
 // refused when that cannot be written. ONLY AN EXPLICIT `--class builder` is measured and gets an end. THE LEASE END: `--for <minutes>` (1 to 240; default 30),
 // recorded as `ends` (ISO) and printed by `broker status`; nothing here ends a lease that passes it. KNOWN GAPS. Runs inside another live lease or with
 // SAEN_BROKER=off; a script or package script that finds files itself (`find | xargs`, another loop or runner name); alias and package imports.
-//   askProblem(asked)  null, or the usage text for a bad --why or --for (exit 2). forOf(spec), endsOf(minutes, since)  a builder lease's minutes; its { ends }
-//   check(asked, system, state, run)  the refusal text, or null. allowedFiles(cwd, patterns, system)  { files, others, changed, readers, top, based, base }
-//   unitSuiteOf(command, top, base, system)  'unitAll', 'unitShared' or null. SYSTEM  what a test replaces
+//   askProblem(asked)  null, or the usage text for a bad --why or --for (exit 2). forOf(spec), endsOf(minutes, since)  a builder lease's minutes; its { ends }. SYSTEM  what a test replaces
+//   check(asked, system, state, run)  the refusal text, or null. allowedFiles(..)  { files, others, changed, readers, top, based, base }. unitSuiteOf(..)  'unitAll', 'unitShared' or null
 import { spawnSync } from 'node:child_process'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -40,8 +42,9 @@ const [WHY_MIN, WHY_MAX, LIST_MAX] = [10, 300, 1024 * 1024]
 const LIST_NAME = /\.(?:txt|list|lst)$/
 const RULING = /\bR\d{1,3}\b|\bowner\b[^.]{0,60}?(?:\b\d{4}-\d{2}-\d{2}\b|[\s:(]["'“‘]\S)/i
 const BASES = /^(?:feature\/epic-.+|main|master|develop|trunk)$/
-// this limit only: a check folder's code and run-all scripts, without helpers and build output
 const CHECK_DIR = /(?:^|\/)(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*(?:[^/]+\.(?:[cm]?[jt]sx?|py)|(?:run[-_])?all(?:[-_][\w-]+)?\.sh|run[-_](?:checks|e2e|journeys)[\w-]*\.sh)$/
+const [SCRIPT_FILE, INTERPRETER, KEPT] = [/\.(?:[cm]?[jt]sx?|py|sh)$/, /^(?:node|tsx|bun|bash|sh|zsh|deno|python3?)$/, /(?:^|\/)(?:checks|journeys)\//] // KEPT: never a runner there
+const bare = (path) => basename(path).replace(/\.[^.]+$/, '')
 const NOT_CHECK = /(?:^|\/)(?:node_modules|dist|build|out|coverage|\.next|fixtures?|helpers?|support|utils?|lib|mocks?|page-objects)\/|^\.\.\/|\.config\.[cm]?[jt]s$|\.d\.[cm]?ts$/
 const HELPER = /(?:^|\/)(?:_[^/]*|(?:[^/]*[-_.])?(?:setup|teardown|server|helpers?|fixtures?|utils?|env|support|seed|mocks?))\.[a-z]+$/
 const CHECK_FOLDER = /(?:^|\/)(?:e2e|tests?)\/(?:[^/]+\/)*(?:checks|journeys|e2e)$|^(?:checks|journeys|e2e)$/
@@ -71,20 +74,17 @@ function readsChanged(top, path, changed, system) { // it, or what it imports by
 }
 const isCheck = (path, patterns) => isTestFile(path, patterns) || inCheckDir(path)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
-
 const gitFree = () => { // the environment without what would point git at another repo than the folder's
   const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' }
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[name]
   return env
 }
-
 export const SYSTEM = Object.freeze({
   git: (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8', shell: false, maxBuffer: 1 << 26, env: gitFree() }),
   affected: (cwd, base) => spawnSync(process.execPath, [join(HERE, 'affected-tests.mjs'), '--base', base], { cwd, encoding: 'utf8', shell: false, timeout: 120_000, maxBuffer: 1 << 26, env: gitFree() }),
   read: (path, max) => { // the first `max` bytes of a regular file that is no link: { text } or { problem }
     let fd = null
-    try {
-      if (lstatSync(path).isSymbolicLink()) return { problem: 'a link' }
+    try { if (lstatSync(path).isSymbolicLink()) return { problem: 'a link' }
       fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       if (!fstatSync(fd).isFile()) return { problem: 'not a file' }
       const bytes = Buffer.alloc(max)
@@ -132,8 +132,7 @@ export function allowedFiles(cwd, patterns, system = SYSTEM) {
   let readers = false
   if (best !== null && changed.length > 0) {
     const result = system.affected(top, best.base)
-    // it exits 1 both with a list (no test reaches a code file) and when git failed: only the summary line says read
-    if (/^affected-tests: \d+ tests for /m.test(result?.stdout ?? '') && [0, 1].includes(result.status)) {
+    if (/^affected-tests: \d+ tests for /m.test(result?.stdout ?? '') && [0, 1].includes(result.status)) { // exit 1 is also a failed git: the summary line says read
       readers = true
       for (const line of result.stdout.split('\n')) if (isCheck(line, patterns)) files.add(line)
     }
@@ -146,14 +145,12 @@ const SHELLS = /^(?:bash|sh|zsh|dash)$/
 const RUNNERS = /^(?:vitest|jest|mocha|pytest|py\.test)$/
 const MANAGERS = /^(?:npm|pnpm|yarn|bun|turbo)$/
 const SCRIPT = /^(?:test|check|checks|e2e|journeys)(?:$|[:_.-])/
-// a type, lint or format check by its name (check-types, check:lint): a build step, never a test run
-const STATIC = /^checks?[:_.-](?:types?|typecheck|tsc|ts|lint|eslint|format|fmt|prettier|style)(?:$|[:_.-])/
+const STATIC = /^checks?[:_.-](?:types?|typecheck|tsc|ts|lint|eslint|format|fmt|prettier|style)(?:$|[:_.-])/ // by name (check-types, check:lint): a build step, never a test run
 const NOT_A_RUN = /^(?:echo|printf|grep|rg|cat|ls|which|pkill|pgrep|git|mkdir|rm|cp|mv)$/
 const READS_ONLY = /^(?:eslint|prettier|biome|tsc)$/ // as after NOT_A_RUN, their words run no file of a check folder
 const INSTALLS = /^(?:install|add|remove|uninstall|i|ci|update|up)$/
 const DIRECTED = /^(?:-C|--dir|--prefix|--cwd|--filter|-F|-w|--workspace)$/
-// an option whose next word is its own value, never a file or a filter of the run
-const VALUED = /^(?:-C|-c|-g|-k|-m|--dir|--root|--rootdir|--prefix|--cwd|--config|--output\w*|--outDir|--junitxml|--reporter|--test-reporter[\w-]*|--exclude|--ignore[\w-]*|--grep|--project|--filter)$/
+const VALUED = /^(?:-C|-c|-g|-k|-m|--dir|--root|--rootdir|--prefix|--cwd|--config|--output\w*|--outDir|--junitxml|--reporter|--test-reporter[\w-]*|--exclude|--ignore[\w-]*|--grep|--project|--filter)$/ // the next word is its value
 const nameOf = (word) => basename(word).replace(/\.[cm]?js$/, '')
 
 function shellSegments(text) { // the commands of a shell text, each a list of words with their quotes removed
@@ -194,18 +191,18 @@ function runnerAt(words) { // the place of the word after which a test run's arg
   return -1
 }
 
-function namedBy(command, cwd, top, others, patterns, system) { // what a command names (paths from the top folder)
-  const [named, problems, wide] = [new Set(), new Set(), new Set()]
-  let [at, runs, unnamed, piped, quiet, loop] = [cwd, 0, 0, false, false, null]
+function namedBy(command, cwd, top, others, patterns, own, mine, system) { // what a command names (paths from the top folder)
+  const [named, problems, wide, names] = [new Set(), new Set(), new Set(), new Set([...mine].map(bare))]
+  let [said, lines, at, runs, unnamed, piped, quiet, loop] = [[], [], cwd, 0, 0, false, false, null] // said: one command's [path, word] pairs; lines: of its lists
   const holdsOthers = (word) => others.some((path) => path.startsWith(`${rel(word)}/`)) // the folder holds another check
   const shown = (word) => safeText(word).slice(0, 80)
   const rel = (word) => relative(top, isAbsolute(word) ? word : resolve(at, word))
   const stat = (word) => attempt(() => lstatSync(resolve(at, word), { throwIfNoEntry: false }))
   const isNamed = (word) => isTestFile(rel(word), patterns) || (inCheckDir(rel(word)) && stat(word)?.isFile() === true)
-  const read = (raw, loaded) => { // the check or test files of one word; true when it named any
+  const read = (raw, loaded, pos) => { // the check or test files of one word; true when it named any
     const word = raw.replace(/^-[^=]*=/, '').replace(/^(?:\$?\()+|^['"]|['";&|)]+$/g, '').replace(/::.*$/, '').replace(/(?::\d+)+$/, '')
     if (word === '' || word.startsWith('-') || /[*?{]/.test(word)) return false
-    if (quiet || loaded ? isTestFile(rel(word), patterns) : isNamed(word)) return named.add(rel(word)), true
+    if (quiet || loaded ? isTestFile(rel(word), patterns) : isNamed(word)) return said.push([rel(word), pos]), true
     const listed = word.replace(/^@/, '')
     if (!(word.startsWith('@') || LIST_NAME.test(word)) || stat(listed) === undefined) return false
     const got = system.read(resolve(at, listed), LIST_MAX)
@@ -214,26 +211,32 @@ function namedBy(command, cwd, top, others, patterns, system) { // what a comman
     const tests = entries.filter((line) => !/\s/.test(line) && isNamed(line))
     if (tests.length === 0) return false
     if (tests.length !== entries.length) problems.add(`${shown(word)} is not a list of check or test files only`)
-    for (const line of tests) named.add(rel(line))
+    lines.push(...entries)
+    for (const line of tests) said.push([rel(line), pos])
     return true
   }
   for (const words of segmentsOf(command)) {
     if (words[0] === 'cd' && words[1] !== undefined) { at = resolve(at, words[1]); continue }
     const head = words.filter((word) => !/^\w+=/.test(word)).slice(0, 3).map(nameOf)
     quiet = NOT_A_RUN.test(head[0] ?? '') || head.some((word) => READS_ONLY.test(word)) || words.includes('--check')
+    ;[said, lines] = [[], []]
     const found = words.flatMap((word, i) => {
       const loaded = LOADS.test(words[i - 1] ?? '') || /^--(?:import|require|loader)=/.test(word)
-      return (/\s/.test(word) ? [word, ...word.split(/\s+/)] : [word]).map((one) => read(one, loaded))
+      return (/\s/.test(word) ? [word, ...word.split(/\s+/)] : [word]).map((one) => read(one, loaded, i))
     })
     // a script given a whole check folder, and `for f in <check folder>/*; do node "$f"`
     const tool = words.findIndex((word) => !/^(?:\w+=.*|do|npx|exec)$/.test(word))
-    const runs1 = !quiet && /^(?:node|tsx|bun|bash|sh|zsh|deno|python3?)$/.test(nameOf(words[tool] ?? ''))
+    const runs1 = !quiet && INTERPRETER.test(nameOf(words[tool] ?? ''))
+    const exe = words.findIndex((word) => INTERPRETER.test(nameOf(word)))
+    const started = words.findIndex((word, i) => i >= (exe < 0 ? tool : exe + 1) && SCRIPT_FILE.test(word) && !word.startsWith('-') && !LOADS.test(words[i - 1] ?? ''))
+    const path = started < 0 || (exe < 0 && started !== tool) || words.slice(exe + 1, started).some((word) => /^(?:-[ep]|--eval|--print)/.test(word)) ? null : rel(words[started])
+    const excused = path !== null && !quiet && runnerAt(words) < 0 && inCheckDir(path) && !KEPT.test(path) && !isTestFile(path, patterns) &&
+      (said.some(([one, i]) => i > started && one !== path && own(one)) || [...words.slice(started + 1), ...lines].some((word) => names.has(word)))
+    for (const [one, i] of said) if (!(excused && i === started)) named.add(one)
     if (words[0] === 'for') loop = words.slice(3).map((word) => word.replace(/\/\*[^/]*$/, '')).find((word) => CHECK_FOLDER.test(rel(word)) && holdsOthers(word)) ?? null
     if (runs1 && loop !== null && words[0] === 'do' && words.slice(tool).some((word) => word.includes('$'))) wide.add(shown(loop))
     const script = runs1 ? words.findIndex((word, i) => i > tool && /\.(?:[cm]?[jt]sx?|py|sh)$/.test(word)) : -1
-    for (let i = script + 1; script >= 0 && i < words.length; i++) {
-      if (!words[i - 1].startsWith('-') && stat(words[i])?.isDirectory() && CHECK_FOLDER.test(rel(words[i])) && holdsOthers(words[i])) wide.add(shown(words[i]))
-    }
+    for (let i = script + 1; script >= 0 && i < words.length; i++) if (!words[i - 1].startsWith('-') && stat(words[i])?.isDirectory() && CHECK_FOLDER.test(rel(words[i])) && holdsOthers(words[i])) wide.add(shown(words[i]))
     const start = runnerAt(words)
     if (words.some((word) => basename(word) === 'xargs')) piped = true
     if (start < 0) continue
@@ -249,23 +252,20 @@ function namedBy(command, cwd, top, others, patterns, system) { // what a comman
       }
     }
   }
-  // `cat list | xargs <runner>`: the files are named by another command of the line
-  if (piped && named.size > 0) unnamed = 0
+  if (piped && named.size > 0) unnamed = 0 // `cat list | xargs <runner>`: the files are named by another command of the line
   return { named: [...named], problems: [...problems], wide: [...wide], runs, unnamed }
 }
 
 const BROWSER = /^(?:playwright|cypress|wdio|testcafe|nightwatch|puppeteer)$|(?:^|[^a-z0-9])e2e(?:$|[^a-z0-9])|^--browser(?:=|$)/i // never a unit suite
 export function unitSuiteOf(command, top, base, system = SYSTEM) {
-  // what an exclude or ignore option holds is left out of the run, not a browser run
-  const left = (word, before = '') => /^--(?:exclude|ignore)/.test(word) || /^--(?:exclude|ignore)[\w-]*$/.test(before)
+  const left = (word, before = '') => /^--(?:exclude|ignore)/.test(word) || /^--(?:exclude|ignore)[\w-]*$/.test(before) // left out of the run: no browser run
   const browser = (words) => words.some((word, i) => BROWSER.test(nameOf(word)) && !left(word, words[i - 1]))
   if (top === null || !base || segmentsOf(command).some(browser)) return null
   const read = attempt(() => system.settingsAt(top, base))
   if (!read?.ok) return null
   const shell = command.length === 3 && SHELLS.test(basename(command[0])) && command[1] === '-c' ? command[2] : null
   return ['unitAll', 'unitShared'].find((name) => {
-    const text = read.settings.commands?.[name]
-    return typeof text === 'string' && text.trim() !== '' && (text === shell || text === command.join(' '))
+    const text = read.settings.commands?.[name]; return typeof text === 'string' && text.trim() !== '' && (text === shell || text === command.join(' '))
   }) ?? null
 }
 
@@ -274,9 +274,10 @@ export function check(asked, system, state, run = SYSTEM) {
   const cwd = system.cwd()
   const patterns = attempt(() => system.settings(cwd).settings.checks?.testFiles, []) ?? []
   const { files, others, changed, readers, top, based, base } = allowedFiles(cwd, patterns, run)
-  const { named, problems, wide, runs, unnamed } = namedBy(asked.command, cwd, top ?? cwd, others, patterns, run)
   const reads = (path) => based && inCheckDir(path) && readsChanged(top, path, changed, run)
-  const bad = [...problems, ...named.filter((path) => !files.has(path) && !reads(path)), ...wide]
+  const own = (path) => files.has(path) || reads(path)
+  const { named, problems, wide, runs, unnamed } = namedBy(asked.command, cwd, top ?? cwd, others, patterns, own, files, run)
+  const bad = [...problems, ...named.filter((path) => !own(path)), ...wide]
   const measured = runs > 0 || named.length > 0 || problems.length > 0 || wide.length > 0
   let line = null
   if (measured && (top === null || !based)) line = `${top === null ? 'not in a git repo' : 'no integration branch found'}, so the run cannot be measured`
@@ -286,8 +287,7 @@ export function check(asked, system, state, run = SYSTEM) {
   const suite = unitSuiteOf(asked.command, top, base, run) // THE UNIT SUITES: logged as a why line, with the name
   const why = suite !== null ? `commands.${suite}` : asked.why
   if (why !== undefined) {
-    try {
-      state()
+    try { state()
       LOG.write({ type: 'why', class: 'builder', what: asked.what, why: safeText(why), files: suite !== null ? [] : bad.slice(0, 20) }, system)
       return null
     } catch (error) {
