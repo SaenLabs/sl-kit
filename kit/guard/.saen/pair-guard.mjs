@@ -27,7 +27,8 @@
 //              that sets or unsets CLAUDE_CODE_SESSION_ID.
 // SINGLE MODE costs a git command no git process more than the approvals gate's own: the mode comes from the settings
 // that gate reads, in the same worker, and the verdict ends there.
-// All but `file` and `claim` take SAEN_GUARD_OVERRIDE=<reason>, logged with the pattern `pair <rule>`; `session` takes
+// All but `file` and `claim` take SAEN_GUARD_OVERRIDE=<reason>, logged with the pattern `pair <rule>` (1.9.0: a good one is
+// read before the check, override-first.mjs pairFirst, and logged `pair rules not checked`); `session` takes
 // it only from the hook's environment, not from the command. A text over 64 KiB is not
 // read: it is refused when it holds a word of a rule.
 // 1.8.8, with guard-records.mjs beside this file: the pair check writes a timing line (session-named hook calls only),
@@ -57,7 +58,7 @@ export const claimLine = (why) => `command-guard: in pair mode this role command
 /** agent-runs.mjs's stages, `Stage:` line and types with a stage of their own (a test compares them). */
 export const STAGES = Object.freeze([
   'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review',
-  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
+  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release', 'diff-review',
 ])
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
 const BUILD_TYPE = /^(?:.*:)?sl-(builder|reviewer|walker|merger)$/
@@ -283,6 +284,7 @@ export async function checkCommand(command, input, P, lease) {
   if (!asks && touched === 0) return null
   const who = { transcriptPath: input.transcript_path ?? null, sessionId: input.session_id ?? null }
   const request = { ...found, ...who, kind: 'pair', cwd, files: [...file.roots], added: [...file.added] }
+  if (await (await gate.kitModule('./override-first.mjs'))?.pairFirst(gate, request)) return null // kit 1.9.0: override first
   const pending = gate.runWorker(request, true)
   const verdict = await gate.withLimit(pending)
   const R = await gate.kitModule('./guard-records.mjs')

@@ -137,3 +137,23 @@ describe('T2: the one list of refusal keys and the size caps (DW-9, DW-15)', () 
     for (const name of ['guard/.saen/agent-start-guard.mjs', 'core/.saen/story-ready.mjs']) expect(lines(...name.split('/'))).toBeLessThan(500)
   })
 })
+
+// ── T3: the pair guard ───────────────────────────────────────────────────────
+
+describe('T3: override first in the pair guard; diff-review in its stage list (DW-1, DW-13)', () => {
+  const pairHelper = () => ({ kitModule: async (name) => import(join(name === './override-first.mjs' ? GUARD : CORE, name)) })
+  const request = (more = {}) => ({ unreadable: false, files: [], added: [], sessions: [], ...more })
+  it('DW-1: a good override passes the pair rules unchecked, logged; none, a short one, or a rule with no override does not', async () => {
+    const { result, logged } = await withOverride(REASON, () => first.pairFirst(pairHelper(), request()))
+    expect(result).toBe(true)
+    expect(logged.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: 'pair rules not checked', checked: false }])
+    for (const [value, more] of [[undefined, {}], ['ab', {}], [REASON, { files: ['/x'] }], [REASON, { added: ['/x'] }], [REASON, { sessions: [{}] }], [REASON, { unreadable: true }]]) {
+      const run = await withOverride(value, () => first.pairFirst(pairHelper(), request(more)))
+      expect([value, run.result, run.logged]).toEqual([value, false, []])
+    }
+  })
+  it('DW-13: the agent stage list holds diff-review', async () => {
+    const { STAGES } = await import(join(GUARD, 'pair-guard.mjs'))
+    expect(STAGES).toContain('diff-review')
+  })
+})

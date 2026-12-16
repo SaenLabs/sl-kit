@@ -17,6 +17,9 @@
 //   HARD_KEYS            the refusal keys no override passes (a test lists the keys of the four guards and fails when
 //                        one is on neither list)
 //   first(helper, request, gate, env)  a promise: true when the check is passed by a good override taken first
+//   pairFirst(helper, request, env)  a promise: true when a good override passes the pair rules before they are checked
+//                        (never when the request writes a file the rules guard, holds a sessions.mjs command or an
+//                        unreadable text: `file` and `claim` take no override)
 //   hardened(helper, request, gate, result, env)  the refusal `result` with the hard line as its last line when an override
 //                        is set and the request holds a hard rule, else the result
 //   ownerBar(helper, verdict, input, env)  a promise: null to go on, { pass: true } when the owner's quote passes the
@@ -57,6 +60,13 @@ export async function first(helper, request, gate, env = process.env.SAEN_GUARD_
   if (!lease || slow.refusals.some((r) => reasonOf(lease, r.override === undefined ? env : r.override) === null)) return false
   for (const r of slow.refusals) if (!(await lease.overrideFirst(r.pattern, [r.override === undefined ? env : r.override], { ownerOnly: true }))) return false
   return true
+}
+
+/** True when a good override passes the pair rules first (see the top of this file). */
+export async function pairFirst(helper, request, env = process.env.SAEN_GUARD_OVERRIDE) {
+  if (request.unreadable || request.files.length > 0 || request.added.length > 0 || request.sessions.length > 0) return false
+  const lease = await helper.kitModule('./require-lease.mjs')
+  return lease ? lease.overrideFirst('pair rules not checked', [env], {}) : false
 }
 
 /** The refusal with the hard line last, when an override is set and the request holds a hard rule. */
