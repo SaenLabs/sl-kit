@@ -169,7 +169,7 @@ describe('DW-5: nothing is green by default', () => {
     const lab = new Lab({ map: false, stories: [['12.1', '1', 'none']] })
     const merge = lab.merge('12.1', { 'style.css': 'a{}\n' })
     const r = lab.readers('12.1')
-    expect(r.status, r.text).toBe(1)
+    expect(r.status, r.text).toBe(3) // H5: exit 3 is not checked; the merger goes on
     expect(r.text).toContain('not checked (owed): style.css')
     const record = lab.summary('12.1')
     expect(record).toMatchObject({ result: 'not-checked', commit: merge })
@@ -221,6 +221,55 @@ describe('DW-6: clear', () => {
     lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
     expect(lab.readers('12.2').status).toBe(0)
     expect(lab.clear().status).toBe(0)
+  }, 90_000)
+})
+
+describe('review fixes: M11 a fix on the branch, M13 browser specs, M6 the reserved labels, H5 exit 3', () => {
+  it('M11: a red story is cleared by a fix committed on the integration branch and readers run again', () => {
+    const lab = new Lab({ commands: { runChecks: 'grep -q fixed app.js' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    expect(lab.clear().text).toContain('12.1: its readers are red')
+    lab.write('app.js', 'export const a = 2 // fixed\n')
+    const tip = lab.commit('fix: the check')
+    const again = lab.readers('12.1')
+    expect(again.status, again.text).toBe(0)
+    expect(again.stdout).toContain('checked again at the tip')
+    expect(lab.summary('12.1')).toMatchObject({ commit: tip, exit: 0 })
+    const cleared = lab.clear()
+    expect(cleared.status, cleared.text).toBe(0)
+  }, 90_000)
+
+  it('H5: a changed file no check reads (config.yml) is exit 3, not checked', () => {
+    const lab = new Lab({ stories: [['12.1', '1', 'none']] })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n', 'config.yml': 'a: 1\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(3)
+    expect(r.text).toContain('not checked (owed): config.yml')
+    expect(lab.clear().status).toBe(0)
+  }, 90_000)
+
+  it('M13: a changed browser spec goes to the checks, never to the unit command', async () => {
+    const lab = new Lab()
+    const merge = lab.merge('12.1', { 'e2e/login.spec.js': "go('/login')\n", 'app.js': 'export const a = 2\n' })
+    const picked = await selectReaders(lab.repo, `${merge}^1`, merge, [], lab.system)
+    expect(picked.units).not.toContain('e2e/login.spec.js')
+    expect(picked.checks).toContain('e2e/login.spec.js')
+    const off = new Lab({ commands: { runChecks: null } })
+    const other = off.merge('12.1', { 'e2e/login.spec.js': "go('/login')\n" })
+    const none = await selectReaders(off.repo, `${other}^1`, other, [], off.system)
+    expect(none.units).toEqual([])
+    expect(none.unread).toEqual(['e2e/login.spec.js'])
+  }, 90_000)
+
+  it.each(['merge-readers summary', 'merge-readers accept'])('M6: broker --record refuses --what %s', (what) => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = spawnSync(process.execPath, [join(CORE, 'broker.mjs'), 'run', '--record', 'merge-readers', '--story', '12.1',
+      '--epic', EPIC, '--what', what, '--', 'true'], { cwd: lab.repo, encoding: 'utf8', env: lab.env, timeout: 60_000 })
+    expect(r.status, r.stderr).toBe(2)
+    expect(r.stderr).toContain("merge-check.mjs's own label")
+    expect(lab.records('12.1')).toEqual([])
   }, 90_000)
 })
 

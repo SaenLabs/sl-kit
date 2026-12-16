@@ -15,7 +15,8 @@
 //                                                   exit code (the id is check-records.mjs recordId), run at
 //                                                   COMMIT or an ancestor of it
 //         OPEN: <one line> | none                   `none` is not allowed with blocked or stopped
-//       <base> defaults to the integration branch `feature/epic-<folder name>`.
+//       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
+//       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
 //       Prints `builder-return: ok` (done with `CHECKS: none` also prints `builder-return: no checks recorded`) and
 //       exits 0, or one line per mismatch (`FILES: missing <path>`, `FILES: extra <path>`, `CHECKS: no record <id>`,
 //       ...) and exits 1. A reply over 64 KiB, or a block line with a control or direction character, is refused
@@ -75,6 +76,16 @@ export function parseBlock(text) {
   return problems.length > 0 ? { problems } : { keys }
 }
 
+/** The epic's integration branch: the committed setting integrationBranch with {NN} and {slug} filled, else
+ * feature/epic-<folder>, as merge-check.mjs reads it. */
+function integrationOf(settingsText, epic) {
+  let template = null
+  try { template = JSON.parse(settingsText ?? '').integrationBranch } catch { /* no settings: the default */ }
+  const parts = /^(\d+)-(.+)$/.exec(epic)
+  if (typeof template !== 'string' || template === '' || !parts) return `feature/epic-${epic}`
+  return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
+}
+
 /** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
  * for each accepted check: whether it ran at the returned commit or an earlier one. */
 export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
@@ -89,8 +100,9 @@ export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []
   else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of story/${story}-*`)
   else {
     full = tip.find((id) => id.startsWith(keys.COMMIT))
-    const diff = system.git(['diff', '--name-only', '--no-renames', '-z', `${base ?? `feature/epic-${epic}`}...${full}`])
-    if (diff.status !== 0) out.push(`FILES: git cannot diff ${esc(base ?? `feature/epic-${epic}`)}...${keys.COMMIT}`)
+    const from = base ?? integrationOf(system.git(['show', 'HEAD:.saen/process.json']).stdout, epic)
+    const diff = system.git(['diff', '--name-only', '--no-renames', '-z', `${from}...${full}`])
+    if (diff.status !== 0) out.push(`FILES: git cannot diff ${esc(from)}...${keys.COMMIT}`)
     else {
       const real = new Set(diff.stdout.split('\0').filter(Boolean))
       const said = new Set(keys.FILES.split(',').map((p) => p.trim()).filter(Boolean))

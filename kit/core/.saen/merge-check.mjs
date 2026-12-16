@@ -26,7 +26,12 @@
 // story, for this call only: the reason goes to the override log (require-lease.mjs) and to a merge-readers record
 // (`merge-readers accept`, the reason in its `reason` key), and readers and clear list every accepted story with its reason.
 //
-// Exit codes: readers: 0 every set passed; 1 red, not checked, refused or not merged; 2 bad arguments.
+// A red story is cleared by a fix: commit it on the integration branch and run readers again; while the newest summary
+// at the story's merge is red and the branch has moved on, readers checks the story's change at the branch's tip.
+// A changed browser check file (under e2e/, journeys/ or browser/) goes to the checks, never to commands.unitAll.
+// The two labels above are refused through broker.mjs --record (check-records.mjs).
+//
+// Exit codes: readers: 0 every set passed; 1 red, refused or not merged; 2 bad arguments; 3 not checked (owed).
 //             clear: 0 clear; 1 a story blocks; 2 bad arguments.
 // Exports: SYSTEM, selectReaders, findMerge, main.
 import { spawn, spawnSync } from 'node:child_process'
@@ -59,6 +64,7 @@ const EPIC = /^(\d{1,4})-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const IDS = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\w])/
 const BROWSER_FILE = /(^|\/)(e2e|journeys|browser)\/.*\.[cm]?[jt]sx?$|\.spec\.[cm]?[jt]sx?$/
+const BROWSER_DIR = /(^|\/)(e2e|journeys|browser)\//
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const ACCEPT = /^[^\p{C}\p{Zl}\p{Zp}]{10,300}$/u // --accept's reason
 const MAX_MAP_FILE = 4 * 1024 * 1024
@@ -192,9 +198,10 @@ export async function selectReaders(top, base, head, routes, system = SYSTEM) {
   const changed = zList(diff)
   const patterns = settings.checks.testFiles
   const tests = changed.filter((path) => isTestFile(path, patterns) && existsSync(join(top, path)))
+  const specs = tests.filter((path) => BROWSER_DIR.test(path)) // browser checks: never handed to the unit command
   const code = changed.filter((path) => !isMarkdown(path) && !isTestFile(path, patterns))
   const { units: affected, unreached } = await unitReaders(top, base)
-  const units = [...new Set([...affected, ...tests])].sort()
+  const units = [...new Set([...affected, ...tests])].filter((path) => !BROWSER_DIR.test(path)).sort()
 
   const browser = commands.checksForChange !== null && commands.runChecks !== null
   let [checks, rest, unheld, routed] = [[], null, code, []]
@@ -207,7 +214,8 @@ export async function selectReaders(top, base, head, routes, system = SYSTEM) {
   const read = new Set(units.length > 0 ? code.filter((path) => !unreached.has(path)) : [])
   const unread = code.filter((path) => !read.has(path) && (!browser || (rest !== null ? routed.length === 0
     : unheld.includes(path) && routed.length === 0)))
-  return { units, checks: [...new Set([...checks, ...routed])].sort(), unread, rest }
+  if (!browser) unread.push(...specs)
+  return { units, checks: [...new Set([...checks, ...routed, ...(browser ? specs : [])])].sort(), unread, rest }
 }
 
 // ── readers ──────────────────────────────────────────────────────────────────
@@ -273,6 +281,7 @@ async function readers(ctx, ref, stories) {
   const { system, id, merge, tree } = ctx
   const say = (text) => system.out(`${NAME}: ${id}: ${safeText(text)}\n`)
   if (merge.how === 'fast-forward') say(`fast-forward: the change is ${merge.base.slice(0, 12)}..${merge.commit.slice(0, 12)}`)
+  if (merge.how === 'fix') say(`red at its merge ${merge.merged.slice(0, 12)}: checked again at the tip ${merge.commit.slice(0, 12)}`)
   const { settings, commands } = commandsAt(tree, merge.commit, { ...system, cwd: () => tree })
   if (ctx.git('cat-file', '-e', `${merge.commit}:.saen/process.json`) !== null) {
     const setup = attempt(() => JSON.parse(ctx.git('cat-file', 'blob', `${merge.commit}:.saen/process.json`)).commands.worktreeSetup)
@@ -334,7 +343,7 @@ async function readers(ctx, ref, stories) {
     system.err(`${NAME}: ${id}: red${after.length > 0 ? `; check again after the fix: ${after.join(', ')}` : ''}\n`)
     return 1
   }
-  if (notChecked) return system.err(`${NAME}: ${id}: not checked, never green\n`), 1
+  if (notChecked) return system.err(`${NAME}: ${id}: not checked, never green\n`), 3
   say('passed')
   return 0
 }
@@ -381,7 +390,10 @@ async function clear(system, top, epic, accept) {
   for (const { id } of storiesOf(top, epic)) {
     const merge = findMerge(git, ref, id)
     if (merge === null || git('merge-base', '--is-ancestor', first, merge.commit) === null) continue
-    const last = records.findLast((one) => one.story === id && one.commit === merge.commit && one.what === SUMMARY)
+    const on = (older, newer) => git('merge-base', '--is-ancestor', older, newer) !== null
+    // the run at the merge, or a fix's run at a later commit of the branch
+    const since = (one) => one.commit === merge.commit || (on(merge.commit, one.commit) && on(one.commit, ref))
+    const last = records.findLast((one) => one.story === id && one.what === SUMMARY && since(one))
     if (last === undefined) {
       if (underWay(top, epic, id, system)) system.out(`running: ${id}\n`)
       else bad.push([id, 'no merge-readers record for its merge: run merge-check.mjs readers', merge.commit])
@@ -438,8 +450,13 @@ export async function main(args, given = SYSTEM) {
     }
     const git = run(system, top)
     const ref = integrationRef(git, asked.epic)
-    const merge = findMerge(git, ref, asked.story)
-    if (merge === null) throw new Refusal(`${asked.story} is not merged into the integration branch`)
+    const merged = findMerge(git, ref, asked.story)
+    if (merged === null) throw new Refusal(`${asked.story} is not merged into the integration branch`)
+    const tip = git('rev-parse', ref)?.trim()
+    const last = read({ kind: 'merge-readers', epic: asked.epic, story: asked.story }, system)
+      .findLast((one) => one.what === SUMMARY && one.commit === merged.commit)
+    const fix = Boolean(tip) && tip !== merged.commit && last !== undefined && last.exit !== 0 && last.result !== 'not-checked'
+    const merge = fix ? { commit: tip, base: merged.base, how: 'fix', merged: merged.commit } : merged
     const settings = commandsAt(top, merge.commit, system).settings
     const share = Math.max(1, Math.floor((machineCpus() - reserveOf(settings).reserveCpu) / 2))
     const ctx = { system, git, epic: asked.epic, id: asked.story, merge, share, running: new Set(), stopped: null }

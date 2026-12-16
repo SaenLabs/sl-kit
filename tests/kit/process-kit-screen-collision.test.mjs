@@ -184,10 +184,10 @@ describe('DW-5: screens-none', () => {
     const r = mod.screensNone({ epic: l.e, story: '5.1', top: l.top }, l.system)
     expect(r).toEqual({ lines: ['screens-none: no change map: not checked'], problems: 1 })
   })
-  it('exits 1 on the command line with no map', () => {
+  it('exits 3 (not checked, H5) on the command line with no map', () => {
     const l = lab('none', null)
     const r = run(SCREENS, ['none', '--epic', l.e, '--story', '5.1'], l.top, { SAEN_STATE_DIR: join(temp(), 'nostate') })
-    expect(r.code).toBe(1)
+    expect(r.code).toBe(3)
     expect(r.out).toContain('screens-none: no change map: not checked')
   })
   it('has nothing to check for a story that names routes', () => {

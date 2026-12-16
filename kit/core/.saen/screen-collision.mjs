@@ -25,14 +25,14 @@
 //   screens-none   (`ready` enter) exit 1 when the story's line is `none` and the newest fitting change map
 //                  (change-map.mjs findMap) holds a browser check that reads one of the story's changed files (the
 //                  paths of its Create/Modify items in `## Files`). A map file is one check: its text holds the
-//                  paths it reads. No map, or an unreadable one: `screens-none: no change map: not checked`, exit 1.
+//                  paths it reads. No map, or an unreadable one: `screens-none: no change map: not checked`, exit 3.
 //
 // EXPORTS: routeOf(text), parseScreens(lines), holdsRoute(text, route), checksForScreens(top, routes, checkFiles),
 //   screenLines({ stories, storiesDir, related, worktree }) -> { lines, problems }, screensNone(options, system).
 //   checksForScreens(top, routes, checkFiles) -> the files of `checkFiles` (paths under `top`) whose text holds one
 //   of the routes as a whole word; a link, a path outside `top` or a file over 4 MiB is not read.
 //
-// Exit: 0 clean; 1 a problem; 2 a usage error. Every printed value has its control characters and direction marks
+// Exit: 0 clean; 1 a problem; 2 a usage error; 3 not checked (screens-none with no change map). Every printed value has its control characters and direction marks
 // escaped.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -42,6 +42,7 @@ import { findMap, SYSTEM } from './change-map.mjs'
 const MAX_READ = 4 * 1024 * 1024
 const ROUTE = /^\/[A-Za-z0-9/\-_.:[\]]{0,119}$/
 const ROUTE_CHARS = 'A-Za-z0-9/\\-_.:\\[\\]'
+const NOT_CHECKED = 'screens-none: no change map: not checked'
 const USAGE = 'usage: node .saen/screen-collision.mjs screens <epic-folder> | none --epic <folder> --story <id> [--base <rev>] [--head <rev>] [--max-commits <n>]'
 
 /** A value as printed: control characters, C1 controls and direction marks become \uXXXX. */
@@ -273,7 +274,7 @@ export function screensNone(options, system = SYSTEM) {
   }
   const [baseId, headId] = [full(base), full(head)]
   const map = baseId === null || headId === null ? { why: 'no such revision' } : findMap({ top, base: baseId, head: headId, maxCommits }, system)
-  if (map.dir === undefined) return { lines: ['screens-none: no change map: not checked'], problems: 1 }
+  if (map.dir === undefined) return { lines: [NOT_CHECKED], problems: 1 }
   const changed = listedPaths(found.text)
   const lines = []
   try {
@@ -286,7 +287,7 @@ export function screensNone(options, system = SYSTEM) {
       }
     }
   } catch {
-    return { lines: ['screens-none: no change map: not checked'], problems: 1 }
+    return { lines: [NOT_CHECKED], problems: 1 }
   }
   if (lines.length === 0) lines.push(`screens-none: no browser check reads a changed file of ${show(story)}`)
   return { lines, problems: lines[0].startsWith('SCREENS NONE') ? lines.length : 0 }
@@ -330,6 +331,7 @@ function main(argv) {
     return fail(error instanceof Error ? error.message : String(error))
   }
   for (const l of result.lines) console.log(l)
+  if (result.lines.length === 1 && result.lines[0] === NOT_CHECKED) return 3
   return result.problems === 0 ? 0 : 1
 }
 
