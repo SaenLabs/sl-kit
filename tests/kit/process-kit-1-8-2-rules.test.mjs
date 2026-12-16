@@ -316,7 +316,7 @@ describe('each 1.8.2 key line is in its file and section, once (DW-1 to DW-8)', 
 
 describe('the texts name the records the scripts write (DW-1)', () => {
   it('every record kind of check-records.mjs has its command, with the flag the script asks for, in the workflow, reference and fast-check texts', () => {
-    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call', 'rule-units', 'merge-readers'])
     const problems = recordProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
   })
@@ -457,7 +457,9 @@ describe('the changelog has a 1.8.2 section above 1.8.1 (DW-8)', () => {
       if (!SIBLINGS.has(file) || existsSync(join(KIT, layer, '.saen', file))) expect(existsSync(join(KIT, layer, '.saen', file)), `${layer}/${file}`).toBe(true)
     }
     expect(notes).toContain('`**Live service**: <name>`, new in the story template')
-    for (const kind of KINDS) expect(notes, kind).toContain(`\`${kind}\``)
+    const added = ['rule-units', 'merge-readers'] // kit 1.9.0's kinds are named in the 1.9.0 section
+    const news = joined(section(read(F.CHANGELOG), /^## 1\.9\.0\b/, H2))
+    for (const kind of KINDS) expect(added.includes(kind) ? news : notes, kind).toContain(`\`${kind}\``)
   })
 })
 

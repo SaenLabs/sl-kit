@@ -98,7 +98,7 @@ export function openIncidents(repo, system) {
 
 /** When a lease should end: `ends ~HH:MM UTC` from its expected time, or `ends ?`. */
 const endsOf = (lease) =>
-  Number.isFinite(lease.expectedS) && Number.isFinite(lease.since) ? `ends ~${new Date(lease.since + lease.expectedS * 1000).toISOString().slice(11, 16)} UTC` : 'ends ?'
+  typeof lease.ends === 'string' && Number.isFinite(Date.parse(lease.ends)) ? `ends ${new Date(lease.ends).toISOString().slice(11, 16)} UTC` : Number.isFinite(lease.expectedS) && Number.isFinite(lease.since) ? `ends ~${new Date(lease.since + lease.expectedS * 1000).toISOString().slice(11, 16)} UTC` : 'ends ?'
 
 function leaseLines(one, system) {
   const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`

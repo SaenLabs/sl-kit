@@ -703,6 +703,8 @@ boundary.
 | `light-check` | `node .saen/broker.mjs run --record light-check --epic <folder> -- <check command>` | the command guard, at the next story branch or worktree; `check-gate.mjs batch` | `checks.batch` |
 | `fail-before` | `node .saen/fail-before.mjs run --epic <folder> -- <command with {file}>`, which runs, through its probe (`node .saen/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- ...`), each test file added or changed | the command guard, at `gh pr create`; `release-report.mjs check`; `check-gate.mjs pr` | `checks.pr` |
 | `cut-rerun` | `node .saen/broker.mjs run --record cut-rerun --epic <folder> -- <command>` | the same three | `checks.pr` |
+| `rule-units` | `node .saen/broker.mjs run --record rule-units --epic <folder> -- <command>` | kit 1.9.0 | |
+| `merge-readers` | `node .saen/broker.mjs run --record merge-readers --epic <folder> -- <command>` | kit 1.9.0 | |
 
 **The settings.** `checks.ready`, `checks.batch` and `checks.pr` are each `true` or `false`. Unset, each is `true` when
 the top-level `layers` holds `guard` and `false` otherwise, and `node .saen/opt-in.mjs show` prints `checks: ready on,

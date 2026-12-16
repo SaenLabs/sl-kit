@@ -1,0 +1,84 @@
+TAP version 13
+# Subtest: alpha
+ok 1 - alpha
+  ---
+  duration_ms: 0.397226
+  type: 'test'
+  ...
+# Subtest: beta group
+    # Subtest: inner ok
+    ok 1 - inner ok
+      ---
+      duration_ms: 0.085123
+      type: 'test'
+      ...
+    # Subtest: inner bad
+    not ok 2 - inner bad
+      ---
+      duration_ms: 0.386786
+      type: 'test'
+      location: '/work/s.test.mjs:6:11'
+      failureType: 'testCodeFailure'
+      error: |-
+        Expected values to be strictly equal:
+        
+        1 !== 2
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 2
+      actual: 1
+      operator: 'strictEqual'
+      stack: |-
+        TestContext.<anonymous> (file:///work/s.test.mjs:6:44)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+        Test.start (node:internal/test_runner/test:944:17)
+        TestContext.test (node:internal/test_runner/test:373:20)
+        TestContext.<anonymous> (file:///work/s.test.mjs:6:11)
+        async Test.run (node:internal/test_runner/test:1054:7)
+        async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+      ...
+    1..2
+not ok 2 - beta group
+  ---
+  duration_ms: 0.669876
+  type: 'test'
+  location: '/work/s.test.mjs:4:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: gamma
+ok 3 - gamma # SKIP
+  ---
+  duration_ms: 0.049715
+  type: 'test'
+  ...
+# Subtest: delta
+not ok 4 - delta
+  ---
+  duration_ms: 0.069903
+  type: 'test'
+  location: '/work/s.test.mjs:9:1'
+  failureType: 'testCodeFailure'
+  error: 'boom'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    TestContext.<anonymous> (file:///work/s.test.mjs:9:29)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+1..4
+# tests 6
+# suites 0
+# pass 2
+# fail 3
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 34.540147

@@ -25,7 +25,9 @@ write the numbers down so the next run can be compared.
   nobody ran fail later, and batch checks that re-run them grow long: that is why each builder runs its own.
 - **Each step leaves a record** (kit 1.8.2). The builder's one run is `broker.mjs run --record own-tests --story <id>`,
   the batch's light check `--record light-check --epic <folder>`, the fail-before run `--record fail-before --epic
-  <folder>`, and a re-run of a cut file `--record cut-rerun --epic <folder>`. A script refuses READY, the next batch
+  <folder>`, and a re-run of a cut file `--record cut-rerun --epic <folder>`; the
+  rule-unit and merge-reader checks (kit 1.9.0) are `--record rule-units --epic <folder>` and 
+  `--record merge-readers --epic <folder>`. A script refuses READY, the next batch
   and the PR without them (`checks.ready`, `checks.batch`, `checks.pr`; `docs/workflow/build.md`, steps 4 and 5). A
   record shows that a command ran on a commit and how it ended, not that it tested anything: name every test file in
   the command.

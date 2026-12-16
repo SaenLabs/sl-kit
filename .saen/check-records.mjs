@@ -29,7 +29,7 @@
 //
 // A RECORD: one JSON object, exactly
 //   { v: 1, time, kind, story, epic, commit, clean, files: [{ path, sha256 }], exit, signal, ranS, lease, what, argv }
-//   kind     own-tests, light-check, fail-before, cut-rerun or live-call (KINDS, the kinds `broker.mjs run --record`
+//   kind     own-tests, light-check, fail-before, cut-rerun, live-call, rule-units or merge-readers (KINDS, the kinds `broker.mjs run --record`
 //            takes), or full-run (ALL_KINDS; never through --record)
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
 //   commit   HEAD of the command's top folder at the start; clean: the tree clean at the start and at the end
@@ -40,6 +40,9 @@
 //   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
+//   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: only of
+//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green)
+// THE SECOND STORE (1.9.0): the store above keeps 1.8.7's keys and kinds; what is new is in check-records-next.mjs's.
 // A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
 // --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
 // was clean at it, files the cut files ([] when none), what one of pass, cut, changed, incomplete, fail (FULL_RUN),
@@ -48,12 +51,13 @@
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value)
+//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value), recordId(line), readAll, logKeeper(system), logName(system)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
 //                            ranS, lease }); a record not written prints `broker: check record not written (<why>)`
-//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code. Before anything
+//   recorded(asked, system, run)  begin, run(system with `ended`), finish, which prints `broker: record <recordId>`;
+//                            returns run's exit code. Before anything
 //                            runs it refuses (exit 1, no record, `broker: refused: <line>; finish it, then run
 //                            again`) a merge, rebase, am, cherry-pick or revert not finished, or a tree not clean
 //                            (work-state.mjs; for fail-before the one test file of the command may be untracked,
@@ -78,13 +82,15 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
+import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from './check-records-next.mjs'
 import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'check-records'
-export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+export const KINDS = Object.freeze(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call', 'rule-units',
+  'merge-readers'])
 export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
 export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
 /** The what of a fail-before record that fail-before.mjs's probe ran: the only kind the PR rule takes as proof. */
@@ -143,10 +149,19 @@ const isFileEntry = (entry) =>
 const isText = (value, shape) => typeof value === 'string' && shape.test(value)
 const isOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0
+/** The id of a stored record: the first 12 hex of the sha256 of its line (what `append` returns). */
+export const recordId = (line) => sha256(line).slice(0, 12)
+const STORE = { chained, appendChained, storeName, isRecord } // for check-records-next.mjs, the 1.9.0 store
+/** Both stores' records as [{ record, line }]: check-records-next.mjs's readBoth. */
+export const readAll = (system = SYSTEM) => readBoth(system, STORE)
+export const logKeeper = (system = SYSTEM) => keeper(system, STORE)
+export const logName = (system = SYSTEM) => logPrefix(system, STORE)
 /** True when `value` is a record of the shape at the top of this file, with exactly its keys. */
 export function isRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  if (Object.keys(value).length !== KEYS.length || !KEYS.every((key) => isOwn(value, key))) return false
+  if (!KEYS.every((key) => isOwn(value, key))) return false
+  if (Object.keys(value).some((k) => !KEYS.includes(k) && !OPTIONAL.includes(k))) return false
+  if (!isOptionalOk(value)) return false
   const run = value.kind === 'full-run'
   if (run && (value.story !== null || value.epic === null || !FULL_RUN.includes(value.what))) return false
   const { v, time, kind, story, epic, commit, clean, files, exit, signal, ranS, lease, what, argv } = value
@@ -209,7 +224,7 @@ export function append(record, system = SYSTEM) {
   if (Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`) > MAX_LINE) {
     throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
   }
-  return appendChained(record, system, storeName(system), isRecord)
+  return writeRecord(record, system, STORE)
 }
 /** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
  * line. Throws why it cannot. */
@@ -239,7 +254,7 @@ export function appendChained(record, system, name, valid) {
 export function read(filter = {}, system = SYSTEM) {
   const fits = (value) => ['kind', 'story', 'epic'].every((key) => filter[key] === undefined ||
     value[key] === filter[key])
-  return chained(openState(system), storeName(system)).map((one) => one.record).filter(fits)
+  return readAll(system).map((one) => one.record).filter(fits)
 }
 
 // ── the rules the gates share ────────────────────────────────────────────────
@@ -344,7 +359,8 @@ export function finish(started, code, ended, system = SYSTEM) {
     const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
     const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
     const ranS = Number.isFinite(ended.ranS) && ended.ranS >= 0 ? Math.round(ended.ranS) : 0
-    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
+    const kept = ended.log === undefined ? {} : { log: ended.log, summary: ended.summary ?? null }
+    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease, ...kept }, system)
   } catch (error) {
     return fail(why(error))
   }
@@ -380,6 +396,7 @@ export async function recorded(asked, given, run) {
   const verdict = ended === null ? null : checked // a command that did not run: no record, no skip line
   if (verdict?.state === 'refused' && code === 0) code = 1
   const record = finish(started, code, ended, system)
+  if (record !== null) system.err(`broker: record ${record.slice(0, 12)}\n`) // recordId of the stored line
   const facts = { of: asked.record, record, commit: started.record?.commit }
   for (const line of verdict === null ? [] : closeSkips(verdict, facts, system)) system.err(`${line}\n`)
   return code
@@ -404,7 +421,7 @@ export async function main(args, system = SYSTEM) {
   }
   let [records, skips] = [null, null]
   try {
-    records = chained(openState(system), storeName(system)).filter(({ record }) => Object.keys(filter)
+    records = readAll(system).filter(({ record }) => Object.keys(filter)
       .every((key) => record[key] === filter[key]))
     skips = skipStates(system)
   } catch (error) {

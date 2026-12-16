@@ -12,11 +12,14 @@
 
 const BRANCH_EPIC = /(?:^|[\\/-])epic[-/](\d+)(?!\d)/
 const MARK = /docs\/epics\/(\d+)-|(?<![A-Za-z])epic-(\d+)(?!\d)|(?<![A-Za-z])story[-/ ]?(\d+)\.\d+/gi
-const STORY = /(?<![A-Za-z])story[-/]?(\d+\.\d+)/i
-const STORY_LOOSE = /(?<![A-Za-z])story[-/ ]?(\d+\.\d+)/gi
-const STORY_LINE = /^[ \t]*Story:[ \t]*(?:story[-/ ]?)?(\d+\.\d+)/im
-const STORY_FILE = /(?<![A-Za-z])STORY-(\d+\.\d+)[A-Za-z0-9._-]*\.md(?![A-Za-z0-9])/g
-const STORY_PART = /(?:^|[\\/])(\d+\.\d+)(?:-[^\\/]*)?(?:[\\/]|$)/
+/** The story id (contract C5): digits, a dot, digits and one optional letter. Every reader of a story id uses it. */
+export const STORY_ID = String.raw`\d+\.\d+[a-z]?`
+const ID = `(\\d+\\.\\d+[a-z]*)` // STORY_ID plus any more letters, which `idOf` then drops (`17.27ab` is `17.27`)
+const STORY = new RegExp(`(?<![A-Za-z])story[-/]?${ID}`, 'i')
+const STORY_LOOSE = new RegExp(`(?<![A-Za-z])story[-/ ]?${ID}`, 'gi')
+const STORY_LINE = new RegExp(`^[ \\t]*Story:[ \\t]*(?:story[-/ ]?)?${ID}`, 'im')
+const STORY_FILE = new RegExp(`(?<![A-Za-z])STORY-${ID}[A-Za-z0-9._-]*\\.md(?![A-Za-z0-9])`, 'gi')
+const STORY_PART = new RegExp(`(?:^|[\\\\/])${ID}(?:-[^\\\\/]*)?(?:[\\\\/]|$)`)
 const FOLDER = /(?<![A-Za-z0-9])epics\/(\d{1,4})-/g
 const STAGE_LINE = /^[ \t]*Stage:[ \t]*([A-Za-z][A-Za-z-]*)[ \t]*\r?$/gim
 const STAGES = [
@@ -40,7 +43,15 @@ export function markOf(text) {
   return last
 }
 
+/** The id of a match: lower case; two or more letters are no letter (`17.27ab` is `17.27`). */
+export const idOf = (id) => (id === undefined ? undefined : /[a-z]{2}$/i.test(id) ? id.replace(/[a-z]+$/i, '') : id.toLowerCase())
+/** The text without its fenced code blocks (a line of three backticks or tildes opens and closes one). */
+export function unfenced(text) {
+  let open = false
+  return String(text ?? '').split('\n').filter((line) => (/^[ \t]*(```|~~~)/.test(line) ? ((open = !open), false) : !open)).join('\n')
+}
 const all = (pattern, text) => [...text.matchAll(pattern)].map((m) => m[1])
+const ids = (pattern, text) => all(pattern, text).map(idOf)
 const epicOf = (story) => Number(story.split('.')[0])
 
 /**
@@ -51,13 +62,13 @@ const epicOf = (story) => Number(story.split('.')[0])
  * folder's: the branch's own when it is one of them, else the first.
  */
 export function placeOf({ brief, branch, cwd }) {
-  const text = brief ?? ''
+  const text = unfenced(brief)
   const on = branch === 'HEAD' ? '' : branch ?? ''
-  const own = STORY.exec(on)?.[1] ?? STORY.exec(cwd ?? '')?.[1] ?? STORY_PART.exec(cwd ?? '')?.[1]
-  const files = all(STORY_FILE, text)
-  const loose = all(STORY_LOOSE, text)
+  const own = idOf(STORY.exec(on)?.[1] ?? STORY.exec(cwd ?? '')?.[1] ?? STORY_PART.exec(cwd ?? '')?.[1])
+  const files = ids(STORY_FILE, text)
+  const loose = ids(STORY_LOOSE, text)
   const folders = all(FOLDER, text).map(Number)
-  const story = STORY_LINE.exec(text)?.[1] ?? (files.includes(own) ? own : files[0]) ?? own
+  const story = idOf(STORY_LINE.exec(text)?.[1]) ?? (files.includes(own) ? own : files[0]) ?? own
     ?? loose.find((id) => folders.length === 0 || folders.includes(epicOf(id))) ?? null
   const named = folders.includes(branchEpic(on)) ? branchEpic(on) : folders[0] ?? null
   return { epic: story === null ? named : epicOf(story), story, stories: new Set(loose).size }

@@ -128,13 +128,14 @@ async function missingHooks(top, pair, system, read) {
   if (hooks === null || typeof hooks.missingHooksDetail !== 'function') return missingFromHead(parsed(read('.claude/settings.json'))?.hooks, pair)
   const got = attempt(() => hooks.missingHooksDetail(top, { home: () => system.home() }), { why: 'unreadable' })
   if (got.why !== undefined) return []
-  return got.missing.flatMap(({ event, matcher, script, file, none }) => {
+  // one name per event and script: the agent lock's guard row and its `watch` row are both under PreToolUse
+  return [...new Set(got.missing.flatMap(({ event, matcher, script, file, none }) => {
     const only = PAIR_ONLY.includes(script)
     if (!pair && only) return []
     if (!none && matcher !== null && event === 'PreToolUse') return pair ? [`${event} (${script}: ${matcher.split('|').join(', ')})`] : []
     if (!none && matcher !== null) return []
     return [only || file !== '.claude/settings.json' ? `${event} (${script})` : event]
-  })
+  }))]
 }
 
 /** The last bytes of a regular file from `from`, at most 1 MiB, never through a link: { text, size } or null. */
