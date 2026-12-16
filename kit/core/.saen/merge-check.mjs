@@ -24,7 +24,7 @@
 // clear: exit 1 naming the story whose newest merge has a red summary, a not-checked one that no OWED line covers, or
 // none and no run under way. Only merges from the epic's first merge-readers record on count. --accept passes one
 // story, for this call only: the reason goes to the override log (require-lease.mjs) and to a merge-readers record
-// (`merge-readers accept`, the reason in its `log` key), and readers and clear list every accepted story with its reason.
+// (`merge-readers accept`, the reason in its `reason` key), and readers and clear list every accepted story with its reason.
 //
 // Exit codes: readers: 0 every set passed; 1 red, not checked, refused or not merged; 2 bad arguments.
 //             clear: 0 clear; 1 a story blocks; 2 bad arguments.
@@ -53,7 +53,7 @@ import { treeClean } from './work-state.mjs'
 
 const NAME = 'merge-readers'
 const SUMMARY = 'merge-readers summary'
-const ACCEPTED = 'merge-readers accept' // its `log` key holds --accept's reason
+const ACCEPTED = 'merge-readers accept' // its `reason` key holds --accept's reason
 const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [--accept "<reason>"]'
 const EPIC = /^(\d{1,4})-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
@@ -253,7 +253,7 @@ function summary(ctx, { exit, files, notChecked, system }) {
 /** One line for each story of the epic that --accept ever passed, with its reason. */
 function listAccepted(system, records) {
   for (const one of records.filter((r) => r.what === ACCEPTED)) {
-    system.out(`${NAME}: accepted: ${one.story} at ${one.commit.slice(0, 12)}: ${safeText(one.log)}\n`)
+    system.out(`${NAME}: accepted: ${one.story} at ${one.commit.slice(0, 12)}: ${safeText(one.reason)}\n`)
   }
 }
 
@@ -398,7 +398,7 @@ async function clear(system, top, epic, accept) {
     if (!logged) return system.err(`${NAME}: clear: the override could not be logged\n`), 1
     const entry = { v: 1, time: new Date(system.wall()).toISOString(), kind: 'merge-readers', story: id, epic, commit,
       clean: true, files: [], exit: 1, signal: null, ranS: 0, lease: null, what: ACCEPTED, argv: sha256(ACCEPTED),
-      log: accept }
+      reason: accept }
     append(entry, system)
     records.push(entry)
     system.out(`${NAME}: clear: ${id} passed by --accept (logged)\n`)

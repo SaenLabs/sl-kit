@@ -41,7 +41,8 @@
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
 //   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: only of
-//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green)
+//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green), reason
+//   (10 to 300 characters, only of those two kinds)
 // THE SECOND STORE (1.9.0): the store above keeps 1.8.7's keys and kinds; what is new is in check-records-next.mjs's.
 // A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
 // --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
