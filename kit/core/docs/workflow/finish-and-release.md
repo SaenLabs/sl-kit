@@ -35,14 +35,13 @@ before the one PR:
 - the final review, as the PR's review tier sets it ("The PR" below). On tier A it runs in two stages, split by risk as
   the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot.
   The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass ends with the line [DISPROVE-PASS] <head
-  sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in
-  the PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path
-  `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.
-  Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security
-  review's findings and the Parked list. The brief carries the plan's
-  `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security
-  review, and "Outside the threat model (not analysed)" lines, which join the Parked list. `/sl-final-PR-check`'s
-  per-file reviewers run only when the owner asks;
+  sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in the
+  PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path
+  `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand. Between
+  them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security review's
+  findings and the Parked list. The brief carries the plan's `**Threat model:**` line, the fixed untrusted floor, a
+  security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines,
+  which join the Parked list. `/sl-final-PR-check`'s per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
 **Each final-gate step leaves a record, and a script refuses the PR without it.** Where `checks.pr` is on (the default
@@ -58,10 +57,9 @@ same lines (for a repo without the `guard` layer), until:
   refused: `checks: no test file added or changed since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by
   hand through the broker do not count;
 - a full run covers the final commit: `node .saen/full-check.mjs start` is its record. It starts where
-  `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is
-  result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
-  changed since: `checks: no full run covering <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on
-  <sha 12> is <result>`;
+  `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is result `passed` on the head of the PR, or on
+  an earlier commit when only `docs/epics/<folder>/` and `docs/releases/` changed since: `checks: no full run covering
+  <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>`;
 - every cut file is cleared (below): `checks: cut file not cleared: <path>`.
 
 **The PR's checks** (this is the PR rule; it stands here only, and every other file points here). Where

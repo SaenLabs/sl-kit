@@ -164,6 +164,12 @@ describe('DW-6: SAEN_BROKER=off and the override', () => {
     writeFileSync(overrides(loose.state), '', { mode: 0o644 }) // a log another user could read
     expect(run([], { SAEN_STATE_DIR: loose.state, SAEN_GUARD_OVERRIDE: 'reason here' }, loose.root)).toEqual({ code: 2, out: '', err: line('--class builder') })
     expect(readFileSync(overrides(loose.state), 'utf8')).toBe('')
+    const link = newState()
+    const target = join(link.root, 'elsewhere.jsonl')
+    writeFileSync(target, '', { mode: 0o600 })
+    symlinkSync(target, overrides(link.state)) // never written through a link
+    expect(run([], { SAEN_STATE_DIR: link.state, SAEN_GUARD_OVERRIDE: 'reason here' }, link.root)).toEqual({ code: 2, out: '', err: line('--class builder') })
+    expect(readFileSync(target, 'utf8')).toBe('')
   })
 })
 

@@ -469,7 +469,7 @@ export async function settle(verdict, envOverride) {
   const unmet = reasons.findIndex((reason, n) => reason === null || /^approvals (?!slow check)/.test(refusals[n].pattern))
   if (unmet >= 0) return refusals[unmet].lines
   // Every override is logged before the call passes; one that cannot be is a refusal.
-  for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return [...lease.unlogged, ...refusal.lines]
+  for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return refusal.lines
   return null
 }
 
