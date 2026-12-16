@@ -37,7 +37,8 @@
 // record's kind, or `rerun`), record (the sha256 of the record's stored line, as append returns it), commit, state,
 // skipped, allowed, refused (counts, null when not known), why (null or one line), prev. No test name is stored.
 //
-// Exports: SYSTEM, CHECKED, STATES, SUFFIX, isSkipLine, readAllowList, skipCheck, writeSkips, closeSkips, skipStates.
+// Exports: SYSTEM, CHECKED, STATES, SUFFIX, isSkipLine, readAllowList, skipCheck, writeSkips, closeSkips, skipStates,
+// skippedInLog (the names a log shows as skipped, for a report only: batch-report.mjs).
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -298,6 +299,24 @@ const judgeFailed = (why) => {
   const text = oneLine(`the skip check failed: ${why}`)
   const lines = [`skipped tests: refused (${text})`]
   return { state: 'refused', why: text, skipped: null, allowed: null, refused: null, lines }
+}
+
+// node:test (TAP, spec), Vitest and Playwright's list reporter, each as it marks a skipped test
+const SKIPPED = [
+  /^\s*(?:not )?ok \d+(?: -)? (.*?)\s*# SKIP\b/i,
+  /^\s*﹣ (?!.*# TODO)(.*?)(?: \([\d.]+m?s\))?(?: # SKIP.*)?$/,
+  /^\s*↓ (?!.*\(\d+ tests?\b)(.*?)(?: \[skipped\])?(?: \d+ms)?$/,
+  /^\s*-\s+\d+ (?:\[[^\]]*\] › )?(\S+:\d+:\d+ › .*?)(?: \([\d.]+m?s\))?$/,
+]
+
+/** The names of the skipped tests a test log shows, each once, in the log's order. */
+export function skippedInLog(text) {
+  const names = new Set()
+  for (const line of String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/\r?\n/)) {
+    const name = SKIPPED.map((pattern) => pattern.exec(line.slice(0, 2048))?.[1]).find(Boolean)
+    if (name !== undefined) names.add(oneLine(name).slice(0, 200))
+  }
+  return [...names]
 }
 
 /** Adds the skip line of a verdict; null when written, else why not. facts: { of, record, commit }. */
