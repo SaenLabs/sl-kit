@@ -408,7 +408,7 @@ async function approvals(system, asked, root) {
  * logged: the only override an approvals refusal takes. Without guard-records.mjs or a session log, false. */
 async function ownerOverride(system, asked, root, epic, value) {
   const reason = lease.overrideReason(value)
-  const records = reason === null ? null : await import('./guard-records.mjs').catch(() => null)
+  const records = reason === null ? null : await import(new URL('./guard-records.mjs', import.meta.url).href).catch(() => null) // guard layer: may be absent
   if (records === null) return false
   const hand = byHand({ env: system.env, home: system.home })
   const path = asked.transcript !== null ? resolve(system.cwd(), asked.transcript) : hand.find(hand.caller, root).path

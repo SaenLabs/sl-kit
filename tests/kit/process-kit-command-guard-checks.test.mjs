@@ -193,14 +193,20 @@ describe('DW-8: SAEN_GUARD_OVERRIDE passes the batch rule and the PR rule, logge
     expect(await lab.guard('SAEN_GUARD_OVERRIDE="the owner opens it" gh pr create --fill')).toEqual(PASS)
     const log = join(lab.state, 'guard-overrides.jsonl')
     const logged = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-    expect(logged.map((l) => [l.pattern, l.reason])).toEqual([
-      [`checks batch ${EPIC}`, 'the owner said so'], [`checks batch ${EPIC}`, 'from the hook env'],
-      ['gh pr create', 'the owner opens it'],
+    // Epic 112 (override first, DW-7, DW-11): a batch override is taken before the check, so it is logged unchecked.
+    // The lab is in single mode: no pair line.
+    expect(logged.map((l) => [l.pattern, l.reason, l.checked])).toEqual([
+      [`checks batch ${EPIC} (unchecked)`, 'the owner said so', false],
+      [`checks batch ${EPIC} (unchecked)`, 'from the hook env', false],
+      ['gh pr create', 'the owner opens it', undefined],
     ])
-    expect(await lab.guard(`SAEN_GUARD_OVERRIDE=ab ${worktree(lab)}`)).toEqual(refusedBy(lab))
+    // Epic 112 (DW-3): a reason out of range is named before the guard line.
+    const range = 'SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.\n'
+    expect(await lab.guard(`SAEN_GUARD_OVERRIDE=ab ${worktree(lab)}`)).toEqual({ status: 2, stderr: `${mergeLine(lab)}${range}${LAST}` })
     rmSync(log)
     mkdirSync(log) // the log cannot be written
-    expect(await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)).toEqual(refusedBy(lab))
+    // Epic 112 (override first): the batch check was not run, so only the guard line is printed.
+    expect(await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)).toEqual({ status: 2, stderr: LAST })
   }, 60_000)
 })
 

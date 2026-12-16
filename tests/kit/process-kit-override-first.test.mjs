@@ -143,7 +143,7 @@ describe('T2: the one list of refusal keys and the size caps (DW-9, DW-15)', () 
 
 describe('T3: override first in the pair guard; diff-review in its stage list (DW-1, DW-13)', () => {
   const pairHelper = (listed = false) => ({ KIT_TOP: temp(), PAIR_FILES: ['.saen/pair-guard.mjs'], kitListed: () => listed,
-    kitModule: async (name) => import(join(name === './override-first.mjs' ? GUARD : CORE, name)) })
+    kitModule: async (name) => import(join(['./override-first.mjs', './pair-files.mjs'].includes(name) ? GUARD : CORE, name)) })
   const request = (more = {}) => ({ unreadable: false, files: [], added: [], sessions: [], ...more })
   it('DW-1: a good override passes the pair rules unchecked, logged; none, a short one, or a rule with no override does not', async () => {
     const { result, logged } = await withOverride(REASON, () => first.pairFirst(pairHelper(), request()))

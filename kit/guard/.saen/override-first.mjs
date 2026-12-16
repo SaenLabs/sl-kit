@@ -20,7 +20,7 @@
 //   pairFirst(helper, request, env)  a promise: true when a good override passes the pair rules before they are checked
 //                        (never when the request writes a file the rules guard, holds a sessions.mjs command or an
 //                        unreadable text: `file` and `claim` take no override; never when a pair file or the mode cannot
-//                        be read)
+//                        be read). Logged `pair rules not checked` only when a folder of the call is not in single mode
 //   slowApprovals(helper, request)  a promise of the approvals refusals of a check given up, read from files (R93; known gap: brief hash and mockups not checked)
 //   ownerOnlyPattern(pattern)  whether a refusal's pattern is owner-only
 //   hardened(helper, request, gate, result, env)  the refusal `result` with the hard line as its last line when an override
@@ -172,11 +172,32 @@ async function pairLoads(helper) {
   return roles !== null && (A !== null || roles.readMode(top).mode === 'single')
 }
 
+/** Whether pair rules may apply to a folder of the request or the kit's own, from files only (no git before the
+ * override): the work tree's settings name a mode other than single, or cannot be read, or the repo has a role file.
+ * This decides the log line only, never whether the call passes. */
+async function pairApplies(helper, request) {
+  const { ACTIVE, dirOf, treeOf } = await helper.kitModule('./pair-files.mjs')
+  const applies = (tree) => {
+    if (tree.main && existsSync(join(tree.main, ACTIVE))) return true
+    const file = join(tree.top, '.saen', 'process.json')
+    if (textOr(file) === null) return false
+    const settings = jsonOr(file)
+    if (settings === null) return true
+    return settings.sessions !== undefined && (settings.sessions?.mode ?? 'single') !== 'single'
+  }
+  const own = treeOf(helper.KIT_TOP)
+  if (own === null || applies(own)) return true
+  const dirs = [request.cwd, ...(request.gits ?? []).map(dirOf)].filter((dir) => typeof dir === 'string')
+  return dirs.map(treeOf).some((tree) => tree !== null && applies(tree))
+}
+
 /** True when a good override passes the pair rules first (see the top of this file). */
 export async function pairFirst(helper, request, env = process.env.SAEN_GUARD_OVERRIDE) {
   if (request.unreadable || request.files.length > 0 || request.added.length > 0 || request.sessions.length > 0) return false
   const lease = await helper.kitModule('./require-lease.mjs')
-  return lease && (await pairLoads(helper)) ? lease.overrideFirst('pair rules not checked', [env], {}) : false
+  if (!lease || reasonOf(lease, env) === null || !(await pairLoads(helper))) return false
+  // in single mode the pair rules refuse nothing: the call passes and there is nothing to log
+  return (await pairApplies(helper, request)) ? lease.overrideFirst('pair rules not checked', [env], {}) : true
 }
 
 /** The refusal with the hard line last, when an override is set and the request holds a hard rule. */
