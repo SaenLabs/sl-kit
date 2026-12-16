@@ -77,19 +77,18 @@ import { loadavg } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import * as BUILDER from './broker-builder.mjs'
 import { capsAvailable, classRange, machineCpus, rebalance, reserveOf as capped, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
+import { run } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
 import { statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
-// broker-builder.mjs and broker-run.mjs are loaded here, not by `import` lines: process-kit-broker.test.mjs DW-5 lists the
-// static imports of this file (the merger may move them into that list and switch these to `import`)
-const [BUILDER, { run }] = await Promise.all([import('./broker-builder.mjs'), import('./broker-run.mjs')])
 const NAME = 'broker'
 const CLASSES = ['release', 'final', 'builder', 'nightly']
 const DEFAULTS = Object.freeze({ reserveCpu: 4, reserveMemGb: 8, caps: 'auto' }) // for settings without the group
