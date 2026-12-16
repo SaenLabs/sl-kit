@@ -4,6 +4,15 @@
 > it before the PR is opened: the `Review tier:` line must be at least the tier `node .saen/review-tier.mjs --base
 > <base branch>` prints (A > B > C). Replace each bracketed part; keep exactly one `Review tier:` line.
 
+## Mockups changed after approval
+
+<!-- One line for each mockup that differs from the commit before the owner's UI answer, from
+     `node .saen/release-report.mjs` (the same section), or "No mockup changed after approval."
+     Line: - `<path>` (story <id>): before `<old path>` (<blob>), after `<new path>` (<blob>)
+     The PR check recomputes the list at the PR head and refuses a report whose list differs. -->
+
+[the list, or: No mockup changed after approval.]
+
 ## What changed
 
 - [STORY-XX.N]: [one line]

@@ -138,7 +138,7 @@ describe('H4: a record fits only an owner message that approves this epic', () =
     git(repo, ['switch', '-q', 'main'])
     expect(check(repo, session([typed(words, 1)])).lines[0]).toMatch(/^approvals: Plan approved: the same owner message is quoted by docs\/epics\/13-next\/README\.md; /)
   })
-  it('input 5: stories and a batch added after the approval are the lead\'s rulings; a changed BRIEF.md refuses', () => {
+  it('input 5: a batch added after the approval is the lead\'s ruling; a story added refuses, and so does a changed BRIEF.md', () => {
     const brief = '# Brief\n\nThe goal.\n'
     const words = 'Approve the plan; ready to implement'
     const log = session([ask('q1', 1), answer('q1', BOTH, words, 2)])
@@ -147,10 +147,13 @@ describe('H4: a record fits only an owner message that approves this epic', () =
     expect(check(repo, log).allowed).toBe(true)
     put(repo, { [`docs/epics/${FOLDER}/stories/STORY-12.2-new-scope.md`]: story('12.2: delete the billing tables'), [`docs/epics/${FOLDER}/BATCHES.md`]: '## Batch 1\n\n## Batch 2\n\n## Batch 3\n' })
     commit(repo, '2026-12-08T11:00:00Z')
-    expect(check(repo, log, { story: '12.2' }).allowed).toBe(true)
+    // 112.10 DW-9 (R74): a story added after the Ready answer is a change of the approved plan and refuses
+    const added = check(repo, log, { story: '12.2' })
+    expect(added.allowed).toBe(false)
+    expect(added.lines[0]).toMatch(/^approvals: Plan approved: the stories changed after Ready \(was 12\.1; now 12\.1, 12\.2\)/)
     put(repo, { [`docs/epics/${FOLDER}/BRIEF.md`]: `${brief}\nA wider scope.\n` })
     expect(check(repo, log).lines).toEqual([
-      `approvals: Plan approved: BRIEF.md changed since the plan approval (brief ${sha8(brief)}); show the owner the plan page again`,
+      `approvals: Plan approved: BRIEF.md changed since the plan approval (brief ${sha8(brief)}); show the owner the plan page again; BRIEF.md has no single "### In scope" or "### Out of scope" heading`,
     ])
     const none = lab({ readme: r1(words), extra: { [`docs/epics/${FOLDER}/BRIEF.md`]: brief } })
     expect(check(none, log).lines).toEqual([

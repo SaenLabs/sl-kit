@@ -761,10 +761,10 @@ describe('DW-5: size, imports, no shell', () => {
     expect(text().split('\n').length - 1).toBeLessThanOrEqual(500)
     expect(Buffer.byteLength(text())).toBeLessThanOrEqual(40_960)
   })
-  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, ./check-records.mjs (108.1), ./broker-ports.mjs (110.13), ./broker-full-only.mjs (111.2), and runs no shell', () => {
+  it('imports only node: modules, ./broker-caps.mjs (story 104.3), ./broker-names.mjs (story 104.7), ./broker-log.mjs and ./broker-status.mjs (106.1), ./opt-in.mjs and ./run-ledger.mjs, ./check-records.mjs (108.1), ./broker-ports.mjs (110.13), ./broker-full-only.mjs (111.2), ./broker-run.mjs and ./broker-builder.mjs (112.26), and runs no shell', () => {
     const from = [...text().matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status|ports|full-only)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/check-records\.mjs)$/)
+    for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/broker-(?:caps|names|log|status|ports|full-only|run|builder)\.mjs|\.\/opt-in\.mjs|\.\/run-ledger\.mjs|\.\/check-records\.mjs)$/)
     expect(text()).not.toMatch(/shell: true|\/bin\/bash|execSync/)
   })
   it('importing it runs nothing; the exports are the contract', () => {
