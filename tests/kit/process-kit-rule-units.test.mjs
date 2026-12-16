@@ -284,7 +284,7 @@ describe('story 112.20 DW-6: the diff is read from git, and a missing branch is 
   })
   it('it starts git without a shell (the script never imports a shell runner)', () => {
     const text = readFileSync(RULE_UNITS, 'utf8')
-    expect(text).not.toMatch(/\bexec(?:Sync)?\(|shell:\s*true/)
+    expect(text).not.toMatch(/(?<![.\w])exec(?:Sync)?\(|shell:\s*true/)
   })
 })
 

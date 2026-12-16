@@ -153,6 +153,16 @@ function readDiff(system, top, where) {
   return { files, added }
 }
 
+/** commands.checksForChange, an open key that opt-in.mjs does not read (as batch-records.mjs reads it), or null. */
+function openCommand(system, top) {
+  try {
+    const value = JSON.parse(system.readFile(posix.join(top, '.saen', 'process.json'))).commands?.checksForChange
+    return typeof value === 'string' ? value : null
+  } catch {
+    return null // no settings file
+  }
+}
+
 /** The facts of the run: settings, the diff; throws Stop. */
 function prepare(system, asked) {
   const { ok, error, top } = openRepo(system.cwd())
@@ -160,7 +170,8 @@ function prepare(system, asked) {
   const read = readWorkTreeSettings(top)
   if (!read.ok) throw stop(`the settings are in error: ${read.errors.map(safe).join('; ')}`)
   const where = whereIs(system, top, read.settings, asked)
-  return { top, settings: read.settings, where, diff: readDiff(system, top, where) }
+  const settings = { ...read.settings, commands: { ...read.settings.commands, checksForChange: openCommand(system, top) } }
+  return { top, settings, where, diff: readDiff(system, top, where) }
 }
 
 /** True when the path is a check file: under e2e, checks or tests, or named by the text of commands.checksForChange. */
