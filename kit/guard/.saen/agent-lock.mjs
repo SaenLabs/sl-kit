@@ -58,7 +58,10 @@
  * switch of branch). The call then gets exit 2 with one line, an owner-only line goes to
  * <state dir>/guard-refusals.jsonl (C1: { time, repo, guard, key, ms, line, ownerOnly: true }), and the bytes found are
  * kept for the owner. This catches any tool and any program: `node -e`, a script file, `git apply`, `git stash pop`,
- * `tar`, `npx saenlabs-kit sync`, an MCP server's write. In a Claude settings file only `permissions.allow` and
+ * `tar`, `npx saenlabs-kit sync`, an MCP server's write. One exception (story 112.29): the kit lock, changed by the
+ * kit's sync command in the integration worktree of an epic whose plan is approved, stands and is logged in
+ * changes.jsonl; the same command in such an epic's story worktree is put back, story or not (lock-sync.mjs, beside
+ * this script; without it there is no exception). In a Claude settings file only `permissions.allow` and
  * `permissions.additionalDirectories` may change (Claude Code adds to them when the owner answers "don't ask again");
  * everything else in it is compared and put back.
  *   Its store: <state dir>/check-records/judge-watch/ (the state dir is $SAEN_STATE_DIR, else ~/.saen-kit), folders
@@ -180,6 +183,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const MAX_INPUT = 1024 * 1024
 const MAX_COMMAND = 128 * 1024
@@ -2535,6 +2539,7 @@ function watchPlaces(cwd) {
     }
     places.push({
       top,
+      ref: info.ref?.commit,
       files: watchList(top, info.patterns),
       settings: (rel) => SETTINGS_RELS.has(rel.toLowerCase()),
       owns: (rel) => {
@@ -2655,7 +2660,7 @@ function watchBefore(store, places, callId, tool) {
 
 /** After a call: each judge file that changed during it, no story owning it and no branch holding it, is put back.
  * Returns [{ top, rel, back, kept }], one for each file put back (or that could not be). */
-function watchAfter(store, places, callId, tool) {
+function watchAfter(store, places, callId, tool, run) {
   const callFile = callId ? join(store.root, 'calls', `${callId}.json`) : null
   const call = callFile ? readJson(callFile) : null
   const refused = []
@@ -2671,7 +2676,13 @@ function watchAfter(store, places, callId, tool) {
       const [was, is] = [before.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
       if (was.key === is.key) continue
       const change = { top: place.top, path: shown(rel), before: was.sha ?? was.key, after: is.sha ?? is.key, when: 'during a call', tool }
-      const why = place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
+      const sync = rel === LOCK_FILE && is.kind === 'file' && run ? lockSync(place, run) : ''
+      if (sync === 'integration') {
+        logChange(store, { ...change, command: shown(run.command), worktree: shown(place.top, 300), done: 'taken as good: the sync command in the integration worktree' })
+        alignCalls(store, callFile, placeId(place.top), rel, is)
+        continue
+      }
+      const why = sync === 'story' ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue
@@ -2681,12 +2692,24 @@ function watchAfter(store, places, callId, tool) {
       now[rel] = entryOf(join(place.top, rel), place.settings(rel))
       keepBlob(store, now[rel])
       if (back) alignCalls(store, callFile, placeId(place.top), rel, now[rel])
-      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null })
+      refused.push({ top: place.top, rel, back, kept: is.kind === 'file' ? join(store.root, 'blobs', is.sha) : null, story: sync === 'story' })
     }
     saveWhole(join(store.root, 'good', `${placeId(place.top)}.json`), JSON.stringify({ v: 1, top: place.top, files: stored(now) }))
   }
   if (callFile) rmSync(callFile, { force: true })
   return refused
+}
+
+/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story` or ''. Run, not imported, so the
+ * lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. */
+function lockSync(place, run) {
+  if (place.ref === undefined) return ''
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./lock-sync.mjs', import.meta.url))], {
+    input: JSON.stringify({ ...run, top: place.top, ref: place.ref }),
+    encoding: 'utf8',
+    timeout: 4000,
+  })
+  return !result.error && result.status === 0 && ['integration', 'story'].includes(result.stdout) ? result.stdout : ''
 }
 
 /** A call still running whose copy from before holds the change just put back (its Pre ran after the change was made)
@@ -2793,11 +2816,13 @@ function watchPayload(bytes) {
     }
     return null
   }
-  const refused = watchAfter(store, places, callId, tool)
+  const command = tool === 'Bash' || tool === 'Monitor' ? input.tool_input?.command : null
+  const run = cwd !== null && typeof command === 'string' && command.length <= MAX_PATH ? { command, cwd } : null
+  const refused = watchAfter(store, places, callId, tool, run)
   if (!refused.length) return null
   const names = refused.slice(0, 3).map((r) => shown(r.rel, 120)).join(', ') + (refused.length > 3 ? `, and ${refused.length - 3} more` : '')
   const all = refused.every((r) => r.back)
-  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.`
+  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.${refused.some((r) => r.story) ? ' In a story worktree the kit lock does not change: sync the lock in the integration worktree.' : ''}`
   const kept = refused.map((r) => `${shown(r.rel, 120)} in ${shown(r.top, 300)}: ${r.back ? 'put back' : 'NOT put back'}${r.kept ? `, its changed copy ${r.kept}` : ''}`).join('; ')
   const record = { time: new Date().toISOString(), repo: refused[0].top, guard: 'agent-lock', key: 'judgeWatch', ms: Date.now() - started, line: `${line} ${kept}`, ownerOnly: true }
   appendFileSync(join(store.state, 'guard-refusals.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 })
