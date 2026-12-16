@@ -65,6 +65,9 @@ write the numbers down so the next run can be compared.
   `node .saen/broker.mjs run --class <class> --what <label> -- <command>`, which holds it in line until its minimum
   fits (see 2).
 
+**Gate lanes (a repo change, not the kit's).** Inside its own `commands.verifyPr`, a repo may run one `verify-pr
+--checks` per worktree, each on its own stacks; a re-run of one check is then one check per shard.
+
 ## 2. Use the machine: run the full chain in parallel shards
 
 A shard is one slice of the chain that runs on its own, at the same time as the others.

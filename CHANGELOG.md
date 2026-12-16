@@ -6,8 +6,33 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.9.0 (in progress)
 
-- Check records: the new kinds `rule-units` and `merge-readers` (with `--epic`), the optional keys `log` and `summary`,
-  and the `not-checked` result, which carries `files` and a non-zero exit and is never green for a reader.
+- Check records: the kinds `rule-units` and `merge-readers` and `not-checked`, in a second store 1.8.x never reads.
+- Guards: a slow approvals check uses the last approved verdict when nothing it reads changed, and names the slow part.
+- Approvals: newest owner words and a bounded log tail are read, so a long session log no longer stops the check.
+- Batch check: never the full chain; all units and changed screens, and what it skips is OWED to the run at the PR.
+- Agent lock: interpreter text that writes a judge file is refused, and a watch restores judge files changed by a call.
+- Owner command: `saenlabs-kit set` changes a few settings on the owner's typed yes.
+- Watchman: run-lost, slow and repeated refusal rules; attention items, a status file and `stop-server.mjs`.
+- Token log: agent and story labels; no line lost in a worktree that names no epic.
+- Compaction: a status line writes the context size, and a reminder asks to save state and compact at a checkpoint.
+- Refusals: the override is read first, a fixed hard list takes none, and an owner-only one needs the owner's words.
+- Approvals: three per epic; a changed mockup is listed in the PR report and needs no new yes.
+- Speed budgets: fixtures and tests that hold hook and check times.
+- Screens: stories name their screens; two stories of one batch never share one.
+- Rule tests: `rule-units.mjs` runs rule tests when a story adds what they read, and refuses unsaved packages.
+- Merge readers: `merge-check.mjs` checks what reads a story's files on the merged commit, without blocking.
+- Full run: a gate list, a dry-run preflight, the smoke part first, a shard plan and re-run first after a red run.
+- Release report: a speed table of eight measures, from logs a script wrote.
+- Builders: a fixed return block checked against git, and broker runs bounded to the story's own tests.
+- Test database: `test-db.mjs` gives each worktree its own database, so two never queue for one.
+- Kit lock: in an approved epic's integration worktree only the sync command changes it.
+- Docs: each new rule stands once and the other files point to it.
+
+### Moved to later versions
+
+Each waits in the roadmap and enters only after its trial or its evidence: the brief page, the status page, the
+pipeline file, the Sonnet-by-default task checks, the staged moves and gates, the split rules per stage, the review
+matrix, the phone push, and the watchman items tied to stages and cache reads.
 
 ## 1.8.7
 
