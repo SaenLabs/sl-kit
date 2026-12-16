@@ -126,7 +126,7 @@ export const SYSTEM = Object.freeze({
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
   leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even when it has already ended (CI, 7d65f92)
-  spawn: (program, args, env) => spawn(program, args, { env, stdio: 'inherit', shell: false, detached: true }), // its own group (M2)
+  spawn: (program, args, env, stdio = 'inherit') => spawn(program, args, { env, stdio, shell: false, detached: true }), // its own group (M2)
   killGroup: (pid, name) => process.kill(-pid, name),
   /** Calls onChange(name) when the folder changes; returns the function that stops it. */
   watch: (dir, onChange, watcher = attempt(() => watch(dir, (_, name) => onChange(name)).on('error', () => {}))) => () => watcher?.close(),

@@ -1,0 +1,37 @@
+
+Running 5 tests using 2 workers
+
+  ✓  1 [chromium] › tests/home.spec.ts:4:5 › home › loads the page (1.2s)
+  ✘  2 [chromium] › tests/home.spec.ts:9:5 › home › login fails (2.1s)
+  -  3 [chromium] › tests/home.spec.ts:14:5 › home › later
+  ✓  4 [chromium] › tests/cart.spec.ts:6:5 › cart › adds an item (0.9s)
+  ✘  5 [chromium] › tests/cart.spec.ts:12:5 › cart › removes an item (1.5s)
+
+
+  1) [chromium] › tests/home.spec.ts:9:5 › home › login fails ──────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "Welcome"
+    Received: "Sign in"
+
+       9 |   test('login fails', async ({ page }) => {
+    > 11 |     expect(await page.title()).toBe('Welcome')
+         |                                ^
+      12 |   })
+        at /work/tests/home.spec.ts:11:32
+
+  2) [chromium] › tests/cart.spec.ts:12:5 › cart › removes an item ─────────────────────────────────
+
+    Error: expect(locator).toHaveCount(0)
+
+    Expected: 0
+    Received: 1
+
+        at /work/tests/cart.spec.ts:15:40
+
+  2 failed
+    [chromium] › tests/home.spec.ts:9:5 › home › login fails ───────────────────────────────────────
+    [chromium] › tests/cart.spec.ts:12:5 › cart › removes an item ──────────────────────────────────
+  1 skipped
+  2 passed (6.4s)

@@ -75,7 +75,7 @@ export const COPIES = Object.freeze([
   'broker-stacks.mjs',
   'broker-status.mjs',
   'broker-watch.mjs',
-  'check-records.mjs', 'known-failures.mjs',
+  'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs',
   'opt-in.mjs',
   'run-ledger.mjs',
   'session-roles.mjs', 'skipped-tests.mjs',
