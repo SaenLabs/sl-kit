@@ -83,9 +83,8 @@ describe('R88: the store 1.8.7 reads keeps its keys and kinds', () => {
   it('1.8.7 reads the shared folder with 1.9.0 records in it as an intact chain; 1.9.0 reads both stores', async () => {
     const old = temp()
     cpSync(join(REPO, 'kit', 'core', '.saen'), old, { recursive: true })
-    const shown = spawnSync('git', ['show', '13e4d49:kit/core/.saen/check-records.mjs'], { cwd: REPO, encoding: 'utf8' })
-    expect(shown.status, shown.stderr).toBe(0)
-    writeFileSync(join(old, 'check-records.mjs'), shown.stdout)
+    // The 1.8.7 file (13e4d49), committed as a fixture: CI checks out one commit, so git history is not there.
+    writeFileSync(join(old, 'check-records.mjs'), readFileSync(join(REPO, 'tests', 'fixtures', 'kit-1.8.7', 'check-records.mjs'), 'utf8'))
     const before = await import(pathToFileURL(join(old, 'check-records.mjs')).href)
     const system = stores()
     const counts = { pass: 1, fail: 0, skip: 0 }

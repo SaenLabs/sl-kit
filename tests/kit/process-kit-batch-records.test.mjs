@@ -48,9 +48,8 @@ describe('R108: the store 1.8.7 reads keeps its keys; owed goes to a second stor
     scratch.push(old)
     cpSync(CORE, old, { recursive: true })
     for (const name of ['batch-records.mjs', 'check-records.mjs']) {
-      const shown = spawnSync('git', ['show', `13e4d49:kit/core/.saen/${name}`], { cwd: join(CORE, '..', '..', '..'), encoding: 'utf8' })
-      expect(shown.status, shown.stderr).toBe(0)
-      writeFileSync(join(old, name), shown.stdout)
+      // The 1.8.7 file (13e4d49), committed as a fixture: CI checks out one commit, so git history is not there.
+      writeFileSync(join(old, name), readFileSync(join(CORE, '..', '..', '..', 'tests', 'fixtures', 'kit-1.8.7', name), 'utf8'))
     }
     const before = await import(pathToFileURL(join(old, 'batch-records.mjs')).href)
     M.appendPart(line(), system)
