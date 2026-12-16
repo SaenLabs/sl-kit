@@ -10,12 +10,12 @@
 //
 // LOGS. A green run's part logs are copied to `<state folder>/batch-logs/<repo>-<epic>/<time>-<random>/` (folders
 // 0700, files 0600) and the temp folder is removed; the newest 5 runs of an epic stay. When they cannot be copied the
-// temp folder stays. A red run keeps its temp folder.
+// temp folder is removed too, and no half-copied run folder stays. A red run keeps its temp folder.
 // TOTALS. test-summary.mjs on each log: the counts line for a green part, all of its lines for a red one.
 // SKIPPED. When no skip check judged a part (commands.skipList not set, or the run failed), the names of the skipped
 // tests its log shows, at most 40, and how many more there are.
-// STORIES. Each story of the epic whose merge is in base..HEAD and has no `merge-readers summary` record at that merge
-// or a later commit: one warning. It never refuses.
+// STORIES. Each story of the epic whose merge is in base..HEAD and has no `merge-readers summary` or `accept` record
+// at that merge or a later commit: one warning. It never refuses.
 //
 // Exports: KEEP, lessOf, report, readLog (test-summary.mjs's).
 import { createHash } from 'node:crypto'
@@ -35,15 +35,18 @@ const MAX_SKIPPED = 40
 const RUN_NAME = /^\d{8}T\d{9}Z-/
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)(?:-.*)?\.md$/
 const MAP_AGE = /is (\d+) commits old \(most: (\d+)\)/
+const NO_MAP = /^(?:there is no map yet|no map's commit|the maps cannot be read|the map's age cannot be read)/ // findMap
 const why = (error) => safeText(error instanceof Error ? error.message : String(error)).slice(0, 300)
 
 /** What is said in place of "passed" for a screens part that owes checks to the full run, else null. */
 export function lessOf({ owed, key, names }) {
   if (!owed) return null
-  const ran = key ? 'key checks only' : names.length > 0 ? `the ${names.length} named checks only` : 'no check run'
+  const named = `the ${names.length} named check${names.length === 1 ? '' : 's'}`
+  const ran = names.length > 0 ? `${named}${key ? ' and the key checks' : ''} only` : key ? 'key checks only' : 'no check run'
   const left = owed.checks.includes('FULL') ? 'every other browser check' : String(owed.checks.length)
   const age = MAP_AGE.exec(owed.reason)
-  return `${ran}; not checked: ${left} (${age ? `map ${age[1]} commits old, limit ${age[2]}` : owed.reason})`
+  const because = age ? `map ${age[1]} commits old, limit ${age[2]}` : NO_MAP.test(owed.reason) ? 'no map' : owed.reason
+  return `${ran}; not checked: ${left} (${because})`
 }
 
 /** Copies the logs of a green run into the state folder: the run's folder. Throws when it cannot. */
@@ -52,9 +55,14 @@ function keepLogs({ system, epic, logs }) {
   const folder = join(openState(system).path, 'batch-logs', `${repo}-${epic}`)
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   const run = mkdtempSync(join(folder, `${new Date(system.wall()).toISOString().replace(/[-:.]/g, '')}-`))
-  for (const { path } of Object.values(logs)) {
-    copyFileSync(path, join(run, basename(path)))
-    chmodSync(join(run, basename(path)), 0o600)
+  try {
+    for (const { path } of Object.values(logs)) {
+      copyFileSync(path, join(run, basename(path)))
+      chmodSync(join(run, basename(path)), 0o600)
+    }
+  } catch (error) {
+    rmSync(run, { recursive: true, force: true })
+    throw error
   }
   const older = readdirSync(folder, { withFileTypes: true })
     .filter((one) => one.isDirectory() && RUN_NAME.test(one.name) && one.name !== basename(run))
@@ -88,7 +96,8 @@ function unread({ top, system, epic, base, head }) {
   const files = readdirSync(join(top, 'docs', 'epics', epic, 'stories'))
   const ids = [...new Set(files.map((name) => STORY_FILE.exec(name)?.[1]).filter(Boolean))].sort()
   const on = (older, newer) => git('merge-base', '--is-ancestor', older, newer) !== null
-  const records = read({ kind: 'merge-readers', epic }, system).filter((one) => one.what === 'merge-readers summary')
+  const records = read({ kind: 'merge-readers', epic }, system)
+    .filter((one) => one.what === 'merge-readers summary' || one.what === 'merge-readers accept')
   return ids.filter((id) => {
     const merge = findMerge(git, 'HEAD', id)
     if (merge === null || on(merge.commit, base) || !on(merge.commit, head)) return false
@@ -104,12 +113,12 @@ function unread({ top, system, epic, base, head }) {
 export function report(ctx, results) {
   const { system, say, folder, logs, epic } = ctx
   let kept = null
-  if (results.every((one) => one.ok)) {
+  const green = results.every((one) => one.ok)
+  if (green) {
     try {
       kept = keepLogs(ctx)
-      rmSync(folder, { recursive: true, force: true })
     } catch (error) {
-      if (kept === null) say(`the logs could not be kept in the state folder (${why(error)}); they stay in ${folder}`)
+      say(`the logs of this run are not kept: they could not be copied to the state folder (${why(error)})`)
     }
   }
   for (const one of results) {
@@ -120,6 +129,7 @@ export function report(ctx, results) {
       say(`${one.part}: no summary of its log: ${why(error)}`)
     }
   }
+  if (green) rmSync(folder, { recursive: true, force: true }) // after the summaries, which read it when nothing was kept
   if (kept !== null) say(`logs kept in ${kept} (the newest ${KEEP} runs of ${epic})`)
   try {
     for (const id of unread(ctx)) {

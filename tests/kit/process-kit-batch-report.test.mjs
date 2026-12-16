@@ -147,6 +147,7 @@ describe('DW-3: screens that ran less than needed do not say a plain passed', ()
     const r = lab.run(['--epic', EPIC, '--base', lab.head])
     expect(r.status, r.stdout + r.stderr).toBe(0)
     const said = 'screens: key checks only; not checked: every other browser check (map 3 commits old, limit 1)'
+    // the old map names no check, so only the key checks ran
     expect(r.stdout).toContain(`batch-check: ${said} after `)
     expect(r.stdout).not.toContain('screens: passed')
     expect(r.stdout.trimEnd().split('\n').at(-1)).toContain(`; ${said}`)
@@ -156,6 +157,43 @@ describe('DW-3: screens that ran less than needed do not say a plain passed', ()
     const r = new Lab().run()
     expect(r.stdout).toContain('batch-check: screens: passed after ')
     expect(r.stdout).not.toContain('not checked: ')
+  })
+})
+
+describe('DW-3 (R116): the screens line names what really ran', () => {
+  const owed = (reason) => ({ checks: ['FULL'], reason })
+  const old = 'the map of abc is 100 commits old (most: 60)'
+  const rest = 'not checked: every other browser check (map 100 commits old, limit 60)'
+  it.each([[['a', 'b'], true, `the 2 named checks and the key checks only; ${rest}`],
+    [['a'], true, `the 1 named check and the key checks only; ${rest}`], [[], true, `key checks only; ${rest}`],
+    [['a'], false, `the 1 named check only; ${rest}`], [['a', 'b'], false, `the 2 named checks only; ${rest}`],
+    [[], false, `no check run; ${rest}`]])('%j, key %s', async (names, key, said) => {
+    const { lessOf } = await import(join(CORE, 'batch-report.mjs'))
+    expect(lessOf({ names, key, owed: owed(old) })).toBe(said)
+  })
+  it('with no map it says "no map", not the reason', () => {
+    const r = new Lab({ map: false, commands: { keyChecks: 'echo key' } }).run()
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain('batch-check: screens: key checks only; not checked: every other browser check (no map) after ')
+  })
+})
+
+describe('DW-1: a log copy that fails', () => {
+  it('removes the temp folder, leaves no half-copied run folder, and still says the totals', async () => {
+    const { report } = await import(join(CORE, 'batch-report.mjs'))
+    const lab = new Lab()
+    const temp = join(lab.dir, 'tmp', 'run')
+    mkdirSync(temp)
+    writeFileSync(join(temp, 'units.log'), '# tests 1\nok 1 - a\n# pass 1\n# fail 0\n')
+    const said = []
+    report({ top: lab.repo, system: lab.system, say: (text) => said.push(text), epic: EPIC, base: lab.base, head: lab.head,
+      folder: temp, logs: { units: { path: join(temp, 'units.log') }, screens: { path: join(temp, 'gone.log') } } },
+    [{ part: 'units', ok: true }])
+    expect(said.join('\n')).toContain('the logs of this run are not kept')
+    expect(said.join('\n')).toContain('units: test-summary: tap: 1 passed, 0 failed, 0 skipped')
+    expect(existsSync(temp)).toBe(false)
+    const logs = join(lab.state, 'batch-logs')
+    expect(readdirSync(logs).flatMap((name) => readdirSync(join(logs, name)))).toEqual([])
   })
 })
 
@@ -170,6 +208,16 @@ describe('DW-4: a story merged with no merge-readers summary is a warning', () =
     const r = lab.run(['--epic', EPIC, '--base', lab.base])
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(r.stdout.match(/warning: .*/g)).toEqual([expect.stringMatching(/^warning: 12\.1 was merged in this batch with no merge-readers summary/)])
+  })
+  it('a story cleared by a merge-readers accept record is not listed', () => {
+    const lab = new Lab({ commands: only })
+    const merged = lab.merge('12.1')
+    append({ v: 1, time: new Date().toISOString(), kind: 'merge-readers', story: '12.1', epic: EPIC, commit: merged,
+      clean: true, files: [], exit: 1, signal: null, ranS: 0, lease: null, what: 'merge-readers accept',
+      argv: 'a'.repeat(64), reason: 'accepted for the test' }, lab.system)
+    const r = lab.run(['--epic', EPIC, '--base', lab.base])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).not.toContain('warning:')
   })
   it('a story merged before the base is not listed', () => {
     const lab = new Lab({ commands: only })
