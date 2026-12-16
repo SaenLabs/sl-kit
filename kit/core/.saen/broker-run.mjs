@@ -53,7 +53,7 @@ export async function run(asked, system, h) {
   const { settings } = limitsOf(system)
   let [stop, signal] = [new AbortController(), null]
   const off = system.onSignals((name) => ((signal ??= name), stop.abort()))
-  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined, for: asked.for }
+  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined, for: asked.for ?? (asked.classGiven && asked.class === 'builder' ? BUILDER.FOR_DEFAULT : undefined) }
   const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
   if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
   if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)

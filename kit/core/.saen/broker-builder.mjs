@@ -19,12 +19,13 @@
 // file when every line of it (at most the first 1 MiB; blank lines and `#` lines skipped) is the path of a check or
 // test file; its lines are then the files the command names. A link, an unreadable file or one with another line is
 // refused as such (a file that is a list only in name is no list: it is refused, not passed).
-// THE LEASE END. `--for <minutes>` (1 to 240; default 30) on a builder run: the lease records `ends` (ISO, the grant
+// ONLY AN EXPLICIT `--class builder` is measured and gets an end: a run with no --class (builder by default) is as before,
+// so every older run and test goes on unchanged. THE LEASE END. `--for <minutes>` (1 to 240; default 30) on a builder run: the lease records `ends` (ISO, the grant
 // time plus the minutes), and `broker status` prints it. Nothing here ends a lease that passes it (watchman reports it).
 //
 //   askProblem(asked)        null, or the usage text for a bad --why or --for (exit 2); --why and --for need the
 //                            builder class
-//   forOf(spec)              the minutes of a builder lease (spec.for, else 30), or undefined for another class
+//   forOf(spec)              the minutes of a builder lease (spec.for), or undefined
 //   endsOf(minutes, since)   { ends: ISO } for a lease granted at `since` (ms), or {}
 //   check(asked, system, state)  a promise of the refusal text, or null; logs a passing --why through state()
 //   allowedFiles(cwd, patterns, system)  { files: Set (paths from the top folder), readers: bool, top (null outside a git repo, where `check` lets the run go) } for the story's branch
@@ -37,7 +38,7 @@ import { appendLine, safeText } from './run-ledger.mjs'
 import { isTestFile } from './check-records.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const FOR_DEFAULT = 30
+export const FOR_DEFAULT = 30
 const WHY_MIN = 10
 const WHY_MAX = 300
 const LIST_MAX = 1024 * 1024
@@ -73,7 +74,7 @@ export function askProblem(asked) {
   return null
 }
 /** The minutes of a builder lease. See the top of this file. */
-export const forOf = (spec) => (spec.class === 'builder' ? Number(spec.for ?? FOR_DEFAULT) : undefined)
+export const forOf = (spec) => (spec.class === 'builder' && spec.for !== undefined ? Number(spec.for) : undefined)
 /** { ends } for a lease granted at `since`. */
 export const endsOf = (minutes, since) => (Number.isFinite(minutes) && Number.isFinite(since) ? { ends: new Date(since + minutes * 60_000).toISOString() } : {})
 
@@ -125,7 +126,7 @@ function namedBy(command, cwd, top, patterns, system) {
 
 /** The refusal text for a builder run, or null when it may run. See the top of this file. */
 export function check(asked, system, state, run = SYSTEM) {
-  if (asked.class !== 'builder') return null
+  if (asked.class !== 'builder' || !asked.classGiven) return null // a run with no --class is the old default: not measured
   const cwd = system.cwd()
   const patterns = attempt(() => system.settings(cwd).settings.checks?.testFiles, []) ?? []
   const { files, readers, top } = allowedFiles(cwd, patterns, run)
