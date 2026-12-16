@@ -8,20 +8,25 @@
 //
 // PREFLIGHT, one line each, `ok` or `refused: <why>`: node (owed.mjs nodeCheck), tree (work-state.mjs), integration tip
 // (HEAD holds the epic's integration branch, when there is one), stack doctor (commands.stackDoctor, each pool stack of
-// the repo when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names (each known
-// to the newest change map; no map is refused).
-// SHARDS: the largest count from fullCheck.minShards up that the free CPUs fit, at most 16; with the default
-// broker.classCpu.final the lease's maximum is raised to that many CPUs, except when the minimum alone already set it
-// (then the lease stays exactly the minimum, as in 1.8.5). One shard while there is room for more is refused.
+// the repo when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names and the list's
+// own state. A name is known when it is a file tracked at HEAD; a change map must exist, and what it holds is never
+// read. A list marked not checked, or with an unread file that has no check, is refused.
+// SHARDS: the largest count from fullCheck.minShards up that the free CPUs and the lease's class range fit, at most 16.
+// The lease is never raised. One shard while there is room for more is refused, except when the repo's own
+// broker.classCpu.final is the limit: then one warning line, and it passes.
 // SMOKE: with commands.keyChecks set, the check runs it first in the same shell group and environment, and a red one
-// ends the check before commands.verifyPr starts. Its exit code and seconds go to smoke.txt in the run's folder.
-// RE-RUN FIRST: after the epic's newest full run is red on an earlier commit, a new one is refused unless a later
-// re-run said FULL (exit 3) or --again is given.
+// ends the check before commands.verifyPr starts. Its exit code and seconds go to smoke.txt in the run's folder. The
+// smoke's SAEN_COMPLETE_FILE is removed after it, green or red, so it never stands for the long chain's; after a green
+// one SAEN_RUN_DIR and SAEN_MAP_DIR are emptied too.
+// RE-RUN FIRST: after the epic's newest finished full run is red on an earlier commit, a new one is refused unless a
+// later re-run said FULL (exit 3) or --again is given; so too when the red run's folder is gone. A run that timed out
+// or went over its memory limit ended on a signal and does not count as red (its list is never complete, so
+// rerun.mjs cannot start from it); neither do refused, cancelled, incomplete, cut and changed runs.
 //
 // Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, smokeWhy, check, BadList.
 import { spawn } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { join } from 'node:path'
 import process from 'node:process'
 import { reserveOf } from './broker-caps.mjs'
 import { list as poolStacks } from './broker-stacks.mjs'
@@ -53,7 +58,7 @@ export function integrationName(settingsText, epic) {
   return pattern.replace('{NN}', number).replace('{slug}', slug)
 }
 
-/** The check names a gate list file holds (readers.checks and screenGroups[].checks); throws BadList. */
+/** A gate list file: { names (readers.checks and screenGroups[].checks), why (null, or why it is not checked) }. */
 export function readGateList(path) {
   const bad = (why) => { throw new BadList(`the gate list ${safeText(path)} ${why}`) }
   const stat = attempt(() => lstatSync(path))
@@ -63,7 +68,10 @@ export function readGateList(path) {
   const value = attempt(() => JSON.parse(readFileSync(path, 'utf8')))
   const names = attempt(() => [...value.readers.checks, ...value.screenGroups.flatMap((one) => one.checks)])
   if (names === null || !names.every((name) => typeof name === 'string')) bad('is not a gate list (not JSON, or no checks)')
-  return [...new Set(names)]
+  const open = attempt(() => value.unread.some((one) => one.checks.length === 0), false)
+  const why = value.notChecked === true ? `it is marked not checked${typeof value.rest === 'string' ? ` (${value.rest})` : ''}`
+    : open ? 'it has an unread file with no check' : null
+  return { names: [...new Set(names)], why }
 }
 
 // ── shards ───────────────────────────────────────────────────────────────────
@@ -73,37 +81,41 @@ function freeCpus(settings, system, cpus) {
   return Number.isFinite(free) ? free : cpus - reserveOf(settings, cpus, 0).reserveCpu
 }
 
-/** planOf's plan with its shard count: { ...plan, shards, free, cpu }; a plan without shards comes back as it is. */
+/** planOf's plan with its shard count: { ...plan, shards, free }, the lease as it was; no shards: as it came. */
 export function sized(plan, settings, system) {
   const cpus = attempt(() => system.cpus())
   if (!plan.on || plan.cpu === undefined || !Number.isInteger(cpus)) return plan
   const { minShards, cpuPerShard: per } = settings.fullCheck
   const free = freeCpus(settings, system, cpus)
-  const want = Math.min(MAX_SHARDS, Math.max(minShards, Math.floor(free / per)))
-  let cpu = plan.cpu
-  if ((settings.broker?.classCpu?.final ?? 'half-3/4') === 'half-3/4' && cpu.max > cpu.min) {
-    cpu = { min: cpu.min, max: Math.max(cpu.max, Math.min(want * per, cpus - reserveOf(settings, cpus, 0).reserveCpu)) }
-  }
-  const shards = Math.max(1, Math.min(want, Math.floor((cpu.max ?? Infinity) / per)))
-  return { ...plan, cpu, shards, free }
+  const max = plan.cpu.max ?? Infinity
+  const want = Math.min(MAX_SHARDS, Math.max(minShards, Math.floor(Math.min(free, max) / per)))
+  return { ...plan, shards: Math.max(1, Math.min(want, Math.floor(max / per))), free }
 }
 
-/** Why a plan of one shard is refused, or null. */
-function oneShard(plan, settings) {
+/** The line for a plan of one shard while there is room for more, or null: refused, or a warning. */
+function oneShard(plan, settings, time) {
   if (plan.shards !== 1) return null
   const { minShards, cpuPerShard: per } = settings.fullCheck
-  const room = Math.max(2, minShards)
-  return plan.free >= room * per
-    ? `the plan is 1 shard while ${plan.free} CPUs are free, room for ${Math.floor(plan.free / per)} shards (${per} CPUs each)`
-    : null
+  if (plan.free < Math.max(2, minShards) * per) return null
+  const own = settings.broker?.classCpu?.final ?? 'half-3/4'
+  const max = plan.cpu.max ?? Infinity
+  if (own !== 'half-3/4' && max < 2 * per) {
+    const text = `shards: warning: 1 shard, broker.classCpu.final (${own}) limits the run to ${max} CPUs while ${plan.free} are free (${per} CPUs each); ${time}`
+    return { ok: true, warning: true, text: safeText(text) }
+  }
+  return line('shards', `the plan is 1 shard while ${plan.free} CPUs are free, room for ${Math.floor(plan.free / per)} shards (${per} CPUs each)`)
 }
 
 // ── the smoke part ───────────────────────────────────────────────────────────
-/** `command` with commands.keyChecks first, when set: a red one ends it before `command`. */
-export function smoked(command, keyChecks, file) {
+/** `command` with commands.keyChecks first, when set: a red one ends it before `command`. `env`: the run's SAEN_*. */
+export function smoked(command, keyChecks, file, env = {}) {
   if (typeof keyChecks !== 'string' || keyChecks.trim() === '') return command
+  const { SAEN_COMPLETE_FILE: complete, SAEN_RUN_DIR: run, SAEN_MAP_DIR: map } = env
   return ['_t=$SECONDS', '(', keyChecks, ')', '_c=$?',
-    `printf '%s %s\\n' "$_c" "$((SECONDS - _t))" > ${quoted(file)}`, '[ "$_c" = 0 ] || exit "$_c"',
+    `printf '%s %s\\n' "$_c" "$((SECONDS - _t))" > ${quoted(file)}`,
+    ...(complete === undefined ? [] : [`rm -rf -- ${quoted(complete)} || exit 125`]),
+    '[ "$_c" = 0 ] || exit "$_c"',
+    ...[run, map].filter((dir) => dir !== undefined).map((dir) => `find ${quoted(dir)} -mindepth 1 -delete || exit 125`),
     `exec /bin/bash -c ${quoted(command)}`].join('\n')
 }
 
@@ -164,26 +176,13 @@ function tipLine(top, head, epic, system) {
   return line('integration tip', held ? null : `HEAD does not hold the tip of ${name}: merge it first`)
 }
 
-/** Every file name of a map folder, as the map names its checks. */
-function mapNames(dir) {
-  const names = new Set()
-  const waiting = [dir]
-  while (waiting.length > 0 && names.size < 10_000) {
-    const at = waiting.pop()
-    for (const name of readdirSync(at)) {
-      const full = join(at, name)
-      const stat = lstatSync(full)
-      if (stat.isDirectory()) waiting.push(full)
-      else if (stat.isFile()) names.add(relative(dir, full).split(sep).join('/'))
-    }
-  }
-  return names
-}
-
+/** The check names line: each name is a file tracked at HEAD, and there is a change map (its content is not read). */
 function namesLine(names, { top, head, settings, system }) {
   const map = findMap({ top, base: head, head, maxCommits: settings.batchCheck.mapMaxCommits }, records(top, system))
   if (map.dir === undefined) return line('check names', 'no change map: names not checked')
-  const known = mapNames(map.dir)
+  const listed = system.git(top, ['ls-tree', '-r', '-z', '--name-only', head])
+  if (!listed.ok) return line('check names', 'the files at HEAD cannot be listed')
+  const known = new Set(listed.stdout.toString('utf8').split('\0'))
   const unknown = names.filter((name) => !known.has(name))
   return line('check names', unknown.length === 0 ? null : unknown.map((name) => `unknown check: ${safeText(name)}`).join('; '))
 }
@@ -198,7 +197,7 @@ function rerunFirst({ top, head, epic, runs, again }, system) {
   const behind = (a, b) => git('merge-base', '--is-ancestor', a, b).ok
   const own = records(top, system)
   const full = attempt(() => readCheckRecords({ kind: 'full-run', epic }, own), [])
-  const red = full.filter((one) => (one.what !== 'fail' || one.signal === null) && one.what !== 'incomplete' &&
+  const red = full.filter((one) => (one.what === 'pass' || (one.what === 'fail' && one.signal === null)) &&
     behind(one.commit, head)).at(-1)
   if (red === undefined || red.what !== 'fail' || red.commit === head) return null
   const later = attempt(() => rerunLines({ epic }, own), [])
@@ -206,7 +205,9 @@ function rerunFirst({ top, head, epic, runs, again }, system) {
     behind(one.commit, head))) return null
   const run = runs.findLast((one) => one.result !== 'missing' && one.result !== 'bad' && one.result.state === 'failed' &&
     one.record !== 'missing' && one.record !== 'bad' && one.record.commit === red.commit)
-  if (run === undefined) return null // the run is not on this computer
+  if (run === undefined) {
+    return `the last full run on ${short(red.commit)} is red and its folder is not on this computer: give --again "<reason>"`
+  }
   const folder = existsSync(join(run.path, 'out')) ? join(run.path, 'out') : run.path
   return `the last full run is red: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first`
 }
@@ -229,7 +230,7 @@ function planLine(asked) {
   const order = [plan.on ? 'units (required green, not run here)' : 'units (not required here)',
     smoke ? 'smoke (commands.keyChecks)' : 'smoke skipped (commands.keyChecks is not set)', 'the long chain']
   const max = plan.cpu?.max
-  const shards = plan.shards === undefined ? 'no shards' : `${plan.shards} shards`
+  const shards = plan.shards === undefined ? 'no shards' : `up to ${plan.shards} shards`
   const cpus = plan.cpu === undefined ? 'CPUs as the broker grants' : `${plan.cpu.min}${max === undefined ? ' or more' : ` to ${max}`} CPUs`
   return `plan: runs ${command}; order: ${order.join(', ')}; ${shards}; ${cpus}; ${asked.time}`
 }
@@ -241,18 +242,19 @@ function planLine(asked) {
  */
 export async function check(asked, system) {
   const { top, head, settings, plan, runs, list, again } = asked
-  const names = list === undefined ? null : readGateList(list)
+  const gate = list === undefined ? null : readGateList(list)
   const epic = epicOfRun(asked.epic, top, head, system).epic
   const node = nodeCheck(top)
   const lines = [line('node', node.refuse ?? null), line('tree', workState(top, {}, system)),
     tipLine(top, head, epic, system), ...(await doctors(top, settings, system))]
-  if (names !== null) lines.push(namesLine(names, { top, head, settings, system }))
-  const shard = oneShard(plan, settings)
-  if (shard !== null) lines.push(line('shards', shard))
+  if (gate !== null) lines.push(namesLine(gate.names, { top, head, settings, system }))
+  if (gate !== null && gate.why !== null) lines.push(line('gate list', gate.why))
+  const time = plannedTime({ top, epic, runs }, system)
+  const shard = oneShard(plan, settings, time)
+  if (shard !== null) lines.push(shard)
   const first = rerunFirst({ top, head, epic, runs, again }, system)
   if (first !== null) lines.push({ ok: false, text: `re-run first: refused: ${safeText(first)}`, why: first })
   const bad = lines.find((one) => !one.ok)
-  const time = plannedTime({ top, epic, runs }, system)
-  return { ok: bad === undefined, lines: lines.map((one) => one.text),
+  return { ok: bad === undefined, warning: lines.find((one) => one.warning)?.text ?? null, lines: lines.map((one) => one.text),
     refused: bad === undefined ? null : (bad.why ?? bad.text), line: planLine({ ...asked, time }) }
 }

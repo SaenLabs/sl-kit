@@ -962,7 +962,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv }, PORTS.portsOf(lease))
     const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
     loaded = env.SAEN_LOADED === '1'
-    check = system.startCheck(FIRST.smoked(command, settings.commands?.keyChecks, join(state.path, folder, 'smoke.txt')), top, log, env)
+    check = system.startCheck(FIRST.smoked(command, settings.commands?.keyChecks, join(state.path, folder, 'smoke.txt'), planEnv), top, log, env)
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -1036,7 +1036,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const smoke = FIRST.readSmoke(join(state.path, folder, 'smoke.txt'))
   return finish({
     state: result,
-    why: lostLease ?? (result === 'failed' ? FIRST.smokeWhy(smoke) : null) ?? reason,
+    why: lostLease ?? ([result === 'failed' ? FIRST.smokeWhy(smoke) : null, reason].filter(Boolean).join('; ') || null),
     ...(smoke === null ? {} : { smoke }),
     exitCode: exit?.code ?? null,
     signal: exit?.signal ?? null,
@@ -1222,6 +1222,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (!first.ok) refuse(first.refused)
   if (asked.again !== undefined && !(await AROUND.logAgain(top, asked.again, state))) refuse('the reason of --again cannot be written to the override log')
   if (plan.note) err(plan.note)
+  if (first.warning !== null) err(first.warning)
   const runs = attemptOr(() => readCheckRecords({ kind: 'full-run' }, { ...system, cwd: () => top }), [])
   const skipped = settings.commands?.keyChecks ? '' : '; smoke skipped (commands.keyChecks is not set)'
   out(`${fullPlan({ plan, runs })}${skipped}`)

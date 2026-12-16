@@ -9,8 +9,9 @@
 //
 // Run on a commit that holds the integration branch's tip. touched: the files changed since the merge base with the
 // default branch. readers: merge-check.mjs selectReaders (the one selection both scripts use). A touched code file that
-// nothing reads is under unread with its story (by its merge) and that story's route checks; one with no check makes the
-// list not-checked (exit 1; R30: never green). Without --out the list is printed as lines; with --out the JSON is written
+// nothing reads is under unread with its story (by its merge) and that story's route checks. The list is not checked
+// (notChecked true, exit 1; R30: never green) when one of those has no check, or the browser part is not known (rest:
+// why, else null). Without --out the list is printed as lines; with --out the JSON is written
 // to a temporary name and renamed (never through a link).
 //
 // Exit codes: 0 done; 1 not checked, or refused; 2 bad arguments. Exports: SYSTEM, buildList, main.
@@ -48,7 +49,7 @@ function storiesOf(top, epic) {
   })
 }
 
-/** The gate list of `epic` at HEAD: { list, rest (null, or why the browser part is not known), notChecked }. */
+/** The gate list of `epic` at HEAD. */
 export async function buildList(top, epic, given = SYSTEM) {
   const system = { ...given, cwd: () => top }
   const run = (...args) => system.git(top, args)
@@ -99,8 +100,8 @@ export async function buildList(top, epic, given = SYSTEM) {
   const list = { commit: head, touched, readers: { units, checks },
     keyChecks: settings.commands.keyChecks ?? null, screenGroups,
     owed: unique(owed.filter((one) => git('merge-base', '--is-ancestor', one.commit, head) !== null).flatMap((one) => one.checks)),
-    unread }
-  return { list, rest, notChecked: unread.some((one) => one.checks.length === 0) }
+    unread, notChecked: rest !== null || unread.some((one) => one.checks.length === 0), rest }
+  return list
 }
 
 function linesOf({ commit, touched, readers, keyChecks, screenGroups, owed, unread }) {
@@ -137,14 +138,15 @@ export async function main(args, system = SYSTEM) {
   try {
     const opened = openRepo(system.cwd())
     if (!opened.ok) throw new Refusal(opened.error)
-    const { list, rest, notChecked } = await buildList(opened.top, opts.epic, system)
+    const list = await buildList(opened.top, opts.epic, system)
     if (opts.out === undefined) linesOf(list).forEach((line) => system.out(`${safeText(line)}\n`))
     else {
       write(opts.out, list)
       system.out(`${NAME}: wrote ${safeText(opts.out)}\n`)
     }
-    if (rest !== null) system.out(`${NAME}: browser checks not fully known: ${safeText(rest)}\n`)
-    if (notChecked) system.err(`${NAME}: not checked: a changed code file has no reader (see unread)\n`)
+    const { rest, notChecked, unread } = list
+    if (rest !== null) system.err(`${NAME}: not checked: browser checks not fully known: ${safeText(rest)}\n`)
+    if (unread.some((one) => one.checks.length === 0)) system.err(`${NAME}: not checked: a changed code file has no reader (see unread)\n`)
     return notChecked ? 1 : 0
   } catch (error) {
     const what = error instanceof Refusal ? 'refused' : 'an error'

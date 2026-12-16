@@ -84,7 +84,7 @@ describe('DW-1: the JSON list', () => {
     expect(r.status, r.text).toBe(0)
     expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ commit, touched: ['app.js'],
       readers: { units: ['app.test.js'], checks: ['held-check'] }, keyChecks: 'npm run key',
-      screenGroups: [{ story: '12.1', routes: ['/one'], checks: ['e2e/one.spec.js'] }], owed: [], unread: [] })
+      screenGroups: [{ story: '12.1', routes: ['/one'], checks: ['e2e/one.spec.js'] }], owed: [], unread: [], notChecked: false, rest: null })
   }, 90_000)
 
   it('a code file nothing reads goes under unread with its story route checks', () => {
@@ -105,6 +105,17 @@ describe('DW-1: the JSON list', () => {
     expect(r.stderr).toContain('not checked')
     expect(JSON.parse(readFileSync(join(lab.dir, 'gate.json'), 'utf8')).unread).toEqual([
       { file: 'other.js', story: '12.2', checks: [] }])
+  }, 90_000)
+
+  it('an unknown browser part is not checked, also when every unread file has a route check', () => {
+    const lab = new Lab({ map: false })
+    lab.merge('12.1', { 'other.js': 'export {}\n' })
+    const out = join(lab.dir, 'gate.json')
+    const r = lab.run('--out', out)
+    expect(r.status, r.text).toBe(1)
+    expect(r.stderr).toContain('browser checks not fully known')
+    const list = JSON.parse(readFileSync(out, 'utf8'))
+    expect([list.notChecked, typeof list.rest]).toEqual([true, 'string'])
   }, 90_000)
 
   it('an epic with no story merged: empty touched, said so, exit 0', () => {

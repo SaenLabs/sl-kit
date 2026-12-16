@@ -113,9 +113,9 @@ class Lab {
       checks: null, scope: 'full' }, this.system)
     return this
   }
-  list(checks, name = 'gate.json') {
+  list(checks, name = 'gate.json', more = {}) {
     const path = join(this.dir, name)
-    writeFileSync(path, JSON.stringify({ readers: { units: [], checks }, screenGroups: [{ checks: [] }] }))
+    writeFileSync(path, JSON.stringify({ readers: { units: [], checks }, screenGroups: [{ checks: [] }], ...more }))
     return path
   }
   map(name) {
@@ -168,11 +168,13 @@ describe('DW-4 and DW-5: the preflight', () => {
     expect(slow.wrote('checks')).toBe(false)
   })
 
-  it('checks the gate list names against the change map', async () => {
+  it('knows a check name by the files tracked at HEAD, never by the map\'s content', async () => {
     const lab = new Lab()
-    const list = lab.list(['held-check', 'nope‮'])
+    lab.write('e2e/held.spec.js', 'x\n')
+    lab.commit('a check')
+    const list = lab.list(['e2e/held.spec.js', 'nope‮'])
     expect((await lab.call(['plan', '--list', list])).out).toContain('check names: refused: no change map: names not checked')
-    lab.map('held-check')
+    lab.map('checks-map.json')
     const plan = await lab.call(['plan', '--list', list])
     expect(plan.status).toBe(3)
     expect(plan.out).toContain('unknown check: nope\\u202e')
@@ -180,7 +182,18 @@ describe('DW-4 and DW-5: the preflight', () => {
     const start = await lab.call(['start', '--list', list])
     expect([start.status, start.started]).toEqual([3, 0])
     expect(start.err).toContain('unknown check')
-    expect((await lab.call(['plan', '--list', lab.list(['held-check'], 'good.json')])).status).toBe(0)
+    expect((await lab.call(['plan', '--list', lab.list(['e2e/held.spec.js'], 'good.json')])).status).toBe(0)
+    expect((await lab.call(['plan', '--list', lab.list(['checks-map.json'], 'map.json')])).out).toContain('unknown check')
+  })
+
+  it('refuses a gate list that is not checked', async () => {
+    const lab = new Lab()
+    lab.map('checks-map.json')
+    for (const more of [{ notChecked: true, rest: 'no change map' }, { unread: [{ file: 'a.js', checks: [] }] }]) {
+      const run = await lab.call(['start', '--list', lab.list([], 'open.json', more)])
+      expect([run.status, run.started]).toEqual([3, 0])
+      expect(run.err).toContain('gate list: refused: it ')
+    }
   })
 
   it('a list that is a link, not JSON or over 4 MiB is exit 2', async () => {
@@ -211,6 +224,21 @@ describe('DW-6: smoke first', () => {
     expect(result.smoke.code).toBe(0)
   }, 90_000)
 
+  it('leaves the long chain none of the smoke\'s outputs', () => {
+    const one = new Lab({ verifyPr: 'ls -A "$SAEN_RUN_DIR" "$SAEN_MAP_DIR" > "$OUT/left"; test ! -e "$SAEN_COMPLETE_FILE"',
+      commands: { unitAll: 'npm test', failureList: 'printf "a\\tred\\n"',
+        keyChecks: 'echo complete > "$SAEN_COMPLETE_FILE"; touch "$SAEN_RUN_DIR/a" "$SAEN_MAP_DIR/b"' } }).units()
+    expect(one.full().result.state).toBe('passed')
+    expect(readFileSync(join(one.dir, 'left'), 'utf8')).not.toMatch(/^[ab]$/m)
+  }, 90_000)
+
+  it('a red smoke that wrote `complete` leaves a list that is not complete', () => {
+    const one = lab('echo complete > "$SAEN_COMPLETE_FILE"; exit 1')
+    const { result } = one.full()
+    expect([result.state, result.failed, result.complete]).toEqual(['failed', ['a'], false])
+    expect(result.notComplete).toBe('the command did not say that every part ran')
+  }, 90_000)
+
   it('a red smoke ends the run as failed with the line, and the long chain does not start', () => {
     const one = lab(`${WRITE('smoke')}; exit 1`)
     const { result } = one.full()
@@ -224,18 +252,30 @@ describe('DW-6: smoke first', () => {
 describe('DW-7: shards', () => {
   const settings = (extra = {}) => ({ commands: { unitAll: 'npm test' }, ...extra })
 
-  it('plans the largest count the free CPUs fit', async () => {
+  it('plans inside the class range and never raises the lease', async () => {
     const lab = new Lab(settings()).units()
     const run = await lab.call(['plan'], { cpus: 32 })
     expect(run.status, run.out + run.err).toBe(0)
-    expect(run.out).toContain('; 14 shards; 12 to 28 CPUs;')
+    expect(run.out).toContain('; up to 10 shards; 12 to 21 CPUs;')
   })
 
-  it('refuses one shard while the free CPUs fit more', async () => {
-    const lab = new Lab(settings({ settings: { fullCheck: { memoryMaxGb: 1, minShards: 1 }, broker: { classCpu: { final: '2-3', release: 'half-3/4' } } } })).units()
+  const oneShard = (final) => new Lab(settings({ settings: { fullCheck: { memoryMaxGb: 1, minShards: 1 },
+    broker: { classCpu: { final, release: 'half-3/4' } } } })).units()
+
+  it('warns and passes when the repo\'s own classCpu.final makes the one shard', async () => {
+    const lab = oneShard('2-3')
+    const plan = await lab.call(['plan'], { cpus: 32 })
+    expect(plan.status, plan.out + plan.err).toBe(0)
+    expect(plan.out).toMatch(/shards: warning: 1 shard, broker\.classCpu\.final \(2-3\) limits the run to 3 CPUs while 28 are free .*planned time: not measured/)
+    const start = await lab.call(['start'], { cpus: 32 })
+    expect([start.started, start.err.includes('shards: warning: 1 shard')]).toEqual([1, true])
+  })
+
+  it('refuses one shard the default class made while the free CPUs fit more', async () => {
+    const lab = new Lab(settings({ settings: { fullCheck: { memoryMaxGb: 1, minShards: 1, cpuPerShard: 12 } } })).units()
     const run = await lab.call(['plan'], { cpus: 32 })
-    expect(run.status).toBe(3)
-    expect(run.out).toContain('the plan is 1 shard while 28 CPUs are free')
+    expect(run.status, run.out + run.err).toBe(3)
+    expect(run.out).toContain('the plan is 1 shard while')
   })
 })
 
@@ -275,7 +315,27 @@ describe('DW-9: re-run first after a red run', () => {
     expect((await lab.call(['start'])).started).toBe(1)
   }, 90_000)
 
-  it('a cancelled or incomplete run is not red, and a repo with no record does not refuse', async () => {
+  it('a later cancelled, incomplete or changed run does not lift the red one', async () => {
+    const lab = red()
+    lab.record({ what: 'fail', exit: 1, signal: 'SIGTERM' })
+    lab.record({ what: 'incomplete', exit: 1 })
+    lab.record({ what: 'changed', exit: 1 })
+    lab.commit('later')
+    const run = await lab.call(['start'])
+    expect([run.status, run.started], run.err).toEqual([3, 0])
+    expect(run.err).toContain('the last full run is red')
+  }, 90_000)
+
+  it('still refuses when the red run\'s folder is gone, and names --again', async () => {
+    const lab = red()
+    rmSync(join(lab.state, 'checks'), { recursive: true, force: true })
+    const run = await lab.call(['start'])
+    expect([run.status, run.started]).toEqual([3, 0])
+    expect(run.err).toContain('its folder is not on this computer: give --again "<reason>"')
+    expect((await lab.call(['start', ...AGAIN])).started).toBe(1)
+  }, 90_000)
+
+  it('a repo with no full-run record does not refuse, nor do runs that are not red', async () => {
     const lab = new Lab()
     expect((await lab.call(['start'])).started).toBe(1)
     lab.record({ what: 'fail', exit: 1, signal: 'SIGTERM' })
