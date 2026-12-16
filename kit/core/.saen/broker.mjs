@@ -78,6 +78,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { capsAvailable, classRange, machineCpus, rebalance, reserveOf as capped, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
+import * as BUILDER from './broker-builder.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
@@ -265,9 +266,9 @@ function step(me, limits, caps, where, system, hold) {
   const ports = me.wantPorts ? PORTS.choose(me.wantPorts, PORTS.rangeIn(limits.settings), leases, system) : null
   // memory pressure (broker-psi.mjs holdNew) holds it, but never the only run: with no lease live it starts as before
   if (head?.id === me.id && ports?.ports !== null && ((me.cpu.min <= free.cpu && me.mem.min <= free.mem && !hold) || leases.length === 0)) {
-    const { arrival, memCap, scoped, wantPorts, ...rest } = me
+    const { arrival, memCap, scoped, wantPorts, forMin, ...rest } = me
     const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(me[part].max, free[part])) })
-    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since: system.wall(), ...(scoped ? CAPS.scope(caps, me) : {}) }
+    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since: system.wall(), ...BUILDER.endsOf(forMin, system.wall()), ...(scoped ? CAPS.scope(caps, me) : {}) }
     writeEntry(where.dir, `${me.id}.json`, lease)
     remove(where.dir, `${me.id}.wait`)
     return { lease, blind: ports?.blind === true }
@@ -307,7 +308,7 @@ export async function acquire(spec, system = SYSTEM) {
   if (spec.ports !== undefined && !(Number.isInteger(spec.ports) && spec.ports >= 1 && spec.ports <= PORTS.MOST)) throw new Refused(2, `--ports must be 1 to ${PORTS.MOST}`)
   if (spec.ports > (range?.size ?? 0)) throw new Refused(2, `--ports ${spec.ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const { pid, bootId, start, group } = self(system)
-  const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...(spec.ports ? { wantPorts: spec.ports } : {}), ...named(spec.names, (m) => new Refused(2, m)), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}) }
+  const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...(spec.ports ? { wantPorts: spec.ports } : {}), ...named(spec.names, (m) => new Refused(2, m)), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}), ...(BUILDER.forOf(spec) ? { forMin: BUILDER.forOf(spec) } : {}) }
   const [where, small] = [folder(system, true), FULL.roomNote(spec, limits)]
   if (small !== null) system.err(`${NAME}: ${small}\n`)
   const [wake, { on }] = [waker(where.dir, system), await LOG.modules(system)]
@@ -399,10 +400,10 @@ function parse([name, ...rest]) {
     else if (option === '--what' && WHAT.test(value)) asked.what = value
     else if (option === '--ports' && PORTS.countOf(value) !== null) asked.ports = PORTS.countOf(value)
     else if (['--needs', '--quiet', '--changes'].includes(option)) (asked.names ??= {})[option.slice(2)] = value
-    else if (['--record', '--story', '--epic'].includes(option)) asked[option.slice(2)] = value
+    else if (['--record', '--story', '--epic', '--why', '--for'].includes(option)) asked[option.slice(2)] = value
     else throw bad()
   }
-  const problem = RECORDS.askProblem(asked)
+  const problem = RECORDS.askProblem(asked) ?? BUILDER.askProblem(asked)
   if (problem !== null) throw bad(problem)
   ;[asked.names, asked.command] = [named(asked.names, bad), rest.slice(at + 1)]
   if (asked.command.length === 0 || asked.command[0] === '') throw bad()

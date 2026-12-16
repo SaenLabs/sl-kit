@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { join } from 'node:path'
+import * as BUILDER from './broker-builder.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
@@ -39,6 +40,8 @@ export async function run(asked, system, h) {
   if (missing !== null) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   const only = await FULL.refusal(asked.command, outer === null ? null : env.SAEN_LEASE, system) // fullCheck.only
   if (only !== null) throw new Refused(2, only)
+  const size = outer === null ? BUILDER.check(asked, system, () => folder(system, true).state) : null // a builder's own checks (112.26)
+  if (size !== null) throw new Refused(2, size)
   if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
     const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(asked.ports, outer, env.SAEN_LEASE) : null]
     if (held?.refused) throw new Refused(2, held.refused)
@@ -50,7 +53,7 @@ export async function run(asked, system, h) {
   const { settings } = limitsOf(system)
   let [stop, signal] = [new AbortController(), null]
   const off = system.onSignals((name) => ((signal ??= name), stop.abort()))
-  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined }
+  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined, for: asked.for }
   const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
   if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
   if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)
