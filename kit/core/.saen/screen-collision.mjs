@@ -94,6 +94,12 @@ export function holdsRoute(text, route) {
   return word.test(text)
 }
 
+/** True when `text` names the file `path` (with or without its extension) and nothing longer: `../src/a.ts` does. */
+function holdsPath(text, path) {
+  const escape = (v) => v.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  return [path, path.replace(/\.[A-Za-z0-9]+$/, '')].some((p) => p !== '' && new RegExp(`(?<![A-Za-z0-9_-])${escape(p)}(?![A-Za-z0-9_-])`).test(text))
+}
+
 /** The text of a regular file under `top` (no link, no path outside it, at most 4 MiB), or { why }. */
 function readUnder(top, path) {
   try {
@@ -275,7 +281,7 @@ export function screensNone(options, system = SYSTEM) {
       if (statSync(file).size > MAX_READ) continue
       const text = readFileSync(file, 'utf8')
       const name = relative(map.dir, file).split(sep).join('/')
-      for (const path of changed.filter((p) => holdsRoute(text, p))) {
+      for (const path of changed.filter((p) => holdsPath(text, p))) {
         lines.push(`SCREENS NONE ${show(story)} says none, but the check ${show(name)} reads ${show(path)}`)
       }
     }
