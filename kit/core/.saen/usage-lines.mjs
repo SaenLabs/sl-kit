@@ -18,8 +18,9 @@
 // name, made only when nothing has that name (a link there is never followed), and renamed over the old one, 0600 in
 // a 0700 folder. One lock a session (`<session id>.lock`, a folder made with mkdir) keeps
 // two writers apart: the second waits for the first, up to 10 s, and a lock older than 60 s is taken as left over.
-// The repo's token logs (docs/epics/*/_evidence/agent-runs.jsonl and .saen/agent-runs.jsonl) are searched as well, for
-// the session's main line with the latest `end` (token-collect.mjs writes lines and no mark): the later of the two counts.
+// The repo's token logs (docs/epics/*/_evidence/agent-runs.jsonl, .saen/agent-runs.jsonl and the fallback log for lines
+// tied to no epic, <git common folder>/saen/agent-runs.jsonl) are searched as well, for the session's main line with the
+// latest `end` (token-collect.mjs writes lines and no mark): the later of the two counts.
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
   rmdirSync, statSync, writeFileSync,
@@ -246,9 +247,17 @@ function logLines(path) {
   }
 }
 
+/** The fallback log of the repo at `top`, there or not; null with no git repo or no real `saen` folder in it. */
+export function fallbackLog(top) {
+  const common = commonDir(top)
+  return common === null || kindOf(join(common, 'saen')) !== 'folder' ? null : join(common, 'saen', 'agent-runs.jsonl')
+}
+
 /** The token logs of the repo at `top`, there or not: [[path, the epic folder or null]]. */
 function tokenLogs(top) {
   const logs = [[join(top, '.saen', 'agent-runs.jsonl'), null]]
+  const fallback = fallbackLog(top)
+  if (fallback !== null) logs.push([fallback, null])
   const epics = join(top, 'docs', 'epics')
   if (kindOf(join(top, 'docs')) === 'folder' && kindOf(epics) === 'folder') {
     let names = []

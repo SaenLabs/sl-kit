@@ -12,6 +12,7 @@ import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/guard/.saen/agent-runs.mjs', import.meta.url))
 const FALLBACK = join('.git', 'saen', 'agent-runs.jsonl')
+const CORE = fileURLToPath(new URL('../../kit/core/.saen/', import.meta.url))
 const log = (epic) => join('docs', 'epics', epic, '_evidence', 'agent-runs.jsonl')
 afterAll(cleanup)
 
@@ -136,5 +137,23 @@ describe('112.30 DW-4: never through a link', () => {
       expect(existsSync(join(target, 'agent-runs.jsonl')) ? readFileSync(join(target, 'agent-runs.jsonl'), 'utf8') : '').toBe('')
       noStray(root)
     }
+  })
+})
+
+describe('112.30 DW-2: usage lists the fallback lines, with their totals', () => {
+  it('a worktree\'s untied line is under "Not tied to an epic" and in no stage row', () => {
+    const root = repo({ '7-a': 'In Progress', '8-b': null })
+    for (const name of ['usage.mjs', 'usage-lines.mjs']) copyFileSync(join(CORE, name), join(root, '.saen', name))
+    run(root, 'story/7.1-x')
+    const usage = (...args) => execFileSync(process.execPath, [join(root, '.saen', 'usage.mjs'), '7-a', ...args], { encoding: 'utf8' })
+    expect(usage()).not.toContain('Not tied to an epic')
+    const tree = worktree(root, 'fix-b24')
+    run(tree, 'fix-b24')
+    run(tree, 'fix-a11y')
+    const value = JSON.parse(usage('--json'))
+    expect(value.untied.stories).toHaveLength(1) // one agent run: the later line replaces the earlier
+    expect(value.untied.total).toMatchObject({ agents: 1, newInput: 1 })
+    expect(value.total.newInput).toBe(1)
+    expect(usage()).toMatch(/## Not tied to an epic\n\n\| Story [^]*\n\| total \| 1 \|/)
   })
 })
