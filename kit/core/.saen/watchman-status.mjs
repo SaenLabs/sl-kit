@@ -9,6 +9,8 @@
 //                       { id, repo, epic, story, tool, target, running, since }. Only the first 64 KiB (the brief, the
 //                       first time) and the last 256 KiB (the last tool call) of a transcript are read.
 //   epicOf(ctx, known, repo, story, worktree)  the epic folder name of a story or a worktree, else `unknown`.
+//   storyOf(ctx, worktree)  the story id of a worktree: its folder name ends in one after a character that is no digit
+//                       or dot (`12.1`, `wt-12.1`), else its branch is `story/<id>…` (git symbolic-ref, read only); null.
 //   statusText(page)    the file's text, at most 8 KB: past that the oldest rows are cut and a line says how many.
 //                       page: { epic, time, agents, leases, waits, items, unread }. All text is escaped.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs'
@@ -35,6 +37,13 @@ function ends(path) {
 }
 
 const lines = (text) => text.split('\n').flatMap((line) => { const one = attempt(() => JSON.parse(line)); return one && typeof one === 'object' ? [one] : [] })
+
+/** See the top of this file. */
+export function storyOf(ctx, worktree) {
+  if (typeof worktree !== 'string' || worktree === '') return null
+  return new RegExp(`(?:^|[^0-9.])${ID}$`).exec(basename(worktree))?.[1]
+    ?? new RegExp(`^story/${ID}(?![0-9.])`).exec(attempt(() => ctx.system.git(worktree, ['symbolic-ref', '--short', 'HEAD']))?.text ?? '')?.[1] ?? null
+}
 
 /** See the top of this file. */
 export function epicOf(ctx, known, repo, story, worktree) {

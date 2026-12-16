@@ -16,9 +16,15 @@
 //   agent-idle      from the watchman's own silent-agent finding: an agent silent 15 minutes after a tool call
 //   lease-overtime  a builder lease past its `ends` time; a lease with no `ends` is skipped
 //   queue-idle      a run of the repo waits while 8 or more CPUs are free beside the reserve; closed when it waits no more
-//   builder-heavy   one worktree's builder leases hold over 25% of the CPUs for over 60 minutes in all
+//   builder-heavy   one worktree's builder leases hold over 25% of the CPUs for over 60 minutes in all (after a dip,
+//                   the time counts again from the pass before the one that sees it heavy, never from the lease start)
 //   stray-server    a listening TCP server over 30 minutes old, in a worktree of the repo (or in the temporary folder,
-//                   in a path that holds the repo id), on no standingServices port, held by no live lease
+//                   in a path that holds the repo id), on no standingServices port of THAT repo (read at HEAD of the
+//                   worktree, or of a known folder of the repo for the temporary folder; not read: not reported), held
+//                   by no live lease. Its story is the worktree's (watchman-status.mjs storyOf), so its item goes to
+//                   the story's epic file. A server in a worktree is told to be stopped from that worktree
+//                   (stop-server.mjs stops only listeners inside the work tree it runs in); one elsewhere, by hand.
+// Incident ids are made from the repo's file name (as the store's folder), so an item opens and closes one incident.
 //
 //   attention(ctx, known)   the pass's step (watchman.mjs): ctx as contextOf makes it
 //   listeners(system)       [{ pid, port, cwd, ageS, pgrp }] of the listening TCP processes, or null when neither
@@ -30,7 +36,7 @@ import { cpus, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { openState, safeText, appendLine } from './run-ledger.mjs'
 import { clip, incidentId } from './watchman-rules.mjs'
-import { agentsOf, epicOf, statusText } from './watchman-status.mjs'
+import { agentsOf, epicOf, statusText, storyOf as storyAt } from './watchman-status.mjs'
 
 const MIN = 60_000
 const [IDLE_CPUS, HEAVY_SHARE, HEAVY_MS, SERVER_S, STORE_MAX, GAP_MS] = [8, 0.25, 60 * MIN, 30 * 60, 4 * 1024 * 1024, 60 * MIN]
@@ -125,6 +131,14 @@ function strays(ctx, known, scanned, item) {
   const given = system.tmpdir?.() ?? tmpdir()
   const temp = attempt(() => realpathSync(given), given)
   const trees = new Map()
+  const read = new Map() // folder -> its standingServices, or null when the settings cannot be read
+  const standing = (repo, tree) => {
+    for (const at of tree === undefined ? [...(known.get(repo) ?? [])] : [tree]) {
+      if (!read.has(at)) { const got = attempt(() => system.settings(at)); read.set(at, got?.ok === true ? got.settings?.standingServices ?? [] : null) }
+      if (read.get(at) !== null) return read.get(at)
+    }
+    return null
+  }
   const treesOf = (repo, paths) => {
     if (!trees.has(repo)) trees.set(repo, [...paths].flatMap((path) => String(attempt(() => system.git(path, ['worktree', 'list', '--porcelain']))?.text ?? '')
       .split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9))))
@@ -135,12 +149,13 @@ function strays(ctx, known, scanned, item) {
     for (const [repo, paths] of known) {
       const tree = treesOf(repo, paths).find((path) => within(one.cwd, path))
       if (tree === undefined && !(within(one.cwd, temp) && one.cwd.slice(temp.length).includes(repo))) continue
-      const kept = ctx.repoSettings(repo)?.standingServices ?? []
+      const kept = standing(repo, tree)
       const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port))
-      if (!leased && !kept.some((service) => service.port === one.port)) {
-        item(repo, epicOf(ctx, known, repo, null, tree ?? one.cwd), null, 'stray-server', `${one.pid}:${one.port}`, {
+      if (kept !== null && !leased && !kept.some((service) => service.port === one.port)) {
+        const story = tree === undefined ? null : storyAt(ctx, tree)
+        item(repo, epicOf(ctx, known, repo, story, tree ?? one.cwd), story, 'stray-server', `${one.pid}:${one.port}`, {
           what: `a server on port ${one.port} (pid ${one.pid}) in ${one.cwd}`, why: `listening for ${Math.floor(one.ageS / 60)} minutes with no lease and not a standing service`,
-          recommend: `stop it with: node .saen/stop-server.mjs ${one.port}` })
+          recommend: tree === undefined ? `look at pid ${one.pid} and stop it by hand if it is not needed` : `stop it from ${tree} with: node .saen/stop-server.mjs ${one.port}` })
       }
       break
     }
@@ -173,7 +188,7 @@ export async function attention(ctx, known) {
   }
   const broker = typeof ctx.mods.broker?.snapshot === 'function' && attempt(() => lstatSync(join(state, 'leases')))?.isDirectory() === true
   if (!broker) unread.push('broker folder')
-  const storyOf = (worktree) => /^(\d+\.\d+[a-z]?)$/.exec(String(worktree ?? '').split(sep).at(-1))?.[1] ?? null
+  const storyOf = (worktree) => storyAt(ctx, worktree)
   const epic = (one) => epicOf(ctx, known, one.repo, storyOf(one.worktree), one.worktree)
   if (broker) {
     for (const reason of ['lease-overtime', 'queue-idle', 'builder-heavy']) checked.add(reason)
@@ -190,8 +205,9 @@ export async function attention(ctx, known) {
       const granted = leases.reduce((sum, one) => sum + (one.cpu?.grant ?? 0), 0)
       const before = memory.heavy?.[key]
       if (!(granted > total * HEAVY_SHARE)) { if (before) next.heavy[key] = { ...before, at: null }; continue }
-      const from = before?.at ?? Math.min(...leases.map((one) => one.since))
-      const ms = (before?.ms ?? 0) + Math.max(0, before?.at ? Math.min(now - from, GAP_MS) : now - from)
+      const start = Math.min(...leases.map((one) => one.since))
+      const from = before?.at ?? (before ? Math.max(memory.at ?? now, start) : start) // after a dip: from the pass before, at the earliest
+      const ms = (before?.ms ?? 0) + Math.max(0, before ? Math.min(now - from, GAP_MS) : now - from)
       next.heavy[key] = { ms, at: now }
       const [first] = leases
       if (ms > HEAVY_MS) item(first.repo, epic(first), storyOf(first.worktree), 'builder-heavy', key, {
@@ -230,7 +246,7 @@ export async function attention(ctx, known) {
     const path = join(base, safeName(repo), `${safeName(line.epic)}.jsonl`)
     writes.set(path, [...(writes.get(path) ?? []), line])
   }
-  const incident = (repo, id, state_, action) => incidents.push({ repo: safeName(repo), line: { id: incidentId('attention', repo, id), time: new Date(now).toISOString(), level: 'lead', rule: 'attention', subject: id, action: clip(action), state: state_ } })
+  const incident = (repo, id, state_, action) => incidents.push({ repo: safeName(repo), line: { id: incidentId('attention', safeName(repo), id), time: new Date(now).toISOString(), level: 'lead', rule: 'attention', subject: id, action: clip(action), state: state_ } })
   for (const [key, { repo, line, extra }] of found) {
     const at = `${safeName(repo)}\0${line.id}`
     const was = open.get(at)
