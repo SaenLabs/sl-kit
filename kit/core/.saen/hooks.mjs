@@ -107,10 +107,10 @@ const takes = (matcher, tool) => matcher === undefined || matcher === '' || matc
   (typeof matcher === 'string' && matcher.length <= 1000 &&
     attempt(() => new RegExp(`^(?:${matcher})$`).test(tool), false))
 
-/** True when a hook runs the script: type `command`, no shell comment, and the command ends with `node ... .saen/<script>`. */
-const runsScript = (one, script) => isObject(one) && one.type === 'command' && typeof one.command === 'string' &&
+/** True when a hook runs the script: type `command`, no shell comment, and the command ends with `node ... .saen/<script>`, then ` <args>` for a row that has args. */
+const runsScript = (one, script, args = '') => isObject(one) && one.type === 'command' && typeof one.command === 'string' &&
   !/(^|\s)#/.test(one.command) &&
-  new RegExp(`\\bnode\\s+(?:"[^"]*|'[^']*|\\S*)\\.saen/${script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?$`).test(one.command.trim())
+  new RegExp(`\\bnode\\s+(?:"[^"]*|'[^']*|\\S*)\\.saen/${script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?${args === '' ? '' : `\\s+${args.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`}$`).test(one.command.trim())
 
 /** The rows the lock asks for, or { why }. */
 function wantedRows(top) {
@@ -137,7 +137,7 @@ function survey(top, system) {
   const missing = []
   for (const row of wanted.rows) {
     const runs = Object.values(files).flatMap((one) => one.value.hooks?.[row.event] ?? [])
-      .filter((group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((one) => runsScript(one, row.script)))
+      .filter((group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.some((one) => runsScript(one, row.script, row.args)))
     const tools = row.matcher === undefined ? [] : row.matcher.split('|')
     const unseen = tools.filter((tool) => !runs.some((group) => takes(group.matcher, tool)))
     if (runs.length === 0 || unseen.length > 0) {
