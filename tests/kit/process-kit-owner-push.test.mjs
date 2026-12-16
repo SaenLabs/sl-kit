@@ -49,7 +49,8 @@ describe('DW-1: the kill line', () => {
 describe('DW-2: the push ask on a refusal only the owner can pass', () => {
   it.each([['no alerts group', undefined], ['ownerPush true', { ownerPush: true }]])('a push to main asks once (%s)', (name, alerts) => {
     const got = guard(repoWith(name.replace(/ /g, '-'), alerts), 'git push origin main')
-    expect([got.status, got.stderr]).toEqual([2, `${PUSH}\n${MAIN}\n${AWAY}\n`])
+    expect([got.status, got.stderr]).toEqual([2, `${MAIN}\n${PUSH}\n${AWAY}\n`])
+    expect(got.stderr.split('\n')[0]).toBe(MAIN) // the ask never moves the line that says why
   })
 
   it('ownerPush false: no ask', () => {

@@ -18,7 +18,8 @@
 //   merge       git merge --no-ff of the story branch. Before it, merge-check.mjs clear: a block that names another
 //               story stops here. A conflict or a refused commit is aborted, never resolved.
 //   readers     merge-check.mjs readers
-//   clear       merge-check.mjs clear (--accept goes to it: the story of --story only, for this call)
+//   clear       merge-check.mjs clear (--accept goes to it, for the story of --story only). An accepted red
+//               summary does not stop a later story; a newer red one does (--keep-accepted, here and at merge)
 //   ledger      run-ledger.mjs finish, only with optIn.runLedger on
 // Each step prints one line. A real fail stops the run; exit 3 of screens, readers or ledger is "not checked" and the
 // run goes on. A step that passed is kept (in the state folder, for the story commit it ran on) and is not run again;
@@ -204,7 +205,7 @@ function units(ctx, tip, ref) {
 
 /** merge-check.mjs clear, before a merge: a block that names only this story lets its new merge go ahead. */
 function gate(ctx) {
-  const ran = script(ctx, 'merge-check', ['clear', '--epic', ctx.epic])
+  const ran = script(ctx, 'merge-check', ['clear', '--epic', ctx.epic, '--keep-accepted'])
   if (ran.code === 0) return
   const blocked = ran.lines.map((line) => /^merge-readers: clear: (\d+\.\d+[a-z]?): /.exec(line)?.[1]).filter(Boolean)
   // --accept is for this story only, at the clear after its merge: another story's block stops here
@@ -281,7 +282,7 @@ function steps(ctx, { findMerge, integrationRef }) {
     red = true // --accept is about this: clear decides
   }
   const accept = ctx.accept === undefined ? [] : ['--story', id, '--accept', ctx.accept]
-  step(ctx, 'clear', null, () => script(ctx, 'merge-check', ['clear', '--epic', epic, ...accept]))
+  step(ctx, 'clear', null, () => script(ctx, 'merge-check', ['clear', '--epic', epic, '--keep-accepted', ...accept]))
   if (red) ctx.notChecked.push('readers (accepted)')
   const ledger = readWorkTreeSettings(top)
   if (!ledger.ok || ledger.settings.optIn.runLedger) {

@@ -167,6 +167,40 @@ describe('review: --accept is the named story\'s, and "not checked" is tried aga
     expect(own.stdout).toContain('readers (accepted)')
   }, 90_000)
 
+  it('an accepted red story does not block later ones; a newer red of it and another red do', () => {
+    // red for the stories that change app.js (read by app.test.js) or add two.test.js
+    const lab = new Lab({ commands: { unitAll: 'test -s "$SAEN_FILES" && ! grep -qE "app.test|two.test" "$SAEN_FILES"' } })
+    for (const id of ['12.3', '12.4']) {
+      lab.write(`docs/epics/${EPIC}/stories/STORY-${id}-s.md`, `# Story ${id}\n\n**Batch**: 1\n**Screens**: /one\n`)
+    }
+    lab.commit('more stories')
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.branch('12.2', { 'other.test.js': '// new\n' })
+    lab.branch('12.3', { 'two.test.js': '// new\n' })
+    lab.branch('12.4', { 'four.test.js': '// new\n' })
+    expect(lab.run('12.1').stdout).toContain('readers: failed (exit 1)')
+    expect(lab.run('12.1', '--accept', REASON).stdout).toContain('readers (accepted)')
+    const next = lab.run('12.2')
+    expect(next.stdout, next.text).toContain('merge: ok')
+    expect(next.stdout).toContain('clear: ok')
+    // another story's red blocks, and --accept of the story being merged does not pass it
+    expect(lab.run('12.3').stdout).toContain('readers: failed (exit 1)')
+    const other = lab.run('12.4', '--accept', REASON)
+    expect(other.status, other.text).toBe(1)
+    expect(other.stdout).toContain('merge: not run: clear blocks')
+    expect(other.text).toContain('12.3: its readers are red')
+    expect(other.text).not.toContain('12.1: its readers are red')
+    expect(lab.merges()).toBe('3')
+    // a newer red record of the accepted story blocks again
+    expect(lab.run('12.3', '--accept', REASON).stdout).toContain('readers (accepted)')
+    expect(lab.run('12.1').stdout).toContain('readers: failed (exit 1)')
+    const again = lab.run('12.4')
+    expect(again.stdout, again.text).toContain('merge: not run: clear blocks')
+    expect(again.text).toContain('12.1: its readers are red')
+    expect(again.text).not.toContain('12.3: its readers are red')
+    expect(lab.merges()).toBe('3')
+  }, 180_000)
+
   it('runs the readers again after "not checked"', () => {
     const lab = new Lab()
     lab.branch('12.1', { 'config.yml': 'a: 1\n' })
