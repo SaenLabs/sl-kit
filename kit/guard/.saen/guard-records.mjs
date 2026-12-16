@@ -19,7 +19,7 @@
 // THE PARTS. In a check's worker, watchParts() names each step as it starts: `git <verb>` (`mockups` when the git
 // call names an _evidence/mockups path), `session log` (a .jsonl file open), else `records`; before the first, `start`.
 // took(progress) gives the time and the slowest part: a refusal for time names it with its ms (slowLine); a check that
-// passes after half its limit prints `<guard>: took <n> s of its <limit> s limit (slowest: <part> <n> s)` (warnLine).
+// passes after guard.warnAt (0.5 when not set) of its limit prints `<guard>: took <n> s of its <limit> s limit (slowest: <part> <n> s)` (warnLine).
 //
 // THE STORED VERDICT (the approvals check of command-guard.mjs only; never the pair rules, never an agent start).
 // After a full check approves an epic (approved or bug lane), in single session mode with a transcript, the worker
@@ -197,11 +197,12 @@ export function took(progress, now = Date.now()) {
 const seconds = (ms) => (ms / 1000).toFixed(1)
 /** A refusal line for time, with the slowest part: `<line without its full stop> (slowest: <part> <ms> ms).` */
 export const slowLine = (line, t) => `${line.replace(/\.$/, '')} (slowest: ${t.part} ${Math.round(t.partMs)} ms).`
-/** The line of a check that passed after half its limit, or null. */
-export const warnLine = (guard, t, limit) => (t.ms > limit / 2
+/** guard.warnAt of the work tree's .saen/process.json (above 0, at most 1), else 0.5 (M16); warnLine: a check that
+ * passed after that share of its limit, or null. */
+export const warnShare = (cwd) => { const v = attempt(() => JSON.parse(textOf(join(repoOf(cwd), '.saen', 'process.json'), 1024 * 1024)))?.guard?.warnAt; return typeof v === 'number' && v > 0 && v <= 1 ? v : 0.5 }
+export const warnLine = (guard, t, limit, share = warnShare()) => (t.ms > limit * share
   ? `${guard}: took ${seconds(t.ms)} s of its ${seconds(limit).replace(/\.0$/, '')} s limit (slowest: ${t.part} ${seconds(t.partMs)} s)` : null)
-/** The line of a cached pass. */
-export const cachedLine = (guard, t, time) =>
+export const cachedLine = (guard, t, time) => // a cached pass
   `${guard}: slow (${seconds(t.partMs)} s in ${t.part}); used the approved verdict of ${time}, nothing it reads has changed`
 
 // ── git's files, with no process ─────────────────────────────────────────────

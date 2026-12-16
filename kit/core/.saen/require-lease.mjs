@@ -68,7 +68,7 @@
 //   ownerQuote(reason, path, since)  a promise: { offset } when the reason quotes 6 words in a row (or a whole shorter
 //                                sentence of 3 or more) of an owner message of the main session's log of `path` newer
 //                                than `since` (ms; the log's last 8 MiB), else null
-//   ownerPass(R, cwd, pattern, reason, path)  ownerQuote since the first approvals refusal line of the pattern's epic
+//   ownerPass(R, cwd, pattern, reason, path)  ownerQuote since the newest approvals refusal line of the pattern's epic
 //   logOverride(pattern, reason, system, more)  a promise: true once the line is written (more: fields added to it),
 //                                false when it cannot be
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
@@ -370,7 +370,7 @@ const STEMS = OVERRIDABLE.map((one) => one.replace(/ <.*$/, ''))
 export const overridable = (pattern) => typeof pattern === 'string' && STEMS.some((stem) => pattern === stem || pattern.startsWith(`${stem} `))
 
 export const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
-export const ownerAway = (text) => (typeof text === 'string' && text !== '' ? `${text}\n${OWNER_AWAY}` : OWNER_AWAY)
+export const ownerAway = (text) => (typeof text === 'string' && text !== '' ? `${text.replace(/ ?Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, '')}\n${OWNER_AWAY}` : OWNER_AWAY) // L1: no override line beside it
 export const ownerAwayIn = (text) => typeof text === 'string' && text.includes(OWNER_AWAY)
 
 const [OWNER_WINDOW, REFUSALS_MAX] = [8 * 1024 * 1024, 8 * 1024 * 1024]
@@ -396,20 +396,20 @@ export async function ownerQuote(reason, path, since) {
   return null
 }
 
-/** The time (ms) of the first approvals refusal line of epic `folder` for the repo (guard-records.mjs R), or null. */
-function firstRefusal(R, repo, folder) {
-  const file = join(R.stateDir(), R.FILES.refusals)
+/** The time (ms) of the newest approvals refusal line of epic `folder` for the repo (guard-records.mjs R), or null (R111).
+ * For `epic <n>` (a refusal that could not name its folder) the lines are found by `epic <n> `. */
+function newestRefusal(R, repo, folder) {
+  const [file, word] = [join(R.stateDir(), R.FILES.refusals), `epic ${folder.replace(/^epic (?=\d+$|\?$)/, '')} `]
   if (!existsSync(file) || statSync(file).size > REFUSALS_MAX) return null
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const one = attempt(() => JSON.parse(line))
-    if (one?.key === 'approvals' && one.repo === repo && String(one.line).includes(`epic ${folder} `)) return Date.parse(one.time)
+  let time = null
+  for (const one of readFileSync(file, 'utf8').split('\n').map((line) => attempt(() => JSON.parse(line)))) {
+    if (one?.key === 'approvals' && one.repo === repo && String(one.line).includes(word) && Date.parse(one.time) > (time ?? -Infinity)) time = Date.parse(one.time)
   }
-  return null
+  return time
 }
-
-/** { offset } when the reason quotes an owner message newer than the first refusal of `approvals <folder>`, else null. */
+/** { offset } when the reason quotes an owner message newer than the newest refusal of `approvals <folder>`, else null. */
 export async function ownerPass(R, cwd, pattern, reason, path) {
-  const since = attempt(() => firstRefusal(R, R.repoOf(cwd), pattern.replace(/^approvals /, '')))
+  const since = attempt(() => newestRefusal(R, R.repoOf(cwd), pattern.replace(/^approvals /, '')))
   return since === null ? null : ownerQuote(reason, path, since)
 }
 
@@ -441,8 +441,8 @@ export async function unheld(found, system = SYSTEM) {
       Object.entries(entry.names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
     if (byRun) continue
     const reason = overrideReason(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) // null: none
-    if (reason === null && (entry.only ? await system.inFull(system.env().SAEN_LEASE ?? null).catch(() => false)
-      : await leaseHolds(entry.names, system))) continue // kit 1.9.0: with a good override the lease is not looked for
+    if ((reason === null || system.env().SAEN_LEASE) && (entry.only ? await system.inFull(system.env().SAEN_LEASE ?? null).catch(() => false)
+      : await leaseHolds(entry.names, system))) continue // a good override with no SAEN_LEASE: no lease looked for; with one held, nothing logged (L4)
     const text = entry.only ? (await kit('./broker-full-only.mjs')).onlyLine(entry.text)
       : `run it through the broker: node .saen/broker.mjs run ${flagsOf(entry.names)} -- <command>`
     if (reason === null) return rangeLine(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) ?? text

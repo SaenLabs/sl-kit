@@ -14,13 +14,17 @@
 // token lines token-collect.mjs wrote (a line with `branch` or `note` is a hook's or a hand's, and is not read).
 // THE LINES TIED TO NO EPIC (R100): <git common dir>/saen/agent-runs.jsonl, `epic: null`, listed with their totals.
 // THE BRIEF (R76): the lines of BRIEF.md changed since the Plan answer that needed no new yes.
+// THE STORIES (M5, R107): approvals-after-ready.mjs storySection, under `## Stories changed after Ready`.
+// THE OWNER-ONLY OVERRIDES (R111): each guard-overrides.jsonl line of this repo in the window with `ownerOnly: true`
+// (its time, pattern and the owner's words quoted), under `## Owner-only overrides`. A heading the template lacks is added
+// at the end.
 //
-// Exports: MEASURES, speedTable, waitsByName, loadSources, speedParts, withSpeed, briefSection, prMockups.
+// Exports: MEASURES, OWNER_HEADING, speedTable, waitsByName, loadSources, speedParts, withSpeed, briefSection, prMockups.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { answerTime, briefAfterPlan, NOT_TRACKED, prMockupCheck } from './approvals-after-ready.mjs'
+import { answerTime, briefAfterPlan, NOT_TRACKED, prMockupCheck, STORIES_HEADING, storySection } from './approvals-after-ready.mjs'
 import { git as runGit, textsAt } from './approvals-mockups.mjs'
 import { briefHash, parseRecords } from './approvals-records.mjs'
 import { readBatches } from './batch-records.mjs'
@@ -35,6 +39,7 @@ export const MEASURES = Object.freeze([
 ])
 export const BRIEF_HEADING = '## Brief changes after the plan'
 export const SPEED_HEADING = '## Speed'
+export const OWNER_HEADING = '## Owner-only overrides'
 const SOURCES = ['git merges', 'full-run records', 'broker event log', 'queue-idle attention lines',
   'batch-check records', 'guard refusal and timing lines', 'token-collect lines', 'token-collect lines']
 const NOT_IN_TEMPLATE = 'not in template'
@@ -349,6 +354,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
   return {
     template, window, merged, fullRuns: fullRunRecords, batches, events, queueIdle: attention, watched,
     refusals: guard('guard-refusals.jsonl'), timings: guard('guard-timing.jsonl'), tokens, untied,
+    owners: lines(['guard-overrides.jsonl'], (l) => l.ownerOnly === true && l.repo === repo && inside(l.time)) ?? [],
     ids: [...new Set([...merged, ...tokens.map((l) => l.story).filter(Boolean)])],
   }
 }
@@ -431,20 +437,30 @@ export function speedParts(top, asked, system, template, notes) {
     `### The rest\n\n${tableText(only(sources, (id) => !listed.has(id)), [])}`,
   ]
   const speed = [head, ...tables, '### Not tied to an epic', untiedText(sources.untied)].join('\n\n')
-  return { brief: briefSection(top, asked.epics, system.approvals), speed }
+  return { brief: briefSection(top, asked.epics, system.approvals), stories: storySection(top, asked.epics, system.approvals), owners: ownerText(sources.owners), speed }
 }
 
-/** `report` with each section under its heading line, or at the end when the template has none. */
-export function withSpeed(report, { brief, speed }) {
-  return [[BRIEF_HEADING, brief], [SPEED_HEADING, speed]].reduce((text, [heading, body]) => {
-    const line = new RegExp(`^${heading}[ \\t]*$`, 'm')
-    return line.test(text) ? text.replace(line, () => `${heading}\n\n${body}`) : `${text.replace(/\n*$/, '')}\n\n${heading}\n\n${body}\n`
+/** R111: each override that passed an owner-only refusal by quoting the owner, named apart from the count. */
+function ownerText(owners) {
+  if (owners.length === 0) return 'No owner-only override in the window.'
+  return owners.slice(-MAX_LISTED).map((l) => `- ${clean(l.time)} \`${clean(l.pattern)}\`: "${clean(l.reason)}"`).join('\n')
+}
+
+/** `report` with each section under its heading line; one the template lacks goes before `## Speed`, else at the end. */
+export function withSpeed(report, { brief, stories, owners, speed }) {
+  const parts = [[BRIEF_HEADING, brief], [STORIES_HEADING, stories], [OWNER_HEADING, owners], [SPEED_HEADING, speed]]
+  return parts.filter(([, body]) => body !== undefined).reduce((text, [heading, body]) => {
+    const [line, speedLine] = [heading, SPEED_HEADING].map((one) => new RegExp(`^${one}[ \\t]*$`, 'm'))
+    if (line.test(text)) return text.replace(line, () => `${heading}\n\n${body}`)
+    // a heading the template lacks goes before the speed heading (still bare: it is filled last), else at the end
+    if (heading !== SPEED_HEADING && speedLine.test(text)) return text.replace(speedLine, () => `${heading}\n\n${body}\n\n${SPEED_HEADING}`)
+    return `${text.replace(/\n*$/, '')}\n\n${heading}\n\n${body}\n`
   }, report)
 }
 
 /**
- * For `check-gate.mjs pr`: prMockupCheck of the newest report committed at the head that names the epic. No such report
- * passes here: release-report.mjs's check refuses a PR without one.
+ * For `check-gate.mjs pr`: prMockupCheck of the newest report committed at the head that names the epic. With no such
+ * report it passes only when no mockup changed after approval (M8).
  */
 export function prMockups(repo, folder, branch) {
   const head = branch === undefined ? 'HEAD' : `refs/heads/${branch}`
@@ -454,5 +470,5 @@ export function prMockups(repo, folder, branch) {
     const named = /^\*\*Epics in this release:\*\*(.*)$/m.exec(report ?? '')?.[1]
     if (named?.includes(`\`${folder}\``)) return prMockupCheck({ repo, folder, head, report })
   }
-  return { ok: true, lines: [] }
+  return prMockupCheck({ repo, folder, head, report: null })
 }

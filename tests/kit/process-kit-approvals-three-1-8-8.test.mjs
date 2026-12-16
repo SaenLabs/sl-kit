@@ -370,8 +370,9 @@ describe('DW-8: prMockupCheck at the PR head', () => {
     l.later({ [`${EPIC}/README.md`]: text.replace(UI, 'the new screens are approved') }, 6)
     expect(R.uiTimeOf(l.root, l.head(), FOLDER)).toEqual({ time: Date.parse('2026-12-08T10:06:01Z') })
   })
-  it('a report with no such section, and a head git cannot read, are refused', () => {
+  it('a report with no such section (a mockup changed: M8), and a head git cannot read, are refused', () => {
     const l = lab()
+    l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)
     expect(R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: '## Review\n', approvalTime: UI_TIME }).lines[0]).toMatch(/has no "## Mockups changed after approval" section/)
     expect(R.prMockupCheck({ repo: l.root, folder: FOLDER, head: 'nonesuch', report: report([]), approvalTime: UI_TIME }).ok).toBe(false)
   })
