@@ -427,7 +427,7 @@ What else the command guard refuses, each with one fixed line (one line when pri
 - git with hooks off, other than in the exact forms of the kit's PR skills.
 
 ```
-command-guard: stop processes by PID or port: kill <pid>, kill $(lsof -ti :<port>) or pkill -P <pid>. A name or pattern
+command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern
 also matches other sessions.
 command-guard: a program this guard checks must not be redefined as a function or an alias.
 command-guard: the text given to a shell cannot be read. Run the command directly.
@@ -758,15 +758,16 @@ patterns, none when missing) names files that count as test or check files besid
 **The record store.** `broker.mjs run --record <kind>` runs its command as usual and, after it ends, adds one line to
 `<state folder>/check-records/<repo id>.jsonl` (the kit's state folder; the folder 0700, the file 0600). The line holds
 the kind, the story or the epic, the commit the command started on, `clean` (no change in the work tree at the start or
-the end, and HEAD did not move), the exit code, the signal, the seconds, the lease, the `--what` label, a hash of the
-arguments (never the arguments) and each argument that names a regular file in the repo (at most 2000), with the hash of
-its bytes. `own-tests` and `live-call` need `--story <epic>.<n>`; the other kinds need `--epic <folder>`; without it the
-command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` and inside a lease. When it cannot be
-written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit code. At 16 MiB
-the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped when read. `node
-.saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
-<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A
-`full-run` line also has `result <pass|cut|changed|incomplete|fail>` before its `skips`.
+the end, and HEAD did not move, or moved forward only by commits of `docs/epics/` Markdown, JSONL or text files; the
+line keeps the commit it started on), the exit code, the signal, the seconds, the lease, the `--what` label, a hash of
+the arguments (never the arguments) and each argument that names a regular file in the repo (at most 2000), with the
+hash of its bytes. `own-tests` and `live-call` need `--story <epic>.<n>`; the other kinds need `--epic <folder>`;
+without it the command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` and inside a lease. When
+it cannot be written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit
+code. At 16 MiB the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped
+when read. `node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first:
+`<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A `full-run` line also has `result
+<pass|cut|changed|incomplete|fail>` before its `skips`.
 
 **Two stores** (kit 1.9.0). 1.8.x takes a record with any other key or kind as a broken chain, so the main store keeps
 1.8.7's keys and kinds exactly. What 1.9.0 adds (the `log` and `summary` of a run, `rule-units`, `merge-readers`, a
@@ -784,6 +785,13 @@ own-tests record covering <sha 12> (node .saen/broker.mjs run --record own-tests
 Done When changed: DW-n`, `... removed: DW-n`, `... added: DW-n`, `story-ready: Done When id twice: DW-n` and
 `story-ready: check records cannot be read: <why>`. A story file that is missing at `--base`, or a `--base` that is no
 commit, is one finding, never a pass.
+
+**All units before READY** (`checks.ready`, unless the default branch commits `unitsBeforeReady: false`).
+`story-ready.mjs`, and `builder-return.mjs check` for a `done` return (a fix too), need an `own-tests` or
+`light-check` record of exactly `commands.unitAll`, and of `commands.unitShared` when set, as the settings at the
+merge base have them: exit 0, clean, covering the tip, and not a run that counted zero tests. Run it from the top
+folder as `bash -c '<command>'`; the finding prints the full `broker.mjs run --record` line. With neither command
+set, or a story cut from a kit without this rule, one line says the units were not checked.
 
 **The batch** (`checks.batch`). At the next story branch or worktree of an epic, every merge commit on the integration
 branch's first-parent history since the default branch must be an ancestor of, or equal to, a passing, clean
@@ -866,6 +874,35 @@ files the scripts keep. Nothing here applies until `commands.unitAll` is set; be
 | `failure-log.mjs list`, `explain`, `add`, `report` | every failed run and guard override; the cause, fix and prevention of each; a review finding is added with `add --epic <folder> --what "High: ..."` |
 | `settings-advice.mjs` | names each setting a repo has not set and what it costs (`saenlabs-kit sync` prints it; no check does), unless `settingsSilenced` holds it |
 
+**One story's merge** (kit 1.9.0). `node .saen/merge-story.mjs --epic <folder> --story <id> [--reply <file>]
+[--accept "<reason>"]`, on the integration branch: the builder's return, the unit record (above), `screens-none`,
+`rule-units`, `no-save`, `git merge --no-ff`, `merge-check.mjs readers` and `clear`, and the run ledger's `finish`.
+A step that does not apply prints no line. Exit 0 done; 3 done with a step "not checked" (no reply, no change map,
+a file no check reads); 1 stopped at the step it names; 2 bad arguments. Run it again after the fix: a passed step
+is not repeated and a story is never merged twice. A conflict is aborted, never resolved. `readers` keeps one
+worktree per epic. It runs `commands.worktreeSetup` again only when the command's text, a lock file, a `package.json`
+or another install or tool settings file (`.npmrc`, `.nvmrc`, `go.mod`, `requirements*.txt` and the like) changed; a
+setup that leaves more than installed packages (a build) runs every time. `merge-check.mjs clean --epic <folder>`
+removes the worktree after a green batch check.
+
+**What a batch check says** (kit 1.9.0). Each part's test totals; with `commands.skipList` unset, up to 40 skipped
+tests by name. A green run keeps its logs in the state folder (the newest 5 runs of an epic) and prints the path.
+When the screens part ran less than the changed screens need, the last line says `screens: key checks only` (or
+`the <n> named checks only`, or `no check run`), then `not checked:` with the count or `every other browser check`
+and why (the map's age, or no map). The exit code stays 0 and what was not checked is OWED to the PR's run. It
+warns, and never refuses, for a story merged in the batch with no `merge-readers` summary or no unit record.
+
+**Screens** (kit 1.9.0). Two routes of one batch collide when equal or one lies under the other by whole segments
+(`/study` and `/study/[skill]`, not `/studying`); a dynamic segment matches any one; `/` only itself. The search for
+a route's checks reads the pages under it the same way.
+
+**Builder runs** (kit 1.9.0). For the `--class builder` limit only, a code file under a folder `e2e`, `checks`,
+`journeys` or `browser` is a check file (helpers, by folder or name, are not), so is a script given a whole check
+folder. A check that imports or names a changed file counts as the story's own.
+
+`stack-doctor.mjs` prints `stack-doctor: ok` (with `--stack <n>`: `stack-doctor: ok (stack <n>)`); a failure line may
+end `(timed out after 300 s)` or `(interrupted by <signal>)`.
+
 The 1.8.4 light check, for a repo with no `commands.unitAll`: run once on the merged tip as `node .saen/broker.mjs run
 --record light-check --epic <folder> --what <batch>-check -- <command>`, with the sync check
 (`node .saen/process-kit-check.mjs`), a type or syntax check of the changed files, and the batch's new tests with the
@@ -876,7 +913,7 @@ What the repo's commands get, in environment variables (never in the command tex
 | Variable | Gets it | Meaning |
 |---|---|---|
 | `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
-| `SAEN_FILES` | `runChecks`, `unitAll` (at a story merge) | a file of check names (or, for `unitAll`, unit test files), one a line; for `runChecks` the one line `FULL` means every browser check. A `unitAll` that does not read it runs every unit test, and the check says so |
+| `SAEN_FILES` | `runChecks`, `unitAll` (at a story merge) | a file of check names (or, for `unitAll`, unit test files), one a line; for `runChecks` the one line `FULL` means every browser check. A `unitAll` whose text does not name `SAEN_FILES` is not run at a story merge: it waits for the batch check |
 | `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |

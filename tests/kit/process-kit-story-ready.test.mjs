@@ -632,7 +632,8 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
       'approvals: UI approved: missing',
       'approvals: Ready to implement: missing',
       'story-ready: epic 9-nine is not approved for building. Show the owner the plan page with the one question "Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/9-nine/README.md (docs/workflow/plan.md, "Approvals").',
-      // Epic 112 (DW-4, R89): an approvals refusal ends with the owner-away words
+      // Epic 112 (DW-4, R89): an approvals refusal ends with the owner-away words, the push ask before them (R118)
+      'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.',
       'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.',
     ])
     expect(r.stdout).not.toContain('ready (')

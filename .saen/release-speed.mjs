@@ -9,6 +9,8 @@
 // merge's second parent, so a deleted branch is read too) to the report's run. Every measure reads only that window.
 // THE BASELINES AND TARGETS are lines `<measure> | <baseline> | <target>` of the report template's `speed-targets`
 // comment. A target ending `or more` is a floor, `no worse` is compared with the baseline, any other is a ceiling.
+// THE FIX TIME, per batch (its stories' `**Batch**` line at HEAD): from its last story's merge (first merge of each) to
+// the first check record, there or later and before a later batch's merges, with every part green on one commit.
 // THE SOURCES. git's merges; the full-run and batch check records; the broker's event log (read as a stream, this
 // repo and the window only); the watchman's `queue-idle` attention lines; the guards' refusal and timing lines; the
 // token lines token-collect.mjs wrote (a line with `branch` or `note` is a hook's or a hand's, and is not read).
@@ -27,7 +29,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { answerTime, briefAfterPlan, NOT_TRACKED, prMockupCheck, STORIES_HEADING, storySection } from './approvals-after-ready.mjs'
 import { git as runGit, textsAt } from './approvals-mockups.mjs'
 import { briefHash, parseRecords } from './approvals-records.mjs'
-import { readBatches } from './batch-records.mjs'
+import { commandsAt, partsOf, readBatches } from './batch-records.mjs'
 import { repoOf } from './broker-log.mjs'
 import { read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
@@ -110,35 +112,26 @@ function queueIdle({ queueIdle: lines, watched }) {
   return { value: round(sum((lines ?? []).filter((l) => l.reason === 'queue-idle'), (l) => num(l.minutes))) }
 }
 
-/** Per batch (one base): from its first red line to the first time every part's latest line is green. */
-function fixTime({ batches }, notes) {
-  if (!batches?.length) return { why: 'no batch-check record' }
-  const groups = new Map()
-  for (const line of batches) {
-    const key = `${line.epic} ${line.base}`
-    groups.set(key, [...(groups.get(key) ?? []), line])
-  }
-  const times = []
-  let open = 0
-  for (const lines of groups.values()) {
+/** `batchMerges`: what batchMerges() gives. */
+function fixTime({ batchMerges: batches }) {
+  if (typeof batches === 'string') return { why: batches }
+  if (!batches?.length) return { why: 'no batch of merged stories could be read' }
+  const timed = batches.map(({ name, at, parts, lines, why }) => {
+    if (why) return { name, why }
+    if (lines.length === 0) return { name, why: 'no batch check after its last merge: the gate ran outside it' }
     const latest = new Map()
-    let [red, done] = [null, false]
     for (const line of lines) {
-      const green = line.exit === 0 && line.clean && !line.signal
-      latest.set(line.part, green)
-      if (!green) red ??= Date.parse(line.time)
-      else if ([...latest.values()].every(Boolean)) {
-        const took = red === null ? 0 : (Date.parse(line.time) - red) / 60_000
-        if (took < 0) notes.push(`a negative fix time of epic ${clean(line.epic)} (the clock jumped back): dropped`)
-        else times.push(took)
-        done = true
-        break
-      }
+      latest.set(`${line.commit} ${line.part}`, line.exit === 0 && line.clean && !line.signal)
+      if (!parts.every((part) => latest.get(`${line.commit} ${part}`))) continue
+      const took = (Date.parse(line.time) - at) / 60_000
+      return took > 0 ? { name, took: round(took) } : { name, why: 'the green record is not after the merge: a clock moved' }
     }
-    if (!done) open++
-  }
-  if (open > 0) return { why: `${open} batch still red` }
-  return times.length === 0 ? { why: 'no batch could be timed' } : { value: round(sum(times, (t) => t) / times.length) }
+    return { name, why: 'no green batch check of every part after its last merge' }
+  })
+  const times = timed.filter((one) => one.took !== undefined)
+  const detail = timed.map((one) => `${one.name}: ${one.took ?? `not measured, ${one.why}`}`).join('; ')
+  if (times.length === 0) return { why: detail }
+  return { value: round(sum(times, (one) => one.took) / times.length), detail, missed: times.length < timed.length }
 }
 
 /** A stop: 2 or more refusals of one guard and key with no pass of that guard between, up to that pass. */
@@ -230,7 +223,8 @@ export function speedTable(sources, notes = []) {
   return MEASURES.map((measure, i) => {
     const found = COMPUTE[i](sources, notes)
     const row = { measure, baseline: targets[measure]?.baseline ?? NOT_IN_TEMPLATE, target: targets[measure]?.target ?? NOT_IN_TEMPLATE }
-    return { ...row, value: found.value ?? null, met: isMet(found, row), source: SOURCES[i], ...(found.why ? { why: found.why } : {}) }
+    const extra = { ...(found.why ? { why: found.why } : {}), ...(found.detail ? { detail: found.detail } : {}) }
+    return { ...row, value: found.value ?? null, met: isMet(found, row), source: SOURCES[i], ...extra }
   })
 }
 
@@ -270,14 +264,14 @@ function git(top, args) {
   return ran.status === 0 ? ran.stdout : null
 }
 
-/** The story merges of the epics in HEAD: [{ id, at (ms), parents }]; null when git cannot say. */
+/** The story merges of the epics in HEAD: [{ id, sha, at (ms), parents }]; null when git cannot say. */
 function storyMerges(top, numbers) {
-  const log = git(top, ['log', '--merges', '--format=%ct%x09%P%x09%s', 'HEAD'])
+  const log = git(top, ['log', '--merges', '--format=%H%x09%ct%x09%P%x09%s', 'HEAD'])
   if (log === null) return null
   return log.split('\n').flatMap((row) => {
-    const [time, parents, subject] = row.split('\t')
+    const [sha, time, parents, subject] = row.split('\t')
     const id = STORY_MERGE.exec(subject ?? '')?.[1]
-    return id && numbers.includes(Number(id.split('.')[0])) ? [{ id, at: Number(time) * 1000, parents: parents.split(' ') }] : []
+    return id && numbers.includes(Number(id.split('.')[0])) ? [{ id, sha, at: Number(time) * 1000, parents: parents.split(' ') }] : []
   })
 }
 
@@ -286,6 +280,38 @@ function firstCommit(top, merges) {
   const times = merges.flatMap((m) => (git(top, ['log', '--format=%ct', `${m.parents[0]}..${m.parents[1]}`]) ?? '')
     .split('\n').filter(Boolean).map((t) => Number(t) * 1000))
   return times.length === 0 ? null : times.reduce((a, b) => Math.min(a, b))
+}
+
+/** The batch a story's file at HEAD names, or null. */
+function batchOf(top, folder, id) {
+  const path = (git(top, ['ls-tree', '--name-only', 'HEAD', `docs/epics/${folder}/stories/`]) ?? '').split('\n')
+    .find((name) => [`STORY-${id}.md`, `STORY-${id}-`].some((start) => name.split('/').pop().startsWith(start)))
+  const text = path ? git(top, ['cat-file', 'blob', `HEAD:${path}`]) : null
+  return /^\*\*Batch(?:es)?\*\*:\s*([0-9]+[a-z]?)\b/m.exec(text ?? '')?.[1] ?? null
+}
+
+/** Per batch merged in the window: { name, at, parts, lines (its check lines, oldest first) } or { name, why }; else why. */
+function batchMerges(top, epics, { merges, lines, inside, records }) {
+  if (merges === null) return 'the merges could not be read from git'
+  if (lines === null) return 'the batch check records could not be read'
+  const holds = (merge, commit) => git(top, ['merge-base', '--is-ancestor', merge.sha, commit]) !== null
+  // the log is newest first, so the last one set per story is its first merge: a later one is a fix
+  const firsts = [...new Map(merges.map((merge) => [merge.id, merge])).values()]
+  const out = epics.flatMap((folder) => {
+    const batches = Map.groupBy(firsts.filter((m) => Number(m.id.split('.')[0]) === epicNumber(folder)), (m) => batchOf(top, folder, m.id))
+    const spans = [...batches].map(([batch, own]) => ({ batch, own,
+      first: own.reduce((a, b) => (b.at < a.at ? b : a)), last: own.reduce((a, b) => (b.at > a.at ? b : a)) }))
+    return spans.filter(({ last }) => inside(last.at)).sort((a, b) => a.last.at - b.last.at).map(({ batch, own, last }) => {
+      if (batch === null) return { name: own.map((m) => m.id).join(', '), why: 'no **Batch** line in the story file' }
+      const later = spans.filter((one) => one.batch !== null && one.first.at > last.at)
+      const after = lines.filter((l) => l.epic === folder && holds(last, l.commit) && !later.some((one) => holds(one.first, l.commit)))
+        .sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
+      const set = attempt(() => partsOf(commandsAt(top, last.sha, records).commands), [])
+      const name = `${epics.length > 1 ? `${clean(folder)} ` : ''}batch ${batch}`
+      return { name, at: last.at, parts: [...new Set([...set, ...after.map((l) => l.part)])], lines: after }
+    })
+  })
+  return out.length === 0 ? 'no story merged in the window' : out
 }
 
 /** True for a guard line's work tree of this repo: a worktree, or a removed one that sat beside the others. */
@@ -324,6 +350,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
   const batches = attempt(() => readBatches({}, records).filter((l) => epics.includes(l.epic) && inside(l.time)))
   if (fullRunRecords === null) notes.push('the check records could not be read')
   if (batches === null) notes.push('the batch check records could not be read')
+  const fixes = batchMerges(top, epics, { merges, lines: batches, inside, records })
 
   const events = lines(['leases/events.jsonl.1', 'leases/events.jsonl'], (e) => ['wait', 'grant'].includes(e.type) && e.repo === repo && inside(e.time))
 
@@ -352,7 +379,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
   if (common) eachLine(join(resolve(top, common), 'saen', 'agent-runs.jsonl'), (l) => l.epic === null && inside(l.time) && untied.push(l))
   const merged = [...new Set((merges ?? []).filter((m) => inside(m.at)).map((m) => m.id))]
   return {
-    template, window, merged, fullRuns: fullRunRecords, batches, events, queueIdle: attention, watched,
+    template, window, merged, fullRuns: fullRunRecords, batchMerges: fixes, events, queueIdle: attention, watched,
     refusals: guard('guard-refusals.jsonl'), timings: guard('guard-timing.jsonl'), tokens, untied,
     owners: lines(['guard-overrides.jsonl'], (l) => l.ownerOnly === true && l.repo === repo && inside(l.time)) ?? [],
     ids: [...new Set([...merged, ...tokens.map((l) => l.story).filter(Boolean)])],
@@ -367,7 +394,7 @@ const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '--
 function tableText(sources, notes) {
   const rows = speedTable(sources, notes)
   const shown = rows.map((r) => [r.measure, clean(r.baseline), clean(r.target),
-    r.value === null ? `not measured (${r.why})` : String(r.value), r.met ? 'yes' : 'no', r.source])
+    r.value === null ? `not measured (${r.why})` : `${r.value}${r.detail ? ` (${r.detail})` : ''}`, r.met ? 'yes' : 'no', r.source])
   const waits = waitsByName(sources.events ?? [])
   return [
     table(['Measure', 'Baseline', 'Target', 'This release', 'Met', 'Source'], shown), '',

@@ -212,14 +212,17 @@ describe('DW-8: SAEN_GUARD_OVERRIDE passes the batch rule and the PR rule, logge
   }, 60_000)
 })
 
+// Story 112.38: the owner-only epic PR refusal starts with the ask for one push to the owner.
+const PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
+
 describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines first', () => {
   it('no fail-before record and no full run: the checks lines, the release check\'s, the guard line', async () => {
     const lab = new Lab()
     const base = lab.git('rev-parse', 'main').slice(0, 12)
     const head = lab.git('rev-parse', 'HEAD').slice(0, 12)
     const { status, stderr } = await lab.guard('gh pr create --fill')
-    const lines = stderr.trim().split('\n')
-    expect(status).toBe(2)
+    const [ask, ...lines] = stderr.trim().split('\n')
+    expect([status, ask]).toEqual([2, PUSH])
     const noRun = `checks: no full run covering ${head} (node .saen/full-check.mjs start)`
     // fix pass A (FR-H1): with no test file added or changed, nothing can prove a test fails on the base
     expect(lines.slice(0, 2)).toEqual([`checks: no test file added or changed since ${base}: a fail-before run ` +
@@ -242,11 +245,11 @@ describe('lead ruling: gh pr create --head judges that branch\'s commit', () => 
       `gh pr create --head=owner:${BRANCH}`]
     for (const command of heads) {
       const lines = (await lab.guard(command)).stderr.split('\n')
-      expect(lines[1], command).toBe(`checks: no full run covering ${tip} (node .saen/full-check.mjs start)`)
+      expect(lines[2], command).toBe(`checks: no full run covering ${tip} (node .saen/full-check.mjs start)`)
     }
     const gone = 'feature/epic-12-gone'
     const { status, stderr } = await lab.guard(`gh pr create --head ${gone}`)
-    expect([status, stderr.split('\n')[0]]).toEqual([2,
+    expect([status, stderr.split('\n')[1]]).toEqual([2,
       `checks: the PR's head branch ${gone} is not in this repo: fetch it, or run gh pr create from that branch`])
   }, 60_000)
 })
