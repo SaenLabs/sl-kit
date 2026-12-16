@@ -160,3 +160,48 @@ describe('isCheckpoint', () => {
     expect(isCheckpoint(bash('git merge x', 'Fast-forward\n'), onIntegration)).toBe(true)
   })
 })
+
+describe('the PreCompact focus (DW-5)', () => {
+  /** A git repo with one epic folder. */
+  function repo() {
+    const top = temp()
+    spawnSync('git', ['init', '-q'], { cwd: top })
+    const epic = join(top, 'docs', 'epics', '112-kit')
+    mkdirSync(join(epic, 'stories'), { recursive: true })
+    mkdirSync(join(top, 'docs', 'epics', '_template'), { recursive: true })
+    writeFileSync(join(top, 'docs', 'epics', '_template', 'README.md'), 'x')
+    writeFileSync(join(epic, 'README.md'), '# Epic 112\n\nStatus: Batch 2 building\n')
+    writeFileSync(join(epic, 'HANDOFF.md'), 'Resume at batch 2, story 112.8.\n')
+    writeFileSync(join(epic, 'BATCHES.md'), '- **R1 (112.8)**: first\n- **R2**: second ruling here\nother line\n')
+    writeFileSync(join(epic, 'stories', 'STORY-112.8-compaction.md'), '# s\n\n**Status**: In progress\n')
+    writeFileSync(join(epic, 'stories', 'STORY-112.1-slow.md'), '# s\n\n**Status**: Done\n')
+    writeFileSync(join(epic, 'stories', 'STORY-112.9-x.md'), '# s\n\n**Status**: Planned\n')
+    return { top, epic }
+  }
+
+  it('prints the epic, batch, open stories, state files and last ruling', async () => {
+    const { top } = repo()
+    const out = []
+    expect(await main(async () => JSON.stringify({ hook_event_name: 'PreCompact', session_id: 's1', cwd: top, trigger: 'manual' }), (t) => out.push(t), { SAEN_STATE_DIR: base })).toBe(0)
+    const text = out.join('')
+    expect(text).toContain('112-kit')
+    expect(text).toContain('Batch: Resume at batch 2, story 112.8.')
+    expect(text).toContain('Open stories: 112.8-compaction, 112.9-x')
+    expect(text).not.toContain('112.1-slow')
+    expect(text).toContain('docs/epics/112-kit/README.md, docs/epics/112-kit/HANDOFF.md, docs/epics/112-kit/BATCHES.md')
+    expect(text).toContain('Last ruling: - **R2**: second ruling here')
+  })
+
+  it('leaves out folders starting with _, and prints nothing without an epic or outside a repo', async () => {
+    const { top } = repo()
+    expect(epicFolder(top).name).toBe('112-kit')
+    expect(focus(epicFolder(top).dir, '112-kit').split('\n')).toHaveLength(5)
+    const empty = temp()
+    spawnSync('git', ['init', '-q'], { cwd: empty })
+    for (const cwd of [empty, tmpdir(), '/nonexistent-dir', 'relative']) {
+      const out = []
+      expect(await main(async () => JSON.stringify({ hook_event_name: 'PreCompact', cwd }), (t) => out.push(t), {})).toBe(0)
+      expect(out).toEqual([])
+    }
+  })
+})
