@@ -205,8 +205,10 @@ describe('DW-8: SAEN_GUARD_OVERRIDE passes the batch rule and the PR rule, logge
     expect(await lab.guard(`SAEN_GUARD_OVERRIDE=ab ${worktree(lab)}`)).toEqual({ status: 2, stderr: `${mergeLine(lab)}${range}${LAST}` })
     rmSync(log)
     mkdirSync(log) // the log cannot be written
-    // Epic 112 (override first): the batch check was not run, so only the guard line is printed.
-    expect(await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)).toEqual({ status: 2, stderr: LAST })
+    // Epic 112 (override first): the batch check was not run, so the cause and the guard line are printed.
+    const { status, stderr } = await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)
+    const [cause, ...rest] = stderr.split('\n')
+    expect([status, cause.startsWith(`override not logged: ${log}: `), rest.join('\n')]).toEqual([2, true, LAST])
   }, 60_000)
 })
 

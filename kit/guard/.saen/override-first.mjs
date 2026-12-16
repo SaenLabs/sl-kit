@@ -219,7 +219,7 @@ export async function ownerBar(helper, verdict, input, env = process.env.SAEN_GU
   if (!lease) return null
   const reasons = refusals.map((r) => reasonOf(lease, r.override === undefined ? env : r.override))
   if (reasons.some((reason) => reason === null)) return null // the ordinary refusal: settle
-  const refuse = (r) => ({ text: lease.ownerAway(r.lines.at(-1).replace(/^command-guard: /, '')), before: r.lines.slice(0, -1) })
+  const refuse = (r) => ({ text: lease.ownerAway(r.lines.at(-1).replace(/^command-guard: /, '')), before: [...lease.unlogged, ...r.lines.slice(0, -1)] })
   const R = await helper.kitModule('./guard-records.mjs')
   const offsets = []
   for (const [n, r] of refusals.entries()) {

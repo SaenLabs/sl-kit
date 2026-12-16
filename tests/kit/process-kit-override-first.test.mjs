@@ -104,6 +104,25 @@ describe('T2: override first in the command guard (DW-1, DW-2)', () => {
   })
 })
 
+describe('an override that cannot be logged', () => {
+  it('the owner bar refusal names the log and the error in one line', async () => {
+    const helper = { kitModule: async (name) => (name === './require-lease.mjs' ? { ...lease, ownerPass: async () => ({ offset: 1 }) } : {}) }
+    const verdict = { refusals: [{ pattern: 'approvals 12-demo', override: REASON, lines: ['command-guard: not approved.'] }] }
+    const state = temp()
+    mkdirSync(join(state, 'guard-overrides.jsonl')) // the log cannot be written
+    const saved = process.env.SAEN_STATE_DIR
+    process.env.SAEN_STATE_DIR = state
+    try {
+      const { before } = await first.ownerBar(helper, verdict, {})
+      expect(before).toHaveLength(1)
+      expect(before[0].startsWith(`override not logged: ${join(state, 'guard-overrides.jsonl')}: `)).toBe(true)
+    } finally {
+      if (saved === undefined) delete process.env.SAEN_STATE_DIR
+      else process.env.SAEN_STATE_DIR = saved
+    }
+  })
+})
+
 describe('T2: the hard line on a fixed refusal line (DW-2)', () => {
   it('a worker that answers with the fixed line still ends with the hard words', async () => {
     const helper = { ...helperOf(() => null), runWorker: () => Object.assign(Promise.resolve({ line: 'command-guard: dates are not set.' }), { progress: {} }), withLimit: (p) => p }

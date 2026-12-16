@@ -52,8 +52,7 @@
 //                                text to refuse it with. A broker.commands entry needs its names held, by the broker
 //                                run around it (held) or leaseHolds; a fullCheck.only one needs a full check that is
 //                                going around this process. Without that: a reason, logged before the call passes
-//   allLogged(pattern, overrides, system)  a promise: true when each override (undefined: the environment's) is a good
-//                                reason and all are logged
+//   allLogged(pattern, overrides, system)  a promise: true when each override (undefined: the environment's) is a good reason and all are logged
 //   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) passes as above: a live lease (or a
 //                                waiting run with its start record) of this user and repo, holding every name
 //   overrideReason(value)        the reason when value is 3 to 1000 characters with no control character, else null
@@ -353,13 +352,14 @@ export async function scriptTexts(name, dir, wide = false) {
   return texts
 }
 
-/** Writes one line of the override log; false when it cannot. See the top of this file. */
+export const unlogged = [] // why the last logOverride wrote nothing, as one line for the refusal; else empty
 export async function logOverride(pattern, reason, system = SYSTEM, more = {}) {
+  unlogged.length = 0
   try {
-    const repo = await system.repo(system.cwd()).catch(() => null)
-    await system.append({ time: new Date(system.now()).toISOString(), repo, pattern, reason, ...more })
+    await system.append({ time: new Date(system.now()).toISOString(), repo: await system.repo(system.cwd()).catch(() => null), pattern, reason, ...more })
     return true
-  } catch {
+  } catch (error) {
+    unlogged.push(`override not logged: ${await kit('./run-ledger.mjs').then((l) => join(l.openState().path, LOG)).catch(() => LOG)}: ${error?.message}`.replace(/[\r\n]+/g, ' '))
     return false
   }
 }

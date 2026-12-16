@@ -15,10 +15,7 @@
 //       the final lease holds them for the whole check, and `started` records them as `names`. Inside a live lease
 //       that does not hold one, start refuses (exit 3) and writes nothing; with SAEN_BROKER=off one stderr line names
 //       the names not held. With --quiet docker the runner runs broker-names.mjs watchQuiet while it holds the lease
-//   node .saen/full-check.mjs plan [start's options] [--list F]
-//       the dry run (full-check-plan.mjs): the preflight lines and one plan line; starts, takes and writes nothing;
-//       exit 0 only when every line passes, else 3. start runs the same preflight first. --list F: a gate-list.mjs
-//       file whose check names must be known to the change map
+//   node .saen/full-check.mjs plan [start's options] [--list F]    the dry run (full-check-plan.mjs)
 //   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
 //   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
 //   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
@@ -1036,7 +1033,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const smoke = FIRST.readSmoke(join(state.path, folder, 'smoke.txt'))
   return finish({
     state: result,
-    why: lostLease ?? ([result === 'failed' ? FIRST.smokeWhy(smoke) : null, reason].filter(Boolean).join('; ') || null),
+    why: lostLease ?? FIRST.whyOf(result, smoke, reason),
     ...(smoke === null ? {} : { smoke }),
     exitCode: exit?.code ?? null,
     signal: exit?.signal ?? null,
@@ -1053,9 +1050,10 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
 
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
+  const starts = ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--list']
   const allowed = {
-    start: ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--list'],
-    plan: ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--list'],
+    start: starts,
+    plan: starts,
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
@@ -1225,8 +1223,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (first.warning !== null) err(first.warning)
   if (first.note !== null) out(first.note)
   const runs = attemptOr(() => readCheckRecords({ kind: 'full-run' }, { ...system, cwd: () => top }), [])
-  const skipped = settings.commands?.keyChecks ? '' : '; smoke skipped (commands.keyChecks is not set)'
-  out(`${fullPlan({ plan, runs })}${skipped}`)
+  out(`${fullPlan({ plan, runs })}${FIRST.skipNote(settings)}`)
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]

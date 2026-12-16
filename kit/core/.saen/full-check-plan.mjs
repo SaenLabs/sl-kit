@@ -6,6 +6,10 @@
 // the repo's own commands.stackDoctor. It writes nothing and takes no lease. Importing it runs nothing; it has no
 // command line. full-check.mjs calls it; gate-list.mjs takes integrationName from it.
 //
+// `plan` prints the preflight lines and one plan line; it starts, takes and writes nothing, and exits 0 only when
+// every line passes, else 3. `start` runs the same preflight first. --list F: a gate-list.mjs file, whose check names
+// must be known to the change map.
+//
 // PREFLIGHT, one line each, `ok` or `refused: <why>`: node (owed.mjs nodeCheck), tree (work-state.mjs), integration tip
 // (HEAD holds the epic's integration branch, when there is one), stack doctor (commands.stackDoctor, each pool stack of
 // the repo when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names and the list's
@@ -25,7 +29,7 @@
 // own rule still refuses where re-runs can carry the run. A run that timed out or went over its memory limit ended on
 // a signal and does not count as red; neither do refused, cancelled, incomplete, cut and changed runs.
 //
-// Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, smokeWhy, check, BadList.
+// Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, skipNote, whyOf, smokeWhy, check, BadList.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
@@ -128,6 +132,12 @@ export function readSmoke(file) {
   const found = /^(\d{1,3}) (\d{1,9})\n$/.exec(attempt(() => readFileSync(file, 'utf8').slice(0, 64), ''))
   return found === null ? null : { code: Number(found[1]), seconds: Number(found[2]) }
 }
+
+/** What `start` adds to its plan line when there is no smoke part. */
+export const skipNote = (settings) => (settings.commands?.keyChecks ? '' : '; smoke skipped (commands.keyChecks is not set)')
+
+/** A finished run's `why`: a red smoke first, when the run failed, then the runner's own reason; or null. */
+export const whyOf = (result, smoke, reason) => [result === 'failed' ? smokeWhy(smoke) : null, reason].filter(Boolean).join('; ') || null
 
 export const smokeWhy = (smoke) => (smoke !== null && smoke.code !== 0
   ? `smoke failed after ${minutes(smoke.seconds)}: the long chain did not start` : null)

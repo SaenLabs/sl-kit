@@ -1607,8 +1607,8 @@ async function checkGates(command, input) {
   const gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: argsOf(words) }))
   const found = gate.guardBatch(gits, git.classify)
   if (found === null) return
-  const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
-  if (!(await (await brokerHelper())?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
+  const H = await brokerHelper()
+  if (!(await H?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw new Refusal('checks', found.last, [...found.lines, ...(H?.unlogged ?? [])].join('\n'))
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */
