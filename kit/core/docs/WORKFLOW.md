@@ -175,7 +175,8 @@ In `docs/workflow/bug-path.md`, under the same heading, with the fix lane.
 
 - Run any shell loop over several items under `bash -c '…'`. The default macOS shell (zsh) does not split unquoted
   variables, so `for s in "a b c"` and `set -- $s` loops break there.
-- Each worker and reviewer runs in **its own context window**.
+- Each worker and reviewer runs in **its own
+  context window**.
 - Worker reports stay under about 250 words: status, commits, each Done When with its evidence, files changed, open
   questions. The evidence itself lives in the story file, not in the report.
 - The coordinator never reads a worker's transcript, and reads code only to resolve a conflict or a finding, or for
@@ -211,7 +212,8 @@ release report names and skips a line whose `model` has any other character, suc
    `full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the
    watchman, both scripts, are allowed; idle local stacks are stopped.
 7. **Agent limits (opt-in, a trial).** Where `optIn.agentLimits` is on, an agent writes a short handoff at about 150k
-   tokens. For a worker or reviewer, the coordinator starts a fresh agent that continues the same job. This is not a
+   tokens. For a worker or reviewer, the coordinator starts a fresh
+   agent that continues the same job. This is not a
    second review. The coordinator itself tells the owner, who opens the next session ("Sessions"). No agent watches
    the full check. Wherever §§ 2 to 4 and the fix lane call for `commands.verifyPr` on this repo's own branch, never
    on a PR under review, and no skill is running the check, the coordinator starts it with

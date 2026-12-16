@@ -758,16 +758,16 @@ patterns, none when missing) names files that count as test or check files besid
 **The record store.** `broker.mjs run --record <kind>` runs its command as usual and, after it ends, adds one line to
 `<state folder>/check-records/<repo id>.jsonl` (the kit's state folder; the folder 0700, the file 0600). The line holds
 the kind, the story or the epic, the commit the command started on, `clean` (no change in the work tree at the start or
-the end, and HEAD did not move, or moved forward only by commits of `docs/epics/` Markdown, JSONL or text files;
-the line keeps the commit it started on), the exit code, the signal, the seconds, the lease, the `--what` label, a hash
-of the arguments (never the arguments) and each argument that names a regular file in the repo (at most 2000), with the
-hash of its bytes. `own-tests` and `live-call` need `--story <epic>.<n>`; the other kinds need `--epic <folder>`; without it the
-command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` and inside a lease. When it cannot be
-written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit code. At 16 MiB
-the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped when read. `node
-.saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first: `<time> <kind>
-<story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A
-`full-run` line also has `result <pass|cut|changed|incomplete|fail>` before its `skips`.
+the end, and HEAD did not move, or moved forward only by commits of `docs/epics/` Markdown, JSONL or text files; the
+line keeps the commit it started on), the exit code, the signal, the seconds, the lease, the `--what` label, a hash of
+the arguments (never the arguments) and each argument that names a regular file in the repo (at most 2000), with the
+hash of its bytes. `own-tests` and `live-call` need `--story <epic>.<n>`; the other kinds need `--epic <folder>`;
+without it the command exits 2 before it runs. A record is written also with `SAEN_BROKER=off` and inside a lease. When
+it cannot be written, one stderr line says `broker: check record not written (<why>)` and the command keeps its exit
+code. At 16 MiB the file moves to `<repo id>.jsonl.1` (one kept), and a line over 1 MiB or of another shape is skipped
+when read. `node .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints one line a record, oldest first:
+`<time> <kind> <story or epic> <commit 12> exit <n> files <n> <clean|dirty>`. A `full-run` line also has `result
+<pass|cut|changed|incomplete|fail>` before its `skips`.
 
 **Two stores** (kit 1.9.0). 1.8.x takes a record with any other key or kind as a broken chain, so the main store keeps
 1.8.7's keys and kinds exactly. What 1.9.0 adds (the `log` and `summary` of a run, `rule-units`, `merge-readers`, a
