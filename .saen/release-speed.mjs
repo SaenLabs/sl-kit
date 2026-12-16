@@ -10,17 +10,16 @@
 // THE BASELINES AND TARGETS are lines `<measure> | <baseline> | <target>` of the report template's `speed-targets`
 // comment. A target ending `or more` is a floor, `no worse` is compared with the baseline, any other is a ceiling.
 // THE FIX TIME, per batch (its stories' `**Batch**` line at HEAD): from its last story's merge (first merge of each) to
-// the first check record, there or later and before a later batch's merges, with every part green on one commit.
+// the first check record, there or later and before a later batch's merges, with every part green on one commit. Code
+// (outside docs/) changed after it and before the next batch (the last: HEAD), or owed checks no full run covers: none.
 // THE SOURCES. git's merges; the full-run and batch check records; the broker's event log (read as a stream, this
 // repo and the window only); the watchman's `queue-idle` attention lines; the guards' refusal and timing lines; the
 // token lines token-collect.mjs wrote (a line with `branch` or `note` is a hook's or a hand's, and is not read).
 // THE LINES TIED TO NO EPIC (R100): <git common dir>/saen/agent-runs.jsonl, `epic: null`, listed with their totals.
-// THE BRIEF (R76): the lines of BRIEF.md changed since the Plan answer that needed no new yes.
-// THE STORIES (M5, R107): approvals-after-ready.mjs storySection, under `## Stories changed after Ready`.
-// THE OWNER-ONLY OVERRIDES (R111): each guard-overrides.jsonl line of this repo in the window with `ownerOnly: true`
-// (its time, pattern and the owner's words quoted), under `## Owner-only overrides`. A heading the template lacks is added
-// at the end.
-//
+// THE BRIEF (R76): the lines of BRIEF.md changed since the Plan answer that needed no new yes. THE STORIES (M5,
+// R107): approvals-after-ready.mjs storySection, under `## Stories changed after Ready`. THE OWNER-ONLY OVERRIDES
+// (R111): each guard-overrides.jsonl line of this repo in the window with `ownerOnly: true` (its time, pattern and the
+// owner's words quoted), under `## Owner-only overrides`. A heading the template lacks is added at the end.
 // Exports: MEASURES, OWNER_HEADING, speedTable, waitsByName, loadSources, speedParts, withSpeed, briefSection, prMockups.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
@@ -35,9 +34,8 @@ import { read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.m
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
 
 export const MEASURES = Object.freeze([
-  'Calendar hours per story', 'Full-run starts per green', 'Mean broker wait per run',
-  'Minutes queued with 8+ CPUs idle', 'Fix time after the batch merge', 'Building stopped by a guard',
-  'Build share of agent minutes', 'Cache read per build story',
+  'Calendar hours per story', 'Full-run starts per green', 'Mean broker wait per run', 'Minutes queued with 8+ CPUs idle',
+  'Fix time after the batch merge', 'Building stopped by a guard', 'Build share of agent minutes', 'Cache read per build story',
 ])
 export const BRIEF_HEADING = '## Brief changes after the plan'
 export const SPEED_HEADING = '## Speed'
@@ -47,7 +45,7 @@ const SOURCES = ['git merges', 'full-run records', 'broker event log', 'queue-id
 const NOT_IN_TEMPLATE = 'not in template'
 const MAX_LINE = 64 * 1024
 const MAX_LISTED = 50
-const STORY_MERGE = /(?:\bmerge\(|story\/)(\d{1,4}\.\d{1,3}[a-z]?)/i
+const STORY_MERGE = /(?:\bmerge\(|story\/|\bSTORY-)(\d{1,4}\.\d{1,3}[a-z]?)/i
 const PASS = ['pass', 'cached', 'override']
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
 const round = (value) => Math.round(value * 10) / 10
@@ -70,7 +68,7 @@ function targetsOf(template) {
   return out
 }
 
-/** The broker wait per resource name, from the window's events: [{ name, waitedS, runs }], the longest first. */
+/** Broker wait per resource name in the window's events: [{ name, waitedS, runs }], the longest first. */
 export function waitsByName(events) {
   const reasons = new Map(events.filter((one) => one.type === 'wait').map((one) => [one.lease, String(one.reason)]))
   const out = new Map()
@@ -116,17 +114,18 @@ function queueIdle({ queueIdle: lines, watched }) {
 function fixTime({ batchMerges: batches }) {
   if (typeof batches === 'string') return { why: batches }
   if (!batches?.length) return { why: 'no batch of merged stories could be read' }
-  const timed = batches.map(({ name, at, parts, lines, why }) => {
+  const timed = batches.map(({ name, at, parts, lines, why, changedAfter, owes }) => {
     if (why) return { name, why }
     if (lines.length === 0) return { name, why: 'no batch check after its last merge: the gate ran outside it' }
     const latest = new Map()
     for (const line of lines) {
       latest.set(`${line.commit} ${line.part}`, line.exit === 0 && line.clean && !line.signal)
       if (!parts.every((part) => latest.get(`${line.commit} ${part}`))) continue
+      if (owes || changedAfter?.(line.commit)) return { name, why: owes ? 'not green yet: owed checks no full run covers' : 'code changed after its first green batch check: a gate ran outside it' }
       const took = (Date.parse(line.time) - at) / 60_000
       return took > 0 ? { name, took: round(took) } : { name, why: 'the green record is not after the merge: a clock moved' }
     }
-    return { name, why: 'no green batch check of every part after its last merge' }
+    return { name, why: 'not green yet: no green batch check of every part after its last merge' }
   })
   const times = timed.filter((one) => one.took !== undefined)
   const detail = timed.map((one) => `${one.name}: ${one.took ?? `not measured, ${one.why}`}`).join('; ')
@@ -290,8 +289,8 @@ function batchOf(top, folder, id) {
   return /^\*\*Batch(?:es)?\*\*:\s*([0-9]+[a-z]?)\b/m.exec(text ?? '')?.[1] ?? null
 }
 
-/** Per batch merged in the window: { name, at, parts, lines (its check lines, oldest first) } or { name, why }; else why. */
-function batchMerges(top, epics, { merges, lines, inside, records }) {
+/** Per batch merged in the window: { name, at, parts, lines (its check lines, oldest first), changedAfter } or { name, why }; else why. */
+function batchMerges(top, epics, { merges, lines, inside, records, runs }) {
   if (merges === null) return 'the merges could not be read from git'
   if (lines === null) return 'the batch check records could not be read'
   const holds = (merge, commit) => git(top, ['merge-base', '--is-ancestor', merge.sha, commit]) !== null
@@ -308,7 +307,11 @@ function batchMerges(top, epics, { merges, lines, inside, records }) {
         .sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
       const set = attempt(() => partsOf(commandsAt(top, last.sha, records).commands), [])
       const name = `${epics.length > 1 ? `${clean(folder)} ` : ''}batch ${batch}`
-      return { name, at: last.at, parts: [...new Set([...set, ...after.map((l) => l.part)])], lines: after }
+      const to = later.map((one) => one.first).sort((a, b) => a.at - b.at)[0]?.parents[0] ?? 'HEAD'
+      const changedAfter = (commit) => (git(top, ['log', '--first-parent', '--format=%H %P', `${commit}..${to}`, '--', '.', ':(exclude)docs']) ?? '')
+        .split('\n').some((row) => row.split(' ').length === 2 || merges.some((merge) => row.startsWith(merge.sha)))
+      const owes = after.some((l) => l.owed > 0 && !runs?.some((r) => r.what === 'pass' && r.clean && holds({ sha: l.commit }, r.commit)))
+      return { name, at: last.at, parts: [...new Set([...set, ...after.map((l) => l.part)])], lines: after, changedAfter, owes }
     })
   })
   return out.length === 0 ? 'no story merged in the window' : out
@@ -350,7 +353,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
   const batches = attempt(() => readBatches({}, records).filter((l) => epics.includes(l.epic) && inside(l.time)))
   if (fullRunRecords === null) notes.push('the check records could not be read')
   if (batches === null) notes.push('the batch check records could not be read')
-  const fixes = batchMerges(top, epics, { merges, lines: batches, inside, records })
+  const fixes = batchMerges(top, epics, { merges, lines: batches, inside, records, runs: fullRunRecords })
 
   const events = lines(['leases/events.jsonl.1', 'leases/events.jsonl'], (e) => ['wait', 'grant'].includes(e.type) && e.repo === repo && inside(e.time))
 
@@ -485,10 +488,8 @@ export function withSpeed(report, { brief, stories, owners, speed }) {
   }, report)
 }
 
-/**
- * For `check-gate.mjs pr`: prMockupCheck of the newest report committed at the head that names the epic. With no such
- * report it passes only when no mockup changed after approval (M8).
- */
+/** For `check-gate.mjs pr`: prMockupCheck of the newest report committed at the head that names the epic. With no such
+ * report it passes only when no mockup changed after approval (M8). */
 export function prMockups(repo, folder, branch) {
   const head = branch === undefined ? 'HEAD' : `refs/heads/${branch}`
   const names = (git(repo, ['ls-tree', '--name-only', head, 'docs/releases/']) ?? '').split('\n').filter((n) => n.endsWith('.md'))
