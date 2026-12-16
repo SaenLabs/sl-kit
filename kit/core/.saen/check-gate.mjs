@@ -456,9 +456,11 @@ export async function main(args, system = SYSTEM) {
   }
   const asked = { repo: opened.top, epic }
   const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: given.head, base: given.base }, system)
+  const mockups = command !== 'pr' ? { ok: true, lines: [] } : await import('./release-speed.mjs') // kit 1.9.0: prMockupCheck (112.10)
+    .then((m) => m.prMockups(opened.top, epic, given.head), (e) => ({ ok: false, lines: [`checks: cannot check the mockup list: ${safeText(e.message)}`] }))
   if (gate.ok && gate.note) system.out(`${gate.note}\n`)
-  for (const line of gate.lines) system.out(`${line}\n`)
-  return gate.ok ? 0 : 1
+  for (const line of [...gate.lines, ...mockups.lines]) system.out(`${line}\n`)
+  return gate.ok && mockups.ok ? 0 : 1
 }
 /** How node started this script: 'file', 'text', 'search', or null when imported. As check-records.mjs. */
 function startedFrom() {
