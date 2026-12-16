@@ -8,7 +8,8 @@
 // its branch added or changed (against the merge base with the integration branch; the work tree and untracked files
 // count), and the tests that affected-tests.mjs gives as readers of those changed files. The run is refused (exit 2) when
 //   (a) it is a test run (vitest, jest, mocha, pytest, `playwright test`, `node --test`, or a package script whose
-//       name is or starts with test, check or e2e) that names none of those files (a whole-suite run); in a test run a
+//       name is or starts with test, check or e2e, but not a type, lint or format check such as check-types or
+//       check:lint) that names none of those files (a whole-suite run); in a test run a
 //       folder, a glob, or a filter word that fits another test file also counts as another file; or
 //   (b) a file it names, or a list file it names, holds a check or test file that is not one of them.
 // Any other command that names no such file (a build, a stack, a server) passes. A file is a check or test file by
@@ -142,6 +143,8 @@ const SHELLS = /^(?:bash|sh|zsh|dash)$/
 const RUNNERS = /^(?:vitest|jest|mocha|pytest|py\.test)$/
 const MANAGERS = /^(?:npm|pnpm|yarn|bun|turbo)$/
 const SCRIPT = /^(?:test|check|e2e)(?:$|[:_.-])/
+// a type, lint or format check by its name (check-types, check:lint): a build step, never a test run
+const STATIC = /^check[:_.-](?:types?|typecheck|tsc|ts|lint|eslint|format|fmt|prettier|style)(?:$|[:_.-])/
 const NOT_A_RUN = /^(?:echo|printf|grep|rg|cat|ls|which|pkill|pgrep|git|mkdir|rm|cp|mv)$/
 const INSTALLS = /^(?:install|add|remove|uninstall|i|ci|update|up)$/
 const DIRECTED = /^(?:-C|--dir|--prefix|--cwd|--filter|-F|-w|--workspace)$/
@@ -183,7 +186,7 @@ function runnerAt(words) {
     if (name === 'playwright') { const at = tokens.indexOf('test', i + 1); if (at > 0) return at }
     if (name === 'node' && tokens.some((word, at) => at > i && /^--test(?:=|$)/.test(word))) return i
     if (MANAGERS.test(name)) {
-      const at = tokens.findIndex((word, n) => n > i && !DIRECTED.test(tokens[n - 1] ?? '') && (SCRIPT.test(word) || (name === 'npm' && word === 't')))
+      const at = tokens.findIndex((word, n) => n > i && !DIRECTED.test(tokens[n - 1] ?? '') && ((SCRIPT.test(word) && !STATIC.test(word)) || (name === 'npm' && word === 't')))
       if (at > 0) return at
     }
   }

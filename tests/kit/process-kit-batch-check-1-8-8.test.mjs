@@ -174,7 +174,7 @@ describe('DW-3: the screens part gets SAEN_SHARDS', () => {
     expect(r.status, r.text).toBe(0)
     expect(lab.ran('shards')).toBe('2')
     expect(r.text).toContain('screens 5 CPUs and 2 shards (fewer than checks.batchWorkers 6: 5 CPUs at 2 a shard)')
-    const three = new Lab({ settings: { checks: { batchWorkers: 3 } } })
+    const three = new Lab({ settings: { batchWorkers: 3 } }) // top-level since M9
     expect((await three.inProcess(15)).status).toBe(0)
     expect(three.ran('shards')).toBe('3')
   })

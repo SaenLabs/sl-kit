@@ -10,8 +10,8 @@
 //   node .saen/rule-units.mjs no-save --epic <epic folder name> --story <id>
 //
 // THE DIFF. The story branch is the one local branch that fits approvals.storyBranch (`story/{story}-*` when not set)
-// for the story id. It is compared with its merge base with the epic's integration branch (`feature/epic-<folder>`,
-// local or origin's), else with the default branch. A branch that is not found, found twice, or has no merge base:
+// for the story id. It is compared with its merge base with the epic's integration branch (the integrationBranch
+// setting at HEAD, else `feature/epic-<folder>`; local or origin's), else with the default branch. A branch that is not found, found twice, or has no merge base:
 // exit 1 with the reason, never 0. At most the first 2000 changed paths are read; a longer diff names the rest as not
 // read and exits 1.
 //
@@ -26,6 +26,8 @@
 //   - a port: a new number after `port` or `PORT` in a config file (a name with `config`, a .json .yml .yaml .toml
 //     or .ini file, a compose file or `.env.example`), and in a compose file a `ports:` entry;
 //   - an import into scripts/: a new import or require line in a file under scripts/, or one anywhere that names scripts/.
+// The rule tests run on the story's own tree: a detached worktree at the story branch's commit (after
+// commands.worktreeSetup, when set), removed at the end; one that cannot be made is exit 1, not checked.
 // When it finds one it runs commands.ruleUnits through broker.mjs (`run --record rule-units --story <id> --epic <folder>`) and exits
 // with its code. With commands.ruleUnits not set it says so and exits 0. With nothing found it says so and exits 0.
 //
@@ -36,9 +38,10 @@
 // (a path under scripts/) may not run `npm i`, `npm install` or `pnpm add` with `--no-save`. Files are read at the
 // story's commit. Exit 1 names the file and line. A package named through a variable, as `import(name)`, is not found.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { builtinModules } from 'node:module'
-import { basename, posix } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, join, posix } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, matchesPath, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
@@ -110,11 +113,25 @@ const commitOf = (system, top, ref) => {
   return r.status === 0 && COMMIT.test(id) ? id : null
 }
 
+/** The epic's integration branch: the committed setting integrationBranch with {NN} and {slug} filled, else
+ * feature/epic-<folder>, as merge-check.mjs reads it. */
+function integrationOf(settingsText, epic) {
+  let template = null
+  try { template = JSON.parse(settingsText ?? '').integrationBranch } catch { /* no settings: the default */ }
+  const parts = /^(\d+)-(.+)$/.exec(epic)
+  if (typeof template !== 'string' || template === '' || !parts) return `feature/epic-${epic}`
+  return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
+}
+
 /** The refs a story starts from that are there, as commits, the epic's integration branch first. */
 function startingCommits(system, top, epic) {
-  const names = [`refs/heads/feature/epic-${epic}`, `refs/remotes/origin/feature/epic-${epic}`,
-    'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
-  return names.map((name) => commitOf(system, top, name)).filter((id) => id !== null)
+  const defaults = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+    .map((name) => commitOf(system, top, name)).filter((id) => id !== null)
+  // integrationBranch from the default branch's settings, never from the story's
+  const shown = defaults.length > 0 ? system.git(top, ['cat-file', 'blob', `${defaults[0]}:.saen/process.json`]) : null
+  const branch = integrationOf(shown?.status === 0 ? shown.stdout : null, epic)
+  const own = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`].map((name) => commitOf(system, top, name))
+  return [...own.filter((id) => id !== null), ...defaults]
 }
 
 /** The story branch's commit and the commit its changes start from. Throws Stop. */
@@ -170,11 +187,11 @@ function readDiff(system, top, where) {
   return { files, added }
 }
 
-/** commands.checksForChange at the commit, an open key that opt-in.mjs does not read, or null. */
-function openCommand(system, top, commit) {
+/** commands.<key> at the commit (checksForChange, worktreeSetup: open keys that opt-in.mjs does not read), or null. */
+function openCommand(system, top, commit, key) {
   const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
   if (shown.status !== 0) return null // no settings file
-  const value = JSON.parse(shown.stdout).commands?.checksForChange
+  const value = JSON.parse(shown.stdout).commands?.[key]
   return typeof value === 'string' ? value : null
 }
 
@@ -187,7 +204,8 @@ function prepare(system, asked) {
   const read = readCommitSettings(starts[0], top)
   if (!read.ok) throw stop(`the settings are in error: ${read.errors.map(safe).join('; ')}`)
   const where = whereIs(system, top, read.settings, asked, starts)
-  const settings = { ...read.settings, commands: { ...read.settings.commands, checksForChange: openCommand(system, top, starts[0]) } }
+  const settings = { ...read.settings, commands: { ...read.settings.commands, checksForChange: openCommand(system, top, starts[0], 'checksForChange'),
+    worktreeSetup: openCommand(system, top, starts[0], 'worktreeSetup') } }
   return { top, settings, where, diff: readDiff(system, top, where) }
 }
 
@@ -229,7 +247,7 @@ export function addedThings({ files, added }, settings) {
 
 /** `units`: returns the exit code. */
 function units(system, asked) {
-  const { top, settings, diff } = prepare(system, asked)
+  const { top, settings, where, diff } = prepare(system, asked)
   const found = addedThings(diff, settings)
   if (found.length === 0) {
     system.out(`${NAME}: nothing added that the rule tests read\n`)
@@ -240,8 +258,24 @@ function units(system, asked) {
     system.out(`${NAME}: ${found.join(', ')}; set commands.ruleUnits to run the repo's rule tests\n`)
     return 0
   }
-  system.out(`${NAME}: ${found.join(', ')}; running commands.ruleUnits\n`)
-  return system.run([system.broker, 'run', '--record', 'rule-units', '--story', asked.story, '--epic', asked.epic, '--', '/bin/bash', '-c', command], top)
+  system.out(`${NAME}: ${found.join(', ')}; running commands.ruleUnits at ${where.head.slice(0, 12)}\n`)
+  // on the story's own tree: a detached worktree at its commit, removed at the end
+  const folder = mkdtempSync(join(tmpdir(), 'saen-rule-units-'))
+  const tree = join(folder, 'tree')
+  try {
+    if (system.git(top, ['worktree', 'add', '--detach', '--quiet', tree, where.head]).status !== 0) {
+      throw stop("the story's worktree could not be made: not checked")
+    }
+    const setup = settings.commands.worktreeSetup
+    if (typeof setup === 'string' && setup.trim() !== '') {
+      const ran = spawnSync('/bin/bash', ['-c', setup], { cwd: tree, stdio: 'inherit', env: gitEnv() })
+      if (ran.status !== 0) throw stop("commands.worktreeSetup failed in the story's worktree: not checked")
+    }
+    return system.run([system.broker, 'run', '--record', 'rule-units', '--story', asked.story, '--epic', asked.epic, '--', '/bin/bash', '-c', command], tree)
+  } finally {
+    system.git(top, ['worktree', 'remove', '--force', tree])
+    rmSync(folder, { recursive: true, force: true })
+  }
 }
 
 /** The command line as { name, epic, story }, or null. */

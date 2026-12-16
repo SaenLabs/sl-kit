@@ -168,6 +168,17 @@ describe('DW-4 and DW-5: the preflight', () => {
     expect(slow.wrote('checks')).toBe(false)
   })
 
+  it('M14: the stack doctor runs only on the free pool stacks, the ones the run can use', async () => {
+    const lab = new Lab({ commands: { stackDoctor: 'test {stack} = 1' } })
+    const repo = fullCheck.SYSTEM.repo(lab.top).repo
+    const poolStacks = () => [{ stack: 1, repo, state: 'free' }, { stack: 2, repo, state: 'starting' },
+      { stack: 3, repo, state: 'stop failed' }, { stack: 4, repo, state: 'busy' }, { stack: 5, repo: 'other', state: 'free' }]
+    const plan = await lab.call(['plan'], { extra: { poolStacks } })
+    expect(plan.out).toContain('stack 1 doctor: ok')
+    expect(plan.out).not.toMatch(/stack [2-5] doctor/)
+    expect(plan.status, plan.out).toBe(0)
+  })
+
   it('knows a check name by the files tracked at HEAD, never by the map\'s content', async () => {
     const lab = new Lab()
     lab.write('e2e/held.spec.js', 'x\n')

@@ -259,6 +259,9 @@ describe('review findings', () => {
     ['a runner install', ['pnpm', 'add', '-D', 'vitest']],
     ['its own test with a reporter', ['bash', '-c', `vitest run ${OWN} --reporter dot 2>&1 | tee run.txt`]],
     ['its own test after cd', ['bash', '-c', 'cd tests && vitest run new.test.mjs']],
+    ['M12: a type check script', ['pnpm', 'check-types']],
+    ['M12: a type check run script', ['npm', 'run', 'check:types']],
+    ['M12: a lint check script', ['pnpm', 'run', 'check:lint']],
   ])('%s passes', async (_, command) => { expect((await ran(command)).code).toBe(0) })
   it('a home-made runner with a list of older checks is refused', async () => {
     const dir = story().dir

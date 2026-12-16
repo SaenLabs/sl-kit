@@ -6,11 +6,12 @@
 // commands.storyDbUp set, it runs `run-ledger.mjs db-up --story <key>` (a second call says "up already"), then the
 // command with SAEN_TEST_DB=<key> in the environment; the repo's test setup reads that to pick its database.
 // `run-ledger.mjs finish --story <key>` drops the database. With the hook not set, the command runs as it would
-// without this wrapper, on the repo's shared database. When the hook holds {port}, the port comes from SAEN_PORT
+// without this wrapper, on the repo's shared database; so it does with the hook set and optIn.runLedger off (db-up
+// and finish keep their record in the run ledger), saying so. When the hook holds {port}, the port comes from SAEN_PORT
 // (broker.mjs run --ports 1). It takes no broker lease and holds no broker name. Exit: the command's, 1 when db-up
 // failed, 2 for a wrong call or a missing port. Importing it runs nothing; Node built-ins only.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,14 +39,16 @@ export function keyOf(story, branch, folder) {
   return String(raw).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64)
 }
 
+/** { hook, ledger }: commands.storyDbUp (null when not set) and whether optIn.runLedger is true. */
 function hookOf(top) {
   try {
     const path = join(top, '.saen', 'process.json')
-    if (!existsSync(path)) return null
-    const hook = JSON.parse(readFileSync(path, 'utf8'))?.commands?.storyDbUp
-    return typeof hook === 'string' && hook.trim() !== '' ? hook : null
+    if (!existsSync(path)) return { hook: null, ledger: false }
+    const file = JSON.parse(readFileSync(path, 'utf8'))
+    const hook = file?.commands?.storyDbUp
+    return { hook: typeof hook === 'string' && hook.trim() !== '' ? hook : null, ledger: file?.optIn?.runLedger === true }
   } catch {
-    return null
+    return { hook: null, ledger: false }
   }
 }
 
@@ -69,9 +72,10 @@ export function main(args, system = SYSTEM) {
   const top = system.top(cwd)
   const env = { ...system.env() }
   const [file, ...rest] = asked.command
-  const hook = hookOf(top)
-  if (hook === null) {
-    system.out("test-db: commands.storyDbUp is not set, so this runs on the repo's shared test database")
+  const { hook, ledger: on } = hookOf(top)
+  if (hook === null || !on) {
+    const why = hook === null ? 'commands.storyDbUp is not set' : 'optIn.runLedger is off (db-up needs the run ledger)'
+    system.out(`test-db: ${why}, so this runs on the repo's shared test database`)
     return finish(system.spawn(file, rest, { cwd, env }))
   }
   const key = keyOf(asked.story, system.branch(cwd), basename(top))
@@ -100,4 +104,12 @@ function finish(result) {
   return typeof result?.status === 'number' ? result.status : 1
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))
+function startedFrom() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (startedFrom()) process.exitCode = main(process.argv.slice(2))

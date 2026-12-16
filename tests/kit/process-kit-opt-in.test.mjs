@@ -76,7 +76,11 @@ function git(dir, ...args) {
 
 /** This repo's settings (the fixture copy) with `extra` added at the top level. */
 function withKeys(extra = {}) {
-  return { ...(JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8'))), ...extra }
+  const file = { ...(JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8'))), ...extra }
+  // the settings hold checks.batchWorkers; the file holds it top-level, as batchWorkers (M9: a 1.8.x reader refuses it in checks)
+  if (file.checks?.batchWorkers === undefined) return file
+  const { batchWorkers, ...checks } = file.checks
+  return { ...file, checks, batchWorkers }
 }
 
 function put(dir, content) {
@@ -481,7 +485,7 @@ describe('off by default (DW-1)', () => {
         'fullCheck.cpuPerShard: 3',
         'fullCheck.only: ["npm run e2e*"]',
         'broker.stackHoldMinutes: 45',
-        'checks.batchWorkers: 8', 'guard.warnAt: 0.4', 'context.remindAt: 400000', 'alerts.ownerPush: false', // story 112.3
+        'batchWorkers: 8', 'guard.warnAt: 0.4', 'context.remindAt: 400000', 'alerts.ownerPush: false', // story 112.3
         'riskyPaths: {"auth":["src/auth/**"]}', // story 112.20
         'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
@@ -3855,10 +3859,22 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
     expect(reading({ watchman: { sessionIdleMinutes: 5 } }).settings.watchman.sessionIdleMinutes).toBe(5)
   })
 
+  it('M9: batchWorkers is a top-level key that a 1.8.7 reader passes over; checks.batchWorkers is in error', () => {
+    const file = { ...JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8')), batchWorkers: 3 }
+    const dir = repo(file)
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks.batchWorkers).toBe(3)
+    const old = runScript(join(REPO, 'tests', 'fixtures', 'rule-units', 'opt-in-1.8.7.mjs'), dir, ['check'], {})
+    expect(old.stderr).toBe('')
+    expect(old.status).toBe(0)
+    const inChecks = repo({ ...file, batchWorkers: undefined, checks: { batchWorkers: 3 } })
+    expectError(inChecks, [], 'checks.batchWorkers: unknown key')
+    expectError(repo({ ...file, batchWorkers: 65 }), [], 'batchWorkers: must be a whole number from 1 to 64')
+  })
+
   it.each([
     ['checks.ready "yes"', { checks: { ready: 'yes' } }, 'checks.ready: must be true or false, found "yes"'],
     ['checks.pr 1', { checks: { pr: 1 } }, 'checks.pr: must be true or false'],
-    ['an unknown checks key', { checks: { merge: true } }, 'checks.merge: unknown key; checks can hold ready, batch, pr, testFiles, batchWorkers'],
+    ['an unknown checks key', { checks: { merge: true } }, 'checks.merge: unknown key; checks can hold ready, batch, pr, testFiles'],
     ['checks not an object', { checks: true }, 'checks: must be an object'],
     ['51 test patterns', { checks: { testFiles: Array.from({ length: 51 }, (_, i) => `t${i}/**`) } }, 'checks.testFiles: must be a list of 0 to 50'],
     ['a test pattern ../x', { checks: { testFiles: ['../x'] } }, 'checks.testFiles[0]: must not have an empty, . or .. part'],

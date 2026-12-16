@@ -105,6 +105,19 @@ describe('DW-10: the block is checked against git and the check records', () => 
     expect(r.status).toBe(0)
   })
 
+  it('M15: with no --base, the integration branch comes from the committed integrationBranch setting', () => {
+    const fx = fixture()
+    fx.git('branch', '-m', 'feature/epic-12-demo', 'int/12-demo')
+    fx.git('checkout', '-q', 'main')
+    mkdirSync(join(fx.dir, '.saen'))
+    writeFileSync(join(fx.dir, '.saen', 'process.json'), JSON.stringify({ integrationBranch: 'int/{NN}-{slug}' }))
+    fx.git('add', '-A')
+    fx.git('commit', '-q', '-m', 'settings')
+    const r = run(fx, block({ COMMIT: fx.tip, FILES: 'b.mjs, src/a.mjs' }))
+    expect(r.out).not.toContain('git cannot diff')
+    expect(r.status, r.out).toBe(0)
+  })
+
   it('each CHECKS entry must be a record of the story with that kind and exit code', () => {
     const fx = fixture()
     const record = { story: '12.1', kind: 'own-tests', exit: 0, commit: fx.tip }

@@ -342,6 +342,38 @@ describe('story 112.20 DW-6: the diff is read from git, and a missing branch is 
   })
 })
 
+describe('review fixes: M4 the story tree, M15 integrationBranch', () => {
+  it("M4: the rule tests run on the story's tree, also when the caller's HEAD is elsewhere", () => {
+    const dir = storyRepo({
+      settings: { commands: { ruleUnits: 'test -f e2e/a.spec.ts && test "$(git rev-parse --abbrev-ref HEAD)" = HEAD' } },
+      base: { 'docs/epics/e-1/stories/STORY-1.1-x.md': '# Story 1.1\n' },
+      change: { 'e2e/a.spec.ts': 'x\n' },
+    })
+    git(dir, 'checkout', '-q', 'main')
+    const r = spawnSync(process.execPath, [RULE_UNITS, 'units', '--epic', 'e-1', '--story', '1.1'],
+      { cwd: dir, encoding: 'utf8', env: { ...ENV, SAEN_BROKER: 'off' }, timeout: 20_000 })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(git(dir, 'worktree', 'list').split('\n')).toHaveLength(1)
+  })
+
+  it('M15: the diff starts at the integration branch the integrationBranch setting names', () => {
+    const dir = storyRepo({ settings: { integrationBranch: 'int/{NN}-{slug}', commands: { ruleUnits: 'x' } }, branch: null })
+    git(dir, 'checkout', '-q', '-b', 'int/7-demo')
+    put(dir, 'e2e/int.spec.ts', 'x\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'on the integration branch')
+    git(dir, 'checkout', '-q', '-b', 'story/1.1-x')
+    put(dir, 'note.txt', 'x\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'story')
+    const out = []
+    const code = mod.main(['units', '--epic', '7-demo', '--story', '1.1'],
+      { ...mod.SYSTEM, cwd: () => dir, run: () => 9, out: (t) => out.push(t), err: (t) => out.push(t) })
+    expect(out.join('')).toBe('rule-units: nothing added that the rule tests read\n')
+    expect(code).toBe(0)
+  })
+})
+
 describe('story 112.20 DW-5: no-save', () => {
   const PKG = { name: 'root', dependencies: { left: '1' }, devDependencies: { vitest: '1' }, peerDependencies: { peer: '1' } }
   const noSave = (change, base = {}, settings = {}) =>

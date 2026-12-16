@@ -69,13 +69,23 @@ export function readBoth(system, store) {
 }
 /** What the names of this repo's logs start with: the logs folder is shared by every repo. */
 export const logPrefix = (system, store) => `${sha256(store.storeName(system)).slice(0, 12)}-`
+/** The epic's integration branch: the committed setting integrationBranch with {NN} and {slug} filled, else
+ * feature/epic-<folder>, as merge-check.mjs reads it. */
+function integrationOf(settingsText, epic) {
+  let template = null
+  try { template = JSON.parse(settingsText ?? '').integrationBranch } catch { /* no settings: the default */ }
+  const parts = /^(\d+)-(.+)$/.exec(epic)
+  if (typeof template !== 'string' || template === '' || !parts) return `feature/epic-${epic}`
+  return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
+}
 /** For test-summary.mjs's pruneLogs, by a log's name: false (remove) for this repo's logs, unless a red record of an
  * epic whose integration branch exists names it. Another repo's logs are always kept. */
 export function keeper(system, store) {
   const top = openRepo(system.cwd())
   const live = new Map()
+  const settings = top.ok ? system.git(top.top, ['show', 'HEAD:.saen/process.json']).stdout : null
   const branch = (epic) => live.get(epic) ?? (live.set(epic, top.ok && system.git(top.top,
-    ['rev-parse', '--verify', '--quiet', `refs/heads/feature/epic-${epic}`]).status === 0), live.get(epic))
+    ['rev-parse', '--verify', '--quiet', `refs/heads/${integrationOf(settings, epic)}`]).status === 0), live.get(epic))
   const own = logPrefix(system, store)
   const red = readBoth(system, store).map((one) => one.record)
     .filter((one) => one.log && one.exit !== 0 && one.epic !== null && branch(one.epic))

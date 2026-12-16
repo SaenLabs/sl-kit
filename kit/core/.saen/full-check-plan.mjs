@@ -11,8 +11,8 @@
 // must be known to the change map.
 //
 // PREFLIGHT, one line each, `ok` or `refused: <why>`: node (owed.mjs nodeCheck), tree (work-state.mjs), integration tip
-// (HEAD holds the epic's integration branch, when there is one), stack doctor (commands.stackDoctor, each pool stack of
-// the repo when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names and the list's
+// (HEAD holds the epic's integration branch, when there is one), stack doctor (commands.stackDoctor, each free pool
+// stack of the repo, the ones the run can use, when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names and the list's
 // own state. A name is known when it is a file tracked at HEAD; a change map must exist, and what it holds is never
 // read. A list marked not checked, or with an unread file that has no check, is refused.
 // SHARDS: the largest count from fullCheck.minShards up that the free CPUs and the lease's class range fit, at most 16.
@@ -167,9 +167,11 @@ async function doctors(top, settings, system) {
   if (typeof hook !== 'string' || hook === '') return [line('stack doctor', null)]
   const repo = attempt(() => system.repo(top).repo)
   const stacks = hook.includes('{stack}')
-    ? attempt(() => poolStacks(system).filter((one) => one.repo === repo && one.state !== 'stopping').map((one) => one.stack), [])
+    // only a free stack is one the run can be given: one starting, resetting, busy or failed is another run's or none
+    ? attempt(() => (system.poolStacks ?? poolStacks)(system).filter((one) => one.repo === repo && one.state === 'free')
+      .map((one) => one.stack), [])
     : [null]
-  if (stacks.length === 0) return [{ ok: true, text: 'stack doctor: ok (no pool stack is up)' }]
+  if (stacks.length === 0) return [{ ok: true, text: 'stack doctor: ok (no free pool stack)' }]
   return Promise.all(stacks.map(async (n) => {
     const env = { ...system.env() }
     delete env.SAEN_STACK_ID
