@@ -4,6 +4,11 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.0 (in progress)
+
+- Check records: the new kinds `rule-units` and `merge-readers` (with `--epic`), the optional keys `log` and `summary`,
+  and the `not-checked` result, which carries `files` and a non-zero exit and is never green for a reader.
+
 ## 1.8.7
 
 Released 2026-12-15. Tarball `saenlabs-kit-1.8.7.tgz`, sha256
@@ -253,7 +258,8 @@ What is new:
 
 - Check records: `node .saen/broker.mjs run --record <kind> ... -- <command>` writes one line to the repo's record store
   (`<state folder>/check-records/<repo id>.jsonl`, 16 MiB, one file kept) after the command ends: `own-tests` and
-  `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic`. A line holds the commit,
+  `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic` (1.9.0 adds `rule-units` and `merge-readers`, also with
+  `--epic`). A line holds the commit,
   whether the work tree was clean, the exit code and each named file with its hash, never the arguments. `node
   .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints them (`docs/reference.md`, "Check records and
   the gates"). The store is a chain: each line carries `prev`, the sha256 of the line before it, and appends take a

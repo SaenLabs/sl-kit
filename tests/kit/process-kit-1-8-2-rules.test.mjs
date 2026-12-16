@@ -316,7 +316,7 @@ describe('each 1.8.2 key line is in its file and section, once (DW-1 to DW-8)', 
 
 describe('the texts name the records the scripts write (DW-1)', () => {
   it('every record kind of check-records.mjs has its command, with the flag the script asks for, in the workflow, reference and fast-check texts', () => {
-    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call', 'rule-units', 'merge-readers'])
     const problems = recordProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
   })
