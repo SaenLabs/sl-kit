@@ -303,7 +303,9 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     expect(found).toMatchObject({ value: 209, met: false })
   })
   it('DW-2: merges that cannot be read are not measured', async () => {
-    const found = row(await load({ root: temp(), state: temp() }), FIX)
+    const root = temp()
+    git(root, ['init', '-q', '-b', 'main'])
+    const found = row(await load({ root, state: temp() }), FIX)
     expect(found).toMatchObject({ value: null, why: 'the merges could not be read from git' })
   })
 })
