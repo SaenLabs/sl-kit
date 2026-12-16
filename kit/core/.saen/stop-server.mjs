@@ -5,14 +5,18 @@
 // only lsof (or ss where lsof is missing) and, where /proc is missing, ps, each from a list of arguments.
 //
 //   node .saen/stop-server.mjs <port>   SIGTERM to each process LISTENING on the port that is this user's, never a
-//                                       connected client, never this process or its parent. Exit 0: each signalled, one
-//                                       line. Exit 1, one line: a port that is no number 1 to 65535, no listener, a
-//                                       listener of another user (then nothing is signalled), or no lsof and no ss.
+//                                       connected client, never this process or an ancestor of it. Exit 0: each
+//                                       signalled, one line. Exit 1, one line: a port that is no number 1 to 65535, no
+//                                       listener, a listener of another user, a container or tunnel program (CARRIERS:
+//                                       stopping it cuts more than one server) or one with no readable name (then
+//                                       nothing is signalled), a failed signal (saying what was stopped), or no lsof
+//                                       and no ss.
 //
 // FOR TESTS. Importing this file runs nothing; the system argument of main is for tests.
 import { spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import process from 'node:process'
+import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SYSTEM = Object.freeze({
@@ -23,10 +27,31 @@ export const SYSTEM = Object.freeze({
     const got = run('ps', ['-o', 'uid=', '-p', String(pid)])
     return got.status === 0 && got.stdout.trim() !== '' ? Number(got.stdout.trim()) : null
   },
-  uid: process.getuid?.(), self: [process.pid, process.ppid],
+  /** The program name of a process, or null. */
+  nameOf: (pid, run) => {
+    try { return readFileSync(`/proc/${pid}/comm`, 'utf8').trim() } catch {}
+    const got = run('ps', ['-o', 'comm=', '-p', String(pid)])
+    return got.status === 0 && got.stdout.trim() !== '' ? basename(got.stdout.trim()) : null
+  },
+  /** The parent's pid, or null. */
+  parentOf: (pid, run) => {
+    try { return Number(/^PPid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'latin1'))[1]) } catch {}
+    const got = run('ps', ['-o', 'ppid=', '-p', String(pid)])
+    return got.status === 0 && got.stdout.trim() !== '' ? Number(got.stdout.trim()) : null
+  },
+  uid: process.getuid?.(), pid: process.pid,
   kill: (pid) => process.kill(pid, 'SIGTERM'),
   out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text),
 })
+
+const CARRIERS = /^(?:rootless(?:kit|port)|docker|containerd|slirp4netns|pasta|passt|vpnkit|conmon|podman|gvproxy|ssh|autossh|cloudflared|ngrok|com\.docker|kubectl)/
+
+/** This process and every ancestor of it. */
+function line(system) {
+  const own = new Set()
+  for (let pid = system.pid; Number.isInteger(pid) && pid > 1 && !own.has(pid); pid = system.parentOf(pid, system.run)) own.add(pid)
+  return own
+}
 
 /** The pids listening on the port, or null when neither lsof nor ss is there. */
 export function listenersOn(port, run) {
@@ -45,10 +70,19 @@ export function main(args, system = SYSTEM) {
   if (port < 1 || port > 65535) return no('usage: node .saen/stop-server.mjs <port> (a number 1 to 65535)')
   const found = listenersOn(port, system.run)
   if (found === null) return no('neither lsof nor ss is here')
-  const pids = found.filter((pid) => !system.self.includes(pid) && pid > 1)
+  const own = line(system)
+  const pids = found.filter((pid) => !own.has(pid) && pid > 1)
   if (pids.length === 0) return no(`nothing of yours listens on port ${port}`)
   if (pids.some((pid) => system.uidOf(pid, system.run) !== system.uid)) return no(`the listener on port ${port} is another user's`)
-  try { for (const pid of pids) system.kill(pid) } catch (error) { return no(`port ${port}: could not stop (${error.code ?? 'error'})`) }
+  for (const pid of pids) {
+    const name = system.nameOf(pid, system.run)
+    if (name === null || CARRIERS.test(name)) return no(`port ${port} is held by ${name === null ? 'a program with no readable name' : `${name.replace(/[^A-Za-z0-9._-]/g, '?')}, a container or tunnel program`}: nothing stopped`)
+  }
+  const done = []
+  for (const pid of pids) {
+    try { system.kill(pid) } catch (error) { return no(`port ${port}: could not stop pid ${pid} (${error.code ?? 'error'}); stopped already: ${done.join(', ') || 'none'}`) }
+    done.push(pid)
+  }
   system.out(`stop-server: stopped pid ${pids.join(', ')} (port ${port})\n`)
   return 0
 }

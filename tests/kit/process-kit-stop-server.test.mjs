@@ -44,6 +44,25 @@ describe('DW-29 stop-server', () => {
     expect(other.err.join('')).toContain("another user's")
     expect([...none.killed, ...other.killed]).toEqual([])
   })
+  const pids = (extra) => fake({ run: () => ({ status: 0, stdout: '321\n322\n' }), uid: 1000, uidOf: () => 1000, pid: 900, parentOf: () => 1, nameOf: () => 'node', ...extra })
+  it('a container or tunnel program, or a nameless one: refused with one line, nothing signalled', () => {
+    for (const name of ['rootlesskit', 'docker-proxy', 'slirp4netns', 'pasta.avx2', 'vpnkit', 'conmon', 'ssh', null]) {
+      const f = pids({ nameOf: (pid) => (pid === 322 ? name : 'node') })
+      expect(S.main(['5000'], f.system)).toBe(1)
+      expect(f.err).toHaveLength(1)
+      expect(f.killed).toEqual([])
+    }
+  })
+  it('never signals any ancestor of this process', () => {
+    const f = pids({ parentOf: (pid) => ({ 900: 800, 800: 321 })[pid] ?? 1 })
+    expect(S.main(['5000'], f.system)).toBe(0)
+    expect(f.killed).toEqual([322])
+  })
+  it('a failed second signal says what was already stopped', () => {
+    const f = pids({ kill: (pid) => { if (pid === 322) throw new Error('no') } })
+    expect(S.main(['5000'], f.system)).toBe(1)
+    expect(f.err.join('')).toContain('stopped already: 321')
+  })
   it('falls back to ss where lsof is missing', () => {
     const run = (cmd) => (cmd === 'lsof' ? { error: new Error('ENOENT') } : { status: 0, stdout: 'LISTEN 0 5 127.0.0.1:5000 0.0.0.0:* users:(("node",pid=55,fd=3))\nLISTEN 0 5 *:15000 *:* users:(("x",pid=66,fd=3))\n' })
     expect(S.listenersOn(5000, run)).toEqual([55])
