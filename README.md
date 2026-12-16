@@ -1,7 +1,7 @@
 # sl-kit
 
 A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
-inside a plan the owner approved, and records that show each check ran. This README describes kit 1.8.7.
+inside a plan the owner approved, and records that show each check ran. This README describes kit 1.9.0.
 
 [![The sl-kit flow page: a column each for you, the main session, agents, scripts and GitHub][flow-image]][flow]
 
@@ -164,8 +164,8 @@ minutes; a `final` or `release` run is only reported ([after the sync](docs/refe
 ## Install
 
 You need Node 22.12 or later and a git repo. The package and the command are called `saenlabs-kit`. It is not on npm
-yet, so install it from the release tarball, `saenlabs-kit-1.8.7.tgz`, and check the tarball's sha256 against the one
-`CHANGELOG.md` gives under `## 1.8.7` before you run it.
+yet, so install it from the release tarball, `saenlabs-kit-1.9.0.tgz`, and check the tarball's sha256 against the one
+`CHANGELOG.md` gives under `## 1.9.0` before you run it.
 
 1. Create `.saen/process.json` with your own commands in place of the examples
    ([each key explained](docs/reference.md#add-it-to-a-repo)):
@@ -185,7 +185,7 @@ yet, so install it from the release tarball, `saenlabs-kit-1.8.7.tgz`, and check
    is replaced without asking, so move it first or list it under `exclude`:
 
    ```sh
-   K="$HOME/Downloads/saenlabs-kit-1.8.7.tgz"    # where you saved the tarball
+   K="$HOME/Downloads/saenlabs-kit-1.9.0.tgz"    # where you saved the tarball
    sha256sum "$K"                                 # on macOS: shasum -a 256 "$K"
    npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```

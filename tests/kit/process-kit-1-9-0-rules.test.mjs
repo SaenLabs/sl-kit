@@ -109,8 +109,8 @@ describe('112.14: the kit 1.9.0 rules', () => {
     has(F.EPICNEW, ['**Screens**:', '- Screens:'])
   })
 
-  it('DW-10: the CHANGELOG draft for 1.9.0', () => {
-    const entry = raw(F.CHANGELOG).split('## 1.9.0 (in progress)')[1].split('## 1.8.7')[0]
+  it('DW-10: the CHANGELOG entry for 1.9.0', () => {
+    const entry = raw(F.CHANGELOG).split('## 1.9.0\n')[1].split('## 1.8.7')[0]
     for (const words of ['Check records', 'Watchman', 'Full run', 'Merge readers', 'Test database', 'Kit lock',
       'speed table', '### Moved to later versions', 'roadmap']) expect(entry).toContain(words)
     expect(entry.split('\n').filter((l) => l.length > 120)).toEqual([])
