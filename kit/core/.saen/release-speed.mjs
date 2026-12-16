@@ -11,7 +11,7 @@
 // comment. A target ending `or more` is a floor, `no worse` is compared with the baseline, any other is a ceiling.
 // THE FIX TIME, per batch (its stories' `**Batch**` line at HEAD): from its last story's merge (first merge of each) to
 // the first check record, there or later and before a later batch's merges, with every part green on one commit. Code
-// (outside docs/) changed after that commit and before the next batch's first merge: a gate ran outside, not measured.
+// (outside docs/) changed after it and before the next batch (the last: HEAD), or owed checks no full run covers: none.
 // THE SOURCES. git's merges; the full-run and batch check records; the broker's event log (read as a stream, this
 // repo and the window only); the watchman's `queue-idle` attention lines; the guards' refusal and timing lines; the
 // token lines token-collect.mjs wrote (a line with `branch` or `note` is a hook's or a hand's, and is not read).
@@ -114,18 +114,18 @@ function queueIdle({ queueIdle: lines, watched }) {
 function fixTime({ batchMerges: batches }) {
   if (typeof batches === 'string') return { why: batches }
   if (!batches?.length) return { why: 'no batch of merged stories could be read' }
-  const timed = batches.map(({ name, at, parts, lines, why, changedAfter }) => {
+  const timed = batches.map(({ name, at, parts, lines, why, changedAfter, owes }) => {
     if (why) return { name, why }
     if (lines.length === 0) return { name, why: 'no batch check after its last merge: the gate ran outside it' }
     const latest = new Map()
     for (const line of lines) {
       latest.set(`${line.commit} ${line.part}`, line.exit === 0 && line.clean && !line.signal)
       if (!parts.every((part) => latest.get(`${line.commit} ${part}`))) continue
-      if (changedAfter?.(line.commit)) return { name, why: 'code changed after its first green batch check: a gate ran outside it' }
+      if (owes || changedAfter?.(line.commit)) return { name, why: owes ? 'not green yet: owed checks no full run covers' : 'code changed after its first green batch check: a gate ran outside it' }
       const took = (Date.parse(line.time) - at) / 60_000
       return took > 0 ? { name, took: round(took) } : { name, why: 'the green record is not after the merge: a clock moved' }
     }
-    return { name, why: 'no green batch check of every part after its last merge' }
+    return { name, why: 'not green yet: no green batch check of every part after its last merge' }
   })
   const times = timed.filter((one) => one.took !== undefined)
   const detail = timed.map((one) => `${one.name}: ${one.took ?? `not measured, ${one.why}`}`).join('; ')
@@ -290,7 +290,7 @@ function batchOf(top, folder, id) {
 }
 
 /** Per batch merged in the window: { name, at, parts, lines (its check lines, oldest first), changedAfter } or { name, why }; else why. */
-function batchMerges(top, epics, { merges, lines, inside, records }) {
+function batchMerges(top, epics, { merges, lines, inside, records, runs }) {
   if (merges === null) return 'the merges could not be read from git'
   if (lines === null) return 'the batch check records could not be read'
   const holds = (merge, commit) => git(top, ['merge-base', '--is-ancestor', merge.sha, commit]) !== null
@@ -307,10 +307,11 @@ function batchMerges(top, epics, { merges, lines, inside, records }) {
         .sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
       const set = attempt(() => partsOf(commandsAt(top, last.sha, records).commands), [])
       const name = `${epics.length > 1 ? `${clean(folder)} ` : ''}batch ${batch}`
-      const next = later.map((one) => one.first).sort((a, b) => a.at - b.at)[0] // none: final-gate fixes are no batch's
-      const changedAfter = next && ((commit) => (git(top, ['log', '--first-parent', '--format=%H %P', `${commit}..${next.parents[0]}`, '--', '.', ':(exclude)docs']) ?? '')
-        .split('\n').some((row) => row.split(' ').length === 2 || merges.some((merge) => row.startsWith(merge.sha))))
-      return { name, at: last.at, parts: [...new Set([...set, ...after.map((l) => l.part)])], lines: after, changedAfter }
+      const to = later.map((one) => one.first).sort((a, b) => a.at - b.at)[0]?.parents[0] ?? 'HEAD'
+      const changedAfter = (commit) => (git(top, ['log', '--first-parent', '--format=%H %P', `${commit}..${to}`, '--', '.', ':(exclude)docs']) ?? '')
+        .split('\n').some((row) => row.split(' ').length === 2 || merges.some((merge) => row.startsWith(merge.sha)))
+      const owes = after.some((l) => l.owed > 0 && !runs?.some((r) => r.what === 'pass' && r.clean && holds({ sha: l.commit }, r.commit)))
+      return { name, at: last.at, parts: [...new Set([...set, ...after.map((l) => l.part)])], lines: after, changedAfter, owes }
     })
   })
   return out.length === 0 ? 'no story merged in the window' : out
@@ -352,7 +353,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
   const batches = attempt(() => readBatches({}, records).filter((l) => epics.includes(l.epic) && inside(l.time)))
   if (fullRunRecords === null) notes.push('the check records could not be read')
   if (batches === null) notes.push('the batch check records could not be read')
-  const fixes = batchMerges(top, epics, { merges, lines: batches, inside, records })
+  const fixes = batchMerges(top, epics, { merges, lines: batches, inside, records, runs: fullRunRecords })
 
   const events = lines(['leases/events.jsonl.1', 'leases/events.jsonl'], (e) => ['wait', 'grant'].includes(e.type) && e.repo === repo && inside(e.time))
 
