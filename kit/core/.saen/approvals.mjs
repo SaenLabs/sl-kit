@@ -91,7 +91,6 @@ export const SYSTEM = Object.freeze({
   env: (name) => process.env[name], // CLAUDE_CODE_SESSION_ID, read by hand (approvals-mockups.mjs byHand)
   uid: log.SYSTEM.uid,
   maxRead: log.MAX_READ,
-  note: null, // a line about the session-log read (approvals-transcript.mjs THE START); `check` prints it to stderr
   exempt: ex.SYSTEM, // the state folder of the list first seen on this computer
 })
 
@@ -482,9 +481,7 @@ export async function main(args, given = SYSTEM) {
   const lookup = transcriptPath === null ? byHand(system) : {}
   const note = system.note ?? ((line) => system.err(`${line}\n`)) // kit 1.8.8: what a first read of a big log cost
   const result = gate({ repo: system.cwd(), epic: Number(epic[1]), folder, transcriptPath }, { ...system, ...lookup, note })
-  for (const read of lookup.logsRead ?? []) {
-    system.out(`approvals: read the log of session ${show(read.session)}: ${show(read.path)}\n`)
-  }
+  for (const read of lookup.logsRead ?? []) system.out(`approvals: read the log of session ${show(read.session)}: ${show(read.path)}\n`)
   for (const line of verdictLines(result, NAME, true)) system.out(`${line}\n`)
   return result.allowed ? 0 : result.settingsError ? 3 : 1
 }
