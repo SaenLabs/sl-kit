@@ -137,12 +137,14 @@ async function results(repo, inputs, options = {}, env) {
 const want = (inputs, status, text) => Object.keys(inputs).map((label) => [label, status, text])
 // Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
 const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+// Story 112.38: an owner-only refusal also asks for one push to the owner (alerts.ownerPush, on by default).
+const PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
 // Final review L1: the owner-away words replace the override line the gate's last refusal line ends with.
 const OVERRIDE_LINE = ' Override: SAEN_GUARD_OVERRIDE=<reason>, logged.'
 const gateText = (repo, transcriptPath, story = '12.1') => {
   const lines = A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'agent-start-guard')
   if (!lines.at(-1).endsWith(OVERRIDE_LINE)) throw new Error(`the gate's last line no longer ends with the override line: ${lines.at(-1)}`)
-  return `${[...lines.slice(0, -1), lines.at(-1).slice(0, -OVERRIDE_LINE.length)].join('\n')}\n${AWAY}\n`
+  return `${[...lines.slice(0, -1), lines.at(-1).slice(0, -OVERRIDE_LINE.length)].join('\n')}\n${PUSH}\n${AWAY}\n`
 }
 
 /** The starts the contract names, each for story 12.1. */
@@ -168,7 +170,7 @@ describe('DW-5: the starts the contract names are refused for an epic not approv
     const log = approvedLog(repo)
     const text = gateText(repo, log)
     expect(text.split('\n').at(-2)).toBe(AWAY) // DW-4
-    expect(text.split('\n').at(-3)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
+    expect(text.split('\n').at(-4)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
     expect(await results(repo, starts(repo), { transcript: log })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, starts(repo), { transcript: log, tool: 'Task' })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, OTHERS, { transcript: log })).toEqual(want(OTHERS, 0, ''))

@@ -8,7 +8,6 @@
 // variable or inside the file that one names.
 //
 //   node .saen/batch-check.mjs --epic <folder> [--base <commit>] [--parts <part>,<part>]
-//
 //   --epic <folder>   the epic of the batch, docs/epics/<folder>
 //   --base <commit>   where the batch starts: an ancestor of HEAD. Without it, the newest commit before HEAD whose
 //                     batch check of this epic is green, else the merge base with the default branch
@@ -38,15 +37,14 @@
 // GREEN. A part passes when its command exits 0 and printed something (a test run that prints nothing is not known to
 // have run a test), on a clean tree whose HEAD did not move. A tree that is not clean at the start: nothing runs and
 // each part gets a red line with clean false. SIGINT, SIGTERM and SIGHUP stop every part (SIGKILL after 10 s) and
-// write red lines only. The last lines name each red part and its log, a file in a private folder in the temp folder,
-// which is kept when a part is red.
+// write red lines only. The last lines name each red part and its log, in a private temp folder that a red run keeps.
+// The end (totals, skipped and unread; a green run's logs are kept; owed screens are named): batch-report.mjs.
 //
 // WHAT THIS DOES NOT COVER. It trusts the repo's commands: a commands.checksForChange that misses a check lets it go
 // unrun until the full run. Parts share one work tree: a command that leaves files in it makes the others not clean.
-//
 // Importing this file runs nothing. It exports SYSTEM, main and parseAnswer, for its tests.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync,
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, writeFileSync,
   writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { constants as osConstants, tmpdir } from 'node:os'
@@ -54,6 +52,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { machineCpus } from './broker-caps.mjs'
+import { lessOf, readLog, report } from './batch-report.mjs'
 import { grantOf, reserveOf } from './broker.mjs'
 import { appendPart, batchState, commandHash, commandsAt, PARTS, partsOf, readBatches,
   SYSTEM as RECORDS_SYSTEM } from './batch-records.mjs'
@@ -337,7 +336,7 @@ async function runPart(ctx, part) {
   const verdict = ran.none ? { state: 'not-checked' } : skips.finish(ran.exit) // skipList only after exit 0
   const refused = verdict.state === 'refused'
   if (refused) ran = { ...ran, note: `skipped tests: ${verdict.why}` }
-  const now = attempt(() => headState(ctx.top, system))
+  const now = attempt(() => headState(ctx.top, system, ctx.start))
   const clean = now !== null && now.clean && now.commit === ctx.head
   const checks = part === 'screens' && choice.scope !== 'full' ? choice.names.length : null
   // the line is never greener than what is said here: a reason for red that no other key holds is an exit that is not 0
@@ -349,10 +348,10 @@ async function runPart(ctx, part) {
   else if (ran.exit === 0) lines.forEach((line) => say(`${part}: ${line}`))
   const red = ran.signal !== null ? `stopped by ${ran.signal}` : ran.exit !== 0 ? `exit ${ran.exit}` : null
   const tookMs = system.wall() - since
-  const hint = ran.signal === null && ran.note === null ? nodeHint(ran.exit, tookMs) : null
+  const hint = ran.signal === null && ran.note === null ? nodeHint(ran.exit, tookMs, readLog(ctx.logs[part].path) ?? '') : null
   const reasons = [red, ran.note, clean ? null : 'the tree is not clean or HEAD moved', problem, hint].filter(Boolean)
-  say(`${part}: ${reasons.length === 0 ? 'passed' : `red (${reasons.join('; ')})`} after ${minutes(tookMs)}`)
-  return { part, ok: reasons.length === 0, why: reasons.join('; '), skips: refused ? lines : [], tookMs, ranS: ran.ranS }
+  say(`${part}: ${reasons.length === 0 ? lessOf(choice) ?? 'passed' :`red (${reasons.join('; ')})`} after ${minutes(tookMs)}`)
+  return { part, ok: reasons.length === 0, why: reasons.join('; '), skips: refused ? lines : [], tookMs, ranS: ran.ranS, none: ran.none, skipState: verdict.state, less: lessOf(choice) }
 }
 
 /** Writes a part's line: { hash (of the stored line, or null), problem (why it was not written, or null) }. */
@@ -401,7 +400,7 @@ async function check(asked, given) {
   const base = baseOf(asked, { top, head: at.commit, parts: all }, system)
   const say = (text) => system.out(`${NAME}: ${safeText(text)}\n`)
   const ctx = { top, system, say, env, settings, commands, epic: found.epic, head: at.commit, base: base.commit,
-    running: new Set(), stopped: null, notChecked: null, logs: {} }
+    start: at, running: new Set(), stopped: null, notChecked: null, logs: {} }
   const stuck = at.clean ? workState(top) : (workState(top) ?? 'the work tree is not clean')
   if (stuck !== null) {
     const facts = { clean: false, exit: 1, signal: null, ranS: 0 }
@@ -444,6 +443,7 @@ async function runAll(ctx, parts) {
     for (const { fd } of Object.values(ctx.logs)) closeSync(fd)
   }
   const took = system.wall() - since
+  report(ctx, results)
   const { targetMinutes } = settings.batchCheck
   const slowest = results.reduce((a, b) => (b.tookMs > a.tookMs ? b : a))
   const waited = minutes(Math.max(0, slowest.tookMs - slowest.ranS * 1000))
@@ -452,8 +452,8 @@ async function runAll(ctx, parts) {
   if (ctx.notChecked !== null) say(ctx.notChecked)
   const red = results.filter((one) => !one.ok)
   if (red.length === 0) {
-    attempt(() => rmSync(ctx.folder, { recursive: true, force: true }))
-    say(`green: ${parts.join(', ')} on ${short(ctx.head)}`)
+    const less = results.map((one) => (one.less ? `; screens: ${one.less}` : '')).join('')
+    say(`green: ${parts.join(', ')} on ${short(ctx.head)}${less}`)
     return 0
   }
   for (const one of red) for (const line of one.skips) system.err(`${NAME}: ${one.part}: ${safeText(line)}\n`)
