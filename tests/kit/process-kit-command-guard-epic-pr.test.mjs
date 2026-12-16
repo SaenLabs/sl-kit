@@ -19,7 +19,7 @@ const EPIC = '106-kit'
 const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
 // Story 112.38: an owner-only refusal also asks for one push to the owner (alerts.ownerPush, on by default).
 const PUSH = 'Send the owner one push notification now if this session has a tool for it, naming what waits, once for each wait, with no private text.'
-const WAITS = `command-guard: the epic PR waits for the release report and the owner's answers\n${AWAY}\n`
+const WAITS = `command-guard: the epic PR waits for the release report and the owner's answers\n${PUSH}\n${AWAY}\n`
 const NO_REPORT = `release-report: no report for ${EPIC}: run release-report.mjs first\n`
 const RUNS = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/agent-runs.mjs" || exit 0; exec node "$d/.saen/agent-runs.mjs"'
 const HOOKS = { hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: RUNS }] }], SessionEnd: [{ hooks: [{ type: 'command', command: RUNS }] }] } }
@@ -93,7 +93,7 @@ const OTHER = ['gh pr list', 'gh pr view 3', 'echo gh pr create', 'gh issue crea
 describe('DW-8: the epic PR waits for the release report', () => {
   it('on feature/epic-* while the check fails: exit 2 with its lines and the guard line; other commands pass', async () => {
     const repo = epicRepo(false)
-    expect(await results(repo, CREATE)).toEqual(want(CREATE, 2, `${PUSH}\n${NO_REPORT}${WAITS}`))
+    expect(await results(repo, CREATE)).toEqual(want(CREATE, 2, `${NO_REPORT}${WAITS}`))
     expect(await results(repo, OTHER)).toEqual(want(OTHER, 0, ''))
   }, 120_000)
   it('once the check passes, gh pr create passes', async () => {
@@ -111,7 +111,7 @@ describe('DW-8: the epic PR waits for the release report', () => {
     expect(logged.map((l) => [l.pattern, l.reason])).toEqual([['gh pr create', 'the owner opens it'], ['gh pr create', 'from the hook env']])
     expect(statSync(log).mode & 0o777).toBe(0o600)
     const bad = ['SAEN_GUARD_OVERRIDE="$WHY" gh pr create', 'SAEN_GUARD_OVERRIDE=ab gh pr create']
-    expect(await results(repo, bad)).toEqual(want(bad, 2, `${PUSH}\n${NO_REPORT}${WAITS}`))
+    expect(await results(repo, bad)).toEqual(want(bad, 2, `${NO_REPORT}${WAITS}`))
   }, 120_000)
   it('the guard alone (no release-report.mjs beside it) decides as before', async () => {
     const repo = epicRepo(false)
@@ -128,13 +128,13 @@ describe('PR review B M8: the gate checks the head branch the command names, wit
     gitIn(repo.root, 'worktree', 'add', '-q', wt, `feature/epic-${EPIC}`) // the epic branch's worktree
     scratch.push(wt)
     const cases = [`gh pr create --head feature/epic-${EPIC} --fill`, `gh pr create -H feature/epic-${EPIC}`, `gh pr create --head=owner:feature/epic-${EPIC}`, `cd ${wt} && gh pr create --fill`]
-    expect(await results(repo, cases)).toEqual(want(cases, 2, `${PUSH}\n${NO_REPORT}${WAITS}`))
+    expect(await results(repo, cases)).toEqual(want(cases, 2, `${NO_REPORT}${WAITS}`))
     expect(await results(repo, ['gh pr create --fill', 'gh pr create --head story/1'])).toEqual(want(['gh pr create --fill', 'gh pr create --head story/1'], 0, ''))
   }, 120_000)
   it('integrationBranch epic/{NN}-{slug}: that prefix is the epic branch', async () => {
     const repo = epicRepo(false, `epic/${EPIC}`)
     writeFileSync(join(repo.root, '.saen', 'process.json'), JSON.stringify({ integrationBranch: 'epic/{NN}-{slug}' }))
     gitIn(repo.root, 'commit', '-qam', 'settings')
-    expect(await results(repo, ['gh pr create --fill'])).toEqual(want(['gh pr create --fill'], 2, `${PUSH}\n${NO_REPORT}${WAITS}`))
+    expect(await results(repo, ['gh pr create --fill'])).toEqual(want(['gh pr create --fill'], 2, `${NO_REPORT}${WAITS}`))
   }, 120_000)
 })

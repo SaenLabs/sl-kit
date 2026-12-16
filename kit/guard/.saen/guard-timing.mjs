@@ -15,9 +15,9 @@
 // Kit 1.9.0 (override-first.mjs beside this file): a refusal for a request that holds a hard rule says that no override
 // passes it; a check given up still reads the approvals from files (R93); the approvals refusals of an epic are owner-only (the owner's quote, then the owner-away words), so no
 // override is taken before the check runs.
-// keepRefusal(helper, input, { guard, key, ms, line }) writes the refusal line of such a hook call; it never throws.
-// Before that, for any call, an owner-only line without require-lease.mjs's push ask (command-guard.mjs's own owner-away
-// refusals) gets the ask on stderr, unless alerts.ownerPush is false.
+// keepRefusal(helper, input, { guard, key, ms, line }) records the refusal line of such a hook call; it never throws.
+// It gives the line to print, for any call: an owner-only line without require-lease.mjs's push ask (command-guard.mjs's
+// own owner-away refusals) gets the ask before the owner-away words, unless alerts.ownerPush is false.
 import process from 'node:process'
 
 /** Only a hook call that names its session is recorded (a hand-run or test payload is not). */
@@ -74,18 +74,21 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
 /** The refusal line of an approvals refusal with the owner-away words (override-first.mjs: only the owner can pass it). */
 const owner = async (helper, text, cwd) => (await helper.kitModule('./require-lease.mjs'))?.ownerAway(text, cwd) ?? text
 
-/** The push ask for an owner-only line, then the refusal line of a hook call that names its session
- * (guard-records.mjs refusal); a failure is left out. */
+/** The line to print (an owner-only one with the push ask before its owner-away words), after recording the refusal of
+ * a hook call that names its session (guard-records.mjs refusal); a failure is left out. */
 export async function keepRefusal(helper, input, { guard, key, ms, line }) {
+  let said = line
   try {
     const lease = await helper.kitModule('./require-lease.mjs')
     const ownerOnly = lease?.ownerAwayIn(line) ?? false // C1: ownerOnly
     const ask = ownerOnly ? lease.ownerPush?.(input?.cwd) : null
-    if (ask && !line.includes(ask)) process.stderr.write(`${ask}\n`)
-    if (!recorded(input)) return
-    const R = await recordsOf(helper)
-    R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly })
+    if (ask && !line.includes(ask)) said = line.replace(lease.OWNER_AWAY, `${ask}\n${lease.OWNER_AWAY}`)
+    if (recorded(input)) {
+      const R = await recordsOf(helper)
+      R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly })
+    }
   } catch {
     // a record never changes a decision
   }
+  return said
 }
