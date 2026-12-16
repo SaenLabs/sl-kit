@@ -22,7 +22,7 @@
 // each when set in the settings at the merge base, need an own-tests or light-check record (of any story) of exactly
 // that command (`bash -c`, `sh -c` or its words), exit 0, clean, that `covers` the tip and does not count zero tests.
 // Not checked, with one line on stderr: neither set, or work cut from a kit without this rule (the merge base's copy of
-// this file). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
+// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
 // the environment, passes.
 //
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
@@ -102,6 +102,17 @@ function integrationOf(settingsText, epic) {
   return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
 }
 
+/** True when the work at `from` was cut from a kit without the unit rule: its copy of this script lacks it, or it has
+ * no copy (kit 1.8.x had none) and its kit lock names a version before 1.9.0. No copy and no such lock: asked. */
+function cutBeforeRule(top, from, system) {
+  const own = system.git(top, ['cat-file', 'blob', `${from}:.saen/builder-return.mjs`])
+  if (own.status === 0) return !own.stdout.includes('unitsBeforeReady')
+  let version = null
+  try { version = JSON.parse(system.git(top, ['cat-file', 'blob', `${from}:.saen/process-kit.lock.json`]).stdout).kitVersion } catch { /* no lock */ }
+  const [, major, minor] = /^(\d+)\.(\d+)\.\d+/.exec(String(version)) ?? []
+  return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 9)
+}
+
 /** UNIT SUITES (the top of this file): tip `tip` against the branch or commit `base`. Returns { lines (findings), said
  * (why nothing was checked), runs (commands that make the missing records), error (the default branch's settings in
  * error: the caller exits 3) }. `records`: every record, when the caller has read them. */
@@ -113,8 +124,7 @@ export function unitsCheck({ top, tip, base, story = null, epic = null }, system
   if (settings.checks.ready !== true || settings.checks.unitsBeforeReady === false) return out()
   const from = system.git(top, ['merge-base', base, tip]).stdout.trim()
   if (!COMMIT.test(from)) return skip(`${esc(base)} and ${tip.slice(0, 12)} have no merge base`)
-  const old = system.git(top, ['cat-file', 'blob', `${from}:.saen/builder-return.mjs`]) // the kit the work was cut from
-  if (old.status === 0 && !old.stdout.includes('unitsBeforeReady')) return skip('the story was cut before the kit had this rule')
+  if (cutBeforeRule(top, from, system)) return skip('the story was cut before the kit had this rule')
   const read = readCommitSettings(from, top)
   if (!read.ok) return skip(`the settings at ${from.slice(0, 12)} are in error`)
   const { commands } = read.settings
