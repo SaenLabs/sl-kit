@@ -259,7 +259,8 @@ What is new:
 - Check records: `node .saen/broker.mjs run --record <kind> ... -- <command>` writes one line to the repo's record store
   (`<state folder>/check-records/<repo id>.jsonl`, 16 MiB, one file kept) after the command ends: `own-tests` and
   `live-call` with `--story`, `light-check`, `fail-before` and `cut-rerun` with `--epic` (1.9.0 adds `rule-units` and `merge-readers`, also with
-  `--epic`). A line holds the commit,
+  `--epic`). A line holds the
+  commit,
   whether the work tree was clean, the exit code and each named file with its hash, never the arguments. `node
   .saen/check-records.mjs list [--kind K] [--story S] [--epic E]` prints them (`docs/reference.md`, "Check records and
   the gates"). The store is a chain: each line carries `prev`, the sha256 of the line before it, and appends take a
