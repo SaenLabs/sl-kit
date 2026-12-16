@@ -10,16 +10,17 @@
 // Importing it runs nothing.
 //
 // THE LINE: each story with a batch has a `**Screens**:` line: `none`, or a comma-separated list of routes. A route
-// starts with `/`, is 1 to 120 characters of letters, digits and `/ - _ . : [ ]`, and compares exactly after one
-// trailing `/` is dropped (`/settings/` is `/settings`). Anything else (`Settings page`, a control character) is
-// not a route.
+// starts with `/`, is 1 to 120 characters of letters, digits and `/ - _ . : [ ]`; one trailing `/` is dropped
+// (`/settings/` is `/settings`). Anything else (`Settings page`, a control character) is not a route. Two routes are
+// related when they are equal or one lies under the other by whole segments (`/study` and `/study/[skill]`, not
+// `/study` and `/studying`); a dynamic segment (`[x]`, `:x`) matches any one segment; `/` is related only to itself.
 //
 // THE CHECKS:
 //   screens        (`stories` exit) exit 1 naming each story with a batch whose line is missing (NO SCREENS), empty
 //                  (EMPTY SCREENS) or holds a value that is not a route or `none` (NOT A ROUTE).
 //   collision      is `collision-check.mjs <epic> --screens`, which calls screenLines() below: SCREEN for two stories
-//                  of one batch naming the same route; READS for a test file listed by one story that holds, as a
-//                  whole word, a route another story of the batch names; NOT READ for a listed test file that is
+//                  of one batch naming related routes; READS for a test file listed by one story that holds, as a
+//                  whole word, a route (or a page under it) that another story of the batch names, `/` excepted; NOT READ for a listed test file that is
 //                  not there yet, is a link, is outside the worktree, or is over 4 MiB. Stories of different
 //                  batches, or with a `(follows the tip)` link between them, are no clash. NOT READ is not a problem.
 //   screens-none   (`ready` enter) exit 1 when the story's line is `none` and the newest fitting change map
@@ -30,7 +31,7 @@
 // EXPORTS: routeOf(text), parseScreens(lines), holdsRoute(text, route), checksForScreens(top, routes, checkFiles),
 //   screenLines({ stories, storiesDir, related, worktree }) -> { lines, problems }, screensNone(options, system).
 //   checksForScreens(top, routes, checkFiles) -> the files of `checkFiles` (paths under `top`) whose text holds one
-//   of the routes as a whole word; a link, a path outside `top` or a file over 4 MiB is not read.
+//   of the routes, or a page under one (holdsRoute), as a whole word; a link, a path outside `top` or a file over 4 MiB is not read.
 //
 // Exit: 0 clean; 1 a problem; 2 a usage error; 3 not checked (screens-none with no change map). Every printed value has its control characters and direction marks
 // escaped.
@@ -88,11 +89,39 @@ export function parseScreens(lines) {
   return { state: bad.length > 0 || routes.length === 0 ? 'bad' : 'routes', routes, bad }
 }
 
-/** True when `text` holds `route` as a whole word: not inside a longer route, and not followed by more route. */
+const DYNAMIC = /^(\[.*\]|:.+)$/
+const segments = (route) => route.split('/').filter(Boolean)
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+// In a check's text: what a dynamic segment of a route may be, and how a check writes a variable segment.
+const ANY_SEGMENT = '(?:\\$\\{[^}\\n]*\\}|[A-Za-z0-9\\-_.:\\[\\]%~]+)'
+const VARIABLE = '\\$\\{[^}\\n]*\\}|\\[[^\\]/\\s]*\\]|:[A-Za-z0-9_]+'
+
+/** True when the routes are equal, or one lies under the other by whole segments. */
+function overlaps(a, b) {
+  if (a === b) return true
+  const [x, y] = [segments(a), segments(b)]
+  if (x.length === 0 || y.length === 0) return false
+  return x.slice(0, y.length).every((part, i) => part === y[i] || DYNAMIC.test(part) || DYNAMIC.test(y[i]))
+}
+
+/**
+ * True when `text` holds `route`, or a page under it, as a whole word: not inside a longer route. `/` holds only
+ * itself; a value that does not start with `/` (a file path) compares exactly. A route of dynamic segments only is
+ * read literally, so `/[slug]` does not stand for every path in a file.
+ */
 export function holdsRoute(text, route) {
-  const escaped = route.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-  const word = new RegExp(`(?<![${ROUTE_CHARS}])${escaped}(?![A-Za-z0-9\\-_\\[\\]])(?![/.:][${ROUTE_CHARS}])`)
-  return word.test(text)
+  const page = route.startsWith('/') && route !== '/'
+  let source = escapeRegExp(route)
+  if (page) {
+    const parts = segments(route)
+    const fixed = parts.some((part) => !DYNAMIC.test(part))
+    source = parts.map((part, i) => {
+      if (DYNAMIC.test(part)) return '\\/' + (fixed ? ANY_SEGMENT : escapeRegExp(part))
+      return '\\/' + (i === 0 ? escapeRegExp(part) : `(?:${escapeRegExp(part)}|${VARIABLE})`)
+    }).join('')
+  }
+  const more = page ? '.:' : '/.:'
+  return new RegExp(`(?<![${ROUTE_CHARS}])${source}(?![A-Za-z0-9\\-_\\[\\]])(?![${more}][${ROUTE_CHARS}])`).test(text)
 }
 
 /** True when `text` names the file `path` (with or without its extension) and nothing longer: `../src/a.ts` does. */
@@ -119,7 +148,7 @@ function readUnder(top, path) {
   }
 }
 
-/** The browser check files whose text holds one of the routes as a whole word (C12). */
+/** The browser check files whose text holds one of the routes, or a page under one, as a whole word (C12). */
 export function checksForScreens(top, routes, checkFiles) {
   const wanted = routes.filter((r) => typeof r === 'string' && r !== '')
   return checkFiles.filter((file) => {
@@ -176,9 +205,12 @@ export function screenLines({ stories, storiesDir, related = () => false, worktr
   for (const a of batched) {
     for (const b of batched) {
       if (a.batch !== b.batch || a.id >= b.id || related(a.id, b.id) || related(b.id, a.id)) continue
-      for (const route of a.routes.filter((r) => b.routes.includes(r))) {
-        lines.push(`SCREEN ${show(route)}: ${show(a.id)} and ${show(b.id)} in batch ${show(a.batch)}`)
-        problems++
+      for (const one of a.routes) {
+        for (const other of b.routes.filter((r) => overlaps(one, r))) {
+          const routes = one === other ? show(one) : `${show(one)} and ${show(other)}`
+          lines.push(`SCREEN ${routes}: ${show(a.id)} and ${show(b.id)} in batch ${show(a.batch)}`)
+          problems++
+        }
       }
     }
   }
@@ -191,7 +223,7 @@ export function screenLines({ stories, storiesDir, related = () => false, worktr
       }
       for (const b of batched) {
         if (b === a || b.batch !== a.batch || related(a.id, b.id) || related(b.id, a.id)) continue
-        for (const route of b.routes.filter((r) => !a.routes.includes(r) && holdsRoute(got.text, r))) {
+        for (const route of b.routes.filter((r) => r !== '/' && !a.routes.some((own) => overlaps(own, r)) && holdsRoute(got.text, r))) {
           lines.push(`READS ${show(a.id)} checks ${show(route)}, a screen of ${show(b.id)} in batch ${show(a.batch)}`)
           problems++
         }
