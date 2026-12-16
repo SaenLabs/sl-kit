@@ -34,6 +34,9 @@ export const GROUPS = {
   'run-ledger': ['tests/kit/process-kit-run-ledger.test.mjs'],
   'command-guard': ['tests/kit/process-kit-command-guard.test.mjs'],
   'fix-lane-and-turn': ['tests/kit/process-kit-fix-lane-check.test.mjs', 'tests/kit/process-kit-turn.test.mjs'],
+  // The speed budgets (real wall-clock times): its own CI job, and left out of `rest`, which the batch merge's unit run
+  // uses, so a loaded shared machine cannot turn a batch merge red by chance.
+  budget: ['tests/kit/process-kit-speed-budget.test.mjs'],
 };
 
 // The group that runs every test file the named groups do not list.
