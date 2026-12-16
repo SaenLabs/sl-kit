@@ -9,6 +9,8 @@
 //
 // decide(request) gives the verdict; runWorker(request) gives it from a worker thread, so withLimit(promise, ms) can
 // give up on a slow system (LIMIT_MS, 8 s) while git or a long session log is still being read; settleSlow (1.8.6).
+// 1.8.8, with guard-records.mjs beside it: the worker names its parts (the promise's `progress`) and stores an approved
+// command verdict; slowPassable says where a stored verdict may stand in.
 //
 // A request is { kind, cwd, transcriptPath, ... }:
 //   command  gits: [{ cwd, args: [{ value, literal }], override, xargs }] (the words after `git`; cwd null when a
@@ -100,10 +102,8 @@ export async function kitModule(name) {
     throw error
   }
 }
-
 /** logs-guard.mjs beside this file (the session-logs scan, 1.8.2), or null: command-guard.mjs loads it through here. */
 export const logsGuard = () => kitModule('./logs-guard.mjs')
-
 /** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
 export const available = async () => (await kitModule('./approvals.mjs')) !== null
 
@@ -133,13 +133,7 @@ export function settingsOf(ctx, dir) {
 }
 const isOn = (s) => !s.noRepo && (Boolean(s.error) || s.on)
 
-function jsonAt(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return null
-  }
-}
+const jsonAt = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
 const gateSet = (top) => Array.isArray(jsonAt(resolve(top, LOCK))?.approvalsExempt) || Boolean(jsonAt(resolve(top, '.saen/process.json'))?.approvals?.since)
 
 /** M6: true when this file runs from the .saen/ of the repo `dir` is in, and that repo's kit lock (the work tree's, or
@@ -224,13 +218,7 @@ export function docsOnly(ctx, top, dir, point, epic, stages) {
   })
 }
 
-function realOf(dir) {
-  try {
-    return realpathSync(dir)
-  } catch {
-    return null
-  }
-}
+const realOf = (dir) => { try { return realpathSync(dir) } catch { return null } }
 
 /** A staging step's repo and paths: { top: null } when its repo can't be known (it then counts for every commit). */
 function stageOf(ctx, g, point) {
@@ -256,8 +244,9 @@ function created(ctx, s, dir, point) {
   return [...point.names.map((name) => A.storyOf(name, s.top, s)), ...point.paths.map((path) => A.storyOf(resolve(dir, path), s.top, s))]
 }
 
-function refusalOf(ctx, s, target, prefix, override) {
+function refusalOf(ctx, s, target, prefix, override, point) {
   const result = ctx.A.gate({ repo: s.top, story: target.story, epic: target.story ? undefined : target.epic, transcriptPath: ctx.transcript })
+  if (result.allowed && point) records?.keepVerdict({ s, target, point, transcript: ctx.transcript, why: result.why }) // 1.8.8
   if (result.allowed) return null
   return { lines: ctx.A.refusalLines(result, prefix), pattern: `approvals ${result.epic ?? `epic ${target.epic ?? '?'}`}`, override }
 }
@@ -293,7 +282,7 @@ function decideCommand(ctx, home) {
       if (point.writes && writesOneOf(point.writes, () => defaultNames(ctx, s.top))) return LINES.defaultWrite
       return point.tracking ? LINES.defaultRef : null // review D M1: from `.` or a path
     },
-    judge: (s, target, override) => refusalOf(ctx, s, target, 'command-guard', override),
+    judge: (s, target, override, point) => refusalOf(ctx, s, target, 'command-guard', override, point),
   })
 }
 
@@ -340,7 +329,7 @@ export function gatePoints(ctx, rule) {
     }
     if (point.move && !s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move))
     for (const target of s.error ? [{}] : unique(targets)) {
-      const refusal = rule.judge(s, target, g.override)
+      const refusal = rule.judge(s, target, g.override, point)
       if (refusal) refusals.push(refusal)
     }
   }
@@ -445,27 +434,28 @@ async function decideGate(request, settings) {
   return request.kind === 'agent' ? decideAgent(ctx, home) : decideCommand(ctx, home)
 }
 
-let kept = null
+let [kept, records] = [null, null]
 /** The verdict from a worker thread, so a slow check can be given up (withLimit). With `keep` (the command guard, one
- * hook call) the next request goes to the same worker, which reads each repo's settings once for both. */
-export function runWorker(request, keep = false) {
-  return new Promise((done) => {
+ * hook call) the next request goes to the same worker, which reads each repo's settings once for both. The promise's
+ * `progress` ({ started, parts, part, at, seen }) follows the parts the worker names (1.8.8). */
+export function runWorker(request, keep = false, progress = { started: Date.now(), parts: {}, part: 'start', at: Date.now(), seen: false }) {
+  const promise = new Promise((done) => {
     const worker = (keep && kept) || new Worker(kitUrl('approvals-guard.mjs'), { workerData: { approvalsGuard: request, keep } })
     if (worker === kept) worker.postMessage(request)
     if (keep) kept = worker
     worker.unref()
-    worker.once('message', done)
-    worker.once('error', () => done({ failed: true }))
-    worker.once('exit', () => done({ failed: true }))
+    const hear = (m) => (typeof m?.guardPart !== 'string' ? (worker.off('message', hear), done(m)) : Object.assign(progress, {
+      parts: { ...progress.parts, [progress.part]: (progress.parts[progress.part] ?? 0) + m.at - progress.at }, part: m.guardPart, at: m.at, seen: true }))
+    worker.on('message', hear)
+    for (const event of ['error', 'exit']) worker.once(event, () => done({ failed: true }))
   })
+  return Object.assign(promise, { progress })
 }
 
 /** The promise's value, or { slow: true } after `ms`. */
 export function withLimit(promise, ms = LIMIT_MS) {
   let timer
-  const late = new Promise((done) => {
-    timer = setTimeout(() => done({ slow: true }), ms)
-  })
+  const late = new Promise((done) => (timer = setTimeout(() => done({ slow: true }), ms)))
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
@@ -482,17 +472,25 @@ export async function settle(verdict, envOverride) {
   return null
 }
 
+/** 1.8.7: what a command check given up may pass by override (slowRefusals), or null; 1.8.8: and by a stored verdict. */
+export function slowPassable(request, gate) {
+  const { kind, unreadable, gitEnv, dates, keys, big, refFiles, logs = [], gits = [] } = request
+  if (kind !== 'command' || unreadable || gitEnv || dates || keys || big || refFiles) return null
+  if (logs.some((c) => c.writes || c.paths.length > 0)) return null
+  const slow = slowRefusals(gits, gate) // 1.8.7: only what the not-approved path passes with an override
+  return slow === null || slow.dirs.some((dir) => !existsSync(dir)) ? null : slow
+}
+
 /** 1.8.6: whether a check given up (withLimit's { slow }) passes by a logged override (docs/reference.md; 1.8.7). */
 export async function settleSlow(request, gate, env = process.env.SAEN_GUARD_OVERRIDE) {
-  const { kind, unreadable, gitEnv, dates, keys, big, refFiles, logs = [], gits = [] } = request
-  if (kind !== 'command' || unreadable || gitEnv || dates || keys || big || refFiles) return false
-  if (logs.some((c) => c.writes || c.paths.length > 0)) return false
-  const slow = slowRefusals(gits, gate) // 1.8.7: only what the not-approved path passes with an override
-  if (slow === null || slow.dirs.some((dir) => !existsSync(dir))) return false
-  return (await settle({ refusals: slow.refusals }, env)) === null
+  const slow = slowPassable(request, gate)
+  return slow !== null && (await settle({ refusals: slow.refusals }, env)) === null
 }
 
 if (!isMainThread && workerData?.approvalsGuard) {
+  records = await kitModule('./guard-records.mjs')
+  await records?.ready() // a stored verdict needs the core files; the parts do not
+  records?.watchParts((m) => parentPort.postMessage(m))
   const settings = new Map()
   const answer = (request) => decide(request, settings).then((v) => parentPort.postMessage(v), () => parentPort.postMessage({ failed: true }))
   if (workerData.keep) parentPort.on('message', answer)

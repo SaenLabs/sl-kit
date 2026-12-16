@@ -30,6 +30,9 @@
 // All but `file` and `claim` take SAEN_GUARD_OVERRIDE=<reason>, logged with the pattern `pair <rule>`; `session` takes
 // it only from the hook's environment, not from the command. A text over 64 KiB is not
 // read: it is refused when it holds a word of a rule.
+// 1.8.8, with guard-records.mjs beside this file: the pair check writes a timing line (session-named hook calls only),
+// a refusal for time names the slowest part, and a pass after half the limit gives a line to print ({ note }). The pair
+// rules never use a stored verdict: a check given up is refused.
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -280,11 +283,25 @@ export async function checkCommand(command, input, P, lease) {
   if (!asks && touched === 0) return null
   const who = { transcriptPath: input.transcript_path ?? null, sessionId: input.session_id ?? null }
   const request = { ...found, ...who, kind: 'pair', cwd, files: [...file.roots], added: [...file.added] }
-  const verdict = await gate.withLimit(gate.runWorker(request, true))
-  if (verdict.slow || verdict.failed || verdict.key) return { key: verdict.slow ? 'slow' : (verdict.key ?? 'internal') }
+  const pending = gate.runWorker(request, true)
+  const verdict = await gate.withLimit(pending)
+  const R = await gate.kitModule('./guard-records.mjs')
+  const t = R?.took(pending.progress)
+  const timed = (label) => {
+    if (R && typeof input.session_id === 'string' && input.session_id !== '') {
+      R.timing({ repo: R.repoOf(cwd), guard: 'pair-guard', part: t.part, ms: t.ms, limit: gate.LIMIT_MS, verdict: label })
+    }
+    return label === 'pass' ? (R?.warnLine('pair-guard', t, gate.LIMIT_MS) ?? null) : null
+  }
+  if (verdict.slow || verdict.failed || verdict.key) {
+    timed(verdict.slow ? 'slow' : 'failed')
+    return { key: verdict.slow ? 'slow' : (verdict.key ?? 'internal'), ...(verdict.slow && R ? { text: R.slowLine(SLOW, t) } : {}) }
+  }
   const lines = verdict.line ? [verdict.line] : await gate.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
-  return lines ? { key: 'pair', text: lines.at(-1).replace(/^command-guard: /, '') } : null
+  const note = timed(lines ? 'refused' : 'pass')
+  return lines ? { key: 'pair', text: lines.at(-1).replace(/^command-guard: /, '') } : note ? { note } : null
 }
+const SLOW = 'the approvals check took over 8 s, so the call is refused.' // command-guard.mjs's line
 
 // ── the verdict, in approvals-guard.mjs's worker ─────────────────────────────
 
