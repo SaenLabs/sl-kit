@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // collision-check.mjs: the batch plan's mechanical check (docs/WORKFLOW.md § 1, rule 1 and rule 6).
 //
-//   node .saen/collision-check.mjs <epic-folder> [--id <regex>] [--worktree <dir>]
+//   node .saen/collision-check.mjs <epic-folder> [--id <regex>] [--worktree <dir>] [--screens]
 //
 // It reads every story file of the epic (<epic-folder>/stories/STORY-<id>-*.md) and reports, per
 // batch, any path two stories of that batch both list in `## Files`, and any story that depends on a
 // story of the same or a later batch (a same-batch `(follows the tip)` dependency is the one exception,
-// below). With --worktree, every `Modify` path must exist under <dir>.
+// below). With --worktree, every `Modify` path must exist under <dir>. With --screens (kit 1.9.0), it also prints
+// the SCREEN and READS lines of screen-collision.mjs (two stories of a batch on one route); without it nothing changes.
 //
 // What it reads:
 // - The batch: the story's `**Batch**:` (or `**Batches**:`) line, its first label (`4`, `2b`). `none`,
@@ -64,8 +65,9 @@
 // starts no process. Every printed value has its control characters and direction marks escaped.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { screenLines } from './screen-collision.mjs'
 
-const USAGE = 'usage: node .saen/collision-check.mjs <epic-folder> [--id <regex>] [--worktree <dir>]'
+const USAGE = 'usage: node .saen/collision-check.mjs <epic-folder> [--id <regex>] [--worktree <dir>] [--screens]'
 
 /** A value as printed: control characters, C1 controls and direction marks become \uXXXX. */
 function show(value) {
@@ -92,9 +94,11 @@ const args = process.argv.slice(2)
 let folder = null
 let idSource = '\\d+\\.\\d+[a-z]?'
 let worktree = null
+let screens = false
 for (let i = 0; i < args.length; i++) {
   const a = args[i]
-  if (a === '--id' || a === '--worktree') {
+  if (a === '--screens') screens = true
+  else if (a === '--id' || a === '--worktree') {
     if (i + 1 >= args.length) usage(`${a} needs a value`)
     if (a === '--id') idSource = args[++i]
     else worktree = args[++i]
@@ -471,6 +475,11 @@ if (worktree !== null) {
   problems += missing
 }
 
+if (screens) {
+  const seen = screenLines({ stories, storiesDir, related: (a, b) => follows.has(a) && reaches(a, b), worktree: worktree ?? process.cwd() })
+  lines.push(...seen.lines)
+  problems += seen.problems
+}
 lines.push(problems === 0 ? `result: clean (${stories.length} stories)` : `result: ${problems} problem(s) (${stories.length} stories)`)
 for (const l of lines) console.log(l)
 process.exit(problems === 0 ? 0 : 1)
