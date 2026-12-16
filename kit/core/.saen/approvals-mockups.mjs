@@ -27,11 +27,10 @@
 // one log over the folder, the same refs) instead of two git calls per mockup; a path the index does not hold (since
 // 1.8.7 also one added more than once or ever deleted) is asked of git on its own, as before.
 //
-// AFTER READY (kit 1.9.0). With the Ready record counted, a mockup that existed at the UI answer and was committed again
-// later (a rewrite, or a move to a new path) no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists
-// what changed. mockupState reads the override first (overrideFirst, require-lease.mjs) and walks nothing with one.
+// AFTER READY (kit 1.9.0). With the Ready record counted, a mockup moved to a new path after the UI answer, from a path
+// first committed before it, no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists what changed. mockupState reads the override first (overrideFirst, require-lease.mjs) and walks nothing with one.
 //
-// Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, mockupBlobs, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
+// Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, firstAdded, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
 import { spawnSync } from 'node:child_process'
 import { lstatSync } from 'node:fs'
@@ -197,7 +196,7 @@ function fileState(top, commit, root, full, folder) {
  * The ms of the oldest commit that added `full`, over every local branch, the default ref and `commit`; or null. From
  * `folder` (folderIndex) when the index holds the path, else from its own log.
  */
-function firstAdded(top, ref, commit, full, folder) {
+export function firstAdded(top, ref, commit, full, folder) {
   const known = folder?.added?.get(full)
   if (known !== undefined) return known
   const refs = ['--branches', ...(ref ? [ref.commit] : []), commit]

@@ -14,9 +14,10 @@
 // THE STORIES (afterReadyPlan). After the Ready record, a story file added or removed, or a Done When item (a line
 // `- [ ] ...` or `- [x] ...`, its tick ignored) gone, compared with the commit before the Ready answer, needs the plan
 // approved again (states.plan).
-// THE MOCKUPS (keptFor). After the Ready record, a mockup that 1.8.7 would refuse as added after the UI answer passes
-// when it is a changed one: its path was there at the UI answer (or its blob was, under another path) and the story
-// that links it had screens then. A new mockup, a removed one, a story that had no screens: as 1.8.7.
+// THE MOCKUPS (keptFor). A mockup rewritten in place never refused. After the Ready record, a mockup that 1.8.7 would
+// refuse as added after the UI answer passes when it is the same file moved to a new path (a changed one, one row in
+// changedSince) from a path first committed before the answer, in a story that had screens then. A new mockup, a
+// removed one, a story that had no screens, a history whose clocks cannot tell: as 1.8.7.
 // THE PR (prMockupCheck). The PR report lists the mockups changed since the UI answer (approvals-mockups.mjs
 // changedSince), each line "- `<path>` (story <id>): before ..., after ...", under `## Mockups changed after
 // approval`. prMockupCheck recomputes the list at the PR head against the blobs at the UI answer, never the previous
@@ -28,7 +29,7 @@
 // withMockups, prMockupCheck.
 import { briefHash, hasScreens } from './approvals-records.mjs'
 import { openRepo } from './opt-in.mjs'
-import { baselineOf, changedSince, commitOf, git, mockupBlobs, storiesAt, textsAt } from './approvals-mockups.mjs'
+import { baselineOf, changedSince, commitOf, firstAdded, git, storiesAt, textsAt } from './approvals-mockups.mjs'
 
 export const HEADING = '## Mockups changed after approval'
 export const NONE = 'No mockup changed after approval.'
@@ -124,7 +125,9 @@ export function afterReadyPlan({ found, top, scope, states }) {
 
 /**
  * For mockupState: a predicate `(path under the epic folder, story id) -> boolean`, true when the mockup is a changed
- * one that passes after Ready (THE MOCKUPS). `ctx`: { top, found, uiTime (ms), ready (the Ready record counted) }.
+ * one that passes after Ready (THE MOCKUPS): the same file moved to this path since the UI answer, from a path first
+ * committed before the answer's second, in a story that had screens then. `ctx`: { top, found, uiTime (ms), ready }.
+ * It trusts no commit's clock but the first commit of the old path, which is what 1.8.7 reads for a mockup's age.
  */
 export function keptFor({ top, found, uiTime, ready }) {
   let at
@@ -132,12 +135,12 @@ export function keptFor({ top, found, uiTime, ready }) {
     if (!ready) return false
     at ??= (() => {
       const base = baselineOf(found, top, uiTime)?.base ?? null
-      const rows = base === null ? null : changedSince(found, top, uiTime)
-      return { rows, was: base === null ? null : mockupBlobs(top, base, found.folder), stories: base === null ? null : storiesAt(top, base, found.folder) }
+      return { rows: base === null ? null : changedSince(found, top, uiTime), stories: base === null ? null : storiesAt(top, base, found.folder) }
     })()
-    if (at.rows === null || at.was === null || at.stories === null) return false
-    const there = at.was.has(path) || at.rows.some((row) => row.after === path && row.before !== null)
-    return there && hasScreens(at.stories.get(id) ?? '') === true
+    const move = at.rows?.find((row) => row.after === path && row.before !== null && row.before !== path)
+    if (!move || at.stories === null || hasScreens(at.stories.get(id) ?? '') !== true) return false
+    const old = firstAdded(top, null, commitOf(found.copy), `docs/epics/${found.folder}/${move.before}`, null)
+    return old !== null && old < Math.floor(uiTime / 1000) * 1000
   }
 }
 

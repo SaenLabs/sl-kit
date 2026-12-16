@@ -106,30 +106,38 @@ function lab({ hash, ready = true } = {}) {
 const LATE = (name) => `approvals: UI approved: 12.1's mockup _evidence/mockups/${name} was added after the approval; show it on the plan page and ask a new question that names what changed`
 const CHANGED = (hash) => `approvals: Plan approved: BRIEF.md changed since the plan approval (brief ${hash}); show the owner the plan page again`
 
-/** A history where a mockup is in the tree at the UI answer but was committed later by the clock (as a rebase does). */
-function rebased(l, path = 'rb.png') {
-  l.later({ [`${MOCK}/${path}`]: 'rebased', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['list.png', 'new.png', path]) }, 5)
-  l.later({ 'unrelated.txt': 'x' }, 1) // on top, with an earlier committer time: the commit before the UI answer
+/** list.png (first committed the day before the answers) moved to moved.png after the UI answer. */
+function moved(l) {
+  l.later({ [`${MOCK}/moved.png`]: 'a picture', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['moved.png', 'new.png']) }, 5, [`${MOCK}/list.png`])
 }
 
 describe('DW-1: after Ready a changed mockup no longer refuses', () => {
-  it('before Ready: refused as in 1.8.7', () => {
+  it('before Ready: a mockup moved to a new path is refused as in 1.8.7', () => {
     const l = lab({ ready: false })
-    rebased(l)
-    expect(l.verdict(FIRST).lines).toContain(LATE('rb.png'))
+    moved(l)
+    expect(l.verdict(FIRST).lines).toContain(LATE('moved.png'))
   })
-  it('after Ready: allowed', () => {
+  it('after Ready: the same move is allowed', () => {
     const l = lab()
-    rebased(l)
+    moved(l)
     expect(l.verdict()).toMatchObject(OK)
   })
-  it('a mockup moved to a new path after Ready (same bytes): allowed; one with new bytes at a new path: refused (DW-10)', () => {
+  it('a mockup rewritten in place passes before and after Ready, as in 1.8.7', () => {
     const l = lab()
-    l.later({ [`${MOCK}/moved.png`]: 'a picture', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['moved.png', 'new.png']) }, 5, [`${MOCK}/list.png`])
+    l.later({ [`${MOCK}/list.png`]: 'a rewritten picture' }, 5)
     expect(l.verdict()).toMatchObject(OK)
-    const m = lab()
-    m.later({ [`${MOCK}/fresh.png`]: 'fresh bytes', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['fresh.png', 'new.png']) }, 5, [`${MOCK}/list.png`])
-    expect(m.verdict().lines).toContain(LATE('fresh.png'))
+  })
+  it('a mockup first committed after the answer and moved again is a new one: refused', () => {
+    const l = lab()
+    l.later({ [`${MOCK}/fresh.png`]: 'fresh bytes', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['fresh.png', 'new.png']) }, 5, [`${MOCK}/list.png`])
+    l.later({ [`${MOCK}/fresh2.png`]: 'fresh bytes', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['fresh2.png', 'new.png']) }, 6, [`${MOCK}/fresh.png`])
+    expect(l.verdict().lines).toContain(LATE('fresh2.png'))
+  })
+  it('a history whose clocks cannot tell (a commit with an earlier time on top of a later one): as 1.8.7', () => {
+    const l = lab()
+    l.later({ [`${MOCK}/rb.png`]: 'rebased', [`${EPIC}/stories/STORY-12.1-a.md`]: story(['list.png', 'new.png', 'rb.png']) }, 5)
+    l.later({ 'unrelated.txt': 'x' }, 1)
+    expect(l.verdict().lines).toContain(LATE('rb.png'))
   })
 })
 

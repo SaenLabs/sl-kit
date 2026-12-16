@@ -92,6 +92,7 @@ describe('DW-2: changedSince', () => {
     const head = git(l.root, ['rev-parse', 'HEAD'])
     writeFileSync(join(l.root, MOCK, 'a.png'), 'edited, not committed')
     expect(l.rows()).toEqual([])
+    writeFileSync(join(l.root, MOCK, 'a.png'), 'A')
     commitAt(l.root, { [`${MOCK}/c.png`]: 'C2' }, at(6))
     expect(l.rows(head)).toEqual([])
     expect(plain(l.rows())).toHaveLength(1)

@@ -68,7 +68,6 @@ import { briefHash, commitReadmes, hasRecord, hasScreens, isBugLane, parseRecord
 import * as ex from './approvals-exempt.mjs'
 import { byHand, lineOf, mockupState, refusalLines, verdictLines } from './approvals-mockups.mjs'
 import * as after from './approvals-after-ready.mjs' // kit 1.9.0: the rules after Plan and after Ready
-
 export { briefHash, hasScreens, parseRecords, refusalLines, verdictLines }
 export const { EXEMPT_WHY, isExemptList } = ex
 
