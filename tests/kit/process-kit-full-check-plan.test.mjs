@@ -289,8 +289,9 @@ describe('DW-8: planned time', () => {
 })
 
 describe('DW-9: re-run first after a red run', () => {
+  const RERUN = { failureList: 'printf "a\\tred\\n"', checksForChange: 'true', runChecks: 'true' }
   const red = () => {
-    const lab = new Lab({ verifyPr: 'exit 1' })
+    const lab = new Lab({ verifyPr: 'exit 1', commands: RERUN })
     expect(lab.full().result.state).toBe('failed')
     lab.write('notes.md', 'fix\n')
     lab.commit('markdown only')
@@ -326,13 +327,20 @@ describe('DW-9: re-run first after a red run', () => {
     expect(run.err).toContain('the last full run is red')
   }, 90_000)
 
-  it('still refuses when the red run\'s folder is gone, and names --again', async () => {
+  it('with the red run\'s folder gone, refuses nothing the 1.8.5 rule allows', async () => {
     const lab = red()
     rmSync(join(lab.state, 'checks'), { recursive: true, force: true })
-    const run = await lab.call(['start'])
-    expect([run.status, run.started]).toEqual([3, 0])
-    expect(run.err).toContain('its folder is not on this computer: give --again "<reason>"')
-    expect((await lab.call(['start', ...AGAIN])).started).toBe(1)
+    expect((await lab.call(['start'])).started).toBe(1)
+  }, 90_000)
+
+  it('does not demand a re-run of an incomplete list, and says why', async () => {
+    const lab = new Lab({ verifyPr: 'exit 1', commands: { ...RERUN, unitAll: 'npm test' } }).units()
+    expect(lab.full().result.complete).toBe(false)
+    lab.write('notes.md', 'fix\n')
+    lab.commit('fix')
+    const run = await lab.units().call(['start'])
+    expect(run.started, run.err).toBe(1)
+    expect(run.out).toContain('re-run first: not required: its list of failed checks is not complete')
   }, 90_000)
 
   it('a repo with no full-run record does not refuse, nor do runs that are not red', async () => {

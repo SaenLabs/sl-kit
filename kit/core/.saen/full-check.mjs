@@ -1223,6 +1223,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (asked.again !== undefined && !(await AROUND.logAgain(top, asked.again, state))) refuse('the reason of --again cannot be written to the override log')
   if (plan.note) err(plan.note)
   if (first.warning !== null) err(first.warning)
+  if (first.note !== null) out(first.note)
   const runs = attemptOr(() => readCheckRecords({ kind: 'full-run' }, { ...system, cwd: () => top }), [])
   const skipped = settings.commands?.keyChecks ? '' : '; smoke skipped (commands.keyChecks is not set)'
   out(`${fullPlan({ plan, runs })}${skipped}`)

@@ -18,20 +18,24 @@
 // ends the check before commands.verifyPr starts. Its exit code and seconds go to smoke.txt in the run's folder. The
 // smoke's SAEN_COMPLETE_FILE is removed after it, green or red, so it never stands for the long chain's; after a green
 // one SAEN_RUN_DIR and SAEN_MAP_DIR are emptied too.
-// RE-RUN FIRST: after the epic's newest finished full run is red on an earlier commit, a new one is refused unless a
-// later re-run said FULL (exit 3) or --again is given; so too when the red run's folder is gone. A run that timed out
-// or went over its memory limit ended on a signal and does not count as red (its list is never complete, so
-// rerun.mjs cannot start from it); neither do refused, cancelled, incomplete, cut and changed runs.
+// RE-RUN FIRST: after the epic's newest finished full run is red on an earlier commit, a new one is refused unless
+// --again is given. It is allowed, with one line saying why, where a re-run cannot work: a later re-run said FULL (exit
+// 3), a dirty tree, a command rerun.mjs needs is not set, or, where the run saves its list, no or an incomplete list
+// or another commands.failureList. With the red run's folder gone this rule refuses nothing: full-check-results.mjs's
+// own rule still refuses where re-runs can carry the run. A run that timed out or went over its memory limit ended on
+// a signal and does not count as red; neither do refused, cancelled, incomplete, cut and changed runs.
 //
 // Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, smokeWhy, check, BadList.
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { reserveOf } from './broker-caps.mjs'
 import { list as poolStacks } from './broker-stacks.mjs'
 import { snapshot as brokerSnapshot } from './broker.mjs'
 import { findMap } from './change-map.mjs'
+import { redStart } from './chain-links.mjs'
 import { read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { epicOfRun } from './full-check-results.mjs'
 import { nodeCheck } from './owed.mjs'
@@ -190,26 +194,40 @@ function namesLine(names, { top, head, settings, system }) {
 const records = (top, { stateDir, wall }) => ({ ...RECORDS_SYSTEM, stateDir, wall, cwd: () => top, err: () => {} })
 
 // ── re-run first ─────────────────────────────────────────────────────────────
-/** Why the epic's red newest full run must be re-run first, or null. */
-function rerunFirst({ top, head, epic, runs, again }, system) {
-  if (again !== undefined || epic === undefined) return null
-  const git = (...args) => system.git(top, args)
-  const behind = (a, b) => git('merge-base', '--is-ancestor', a, b).ok
+/** Why rerun.mjs cannot start from the red full run `red`, or null. */
+function noRerun({ top, head, epic, plan }, red, system) {
   const own = records(top, system)
-  const full = attempt(() => readCheckRecords({ kind: 'full-run', epic }, own), [])
-  const red = full.filter((one) => (one.what === 'pass' || (one.what === 'fail' && one.signal === null)) &&
-    behind(one.commit, head)).at(-1)
-  if (red === undefined || red.what !== 'fail' || red.commit === head) return null
-  const later = attempt(() => rerunLines({ epic }, own), [])
-  if (later.some((one) => one.exit === 3 && one.commit !== red.commit && behind(red.commit, one.commit) &&
-    behind(one.commit, head))) return null
+  const behind = (a, b) => system.git(top, ['merge-base', '--is-ancestor', a, b]).ok
+  if (attempt(() => rerunLines({ epic }, own), []).some((one) => one.exit === 3 && one.commit !== red.commit &&
+    behind(red.commit, one.commit) && behind(one.commit, head))) return 'a re-run since it said FULL'
+  if (!red.clean) return 'it ran on a dirty tree'
+  const needed = ['failureList', 'checksForChange', 'runChecks']
+  const shown = system.git(top, ['cat-file', 'blob', `${head}:.saen/process.json`])
+  const commands = attempt(() => JSON.parse(shown.stdout.toString('utf8')).commands) ?? {}
+  const unset = needed.find((name) => !commands[name])
+  if (unset !== undefined) return `commands.${unset} is not set`
+  if (!plan.on) return null // no list is saved: rerun.mjs reads the run's folder
+  const failureList = createHash('sha256').update(commands.failureList).digest('hex')
+  const start = attempt(() => redStart(red, { top, epic, failureList }, own), { line: 'its saved list cannot be read' })
+  return start.line === undefined ? null : start.line.replace(/^.*? was red and |: run the full check$/g, '')
+}
+
+/** For the epic's red newest full run: { refused } (re-run it first), { note } (no re-run can work) or {}. */
+function rerunFirst(asked, system) {
+  const { top, head, epic, runs, again } = asked
+  if (again !== undefined || epic === undefined) return {}
+  const behind = (a, b) => system.git(top, ['merge-base', '--is-ancestor', a, b]).ok
+  const all = attempt(() => readCheckRecords({ epic }, records(top, system)), []).map((one, n) => ({ ...one, n }))
+  const red = all.filter((one) => one.kind === 'full-run' &&
+    (one.what === 'pass' || (one.what === 'fail' && one.signal === null)) && behind(one.commit, head)).at(-1)
+  if (red === undefined || red.what !== 'fail' || red.commit === head) return {}
+  const cannot = noRerun(asked, red, system)
+  if (cannot !== null) return { note: `re-run first: not required: ${cannot}` }
   const run = runs.findLast((one) => one.result !== 'missing' && one.result !== 'bad' && one.result.state === 'failed' &&
     one.record !== 'missing' && one.record !== 'bad' && one.record.commit === red.commit)
-  if (run === undefined) {
-    return `the last full run on ${short(red.commit)} is red and its folder is not on this computer: give --again "<reason>"`
-  }
+  if (run === undefined) return {}
   const folder = existsSync(join(run.path, 'out')) ? join(run.path, 'out') : run.path
-  return `the last full run is red: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first`
+  return { refused: `the last full run is red: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first` }
 }
 
 // ── the plan line ────────────────────────────────────────────────────────────
@@ -241,7 +259,7 @@ function planLine(asked) {
  * Throws BadList for a gate list that cannot be read.
  */
 export async function check(asked, system) {
-  const { top, head, settings, plan, runs, list, again } = asked
+  const { top, head, settings, plan, runs, list } = asked
   const gate = list === undefined ? null : readGateList(list)
   const epic = epicOfRun(asked.epic, top, head, system).epic
   const node = nodeCheck(top)
@@ -252,9 +270,10 @@ export async function check(asked, system) {
   const time = plannedTime({ top, epic, runs }, system)
   const shard = oneShard(plan, settings, time)
   if (shard !== null) lines.push(shard)
-  const first = rerunFirst({ top, head, epic, runs, again }, system)
-  if (first !== null) lines.push({ ok: false, text: `re-run first: refused: ${safeText(first)}`, why: first })
+  const { refused, note = null } = rerunFirst({ ...asked, epic }, system)
+  if (refused !== undefined) lines.push({ ok: false, text: `re-run first: refused: ${safeText(refused)}`, why: refused })
+  if (note !== null) lines.push({ ok: true, text: safeText(note) })
   const bad = lines.find((one) => !one.ok)
-  return { ok: bad === undefined, warning: lines.find((one) => one.warning)?.text ?? null, lines: lines.map((one) => one.text),
+  return { ok: bad === undefined, note: note === null ? null : safeText(note), warning: lines.find((one) => one.warning)?.text ?? null, lines: lines.map((one) => one.text),
     refused: bad === undefined ? null : (bad.why ?? bad.text), line: planLine({ ...asked, time }) }
 }
