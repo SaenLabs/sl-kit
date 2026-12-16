@@ -150,11 +150,6 @@
 // The keys of kit 1.8.5. All are optional; an older reader calls all but the commands unknown: set them only once
 // every worktree has 1.8.5. Until commands.unitAll is set, a repo keeps the 1.8.4 rules:
 //   commands.unitAll, commands.unitShared, commands.keyChecks
-// The keys of kit 1.9.0 (story 112.20), optional; the only two new ones (ruling R16):
-//   commands.ruleUnits          as commands.unitAll: the repo's own rule tests, run when a story adds a check, an env name,
-//                               a port or an import into scripts/ (rule-units.mjs); "not set"
-//   riskyPaths                  an object; none. Its keys are only money, permissions, auth, user data, untrusted input
-//                               and migration; each is 1 to 50 repo-relative path patterns (no .., none absolute)
 //                               text of 1 to 4000 characters, not blank, with no control character, {story}, {port}
 //                               or {stack}; "not set". The unit tests that need no shared stack, the few that need
 //                               it, and the key journeys (batch-check.mjs)
@@ -169,6 +164,12 @@
 //                               ("commands.failureList", "fullCheck.only"), each value the reason, 10 to 300
 //                               characters with no control character (settings-advice.mjs). A name that is no setting
 //                               of the kit is an error
+// The keys of kit 1.9.0 (story 112.20), optional; the only two new ones (ruling R16). A 1.8.x reader passes over
+// both; settingsSilenced may not name them, because a 1.8.x reader calls such a name an error:
+//   commands.ruleUnits          text as the 1.8.5 commands: the repo's own rule tests, run when a story adds a check, an env name,
+//                               a port or an import into scripts/ (rule-units.mjs); "not set"
+//   riskyPaths                  an object; none. Its keys are only money, permissions, auth, user data, untrusted input
+//                               and migration; each is 1 to 50 repo-relative path patterns (no .., none absolute)
 // The keys of kit 1.8.8. All are optional; an older reader calls them unknown: set them only once every worktree has
 // 1.8.8:
 //   checks.batchWorkers         a whole number from 1 to 64; 6. The shards a batch check's screens part gets
@@ -1350,8 +1351,8 @@ const OPEN_COMMANDS = [
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
   ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)),
-  ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS, ...OPEN_COMMANDS].map((key) => `commands.${key}`),
-  'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights', 'riskyPaths',
+  ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
+  'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
 
 /** Checks settingsSilenced: the full name of a setting -> the reason the repo does not need it. */

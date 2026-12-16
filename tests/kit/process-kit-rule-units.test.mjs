@@ -94,11 +94,21 @@ describe('story 112.20 DW-1: commands.ruleUnits', () => {
     expect(r.stderr).toContain('commands.ruleUnits: the key is there twice')
   })
 
-  it('a near miss is an error, and settingsSilenced may name it', () => {
-    const r = optIn(repo({ commands: { ruleUnit: 'x' } }), ['check'])
-    expect(r.status).toBe(0) // open group: only the floor's, hooks' and 1.8.5 names are near-miss checked
-    const silenced = repo({ settingsSilenced: { 'commands.ruleUnits': 'this repo has no rule tests to run' } })
-    expect(optIn(silenced, ['check']).status).toBe(0)
+  it('a near miss of the name is not an error: commands is an open group', () => {
+    expect(optIn(repo({ commands: { ruleUnit: 'x' } }), ['check']).status).toBe(0)
+  })
+
+  it.each(['commands.ruleUnits', 'riskyPaths'])('settingsSilenced may not name %s: a 1.8.x reader would refuse it', (name) => {
+    const r = optIn(repo({ settingsSilenced: { [name]: 'this repo has no use for it' } }), ['check'])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(`settingsSilenced.${name}: no setting of the kit has this name`)
+  })
+
+  it('the 1.8.7 reader passes over a settings file holding the 1.9.0 settings', () => {
+    const dir = repo({ commands: { ruleUnits: 'npm run test:rules' }, riskyPaths: { money: ['a/**'], 'user data': ['db/**'] } })
+    const old = run(join(REPO, 'tests', 'fixtures', 'rule-units', 'opt-in-1.8.7.mjs'), dir, ['check'])
+    expect(old.stderr).toBe('')
+    expect(old.status).toBe(0)
   })
 })
 
@@ -156,7 +166,7 @@ describe('story 112.20 DW-8: riskyPaths', () => {
 const mod = await import(pathToFileURL(RULE_UNITS).href)
 
 /** A repo on main with `base` files and the settings, and the branch story/1.1-x with `change` files on top. */
-function storyRepo({ settings = {}, base = { 'README.md': 'x\n' }, change = {}, branch = 'story/1.1-x' } = {}) {
+function storyRepo({ settings = {}, base = { 'README.md': 'x\n' }, change = { 'note.txt': 'x\n' }, branch = 'story/1.1-x' } = {}) {
   const dir = repo(settings)
   for (const [path, text] of Object.entries(base)) put(dir, path, text)
   git(dir, 'add', '-A')
@@ -197,6 +207,19 @@ describe('story 112.20 DW-2: rule-units finds what a story adds', () => {
   it('a new check file under e2e, checks or tests', () => {
     for (const path of ['e2e/a.spec.ts', 'src/checks/b.mjs', 'pkg/tests/c.test.js']) expect(found({ [path]: 'x\n' }), path).toBe(true)
   })
+  it('a new file under test or __tests__, or named *.test.* or *.spec.*', () => {
+    for (const path of ['test/a.ts', 'src/__tests__/b.ts', 'src/a.test.ts', 'src/a.spec.mjs']) expect(found({ [path]: 'x\n' }), path).toBe(true)
+  })
+  it('a compose ports entry', () => {
+    for (const text of ['    - "5433:5432"\n', '  - 127.0.0.1:8080:80\n', '    ports: ["3000:3000"]\n', '      published: 8080\n']) {
+      expect(found({ 'docker-compose.yml': text }), text).toBe(true)
+    }
+    expect(found({ 'compose.yml': '    - 192.0.2.10\n    - ./a:/b\n' })).toBe(false)
+  })
+  it('reads a path with non-ASCII characters and spaces, and a line that starts with ++', () => {
+    expect(found({ 'src/é b.js': 'const a = process.env.API_URL\n' })).toBe(true)
+    expect(found({ 'src/a.js': '++ x\nconst a = process.env.API_URL\n' })).toBe(true)
+  })
   it('a new file that commands.checksForChange names', () => {
     const settings = { commands: { ruleUnits: 'x', checksForChange: 'node scripts/changed.mjs lib/gate.mjs' } }
     expect(found({ 'lib/gate.mjs': 'x\n' }, settings)).toBe(true)
@@ -233,8 +256,19 @@ describe('story 112.20 DW-3 and DW-4: the run, and the repo that has not set it'
       const r = check(dir, 'units', { exit })
       expect(r.code).toBe(exit)
       expect(r.ran).toHaveLength(1)
-      expect(r.ran[0].args).toEqual(['/kit/broker.mjs', 'run', '--record', 'rule-units', '--story', '1.1', '--', '/bin/bash', '-c', 'npm run test:rules'])
+      expect(r.ran[0].args).toEqual(['/kit/broker.mjs', 'run', '--record', 'rule-units', '--story', '1.1', '--epic', 'e-1', '--', '/bin/bash', '-c', 'npm run test:rules'])
     }
+  })
+
+  it('the real broker takes the arguments and returns the command exit code', () => {
+    const dir = storyRepo({
+      settings: { commands: { ruleUnits: 'exit 3' } },
+      base: { 'docs/epics/e-1/stories/STORY-1.1-x.md': '# Story 1.1\n' },
+      change,
+    })
+    const r = spawnSync(process.execPath, [RULE_UNITS, 'units', '--epic', 'e-1', '--story', '1.1'],
+      { cwd: dir, encoding: 'utf8', env: { ...ENV, SAEN_BROKER: 'off' }, timeout: 20_000 })
+    expect(r.status, r.stderr).toBe(3)
   })
 
   it('prints that nothing was added and exits 0, running nothing', () => {
@@ -251,6 +285,26 @@ describe('story 112.20 DW-3 and DW-4: the run, and the repo that has not set it'
 })
 
 describe('story 112.20 DW-6: the diff is read from git, and a missing branch is exit 1', () => {
+  it('reads the commands from the integration commit, not from the story or the work tree', () => {
+    const dir = storyRepo({ settings: { commands: { ruleUnits: 'npm run test:rules' } }, change: { 'e2e/a.js': 'x\n', [SETTINGS]: '{}' } })
+    put(dir, SETTINGS, { commands: { ruleUnits: 'true' } })
+    const r = check(dir, 'units')
+    expect(r.ran).toHaveLength(1)
+    expect(r.ran[0].args.at(-1)).toBe('npm run test:rules')
+  })
+  it.each(['units', 'no-save'])('%s: a branch that adds nothing over its merge base exits 1', (name) => {
+    const r = check(storyRepo({ change: {} }), name)
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('adds nothing over its merge base: not checked')
+  })
+  it('git failing while the diff is read exits 1', () => {
+    const dir = storyRepo({ change: { 'e2e/a.js': 'x\n' } })
+    const err = []
+    const git = (top, args) => (args.includes('diff') ? { status: null, stdout: '', stderr: '' } : mod.SYSTEM.git(top, args))
+    const code = mod.main(['units', '--epic', 'e-1', '--story', '1.1'], { ...mod.SYSTEM, cwd: () => dir, git, err: (t) => err.push(t) })
+    expect(code).toBe(1)
+    expect(err.join('')).toContain('git could not answer')
+  })
   it('a story branch that cannot be found exits 1 with the reason', () => {
     const r = check(storyRepo({ branch: null, settings: { commands: { ruleUnits: 'x' } } }), 'units')
     expect(r.code).toBe(1)
@@ -312,6 +366,14 @@ describe('story 112.20 DW-5: no-save', () => {
 
   it('a peer dependency only is refused', () => {
     expect(noSave({ 'e2e/a.js': "import 'peer'\n" }).code).toBe(1)
+  })
+
+  it('passes optionalDependencies and the aliases of an extended tsconfig', () => {
+    passes({ 'tests/a.ts': "import 'opt'\nimport '$b/x'\n" }, {
+      'package.json': JSON.stringify({ optionalDependencies: { opt: '1' } }),
+      'tsconfig.json': '{ "extends": "./tsconfig.base" }',
+      'tsconfig.base.json': '{ "compilerOptions": { "paths": { "$b/*": ["src/*"] } } }',
+    })
   })
 
   it('passes dependencies, devDependencies, sub paths and the nearest package.json', () => {

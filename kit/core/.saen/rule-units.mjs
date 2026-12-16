@@ -15,21 +15,24 @@
 // exit 1 with the reason, never 0. At most the first 2000 changed paths are read; a longer diff names the rest as not
 // read and exits 1.
 //
+// SETTINGS are read from a commit, never from the work tree or the story's commit: the tip of the first of the
+// integration branch and the default branches that is there.
+// A story branch that adds nothing over its merge base (already merged, say) is exit 1: nothing was checked.
+//
 // UNITS. The story adds something the repo's rule tests read when its diff adds:
-//   - a check file: a new file under a folder named e2e, checks or tests, or a new file whose path the text of
-//     commands.checksForChange names;
+//   - a check file: a new file under a folder named e2e, checks, test, tests or __tests__, a new *.test.* or
+//     *.spec.* file, or a new file whose path the text of commands.checksForChange names;
 //   - an env name: a new `process.env.X` or `import.meta.env.X`, or a new `X=` line in a `.env.example`;
 //   - a port: a new number after `port` or `PORT` in a config file (a name with `config`, a .json .yml .yaml .toml
-//     or .ini file, a compose file or `.env.example`);
+//     or .ini file, a compose file or `.env.example`), and in a compose file a `ports:` entry;
 //   - an import into scripts/: a new import or require line in a file under scripts/, or one anywhere that names scripts/.
-// When it finds one it runs commands.ruleUnits through broker.mjs (`run --record rule-units --story <id>`) and exits
+// When it finds one it runs commands.ruleUnits through broker.mjs (`run --record rule-units --story <id> --epic <folder>`) and exits
 // with its code. With commands.ruleUnits not set it says so and exits 0. With nothing found it says so and exits 0.
 //
-// NO-SAVE. A check file the story adds or changes (a path under e2e, checks or tests, or named by
-// commands.checksForChange) may import or require only Node built-ins, relative paths, packages in the `dependencies`
-// or `devDependencies` of the nearest package.json above the file or of the root one (not peerDependencies: npm ci
+// NO-SAVE. A check file the story adds or changes (as above) may import or require only Node built-ins, relative paths, packages in the `dependencies`,
+// `devDependencies` or `optionalDependencies` of the nearest package.json above the file or of the root one (not peerDependencies: npm ci
 // does not install them), the names of the repo's workspace packages, and aliases (the keys of compilerOptions.paths
-// in tsconfig.json or jsconfig.json, and of `imports` in the nearest package.json). A script the story adds or changes
+// in tsconfig.json or jsconfig.json and in the file it `extends` (one level), and of `imports` in the nearest package.json). A script the story adds or changes
 // (a path under scripts/) may not run `npm i`, `npm install` or `pnpm add` with `--no-save`. Files are read at the
 // story's commit. Exit 1 names the file and line. A package named through a variable, as `import(name)`, is not found.
 import { spawnSync } from 'node:child_process'
@@ -38,7 +41,7 @@ import { builtinModules } from 'node:module'
 import { basename, posix } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { gitEnv, matchesPath, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, matchesPath, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'rule-units'
 const USAGE = 'usage: node .saen/rule-units.mjs units|no-save --epic <epic folder name> --story <id>'
@@ -48,7 +51,11 @@ const GIT_TIMEOUT_MS = 120_000
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-const CHECK_DIR = /(?:^|\/)(?:e2e|checks|tests)\//
+const CHECK_DIR = /(?:^|\/)(?:e2e|checks|tests?|__tests__)\//
+const CHECK_NAME = /\.(?:test|spec)\.[^./]+$/
+const COMPOSE_FILE = /(?:^|\/)(?:docker-)?compose[^/]*\.ya?ml$/i
+// a `ports:` list item ("5433:5432", 3000), the long form's published/target, or the list on one line
+const COMPOSE_PORT = /^\s*-\s*["']?(?:(?:(?:\d{1,3}(?:\.\d{1,3}){3}|\$\{[^}]*\}):)?(?:\d{2,5}(?:-\d{2,5})?|\$\{[^}]*\}):)?\d{2,5}(?:-\d{2,5})?(?:\/(?:tcp|udp))?["']?\s*(?:#.*)?$|^\s*(?:-\s*)?(?:published|target):\s*["']?\d{2,5}|\bports:\s*\[[^\]]*\d{2,5}/
 const CONFIG_FILE = /(?:^|\/)(?:[^/]*config[^/]*|[^/]*\.(?:json|ya?ml|toml|ini)|\.env\.example|docker-compose[^/]*|compose[^/]*\.ya?ml)$/i
 const ENV_USE = /process\.env\.([A-Za-z_][A-Za-z0-9_]*)|import\.meta\.env\.([A-Za-z_][A-Za-z0-9_]*)/
 const ENV_KEY = /^([A-Za-z_][A-Za-z0-9_]*)=/
@@ -103,8 +110,15 @@ const commitOf = (system, top, ref) => {
   return r.status === 0 && COMMIT.test(id) ? id : null
 }
 
+/** The refs a story starts from that are there, as commits, the epic's integration branch first. */
+function startingCommits(system, top, epic) {
+  const names = [`refs/heads/feature/epic-${epic}`, `refs/remotes/origin/feature/epic-${epic}`,
+    'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+  return names.map((name) => commitOf(system, top, name)).filter((id) => id !== null)
+}
+
 /** The story branch's commit and the commit its changes start from. Throws Stop. */
-function whereIs(system, top, settings, asked) {
+function whereIs(system, top, settings, asked, starts) {
   const pattern = settings.approvals.storyBranch.split('{story}').join(asked.story)
   const listed = gitText(system, top, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], 'listing the branches')
   const branches = listed.split('\n').filter((name) => name !== '' && matchesPath(pattern, name))
@@ -112,11 +126,7 @@ function whereIs(system, top, settings, asked) {
   if (branches.length > 1) throw stop(`more than one local branch fits ${safe(pattern)}: ${branches.map(safe).join(', ')}`)
   const head = commitOf(system, top, `refs/heads/${branches[0]}`)
   if (head === null) throw stop(`the branch ${safe(branches[0])} is not a commit`)
-  const names = [`refs/heads/feature/epic-${asked.epic}`, `refs/remotes/origin/feature/epic-${asked.epic}`,
-    'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
-  for (const name of names) {
-    const base = commitOf(system, top, name)
-    if (base === null) continue
+  for (const base of starts) {
     const merged = system.git(top, ['merge-base', base, head])
     const id = String(merged.stdout).trim()
     if (merged.status === 0 && COMMIT.test(id)) return { head, base: id, branch: branches[0] }
@@ -133,18 +143,25 @@ function readDiff(system, top, where) {
   if (files.length > MAX_PATHS) {
     throw stop(`the diff changes ${files.length} paths; only the first ${MAX_PATHS} are read, so ${files.length - MAX_PATHS} were not read`)
   }
-  const text = gitText(system, top, ['diff', '--no-color', '--no-renames', '--no-ext-diff', '-U0', '--src-prefix=a/', '--dst-prefix=b/', where.base, where.head, '--'], 'reading the diff')
+  if (files.length === 0) throw stop('the story branch adds nothing over its merge base: not checked')
+  const text = gitText(system, top, ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-renames', '--no-ext-diff', '-U0', '--src-prefix=a/', '--dst-prefix=b/', where.base, where.head, '--'], 'reading the diff')
   const added = new Map()
   let path = null
   let line = 0
+  let inHunk = false // a file's header rows are never inside a hunk, where `+++ ` is an added line
   for (const row of text.split('\n')) {
-    if (row.startsWith('+++ ')) {
-      path = row === '+++ /dev/null' ? null : row.slice(6)
-      if (path !== null && path.startsWith('"')) path = null // a path git quotes (control or non-ASCII characters) is read through the name list only
+    if (row.startsWith('diff --git ')) {
+      inHunk = false
+      path = null
     } else if (row.startsWith('@@')) {
+      inHunk = true
       const m = /\+(\d+)/.exec(row)
       line = m ? Number(m[1]) : 0
-    } else if (path !== null && row.startsWith('+') && !row.startsWith('+++')) {
+    } else if (!inHunk && row.startsWith('+++ ')) {
+      // git still quotes a path with a control character, a quote or a backslash
+      if (row.startsWith('+++ "')) throw stop(`the diff of ${safe(row.slice(4))} was not read: rename the file`)
+      path = row === '+++ /dev/null' ? null : row.slice(6).replace(/\t$/, '') // git ends a path with spaces by a tab
+    } else if (inHunk && path !== null && row.startsWith('+')) {
       if (!added.has(path)) added.set(path, [])
       added.get(path).push({ line, text: row.slice(1) })
       line++
@@ -153,30 +170,30 @@ function readDiff(system, top, where) {
   return { files, added }
 }
 
-/** commands.checksForChange, an open key that opt-in.mjs does not read (as batch-records.mjs reads it), or null. */
-function openCommand(system, top) {
-  try {
-    const value = JSON.parse(system.readFile(posix.join(top, '.saen', 'process.json'))).commands?.checksForChange
-    return typeof value === 'string' ? value : null
-  } catch {
-    return null // no settings file
-  }
+/** commands.checksForChange at the commit, an open key that opt-in.mjs does not read, or null. */
+function openCommand(system, top, commit) {
+  const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+  if (shown.status !== 0) return null // no settings file
+  const value = JSON.parse(shown.stdout).commands?.checksForChange
+  return typeof value === 'string' ? value : null
 }
 
 /** The facts of the run: settings, the diff; throws Stop. */
 function prepare(system, asked) {
   const { ok, error, top } = openRepo(system.cwd())
   if (ok !== true || typeof top !== 'string') throw stop(error || 'the repo cannot be read')
-  const read = readWorkTreeSettings(top)
+  const starts = startingCommits(system, top, asked.epic)
+  if (starts.length === 0) throw stop("neither the epic's integration branch nor the default branch is there")
+  const read = readCommitSettings(starts[0], top)
   if (!read.ok) throw stop(`the settings are in error: ${read.errors.map(safe).join('; ')}`)
-  const where = whereIs(system, top, read.settings, asked)
-  const settings = { ...read.settings, commands: { ...read.settings.commands, checksForChange: openCommand(system, top) } }
+  const where = whereIs(system, top, read.settings, asked, starts)
+  const settings = { ...read.settings, commands: { ...read.settings.commands, checksForChange: openCommand(system, top, starts[0]) } }
   return { top, settings, where, diff: readDiff(system, top, where) }
 }
 
-/** True when the path is a check file: under e2e, checks or tests, or named by the text of commands.checksForChange. */
+/** True when the path is a check file: by its folder or name, or named by the text of commands.checksForChange. */
 function isCheckFile(path, settings) {
-  if (CHECK_DIR.test(path)) return true
+  if (CHECK_DIR.test(path) || CHECK_NAME.test(path)) return true
   const named = settings.commands.checksForChange
   return typeof named === 'string' && named.split(/[\s'"=:;|&()<>]+/).includes(path)
 }
@@ -198,7 +215,8 @@ export function addedThings({ files, added }, settings) {
       }
     }
     for (const name of env) found.push(`an env name ${safe(name)} in ${safe(path)}`)
-    if (CONFIG_FILE.test(path) && lines.some(({ text }) => PORT.test(text))) found.push(`a port in ${safe(path)}`)
+    const port = ({ text }) => PORT.test(text) || (COMPOSE_FILE.test(path) && COMPOSE_PORT.test(text))
+    if (CONFIG_FILE.test(path) && lines.some(port)) found.push(`a port in ${safe(path)}`)
     const imports = lines.filter(({ text }) => {
       const m = IMPORT_LINE.exec(text)
       const spec = m ? m.slice(1).find((x) => x !== undefined) : undefined
@@ -223,7 +241,7 @@ function units(system, asked) {
     return 0
   }
   system.out(`${NAME}: ${found.join(', ')}; running commands.ruleUnits\n`)
-  return system.run([system.broker, 'run', '--record', 'rule-units', '--story', asked.story, '--', '/bin/bash', '-c', command], top)
+  return system.run([system.broker, 'run', '--record', 'rule-units', '--story', asked.story, '--epic', asked.epic, '--', '/bin/bash', '-c', command], top)
 }
 
 /** The command line as { name, epic, story }, or null. */
@@ -343,15 +361,28 @@ function aliased(keys, name) {
   })
 }
 
+/** The alias keys (compilerOptions.paths) of the config at `path` and of the files it extends, one level. */
+function pathAliases(files, path) {
+  const config = parseLoose(files.text(path))
+  const keys = Object.keys(config?.compilerOptions?.paths ?? {})
+  for (const base of [config?.extends ?? []].flat()) {
+    if (typeof base !== 'string' || !base.startsWith('.')) continue // a package's config is not in the commit
+    const at = posix.join(posix.dirname(path), base)
+    const found = [at, `${at}.json`].find((one) => files.has(one))
+    if (found !== undefined) keys.push(...Object.keys(parseLoose(files.text(found))?.compilerOptions?.paths ?? {}))
+  }
+  return keys
+}
+
 /** The module names of the check file at `path` that nothing saved provides: ["path:line: ..."]. */
 function unsaved(files, path, workspaces) {
   const own = nearest(files, path, 'package.json')
   const manifests = [own === null ? null : files.json(own), files.json('package.json')].filter(Boolean)
-  const saved = new Set(manifests.flatMap((m) => Object.keys({ ...m.dependencies, ...m.devDependencies })))
+  const saved = new Set(manifests.flatMap((m) => Object.keys({ ...m.dependencies, ...m.devDependencies, ...m.optionalDependencies })))
   const keys = Object.keys((own === null ? null : files.json(own).imports) ?? {})
   for (const config of ['tsconfig.json', 'jsconfig.json']) {
     for (const found of new Set([nearest(files, path, config), files.has(config) ? config : null])) {
-      if (found !== null) keys.push(...Object.keys(parseLoose(files.text(found))?.compilerOptions?.paths ?? {}))
+      if (found !== null) keys.push(...pathAliases(files, found))
     }
   }
   const bad = []
@@ -359,7 +390,7 @@ function unsaved(files, path, workspaces) {
     if (/^[./]/.test(name) || name.includes(':') || name === '' || aliased(keys, name)) continue
     const pkg = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')
     if (BUILTINS.has(pkg) || saved.has(pkg) || workspaces.has(pkg)) continue
-    bad.push(`${safe(path)}:${line}: the package ${safe(pkg)} is not in the dependencies or devDependencies of package.json`)
+    bad.push(`${safe(path)}:${line}: the package ${safe(pkg)} is not in the dependencies or devDependencies of package.json (an alias goes in compilerOptions.paths of tsconfig.json)`)
   }
   return bad
 }
