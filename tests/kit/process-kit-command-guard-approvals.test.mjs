@@ -139,7 +139,9 @@ const want = (commands, status, text) => commands.map((c) => [c, status, text])
 /** 107.1's own lines for this repo and log, as the guard must print them. */
 // Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
 const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
-const gateText = (repo, transcriptPath, story = '12.1') => `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n')}\n${AWAY}\n`
+// Review L1 (kit 1.9.0): above the owner-away words the refusal line has no "Override: ..." sentence.
+const gateText = (repo, transcriptPath, story = '12.1') =>
+  `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n').replace(/ Override: SAEN_GUARD_OVERRIDE=<reason>, logged\.$/, '')}\n${AWAY}\n`
 
 // The gate points (a) of the contract, from the repo's top folder.
 const CREATE = ['git worktree add ../wt/12.1 -b story/12.1-a', 'git worktree add -b story/12.1-a ../x main', 'git worktree add ../x story/12.1-a',
@@ -209,7 +211,7 @@ describe('DW-2: each gate point of an epic not approved is refused with 107.1 li
       'approvals: Ready to implement: missing',
       'command-guard: epic 12-demo is not approved for building. Show the owner the plan page with the one question ' +
         '"Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/12-demo/README.md ' +
-        '(docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged.',
+        '(docs/workflow/plan.md, "Approvals").',
       AWAY,
       '',
     ].join('\n'))

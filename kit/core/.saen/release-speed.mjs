@@ -465,10 +465,7 @@ export function withSpeed(report, { brief, stories, owners, speed }) {
 export function prMockups(repo, folder, branch) {
   const head = branch === undefined ? 'HEAD' : `refs/heads/${branch}`
   const names = (git(repo, ['ls-tree', '--name-only', head, 'docs/releases/']) ?? '').split('\n').filter((n) => n.endsWith('.md'))
-  for (const name of names.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
-    const report = git(repo, ['cat-file', 'blob', `${head}:${name}`])
-    const named = /^\*\*Epics in this release:\*\*(.*)$/m.exec(report ?? '')?.[1]
-    if (named?.includes(`\`${folder}\``)) return prMockupCheck({ repo, folder, head, report })
-  }
-  return prMockupCheck({ repo, folder, head, report: null })
+  const reports = names.sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map((name) => git(repo, ['cat-file', 'blob', `${head}:${name}`]))
+  const report = reports.find((one) => /^\*\*Epics in this release:\*\*(.*)$/m.exec(one ?? '')?.[1]?.includes(`\`${folder}\``)) ?? null
+  return prMockupCheck({ repo, folder, head, report })
 }

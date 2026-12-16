@@ -240,11 +240,11 @@ describe('M8: the PR mockup check with no report, or a report without the sectio
   it('no report names the epic: refused when a mockup changed, passed when none did', () => {
     const l = lab()
     expect(R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: null, approvalTime: UI_TIME })).toEqual({ ok: true, lines: [] })
-    expect(S.prMockups(l.root, FOLDER)).toEqual({ ok: true, lines: [] })
     l.later({ [`${MOCK}/list.png`]: 'a rewritten picture' }, 5)
     const got = R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: null, approvalTime: UI_TIME })
     expect(got.ok).toBe(false)
     expect(got.lines[0]).toBe('refused: no PR report names the epic, and 1 mockup(s) changed after approval')
+    expect(S.prMockups(l.root, FOLDER).ok).toBe(false) // check-gate pr's call: no report under docs/releases/ no longer passes
   })
   it('a report from an older template (no section) passes when no mockup changed', () => {
     const l = lab()
