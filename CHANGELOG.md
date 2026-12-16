@@ -38,18 +38,20 @@ Not yet released.
 ### Added before release
 
 - A story or fix is not ready without a green record of the whole unit suite (`unitsBeforeReady: false` turns it
-  off).
+  off). Work cut on kit 1.8.x is exempt.
 - `merge-story.mjs`: one command for a story's merge checks. It stops without that unit record, and the batch check
-  warns for a story merged by hand without it.
+  warns for a story merged by hand without it. An `--accept`ed red no longer blocks later merges until a newer red.
 - Merge readers keep one worktree per epic, and leave a `unitAll` that takes no file list to the batch check.
 - Batch check: keeps the logs of a green run, names skipped tests and unread stories, and says which browser checks
   it did not run.
-- Builder limit: code files in `e2e`, `checks`, `journeys` and `browser` folders count as check files.
+- Builder limit: code files in `e2e`, `checks`, `journeys` and `browser` folders count as check files. A runner script
+  under `e2e` or `browser` passes only beside one of the story's own checks.
 - Screens: a screen and the pages under it collide.
 - Check records: a commit of epic notes during a run no longer voids it.
 - Check records: a run of `commands.unitAll` or `unitShared` started below the top folder is refused.
 - Release report: fix time runs from the batch's last story merge to the first green of every part; else `not
-  measured`.
+  measured`, also for a batch with no green after its last merge, code changed after its first green, or owed checks no
+  full run covers.
 - Guard: the kill refusal names `stop-server.mjs`. With `alerts.ownerPush` on, an owner-only refusal asks for one
   push to the owner; the kit sends nothing.
 - Docs: four short rules for the lead and agents.
@@ -61,6 +63,8 @@ Not yet released.
 - The builder limit does not see into a script that finds files itself (`find | xargs`, other loop forms or
   runner-script names), or through alias and package imports.
 - The builder limit tells a helper from a check by its folder or name.
+- A bare word equal to the story's own check name lets a runner pass though it may run more checks. The limit stops
+  habit, not a deliberate trick; the watchman's `builder-heavy` item still shows a long run.
 
 ### Moved to later versions
 
