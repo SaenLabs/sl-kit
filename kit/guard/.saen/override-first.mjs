@@ -21,7 +21,7 @@
 //                        (never when the request writes a file the rules guard, holds a sessions.mjs command or an
 //                        unreadable text: `file` and `claim` take no override; never when a pair file or the mode cannot
 //                        be read)
-//   slowApprovals(helper, request)  a promise of the approvals refusals of a check given up, read from files alone (R93)
+//   slowApprovals(helper, request)  a promise of the approvals refusals of a check given up, read from files (R93; known gap: brief hash and mockups not checked)
 //   ownerOnlyPattern(pattern)  whether a refusal's pattern is owner-only
 //   hardened(helper, request, gate, result, env)  the refusal `result` with the hard line as its last line when an override
 //                        is set and the request holds a hard rule, else the result
@@ -117,12 +117,16 @@ async function slowRefusalsOf(helper, request) {
   const names = ['./guard-records.mjs', './approvals-git.mjs', './approvals-records.mjs', './approvals-exempt.mjs', './approvals-transcript.mjs']
   const [R, G, A, E, T] = await Promise.all(names.map((name) => helper.kitModule(name)))
   const kit = { A, E, T }
+  const ctx = { settings: new Map(), A: await helper.kitModule('./approvals.mjs'), O: await helper.kitModule('./opt-in.mjs'), request }
+  const points = (request.gits ?? []).map((g) => ({ g, point: G.classify(g.args, g.xargs) }))
+  const stages = request.anyOrder ? points.filter((e) => e.point?.stage !== undefined) : [] // as gatePoints
   const found = new Map()
   const moved = new Map() // top: the branches an earlier switch or checkout of the text names
-  for (const g of request.gits ?? []) {
-    const point = G.classify(g.args, g.xargs)
+  for (const { g, point } of points) {
+    if (point?.stage !== undefined && !request.anyOrder) stages.push({ g, point })
     if (!point?.create && !point?.branch && !point?.move) continue
-    const git = R.gitOf((point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd))
+    const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
+    const git = R.gitOf(dir)
     if (!git) continue
     const settings = jsonOr(join(git.top, '.saen', 'process.json'))
     const exempt = jsonOr(join(git.top, '.saen', 'process-kit.lock.json'))?.approvalsExempt
@@ -141,7 +145,10 @@ async function slowRefusalsOf(helper, request) {
       const folders = [...new Set(trees.flatMap((tree) => listOf(join(tree, 'docs', 'epics')).filter((n) => Number(/^(\d+)-/.exec(n)?.[1]) === epic)))]
       const approved = folders.length === 1 && (exempt?.includes(folders[0]) || trees.some((tree) => approvedIn(kit, tree, folders[0], epic, request.transcriptPath, git.common)))
       const folder = folders.length === 1 ? folders[0] : `epic ${epic}`
-      if (!approved && !found.has(folder)) found.set(folder, g.override)
+      // the full check's own docs-only test (approvals-guard.mjs; it asks git for the staged paths)
+      const docs = !approved && point.branch?.verb === 'commit' &&
+        helper.docsOnly(ctx, git.top, dir, point.branch, epic, stages.map((e) => helper.stageOf(ctx, e.g, e.point)).filter(Boolean))
+      if (!approved && !docs && !found.has(folder)) found.set(folder, g.override)
     }
   }
   return [...found].map(([folder, override]) => refusalFor(folder, override))
@@ -151,7 +158,8 @@ const refusalFor = (folder, override) => ({ pattern: `approvals ${folder}`, over
   lines: [`command-guard: epic ${folder} is not approved for building (no approval found in its records and the session log; the full check took over 8 s).`] })
 
 /** R93: a refusal for each epic a gated command of the request acts on whose approvals the files do not show; [] when
- * none. Files only, no git; doubt refuses. */
+ * none. Records and log are read from files; a commit of the epic's docs only is exempt, as in the full check (R96).
+ * Known gap: the Plan record's brief hash and the story mockups are not checked here. Doubt refuses. */
 export const slowApprovals = (helper, request) => slowRefusalsOf(helper, request).catch(() => [refusalFor('unknown', undefined)])
 
 /** True when the files and mode the pair rules need load, as approvals-guard.mjs decidePair asks of them (no git else). */

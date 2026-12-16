@@ -221,7 +221,7 @@ export function docsOnly(ctx, top, dir, point, epic, stages) {
 const realOf = (dir) => { try { return realpathSync(dir) } catch { return null } }
 
 /** A staging step's repo and paths: { top: null } when its repo can't be known (it then counts for every commit). */
-function stageOf(ctx, g, point) {
+export function stageOf(ctx, g, point) {
   const dir = g.cwd === null ? null : point.dirs.reduce((at, d) => resolve(at, d), g.cwd)
   const s = dir !== null && existsSync(dir) ? settingsOf(ctx, dir) : { error: true }
   if (s.noRepo) return null

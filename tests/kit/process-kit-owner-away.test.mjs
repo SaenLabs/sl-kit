@@ -252,7 +252,12 @@ describe('an approvals refusal passes only with the owner\'s own words, at the c
       JSON.stringify({ ...input, cwd: repo, transcript_path: transcript, tool_name: 'Bash', tool_input: { command } }), override)
     const ready = (override) => run([join(repo, '.saen', 'story-ready.mjs'), '--story', STORY, '--transcript', transcript], '', override)
     const say = (text) => writeFileSync(transcript, `${JSON.stringify({ type: 'user', isSidechain: false, origin: { kind: 'human' }, timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: 'user', content: text } })}\n`)
-    return { guard, ready, say }
+    const stage = (path) => {
+      mkdirSync(join(repo, path, '..'), { recursive: true })
+      writeFileSync(join(repo, path), 'x\n')
+      git(repo, 'add', path)
+    }
+    return { guard, ready, say, stage }
   }
   it('an agent\'s own reason is refused at both, from the environment or inside the command', () => {
     const { guard, ready, say } = lab()
@@ -278,13 +283,20 @@ describe('an approvals refusal passes only with the owner\'s own words, at the c
   }, 60_000)
   const SLOW_CREATE = 'git commit -m x'
   it('R93: a slow check of an epic the files do not show approved takes only the owner\'s quote', () => {
-    const { guard, say } = lab({ slow: true })
+    const { guard, say, stage } = lab({ slow: true })
+    stage('src.js')
     const own = guard(SLOW_CREATE, 'the owner said yes to it all')
     expect(own.status, own.stderr).toBe(2)
     expect(own.stderr).toContain(lease.OWNER_AWAY)
     say(WORDS_SAID)
     const quoted = guard(SLOW_CREATE, `owner: "${WORDS_SAID}"`)
     expect(quoted.status, quoted.stderr).toBe(0)
+  }, 90_000)
+  it('R96: a slow commit of the epic\'s docs only needs no quote on an unapproved epic', () => {
+    const { guard, stage } = lab({ slow: true })
+    stage('docs/epics/12-demo/BRIEF.md')
+    const got = guard(SLOW_CREATE, 'a plain reason of the agent')
+    expect(got.status, got.stderr).toBe(0)
   }, 90_000)
   it('R93: a slow check of an epic the files show approved passes on free text, as 1.8.6', () => {
     const said = 'approve the demo plan; ready to implement'
