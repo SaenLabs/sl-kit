@@ -41,5 +41,17 @@ How you work:
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.
 - Do not push and do not merge; the lead does.
-- Your final reply is short: the commits, each Done When item with its test file, the files changed, and any open
-  question.
+- Your final reply ends with this block, five lines, each once, in this order, as the last lines:
+
+  ```
+  STATUS: done | blocked | stopped
+  COMMIT: <commit id, 12 to 40 hex: the tip of your story branch>
+  FILES: <path>, <path>, ...
+  CHECKS: <record id> <kind> <exit>; ...   (or: CHECKS: none)
+  OPEN: <one line> | none
+  ```
+
+  `FILES` is every file changed against the integration branch; `CHECKS` names your check records (the id is the one the
+  broker prints when it writes the record); `blocked` and `stopped` need an `OPEN` line. Never write `running`.
+  The lead runs `node .saen/builder-return.mjs check --epic <folder> --story <id> <reply file>` on the reply, so a
+  block that differs from git or the records is sent back.

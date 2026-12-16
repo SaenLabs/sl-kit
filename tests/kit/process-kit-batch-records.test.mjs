@@ -5,7 +5,8 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -39,6 +40,27 @@ const line = (more = {}) => ({
 })
 const screens = (more = {}) => line({ part: 'screens', checks: 2, scope: 'names', ...more })
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+
+describe('R108: the store 1.8.7 reads keeps its keys; owed goes to a second store', () => {
+  it('a 1.8.7 reader reads the shared store after 1.9.0 wrote a screens line with owed; 1.9.0 reads owed back', async () => {
+    const { system, file, state } = lab()
+    const old = realpathSync(mkdtempSync(join(tmpdir(), 'kit-batch-records-old-')))
+    scratch.push(old)
+    cpSync(CORE, old, { recursive: true })
+    for (const name of ['batch-records.mjs', 'check-records.mjs']) {
+      // The 1.8.7 file (13e4d49), committed as a fixture: CI checks out one commit, so git history is not there.
+      writeFileSync(join(old, name), readFileSync(join(CORE, '..', '..', '..', 'tests', 'fixtures', 'kit-1.8.7', name), 'utf8'))
+    }
+    const before = await import(pathToFileURL(join(old, 'batch-records.mjs')).href)
+    M.appendPart(line(), system)
+    M.appendPart(screens({ owed: 1 }), system)
+    M.appendPart(screens({ owed: 0, commit: B }), system)
+    const oldSystem = { ...before.SYSTEM, stateDir: () => state, cwd: system.cwd }
+    expect(before.readBatches({}, oldSystem)).toEqual([line(), screens(), screens({ commit: B })])
+    expect(readFileSync(file, 'utf8')).not.toContain('owed')
+    expect(M.readBatches({}, system)).toEqual([line(), screens({ owed: 1 }), screens({ owed: 0, commit: B })])
+  })
+})
 
 describe('DW-3: the store', () => {
   it('a line has exactly the keys of the contract, chained, in a private file of its own', () => {

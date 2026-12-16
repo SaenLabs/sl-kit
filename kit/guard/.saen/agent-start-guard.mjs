@@ -21,8 +21,13 @@
 // workflow script that names `sl-builder` counts as a builder start.
 // THE PAIR RULES (kit 1.8.3), in pair mode, come first: outside the worker session a start passes only on the list in
 // pair-guard.mjs beside this file. The mode and the role are those of the repo whose .saen/ holds this file.
-// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 200 printable characters) passes and is logged by
-// require-lease.mjs with the pattern `approvals <folder>` or `pair agent`; one that cannot be logged is a refusal.
+// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 1000 characters) passes a `pair agent` refusal, and an
+// `approvals <folder>` one only when it quotes the owner's own words (kit 1.9.0: owner-only, override-first.mjs); it is
+// logged by require-lease.mjs, and one that cannot be logged is a refusal. A failed check, a fixed line and a check
+// given up take no override.
+// 1.8.8, with guard-records.mjs beside this file: a start named by its session writes a timing line for the check and
+// a line for each refusal; a refusal for time names the slowest part; a start that passes after half the limit prints
+// its time. A start never uses a stored verdict.
 //
 // The hook entry, in `.claude/settings.json` `hooks.PreToolUse`, beside the command guard's:
 //   { "matcher": "Agent|Task|Workflow|EnterWorktree", "hooks": [{ "type": "command", "command": "node",
@@ -38,6 +43,7 @@ const MAX_INPUT = 1024 * 1024
 const INPUT_MS = 5000
 const TOOLS = new Set(['Agent', 'Task', 'Workflow', 'EnterWorktree'])
 const MAX_DEPTH = 6
+const OWNER_ONLY = 'Only the owner can pass this.'
 const REASONS = {
   payload: `${NAME}: the hook input is not one this guard can check, so the start is refused.`,
   internal: `${NAME}: the check failed, so the start is refused.`,
@@ -70,8 +76,10 @@ export const SYSTEM = Object.freeze({
   cwd: () => process.cwd(),
   env: () => process.env,
   limitMs: 8000,
-  /** The verdict of approvals-guard.mjs, from a worker thread. */
-  decide: async (request) => (await helper()).runWorker(request),
+  /** The verdict of approvals-guard.mjs, from a worker thread; `progress` follows its parts (1.8.8). */
+  decide: async (request, progress) => (await helper()).runWorker(request, false, progress),
+  /** guard-records.mjs, or null (1.8.8): null when imported, so a caller's own system records nothing by default. */
+  records: () => null,
   settle: async (verdict, override) => (await helper()).settle(verdict, override),
 })
 
@@ -119,30 +127,59 @@ function withLimit(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
+/** The refusal lines of a verdict's refusals, or null to pass. An approvals refusal is owner-only (kit 1.9.0): it
+ * passes only when SAEN_GUARD_OVERRIDE quotes the owner (override-first.mjs ownerBar), and ends with the owner-away words. */
+async function judge(system, v, request) {
+  const env = system.env().SAEN_GUARD_OVERRIDE
+  const guard = await helper().catch(() => null)
+  const F = await guard?.kitModule('./override-first.mjs')
+  const input = { cwd: request.cwd, session_id: request.sessionId, transcript_path: request.transcriptPath }
+  const bar = await F?.ownerBar(guard, v, input, env)
+  if (bar?.pass) return null
+  if (bar) return [...bar.before, bar.text]
+  const lines = await system.settle(v, env)
+  const refused = F && lines ? v.refusals.find((r) => r.lines === lines) : null
+  if (!refused || !F.ownerOnlyPattern(refused.pattern)) return lines
+  const lease = await guard.kitModule('./require-lease.mjs')
+  return lease ? [...lines.slice(0, -1), lease.ownerAway(lines.at(-1))] : lines
+}
+
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, given = SYSTEM) {
   const system = { ...SYSTEM, ...given }
-  const refuse = (lines) => {
+  const started = Date.now()
+  let [R, request] = [null, null]
+  const named = () => R && typeof request?.sessionId === 'string' && request.sessionId !== ''
+  const refuse = (lines, key) => {
+    if (named()) R.refusal({ repo: R.repoOf(request.cwd), guard: NAME, key, ms: Date.now() - started, line: lines.at(-1), ownerOnly: lines.at(-1).includes(OWNER_ONLY) })
     system.err(`${lines.join('\n')}\n`)
     return 2
   }
   try {
     const bytes = await system.stdin()
-    if (bytes === null) return refuse([REASONS.payload])
-    const request = readPayload(bytes, system)
-    if (request === false) return refuse([REASONS.payload])
+    if (bytes === null) return refuse([REASONS.payload], 'payload')
+    request = readPayload(bytes, system)
+    if (request === false) return refuse([REASONS.payload], 'payload')
     if (request === null) return 0
+    R = await Promise.resolve(system.records?.()).catch(() => null)
+    const progress = { started: Date.now(), parts: {}, part: 'start', at: Date.now(), seen: false }
     const verdict = await withLimit(
-      Promise.resolve(system.decide({ kind: 'agent', ...request })).then(async (v) => ({ v, lines: v.refusals ? await system.settle(v, system.env().SAEN_GUARD_OVERRIDE) : null })),
+      Promise.resolve(system.decide({ kind: 'agent', ...request }, progress)).then(async (v) => ({ v, lines: v.refusals ? await judge(system, v, request) : null })),
       system.limitMs,
     )
-    if (verdict.slow) return refuse([REASONS.slow])
-    const { v, lines } = verdict
-    if (v.failed || v.key) return refuse([REASONS.internal])
-    if (lines) return refuse(lines) // the pair line before the approvals gate's fixed line
-    return v.line ? refuse([v.line]) : 0
+    const t = R?.took(progress)
+    const { v, lines } = verdict.slow ? {} : verdict
+    const label = verdict.slow ? 'slow' : v.failed || v.key ? 'failed' : lines || v.line ? 'refused' : 'pass'
+    if (named()) R.timing({ repo: R.repoOf(request.cwd), guard: NAME, part: t.part, ms: t.ms, limit: system.limitMs, verdict: label })
+    if (verdict.slow) return refuse([R && progress.seen ? R.slowLine(REASONS.slow, t) : REASONS.slow], 'slow')
+    if (v.failed || v.key) return refuse([REASONS.internal], 'internal')
+    if (lines) return refuse(lines, 'approvals') // the pair line before the approvals gate's fixed line
+    if (v.line) return refuse([v.line], 'line')
+    const warn = R?.warnLine(NAME, t, system.limitMs)
+    if (warn) system.err(`${warn}\n`)
+    return 0
   } catch {
-    return refuse([REASONS.internal])
+    return refuse([REASONS.internal], 'internal')
   }
 }
 
@@ -155,6 +192,6 @@ function startedFromFile() {
 }
 
 if (startedFromFile()) {
-  const code = await main(process.argv.slice(2))
+  const code = await main(process.argv.slice(2), { records: async () => (await helper()).kitModule('./guard-records.mjs') })
   process.stderr.write('', () => process.exit(code))
 }

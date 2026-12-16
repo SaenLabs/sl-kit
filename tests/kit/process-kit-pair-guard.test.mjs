@@ -356,7 +356,8 @@ describe('DW-7: the override', () => {
     await all(start, repo, [BUILD], PASS, { env })
     for (const c of [MAKE, 'node .saen/broker.mjs run -- x', 'claude -p x']) await all(bash, repo, [c], PASS, { env })
     await all(bash, repo, ['SAEN_GUARD_OVERRIDE="my reason" node .saen/rerun.mjs'], PASS)
-    expect(logged(repo)).toEqual(['pair agent', 'pair worktree', 'pair heavy run', 'pair session', 'pair heavy run'])
+    // Epic 112 (DW-1): a good override passes before the pair rules are checked, so no rule is named
+    expect(logged(repo)).toEqual(['pair agent', 'pair rules not checked', 'pair rules not checked', 'pair rules not checked', 'pair heavy run'])
     const own = `node .saen/sessions.mjs claim lead --session ${NONE}`
     await all(bash, repo, [own], [2, claim(`--session must be this session's own id, ${LEAD}`)], { env })
     await all(bash, repo, [`echo x > ${ACTIVE}`, 'git clean -fd',
@@ -364,7 +365,9 @@ describe('DW-7: the override', () => {
     expect(logged(repo)).toHaveLength(5)
     const unlogged = { env: { ...env, SAEN_STATE_DIR: join(repo.root, 'src', 'a.js') } }
     await all(bash, repo, [MAKE], [2, tree(IS_LEAD)], unlogged)
-    await all(start, repo, [BUILD], [2, agent(IS_LEAD)], unlogged)
+    // the start guard also names why the override was not logged
+    const cause = `override not logged: guard-overrides.jsonl: ${join(repo.root, 'src', 'a.js')} is not a folder\n`
+    await all(start, repo, [BUILD], [2, cause + agent(IS_LEAD)], unlogged)
   }, 60_000)
 })
 

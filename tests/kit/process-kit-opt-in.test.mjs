@@ -76,7 +76,11 @@ function git(dir, ...args) {
 
 /** This repo's settings (the fixture copy) with `extra` added at the top level. */
 function withKeys(extra = {}) {
-  return { ...(JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8'))), ...extra }
+  const file = { ...(JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8'))), ...extra }
+  // the settings hold checks.batchWorkers; the file holds it top-level, as batchWorkers (M9: a 1.8.x reader refuses it in checks)
+  if (file.checks?.batchWorkers === undefined) return file
+  const { batchWorkers, ...checks } = file.checks
+  return { ...file, checks, batchWorkers }
 }
 
 function put(dir, content) {
@@ -208,7 +212,7 @@ const KIT183_DEFAULT_LINES = ['sessions.mode: single']
 /** What show prints after broker.caps and before the approvals line, with nothing set. */
 const AFTER_17_LINES = [...KIT18_DEFAULT_LINES, ...KIT182_DEFAULT_LINES, ...KIT183_DEFAULT_LINES]
 /** The values that 1.8.2 adds, when none is set and the repo has no guard layer. */
-const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [] }, drift: { allow: [] } }
+const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 }, drift: { allow: [] } } // 112.3: batchWorkers
 /** The values that 1.8.0 adds, when none is set (the settings contract of epic 106, written out). */
 const KIT18_DEFAULTS = {
   broker: {
@@ -262,7 +266,7 @@ const DEFAULTS_17 = {
 }
 const DEFAULTS = {
   ...DEFAULTS_17,
-  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null },
+  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null, ruleUnits: null }, // ruleUnits: story 112.20
   broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 }, // story 111.1, and the three above
   reviewTiers: KIT18_DEFAULTS.reviewTiers,
   sizeLimit: KIT18_DEFAULTS.sizeLimit,
@@ -274,7 +278,9 @@ const DEFAULTS = {
   ...KIT182_DEFAULTS,
   sessions: { mode: 'single' }, // story 109.1
   batchCheck: { targetMinutes: 10, mapMaxCommits: 60 }, // story 111.1
+  guard: { warnAt: 0.5 }, context: { remindAt: 500000 }, alerts: { ownerPush: true }, // story 112.3 (R9)
   settingsSilenced: {},
+  riskyPaths: {}, // story 112.20 (R27)
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
 const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
@@ -303,7 +309,7 @@ const rangeName = (first, last) => `U+${first.toString(16)} to U+${last.toString
 
 const ALL_ON = Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, true]))
 /** The commands of 1.8.5 (story 111.1). */
-const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks']
+const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks', 'ruleUnits'] // ruleUnits: story 112.20
 /** An exception to the quality floor with every field, good (story 101.1). */
 const EXCEPTION = { reason: 'the linter is added in epic 102', approvedBy: 'the owner', date: '2026-12-04', reviewBy: '2027-01-04' }
 const EVERYTHING = {
@@ -321,6 +327,7 @@ const EVERYTHING = {
     stackUp: 'scripts/stack.sh up {stack}', stackDown: 'scripts/stack.sh down {stack} {stack}',
     stackReset: 'scripts/stack.sh reset {stack}', stackDoctor: 'scripts/stack.sh doctor',
     unitAll: 'npm test', unitShared: 'npm run test:shared', keyChecks: 'npm run e2e:key', // story 111.1
+    ruleUnits: 'npm run test:rules', // story 112.20
   },
   qualityFloor: { exceptions: { secrets: EXCEPTION }, baselines: [{ file: 'eslint-baseline.json', kind: 'eslint' }] },
   deps: { approvedFile: 'docs/approved-deps.json' },
@@ -348,11 +355,13 @@ const EVERYTHING = {
     'opus-4.5': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   },
   approvals: { since: '2026-12-01', storyBranch: 'build/{story}-*' }, // story 107.1
-  checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'] }, // story 108.1
+  checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'], batchWorkers: 8 }, // story 108.1, 112.3
   drift: { allow: ['CLAUDE.md:ai-trailer'] },
   sessions: { mode: 'pair' }, // story 109.1
   batchCheck: { targetMinutes: 15, mapMaxCommits: 30 }, // story 111.1
+  guard: { warnAt: 0.4 }, context: { remindAt: 400000 }, alerts: { ownerPush: false }, // story 112.3 (R9)
   settingsSilenced: { 'commands.sqlCheck': 'this repo has no database' },
+  riskyPaths: { auth: ['src/auth/**'] }, // story 112.20
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -469,12 +478,15 @@ describe('off by default (DW-1)', () => {
         'commands.unitAll: npm test',
         'commands.unitShared: npm run test:shared',
         'commands.keyChecks: npm run e2e:key',
+        'commands.ruleUnits: npm run test:rules', // story 112.20
         'batchCheck.targetMinutes: 15',
         'batchCheck.mapMaxCommits: 30',
         'fullCheck.minShards: 8',
         'fullCheck.cpuPerShard: 3',
         'fullCheck.only: ["npm run e2e*"]',
         'broker.stackHoldMinutes: 45',
+        'batchWorkers: 8', 'guard.warnAt: 0.4', 'context.remindAt: 400000', 'alerts.ownerPush: false', // story 112.3
+        'riskyPaths: {"auth":["src/auth/**"]}', // story 112.20
         'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
@@ -1468,6 +1480,7 @@ describe('the repo comes from the working folder', () => {
       'pathPatternProblem',
       'readCommitSettings',
       'readDefaultChecks',
+      'readDefaultRiskyPaths', // story 112.20
       'readWorkTreeSettings',
     ])
     const link = join(temp(), 'link.mjs')
@@ -3022,7 +3035,7 @@ const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWe
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
-  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced'].includes(key))),
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced', 'guard', 'context', 'alerts', 'riskyPaths'].includes(key))),
   broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => ![...NEW_BROKER, 'stackHoldMinutes'].includes(key))),
   commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => ![...STACK_HOOKS, ...COMMANDS_185].includes(key))),
   fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'].includes(key))), // 1.8.2, 1.8.5
@@ -3511,8 +3524,8 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 are printed only when they are set
-      expect(lines).toHaveLength(keys === EVERYTHING ? 73 : 63)
+      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 and the 4 of 112.3 only when set
+      expect(lines).toHaveLength(keys === EVERYTHING ? 79 : 63) // 79: ruleUnits and riskyPaths, story 112.20
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
@@ -3806,7 +3819,7 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
   it('no key and no guard layer: every checks gate off, the contract defaults, the five lines', () => {
     const { ok, settings } = reading({})
     expect(ok).toBe(true)
-    expect(settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [] })
+    expect(settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 })
     expect(settings.fullCheck).toMatchObject({ timeScale: 'load', maxScale: 3 })
     expect(settings.watchman.sessionIdleMinutes).toBe(20)
     expect(settings.drift).toEqual({ allow: [] })
@@ -3814,10 +3827,10 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
   })
 
   it('the guard layer turns each unset checks gate on; a key set wins and show marks only the others', () => {
-    expect(reading({ layers: GUARD }).settings.checks).toEqual({ ready: true, batch: true, pr: true, testFiles: [] })
+    expect(reading({ layers: GUARD }).settings.checks).toEqual({ ready: true, batch: true, pr: true, testFiles: [], batchWorkers: 6 })
     expect(lines182({ layers: GUARD })[0]).toBe(GUARD_CHECKS_LINE)
     const mixed = { layers: GUARD, checks: { batch: false } }
-    expect(reading(mixed).settings.checks).toEqual({ ready: true, batch: false, pr: true, testFiles: [] })
+    expect(reading(mixed).settings.checks).toEqual({ ready: true, batch: false, pr: true, testFiles: [], batchWorkers: 6 })
     expect(lines182(mixed)[0]).toBe('checks: ready on (default: guard layer), batch off, pr on (default: guard layer)')
     const set = { checks: { ready: true, batch: true, pr: false } } // no guard layer: keys turn gates on
     expect(lines182(set)[0]).toBe('checks: ready on, batch on, pr off')
@@ -3844,6 +3857,18 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
     ])
     for (const maxScale of [1, 1.5, 2.3, 3.9]) expect(reading({ fullCheck: { maxScale } }).settings.fullCheck.maxScale, String(maxScale)).toBe(maxScale)
     expect(reading({ watchman: { sessionIdleMinutes: 5 } }).settings.watchman.sessionIdleMinutes).toBe(5)
+  })
+
+  it('M9: batchWorkers is a top-level key that a 1.8.7 reader passes over; checks.batchWorkers is in error', () => {
+    const file = { ...JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8')), batchWorkers: 3 }
+    const dir = repo(file)
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks.batchWorkers).toBe(3)
+    const old = runScript(join(REPO, 'tests', 'fixtures', 'rule-units', 'opt-in-1.8.7.mjs'), dir, ['check'], {})
+    expect(old.stderr).toBe('')
+    expect(old.status).toBe(0)
+    const inChecks = repo({ ...file, batchWorkers: undefined, checks: { batchWorkers: 3 } })
+    expectError(inChecks, [], 'checks.batchWorkers: unknown key')
+    expectError(repo({ ...file, batchWorkers: 65 }), [], 'batchWorkers: must be a whole number from 1 to 64')
   })
 
   it.each([
@@ -3887,9 +3912,9 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
     const commit = commitAll(dir)
     put(dir, withKeys({ checks: { pr: true } }))
     const committed = api(dir, `m.readCommitSettings("${commit}")`).settings
-    expect(committed.checks).toEqual({ ready: true, batch: true, pr: false, testFiles: [] })
+    expect(committed.checks).toEqual({ ready: true, batch: true, pr: false, testFiles: [], batchWorkers: 6 })
     expect(committed.watchman.sessionIdleMinutes).toBe(30)
-    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks).toEqual({ ready: false, batch: false, pr: true, testFiles: [] })
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks).toEqual({ ready: false, batch: false, pr: true, testFiles: [], batchWorkers: 6 })
   })
 
   it('the header of opt-in.mjs names each key of kit 1.8.2', () => {

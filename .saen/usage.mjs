@@ -36,6 +36,8 @@
 //   token type: its tokens go to a note under the first table, in no row. Then "By story", one row an agent run:
 //   | Story | Stage | Model | Start | End | Minutes | Output | New input | Cache read |
 //   and "Check runs": | Kind | Story or epic | Commit | Exit | Minutes | Time |. Then the skipped lines, by number.
+//   "Not tied to an epic" (when there are any): the runs of the repo's fallback log (usage-lines.mjs fallbackLog),
+//   as "By story" rows and their total; they are in no table above.
 //   Every text from the log or a record is printed with control characters escaped (\xNN, \uNNNN), `\`, `|`, a
 //   backquote, `[` and `]` with a `\` before them, `<` and `>` as `&lt;` and `&gt;`, and cut at 100 characters. No
 //   agent id, branch, transcript text or path is printed. --json prints one JSON object with the same figures.
@@ -43,7 +45,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterProblem, mergeRuns, plus, span } from './usage-lines.mjs'
+import { afterProblem, fallbackLog, mergeRuns, plus, span } from './usage-lines.mjs'
 
 const NAME = 'usage'
 const USAGE = 'usage: node .saen/usage.mjs <epic folder> [--json]'
@@ -56,22 +58,13 @@ const FIGURES = ['inTokens', 'outTokens', 'cacheRead', 'cacheWrite']
 const OLD_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 /** The groups of the "By stage" table, in order, and the stages each holds. */
 export const GROUPS = Object.freeze([
-  ['plan', ['stories', 'plan', 'design-attack']],
-  ['research', ['research']],
-  ['build', ['build', 'tests']],
-  ['merge', ['merge']],
-  ['checks', ['checks', 'batch-check']],
-  ['final', ['final']],
-  ['walk', ['walk']],
-  ['review', ['security-review', 'final-review', 'fix-review']],
-  ['fix', ['fix']],
-  ['release', ['release']],
-  ['other', []],
-  ['lead', []],
+  ['plan', ['stories', 'plan', 'design-attack']], ['research', ['research']], ['build', ['build', 'tests']],
+  ['merge', ['merge']], ['checks', ['checks', 'batch-check']], ['final', ['final']], ['walk', ['walk']],
+  ['review', ['security-review', 'final-review', 'fix-review']], ['fix', ['fix']], ['release', ['release']],
+  ['other', []], ['lead', []],
 ])
-const STAGE_HEAD = [
-  'Stage', 'Agents', 'Minutes', 'First start', 'Last end', 'Output', 'New input', 'Cache read', 'Models',
-]
+const STAGE_HEAD =
+  ['Stage', 'Agents', 'Minutes', 'First start', 'Last end', 'Output', 'New input', 'Cache read', 'Models']
 const STORY_HEAD = ['Story', 'Stage', 'Model', 'Start', 'End', 'Minutes', 'Output', 'New input', 'Cache read']
 const CHECK_HEAD = ['Kind', 'Story or epic', 'Commit', 'Exit', 'Minutes', 'Time']
 // a control character, or one that changes how text is shown
@@ -82,7 +75,6 @@ const COLLECT = await import('./token-collect.mjs').catch(() => null)
 const FAILURE = /^([a-z]-[0-9a-f]{8}) \S+ (\S+) (\S+) (open|explained)( kit)? (.*)$/
 
 // ── the system ──
-
 /** Everything this script asks of the system. A test passes its own to main. */
 export const SYSTEM = Object.freeze({
   root: resolve(HERE, '..'),
@@ -101,7 +93,6 @@ export const SYSTEM = Object.freeze({
 })
 
 // ── small helpers ──
-
 class Stop extends Error {
   constructor(code, why) {
     super(why)
@@ -177,7 +168,6 @@ function readLog(path, where, folder) {
 }
 
 // ── the log ──
-
 /** A line's entry: { hook: true, ... } or { hook: false, tokens, minutes }, or the reason it is skipped. */
 function entryOf(bytes) {
   if (bytes.length > MAX_LINE) return `longer than ${MAX_LINE} bytes`
@@ -194,8 +184,7 @@ function entryOf(bytes) {
     if (value.minutes !== null && !isMinutes(value.minutes)) return 'minutes is not a number from 0, or null'
     return { hook: false, tokens: value.tokens, minutes: value.minutes }
   }
-  const texts = typeof value.agentId === 'string' && typeof value.agentType === 'string'
-  if (!texts) return 'agentId or agentType is not text'
+  if (![value.agentId, value.agentType].every((t) => typeof t === 'string')) return 'agentId or agentType is not text'
   if (value.stage !== null && typeof value.stage !== 'string') return 'stage is not text or null'
   if (value.story !== undefined && typeof value.story !== 'string') return 'story is not text'
   if (value.model !== null && typeof value.model !== 'string') return 'model is not text or null'
@@ -229,8 +218,7 @@ function entryOf(bytes) {
 /** Two entries of one run and one model, the later `b` adding to `a`. */
 function addEntry(a, b) {
   const sum = (key) => a[key] + b[key]
-  const { start } = span(a.start, b.start)
-  const { end } = span(a.end, b.end)
+  const [{ start }, { end }] = [span(a.start, b.start), span(a.end, b.end)]
   const minutes = plus(a.minutes, b.minutes)
   return { ...b, output: sum('output'), newInput: sum('newInput'), cacheRead: sum('cacheRead'), minutes, start, end }
 }
@@ -242,12 +230,10 @@ function groupOf(stage) {
 
 /** Every line of the log: { entries, old, skipped }. A line that would take a sum past a safe integer is skipped. */
 function readLines(bytes) {
-  const entries = []
-  const skipped = []
+  const [entries, skipped] = [[], []]
   const old = { lines: 0, tokens: 0, notReported: 0, minutes: 0 }
   const sums = { output: 0, newInput: 0, cacheRead: 0, old: 0 }
-  let start = 0
-  let line = 0
+  let [start, line] = [0, 0]
   while (start < bytes.length) {
     let end = bytes.indexOf(0x0a, start)
     if (end === -1) end = bytes.length
@@ -261,9 +247,8 @@ function readLines(bytes) {
       skipped.push({ line, why: entry })
       continue
     }
-    const adds = entry.hook
-      ? { output: entry.output, newInput: entry.newInput, cacheRead: entry.cacheRead }
-      : { old: entry.tokens ?? 0 }
+    const { output, newInput, cacheRead } = entry
+    const adds = entry.hook ? { output, newInput, cacheRead } : { old: entry.tokens ?? 0 }
     if (!Object.entries(adds).every(([key, n]) => Number.isSafeInteger(sums[key] + n))) {
       skipped.push({ line, why: 'the tokens are too large' })
       continue
@@ -282,7 +267,6 @@ function readLines(bytes) {
 }
 
 // ── the figures ──
-
 /** The figures of a set of hook entries: one row of "By stage". */
 function rowOf(stage, entries) {
   const starts = entries.map((e) => e.start).filter((t) => t !== null).sort((a, b) => Date.parse(a) - Date.parse(b))
@@ -301,14 +285,14 @@ function rowOf(stage, entries) {
   }
 }
 
-/** Story ids in order: digits.digits by number, then other texts, then none. */
+/** Story ids in order: digits.digits and a letter by number, then letter; other texts; none. */
 function storyOrder(a, b) {
-  const key = (s) => (s === null ? [2] : /^\d+\.\d+$/.test(s) ? [0, ...s.split('.').map(Number)] : [1, s])
+  const id = (s) => s?.match(/^(\d+)\.(\d+)([a-z]?)$/)
+  const key = (s) => (s === null ? [2] : id(s) ? [0, ...id(s).slice(1).map((v, i) => (i < 2 ? +v : v))] : [1, s])
   const [x, y] = [key(a.story), key(b.story)]
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     if (x[i] === y[i]) continue
-    if (x[i] === undefined) return -1
-    if (y[i] === undefined) return 1
+    if (x[i] === undefined || y[i] === undefined) return x[i] === undefined ? -1 : 1
     return x[i] < y[i] ? -1 : 1
   }
   const time = (e) => (e.start === null ? Number.POSITIVE_INFINITY : Date.parse(e.start))
@@ -344,6 +328,28 @@ function recordRow(record) {
   }
 }
 
+/** One run's row of "By story". */
+const storyRow = (e) => ({
+  story: e.story, stage: e.main ? 'lead' : e.stage, model: e.model, start: e.start, end: e.end,
+  minutes: e.minutes === null ? null : round1(e.minutes), output: e.output, newInput: e.newInput,
+  cacheRead: e.cacheRead,
+})
+
+/** The fallback log's runs: { total, stories, skipped }, or { notRead }, or null when there are none. */
+function untiedOf(top) {
+  const path = fallbackLog(top)
+  if (path === null || kindOf(path) === 'missing') return null
+  try {
+    const { entries, skipped } = readLines(readLog(path, 'the fallback log', ''))
+    if (entries.length === 0 && skipped.length === 0) return null
+    const stories = [...entries].sort(storyOrder).map(storyRow)
+    return { total: rowOf('total', entries), stories, skipped: skipped.length }
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error
+    return { notRead: error.message }
+  }
+}
+
 /**
  * The usage of one epic of the repo at `top`: { epic, stages, total, old, stories, checks, skipped }.
  * Throws Stop (code 1 or 2) when the log is missing or refused.
@@ -360,24 +366,15 @@ export async function usageOf(top, folder, system = SYSTEM) {
   }
   const { entries, old, skipped } = readLines(readLog(join(top, 'docs', 'epics', folder, ...LOG), where, folder))
   const stages = GROUPS.map(([group]) => rowOf(group, entries.filter((e) => e.group === group)))
-  const stories = [...entries].sort(storyOrder).map((e) => ({
-    story: e.story,
-    stage: e.main ? 'lead' : e.stage,
-    model: e.model,
-    start: e.start,
-    end: e.end,
-    minutes: e.minutes === null ? null : round1(e.minutes),
-    output: e.output,
-    newInput: e.newInput,
-    cacheRead: e.cacheRead,
-  }))
+  const stories = [...entries].sort(storyOrder).map(storyRow)
   old.minutes = round1(old.minutes)
   const checks = await checkRuns(folder, system)
-  return { epic: folder, stages, total: rowOf('total', entries), old, stories, checks, skipped }
+  const untied = untiedOf(top)
+  const total = rowOf('total', entries)
+  return { epic: folder, stages, total, old, stories, checks, skipped, ...(untied && { untied }) }
 }
 
 // ── the text ──
-
 const n = (value) => (value === null ? '-' : String(value))
 
 /** The tables of one epic's usage as Markdown; headings at `level` (2: `##`). */
@@ -395,11 +392,9 @@ export function usageMarkdown(usage, level = 2) {
       ' read, so they are in no row above.')
   }
   out.push('', `${h}By story`, '')
-  if (usage.stories.length === 0) out.push('No agent lines.')
-  else {
-    out.push(table(STORY_HEAD, usage.stories.map((s) => [or(s.story), or(s.stage), or(s.model), utc(s.start),
-      utc(s.end), n(s.minutes), String(s.output), String(s.newInput), String(s.cacheRead)])))
-  }
+  const byStory = (rows) => table(STORY_HEAD, rows.map((s) => [or(s.story), or(s.stage), or(s.model), utc(s.start),
+    utc(s.end), n(s.minutes), String(s.output), String(s.newInput), String(s.cacheRead)]))
+  out.push(usage.stories.length === 0 ? 'No agent lines.' : byStory(usage.stories))
   out.push('', `${h}Check runs`, '')
   const { checks } = usage
   if (checks.notRead !== undefined) out.push(`Check runs: not read (${checks.notRead})`)
@@ -410,6 +405,13 @@ export function usageMarkdown(usage, level = 2) {
   }
   if (usage.skipped.length > 0) {
     out.push('', `${h}Skipped lines`, '', ...usage.skipped.map((s) => `- line ${s.line}: ${s.why}: skipped`))
+  }
+  const { untied } = usage
+  if (untied !== undefined) {
+    out.push('', `${h}Not tied to an epic`, '')
+    if (untied.notRead !== undefined) out.push(`Not tied to an epic: not read (${untied.notRead})`)
+    else out.push(byStory(untied.stories), '', table(STAGE_HEAD, [stageRow(untied.total)]))
+    if (untied.skipped > 0) out.push('', `Lines skipped: ${untied.skipped}.`)
   }
   return out.join('\n')
 }
@@ -457,7 +459,6 @@ export const failureRows = (text) => String(text).split('\n').map((line) => FAIL
     kit: m[5] !== undefined, what: m[6] }))
 
 // ── the command ──
-
 /** The epic folder name from the argument, or null. */
 function folderOf(arg) {
   const name = arg.replace(/^(?:\.\/)?docs\/epics\//, '').replace(/\/$/, '')
@@ -466,8 +467,7 @@ function folderOf(arg) {
 
 /** Prints the usage of one epic; returns the exit code. */
 export async function main(args, system = SYSTEM) {
-  const json = args.filter((a) => a === '--json').length
-  const rest = args.filter((a) => a !== '--json')
+  const [json, rest] = [args.filter((a) => a === '--json').length, args.filter((a) => a !== '--json')]
   const folder = rest.length === 1 && typeof rest[0] === 'string' ? folderOf(rest[0]) : null
   if (json > 1 || folder === null) {
     system.err(`${NAME}: the epic folder is missing or not a folder name under docs/epics/\n${USAGE}\n`)

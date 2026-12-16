@@ -569,13 +569,13 @@ describe('kit 1.8.5 A4: one line for a commit after the full run', () => {
       `run node .saen/rerun.mjs --since ${s12(lab.A)}`])
     expect(lab.batch().lines).toEqual([expect.stringContaining('has no green batch check')]) // the batch rule keeps its own
   })
-  it('a commit up to the full run keeps its line', () => {
+  it('a commit up to the full run: its own red full run with a complete list covers its red batch check (1.8.8, 112.3 DW-8)', () => {
     const lab = new Red()
     lab.part('screens', { commit: lab.A, exit: 1 })
     lab.units()
     const { lines } = lab.pr()
-    expect(lines).toHaveLength(2)
-    expect(lines[1]).toContain(`checks: batch commit ${s12(lab.A)}`)
+    expect(lines).toEqual([`checks: no passing re-run continues the chain from ${s12(lab.A)} to ${s12(lab.C1)}: ` +
+      `run node .saen/rerun.mjs --since ${s12(lab.A)}`])
   })
 })
 

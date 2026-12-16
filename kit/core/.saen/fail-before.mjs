@@ -252,7 +252,7 @@ const namesOnly = (record, { path, sha256: sum }, base, patterns) => {
   const files = record.files.filter((f) => isTestFile(f.path, patterns))
   return record.commit === base && files.length === 1 && files[0].path === path && files[0].sha256 === sum
 }
-const proof = (r) => r.what === PROBED && r.exit === 1 && r.signal === null
+const proof = (r) => r.what === PROBED && r.exit === 1 && r.signal === null && r.result === undefined
 
 // ── the base worktree ────────────────────────────────────────────────────────
 /** Makes the private folder and the worktree of the base in it: { folder, tree, ino }; throws Stop. */

@@ -164,6 +164,23 @@
 //                               ("commands.failureList", "fullCheck.only"), each value the reason, 10 to 300
 //                               characters with no control character (settings-advice.mjs). A name that is no setting
 //                               of the kit is an error
+// The keys of kit 1.9.0 (story 112.20), optional; the only two new ones (ruling R16). A 1.8.x reader passes over
+// both; settingsSilenced may not name them, because a 1.8.x reader calls such a name an error:
+//   commands.ruleUnits          text as the 1.8.5 commands: the repo's own rule tests, run when a story adds a check, an env name,
+//                               a port or an import into scripts/ (rule-units.mjs); "not set"
+//   riskyPaths                  an object; none. Its keys are only money, permissions, auth, user data, untrusted input
+//                               and migration; each is 1 to 50 repo-relative path patterns (no .., none absolute)
+// The keys of kit 1.8.8. All are optional; an older reader calls them unknown: set them only once every worktree has
+// 1.8.8:
+//   batchWorkers                a whole number from 1 to 64; 6. The shards a batch check's screens part gets
+//                               (SAEN_SHARDS), fewer only when its share of the CPUs is smaller (batch-check.mjs).
+//                               Top-level, as a 1.8.x reader refuses an unknown key in checks; read as checks.batchWorkers
+//   guard.warnAt                a number above 0 and at most 1; 0.5. The share of its time limit after which a guard
+//                               check warns
+//   context.remindAt            a whole number from 1000 to 10000000; 500000. The context tokens after which a session
+//                               is reminded to compact at its next checkpoint
+//   alerts.ownerPush            true or false; true. A refusal only the owner can pass tells the session to send the
+//                               owner a phone push
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -244,6 +261,8 @@
 //                                      default branch's committed settings, never HEAD's or the work tree's (THE
 //                                      SETTINGS in check-gate.mjs). `top` is openRepo's; run(...args), git there as
 //                                      { status, stdout: text }, is for tests
+//   readDefaultRiskyPaths(top, run)    { riskyPaths } or { error }: riskyPaths (kit 1.9.0) from the default refs' committed
+//                                      copies, as readDefaultChecks reads checks.*
 //   The first two return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
 //     ok        true when the settings are good. A script that starts or stops anything checks it first,
 //               and refuses (exit 3) when it is false
@@ -295,6 +314,7 @@
 //                 batchCheck: { targetMinutes, mapMaxCommits },  whole numbers
 //                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
 //                 broker also has { stackHoldMinutes }:          a whole number
+//                 checks also has { batchWorkers }; guard: { warnAt }; context: { remindAt }; alerts: { ownerPush }
 //                 settingsSilenced,                              an object, {} when none: setting -> reason
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
@@ -376,10 +396,13 @@ const GROUPS = {
   drift: ['allow'],
   sessions: ['mode'],
   batchCheck: ['targetMinutes', 'mapMaxCommits'],
+  guard: ['warnAt'],
+  context: ['remindAt'],
+  alerts: ['ownerPush'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
@@ -403,7 +426,7 @@ const DB_HOOK_NAMES = new Set(DB_HOOKS.map(plainName))
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const STACK_HOOK_NAMES = new Set(STACK_HOOKS.map(plainName))
 /** The batch check's commands (kit 1.8.5): no placeholder. */
-const BATCH_COMMANDS = ['unitAll', 'unitShared', 'keyChecks']
+const BATCH_COMMANDS = ['unitAll', 'unitShared', 'keyChecks', 'ruleUnits'] // ruleUnits: kit 1.9.0, story 112.20
 const MAX_COMMAND_LENGTH = 4000
 const MAX_CHECK_NAME_LENGTH = 200
 const MAX_APP_ID = 2147483647
@@ -470,7 +493,7 @@ function defaults() {
     commands: {
       lint: null, typecheck: null, secrets: null, deps: null, storyDbUp: null, storyDbDown: null,
       stackUp: null, stackDown: null, stackReset: null, stackDoctor: null,
-      unitAll: null, unitShared: null, keyChecks: null,
+      unitAll: null, unitShared: null, keyChecks: null, ruleUnits: null,
     },
     qualityFloor: { exceptions: {}, baselines: [] },
     deps: { approvedFile: null },
@@ -495,11 +518,15 @@ function defaults() {
     watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
-    checks: { ready: false, batch: false, pr: false, testFiles: [] },
+    checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 },
     drift: { allow: [] },
     sessions: { mode: 'single' },
     batchCheck: { targetMinutes: 10, mapMaxCommits: 60 },
+    guard: { warnAt: 0.5 },
+    context: { remindAt: 500000 },
+    alerts: { ownerPush: true },
     settingsSilenced: {},
+    riskyPaths: {},
   }
 }
 
@@ -727,6 +754,7 @@ function readKeys(file, errors) {
   readKeys18(file, groups, settings, wrong)
   readKeys182(file, groups, settings, wrong)
   readKeys185(file, groups, settings, wrong)
+  readKeys188(file, groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1324,7 +1352,7 @@ const OPEN_COMMANDS = [
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
   ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)),
-  ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS, ...OPEN_COMMANDS].map((key) => `commands.${key}`),
+  ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
 
@@ -1370,7 +1398,43 @@ function readKeys185(file, groups, settings, wrong) {
   }
 }
 
-/** The lines of `show` for the keys of kit 1.8.5: only those whose value is not the default. */
+// ── riskyPaths (kit 1.9.0, story 112.20, ruling R27) ──
+const RISKY_KEYS = ['money', 'permissions', 'auth', 'user data', 'untrusted input', 'migration']
+const MAX_RISKY = 50
+/** Checks riskyPaths: an object of RISKY_KEYS -> 1 to 50 repo-relative globs. */
+function readRiskyPaths(value, settings, wrong) {
+  if (!isObject(value)) return wrong('riskyPaths', `must be an object, ${found(value)}`)
+  const out = {}
+  let good = true
+  for (const [key, list] of Object.entries(value)) {
+    const at = `riskyPaths.${key}`
+    if (!RISKY_KEYS.includes(key)) {
+      good = false
+      wrong(at, `unknown key; the keys are ${RISKY_KEYS.join(', ')}`)
+    } else if (patternList(list, at, [1, MAX_RISKY], pathPatternProblem, wrong)) out[key] = list
+    else good = false
+  }
+  if (good) settings.riskyPaths = out
+}
+
+// ── the keys of kit 1.8.8 (story 112.3, ruling R9: every new key of Epic 112) ──
+const MAX_REMIND_AT = 10_000_000
+/** Checks the keys of kit 1.8.8 (see the top of this file), and puts each good value in `settings`. */
+function readKeys188(file, groups, settings, wrong) {
+  if (has(file, 'riskyPaths')) readRiskyPaths(file.riskyPaths, settings, wrong)
+  if (has(file, 'batchWorkers')) {
+    if (isIntIn(file.batchWorkers, 1, MAX_SHARDS)) settings.checks.batchWorkers = file.batchWorkers
+    else wrong('batchWorkers', `must be a whole number from 1 to ${MAX_SHARDS}, ${found(file.batchWorkers)}`)
+  }
+  if (has(groups.guard, 'warnAt')) {
+    if (isNumberUpTo(groups.guard.warnAt, 1)) settings.guard.warnAt = groups.guard.warnAt
+    else wrong('guard.warnAt', `must be a number above 0 and at most 1, ${found(groups.guard.warnAt)}`)
+  }
+  readWhole(groups.context, 'context', ['remindAt'], [1000, MAX_REMIND_AT], settings.context, wrong)
+  readFlag(groups.alerts, 'alerts', 'ownerPush', settings.alerts, wrong)
+}
+
+/** The lines of `show` for the keys of kit 1.8.5 and 1.8.8: only those whose value is not the default. */
 function lines185(settings) {
   const normal = defaults()
   const one = (group, key) => {
@@ -1383,6 +1447,10 @@ function lines185(settings) {
     ...['targetMinutes', 'mapMaxCommits'].flatMap((key) => one('batchCheck', key)),
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
+    ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
+    ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
+      .flatMap(([group, key]) => one(group, key)),
+    ...(Object.keys(settings.riskyPaths).length === 0 ? [] : [`riskyPaths: ${safeText(JSON.stringify(settings.riskyPaths))}`]),
     ...Object.entries(settings.settingsSilenced).map(([name, reason]) => `settingsSilenced.${name}: ${safeText(reason)}`),
   ]
 }
@@ -1757,6 +1825,18 @@ function defaultRefCommits(run) {
   })
   const remote = resolved([...named, 'refs/remotes/origin/main', 'refs/remotes/origin/master'])
   return remote.length > 0 ? remote : resolved(['refs/heads/main', 'refs/heads/master'])
+}
+
+/** riskyPaths of the default refs' committed copies (each key's globs joined across refs): { riskyPaths } or { error }. */
+export function readDefaultRiskyPaths(top, run = gitText(top)) {
+  const riskyPaths = {}
+  for (const commit of defaultRefCommits(run)) {
+    if (run('cat-file', '-e', `${commit}:${FILE}`).status !== 0) continue
+    const { ok, errors, settings } = readCommitSettings(commit, top)
+    if (!ok) return { error: errors.join('; ') }
+    for (const [key, list] of Object.entries(settings.riskyPaths)) riskyPaths[key] = [...new Set([...(riskyPaths[key] ?? []), ...list])]
+  }
+  return { riskyPaths }
 }
 
 /** The checks.* settings of the default refs' committed copies. See THE READER. */

@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as A from '../../kit/core/.saen/approvals.mjs'
@@ -79,7 +79,7 @@ function lab({ readme = OPEN, since = '2026-12-01', brief = true, batches = '## 
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['agent-start-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'override-first.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   // R17 (M3): `exempt` is the kit lock's approvalsExempt, committed with the kit
   if (exempt) put(root, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })
@@ -135,7 +135,15 @@ async function results(repo, inputs, options = {}, env) {
   return got
 }
 const want = (inputs, status, text) => Object.keys(inputs).map((label) => [label, status, text])
-const gateText = (repo, transcriptPath, story = '12.1') => `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'agent-start-guard').join('\n')}\n`
+// Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
+const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+// Final review L1: the owner-away words replace the override line the gate's last refusal line ends with.
+const OVERRIDE_LINE = ' Override: SAEN_GUARD_OVERRIDE=<reason>, logged.'
+const gateText = (repo, transcriptPath, story = '12.1') => {
+  const lines = A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'agent-start-guard')
+  if (!lines.at(-1).endsWith(OVERRIDE_LINE)) throw new Error(`the gate's last line no longer ends with the override line: ${lines.at(-1)}`)
+  return `${[...lines.slice(0, -1), lines.at(-1).slice(0, -OVERRIDE_LINE.length)].join('\n')}\n${AWAY}\n`
+}
 
 /** The starts the contract names, each for story 12.1. */
 const starts = (repo) => ({
@@ -159,7 +167,8 @@ describe('DW-5: the starts the contract names are refused for an epic not approv
     const repo = lab()
     const log = approvedLog(repo)
     const text = gateText(repo, log)
-    expect(text.split('\n').at(-2)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
+    expect(text.split('\n').at(-2)).toBe(AWAY) // DW-4
+    expect(text.split('\n').at(-3)).toMatch(/^agent-start-guard: epic 12-demo is not approved for building\. Show the owner /)
     expect(await results(repo, starts(repo), { transcript: log })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, starts(repo), { transcript: log, tool: 'Task' })).toEqual(want(starts(repo), 2, text))
     expect(await results(repo, OTHERS, { transcript: log })).toEqual(want(OTHERS, 0, ''))
@@ -228,20 +237,13 @@ describe("DW-6: a subagent's transcript_path reads the main session's log", () =
 })
 
 describe('DW-7: SAEN_GUARD_OVERRIDE in the hook environment passes and is logged; a bad reason or an unwritable log is refused', () => {
-  it('the pattern is approvals <folder>', async () => {
+  // Epic 112 (R89): an approvals refusal takes no free-text reason, only the owner's quote (owner-away tests pass one).
+  it('a free-text reason is refused, whatever its length, and nothing is logged', async () => {
     const repo = lab()
     const log = approvedLog(repo)
     const one = { builder: starts(repo).builder }
-    expect(await results(repo, one, { transcript: log }, { SAEN_GUARD_OVERRIDE: 'the owner said go' })).toEqual(want(one, 0, ''))
-    const file = join(repo.state, 'guard-overrides.jsonl')
-    expect(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((l) => [l.pattern, l.reason])).toEqual([[`approvals ${FOLDER}`, 'the owner said go']])
-    for (const reason of ['', 'x'.repeat(201), 'ab']) expect(await results(repo, one, { transcript: log }, { SAEN_GUARD_OVERRIDE: reason })).toEqual(want(one, 2, gateText(repo, log)))
-    chmodSync(file, 0o400)
-    try {
-      expect(await results(repo, one, { transcript: log }, { SAEN_GUARD_OVERRIDE: 'the owner said go' })).toEqual(want(one, 2, gateText(repo, log)))
-    } finally {
-      chmodSync(file, 0o600)
-    }
+    for (const reason of ['the owner said go', 'x'.repeat(201), '']) expect(await results(repo, one, { transcript: log }, { SAEN_GUARD_OVERRIDE: reason })).toEqual(want(one, 2, gateText(repo, log)))
+    expect(existsSync(join(repo.state, 'guard-overrides.jsonl'))).toBe(false)
   }, 60_000)
 })
 

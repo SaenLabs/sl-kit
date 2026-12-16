@@ -89,6 +89,13 @@
 //   - for {{usage}}, what `node .saen/usage.mjs <epic>` prints (by the report only, never by prGate or check), or why
 //     it cannot be read, then the findings part (KIT 1.8.5 below).
 //
+// THE SPEED TABLE AND THE BRIEF CHANGES (kit 1.9.0, release-speed.mjs): its `--since`, `--until` and `--split`.
+//
+// THE CHANGED MOCKUPS (kit 1.9.0). The template's heading `## Mockups changed after approval` gets, from git at HEAD, one
+// line for each mockup of each epic that differs from the commit before the owner's UI answer (approvals-after-ready.mjs
+// withMockups): its path, story, before and after; or "No mockup changed after approval.". It is the report's first
+// section. A template without the heading gets none.
+//
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
 // version is refused, its bytes unchanged. Every text from a file or from GitHub is printed with control characters
@@ -163,6 +170,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
+import { withMockups } from './approvals-after-ready.mjs'
+import { speedParts, withSpeed } from './release-speed.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
@@ -174,6 +183,7 @@ const NAME = 'release-report'
 const USAGE = [
   'usage: node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...',
   '                                     [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]',
+  '                                     [--since <time>] [--until <time>] [--split <story,story>]',
   '       node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]...',
 ].join('\n')
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/
@@ -399,7 +409,12 @@ function parse(argv) {
       const key = flag.slice(2)
       if (asked[key] !== null) bad()
       asked[key] = value
-    } else if (flag === '--epic') asked.epics.push(value)
+    } else if (flag === '--since' || flag === '--until') {
+      const at = Date.parse(value)
+      if (asked[flag.slice(2)] !== undefined || !Number.isFinite(at)) bad()
+      asked[flag.slice(2)] = at
+    } else if (flag === '--split' && asked.split === undefined && value.split(',').every((id) => STORY.test(id))) asked.split = value.split(',')
+    else if (flag === '--epic') asked.epics.push(value)
     else if (flag === '--session') asked.sessions.push(value)
     else if (flag === '--ci-branch') asked.branches.push(value)
     else bad()
@@ -1891,6 +1906,7 @@ export async function main(argv, system = SYSTEM) {
     const known = registerEntries(top, head, unread)
     const verifyPr = verifyPrOf(top, head)
     const exceptions = exceptionsPart(settings, today, verifyPr, verifyPrScripts(top, head, verifyPr), workflowTexts(top, head, unread))
+    const speed = speedParts(top, asked, system, template, unread) // kit 1.9.0: the speed table and the brief changes
     const values = {
       version: asked.version,
       date: today,
@@ -1907,7 +1923,8 @@ export async function main(argv, system = SYSTEM) {
       usage: `${usagePart(system, top, asked.epics)}\n\n${await findingsPart(system, top, asked.epics, entries, head)}`,
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
-    const report = fill(template, values)
+    const listed = withMockups(fill(template, values), top, asked.epics, system.approvals) // kit 1.9.0: the changed mockups, first
+    const report = withSpeed(listed, speed)
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
     else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
     for (const item of unread) err(`could not read: ${item}`)

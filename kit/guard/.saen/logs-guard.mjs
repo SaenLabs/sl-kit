@@ -136,13 +136,15 @@ function placeOf(value, raw, ctx, blur = false) {
 }
 
 /** C L3: true when the known start of a value (before a variable, an output or a glob) resolves to the logs' parent or
- * below it. */
+ * below it. A value known in full that resolves into a memory folder does not (13a, kit 1.9.0): a memory read beside a
+ * variable target is not a write into the logs. */
 function reachesParent(value, raw, ctx) {
   const v = homeIn(value, raw, ctx.home)
   const cut = v.search(/[\x01\x02*?[{]/)
   const known = cut < 0 ? v : v.slice(0, v.lastIndexOf('/', cut) + 1)
   if (known === '' || known.length > PATH_MAX || (!known.startsWith('/') && ctx.cwd === null)) return false
   const path = resolvePath(ctx.cwd ?? '/', known)
+  if (cut < 0 && ctx.folders.some((f) => at(path, f, ctx.system) && MEMORY_AT.test(fold(path.slice(f.length), ctx.system)))) return false
   return ctx.parents.some((p) => at(path, p, ctx.system))
 }
 
@@ -332,14 +334,24 @@ function context(folders, cwd, system, extra = {}) {
   }
 }
 
+/** 13a (kit 1.8.8): a path in the text that is a memory folder's, or below one, written out in full (no `..`, variable,
+ * output, glob, brace or escape in it): such a mention alone does not make the text name the logs' parent. */
+const MEMORY_MENTION = /[^\s'"`;|&<>()]*\/projects\/[^/\s'"`;|&<>()]+\/memory(?![^/\s'"`;|&<>()])[^\s'"`;|&<>()]*/gi
+const withoutMemory = (text) => text.replace(MEMORY_MENTION, (m) => (/\.\.|[$*?[{\\]/.test(m) ? m : ' '))
+
 /** What a text says about the logs: { folders, vague (the logs' parent named as a path), strong (the logs named), weak
- * (a word a link may turn into a log's path), any }. */
+ * (a word a link may turn into a log's path), any }. vague is read from the text with its plain memory paths taken out
+ * (13a): a memory-folder read beside a command whose target is a variable is not a write into the logs, unless the
+ * text also names the logs' parent somewhere else. */
 export function hints(command, input, cwd, system = SYSTEM) {
   const folders = logFolders(input, system)
   const texts = [P.plain(command), P.plain(P.withoutSubstitutions(command))]
   const home = system.env.HOME ?? '/'
   const has = (f) => fold(command, system).includes(fold(f, system))
-  const vague = [...folders, ...parentsOf(folders)].some(has) || texts.some((t) => VAGUE.test(t) ||
+  const bare = withoutMemory(command)
+  const bareTexts = [P.plain(bare), P.plain(P.withoutSubstitutions(bare))]
+  const hasBare = (f) => fold(bare, system).includes(fold(f, system))
+  const vague = [...folders, ...parentsOf(folders)].some(hasBare) || bareTexts.some((t) => VAGUE.test(t) ||
     (cwd === home && /(?:^|[\s;&|(<>=])\.claude(?:\/|$|[\s;&|)<>])/.test(t)))
   const strong = folders.some(has) || texts.some((t) => /\.claude\/projects|claude_config_dir/.test(t))
   const weak = texts.some((t) => /projects|\.jsonl/.test(t))

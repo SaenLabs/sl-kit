@@ -5,6 +5,24 @@ Part of `docs/WORKFLOW.md`, which every session reads first: the keys of `.saen/
 name, and what each holds.
 <!-- /workflow:index -->
 
+**The watchman.** Turn `watchman.enabled` on: without it, leases past their end, idle agents and queued runs on idle
+CPUs are not checked; `settings-advice.mjs` says so until it is on. `settingsSilenced["broker.commands"]` with a reason
+of 10 to 300 characters also silences the watchman's empty-commands note.
+
+**What the owner can set.** `saenlabs-kit set <key> <json value>`, in a terminal and never in a Claude session, changes
+only `watchman.enabled`, `watchman.everyMin`, `watchman.fix`, `watchman.sessionIdleMinutes` and `checks.batch`, after a
+typed yes.
+
+**A test database for each worktree.** The repo sets `commands.storyDbUp` and `commands.storyDbDown`, its test setup
+reads `SAEN_TEST_DB`, and its unit commands run under `node .saen/test-db.mjs run -- <command>`, which creates the
+database once for the story (else the folder) and sets the variable; `run-ledger.mjs finish --story <key>` drops it. The
+repo also drops the shared database's name (the broker's needs flag) from its unit commands, or they still queue on it.
+Without `commands.storyDbUp`, or with `optIn.runLedger` off (db-up keeps its record in the run ledger), the command
+runs on the shared database and says so.
+
+**Per-merge units.** `commands.unitAll` gets the unit test files to run in the file `$SAEN_FILES`; a command that does
+not read it runs every unit test, and the check prints one line saying so with the time.
+
 | Key | What it holds |
 |---|---|
 | `integrationBranch` | the name of an epic's integration branch, with `{NN}` and `{slug}` taken from the epic folder |
@@ -78,6 +96,12 @@ name, and what each holds.
 | `broker.stackHoldMinutes` | optional: a whole number from 1 to 1440; 30 when missing: after this a holder of a shared name is named to everyone who waits |
 | `settingsSilenced` | optional: an object, `{}` when missing: the full name of a setting the repo does not need (`"commands.failureList"`) with a reason of 10 to 300 characters; `saenlabs-kit sync` names the settings left unset and what they cost, except the silenced ones |
 | `watchman.sessionIdleMinutes` | optional: a whole number from 5 to 240; 20 when missing: the minutes a main session with work in flight may show no change before the watchman reports rule `session-idle` (level `owner`); read with the rest of the `watchman` group: off until `watchman.enabled` is set |
+| `commands.ruleUnits` | optional: the repo's own rule tests; `node .saen/rule-units.mjs units` runs them when a story adds a check file, an env name, a port or an import into `scripts/`; not set: it says so and passes |
+| `riskyPaths` | optional: `money`, `permissions`, `auth`, `user data`, `untrusted input` and `migration`, each 1 to 50 path patterns; in 1.9.0 only the lead reads it, to mark a risky story. A top-level key that 1.8.x ignores |
+| `batchWorkers` | optional: 1 to 64; 6 when missing: the screen shards of a batch check. A top-level key that 1.8.x ignores; inside `checks` it is settings in error |
+| `guard.warnAt` | optional: above 0 and at most 1; 0.5 when missing: the share of its time limit after which a guard check says it was slow |
+| `context.remindAt` | optional: 1000 to 10000000; 500000 when missing: the context tokens after which a session is reminded to compact at its next checkpoint |
+| `alerts.ownerPush` | optional: `true` or `false`; `true` when missing: read from 1.9.1, when the phone push comes; until then it does nothing |
 | `drift.allow` | optional: 0 to 100 texts `"<path>:<rule id>"`, `[]` when missing, where the rule id is `builder-suite`, `builder-none`, `batch-full`, `approval-per-step`, `ai-trailer` or `attribution`: a line of the repo's instruction file that the owner accepts, so `saenlabs-kit check` prints `note: drift allowed: <path>:<rule id>` in its place and exits 0 when nothing else is wrong: harmless until set |
 | `sessions.mode` | optional: `single` or `pair`; `single` when missing. `pair` splits an epic between a lead session and a worker session (`docs/workflow/sessions.md`); the guards enforce it with the `guard` layer. Read from the committed settings of every default ref, `pair` when any says so, so a branch cannot turn it off; a bad value or another key under `sessions` is settings in error, which the build guards refuse, never `single` |
 | `tokenWeights` | optional: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`; at most 16) with `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 (`{}` when missing); the release report's cost column shows `weights not set` for a model with none: harmless until set |

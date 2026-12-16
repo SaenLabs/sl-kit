@@ -10,9 +10,13 @@
 // THE STORE: `<state folder>/check-records/<repo id>.batches.jsonl`, beside the check records, with their folder and
 // file modes, lock, size limit (16 MiB, then `.1`, one kept) and `prev` chain (check-records.mjs THE CHAIN; a line
 // that breaks it makes the reader throw). It is a store of its own: a 1.8.4 reader never sees it.
+// Every worktree of a repo shares it, and 1.8.x takes a line with any other key as a broken chain, so it keeps the
+// keys of 1.8.7 exactly; `owed` (below) goes to `<repo id>.batches.v19.jsonl`, a chain of its own that 1.8.x never
+// reads, as `{ of, owed }`: `of` the sha256 of the main store's line. readBatches puts it back on its line.
 //
 // A LINE: one JSON object, exactly
-//   { v: 1, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } (and `prev`)
+//   { v: 1, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } (and `prev`), and on a
+//   screens line of kit 1.9.0 also `owed` (written to the second store)
 //   time     when the part ended; epic: the epic folder name; commit: HEAD at the start; base: the batch's base
 //   part     units (commands.unitAll), units-shared (commands.unitShared) or screens (commands.checksForChange, then
 //            commands.runChecks)
@@ -21,8 +25,10 @@
 //   ranS     the seconds its command ran, without its wait for a lease
 //   command  commandHash(part, commands): the sha256 of the settings' texts that the part runs
 //   checks   screens: how many checks were named to commands.runChecks, null when it was asked for all; null for units
-//   scope    units: full. screens: names (only the named checks), shared (the named ones and commands.keyChecks) or
-//            full (every browser check)
+//   scope    units: full. screens: names (only the named checks), shared (the named ones and commands.keyChecks when
+//            set; from 1.8.8 the rest is owed) or full (every browser check; 1.8.8 writes it no more)
+//   owed     screens only, optional (ruling R11): how many lines this batch check wrote to the epic's owed record
+//            (owed.mjs). A line without it (kit 1.8.7) owes nothing
 //
 // GREEN: the newest line of every part that is set, on the same commit, has exit 0, no signal and clean true, and is no
 // selection that ran nothing (scope names with 0 checks).
@@ -44,6 +50,7 @@ import { openState } from './run-ledger.mjs'
 export const PARTS = Object.freeze(['units', 'units-shared', 'screens'])
 export const SCOPES = Object.freeze(['names', 'shared', 'full'])
 const SUFFIX = '.batches.jsonl'
+const SECOND = '.batches.v19.jsonl'
 const SETTINGS_FILE = '.saen/process.json'
 const KEYS = ['v', 'time', 'epic', 'commit', 'base', 'part', 'clean', 'exit', 'signal', 'ranS', 'command', 'checks',
   'scope']
@@ -63,14 +70,20 @@ export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM })
 export function isBatchLine(value) {
   if (!isObject(value)) return false
   const keys = Object.keys(value)
-  if (keys.length !== KEYS.length || !KEYS.every((key) => Object.hasOwn(value, key))) return false
-  const { v, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } = value
+  const owes = Object.hasOwn(value, 'owed')
+  if (keys.length !== KEYS.length + Number(owes) || !KEYS.every((key) => Object.hasOwn(value, key))) return false
+  const { v, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope, owed } = value
+  if (owes && (part !== 'screens' || !isCount(owed))) return false
   return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && isText(epic, EPIC) &&
     isText(commit, COMMIT) && isText(base, COMMIT) && PARTS.includes(part) && typeof clean === 'boolean' &&
     isCount(exit) && (signal === null || isText(signal, SIGNAL)) && typeof ranS === 'number' &&
     Number.isFinite(ranS) && ranS >= 0 && isText(command, HEX64) && (checks === null || isCount(checks)) &&
     SCOPES.includes(scope) && (part === 'screens' || (scope === 'full' && checks === null))
 }
+
+/** A line of the second store: { of, owed }. */
+const isOwedLine = (value) => isObject(value) && Object.keys(value).join() === 'of,owed' && isText(value.of, HEX64) &&
+  isCount(value.owed)
 
 /** The settings and the batch check's commands at a commit. See the top of this file. */
 export function commandsAt(top, commit, system = SYSTEM) {
@@ -120,12 +133,19 @@ export function commandHash(part, commands) {
 /** Adds a part's line of the working folder's repo: the sha256 of its stored line; throws why it cannot. */
 export function appendPart(line, system = SYSTEM) {
   if (!isBatchLine(line)) throw new Error('the line is not of the batch record shape')
-  return appendChained(line, system, storeName(system, SUFFIX), isBatchLine)
+  const { owed, ...main } = line
+  const id = appendChained(main, system, storeName(system, SUFFIX), isBatchLine)
+  if (owed !== undefined) appendChained({ of: id, owed }, system, storeName(system, SECOND), isOwedLine)
+  return id
 }
 
 /** The lines of the working folder's repo, oldest first; [] when there is no store; throws when it cannot be read. */
 export function readBatches(filter = {}, system = SYSTEM) {
-  return chained(openState(system), storeName(system, SUFFIX), isBatchLine).map((one) => one.record)
+  const state = openState(system)
+  const owed = new Map(chained(state, storeName(system, SECOND), isOwedLine).map(({ record }) => [record.of, record.owed]))
+  const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+  return chained(state, storeName(system, SUFFIX), isBatchLine)
+    .map(({ record, line }) => (owed.has(sha256(line)) ? { ...record, owed: owed.get(sha256(line)) } : record))
     .filter((line) => ['epic', 'commit'].every((key) => filter[key] === undefined || line[key] === filter[key]))
 }
 

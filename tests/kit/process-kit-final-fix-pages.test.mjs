@@ -266,14 +266,17 @@ describe('hooks.mjs: what counts as an entry, and a user settings file that is a
     const { entryOf, HOOKS } = await load(join(CORE, 'watchman-rules.mjs'))
     const w = world()
     const row = HOOKS.find((r) => r.script === 'command-guard.mjs')
-    const lock = HOOKS.find((r) => r.script === 'agent-lock.mjs')
-    put(join(w.home, '.claude', 'settings.json'), JSON.stringify({ hooks: { [lock.event]: [entryOf(lock)] } }))
+    // 112.8 DW-8: agent-lock also has its watch rows (PreToolUse, PostToolUse, PostToolUseFailure); the user file holds them all
+    const hooks = {}
+    for (const lock of HOOKS.filter((r) => r.script === 'agent-lock.mjs')) (hooks[lock.event] ??= []).push(entryOf(lock))
+    put(join(w.home, '.claude', 'settings.json'), JSON.stringify({ hooks }))
     const fake = { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [{ type: 'command', command: 'true # .saen/command-guard.mjs' }] }
     put(join(w.repo, '.claude', 'settings.json'), JSON.stringify({ hooks: { [row.event]: [fake] } }))
     const s = await sys(w)
     expect(await main(['check'], s)).toBe(1)
     expect(s.lines.some((l) => l.includes('.saen/command-guard.mjs, in .claude/settings.json'))).toBe(true)
-    put(join(w.repo, '.claude', 'settings.json'), JSON.stringify({ hooks: { [row.event]: [entryOf(row)] } }))
+    // 112.8 DW-8: check also names a missing status line, so a clean result needs a statusLine entry too
+    put(join(w.repo, '.claude', 'settings.json'), JSON.stringify({ hooks: { [row.event]: [entryOf(row)] }, statusLine: { type: 'command', command: 'node .saen/statusline-context.mjs' } }))
     const again = await sys(w)
     expect(await main(['check'], again)).toBe(0)
   })

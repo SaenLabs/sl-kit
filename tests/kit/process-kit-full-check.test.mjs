@@ -1184,7 +1184,7 @@ describe('short result', () => {
     lab.settings({}, lab.check({ life: 1500, says: `${marker}\nPASS\npassed\n`, child }))
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
-    expect(started.stdout).toMatch(/^state folder: .*\nstarted: w/)
+    expect(started.stdout).toMatch(/^state folder: .*\nplan: .*\nstarted: w/) // 1.8.8 (112.3 DW-4): the plan line at the start
     const outputs = [started, lab.run(['status'])]
     const waited = lab.run(['wait'])
     expect(word(waited)).toBe('incomplete')
@@ -1703,6 +1703,8 @@ describe('the broker lease (story 104.4 DW-3)', () => {
   /** A lab whose check writes its SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB to lease.txt, then runs the stand-in. */
   const leaseLab = (settings = {}) => {
     const lab = new Lab(settings)
+    // no folder counts as in memory: with the real answer, a TMPDIR on tmpfs adds `tmpKept` to `started`
+    lab.config({ inMemory: [] })
     const out = join(lab.dir, 'lease.txt')
     lab.settings(settings, `printf '%s %s %s' "$SAEN_LEASE" "$SAEN_CPUS" "$SAEN_MEM_GB" > '${out}'; ${lab.check({ life: 3000 })}`)
     return { lab, seen: () => readFileSync(out, 'utf8').split(' ') }

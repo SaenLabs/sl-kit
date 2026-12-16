@@ -13,20 +13,18 @@ main ──► integration branch (the integrationBranch value, filled in)
             ├─► story/XX.2-slug  (worktree <worktreeRoot>/XX.2)   ├ one batch, in parallel
             └─► story/XX.3-slug  (worktree <worktreeRoot>/XX.3)   ┘
             ◄── READY check, merge --no-ff each story, then one batch check
-        … next batch, from the merged result …
         final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
-        release (§ 4): re-runs only what changed since the final run
 ```
 
-Stories inside a batch run in parallel, each in its own worktree and on its own story branch. Batches run one after
-another: the next batch starts from the merged result of the one before. Two groups of stories that could run at the
-same time are one batch, not two parallel batches. The coordinator runs at most `workers.max` builders at once (4 when
-it is not set). It decides again before each wave and each new builder: `node .saen/workers.mjs may-start --running <n>`
-asks the broker whether one more builder's minimum fits now and prints why when it does not, leaving out the
-coordinator's own runs named with `--own <id>`, and the coordinator also asks the other leads it knows of. Holds still
-count: every full check, every held turn, every run of `commands.verifyPr` by the local gate and every
-`workers.mjs hold` takes its share off what the broker can grant. When it says no, the next builder starts when a
-running one ends; builders already running are not stopped.
+Stories in a batch run in parallel, each on its own worktree and branch. Batches run one after another: the next batch
+starts from the merged result of the one before. Two groups of stories that could run at the same time are one batch,
+not two parallel batches. The coordinator runs at most `workers.max` builders at once (4 when it is not set). It decides
+again before each wave and each new builder: `node .saen/workers.mjs may-start --running <n>` asks the broker whether
+one more builder's minimum fits now and prints why when it does not, leaving out the coordinator's own runs named with
+`--own <id>`, and the coordinator also asks the other leads it knows of. Holds still count: every full check, every held
+turn, every run of `commands.verifyPr` by the local gate and every `workers.mjs hold` takes its share off what the
+broker can grant. When it says no, the next builder starts when a running one ends; builders already running are not
+stopped.
 
 Every heavy run (a test suite, a build, a browser run) starts through the broker:
 `node .saen/broker.mjs run --class <class> --what <label> -- <command>`. The full check takes its own `final` lease:
@@ -47,7 +45,6 @@ and then arrival, starts when it is free, and a run that does not name it never 
 The final-gate and release browser runs start with `--quiet docker`, which keeps Docker still while they run: several
 quiet runs overlap, a run marked `--changes docker` and the kit's own container steps (the story database hooks and
 container cleanup) wait until the last one ends, and a new quiet run waits while a `--changes docker` run goes.
-
 A run that waits says why: `node .saen/broker.mjs status [<lease>]` shows each lease's class, what it runs, its repo and
 age, its progress line and its expected end, and each wait's age and reason. A run stopped with Ctrl-Z that still waits
 holds the line: `status` shows its id, and `node .saen/broker.mjs release <id>` frees it.
@@ -66,30 +63,27 @@ Where a repo sets `commands.stackUp`, a run that names `--needs stack` takes a s
 with `commands.stackUp` when none is free and there is room, resets it with `commands.stackReset` when the run ends, and
 stops one that has sat idle for `broker.stacks.idleStopMin` minutes with `commands.stackDown`.
 
-Builders commit on their story branch and never push it. The lead merges each story locally into the epic branch;
-only the epic branch is pushed, once, when the PR opens. The agent lock refuses an agent's push of a story branch.
-
-The steps below keep their numbers: other files cite them. In `pair` mode (`docs/workflow/sessions.md`) the worker
-session runs every step of this file and starts its agents; the lead starts none and runs no heavy check.
+Builders commit on their story branch and never push it. The lead merges each story locally into the epic branch; only
+the epic branch is pushed, once, when the PR opens. The agent lock refuses an agent's push of a story branch. In `pair`
+mode (`docs/workflow/sessions.md`) the worker session runs every step of this file and starts its agents; the lead
+starts none and runs no heavy check.
 
 ### Prepare (step 1)
 
 Before the first worktree of an epic, its `## Approvals` records hold the answers the epic needs: the plan, the mockups
 when a story has screens, and "Ready to implement?" (`docs/workflow/plan.md`, "Approvals"). Where the repo takes the
 `guard` layer, a story worktree or branch is refused until they do.
-
 For each story in the batch, branch from the current integration tip and add a worktree under `worktreeRoot`:
 `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`. Give each worker its own dev port, the
 `{port}` the coordinator fills in, so local checks never collide. When `commands.worktreeSetup` is set, run it inside
 the worktree with `{story}` and `{port}` filled in; it prepares the worktree the way this repo needs.
 
 Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs
-the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or
-`stack-doctor: commands.stackDoctor failed (exit <c>)` with the last lines of its output. A failure may end
-`(timed out after 300 s)` or `(interrupted by <signal>)` instead; with `--stack <n>`, success is
-`stack-doctor: ok (stack <n>)`. Examples: `docs/workflow/recipes/` (a port check for this hook, a story database, a
-Playwright progress reporter). The brief says which stack a builder uses: after a migration story merges, the lead
-applies the pending migrations to the shared stack, or builders use the epic's own stack.
+the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or `stack-doctor:
+commands.stackDoctor failed (exit <c>)` with the last lines of its output. A failure may end `(timed out after 300 s)`
+or `(interrupted by <signal>)` instead; with `--stack <n>`, success is `stack-doctor: ok (stack <n>)`. Examples:
+`docs/workflow/recipes/`. The brief says which stack a builder uses: after a migration story merges, the lead applies
+the pending migrations to the shared stack, or builders use the epic's own stack.
 
 ### Frozen acceptance tests (before step 2)
 
@@ -140,6 +134,12 @@ review and the final review, and for a missing or unreadable token log.
   `story.companions` setting. Report each one you changed, with the reason. After you commit,
   `node .saen/story-scope.mjs --story <story file> --base <integration branch>` prints each as `companion:` and any
   other file outside the list as `outside:`.
+- **A builder's runs are bounded.** An explicit `--class builder` run is refused (exit 2) when a test run (a test runner
+  or a test, check or e2e script) names none of the story's own test files (changed ones and their readers), or names a
+  test or check file or list holding another. Builds, servers, stacks pass. `--why "<text>"` (an owner ruling) lets one
+  through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end. A run that is exactly
+  `commands.unitAll` or `commands.unitShared` where the branch began passes, logged; never a browser or e2e one.
+- **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of
@@ -165,20 +165,18 @@ review and the final review, and for a missing or unreadable token log.
   `node .saen/broker.mjs run --class builder --what <label> -- <command>`, and give its workers `{cpus}`
   (`pytest -n {cpus}`). It waits for its grant by itself: never check the load, sleep or ask again.
 - Checks run in parallel. A lock or a turn is only for a shared service a check writes to, such as one local test
-  database; checks that don't touch it run side by side, each on its own port. A builder never runs another story's
-  checks.
+  database; the others run side by side, each on its own port. A builder never runs another story's checks.
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting
   carries a written reason beside it. When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to
   make it faster (`sl-fast-checks`) before the local gate is turned on.
 - Never add an entry to `.saen/known-failures.json`: only the owner or the coordinator adds one (§ 3).
 - **Never edit a script while a run of it is going:** bash reads a script as it runs, so an edit can break the run. Copy
   the script and edit the copy.
-- **A shared test database is named:** a command that needs it alone starts with `--needs <name>` (§ 2).
-  `node .saen/turn.mjs run <name> -- <command>` stays for repos that already use it: first come first served, with a
-  gap between holds, until each shard and builder has its own database (`sl-fast-checks`). Where
-  `commands.storyDbUp` is set, each story gets its own: `node .saen/run-ledger.mjs db-up --story XX.N` creates it once,
-  and `node .saen/run-ledger.mjs finish --story XX.N` runs `commands.storyDbDown`, so that story needs no name or turn
-  for it.
+- **A shared test database is named:** a command that needs it alone starts with `--needs <name>` (§ 2). `node
+  .saen/turn.mjs run <name> -- <command>` stays for repos that already use it: first come first served, with a gap
+  between holds, until each shard and builder has its own database (`sl-fast-checks`). Where `commands.storyDbUp` is
+  set, each story gets its own: `node .saen/run-ledger.mjs db-up --story XX.N` creates it once, and `node
+  .saen/run-ledger.mjs finish --story XX.N` runs `commands.storyDbDown`, so that story needs no name or turn for it.
 - **A shared thing is named, not locked:** a command that needs a shared test stack, a port range or one test database
   alone starts with `--needs <name>` (§ 2), and a command that starts or stops containers starts with
   `--changes docker`, so it waits while a final-gate or release browser run keeps Docker still. The kit's own story
@@ -198,28 +196,32 @@ review and the final review, and for a missing or unreadable token log.
   counts as left running that the owner has decided to leave, with the owner's words recorded beside the `finish`
   output. A `skipped: shared with <story>` line is READY only while that story is still being built in this epic;
   otherwise the coordinator runs `finish` for that story too.
-- When you end a turn to wait for a run, leave one line:
-  `Waiting: <lease> for <Done When n>, <progress>, ends ~HH:MM UTC; then <next>`, with the end time from
-  `node .saen/broker.mjs status <lease>`.
+- When you end a turn to wait for a run, leave one line: `Waiting: <lease> for <Done When n>, <progress>, ends ~HH:MM
+  UTC; then <next>`, with the end time from `node .saen/broker.mjs status <lease>`.
 - Exit 75 from `broker.mjs run` means rule 6 stopped the run for being idle: report it and do not retry.
 - The scope check reads two kinds of `## Files` item. An item starting `Sync` lists the kit paths a sync changed, which
   must match `.saen/process-kit.lock.json`. An item starting `Changed test` names a test file and quotes its `old:` and
   `new:` lines: those are then the only lines of it that may change. A file added to split a listed file that got too
-  long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of
-  its own).
+  long is a companion when its text moved out of that file, which shrank by at least what moved (at most 10 lines of its
+  own). A `Changed test` item with no quoted lines is a listed path.
 - Browser tests wait for a navigation with `toHaveURL`, never with a one-time `page.url()` read after a client-side
   navigation.
-- Report: status (done or blocked), the commits, each Done When with its evidence, the files changed, anything you
-  could not verify, and open questions.
+- Report: the commits, each Done When with its evidence, what you could not verify, and last the builder's return block
+  (`STATUS`, `COMMIT`, `FILES`, `CHECKS`, `OPEN`; `sl-builder`).
 
 ### Merge (step 4)
 
+**The merger's scripts** (`sl-merger`; the lead runs none by hand): `builder-return.mjs check` compares the reply with
+git and the records, so nobody reads a log; `screen-collision.mjs none`, `rule-units.mjs units` and
+`rule-units.mjs no-save` come before the merge, `merge-check.mjs readers` and `clear` after it. A story marked
+`**Model**: sonnet + opus review (<reason>)` (risky) also gets one **Opus** agent that reads the story and its diff
+only, before READY; Sonnet fixes each finding once; nothing is re-reviewed.
+
 **The READY check comes first**, before each merge, by the coordinator without an agent:
 
-1. every ticked Done When item has its evidence, each new test named and committed with the result of the builder's
-   one run, the builder's build start and end times, and the output of
-   `node .saen/affected-tests.mjs --base <integration branch>`; the coordinator asks for no run (the fail-before and
-   full runs come at the end);
+1. every ticked Done When item has its evidence, each new test named and committed with the result of the builder's one
+   run, the builder's build start and end times, and the output of `node .saen/affected-tests.mjs --base <integration
+   branch>`; the coordinator asks for no run (the fail-before and full runs come at the end);
 2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story's worktree, prints
    `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is
    outside the story's `## Files`; exit 1 means a file outside the list (the story file itself and generated files
@@ -242,9 +244,8 @@ clean `own-tests` record that covers its tip and holds each new or changed test 
 Where `optIn.frozenTests` is on, the READY check also runs
 `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge
 base of the integration branch and the story branch, so the other stories' tests merged since do not count. It fails
-when a frozen test's SHA-256 is not the one the story records, and on a new skip, only or todo marker in any test
-file. The check stays strict: the coordinator rules on each such case at the READY check and records the ruling in
-the story.
+when a frozen test's SHA-256 is not the one the story records, and on a new skip, only or todo marker in any test file.
+The check stays strict: the coordinator rules on each such case at the READY check and records the ruling in the story.
 
 Not READY: the story goes back to the same worker, with the gap named. READY: the coordinator appends a top-level `##
 Verification Report` to the story: the date, "READY check by the coordinator", the three results and the key test's
@@ -254,29 +255,29 @@ the story's merge, never on the story branch. `/sl-verify-story` is optional; it
 line (by hand: a note), else `story-ready: token line not checked: ...`. A check run refuses mid-merge or on an unclean
 tree (`<script>: refused: <why>`); an unlisted skip (`skips-allowed.json`) fails.
 
-Each READY story is merged into the integration branch with `git merge --no-ff`, in story order. The merge keeps
-git's default message, which names the story branch (`Merge branch 'story/XX.N-slug' into …`), or uses a message that
-names `STORY-XX.N`: the final review finds each story's changes through it. A story merged a second time (a fix) is
-merged the same way. Any file the
-repo's product rules say is generated (a test catalogue, for example; where the repo keeps them, its synced copies of
-the process kit with their locks and any record of the kit's hashes) is then regenerated and committed by the
-coordinator, at each merge. No story lists a generated file in its `## Files`, so two stories in one batch never share
-one. A conflict
+Each READY story is merged into the integration branch with `git merge --no-ff`, in story order. The merge keeps git's
+default message, which names the story branch (`Merge branch 'story/XX.N-slug' into …`), or uses a message that names
+`STORY-XX.N`: the final review finds each story's changes through it. A story merged a second time (a fix) is merged the
+same way. Any file the repo's product rules say is generated (a test catalogue, for example; where the repo keeps them,
+its synced copies of the process kit with their locks and any record of the kit's hashes) is then regenerated and
+committed by the coordinator, at each merge. No story lists a generated file in its `## Files`, so two stories in one
+batch never share one. A conflict
 that is mechanical is resolved at the merge. Anything else goes back to the worker with the conflict attached.
 
-A story that follows the tip (§ 1 rule 6) is merged after the story it follows, once it has re-vendored from the tip
-that merge made.
+A story that follows the tip (§ 1 rule 6) is merged after the story it follows, once it has
+re-vendored from the tip that merge made.
 
-The agent lock refuses moving an integration branch to another commit (`git branch -f`, `git update-ref`,
-`git checkout -B`, `git switch -C`, or a fetch or push into it), the coordinator's own commands too. A history rewrite
-of an integration branch goes onto a new branch name, or the owner runs it.
+The agent lock refuses moving an integration branch to another commit
+(`git branch -f`, `git update-ref`, `git checkout -B`, `git switch -C`, or a fetch or push into it), the coordinator's
+own commands too. A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.
 
 ### Batch gate (step 5)
 
 Each batch merge gets one batch check, run by the coordinator or the merger, never by builders. It has four parts:
 
 1. Each story is READY (step 4).
-2. **The batch rule** (stated here only; every other file points here). On the merged tip, with a clean tree and the
+2. **The batch rule** (stated here only; every other file points here). Screens run on `batchWorkers` shards (a
+   top-level key; 6 when not set), and a `planned time` line prints first. On the merged tip, with a clean tree and the
    generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`. All unit tests
    (`commands.unitAll`, and `commands.unitShared` for those that need the shared stack) and the browser tests of the
    changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
@@ -285,8 +286,9 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    - Green: every part is green on that commit. The next batch starts only on green.
    - Red: fix everything together, then run the same complete check again, never one part alone. Meanwhile one fix
      story at a time may start: its file is new since the red commit, with `**Fixes batch check**: <first 12 of that>`.
-   - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses
-     adds `commands.keyChecks` to the changed screens' tests; with no map or an old one, every browser test runs.
+   - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses,
+     or one the map cannot place, runs the named screens and `commands.keyChecks`; the rest is written as OWED, and
+     the PR's one full run must cover it.
    A failure goes back to the story's worker. A timing failure is compared with the last release before it is called
    load: the same command at the previous release tag, three runs, their median beside the failure; "flaky" without
    that comparison is not accepted (`docs/workflow/finish-and-release.md`, "What still guards quality", item 7).
@@ -305,20 +307,18 @@ logged.` The merge itself is never refused; `node .saen/check-gate.mjs batch --e
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
 `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not
 the same text as a command that already ran, and the first that fails stops the push, so a lint or type error does not
-wait for the full check.
-
-`/sl-epic-review` `plan` and `batch` run only at the owner's explicit request, on **Opus** (**Fable** where sign-in,
-user data or money is in scope), and Phase B is not re-run after fixes.
+wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the owner's explicit request, on **Opus**
+(**Fable** where sign-in, user data or money is in scope), and Phase B is not re-run after fixes.
 
 ### Clean up (step 6)
 
 Remove the batch's worktrees and story branches. The next batch branches from the new integration tip, so it always
-builds on checked work. A fix found later (at a later batch gate or at the final gate) recreates the story branch
-from the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and
-is merged as step 4 says.
+builds on checked work. A fix found later (at a later batch gate or at the final gate) recreates the story branch from
+the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is
+merged as step 4 says.
 
-Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of
-`node .saen/run-ledger.mjs report`.
+Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node
+.saen/run-ledger.mjs report`.
 
 ### One machine, several sessions (step 7)
 

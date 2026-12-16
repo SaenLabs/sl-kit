@@ -632,15 +632,17 @@ describe('story 107.1, DW-8: story-ready prints the approvals verdict', () => {
       'approvals: UI approved: missing',
       'approvals: Ready to implement: missing',
       'story-ready: epic 9-nine is not approved for building. Show the owner the plan page with the one question "Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/9-nine/README.md (docs/workflow/plan.md, "Approvals").',
+      // Epic 112 (DW-4, R89): an approvals refusal ends with the owner-away words
+      'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.',
     ])
     expect(r.stdout).not.toContain('ready (')
-    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE')
+    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE=')
   })
-  it('the override is the guard\'s: this script reads none, so the exit stays 1 and nothing is logged (review B L3)', () => {
+  it('the override is the guard\'s: a free-text reason does not pass (R89), so the exit stays 1 and nothing is logged (review B L3)', () => {
     const made = epicLab('# Epic 9\n')
     const r = runScript(made.repo, ['--story', made.story], { env: { ...ENV, SAEN_GUARD_OVERRIDE: 'a reason' } })
     expect(r.status).toBe(1)
-    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE')
+    expect(r.stdout).not.toContain('SAEN_GUARD_OVERRIDE=')
     expect(r.stdout).not.toContain('ready (')
   })
   it('a finding and an unapproved epic: the findings, the approvals lines, no ready line, exit 1', () => {

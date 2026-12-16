@@ -235,7 +235,7 @@ describe('collision-check.mjs (97.15 DW-17)', () => {
     const source = readFileSync(SCRIPT, 'utf8')
     const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
     expect(imports.length).toBeGreaterThan(0)
-    for (const i of imports) expect(i, i).toMatch(/^node:/)
+    for (const i of imports) expect(i, i).toMatch(/^(node:|\.\/screen-collision\.mjs$)/)
     expect(source).not.toMatch(/child_process|\bimport\(|require\(/)
   })
 

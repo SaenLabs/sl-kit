@@ -18,7 +18,7 @@ import { main, missingHooks, SYSTEM } from '../../kit/core/.saen/hooks.mjs'
 import { entryOf, HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
 
 const GUARD = ['command-guard', 'agent-start-guard', 'ask-guard', 'session-guard', 'agent-runs', 'agent-lock']
-const ALL = [...GUARD, 'brief-warning']
+const ALL = [...GUARD, 'brief-warning', 'context-watch']
 const REPO_FILE = '.claude/settings.json'
 const USER_FILE = '~/.claude/settings.json'
 
@@ -87,7 +87,7 @@ describe('DW-1 check', () => {
     expect(await main(['check'], s)).toBe(1)
     expect(missingLines(s.lines)).toEqual(HOOKS.map((row) =>
       [row.event, row.matcher ?? '(none)', row.script, row.file === 'user' ? USER_FILE : REPO_FILE]))
-    expect(missingLines(s.lines)).toHaveLength(10)
+    expect(missingLines(s.lines)).toHaveLength(15)
   })
   it('every entry present: `hooks: all entries present`, exit 0', async () => {
     const w = world()
@@ -113,7 +113,7 @@ describe('DW-1 check', () => {
     const old = process.env.HOME
     process.env.HOME = fake
     try {
-      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(10)
+      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(15)
     } finally {
       process.env.HOME = old
     }
@@ -144,6 +144,7 @@ describe('DW-2 one list, read by hooks.mjs; missingHooks', () => {
     const w = world(['agent-lock'])
     expect(missingHooks(w.repo, sys(w)).missing).toEqual([
       { event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', script: 'agent-lock.mjs', file: USER_FILE },
+      ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => ({ event, matcher: '*', script: 'agent-lock.mjs', file: USER_FILE })),
     ])
   })
   it('settings that cannot be read give { why }', () => {
@@ -392,4 +393,25 @@ describe('SYSTEM.ask in a real terminal', () => {
     clearTimeout(timer)
     expect(out).toContain('GOT "yes"')
   }, 30_000)
+})
+
+describe('the user-level watch entries in a repo on an older kit (final review H1)', () => {
+  // An older agent lock has no `watch`: run with it, it refuses after every call. The stub stands in for it.
+  const OLD_LOCK = "process.stderr.write('agent-lock: the hook input is not one this lock can check, so the call is refused.\\n'); process.exit(2)\n"
+  const run = (repo, row) => spawnSync('sh', ['-c', entryOf(row).hooks[0].command], {
+    cwd: repo, env: { ...process.env, CLAUDE_PROJECT_DIR: repo }, input: '{"hook_event_name":"PostToolUse"}', encoding: 'utf8',
+  })
+  const watchRows = HOOKS.filter((row) => row.args === 'watch')
+
+  it('each watch entry does nothing, quietly, where .saen/lock-sync.mjs is absent; it runs the lock where it is there', () => {
+    expect(watchRows.map((row) => row.event)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
+    const repo = temp('kit-hooks-old-')
+    put(join(repo, '.saen', 'agent-lock.mjs'), OLD_LOCK)
+    for (const row of watchRows) expect([row.event, run(repo, row).status, run(repo, row).stdout, run(repo, row).stderr]).toEqual([row.event, 0, '', ''])
+    put(join(repo, '.saen', 'lock-sync.mjs'), '')
+    for (const row of watchRows) expect([row.event, run(repo, row).status]).toEqual([row.event, 2])
+    // the lock's own entry is unchanged: it never needed the watch
+    const own = HOOKS.find((row) => row.script === 'agent-lock.mjs' && row.args === undefined)
+    expect(entryOf(own).hooks[0].command).not.toContain('lock-sync.mjs')
+  })
 })

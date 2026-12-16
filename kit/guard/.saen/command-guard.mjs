@@ -47,6 +47,7 @@
  * that holds one of these words (R17, M2). SAEN_GUARD_OVERRIDE=<reason> passes a not-approved epic, logged as
  * `approvals <folder>`. The check is approvals-guard.mjs beside this file (its third import), run in a worker; given up
  * after 8 s, it has its own line, which an override passes too (1.8.6: settleSlow). Without it nothing of this applies.
+ * 1.8.8: the timing, the stored verdict and the records are guard-timing.mjs's (see its top), loaded through it.
  *
  * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
  * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
@@ -63,7 +64,7 @@ const [MAX_INPUT, MAX_COMMAND, MAX_DEPTH] = [1024 * 1024, 128 * 1024, 20]
 const MAX_WORK = 4 * 1024 * 1024 // characters and words read in all, texts inside texts included
 const INPUT_MS = 5000
 
-const REASONS = {
+const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'; const REASONS = { // as the lease helper's OWNER_AWAY
   payload: 'the hook input is not one this guard can check, so the call is refused.',
   internal: 'the check failed, so the call is refused.',
   unreadable: 'this command holds something the guard cannot read with certainty. Write it more simply, or split it.',
@@ -72,7 +73,7 @@ const REASONS = {
     "hooks-off git is allowed only in the exact forms of the kit's PR skills: run the skill's block as written. " +
     'Never retry without -c core.hooksPath=/dev/null while a PR is checked out: its hooks would run.',
   gates: 'quality gates stay on: no SKIP_* variable may be set. The owner can run the command in their own terminal.',
-  main: 'pushing to main or master is not allowed. Push a feature branch and open a PR.',
+  main: `pushing to main or master is not allowed. Push a feature branch and open a PR.\n${OWNER_AWAY}`,
   force: 'force pushes are not allowed on any branch. The owner can run one in their own terminal.',
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
@@ -1432,7 +1433,7 @@ async function checkEpicPr(command) {
   let gate = { refused: false }
   for (const one of scan.found) if (!gate.refused) gate = await report.prGate(undefined, { cwd: one.cwd, branch: flagOf(one.words, checkGate?.prHead), base: flagOf(one.words, checkGate?.prBaseName) })
   if (!gate.refused) return
-  const refusal = new Refusal('epicPr', EPIC_PR_WAITS, gate.lines.join('\n'))
+  const refusal = new Refusal('epicPr', `${EPIC_PR_WAITS}\n${OWNER_AWAY}`, gate.lines.join('\n'))
   if (!(await (await brokerHelper())?.allLogged(EPIC_PR.join(' '), scan.found.map((one) => one.override)))) throw refusal
 }
 
@@ -1568,12 +1569,15 @@ async function checkApprovals(command, input) {
     const logWrite = request.logs.some((c) => c.writes || c.paths.length > 0)
     if (!gated && !other && !request.unreadable && !request.refFiles && !logWrite) return
   }
-  const verdict = await helper.withLimit(helper.runWorker(request, true))
-  if (verdict.slow && (await helper.settleSlow?.(request, GATE_WORD))) return
-  if (verdict.slow || verdict.failed || verdict.key) refuse(verdict.slow ? 'slow' : verdict.key ?? 'internal')
-  const lines = verdict.line ? [verdict.line] : await helper.settle(verdict, process.env.SAEN_GUARD_OVERRIDE)
-  if (lines) throw new Refusal('approvals', lines.at(-1).replace(/^command-guard: /, ''), lines.slice(0, -1).join('\n') || undefined)
+  const timing = (await helper.kitModule('./guard-timing.mjs')) ?? refuse('internal') // ships with this file (1.9.0)
+  const found = await timing.timedVerdict(helper, request, { gate: GATE_WORD, input, notes, slow: REASONS.slow })
+  if (found) throw new Refusal(found.key, found.text, found.before)
 }
+
+// ── the records (kit 1.8.8, guard-timing.mjs) ────────────────────────────────
+const STARTED = Date.now()
+const notes = [] // lines printed when the call passes
+let guardName = 'command-guard' // the guard a refusal is recorded for (the pair rules: pair-guard)
 
 // ── the check gates (kit 1.8.2, 108.5) ──────────────────────────────────────
 const BATCH_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout)(?:$|[^a-z0-9_-])/
@@ -1603,14 +1607,17 @@ async function checkGates(command, input) {
   const gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: argsOf(words) }))
   const found = gate.guardBatch(gits, git.classify)
   if (found === null) return
-  const refusal = new Refusal('checks', found.last, found.lines.join('\n'))
-  if (!(await (await brokerHelper())?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw refusal
+  const H = await brokerHelper()
+  if (!(await H?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw new Refusal('checks', found.last, [...found.lines, ...(H?.unlogged ?? [])].join('\n'))
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */
 async function checkPair(command, input) {
+  guardName = 'pair-guard'
   const found = await (await approvalsHelper())?.checkPair?.(command, input, parser, await brokerHelper())
-  if (found) throw new Refusal(found.key, found.text)
+  if (found?.note) notes.push(found.note) // 1.8.8: a pass after half its limit
+  else if (found) throw new Refusal(found.key, found.text)
+  guardName = 'command-guard'
 }
 
 // ── the payload ─────────────────────────────────────────────────────────────
@@ -1648,8 +1655,11 @@ if (!process.commandGuardLibrary) {
     if (finished) return
     finished = true
     process.exitCode = key ? 2 : 0
-    if (!key) process.exit()
-    process.stderr.write(`${before ? `${before}\n` : ''}command-guard: ${text ?? REASONS[key] ?? REASONS.internal}\n`, () => process.exit())
+    if (!key && notes.length === 0) process.exit()
+    if (!key) return process.stderr.write(`${notes.join('\n')}\n`, () => process.exit())
+    const line = `command-guard: ${text ?? REASONS[key] ?? REASONS.internal}`
+    const record = { guard: guardName, key, ms: Date.now() - STARTED, line } // guard-timing.mjs keepRefusal
+    approvalsHelper().then(async (A) => (await A?.kitModule('./guard-timing.mjs'))?.keepRefusal(A, hookInput, record)).catch(() => {}).finally(() => process.stderr.write(`${before ? `${before}\n` : ''}${line}\n`, () => process.exit()))
   }
   process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 

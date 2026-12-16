@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.8.7",
+  "kitVersion": "1.9.0",
   "layers": {
     "core": {
       "files": [
@@ -33,6 +33,7 @@
         ".saen/deps-gate.mjs",
         ".saen/nightly.mjs",
         ".saen/release-report.mjs",
+        ".saen/release-speed.mjs",
         ".saen/workers.mjs",
         ".saen/affected-tests.mjs",
         "docs/workflow/settings.md",
@@ -78,6 +79,9 @@
         ".saen/full-check-time.mjs",
         ".saen/usage.mjs",
         ".saen/watchman-sessions.mjs",
+        ".saen/attention.mjs",
+        ".saen/watchman-status.mjs",
+        ".saen/stop-server.mjs",
         ".saen/approvals-exempt.mjs",
         ".saen/check-gate.mjs",
         ".saen/story-ready-records.mjs",
@@ -104,6 +108,11 @@
         ".saen/batch-check.mjs",
         ".saen/batch-records.mjs",
         ".saen/broker-full-only.mjs",
+        ".saen/broker-run.mjs",
+        ".saen/broker-builder.mjs",
+        ".saen/test-summary.mjs",
+        ".saen/builder-return.mjs",
+        ".saen/check-records-next.mjs",
         ".saen/change-map.mjs",
         ".saen/failure-log.mjs",
         ".saen/settings-advice.mjs",
@@ -112,12 +121,22 @@
         ".saen/chain-links.mjs",
         ".saen/full-check-results.mjs",
         ".saen/pr-base.mjs",
-        ".saen/stricter-tests.mjs"
+        ".saen/stricter-tests.mjs",
+        ".saen/owed.mjs",
+        ".saen/test-db.mjs",
+        ".saen/screen-collision.mjs",
+        ".saen/approvals-after-ready.mjs",
+        ".saen/merge-check.mjs",
+        ".saen/full-check-plan.mjs",
+        ".saen/gate-list.mjs",
+        ".saen/rule-units.mjs"
       ]
     },
     "checkpoint": {
       "files": [
-        ".claude/skills/sl-sync-it/SKILL.md"
+        ".claude/skills/sl-sync-it/SKILL.md",
+        ".saen/context-watch.mjs",
+        ".saen/statusline-context.mjs"
       ]
     },
     "skills": {
@@ -140,6 +159,9 @@
       "files": [
         ".saen/command-guard.mjs",
         ".saen/agent-lock.mjs",
+        ".saen/guard-records.mjs",
+        ".saen/guard-timing.mjs",
+        ".saen/override-first.mjs",
         ".saen/session-guard.mjs",
         ".saen/agent-runs.mjs",
         ".saen/agent-start-guard.mjs",
@@ -150,7 +172,8 @@
         ".saen/ask-guard.mjs",
         ".saen/pair-guard.mjs",
         ".saen/session-pair.mjs",
-        ".saen/pair-files.mjs"
+        ".saen/pair-files.mjs",
+        ".saen/lock-sync.mjs"
       ]
     }
   },

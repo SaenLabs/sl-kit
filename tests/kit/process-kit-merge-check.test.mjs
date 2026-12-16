@@ -1,0 +1,310 @@
+/**
+ * process-kit-merge-check.test.mjs — story 112.21: the checks that read a story's files run on the merged commit.
+ *
+ * Each test makes a git repo in a temporary folder with an integration branch, story branches merged into it, stand-in
+ * commands and a state folder of its own; the real merge-check.mjs and broker.mjs run with SAEN_BROKER=off.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
+const SCRIPT = join(CORE, 'merge-check.mjs')
+const { selectReaders, SYSTEM } = await import(SCRIPT)
+const { read } = await import(join(CORE, 'check-records.mjs'))
+const { readOwed } = await import(join(CORE, 'owed.mjs'))
+const { saveMap } = await import(join(CORE, 'change-map.mjs'))
+const EPIC = '12-x'
+const scratch = []
+afterAll(() => scratch.forEach((dir) => rmSync(dir, { recursive: true, force: true })))
+const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false',
+  '-c', 'core.hooksPath=/dev/null']
+
+const story = (id, batch, screens) => `# Story ${id}\n\n**Batch**: ${batch}\n**Screens**: ${screens}\n`
+
+class Lab {
+  constructor({ commands = {}, map = true, stories = [['12.1', '1', '/one'], ['12.2', '1', '/two']] } = {}) {
+    this.dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-merge-check-')))
+    scratch.push(this.dir)
+    for (const name of ['repo', 'home', 'map', 'out']) mkdirSync(join(this.dir, name), { recursive: true })
+    this.repo = join(this.dir, 'repo')
+    this.state = join(this.dir, 'state')
+    this.out = join(this.dir, 'out')
+    mkdirSync(this.state, { mode: 0o700 })
+    writeFileSync(join(this.dir, 'map', 'held-check'), 'app.js\n')
+    const all = {
+      unitAll: `cat "$SAEN_FILES" > '${this.out}/units'; pwd > '${this.out}/pwd'; echo units ran`,
+      checksForChange: 'echo held-check',
+      runChecks: `cat "$SAEN_FILES" > '${this.out}/checks'; echo checks ran`,
+      ...commands,
+    }
+    this.write('.saen/process.json', JSON.stringify({
+      commands: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== null)) }))
+    this.write('.gitignore', 'node_modules\n')
+    this.write('app.js', 'export const a = 1\n')
+    this.write('app.test.js', "import './app.js'\n")
+    this.write('e2e/one.spec.js', "go('/one')\n")
+    this.write('e2e/two.spec.js', "go('/two')\n")
+    for (const [id, batch, screens] of stories) this.write(`docs/epics/${EPIC}/stories/STORY-${id}-s.md`, story(id, batch, screens))
+    this.git('init', '-q', '-b', 'main')
+    this.base = this.commit('base')
+    this.git('checkout', '-q', '-b', `feature/epic-${EPIC}`)
+    this.env = { PATH: process.env.PATH, HOME: join(this.dir, 'home'), LC_ALL: 'C', SAEN_STATE_DIR: this.state,
+      SAEN_BROKER: 'off' }
+    this.system = { ...SYSTEM, stateDir: () => this.state, cwd: () => this.repo }
+    if (map) expect(saveMap(join(this.dir, 'map'), this.base, this.system)).toHaveProperty('dir')
+  }
+  write(path, text) {
+    mkdirSync(dirname(join(this.repo, path)), { recursive: true })
+    writeFileSync(join(this.repo, path), text)
+  }
+  git(...args) {
+    const r = spawnSync('git', [...IDENTITY, ...args], { cwd: this.repo, encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+    return r.stdout.trim()
+  }
+  commit(message) {
+    this.git('add', '-A')
+    this.git('commit', '-q', '--allow-empty', '-m', message)
+    return this.git('rev-parse', 'HEAD')
+  }
+  /** A story branch with the files changed, merged with a merge commit (or fast-forwarded): the merge commit. */
+  merge(id, files, { ff = false } = {}) {
+    this.git('checkout', '-q', '-B', `story/${id}-s`)
+    for (const [path, text] of Object.entries(files)) this.write(path, text)
+    this.commit(`feat(${id}): change`)
+    this.git('checkout', '-q', `feature/epic-${EPIC}`)
+    this.git('merge', '-q', ff ? '--ff-only' : '--no-ff', ...(ff ? [] : ['-m', `merge(${id}): story`]), `story/${id}-s`)
+    return this.git('rev-parse', 'HEAD')
+  }
+  run(args) {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: this.repo, encoding: 'utf8', timeout: 90_000,
+      env: this.env })
+    expect(r.error).toBeUndefined()
+    return { ...r, text: r.stdout + r.stderr }
+  }
+  readers(id) {
+    return this.run(['readers', '--epic', EPIC, '--story', id])
+  }
+  clear(...more) {
+    return this.run(['clear', '--epic', EPIC, ...more])
+  }
+  ran(name) {
+    const path = join(this.out, name)
+    return existsSync(path) ? readFileSync(path, 'utf8') : null
+  }
+  records(id) {
+    return read({ kind: 'merge-readers', story: id }, this.system)
+  }
+  summary(id) {
+    return this.records(id).findLast((one) => one.what === 'merge-readers summary')
+  }
+}
+
+describe('DW-1, DW-2, DW-4: the merge commit, its readers, and the run in its own worktree', () => {
+  it('runs the unit tests and checks that read the change, at the merge commit, and removes the worktree', () => {
+    const lab = new Lab()
+    const merge = lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.write('later.txt', 'the next commit\n')
+    lab.commit('later')
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout).toMatch(/merge-readers: 12\.1: 1 unit files, 1 checks \(0 for earlier stories\), \d+ workers/)
+    expect(lab.ran('units')).toBe('app.test.js\n')
+    expect(lab.ran('checks')).toBe('held-check\n')
+    expect(lab.ran('pwd').trim()).not.toBe(lab.repo)
+    expect(lab.summary('12.1')).toMatchObject({ commit: merge, exit: 0 })
+    expect(lab.records('12.1').map((one) => one.what).sort()).toContain('merge-readers 12.1 checks')
+    expect(lab.git('worktree', 'list').split('\n')).toHaveLength(1)
+  }, 90_000)
+
+  it('a changed test file is always run; a file the map does not hold runs the story route checks', async () => {
+    const lab = new Lab()
+    const merge = lab.merge('12.1', { 'other.js': 'export {}\n', 'new.test.js': '// new\n' })
+    const picked = await selectReaders(lab.repo, `${merge}^1`, merge, ['/one'], lab.system)
+    expect(picked.units).toContain('new.test.js')
+    expect(picked.checks).toEqual(['e2e/one.spec.js', 'held-check'])
+    expect(picked.unread).toEqual([])
+    const none = await selectReaders(lab.repo, `${merge}^1`, merge, [], lab.system)
+    expect(none.unread).toEqual(['other.js'])
+  }, 90_000)
+
+  it('a fast-forward counts the story commits and says so; a merged twice story counts the newest merge', () => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'app.js': 'export const a = 3\n' }, { ff: true })
+    const ff = lab.readers('12.1')
+    expect(ff.stdout, ff.text).toContain('fast-forward')
+    const again = lab.merge('12.1', { 'app.js': 'export const a = 4\n' })
+    expect(lab.readers('12.1').status).toBe(0)
+    expect(lab.summary('12.1').commit).toBe(again)
+  }, 90_000)
+
+  it('refuses a story that is not merged and a tree that is not clean', () => {
+    const lab = new Lab()
+    expect(lab.readers('12.2').text).toContain('is not merged')
+    lab.merge('12.1', { 'app.js': 'export const a = 5\n' })
+    lab.write('dirty.js', 'x\n')
+    const r = lab.readers('12.1')
+    expect(r.status).toBe(1)
+    expect(r.text).toContain('not clean')
+  }, 90_000)
+})
+
+describe('DW-3: the routes of the stories of the batch merged before', () => {
+  it('adds their checks and counts them in the plan line', () => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
+    const r = lab.readers('12.2')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout).toMatch(/2 checks \(1 for earlier stories\)/)
+    expect(lab.ran('checks')).toBe('held-check\ne2e/one.spec.js\n')
+  }, 90_000)
+})
+
+describe('DW-5: nothing is green by default', () => {
+  it('with no change map the browser part and the unread file are owed and the record says not-checked', () => {
+    const lab = new Lab({ map: false, stories: [['12.1', '1', 'none']] })
+    const merge = lab.merge('12.1', { 'style.css': 'a{}\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(3) // H5: exit 3 is not checked; the merger goes on
+    expect(r.text).toContain('not checked (owed): style.css')
+    const record = lab.summary('12.1')
+    expect(record).toMatchObject({ result: 'not-checked', commit: merge })
+    expect(record.files.map((f) => f.path)).toEqual(['style.css'])
+    expect(readOwed({ epic: EPIC }, lab.system)).toMatchObject([{ commit: merge, checks: ['FULL', 'style.css'] }])
+    expect(lab.clear().status).toBe(0)
+  }, 90_000)
+})
+
+describe('DW-6: clear', () => {
+  it('passes with no record yet, then blocks on a red story, names later ones, and --accept passes it', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    expect(lab.clear().status).toBe(0)
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
+    const r = lab.readers('12.1')
+    expect(r.status).toBe(1)
+    expect(r.text).toContain('check again after the fix: 12.2')
+    const blocked = lab.clear()
+    expect(blocked.status).toBe(1)
+    expect(blocked.text).toContain('12.1: its readers are red')
+    expect(blocked.text).toContain('12.2: no merge-readers record')
+    expect(lab.clear('--accept', 'short').status).toBe(2)
+    const accepted = lab.clear('--accept', 'known broken check, fixed in the next story')
+    expect(accepted.stdout, accepted.text).toContain('12.1 passed by --accept')
+    expect(accepted.status).toBe(1)
+    const line = /merge-readers: accepted: 12\.1 at [0-9a-f]{12}: known broken check, fixed in the next story/
+    expect(accepted.stdout).toMatch(line)
+    const next = lab.clear() // one call only: the story blocks again, and stays listed
+    expect(next.text).toContain('12.1: its readers are red')
+    expect(next.stdout).toMatch(line)
+    expect(lab.readers('12.2').stdout).toMatch(line)
+    expect(readdirSync(lab.state, { recursive: true }).some((f) => String(f).includes('override'))).toBe(true)
+  }, 90_000)
+
+  it('keeps the --accept reason in `reason`, never in `log`', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.readers('12.1')
+    lab.clear('--accept', 'known broken check, fixed in the next story')
+    const record = lab.records('12.1').find((one) => one.what === 'merge-readers accept')
+    expect(record.reason).toBe('known broken check, fixed in the next story')
+    expect(record).not.toHaveProperty('log')
+  }, 90_000)
+
+  it('does not count merges older than the first record', () => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
+    expect(lab.readers('12.2').status).toBe(0)
+    expect(lab.clear().status).toBe(0)
+  }, 90_000)
+})
+
+describe('review fixes: M11 a fix on the branch, M13 browser specs, M6 the reserved labels, H5 exit 3', () => {
+  it('M11: a red story is cleared by a fix committed on the integration branch and readers run again', () => {
+    const lab = new Lab({ commands: { runChecks: 'grep -q fixed app.js' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    expect(lab.clear().text).toContain('12.1: its readers are red')
+    lab.write('app.js', 'export const a = 2 // fixed\n')
+    const tip = lab.commit('fix: the check')
+    const again = lab.readers('12.1')
+    expect(again.status, again.text).toBe(0)
+    expect(again.stdout).toContain('checked again at the tip')
+    expect(lab.summary('12.1')).toMatchObject({ commit: tip, exit: 0 })
+    const cleared = lab.clear()
+    expect(cleared.status, cleared.text).toBe(0)
+  }, 90_000)
+
+  it('H5: a changed file no check reads (config.yml) is exit 3, not checked', () => {
+    const lab = new Lab({ stories: [['12.1', '1', 'none']] })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n', 'config.yml': 'a: 1\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(3)
+    expect(r.text).toContain('not checked (owed): config.yml')
+    expect(lab.clear().status).toBe(0)
+  }, 90_000)
+
+  it('M13: a changed browser spec goes to the checks, never to the unit command', async () => {
+    const lab = new Lab()
+    const merge = lab.merge('12.1', { 'e2e/login.spec.js': "go('/login')\n", 'app.js': 'export const a = 2\n' })
+    const picked = await selectReaders(lab.repo, `${merge}^1`, merge, [], lab.system)
+    expect(picked.units).not.toContain('e2e/login.spec.js')
+    expect(picked.checks).toContain('e2e/login.spec.js')
+    const off = new Lab({ commands: { runChecks: null, checksForChange: null } })
+    const other = off.merge('12.1', { 'e2e/login.spec.js': "go('/login')\n" })
+    const none = await selectReaders(off.repo, `${other}^1`, other, [], off.system)
+    expect(none.units).toEqual([])
+    expect(none.unread).toEqual(['e2e/login.spec.js'])
+  }, 90_000)
+
+  it.each(['merge-readers summary', 'merge-readers accept'])('M6: broker --record refuses --what %s', (what) => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = spawnSync(process.execPath, [join(CORE, 'broker.mjs'), 'run', '--record', 'merge-readers', '--story', '12.1',
+      '--epic', EPIC, '--what', what, '--', 'true'], { cwd: lab.repo, encoding: 'utf8', env: lab.env, timeout: 60_000 })
+    expect(r.status, r.stderr).toBe(2)
+    expect(r.stderr).toContain("merge-check.mjs's own label")
+    expect(lab.records('12.1')).toEqual([])
+  }, 90_000)
+})
+
+describe('R91: a unitAll that does not use $SAEN_FILES', () => {
+  it('says once that all units ran; a command that uses it gets no line', () => {
+    const line = /unitAll does not use \$SAEN_FILES: all units ran \(\d+ s\); see the docs/g
+    const lab = new Lab({ commands: { unitAll: 'echo every unit' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout.match(line)).toHaveLength(1)
+    const uses = new Lab()
+    uses.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(uses.readers('12.1').stdout).not.toMatch(line)
+  }, 90_000)
+})
+
+describe('DW-7: only Markdown runs no browser check', () => {
+  it('says why and passes', () => {
+    const lab = new Lab()
+    lab.merge('12.1', { 'notes.md': '# n\n' })
+    const r = lab.readers('12.1')
+    expect(r.status, r.text).toBe(0)
+    expect(r.stdout).toContain('only Markdown changed')
+    expect(lab.ran('checks')).toBe(null)
+  }, 90_000)
+})
+
+describe('DW-8, DW-9: size, reuse and the export', () => {
+  it('stays under 500 lines and imports the kit scripts it builds on', () => {
+    const text = readFileSync(SCRIPT, 'utf8')
+    expect(text.split('\n').length).toBeLessThan(500)
+    for (const name of ['batch-records', 'change-map', 'affected-tests', 'owed', 'screen-collision']) {
+      expect(text).toMatch(new RegExp(`from '\\./${name}\\.mjs'`))
+    }
+    expect(typeof selectReaders).toBe('function')
+  })
+})

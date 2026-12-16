@@ -166,6 +166,7 @@ Committed `.env` files leak secrets.
   check per batch merge (never a full browser run), and before the PR the fail-before run and one full run on the
   final commit, as `docs/WORKFLOW.md`, "Check order", describes; the quality floor (`docs/process/RULES.md`,
   "The quality floor").
+- The batch rule is stated in `docs/workflow/build.md`, "Batch gate".
 
 **Banned bypasses**:
 - `git commit --no-verify` / `git push --no-verify`, `HUSKY=0` or `SKIP_*` without the owner's explicit request. Fix

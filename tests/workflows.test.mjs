@@ -315,6 +315,19 @@ describe('workflows in this repo', () => {
     expect(runsOf(jobs.checks).filter(Boolean)).toEqual(CHECK_RUNS);
   });
 
+  it('DW-6: the budget group is a matrix job of the test job in ci.yml and release.yml, which ci-ok and publish wait for', () => {
+    expect(GROUPS.budget).toEqual(['tests/kit/process-kit-speed-budget.test.mjs']);
+    expect(parse(readWorkflow('ci.yml')).jobs.test.strategy.matrix.group).toContain('budget');
+    expect(parse(readWorkflow(RELEASE)).jobs.verify.strategy.matrix.group).toContain('budget');
+    expect(parse(readWorkflow('ci.yml')).jobs[CI_OK].needs).toContain('test');
+  });
+
+  it('DW-8: the group the batch merge\'s unit run uses leaves the budget file out', () => {
+    expect(vitestArgs(CATCH_ALL)).toContain('tests/kit/process-kit-speed-budget.test.mjs');
+    expect(vitestArgs(CATCH_ALL).filter((arg) => arg !== '--exclude')).toEqual(Object.values(GROUPS).flat());
+    expect(vitestFiles(vitestArgs(CATCH_ALL))).not.toContain('tests/kit/process-kit-speed-budget.test.mjs');
+  });
+
   it('ci.yml ends with ci-ok, which needs every other job and runs even when one failed', () => {
     const { jobs } = parse(readWorkflow('ci.yml'));
     expect(Object.keys(jobs)).toEqual(['test', 'checks', CI_OK]);
@@ -1243,9 +1256,9 @@ describe('the package as released (DW-2)', () => {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const lifecycle = (scripts) => PUBLISH_LIFECYCLE.filter((name) => scripts && Object.hasOwn(scripts, name));
 
-  it('is public, at 1.8.7, with the repository npm checks provenance against', () => {
+  it('is public, at 1.9.0, with the repository npm checks provenance against', () => {
     expect(pkg.private).toBeUndefined();
-    expect(pkg.version).toBe('1.8.7');
+    expect(pkg.version).toBe('1.9.0');
     expect(pkg.repository?.url).toBe('git+https://github.com/SaenLabs/sl-kit.git');
     expect(pkg.publishConfig?.access).toBe('public');
   });

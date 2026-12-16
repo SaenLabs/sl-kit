@@ -5,7 +5,8 @@
 **Epic**: XX — [epic name]
 **Batch**: N (see the epic's `BATCHES.md`)
 **Depends on**: none | STORY-XX.M (earlier batches only) | STORY-XX.M (follows the tip): a story of the same batch that shares no file with this one (`docs/WORKFLOW.md` § 1 rule 6)
-**Model**: sonnet | opus — [the reason, when opus: the story is risky (`docs/WORKFLOW.md`, "The model follows the risk")]
+**Model**: sonnet | opus | sonnet + opus review (<reason>) — see `docs/WORKFLOW.md`, "The model follows the risk"
+**Screens**: none | /route, /other-route
 **Risk**: none | risky — [when risky, why: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file]
 **Live service**: none | <name>
 
@@ -54,6 +55,13 @@ anything else means it has screens, and the epic needs a `UI approved` record (`
 - Each screen and each state (empty, loading, error, success, no access): [screen: its states]
 - The flow: [the flow between them, with the user's main paths]
 - The UI/UX choices: [the main UI/UX choices and anything left open]
+
+## Tasks
+
+One builder works the tasks in order, in one context. Each task is small (about 30 minutes) and names its own files (a
+subset of `## Files`) and the Done When lines it meets:
+
+- **T1** <title> (~<m> min). Files: `path/to/file.ts`. Meets: DW-1.
 
 ## Done When
 

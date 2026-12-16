@@ -454,7 +454,7 @@ describe('DW-7: the transcript read: limits and cache', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600)
     const text = readFileSync(file, 'utf8')
     for (const word of ['approve', 'demo', 'plan', 'Approve']) expect(text.split(word).length - 1, word).toBe(0)
-    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'mark', 'offsets', 'size'])
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'mark', 'offsets', 'since', 'size', 'start']) // 1.8.8 (112.2 DW-5): the start offset and its time
     // the same log with a tool result holding the words: a forged cache points only at that line
     const tool = { type: 'user', timestamp: at(3), message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: ONE }] }, toolUseResult: { stdout: ONE } }
     const forged = session([typed('hello there', 1), tool])

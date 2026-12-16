@@ -15,6 +15,7 @@
 //       the final lease holds them for the whole check, and `started` records them as `names`. Inside a live lease
 //       that does not hold one, start refuses (exit 3) and writes nothing; with SAEN_BROKER=off one stderr line names
 //       the names not held. With --quiet docker the runner runs broker-names.mjs watchQuiet while it holds the lease
+//   node .saen/full-check.mjs plan [start's options] [--list F]    the dry run (full-check-plan.mjs)
 //   node .saen/full-check.mjs wait   [--run ID]    waits for the result, once; never run it in a loop
 //   node .saen/full-check.mjs status [--run ID]    the result, `queued` or `running`
 //   node .saen/full-check.mjs stop   [--run ID]    asks the runner to stop, waits up to 30 seconds, and says what is left
@@ -70,6 +71,10 @@
 // characters) starts one all the same, with a line in the override log (require-lease.mjs);
 // the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
 // checks are saved, and wait and status print each of them. Not set: none of this.
+//
+// KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node before anything starts,
+// and prints one `plan:` line (the planned time, the CPUs and the shards) before the runner starts; a failed run that
+// ended in under 10 s with exit 1 or 127 gets the line `hint: check \`node --version\``.
 //
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
@@ -144,10 +149,12 @@ import { progressFile } from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { acquire, grantOf, release, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
-import { append as appendCheckRecord, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { append as appendCheckRecord, read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import * as FIRST from './full-check-plan.mjs'
 import * as AROUND from './full-check-results.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { fullPlan, nodeCheck, nodeHint } from './owed.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 import { closeSkips, skipCheck } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
@@ -175,6 +182,7 @@ const SUMMARY = /^(?:skipped tests|skip line): / // a skip verdict's lines that 
 const USAGE = [
   'usage: node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]',
   '                                        [--changes N] [--again "<reason>"]',
+  '       node .saen/full-check.mjs plan [the options of start] [--list F]',
   '       node .saen/full-check.mjs wait|status|stop|cut [--run ID]',
 ].join('\n')
 const KINDS = ['needs', 'quiet', 'changes']
@@ -828,6 +836,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib)
     plan = AROUND.planOf({ settings, top, commit, epicAsked, again }, system)
     if (plan.refused !== undefined) refuse(plan.refused)
+    plan = FIRST.sized(plan, settings, system)
   } catch (error) {
     why = error.message
   }
@@ -950,7 +959,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv }, PORTS.portsOf(lease))
     const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
     loaded = env.SAEN_LOADED === '1'
-    check = system.startCheck(command, top, log, env)
+    check = system.startCheck(FIRST.smoked(command, settings.commands?.keyChecks, join(state.path, folder, 'smoke.txt'), planEnv), top, log, env)
   } catch {
     check = { pid: undefined, ended: Promise.resolve({ code: null, signal: null, error: true }) }
   } finally {
@@ -1021,9 +1030,11 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const kept = AROUND.closeRun(plan, { top, commit, epic: epicFound.epic, runId, dir: join(state.path, folder), result,
     ended, same, cut, left, loaded, record: hash }, system)
   const reason = [stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
+  const smoke = FIRST.readSmoke(join(state.path, folder, 'smoke.txt'))
   return finish({
     state: result,
-    why: lostLease ?? reason,
+    why: lostLease ?? FIRST.whyOf(result, smoke, reason),
+    ...(smoke === null ? {} : { smoke }),
     exitCode: exit?.code ?? null,
     signal: exit?.signal ?? null,
     seconds,
@@ -1039,8 +1050,10 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
 
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
+  const starts = ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--list']
   const allowed = {
-    start: ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again'],
+    start: starts,
+    plan: starts,
     wait: ['--run'],
     status: ['--run'],
     stop: ['--run'],
@@ -1055,6 +1068,7 @@ function parse([command, ...args]) {
     '--ports': (value) => PORTS.countOf(value) !== null,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
+    '--list': (value) => value !== '',
     '--again': (value) => AGAIN.test(value) && value.trim().length >= 10,
     ...Object.fromEntries(KINDS.map((kind) => [`--${kind}`, (value) => value !== ''])),
   }
@@ -1087,6 +1101,8 @@ function describe(run, word, overridden, extra = []) {
     const code = result.signal ? `signal ${result.signal}` : result.exitCode === null ? 'none' : String(result.exitCode)
     lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
     if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
+    const hint = word === 'failed' && !result.signal ? nodeHint(result.exitCode, result.seconds * 1000) : null
+    if (hint !== null) lines.push(`hint: ${hint}`) // kit 1.8.8: a run that ended at once may have the wrong Node
     const cutLine = `cut: ${result.cut?.length} files (node .saen/full-check.mjs cut --run ${run.id})`
     if (result.cut?.length > 0) lines.push(cutLine)
     if (typeof result.recordNotWritten === 'string') lines.push(`check record: not written (${result.recordNotWritten})`)
@@ -1169,6 +1185,9 @@ function report(run, word, system, top, overridden) {
 }
 
 async function start(asked, { top, state, repoId, out, err, system }) {
+  const node = nodeCheck(top) // kit 1.8.8: before anything starts
+  if (node.refuse) refuse(node.refuse)
+  node.notes.forEach((line) => err(line))
   const stuck = workState(top, {}, system)
   if (stuck?.endsWith(' not finished')) refuse(`${stuck}; finish it, then run again`) // else the clean check below
   const head = readHead(system, top)
@@ -1181,7 +1200,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (clean !== 'clean') refuse('the work tree is not clean: commit or remove every change first')
   const command = readCommand(system, top, head.commit)
   if (command === null) refuse('commands.verifyPr is missing in HEAD')
-  fill(command, asked)
+  const filled = fill(command, asked)
   const env = system.env()
   const listed = [...optionsOf(asked.names), ...(asked.ports === undefined ? [] : [`--ports ${asked.ports}`])]
   if (env.SAEN_BROKER === 'off' && listed.length > 0) err(`off (SAEN_BROKER=off), no lease; not held: ${listed.join(', ')}`)
@@ -1189,10 +1208,22 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     const missing = await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // nothing is written when it refuses
     if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   }
-  const plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic, again: asked.again }, system)
+  let plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic, again: asked.again }, system)
   if (plan.refused !== undefined) refuse(plan.refused)
+  plan = FIRST.sized(plan, settings, system)
+  const first = await FIRST.check({ top, head: head.commit, settings, plan, command: filled, runs: attemptOr(() => listRuns(state, system, repoId), []),
+    list: asked.list, again: asked.again, epic: asked.epic }, system)
+  if (asked.command === 'plan') {
+    ;[...first.lines, first.line].forEach(out)
+    return first.ok ? 0 : 3
+  }
+  if (!first.ok) refuse(first.refused)
   if (asked.again !== undefined && !(await AROUND.logAgain(top, asked.again, state))) refuse('the reason of --again cannot be written to the override log')
   if (plan.note) err(plan.note)
+  if (first.warning !== null) err(first.warning)
+  if (first.note !== null) out(first.note)
+  const runs = attemptOr(() => readCheckRecords({ kind: 'full-run' }, { ...system, cwd: () => top }), [])
+  out(`${fullPlan({ plan, runs })}${FIRST.skipNote(settings)}`)
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
@@ -1350,11 +1381,12 @@ export async function main(args, system = SYSTEM) {
     if (repo.is !== 'read') throw new Error(`cannot read ${repo.why}`)
     const state = openState(system)
     const context = { top, state, repoId: sha256(repo.path), out, err, system }
-    if (asked.command === 'start') return await start(asked, context)
+    if (asked.command === 'start' || asked.command === 'plan') return await start(asked, context)
     if (asked.command === 'stop') return await stopRun(asked, context)
     if (asked.command === 'cut') return cutList(asked, context)
     return await waitOrStatus(asked, context)
   } catch (error) {
+    if (error instanceof FIRST.BadList) return err(error.message), 2
     if (error instanceof Refusal) {
       err(`refused: ${error.message}`)
       return 3

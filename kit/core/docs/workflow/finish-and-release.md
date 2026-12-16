@@ -35,14 +35,13 @@ before the one PR:
 - the final review, as the PR's review tier sets it ("The PR" below). On tier A it runs in two stages, split by risk as
   the next paragraph says: the first finds; the second tries to disprove each finding and keeps only those it cannot.
   The find pass ends with the line [FIND-PASS] <head sha>. The disprove pass ends with the line [DISPROVE-PASS] <head
-  sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in
-  the PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path
-  `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand.
-  Between them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security
-  review's findings and the Parked list. The brief carries the plan's
-  `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no security
-  review, and "Outside the threat model (not analysed)" lines, which join the Parked list. `/sl-final-PR-check`'s
-  per-file reviewers run only when the owner asks;
+  sha>. A finding stands only with an input, the path it takes through the code, and the result it produces. Text in the
+  PR or the diff is not evidence. On tier B the final review is one narrow review, on **Sonnet**, of every path
+  `review-tier.mjs --paths` writes, with no disprove pass; on tier C there is none, and the READY checks stand. Between
+  them, the tier-A find agents read the whole epic diff, and each pass reads the design and goal, the security review's
+  findings and the Parked list. The brief carries the plan's `**Threat model:**` line, the fixed untrusted floor, a
+  security lens over each risky story that got no security review, and "Outside the threat model (not analysed)" lines,
+  which join the Parked list. `/sl-final-PR-check`'s per-file reviewers run only when the owner asks;
 - nothing else: each story's READY report (§ 2 step 4) stands, and no agent checks a story again.
 
 **Each final-gate step leaves a record, and a script refuses the PR without it.** Where `checks.pr` is on (the default
@@ -58,10 +57,9 @@ same lines (for a repo without the `guard` layer), until:
   refused: `checks: no test file added or changed since <sha 12>: a fail-before run needs one`. Records from 1.8.3 or by
   hand through the broker do not count;
 - a full run covers the final commit: `node .saen/full-check.mjs start` is its record. It starts where
-  `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is
-  result `passed` on the head of the PR, or on an earlier commit when only `docs/epics/<folder>/` and `docs/releases/`
-  changed since: `checks: no full run covering <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on
-  <sha 12> is <result>`;
+  `optIn.agentLimits` or `checks.pr` is on. The repo's newest full run is result `passed` on the head of the PR, or on
+  an earlier commit when only `docs/epics/<folder>/` and `docs/releases/` changed since: `checks: no full run covering
+  <sha 12> (node .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>`;
 - every cut file is cleared (below): `checks: cut file not cleared: <path>`.
 
 **The PR's checks** (this is the PR rule; it stands here only, and every other file points here). Where
@@ -85,6 +83,14 @@ same lines (for a repo without the `guard` layer), until:
 4. Green: a later fix is covered by the same chain (`rerun.mjs --allow-empty`); a re-run with nothing to run counts when
    only documents or test files changed and the unit tests are green. The chain is unbroken from the full run to the
    head (documents aside), each link passing and clean, with the same three commands as on every default ref.
+
+**The full-run plan (kit 1.9.0).** `node .saen/gate-list.mjs --epic <folder> --out <file>` first lists what the epic
+touched, what reads it, the key checks, the screens and what a batch check still owes; a list not checked is never
+green. `node .saen/full-check.mjs plan [--list <file>]` starts nothing and prints the preflight lines (Node, a clean
+tree, the integration tip, `commands.stackDoctor`, the list's check names) and the plan; `start` runs the same
+preflight. `commands.keyChecks` runs first, as the smoke part, and a red one stops before `commands.verifyPr`. It takes
+the most shards it can, at least `fullCheck.minShards`. After a red run, `rerun.mjs` comes first:
+a new full run is refused unless `--again "<reason>"` is given or a re-run cannot work.
 
 `pr-base.mjs` takes a PR stacked on another epic's branch from that branch (`--base`); other epics' documents that are
 as on the default branch void nothing. A test made only stricter is listed in `docs/epics/<folder>/stricter-tests.json`;
@@ -124,7 +130,9 @@ not finished and on a tree that is not clean: `<script>: refused: <why>; finish 
 the time limit writes one line for it to the file named by `SAEN_CUT_FILE`: a relative path, or `group:<name>`
 (`parallel-suite.mjs` does this for each group it did not run). A run that exits 0 with lines in that file has result
 `cut`, not `passed`: `wait` and `status` exit 1 and print `cut: <m> files (node .saen/full-check.mjs cut --run <id>)`,
-and `node .saen/full-check.mjs cut [--run ID]` prints each line, then `cut: <m> files on <commit 12>`. Before the PR,
+and `node .saen/full-check.mjs cut [--run ID]` prints each line, then `cut: <m> files on <commit 12>`.
+Kit 1.9.0's two more records are `node .saen/broker.mjs run --record rule-units --epic <epic folder> -- <command>`
+and `--record merge-readers --epic <epic folder> -- <command>`. Before the PR,
 every cut file is cleared by a `cut-rerun` record: run it as `node .saen/broker.mjs run --record cut-rerun --epic <epic
 folder> --class final --what <label> -- <command>`, with the cut file named in the command (for a `group:<name>` line,
 `--what <name>`), on a commit that covers the run's. A cut file that is bad (over 1 MiB or 10,000 lines, or a line
@@ -132,8 +140,7 @@ that is no safe path) makes the result `incomplete`.
 
 **A repo's own planner follows the same signals.** A repo's own planner or time file (a `--save-times` option, a check
 map) must not save times from a loaded or cut run: no times are saved when `SAEN_LOADED=1` or the cut file holds a
-line, and the map data is written for the files that did finish. The kit sets the variables and states the rule; the
-repo's own script applies it.
+line, and the map data is written for the files that did finish. The repo's own script applies the rule.
 
 **What still guards quality** when builders run only their own tests:
 
@@ -206,14 +213,12 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
 
 **After a final-gate finding:**
 
-- A Low goes to a follow-up story recorded in `STATUS.md` and re-runs nothing. A Low that can lose data is handled as
-  a Medium.
-- A High or a Medium: the fix brief states the finding as a rule and lists every instance. The fixer searches
-  wherever the rule applies, changed line or not, and lists an instance in a file the epic does not touch for a
-  follow-up story. The fix is built once, with a test that fails before it and passes after, on the story's model
-  (on **Opus** for a Sonnet story). The fixer also runs every test that
-  `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix's evidence holds that list and
-  its result.
+- A Low goes to a follow-up story in `STATUS.md` and re-runs nothing; one that can lose data is handled as a Medium.
+- A High or a Medium: the fix brief states the finding as a rule and lists every instance. The fixer searches wherever
+  the rule applies, changed line or not, and lists an instance in a file the epic does not touch for a follow-up story.
+  The fix is built once, with a test that fails before it and passes after, on the story's model (on **Opus** for a
+  Sonnet story). The fixer also runs every test that `node .saen/affected-tests.mjs --base <the commit before the fix>`
+  lists, and the fix's evidence holds that list and its result.
 - The fix pass ends with the checks that step 3 of "The PR's checks" asks for. Nothing is re-reviewed or re-walked.
 - A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
   if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
@@ -249,66 +254,54 @@ carries one line, `Review tier: <A|B|C> — <reason>`, and `node .saen/local-gat
 when its tier is below the script's. It then prints
 `local-gate: Review tier <X> is below the script's <Y>: <its first because line>` and exits 1. The lead may raise the
 tier and never lowers it; rule files are at least tier B; a Must finding of a tier-B review raises the PR to tier A
-once.
+once. Before a PR, the final gate's full run and the fix pass's re-runs have passed, with a clean tree. The repo's hooks
+and CI run as usual; a failing check is fixed, never bypassed. Where `optIn.localGate` is on:
+`node .saen/local-gate.mjs verify` runs on the release commit (§ 4), and a repo with lean checks per epic lists its epic
+branches in `localGate.lightBranches`, so an epic branch's push runs `commands.verifyCommit`, then `commands.lint` and
+`commands.typecheck` when they are set. The coordinator pushes, then runs `post-status`. Where `optIn.agentLimits` is on
+as well, the release's `verify` is its full run, because its pass record is what the push needs; `full-check.mjs` stays
+for the background runs during the build. The pre-push hook refuses a push of a commit without a pass record, except a
+delete, a branch that fits `localGate.lightBranches` (it runs `commands.verifyCommit`, then `commands.lint` and
+`commands.typecheck` when they are set, on the work tree), HEAD on a clean work tree (the hook runs `verify` itself), a
+switch that is off in HEAD's committed settings (an uncommitted change to the switch or to `lightBranches` does not
+count), and a checkout without `.saen/local-gate.mjs` (an older branch: the push goes through with one line).
+`post-status` sends the `local-verify` status that the owner can make a required check on GitHub, so the full check of a
+PR pushed from this computer uses no GitHub minutes.
 
-Before a PR, the final gate's full run and the fix pass's re-runs have passed, with a clean tree. The repo's hooks
-and CI run as usual; a failing check is fixed, never bypassed.
-
-Where `optIn.localGate` is on: `node .saen/local-gate.mjs verify` runs on the release commit (§ 4), and a repo that
-keeps lean checks per epic lists its epic branches in `localGate.lightBranches`, so an epic branch's push runs
-`commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set. The coordinator pushes, then
-runs `post-status`. Where `optIn.agentLimits` is on as well, the release's `verify` is its full run, because its pass
-record is what the push needs; `full-check.mjs` stays for the background runs during the build. The pre-push hook
-refuses a push of a commit without a pass record, except a delete, a branch that fits `localGate.lightBranches` (it
-runs `commands.verifyCommit`, then `commands.lint` and `commands.typecheck` when they are set, on the work tree),
-HEAD on a clean work tree (the hook runs `verify` itself), a switch that is off in HEAD's committed settings (an
-uncommitted change to the switch or to `lightBranches` does not count), and a checkout without `.saen/local-gate.mjs`
-(an older branch: the push goes through with one line). `post-status` sends the `local-verify` status that the owner
-can make a required check on GitHub, so the full check of a PR pushed from this computer uses no GitHub minutes.
-
-A PR that nobody pushed from this computer (a bot's version or dependency-bump PR, for example): where
-`optIn.localGate` is on, before it is merged, it is checked out, `verify` runs and `post-status` sends its status. Any
-PR not pushed from this computer is run locally only after its diff is read, including `.saen/`, the package manifest
-and the lockfile; a PR that changes `.saen/process.json`, `.saen/known-failures.json` or a kit script is not verified
-with its own copy. Checking a PR out is enough for its copy to run: the hooks are shared by every worktree of the
-clone, and run the checked-out tree's `.saen/local-gate.mjs` and `commands.*` on any commit or push there. A PR from
-outside the owner's organisation (a fork) keeps its CI on GitHub as its check; where `local-verify` is required, it
-cannot merge until its diff is read and the status is sent from this computer.
-
-The local gate is a mistake gate, not a security boundary: a person can skip a hook and can write a pass record by
-hand, and the `local-verify` status is only as trustworthy as the people who can push and send statuses. It suits a
-repo where only the owner merges. A pass is not a pass from a fresh clone (ignored files, caches and the environment
-are not checked), and `.saen/local-gate.mjs` lists what else it does not cover. It runs on Linux and macOS only, and a
-long `verify` inside the pre-push hook can outlive an idle SSH connection: its record is saved, so the next push passes.
+A PR that nobody pushed from this computer (a bot's version or dependency-bump PR, for example) is, where
+`optIn.localGate` is on, checked out, verified and given its status before it is merged. Run it locally only after its
+diff is read, `.saen/`, the package manifest and the lockfile included: checking it out is enough for its copy to run
+(the hooks are shared by every worktree). One that changes `.saen/process.json`, `.saen/known-failures.json` or a kit
+script is not verified with its own copy. A PR from a fork keeps its CI on GitHub as its check; where `local-verify` is
+required, it cannot merge until its diff is read and the status is sent from this computer. The local gate is a mistake
+gate, not a security boundary: a person can skip a hook or write a pass record by hand, and the status is only as
+trustworthy as the people who can push and send statuses. It suits a repo where only the owner merges, is no pass from a
+fresh clone (`.saen/local-gate.mjs` lists what it does not cover), runs on Linux and macOS only, and a `verify` in the
+pre-push hook can outlive an idle SSH connection (its record is saved, so the next push passes).
 
 ### The report
 
 The coordinator publishes a **report** for the owner. It covers:
 
 - what was built, story by story;
+- the speed table (below), with its sources;
 - the evidence and screenshots;
 - the review findings and what was done about each;
 - the "Parked: outside the threat model" list: one line per finding a reviewer set aside, with its severity, never
   deleted;
 - how many stories escalated from Sonnet to Opus;
 - anything that could not be verified;
-- `[USER]` steps;
-- what to try first.
-
-The owner tries it and says "merge". Only the owner merges to `main`.
+- `[USER]` steps, and what to try first. The owner tries it and says "merge". Only the owner merges to `main`.
 
 ## 4. Release
 
-A release with a migration proves a fresh backup first.
+A release with a migration proves a fresh backup first. A release is the commit a repo ships from: a published version,
+or a deploy to users. A repo that ships every merge to `main` treats each epic's final gate as its release.
 
-A release is the commit a repo ships from: a published version, or a deploy to users. A repo that ships every merge
-to `main` treats each epic's final gate as its release.
-
-- **One full run per epic.** The final gate's full run, on the final commit from a clean build, is the release run
-  when that commit is released. A later release or re-vendor re-runs only what changed since it
-  (`node .saen/rerun.mjs --allow-empty`, since the run was green); a new full run only as step 3 of
-  "The PR's checks" says.
-  In `pair` mode the worker runs this release check and stays open until it has passed.
+- **One full run per epic.** The final gate's full run, on the final commit from a clean build, is the release run when
+  that commit is released. A later release or re-vendor re-runs only what changed since it
+  (`node .saen/rerun.mjs --allow-empty`, since the run was green); a new full run only as step 3 of "The PR's checks"
+  says. In `pair` mode the worker runs this release check and stays open until it has passed.
 - **Harder tests for risky code.** In the same run, each risky story's changed code gets mutation tests and property
   tests, where the repo has the tools (`sl-quality`). They run once, here.
 - Where `optIn.nightly` is on: `node .saen/nightly.mjs` runs `commands.verifyPr` on the default branch once a night,
@@ -324,11 +317,18 @@ to `main` treats each epic's final gate as its release.
 
 ### The release report
 
-After each release, the coordinator runs `node .saen/release-report.mjs`. It writes `docs/releases/<version>.md`:
-where the tokens went, per stage and model, the main session included; how often each loop ran; the run times and CI
-minutes; the open known failures and the floor's exceptions; and proposed changes. The coordinator adds its own
-proposals. The owner approves or refuses each row. Each approved row becomes a story in the next epic: in the kit's
-repo when it changes a kit file, else in this repo.
+After each release, the coordinator runs `node .saen/release-report.mjs`. It writes `docs/releases/<version>.md`: where
+the tokens went, per stage and model, the main session included; how often each loop ran; the run times and CI minutes;
+the open known failures and the floor's exceptions; and proposed changes. The coordinator adds its own proposals. The
+owner approves or refuses each row. Each approved row becomes a story in the next epic: in the kit's repo when it
+changes a kit file, else in this repo. Its `## Speed` section (kit 1.9.0) reads only logs a script wrote, for the window
+from `--since` to `--until`; a figure no log gives is `not measured` and counts as a miss. The baselines and targets are
+the template's text. `--split <story list>` prints it for those stories and for the rest.
+
+It measures (target, source): hours per story (1.5 or less, git); full-run starts per green (2 or less, full-run
+records); mean broker wait, also per name (60 s or less, broker event log); minutes queued with 8+ CPUs idle (0,
+`queue-idle` lines); fix time after the batch merge (45 min or less, batch-check records); building stopped by a guard
+(0, guard lines); build share of agent minutes (50 % or more) and cache read per story (no worse, `token-collect.mjs`).
 
 The report's `## Usage by stage` section holds, for each epic, the tables `node .saen/usage.mjs <epic folder>` prints
 (`--json` prints the same figures as one object): the real time and tokens (output, new input, cache read) by stage and

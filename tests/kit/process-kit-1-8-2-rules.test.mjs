@@ -148,7 +148,7 @@ const PINS = [
   ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release, other, lead and total,'],
   ['R12', F.REFERENCE, 'usage', 'With no token log it prints `usage: no token log for <folder> (turn the hook on: node .saen/watchman.mjs hooks --print)` and exits 1;'],
   ['R13', F.REFERENCE, 'usage', 'The log is written by the token hook: two entries in the repo\'s committed `.claude/settings.json`'],
-  ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` or `release`; any other word is no stage.'],
+  ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review`, `diff-review` or `release`; any other word is no stage.'],
   ['R15', F.REFERENCE, 'idle', 'The finding is rule `session-idle`, level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.'],
   ['R16', F.REFERENCE, 'idle', 'The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or `docs/releases/<slug>/HANDOFF.md`.'],
   ['R17', F.REFERENCE, 'idle', 'it prints `session-guard: the handoff names <folder>/, but this session works on <branch>; point docs/epics/SESSION-ACTIVE.md at this work\'s handoff`'],
@@ -316,7 +316,7 @@ describe('each 1.8.2 key line is in its file and section, once (DW-1 to DW-8)', 
 
 describe('the texts name the records the scripts write (DW-1)', () => {
   it('every record kind of check-records.mjs has its command, with the flag the script asks for, in the workflow, reference and fast-check texts', () => {
-    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call'])
+    expect(KINDS).toEqual(['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call', 'rule-units', 'merge-readers'])
     const problems = recordProblems(corpus())
     expect(problems, problems.join('\n')).toEqual([])
   })
@@ -374,7 +374,7 @@ describe('the settings table has a row for each new setting, and the reader take
     withRepo((dir, settingsOf) => {
       const base = settingsOf({})
       expect(base.ok).toBe(true)
-      expect(base.settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [] })
+      expect(base.settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 }) // 112.3
       expect([base.settings.fullCheck.timeScale, base.settings.fullCheck.maxScale, base.settings.watchman.sessionIdleMinutes, base.settings.drift.allow]).toEqual(['load', 3, 20, []])
       expect(settingsOf({ layers: ['core', 'guard'] }).settings.checks).toMatchObject({ ready: true, batch: true, pr: true })
       expect(settingsOf({ layers: ['core', 'guard'], checks: { batch: false } }).settings.checks).toMatchObject({ ready: true, batch: false, pr: true })
@@ -457,7 +457,9 @@ describe('the changelog has a 1.8.2 section above 1.8.1 (DW-8)', () => {
       if (!SIBLINGS.has(file) || existsSync(join(KIT, layer, '.saen', file))) expect(existsSync(join(KIT, layer, '.saen', file)), `${layer}/${file}`).toBe(true)
     }
     expect(notes).toContain('`**Live service**: <name>`, new in the story template')
-    for (const kind of KINDS) expect(notes, kind).toContain(`\`${kind}\``)
+    const added = ['rule-units', 'merge-readers'] // kit 1.9.0's kinds are named in the 1.9.0 section
+    const news = joined(section(read(F.CHANGELOG), /^## 1\.9\.0\b/, H2))
+    for (const kind of KINDS) expect(added.includes(kind) ? news : notes, kind).toContain(`\`${kind}\``)
   })
 })
 

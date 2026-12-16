@@ -145,13 +145,16 @@ describe('DW-6: SAEN_BROKER=off and the override', () => {
     expect(run([], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: 'abc' }, root).code).toBe(0)
     expect(logged(state).length).toBe(2)
   })
-  it('break-it: an empty, short or 1 000-character reason does not pass and logs nothing', () => {
+  it('break-it (112.9, DW-3): an empty reason gives the refusal, a reason out of 3 to 1000 characters gives the range line, and nothing is logged', () => {
     const { root, state } = newState()
-    for (const reason of ['', 'ab', 'x'.repeat(201), 'y'.repeat(1000), 'tab\there']) {
-      expect(run(['--needs', 'stack'], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: reason }, root), reason.slice(0, 20)).toEqual({ code: 2, out: '', err: line('--needs stack') })
+    const range = `${lease.rangeLine('ab')}\n`
+    expect(range).toBe('SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.\n')
+    expect(run(['--needs', 'stack'], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: '' }, root)).toEqual({ code: 2, out: '', err: line('--needs stack') })
+    for (const reason of ['ab', 'x'.repeat(1001), 'tab\there']) {
+      expect(run(['--needs', 'stack'], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: reason }, root), reason.slice(0, 20)).toEqual({ code: 2, out: '', err: range })
     }
-    expect(run([], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: 'z'.repeat(200) }, root).code).toBe(0)
-    expect(logged(state).map((one) => one.reason)).toEqual(['z'.repeat(200)])
+    expect(run([], { SAEN_STATE_DIR: state, SAEN_GUARD_OVERRIDE: 'z"\'q'.repeat(250) }, root).code).toBe(0) // 1000 characters, quotes allowed
+    expect(logged(state).map((one) => one.reason)).toEqual(['z"\'q'.repeat(250)]) // logged whole
   })
   it('an override whose line cannot be written is refused (no unlogged override)', () => {
     const { root, state } = newState()
@@ -161,6 +164,12 @@ describe('DW-6: SAEN_BROKER=off and the override', () => {
     writeFileSync(overrides(loose.state), '', { mode: 0o644 }) // a log another user could read
     expect(run([], { SAEN_STATE_DIR: loose.state, SAEN_GUARD_OVERRIDE: 'reason here' }, loose.root)).toEqual({ code: 2, out: '', err: line('--class builder') })
     expect(readFileSync(overrides(loose.state), 'utf8')).toBe('')
+    const link = newState()
+    const target = join(link.root, 'elsewhere.jsonl')
+    writeFileSync(target, '', { mode: 0o600 })
+    symlinkSync(target, overrides(link.state)) // never written through a link
+    expect(run([], { SAEN_STATE_DIR: link.state, SAEN_GUARD_OVERRIDE: 'reason here' }, link.root)).toEqual({ code: 2, out: '', err: line('--class builder') })
+    expect(readFileSync(target, 'utf8')).toBe('')
   })
 })
 
@@ -190,9 +199,9 @@ describe('DW-6: arguments and script conventions', () => {
 })
 
 describe('the parts command-guard.mjs uses', () => {
-  it('overrideReason: 3 to 200 printable characters, else null', () => {
-    expect(['abc', 'a b', 'z'.repeat(200), 'é dé'].map(lease.overrideReason)).toEqual(['abc', 'a b', 'z'.repeat(200), 'é dé'])
-    expect(['', 'ab', 'z'.repeat(201), 'a\tb', 'a‮b', undefined, 3].map(lease.overrideReason)).toEqual(Array(7).fill(null))
+  it('overrideReason: 3 to 1000 characters with no control character, else null', () => {
+    expect(['abc', 'a b', 'z'.repeat(1000), 'é dé'].map(lease.overrideReason)).toEqual(['abc', 'a b', 'z'.repeat(1000), 'é dé'])
+    expect(['', 'ab', 'z'.repeat(1001), 'a\tb', 'a‮b', undefined, 3].map(lease.overrideReason)).toEqual(Array(7).fill(null))
   })
   it('flagsOf: the names as broker.mjs run takes them, or --class builder', () => {
     expect(lease.flagsOf({})).toBe('--class builder')

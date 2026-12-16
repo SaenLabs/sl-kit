@@ -902,10 +902,10 @@ describe('DW-11: the template', () => {
 describe('DW-12: the script conventions', () => {
   const source = () => readFileSync(SCRIPT, 'utf8')
 
-  it('imports only Node built-ins and the kit scripts beside it (110.5; 111.11 adds usage.mjs, story-ready-records.mjs and chain-links.mjs; the check reads stricter-tests.mjs)', () => {
+  it('imports only Node built-ins and the kit scripts beside it (110.5; 111.11 adds usage.mjs, story-ready-records.mjs and chain-links.mjs; the check reads stricter-tests.mjs; 112.10 adds approvals-after-ready.mjs)', () => {
     const from = [...source().matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs)$/)
+    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs|\.\/approvals-after-ready\.mjs|\.\/release-speed\.mjs)$/)
     expect(source()).not.toMatch(/\bimport\(|\brequire\(/)
   })
 

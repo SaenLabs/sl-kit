@@ -66,7 +66,8 @@
 //   CHANGED TESTS. An item starting `Changed test` names a test file (its first code span, a path of TEST_PATHS) and
 //   quotes lines after `old:` and `new:` (code spans of one or two backticks). When every removed and added non-blank
 //   line of its diff equals a quoted line, trimmed, the file is `companion: <path> (a changed test, old and new lines
-//   quoted)`; otherwise it is outside, and one stderr line says why.
+//   quoted)`; otherwise it is outside, and one stderr line says why. An item with no `old:` or `new:` quote at all (kit
+//   1.8.8) counts its first code span as a listed path, and one stderr line says so.
 //
 // WHICH REPO. opt-in.mjs's openRepo chooses it from the working folder; every git command runs in its top folder
 // with SAFE_GIT and gitEnv, with no replace refs, hooks or external diff. THE STORY FILE (UTF-8, at most 1 MiB) is read
@@ -174,25 +175,29 @@ function pathSpans(text) {
   return spans
 }
 
-/** Adds a Changed test item to `tests` (path -> quoted lines): its first span is the file, a span after `old:` or `new:` a line. */
+/** Adds a Changed test item to `tests` (path -> quoted lines): its first span is the file, a span after `old:` or `new:` a line. Returns the path when the item quotes nothing, else null. */
 function quote(tests, itemText) {
   const path = SPAN.exec(itemText)?.[2].trim()
   if (!path) return
   const lines = tests.get(path) ?? tests.set(path, new Set()).get(path)
-  for (const [, , text] of itemText.matchAll(QUOTE)) if (text.trim() !== '') lines.add(text.trim())
+  let quoted = false
+  for (const [, , text] of itemText.matchAll(QUOTE)) if (text.trim() !== '') (quoted = true), lines.add(text.trim())
+  return quoted ? null : path
 }
 
 /** What a story's `## Files` says: { entries, sync, tests } (the paths, a Sync item, the Changed test items); null without the section. */
 export function storyFiles(text) {
   const items = fileItems(text.split(/\r?\n/))
   if (items === null) return null
-  const found = { entries: [], sync: false, tests: new Map() }
+  const found = { entries: [], sync: false, tests: new Map(), bare: [] }
   for (const item of items) {
     const itemText = item.text.trim()
     if (/^(Read only|Not)\b/i.test(itemText)) continue
     if (/^Sync\b/i.test(itemText)) found.sync = true
-    else if (/^Changed test\b/i.test(itemText)) quote(found.tests, itemText)
-    else {
+    else if (/^Changed test\b/i.test(itemText)) {
+      const bare = quote(found.tests, itemText) // no quote: the first code span is a listed path (a later quote rule is not asked)
+      if (bare && found.tests.get(bare).size === 0) (found.tests.delete(bare), found.bare.push(bare), found.entries.includes(bare) || found.entries.push(bare))
+    } else {
       for (const raw of pathSpans(itemText)) {
         const span = raw.replace(/:\d+(-\d+)?$/, '')
         if (!/\s/.test(raw) && (span.includes('/') || span.includes('.'))) for (const path of expand(span)) if (!found.entries.includes(path)) found.entries.push(path)
@@ -415,6 +420,7 @@ function check(system, asked) {
   if (!COMMIT.test(mergeBase)) cannot(`HEAD and ${asked.base} have no merge base`)
   const { text, own: mine } = storyText(system, top, asked, base)
   const found = storyFiles(text)
+  if (found !== null && found.bare.length > 0) system.err(`${NAME}: ${found.bare.length} Changed test item(s) with no old: or new: quote count as listed paths: ${found.bare.map(safeText).join(', ')}\n`)
   const evidence = mine !== null && /(?:^|\/)stories\/[^/]+$/.test(mine) ? `${mine.replace(/stories\/[^/]+$/, '')}_evidence/` : null
   if (found === null) cannot('the story file has no ## Files section, so its scope cannot be checked')
   for (const entry of found.entries) {

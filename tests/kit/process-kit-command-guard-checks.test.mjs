@@ -193,14 +193,22 @@ describe('DW-8: SAEN_GUARD_OVERRIDE passes the batch rule and the PR rule, logge
     expect(await lab.guard('SAEN_GUARD_OVERRIDE="the owner opens it" gh pr create --fill')).toEqual(PASS)
     const log = join(lab.state, 'guard-overrides.jsonl')
     const logged = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-    expect(logged.map((l) => [l.pattern, l.reason])).toEqual([
-      [`checks batch ${EPIC}`, 'the owner said so'], [`checks batch ${EPIC}`, 'from the hook env'],
-      ['gh pr create', 'the owner opens it'],
+    // Epic 112 (override first, DW-7, DW-11): a batch override is taken before the check, so it is logged unchecked.
+    // The lab is in single mode: no pair line.
+    expect(logged.map((l) => [l.pattern, l.reason, l.checked])).toEqual([
+      [`checks batch ${EPIC} (unchecked)`, 'the owner said so', false],
+      [`checks batch ${EPIC} (unchecked)`, 'from the hook env', false],
+      ['gh pr create', 'the owner opens it', undefined],
     ])
-    expect(await lab.guard(`SAEN_GUARD_OVERRIDE=ab ${worktree(lab)}`)).toEqual(refusedBy(lab))
+    // Epic 112 (DW-3): a reason out of range is named before the guard line.
+    const range = 'SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.\n'
+    expect(await lab.guard(`SAEN_GUARD_OVERRIDE=ab ${worktree(lab)}`)).toEqual({ status: 2, stderr: `${mergeLine(lab)}${range}${LAST}` })
     rmSync(log)
     mkdirSync(log) // the log cannot be written
-    expect(await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)).toEqual(refusedBy(lab))
+    // Epic 112 (override first): the batch check was not run, so the cause and the guard line are printed.
+    const { status, stderr } = await lab.guard(`SAEN_GUARD_OVERRIDE="the owner said so" ${worktree(lab)}`)
+    const [cause, ...rest] = stderr.split('\n')
+    expect([status, cause.startsWith(`override not logged: ${log}: `), rest.join('\n')]).toEqual([2, true, LAST])
   }, 60_000)
 })
 
@@ -218,7 +226,9 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
       'needs one', noRun])
     expect(lines[2]).toBe(mergeLine(lab).trimEnd()) // review A M6: the last batch's light check, after the others
     expect(lines[3]).toMatch(/^release-report: /)
-    expect(lines.at(-1)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")
+    // Epic 112 (DW-4, R89): the owner-away words end the refusal.
+    expect(lines.at(-2)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")
+    expect(lines.at(-1)).toMatch(/^Only the owner can pass this\. /)
   }, 60_000)
 })
 
@@ -244,6 +254,7 @@ describe('lead ruling: gh pr create --head judges that branch\'s commit', () => 
 describe('DW-9: the guard grows by at most 40 lines', () => {
   it('command-guard.mjs is at most 40 lines longer than at the base commit', () => {
     const now = readFileSync(join(KIT, 'guard', '.saen', 'command-guard.mjs'), 'utf8').split('\n').length
-    expect(now).toBeLessThanOrEqual(1646 + 40)
+    // R45 (Epic 112, 2026-12-15): 112.1 call sites; the code lives in guard-timing.mjs (+10)
+    expect(now).toBeLessThanOrEqual(1646 + 40 + 10)
   })
 })

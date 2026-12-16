@@ -32,8 +32,8 @@ what it refuses, and the contracts other code relies on. The brief has no approv
 the owner sees it with the stories and the batch plan, as the one plan answer (§ 1, "Approvals").
 
 Once the plan is approved, the mockups are committed under `_evidence/mockups/` and are
-linked from each story's `## Screens and flow`, not from the brief: `BRIEF.md` is not edited
-after the plan answer, or the plan approval is void. The plan page is run again and shows them.
+linked from each story's `## Screens and flow`, not from the brief, and the plan page is run again and shows them.
+`BRIEF.md` is not edited for them; a later edit is judged as "Approvals" says.
 
 The coordinator then drafts the stories and the batch plan from the brief, before the owner is asked anything; each
 story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
@@ -50,6 +50,10 @@ it is built. A bug-fix story's one answer, on its plan, is recorded as `Plan app
 An epic folder holds the files `docs/epics/EPIC-BLUEPRINT.md` lists: the README, the status file, the batch plan, the
 stories and, at the end, the retro. The epics folder is `docs/epics` in every repo.
 
+Each story has a `**Screens**:` line (routes, each starting `/`, or `none`). Before a batch starts, the lead runs
+`node .saen/screen-collision.mjs screens docs/epics/XX-epic-name` and `node .saen/collision-check.mjs
+docs/epics/XX-epic-name --screens`: two stories of one batch never share a screen. One builder works a story's tasks in
+order, in one context.
 Each story is a tight spec written from `docs/epics/_story-template.md`: `## Goal`, `## Done When` (each item provable
 with one command or one browser check), `## Files` (Create/Modify), a `**Model**:` line, a `**Risk**:` line and, for a
 risky story, its `## Break-it list` ("The model follows the risk"). **`## Files` is the ownership contract**: a
@@ -102,16 +106,15 @@ batch check (`docs/WORKFLOW.md`, "Check order"). The rules:
 No plan review is a step of § 1: the collision check (rule 1) and the design attack ("The model follows the risk")
 run before the plan is shown.
 
-**The approval gate.** The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the
-page it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once.
-The other asks follow in the order of "Approvals" below. The plan approval covers every batch in that plan, including
-each story's model, commits on story and integration branches, pushing the integration branch and opening the PR.
-Between batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same
-session unless it has grown long ("Sessions"). Once "Ready to implement?"
-is answered, the coordinator finishes the epic, every story and batch, the PR and the report, without asking anything
-more. The one exception is the report's rows, which the owner answers before the PR opens where the `guard` layer is
-on. Every other decision is its own researched, recommended ruling, recorded in `BATCHES.md` or `STATUS.md` and listed
-in the report.
+**The approval gate.** The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page
+it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once. The
+other asks follow in the order of "Approvals" below. The plan approval covers every batch in that plan, including each
+story's model, commits on story and integration branches, pushing the integration branch and opening the PR. Between
+batches the coordinator writes progress and its Next Session Notes in `STATUS.md` and goes on, in the same session
+unless it has grown long ("Sessions"). Once "Ready to implement?" is answered, the coordinator finishes the epic, every
+story and batch, the PR and the report, without asking anything more. The one exception is the report's rows, which the
+owner answers before the PR opens where the `guard` layer is on. Every other decision is its own researched, recommended
+ruling, recorded in `BATCHES.md` or `STATUS.md` and listed in the report.
 
 - Stop and ask only for something urgent or critical:
   - a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);
@@ -156,8 +159,9 @@ The words are 3 to 500 characters, and under 12 they must be the whole answer (`
 `yes`). The date is the answer's day in UTC or a day either side of it.
 When the epic has a `BRIEF.md`, the `Plan approved` line also carries ` (brief <hex>)` between the closing quote and
 ` (session <id>)`: the 8 hex digits `node .saen/approvals.mjs brief docs/epics/XX-epic-name` prints for the brief the
-owner approved. A `BRIEF.md` changed after that refuses the build until the owner approves the plan again and the
-line is written anew.
+owner approved. A `BRIEF.md` changed after that refuses the build until the plan is approved again only when a line
+under `### In scope` or `### Out of scope` is added, removed or changed, or one of those headings is missing or
+doubled; any other change passes and is listed in the PR report with the changed mockups.
 
 Commit the epic folder before you show the plan page: an answer older than the folder's first commit does not count.
 An answer counts for a record only when it, or the question it answers, holds the record's key (`plan`; `screen`,
@@ -187,6 +191,14 @@ and the second is refused.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
 only the stop-and-ask cases of "The approval gate" ask again.
+
+**Three approvals, no more.** After the last answer, a change to a mockup the owner approved needs no new yes: rewritten
+in place, or the same file moved from a path committed at the `UI approved` answer. The PR report lists each one, with
+its before and after, under "Mockups changed after approval", and `check-gate.mjs pr` refuses a report whose list
+differs from the PR head. These still need the owner's yes: a line of the brief's `In scope` or `Out of scope`; a story
+added or removed; a `## Done When` line removed, or its heading gone or doubled; a new or removed mockup; a story that
+had no screens gaining one; and the stop-and-ask cases of "The approval gate" (a cost, an owner-only step, a security
+trade-off, the merge).
 
 In `pair` mode (`docs/workflow/sessions.md`) the lead asks each question and writes each record with `(session <the
 lead's id>)`; the worker never asks, and its log never counts as the owner's.
