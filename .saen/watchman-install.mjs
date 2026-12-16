@@ -65,7 +65,7 @@ export const COPIES = Object.freeze([
   'watchman-rules.mjs',
   'watchman-install.mjs',
   'watchman-checks.mjs',
-  'watchman-sessions.mjs',
+  'watchman-sessions.mjs', 'hooks.mjs', // hooks.mjs: watchman-checks.mjs's hook survey (kit 1.9.0, R13)
   'broker.mjs',
   'broker-caps.mjs', 'broker-full-only.mjs',
   'broker-idle.mjs',

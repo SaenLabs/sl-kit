@@ -8,8 +8,9 @@
 //   node .saen/approvals.mjs check <epic folder> [--transcript <file>]
 //   node .saen/approvals.mjs brief <epic folder>
 //
-// `check` prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error. `brief` prints `brief <hex>`
-// for the work tree's BRIEF.md, the part the Plan record carries (exit 1 with no BRIEF.md).
+// `check` prints the verdict lines; exit 0 allowed, 1 not, 2 usage, 3 settings in error (and, on stderr, what a first
+// read of a session log over 1 MiB cost: kit 1.8.8). `brief` prints `brief <hex>` for the work tree's BRIEF.md, the
+// part the Plan record carries (exit 1 with no BRIEF.md).
 //
 // BY HAND (kit 1.8.4). `check` with --transcript reads the words from that log, as the guard does from its hook's.
 // Without it, each record's words are read from the log of the session the record names, found by session-roles.mjs
@@ -437,7 +438,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   if (!bugLane && noSection) states.ui = `story ${show(noSection.id)} has no "Screens and flow" section`
   else if (records.ui?.notNeeded && withScreens) states.ui = `not needed, but story ${show(withScreens.id)} has screens`
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
-  const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top) }
+  const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top), since: scope.start }
   const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); if (stop) return stop
   mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states })
   const open = keys.filter((key) => states[key])
@@ -478,10 +479,9 @@ export async function main(args, given = SYSTEM) {
   const transcriptPath = args.length === 4 ? resolve(system.cwd(), args[3]) : null
   // kit 1.8.4: by hand, the logs the records name, or the caller's (BY HAND above)
   const lookup = transcriptPath === null ? byHand(system) : {}
-  const result = gate({ repo: system.cwd(), epic: Number(epic[1]), folder, transcriptPath }, { ...system, ...lookup })
-  for (const read of lookup.logsRead ?? []) {
-    system.out(`approvals: read the log of session ${show(read.session)}: ${show(read.path)}\n`)
-  }
+  const note = system.note ?? ((line) => system.err(`${line}\n`)) // kit 1.8.8: what a first read of a big log cost
+  const result = gate({ repo: system.cwd(), epic: Number(epic[1]), folder, transcriptPath }, { ...system, ...lookup, note })
+  for (const read of lookup.logsRead ?? []) system.out(`approvals: read the log of session ${show(read.session)}: ${show(read.path)}\n`)
   for (const line of verdictLines(result, NAME, true)) system.out(`${line}\n`)
   return result.allowed ? 0 : result.settingsError ? 3 : 1
 }

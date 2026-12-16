@@ -113,12 +113,16 @@
         ".saen/full-check-results.mjs",
         ".saen/pr-base.mjs",
         ".saen/stricter-tests.mjs",
-        ".saen/owed.mjs"
+        ".saen/owed.mjs",
+        ".saen/test-db.mjs",
+        ".saen/screen-collision.mjs"
       ]
     },
     "checkpoint": {
       "files": [
-        ".claude/skills/sl-sync-it/SKILL.md"
+        ".claude/skills/sl-sync-it/SKILL.md",
+        ".saen/context-watch.mjs",
+        ".saen/statusline-context.mjs"
       ]
     },
     "skills": {

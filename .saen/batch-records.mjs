@@ -12,7 +12,8 @@
 // that breaks it makes the reader throw). It is a store of its own: a 1.8.4 reader never sees it.
 //
 // A LINE: one JSON object, exactly
-//   { v: 1, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } (and `prev`)
+//   { v: 1, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } (and `prev`), and on a
+//   screens line of kit 1.8.8 also `owed`
 //   time     when the part ended; epic: the epic folder name; commit: HEAD at the start; base: the batch's base
 //   part     units (commands.unitAll), units-shared (commands.unitShared) or screens (commands.checksForChange, then
 //            commands.runChecks)
@@ -21,8 +22,10 @@
 //   ranS     the seconds its command ran, without its wait for a lease
 //   command  commandHash(part, commands): the sha256 of the settings' texts that the part runs
 //   checks   screens: how many checks were named to commands.runChecks, null when it was asked for all; null for units
-//   scope    units: full. screens: names (only the named checks), shared (the named ones and commands.keyChecks) or
-//            full (every browser check)
+//   scope    units: full. screens: names (only the named checks), shared (the named ones and commands.keyChecks when
+//            set; from 1.8.8 the rest is owed) or full (every browser check; 1.8.8 writes it no more)
+//   owed     screens only, optional (ruling R11): how many lines this batch check wrote to the epic's owed record
+//            (owed.mjs). A line without it (kit 1.8.7) owes nothing
 //
 // GREEN: the newest line of every part that is set, on the same commit, has exit 0, no signal and clean true, and is no
 // selection that ran nothing (scope names with 0 checks).
@@ -63,8 +66,10 @@ export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM })
 export function isBatchLine(value) {
   if (!isObject(value)) return false
   const keys = Object.keys(value)
-  if (keys.length !== KEYS.length || !KEYS.every((key) => Object.hasOwn(value, key))) return false
-  const { v, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope } = value
+  const owes = Object.hasOwn(value, 'owed')
+  if (keys.length !== KEYS.length + Number(owes) || !KEYS.every((key) => Object.hasOwn(value, key))) return false
+  const { v, time, epic, commit, base, part, clean, exit, signal, ranS, command, checks, scope, owed } = value
+  if (owes && (part !== 'screens' || !isCount(owed))) return false
   return v === 1 && isText(time, TIME) && !Number.isNaN(Date.parse(time)) && isText(epic, EPIC) &&
     isText(commit, COMMIT) && isText(base, COMMIT) && PARTS.includes(part) && typeof clean === 'boolean' &&
     isCount(exit) && (signal === null || isText(signal, SIGNAL)) && typeof ranS === 'number' &&
