@@ -1,0 +1,258 @@
+// full-check-plan.mjs: the plan of a full run, checked before anything long starts (kit 1.9.0): the preflight, the
+// dry run's plan line, the shard count, the smoke part and the rule that a red run is re-run first.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It uses Node built-ins and the kit's scripts beside it. It starts git through the caller's system, and /bin/bash with
+// the repo's own commands.stackDoctor. It writes nothing and takes no lease. Importing it runs nothing; it has no
+// command line. full-check.mjs calls it; gate-list.mjs takes integrationName from it.
+//
+// PREFLIGHT, one line each, `ok` or `refused: <why>`: node (owed.mjs nodeCheck), tree (work-state.mjs), integration tip
+// (HEAD holds the epic's integration branch, when there is one), stack doctor (commands.stackDoctor, each pool stack of
+// the repo when the text holds {stack}, in parallel, each within 60 s), and with a gate list, check names (each known
+// to the newest change map; no map is refused).
+// SHARDS: the largest count from fullCheck.minShards up that the free CPUs fit, at most 16; with the default
+// broker.classCpu.final the lease's maximum is raised to that many CPUs, except when the minimum alone already set it
+// (then the lease stays exactly the minimum, as in 1.8.5). One shard while there is room for more is refused.
+// SMOKE: with commands.keyChecks set, the check runs it first in the same shell group and environment, and a red one
+// ends the check before commands.verifyPr starts. Its exit code and seconds go to smoke.txt in the run's folder.
+// RE-RUN FIRST: after the epic's newest full run is red on an earlier commit, a new one is refused unless a later
+// re-run said FULL (exit 3) or --again is given.
+//
+// Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, smokeWhy, check, BadList.
+import { spawn } from 'node:child_process'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import process from 'node:process'
+import { reserveOf } from './broker-caps.mjs'
+import { list as poolStacks } from './broker-stacks.mjs'
+import { snapshot as brokerSnapshot } from './broker.mjs'
+import { findMap } from './change-map.mjs'
+import { read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { epicOfRun } from './full-check-results.mjs'
+import { nodeCheck } from './owed.mjs'
+import { rerunLines } from './rerun-records.mjs'
+import { safeText } from './run-ledger.mjs'
+import { workState } from './work-state.mjs'
+
+export const MAX_SHARDS = 16
+export const DOCTOR_MS = 60_000
+const MAX_LIST = 4 * 1024 * 1024
+const PATTERN = 'feature/epic-{NN}-{slug}'
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const short = (commit) => commit.slice(0, 12)
+const quoted = (text) => `'${String(text).replace(/'/g, "'\\''")}'`
+const minutes = (seconds) => `${(seconds / 60).toFixed(1)} min`
+
+export class BadList extends Error {}
+
+/** The integration branch of the epic folder `<NN>-<slug>`, by the settings' integrationBranch pattern. */
+export function integrationName(settingsText, epic) {
+  const [, number, slug] = /^(\d+)-(.*)$/.exec(epic) ?? [null, '', '']
+  const set = attempt(() => JSON.parse(settingsText)?.integrationBranch)
+  const pattern = typeof set === 'string' && set.includes('{NN}') ? set : PATTERN
+  return pattern.replace('{NN}', number).replace('{slug}', slug)
+}
+
+/** The check names a gate list file holds (readers.checks and screenGroups[].checks); throws BadList. */
+export function readGateList(path) {
+  const bad = (why) => { throw new BadList(`the gate list ${safeText(path)} ${why}`) }
+  const stat = attempt(() => lstatSync(path))
+  if (stat === null) bad('cannot be read')
+  if (stat.isSymbolicLink() || !stat.isFile()) bad('is a link or not a file')
+  if (stat.size > MAX_LIST) bad('is over 4 MiB')
+  const value = attempt(() => JSON.parse(readFileSync(path, 'utf8')))
+  const names = attempt(() => [...value.readers.checks, ...value.screenGroups.flatMap((one) => one.checks)])
+  if (names === null || !names.every((name) => typeof name === 'string')) bad('is not a gate list (not JSON, or no checks)')
+  return [...new Set(names)]
+}
+
+// ── shards ───────────────────────────────────────────────────────────────────
+/** The CPUs that are free now: the broker's figure, else all but the reserve. */
+function freeCpus(settings, system, cpus) {
+  const free = attempt(() => brokerSnapshot(system).free?.cpu)
+  return Number.isFinite(free) ? free : cpus - reserveOf(settings, cpus, 0).reserveCpu
+}
+
+/** planOf's plan with its shard count: { ...plan, shards, free, cpu }; a plan without shards comes back as it is. */
+export function sized(plan, settings, system) {
+  const cpus = attempt(() => system.cpus())
+  if (!plan.on || plan.cpu === undefined || !Number.isInteger(cpus)) return plan
+  const { minShards, cpuPerShard: per } = settings.fullCheck
+  const free = freeCpus(settings, system, cpus)
+  const want = Math.min(MAX_SHARDS, Math.max(minShards, Math.floor(free / per)))
+  let cpu = plan.cpu
+  if ((settings.broker?.classCpu?.final ?? 'half-3/4') === 'half-3/4' && cpu.max > cpu.min) {
+    cpu = { min: cpu.min, max: Math.max(cpu.max, Math.min(want * per, cpus - reserveOf(settings, cpus, 0).reserveCpu)) }
+  }
+  const shards = Math.max(1, Math.min(want, Math.floor((cpu.max ?? Infinity) / per)))
+  return { ...plan, cpu, shards, free }
+}
+
+/** Why a plan of one shard is refused, or null. */
+function oneShard(plan, settings) {
+  if (plan.shards !== 1) return null
+  const { minShards, cpuPerShard: per } = settings.fullCheck
+  const room = Math.max(2, minShards)
+  return plan.free >= room * per
+    ? `the plan is 1 shard while ${plan.free} CPUs are free, room for ${Math.floor(plan.free / per)} shards (${per} CPUs each)`
+    : null
+}
+
+// ── the smoke part ───────────────────────────────────────────────────────────
+/** `command` with commands.keyChecks first, when set: a red one ends it before `command`. */
+export function smoked(command, keyChecks, file) {
+  if (typeof keyChecks !== 'string' || keyChecks.trim() === '') return command
+  return ['_t=$SECONDS', '(', keyChecks, ')', '_c=$?',
+    `printf '%s %s\\n' "$_c" "$((SECONDS - _t))" > ${quoted(file)}`, '[ "$_c" = 0 ] || exit "$_c"',
+    `exec /bin/bash -c ${quoted(command)}`].join('\n')
+}
+
+/** { code, seconds } of the smoke part, or null. */
+export function readSmoke(file) {
+  const found = /^(\d{1,3}) (\d{1,9})\n$/.exec(attempt(() => readFileSync(file, 'utf8').slice(0, 64), ''))
+  return found === null ? null : { code: Number(found[1]), seconds: Number(found[2]) }
+}
+
+export const smokeWhy = (smoke) => (smoke !== null && smoke.code !== 0
+  ? `smoke failed after ${minutes(smoke.seconds)}: the long chain did not start` : null)
+
+// ── the preflight ────────────────────────────────────────────────────────────
+const line = (name, why) => ({ ok: why === null, text: `${name}: ${why === null ? 'ok' : `refused: ${safeText(why)}`}` })
+
+/** One run of the doctor text: null when it passed, else why not. */
+function doctorRun(text, top, env, ms) {
+  return new Promise((done) => {
+    const child = attempt(() => spawn('/bin/bash', ['-c', text], { cwd: top, env, detached: true, stdio: 'ignore' }))
+    if (child === null) return done('cannot start')
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      attempt(() => process.kill(-child.pid, 'SIGKILL'))
+    }, ms)
+    const finish = (why) => (clearTimeout(timer), done(why))
+    child.on('error', () => finish('cannot start'))
+    child.on('exit', (code, signal) => finish(late ? 'timed out' : code === 0 ? null : `failed (${signal ?? `exit ${code}`})`))
+  })
+}
+
+/** The stack doctor lines: one for each stack the run can use. */
+async function doctors(top, settings, system) {
+  const hook = settings.commands?.stackDoctor
+  if (typeof hook !== 'string' || hook === '') return [line('stack doctor', null)]
+  const repo = attempt(() => system.repo(top).repo)
+  const stacks = hook.includes('{stack}')
+    ? attempt(() => poolStacks(system).filter((one) => one.repo === repo && one.state !== 'stopping').map((one) => one.stack), [])
+    : [null]
+  if (stacks.length === 0) return [{ ok: true, text: 'stack doctor: ok (no pool stack is up)' }]
+  return Promise.all(stacks.map(async (n) => {
+    const env = { ...system.env() }
+    delete env.SAEN_STACK_ID
+    if (n !== null) env.SAEN_STACK_ID = String(n)
+    const why = await doctorRun(n === null ? hook : hook.replaceAll('{stack}', String(n)), top, env, system.doctorMs ?? DOCTOR_MS)
+    const name = n === null ? 'stack' : `stack ${n}`
+    return line(`${name} doctor`, why === null ? null : `${name} doctor ${why}`)
+  }))
+}
+
+/** The tip line: HEAD must hold the epic's integration branch. */
+function tipLine(top, head, epic, system) {
+  if (epic === undefined) return line('integration tip', null)
+  const shown = system.git(top, ['cat-file', 'blob', `${head}:.saen/process.json`])
+  const name = integrationName(shown.ok ? shown.stdout.toString('utf8') : '', epic)
+  if (!system.git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]).ok) return line('integration tip', null)
+  const held = system.git(top, ['merge-base', '--is-ancestor', `refs/heads/${name}`, head]).ok
+  return line('integration tip', held ? null : `HEAD does not hold the tip of ${name}: merge it first`)
+}
+
+/** Every file name of a map folder, as the map names its checks. */
+function mapNames(dir) {
+  const names = new Set()
+  const waiting = [dir]
+  while (waiting.length > 0 && names.size < 10_000) {
+    const at = waiting.pop()
+    for (const name of readdirSync(at)) {
+      const full = join(at, name)
+      const stat = lstatSync(full)
+      if (stat.isDirectory()) waiting.push(full)
+      else if (stat.isFile()) names.add(relative(dir, full).split(sep).join('/'))
+    }
+  }
+  return names
+}
+
+function namesLine(names, { top, head, settings, system }) {
+  const map = findMap({ top, base: head, head, maxCommits: settings.batchCheck.mapMaxCommits }, records(top, system))
+  if (map.dir === undefined) return line('check names', 'no change map: names not checked')
+  const known = mapNames(map.dir)
+  const unknown = names.filter((name) => !known.has(name))
+  return line('check names', unknown.length === 0 ? null : unknown.map((name) => `unknown check: ${safeText(name)}`).join('; '))
+}
+
+const records = (top, { stateDir, wall }) => ({ ...RECORDS_SYSTEM, stateDir, wall, cwd: () => top, err: () => {} })
+
+// ── re-run first ─────────────────────────────────────────────────────────────
+/** Why the epic's red newest full run must be re-run first, or null. */
+function rerunFirst({ top, head, epic, runs, again }, system) {
+  if (again !== undefined || epic === undefined) return null
+  const git = (...args) => system.git(top, args)
+  const behind = (a, b) => git('merge-base', '--is-ancestor', a, b).ok
+  const own = records(top, system)
+  const full = attempt(() => readCheckRecords({ kind: 'full-run', epic }, own), [])
+  const red = full.filter((one) => (one.what !== 'fail' || one.signal === null) && one.what !== 'incomplete' &&
+    behind(one.commit, head)).at(-1)
+  if (red === undefined || red.what !== 'fail' || red.commit === head) return null
+  const later = attempt(() => rerunLines({ epic }, own), [])
+  if (later.some((one) => one.exit === 3 && one.commit !== red.commit && behind(red.commit, one.commit) &&
+    behind(one.commit, head))) return null
+  const run = runs.findLast((one) => one.result !== 'missing' && one.result !== 'bad' && one.result.state === 'failed' &&
+    one.record !== 'missing' && one.record !== 'bad' && one.record.commit === red.commit)
+  if (run === undefined) return null // the run is not on this computer
+  const folder = existsSync(join(run.path, 'out')) ? join(run.path, 'out') : run.path
+  return `the last full run is red: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first`
+}
+
+// ── the plan line ────────────────────────────────────────────────────────────
+/** `planned time: ...` from the epic's last green full run and the last smoke, never a guess. */
+function plannedTime({ top, epic, runs }, system) {
+  const own = records(top, system)
+  const green = epic === undefined ? undefined
+    : attempt(() => readCheckRecords({ kind: 'full-run', epic }, own), []).findLast((one) => one.what === 'pass')
+  const smoke = runs.map((one) => one.result?.smoke).findLast((one) => Number.isFinite(one?.seconds) && one.code === 0)
+  if (green === undefined && smoke === undefined) return 'planned time: not measured'
+  return `planned time: smoke ${smoke === undefined ? 'not measured' : minutes(smoke.seconds)}, long chain ` +
+    (green === undefined ? 'not measured' : minutes(green.ranS))
+}
+
+function planLine(asked) {
+  const { settings, plan, command } = asked
+  const smoke = typeof settings.commands?.keyChecks === 'string' && settings.commands.keyChecks.trim() !== ''
+  const order = [plan.on ? 'units (required green, not run here)' : 'units (not required here)',
+    smoke ? 'smoke (commands.keyChecks)' : 'smoke skipped (commands.keyChecks is not set)', 'the long chain']
+  const max = plan.cpu?.max
+  const shards = plan.shards === undefined ? 'no shards' : `${plan.shards} shards`
+  const cpus = plan.cpu === undefined ? 'CPUs as the broker grants' : `${plan.cpu.min}${max === undefined ? ' or more' : ` to ${max}`} CPUs`
+  return `plan: runs ${command}; order: ${order.join(', ')}; ${shards}; ${cpus}; ${asked.time}`
+}
+
+/**
+ * The preflight, the re-run rule and the plan of a full run of `head`: { ok, lines, refused (the first refusal), line }.
+ * asked: { top, head, settings, plan (sized), command (filled), runs (full-check.mjs listRuns), list, again, epic }.
+ * Throws BadList for a gate list that cannot be read.
+ */
+export async function check(asked, system) {
+  const { top, head, settings, plan, runs, list, again } = asked
+  const names = list === undefined ? null : readGateList(list)
+  const epic = epicOfRun(asked.epic, top, head, system).epic
+  const node = nodeCheck(top)
+  const lines = [line('node', node.refuse ?? null), line('tree', workState(top, {}, system)),
+    tipLine(top, head, epic, system), ...(await doctors(top, settings, system))]
+  if (names !== null) lines.push(namesLine(names, { top, head, settings, system }))
+  const shard = oneShard(plan, settings)
+  if (shard !== null) lines.push(line('shards', shard))
+  const first = rerunFirst({ top, head, epic, runs, again }, system)
+  if (first !== null) lines.push({ ok: false, text: `re-run first: refused: ${safeText(first)}`, why: first })
+  const bad = lines.find((one) => !one.ok)
+  const time = plannedTime({ top, epic, runs }, system)
+  return { ok: bad === undefined, lines: lines.map((one) => one.text),
+    refused: bad === undefined ? null : (bad.why ?? bad.text), line: planLine({ ...asked, time }) }
+}
