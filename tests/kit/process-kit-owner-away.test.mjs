@@ -7,7 +7,8 @@
  * temporary state folder; none reads the real home, state folder or session logs.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as lease from '../../kit/core/.saen/require-lease.mjs'
@@ -121,5 +122,84 @@ describe('T4: the owner-only override (DW-6, DW-10, DW-11)', () => {
     const run = await inState(() => timing.timedVerdict(helperOf(REFUSAL, () => ({ dirs: [], refusals: [{ pattern: 'approvals slow check', override: undefined }] })), { kind: 'command' }, ARGS), 'free text reason')
     expect(run.result).toBeNull()
     expect(run.overrides.map(({ pattern, checked, ownerOnly }) => ({ pattern, checked, ownerOnly }))).toEqual([{ pattern: 'approvals slow check', checked: false, ownerOnly: true }])
+  })
+})
+
+// ── T6: the check gate's override, the three guard logs ──────────────────────
+
+const { classify } = await import(join(GUARD, 'approvals-git.mjs'))
+const EPIC = '12-x'
+const BRANCH = `feature/epic-${EPIC}`
+const git = (repo, ...args) => {
+  const config = ['user.name=kit', 'user.email=kit@example.invalid', 'commit.gpgsign=false', 'core.hooksPath=/dev/null']
+  const r = spawnSync('git', [...config.flatMap((c) => ['-c', c]), ...args], { cwd: repo, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+}
+/** A repo on the epic's integration branch with one story merged and no light-check record: the batch rule refuses. */
+function batchLab() {
+  const root = temp()
+  const repo = join(root, 'repo')
+  mkdirSync(join(repo, '.saen'), { recursive: true })
+  mkdirSync(join(repo, 'docs', 'epics', EPIC), { recursive: true })
+  writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ layers: ['core', 'guard'] }))
+  writeFileSync(join(repo, 'docs', 'epics', EPIC, 'README.md'), '# epic\n')
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'base')
+  git(repo, 'checkout', '-q', '-b', BRANCH)
+  git(repo, 'checkout', '-q', '-b', 'story/12.1-a')
+  writeFileSync(join(repo, 'a.js'), 'a\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'story')
+  git(repo, 'checkout', '-q', BRANCH)
+  git(repo, 'merge', '-q', '--no-ff', '-m', 'merge story 12.1', 'story/12.1-a')
+  const state = join(root, 'state')
+  mkdirSync(state, { mode: 0o700 })
+  const reads = { n: 0 }
+  const records = gateFile.SYSTEM.records
+  const system = { ...gateFile.SYSTEM, stateDir: () => state, cwd: () => repo, records: (...args) => (reads.n++, records(...args)) }
+  const words = `worktree add ${repo}-12.3 -b story/12.3-x ${BRANCH}`.split(' ').map((value) => ({ value, literal: true }))
+  return { gits: [{ cwd: repo, override: undefined, args: words }], system, reads }
+}
+
+describe('T6: the check gate (DW-7, DW-1)', () => {
+  it('a good override is read before the batch check: no record is read, the pattern says unchecked, and allLogged logs checked: false', async () => {
+    const lab = batchLab()
+    const run = await inState(async () => {
+      const found = gateFile.guardBatch(lab.gits, classify, lab.system)
+      const logged = await lease.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined))
+      return { found, logged }
+    }, 'free text reason')
+    expect(run.result.found.pattern).toBe(`checks batch ${EPIC} (unchecked)`)
+    expect([run.result.found.lines, run.result.logged, lab.reads.n]).toEqual([[], true, 0])
+    expect(run.overrides.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: `checks batch ${EPIC} (unchecked)`, checked: false }])
+  })
+  it('without an override the batch check runs as before (the store is read once; the refusal names no owner-away words)', async () => {
+    const lab = batchLab()
+    const run = await inState(() => gateFile.guardBatch(lab.gits, classify, lab.system), undefined)
+    expect(run.result.pattern).toBe(`checks batch ${EPIC}`)
+    expect(lab.reads.n).toBe(1)
+    expect(JSON.stringify(run.result)).not.toContain('Only the owner')
+  })
+})
+
+describe('T6: the guard logs are written by the kit only (DW-12)', () => {
+  it('recordsWrite covers guard-overrides.jsonl, guard-refusals.jsonl and guard-timing.jsonl, and not a read', async () => {
+    process.commandGuardLibrary = true
+    const parser = await import(join(GUARD, 'command-guard.mjs'))
+    const logs = await import(join(GUARD, 'logs-guard.mjs'))
+    logs.useParser(parser)
+    const state = temp()
+    const system = { ...gateFile.SYSTEM, stateDir: () => state, home: () => temp() }
+    const cwd = temp()
+    for (const name of ['guard-overrides.jsonl', 'guard-refusals.jsonl', 'guard-timing.jsonl']) {
+      for (const command of [`echo x > ${state}/${name}`, `truncate -s 0 ${state}/${name}`]) {
+        expect(gateFile.recordsWrite({ command, input: {}, cwd, logs }, system), command).toBe(true)
+      }
+      expect(gateFile.recordsWrite({ command: undefined, input: { tool_name: 'Write', tool_input: { file_path: `${state}/${name}` } }, cwd, logs }, system), name).toBe(true)
+    }
+    for (const command of [`cat ${state}/guard-timing.jsonl`, `echo x > ${state}/notes.txt`]) {
+      expect(gateFile.recordsWrite({ command, input: {}, cwd, logs }, system), command).toBe(false)
+    }
   })
 })

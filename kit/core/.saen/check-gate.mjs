@@ -85,6 +85,7 @@ import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, ligh
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { owedLines } from './owed.mjs'
+import { overrideReason } from './require-lease.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
@@ -272,8 +273,9 @@ export function guardBatch(gits, classify, system = SYSTEM) {
     for (const epic of new Set(stories.filter(Boolean).map((one) => one.epic))) {
       const folder = folderOf(opened.top, epic)
       const starts = [...new Set(stories.filter((one) => one?.epic === epic).map((one) => one.story))]
-      const gate = folder === null ? { ok: true } : batchGate({ repo: opened.top, epic: folder, starts }, system)
-      if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override })
+      const first = overrideReason(g.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : g.override) !== null // 1.9.0: override first
+      const gate = folder === null ? { ok: true } : first ? { ok: false, lines: [] } : batchGate({ repo: opened.top, epic: folder, starts }, system)
+      if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override, first })
     }
   }
   if (refused.length === 0) return null
@@ -281,7 +283,7 @@ export function guardBatch(gits, classify, system = SYSTEM) {
   return {
     lines: refused.flatMap((one) => one.lines),
     last: `epic ${folders} waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`,
-    pattern: `checks batch ${folders}`,
+    pattern: `checks batch ${folders}${refused.some((one) => one.first) ? ' (unchecked)' : ''}`, // require-lease.mjs allLogged: checked: false
     overrides: refused.map((one) => one.override),
   }
 }
@@ -390,6 +392,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
 }
 
 // ── the records folder guard ─────────────────────────────────────────────────
+const GUARD_LOGS = ['guard-overrides.jsonl', 'guard-refusals.jsonl', 'guard-timing.jsonl'] // written by the kit only (112.9, DW-12)
 /** The records folder: `<state folder>/check-records`. */
 export function recordsFolder(system = SYSTEM) {
   const given = system.stateDir()
@@ -415,12 +418,13 @@ function reaches(path, folder, logs) {
 export function recordsWrite({ command, input, cwd, logs }, system = SYSTEM) {
   if (logs === null || logs === undefined) return false
   const folder = recordsFolder(system)
+  const guarded = [folder, ...GUARD_LOGS.map((name) => join(dirname(folder), name))] // 1.9.0: the guard's own logs too
   if (command === undefined) {
     const path = input?.tool_input?.file_path ?? input?.tool_input?.notebook_path
-    return typeof path === 'string' && reaches(logs.resolvePath(cwd, path), folder, logs)
+    return typeof path === 'string' && guarded.some((one) => reaches(logs.resolvePath(cwd, path), one, logs))
   }
-  const scan = logs.scanFolders(command, [folder], cwd)
-  return scan.writes || scan.paths.some((path) => reaches(path, folder, logs))
+  const scan = logs.scanFolders(command, guarded, cwd)
+  return scan.writes || scan.paths.some((path) => guarded.some((one) => reaches(path, one, logs)))
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
