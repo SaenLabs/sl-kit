@@ -402,10 +402,10 @@ function untrackedAllowed(asked, top, system) {
 }
 /** The top folder, when `argv` is commands.unitAll or unitShared (as unitsCheck matches it) started below it. */
 function unitBelowTop(argv, cwd, top) {
-  const root = attempt(() => realpathSync(top))
-  const read = root !== null && attempt(() => realpathSync(cwd)) !== root ? readCommitSettings('HEAD', root) : null
+  const read = attempt(() => realpathSync(cwd) !== realpathSync(top)) ? readCommitSettings('HEAD', top) : null
   const texts = read?.ok ? [read.settings.commands.unitAll, read.settings.commands.unitShared].filter(Boolean) : []
-  const forms = (text) => [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]; return texts.flatMap(forms).some((words) => words.join('\0') === argv.join('\0')) ? root : null
+  const forms = (text) => [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
+  return texts.flatMap(forms).some((words) => words.join('\0') === argv.join('\0')) ? top : null
 }
 /** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
