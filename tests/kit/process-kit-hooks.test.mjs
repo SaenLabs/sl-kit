@@ -144,6 +144,7 @@ describe('DW-2 one list, read by hooks.mjs; missingHooks', () => {
     const w = world(['agent-lock'])
     expect(missingHooks(w.repo, sys(w)).missing).toEqual([
       { event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', script: 'agent-lock.mjs', file: USER_FILE },
+      ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => ({ event, matcher: '*', script: 'agent-lock.mjs', file: USER_FILE })),
     ])
   })
   it('settings that cannot be read give { why }', () => {
