@@ -255,7 +255,8 @@ describe('the report', () => {
 describe('story 112.37: the fix time from git merges and batch records', () => {
   const day = (hhmm, date = '10') => `2026-12-${date}T${hhmm}:00.000Z`
   /** Batches 24 (two stories) and 25 of a made-up epic; batch 26's gate ran outside the batch check. */
-  async function lab({ subject = (id) => `merge(${id}): x`, afterGreen } = {}) {
+  async function lab({ subject = (id) => `merge(${id}): x`, afterGreen, atEnd, owed, fullRun } = {}) {
+    const R = await import(join(CORE, '.saen', 'check-records.mjs'))
     const B = await import(join(CORE, '.saen', 'batch-records.mjs'))
     const root = join(temp(), 'repo')
     const state = temp()
@@ -282,6 +283,12 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     check(day('05:30'), 1, head())
     commit(root, { 'fix.txt': '2' }, day('06:00'))
     check(day('06:15'), 0, head())
+    if (owed) {
+      B.appendPart({
+        v: 1, time: day('06:15'), epic: '7-made-up', commit: head(), base: head(), part: 'screens', clean: true, exit: 0,
+        signal: null, ranS: 1, command: '0'.repeat(64), checks: null, scope: 'full', owed: 1,
+      }, system)
+    }
     if (afterGreen) commit(root, { [afterGreen]: 'x' }, day('06:30'))
     merge('7.3', day('07:00'))
     check(day('07:10'), 1, head())
@@ -290,6 +297,13 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     merge('7.4', day('15:00'))
     merge('7.5', day('16:00'))
     check(day('16:05'), 0, head())
+    if (atEnd) commit(root, { [atEnd]: 'x' }, day('17:00'))
+    if (fullRun) {
+      R.append({
+        v: 1, time: day('18:00'), kind: 'full-run', story: null, epic: '7-made-up', commit: head(), clean: true,
+        files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'pass', argv: '0'.repeat(64),
+      }, system)
+    }
     return { root, state }
   }
   const load = async (made) => S.loadSources(made.root, ['7-made-up'], {
@@ -314,6 +328,16 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
     expect(outside.detail).toContain('batch 25: 427')
     const notes = row(await load(await lab({ afterGreen: 'docs/epics/7-made-up/STATUS.md' })), FIX)
     expect(notes.detail).toContain('batch 24: 195')
+  })
+  it('the last batch is not exempt: code changed after its green check is not measured', async () => {
+    const found = row(await load(await lab({ atEnd: 'app.mjs' })), FIX)
+    expect(found.detail).toContain('batch 27: not measured, code changed after its first green batch check')
+  })
+  it('open owed checks are not green yet, until a passing full run covers them', async () => {
+    const open = row(await load(await lab({ owed: true })), FIX)
+    expect(open.detail).toContain('batch 24: not measured, not green yet: owed checks')
+    const covered = row(await load(await lab({ owed: true, fullRun: true })), FIX)
+    expect(covered.detail).toContain('batch 24: 195')
   })
   it('DW-2: merges that cannot be read are not measured', async () => {
     const root = temp()
