@@ -7,6 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
+import { main as hooksMain, SYSTEM as HOOKS_SYSTEM } from '../../kit/core/.saen/hooks.mjs'
 import { decide, epicFolder, focus, isCheckpoint, main, tokensOf, words } from '../../kit/checkpoint/.saen/context-watch.mjs'
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0)
@@ -203,5 +205,56 @@ describe('the PreCompact focus (DW-5)', () => {
       expect(await main(async () => JSON.stringify({ hook_event_name: 'PreCompact', cwd }), (t) => out.push(t), {})).toBe(0)
       expect(out).toEqual([])
     }
+  })
+})
+
+describe('the hook entries and the status line (DW-6, DW-8)', () => {
+  const world = (settings) => {
+    const repo = temp()
+    const home = temp()
+    mkdirSync(join(repo, '.saen'))
+    writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ layers: ['core', 'checkpoint'] }))
+    writeFileSync(join(repo, '.saen', 'process-kit.lock.json'), JSON.stringify({ schemaVersion: 1, files: {
+      '.saen/context-watch.mjs': 'x', '.saen/statusline-context.mjs': 'x' } }))
+    mkdirSync(join(repo, '.claude'))
+    if (settings !== undefined) writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify(settings))
+    return { repo, home }
+  }
+  const sysOf = (w, answer = 'yes') => {
+    const lines = []
+    return { lines, ...HOOKS_SYSTEM, cwd: () => w.repo, home: () => w.home, env: () => undefined, terminal: () => true,
+      stateDir: () => base, out: (t) => lines.push(...t.split('\n').filter(Boolean)), ask: async () => answer }
+  }
+
+  it('HOOKS has a PostToolUse and a PreCompact row for context-watch.mjs in the checkpoint layer; check names both as missing', async () => {
+    const rows = HOOKS.filter((r) => r.script === 'context-watch.mjs')
+    expect(rows.map((r) => [r.event, r.layer])).toEqual([['PostToolUse', 'checkpoint'], ['PreCompact', 'checkpoint']])
+    const w = world()
+    const s = sysOf(w)
+    expect(await hooksMain(['check'], s)).toBe(1)
+    expect(s.lines.filter((l) => l.includes('context-watch.mjs'))).toHaveLength(2)
+    expect(s.lines.some((l) => l.includes('statusLine'))).toBe(true)
+  })
+
+  it('add writes a statusLine that runs statusline-context.mjs when none is set; check is then clean', async () => {
+    const w = world({})
+    const s = sysOf(w)
+    s.terminal = () => true
+    expect(await hooksMain(['add'], s)).toBe(0)
+    const written = JSON.parse(readFileSync(join(w.repo, '.claude', 'settings.json'), 'utf8'))
+    expect(written.statusLine.type).toBe('command')
+    expect(written.statusLine.command).toMatch(/node "\$d\/\.saen\/statusline-context\.mjs"$/)
+    expect(written.hooks.PreCompact).toHaveLength(1)
+    const again = sysOf(w)
+    expect(await hooksMain(['check'], again)).toBe(0)
+  })
+
+  it('an own status line is kept: add leaves it and prints the --quiet pipe line', async () => {
+    const own = { type: 'command', command: 'my-status' }
+    const w = world({ statusLine: own })
+    const s = sysOf(w)
+    await hooksMain(['add'], s)
+    expect(JSON.parse(readFileSync(join(w.repo, '.claude', 'settings.json'), 'utf8')).statusLine).toEqual(own)
+    expect(s.lines.some((l) => l.includes('statusline-context.mjs --quiet'))).toBe(true)
   })
 })

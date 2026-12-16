@@ -52,6 +52,7 @@ const NAME = 'hooks'
 const USAGE = 'usage: node .saen/hooks.mjs check | add'
 const MAX_BYTES = 1024 * 1024
 const LOCK = join('.saen', 'process-kit.lock.json')
+const STATUS = 'statusline-context.mjs'
 
 /** Everything this script asks of the system. A test passes its own; nothing else can swap it. */
 export const SYSTEM = Object.freeze({
@@ -119,14 +120,22 @@ function wantedRows(top) {
   if (lock.why !== undefined) return { why: `${LOCK} cannot be read` }
   const files = lock.value.files
   if (!isObject(files)) return { why: `${LOCK} has no files list` }
-  return { rows: HOOKS.filter((row) => Object.hasOwn(files, `.saen/${row.script}`)) }
+  return { rows: HOOKS.filter((row) => Object.hasOwn(files, `.saen/${row.script}`)), status: Object.hasOwn(files, `.saen/${STATUS}`) }
 }
+
+/** The status line of the three files: `ok` (it runs statusline-context.mjs), `other` (the owner's own, left alone) or `none`. */
+function statusOf(files) {
+  const lines = Object.values(files).map((one) => one.value?.statusLine).filter((one) => one !== undefined)
+  if (lines.some((one) => isObject(one) && typeof one.command === 'string' && one.command.includes(STATUS))) return 'ok'
+  return lines.length > 0 ? 'other' : 'none'
+}
+const statusEntry = () => ({ type: 'command', command: entryOf({ script: STATUS }).hooks[0].command })
 
 /** The three settings files, and what of the rows they lack. */
 function survey(top, system) {
   const wanted = wantedRows(top)
   if (wanted.why !== undefined) return { why: wanted.why }
-  if (wanted.rows.length === 0) return { missing: [], files: {} }
+  if (wanted.rows.length === 0 && !wanted.status) return { missing: [], files: {} }
   const files = {
     repo: readSettings(join(top, '.claude', 'settings.json'), true),
     local: readSettings(join(top, '.claude', 'settings.local.json'), true),
@@ -145,7 +154,7 @@ function survey(top, system) {
       missing.push({ event: row.event, matcher, script: row.script, file: HOOK_FILES[row.file], row, none: runs.length === 0 })
     }
   }
-  return { missing, files }
+  return { missing, files, status: wanted.status ? statusOf(files) : 'ok' }
 }
 
 /** What of the kit's hook entries the settings lack. See the top of this file. */
@@ -166,17 +175,28 @@ const line = (one) =>
   `${NAME}: missing ${one.event}, matcher ${one.matcher ?? '(none)'}, .saen/${one.script}, in ${one.file}`
 const entryFor = (one) => entryOf({ ...one.row, ...(one.matcher === null ? {} : { matcher: one.matcher }) })
 
+/** The status line's part of a check: how many are missing (0 or 1) and the line to print for the owner's own status line. */
+function statusNote(top, system) {
+  const got = survey(top, system)
+  if (got.why !== undefined || got.status === undefined || got.status === 'ok') return { missing: 0, text: '' }
+  if (got.status === 'none') return { missing: 1, text: '' }
+  return { missing: 0, text: `${NAME}: your own status line is kept; to feed the context reminder, pipe it through: node .saen/${STATUS} --quiet\n` }
+}
+
 function check(top, system) {
   const got = missingHooks(top, system)
   if (got.why !== undefined) return (system.out(`${NAME}: ${got.why}\n`), 1)
-  if (got.missing.length === 0) return (system.out(`${NAME}: all entries present\n`), 0)
+  const status = statusNote(top, system)
+  if (got.missing.length === 0 && status.missing === 0) return (system.out(`${NAME}: all entries present\n${status.text}`), 0)
+  if (status.missing > 0) system.out(`${NAME}: missing statusLine, .saen/${STATUS}, in ${HOOK_FILES.repo}\n`)
+  system.out(status.text)
   for (const one of got.missing) system.out(`${line(one)}\n`)
-  system.out(`${NAME}: ${got.missing.length} missing; the owner adds them: node .saen/hooks.mjs add, in a terminal\n`)
+  system.out(`${NAME}: ${got.missing.length + status.missing} missing; the owner adds them: node .saen/hooks.mjs add, in a terminal\n`)
   return 1
 }
 
 /** A file of a survey with `adds` put in, or a refusal. */
-function plan(file, adds, system) {
+function plan(file, adds, system, withStatus = false) {
   if (file.why !== undefined) return { why: file.why, notJson: file.notJson }
   const folder = attempt(() => lstatSync(dirname(file.path)), null)
   if (folder !== null && !folder.isDirectory()) return { why: `${dirname(file.path)} is a link or not a folder`, linked: true }
@@ -186,6 +206,7 @@ function plan(file, adds, system) {
   const next = structuredClone(file.value)
   next.hooks = isObject(next.hooks) ? next.hooks : {}
   for (const one of adds) next.hooks[one.event] = [...(next.hooks[one.event] ?? []), entryFor(one)]
+  if (withStatus && next.statusLine === undefined) next.statusLine = statusEntry()
   return { next, text: `${JSON.stringify(next, null, 2)}\n` }
 }
 
@@ -240,8 +261,9 @@ async function add(top, system) {
     const adds = (got.missing ?? wantedRows(top).rows.map((row) => ({ ...row, matcher: row.matcher ?? null, row })))
       .filter((one) => one.row.file === key)
     const file = got.files[key]
-    if (adds.length === 0 || (got.why !== undefined && file.why === undefined)) continue
-    const made = plan(file, adds, system)
+    const withStatus = key === 'repo' && got.status === 'none'
+    if ((adds.length === 0 && !withStatus) || (got.why !== undefined && file.why === undefined)) continue
+    const made = plan(file, adds, system, withStatus)
     if (made.why !== undefined) {
       if (made.notJson || made.linked) {
         system.out(`${NAME}: add these entries to ${file.path} by hand, under "hooks":\n`)
@@ -261,7 +283,9 @@ async function add(top, system) {
   for (const { file, adds } of plans) {
     system.out(`${NAME}: ${file.path}${file.exists ? '' : ' (a new file)'}: add under "hooks"\n`)
     for (const one of adds) system.out(`  ${one.event}: ${JSON.stringify(entryFor(one))}\n`)
+    if (file.path === got.files.repo.path && got.status === 'none') system.out(`  statusLine: ${JSON.stringify(statusEntry())}\n`)
   }
+  if (got.status === 'other') system.out(`${NAME}: your own status line is kept; to feed the context reminder, pipe it through: node .saen/${STATUS} --quiet\n`)
   const answer = String(await system.ask(`${NAME}: type yes to write these changes: `) ?? '').trim()
   if (answer !== 'yes') return refuse('the answer was not yes')
   const written = []
