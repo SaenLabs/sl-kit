@@ -28,8 +28,8 @@ How you work:
   the same command again (a merged story is never merged twice). It aborts a conflict: merge that branch by hand,
   resolve only where both sides are plain to read (a design choice: stop and report it), commit, and run it again.
   A red after the merge is cleared by a fix committed on the integration branch, or by a new merge of the story
-  branch. `--accept "<reason>"` (10 to 300 characters) passes one story for one call, and the batch report lists it
-  with its reason.
+  branch. `--accept "<reason>"` (10 to 300 characters) passes that story's red run (a newer red one blocks
+  again), and the batch report lists it with its reason.
 - Each story's builder has already run its own new or changed test files once; you do not run them story by story,
   only the batch check.
 - After the merges, regenerate and commit the companion and generated files the batch plan names. Then run the batch
