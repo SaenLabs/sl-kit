@@ -428,7 +428,7 @@ describe('109.5 DW-8: the command, no log read, the cache and the sizes', () => 
     const t = approved()
     expect(t.gate()).toEqual(OK)
     const text = readFileSync(join(t.root, '.git', 'saen-approvals', `${LEAD}.json`), 'utf8')
-    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'mark', 'offsets', 'size'])
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(['dev', 'ino', 'mark', 'offsets', 'since', 'size', 'start']) // 1.8.8 (112.2 DW-5): the start offset and its time
     for (const word of ['approve', 'plan', 'ready', 'user']) expect(text, word).not.toContain(word)
   })
   it('approvals.mjs stays 497 lines; the others are at most 500 lines and 40,960 bytes', () => {
