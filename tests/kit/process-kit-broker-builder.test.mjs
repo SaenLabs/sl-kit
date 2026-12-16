@@ -365,7 +365,7 @@ describe('the unit suites: a run that is exactly commands.unitAll or commands.un
   })
 })
 
-describe('112.32: a code file of a checks or journeys folder is a check file to the builder limit', () => {
+describe('112.32: a code file under e2e, checks, journeys or browser is a check file to the builder limit', () => {
   const OTHER = 'tests/e2e/checks/a.mjs'
   const OWN = 'tests/e2e/checks/own.mjs'
   const HELPERS = ['tools/helper.mjs', 'e2e/playwright.config.ts', 'e2e/env.d.ts', 'node_modules/p/browser/cli.js', 'e2e/notes.md']
@@ -374,21 +374,36 @@ describe('112.32: a code file of a checks or journeys folder is a check file to 
     made.put(OWN, '')
     return made
   }
-  it.each([['e2e/checks/x.mjs'], ['pkg/checks/x.ts'], ['journeys/deep/x.tsx'], ['tests/browser/checks/x.py'], ['e2e/run-all.mjs']])('%s is refused when another story made it', async (name) => {
+  it.each([['e2e/x.mjs'], ['pkg/checks/x.ts'], ['journeys/deep/x.tsx'], ['tests/browser/x.py']])('%s is refused when another story made it', async (name) => {
     const r = await ran(['node', name], { dir: story([name]).dir })
     refusedRun(r)
     expect(r.l.err).toContain(name)
   })
-  it.each([['tests/e2e/webkit/run.mjs'], ['tests/e2e/answer.mjs'], ['e2e/x.mjs'], ['tests/browser/x.py']])('%s, a runner or helper outside a checks or journeys folder, passes', async (name) => {
-    expect((await ran(['node', name], { dir: story([name]).dir })).code).toBe(0)
-  })
-  it('a runner under e2e passes with a list of its own checks and is refused with a list of another\'s', async () => {
-    const { dir, put } = story([OTHER, 'tests/e2e/webkit/run.mjs'])
-    put(OWN, '')
-    put('lanes.txt', `${OWN}\n`)
-    put('wide.txt', `${OTHER}\n`)
-    expect((await ran(['node', 'tests/e2e/webkit/run.mjs', 'lanes.txt'], { dir })).code).toBe(0)
-    refusedRun(await ran(['node', 'tests/e2e/webkit/run.mjs', 'wide.txt'], { dir }))
+  describe('R124: the executed script is a runner only when the command also names the story\'s own check', () => {
+    const [RUN, SHARDS, SMOKE] = ['tests/e2e/webkit/run.mjs', 'tests/e2e/run-shards.mjs', 'tests/e2e/smoke.mjs']
+    const made = () => {
+      const { dir, put } = story([OTHER, RUN, SHARDS, SMOKE, 'tests/e2e/run-changed.mjs', 'tests/e2e/checks/run.mjs'])
+      put(OWN, '')
+      put('lanes.txt', `${OWN}\n`)
+      put('mixed.txt', `${OWN}\n${OTHER}\n`)
+      return dir
+    }
+    it.each([
+      ['an own check by path', ['node', RUN, OWN]],
+      ['an own check by bare name', ['node', RUN, 'own']],
+      ['a list of own checks', ['node', SHARDS, 'lanes.txt']],
+      ['through a shell text', ['bash', '-c', `nice -n 10 node ${RUN} own`]],
+    ])('a runner with %s passes', async (_, command) => { expect((await ran(command, { dir: made() })).code).toBe(0) })
+    it.each([
+      ['a list with a foreign entry', ['node', SHARDS, 'mixed.txt']],
+      ['smoke alone', ['node', SMOKE]],
+      ['run-changed alone', ['node', 'tests/e2e/run-changed.mjs']],
+      ['run-shards alone', ['node', SHARDS]],
+      ['smoke, an own check and an older check', ['node', SMOKE, OWN, OTHER]],
+      ['a runner in a checks folder', ['node', 'tests/e2e/checks/run.mjs', 'own']],
+      ['an own check run by another command', ['bash', '-c', `node ${SMOKE}; node ${OWN}`]],
+      ['a test run', ['node', '--test', SMOKE, OWN]],
+    ])('%s is refused', async (_, command) => { refusedRun(await ran(command, { dir: made() })) })
   })
   it('isTestFile itself does not change', async () => {
     const { isTestFile } = await load('check-records.mjs')
