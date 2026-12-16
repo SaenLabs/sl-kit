@@ -1184,7 +1184,7 @@ describe('short result', () => {
     lab.settings({}, lab.check({ life: 1500, says: `${marker}\nPASS\npassed\n`, child }))
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
-    expect(started.stdout).toMatch(/^state folder: .*\nstarted: w/)
+    expect(started.stdout).toMatch(/^state folder: .*\nplan: .*\nstarted: w/) // 1.8.8 (112.3 DW-4): the plan line at the start
     const outputs = [started, lab.run(['status'])]
     const waited = lab.run(['wait'])
     expect(word(waited)).toBe('incomplete')
