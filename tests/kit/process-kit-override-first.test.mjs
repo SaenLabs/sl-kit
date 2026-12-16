@@ -187,7 +187,7 @@ describe('T5: the agent-start guard and story-ready read the override first (DW-
     const dir = await lab()
     const ready = await import(join(dir, 'story-ready.mjs'))
     const errors = []
-    const system = { ...ready.SYSTEM, cwd: () => dirname(dir), env: () => process.env, err: (text) => errors.push(text), out: () => {} }
+    const system = { ...ready.SYSTEM, cwd: () => dirname(dir), env: (name) => process.env[name], err: (text) => errors.push(text), out: () => {} }
     const { result, logged } = await withOverride(REASON, () => ready.main(['--story', 'docs/epics/1-x/stories/STORY-1.1-a.md'], system))
     expect(result).toBe(2)
     expect(logged.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: 'approvals story-ready', checked: false }])

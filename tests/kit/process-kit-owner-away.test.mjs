@@ -185,10 +185,8 @@ describe('T6: the check gate (DW-7, DW-1)', () => {
 
 describe('T6: the guard logs are written by the kit only (DW-12)', () => {
   it('recordsWrite covers guard-overrides.jsonl, guard-refusals.jsonl and guard-timing.jsonl, and not a read', async () => {
-    process.commandGuardLibrary = true
-    const parser = await import(join(GUARD, 'command-guard.mjs'))
     const logs = await import(join(GUARD, 'logs-guard.mjs'))
-    logs.useParser(parser)
+    await logs.loadParser()
     const state = temp()
     const system = { ...gateFile.SYSTEM, stateDir: () => state, home: () => temp() }
     const cwd = temp()

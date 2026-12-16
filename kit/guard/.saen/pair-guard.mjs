@@ -27,8 +27,8 @@
 //              that sets or unsets CLAUDE_CODE_SESSION_ID.
 // SINGLE MODE costs a git command no git process more than the approvals gate's own: the mode comes from the settings
 // that gate reads, in the same worker, and the verdict ends there.
-// All but `file` and `claim` take SAEN_GUARD_OVERRIDE=<reason>, logged with the pattern `pair <rule>` (1.9.0: a good one is
-// read before the check, override-first.mjs pairFirst, and logged `pair rules not checked`); `session` takes
+// All but `file` and `claim` take SAEN_GUARD_OVERRIDE=<reason>, logged with the pattern `pair <rule>` (1.9.0: a good
+// one is read before the check, override-first.mjs pairFirst, and logged `pair rules not checked`); `session` takes
 // it only from the hook's environment, not from the command. A text over 64 KiB is not
 // read: it is refused when it holds a word of a rule.
 // 1.8.8, with guard-records.mjs beside this file: the pair check writes a timing line (session-named hook calls only),
@@ -284,7 +284,8 @@ export async function checkCommand(command, input, P, lease) {
   if (!asks && touched === 0) return null
   const who = { transcriptPath: input.transcript_path ?? null, sessionId: input.session_id ?? null }
   const request = { ...found, ...who, kind: 'pair', cwd, files: [...file.roots], added: [...file.added] }
-  if (await (await gate.kitModule('./override-first.mjs'))?.pairFirst(gate, request)) return null // kit 1.9.0: override first
+  const first = await gate.kitModule('./override-first.mjs') // kit 1.9.0: override first
+  if (await first?.pairFirst(gate, request)) return null
   const pending = gate.runWorker(request, true)
   const verdict = await gate.withLimit(pending)
   const R = await gate.kitModule('./guard-records.mjs')

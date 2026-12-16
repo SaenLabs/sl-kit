@@ -85,10 +85,10 @@ import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, ligh
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { owedLines } from './owed.mjs'
-import { overrideReason } from './require-lease.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
+const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
@@ -273,7 +273,7 @@ export function guardBatch(gits, classify, system = SYSTEM) {
     for (const epic of new Set(stories.filter(Boolean).map((one) => one.epic))) {
       const folder = folderOf(opened.top, epic)
       const starts = [...new Set(stories.filter((one) => one?.epic === epic).map((one) => one.story))]
-      const first = overrideReason(g.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : g.override) !== null // 1.9.0: override first
+      const first = (lease?.overrideReason(g.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : g.override) ?? null) !== null // 1.9.0: override first
       const gate = folder === null ? { ok: true } : first ? { ok: false, lines: [] } : batchGate({ repo: opened.top, epic: folder, starts }, system)
       if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override, first })
     }

@@ -85,10 +85,10 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
-import { overrideFirst } from './require-lease.mjs'
 import { gate, verdictLines } from './approvals.mjs'
 import { byHand, guardListed, onlyNotChecked } from './approvals-mockups.mjs'
 import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-ready-records.mjs'
+const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 const NAME = 'story-ready'
 const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
@@ -413,7 +413,7 @@ export async function main(args, system = SYSTEM) {
     return found.code
   }
   try {
-    asked.unchecked = asked.epic === undefined && await overrideFirst('approvals story-ready', [system.env().SAEN_GUARD_OVERRIDE], { ownerOnly: true }).catch(() => false)
+    asked.unchecked = asked.epic === undefined && lease !== null && (await lease.overrideFirst('approvals story-ready', [system.env?.('SAEN_GUARD_OVERRIDE') ?? ''], { ownerOnly: true }).catch(() => false))
     return check(system, asked)
   } catch (error) {
     if (error instanceof CannotCheck) system.err(`${NAME}: ${show(error.message)}\n`)

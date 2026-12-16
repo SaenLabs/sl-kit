@@ -62,7 +62,8 @@ export async function timedVerdict(helper, request, { gate, input, notes, slow }
   timed(lines ? 'refused' : 'pass')
   if (!lines) return null
   const last = lines.at(-1).replace(/^command-guard: /, '')
-  return refused({ key: 'approvals', text: bar ? last : await owner(helper, last), before: lines.slice(0, -1).join('\n') || undefined })
+  const result = { key: 'approvals', text: bar || verdict.line ? last : await owner(helper, last), before: lines.slice(0, -1).join('\n') || undefined }
+  return verdict.line ? result : refused(result) // a fixed line is a hard refusal already: it names no override
 }
 
 /** The refusal line of an approvals refusal with the owner-away words (override-first.mjs: only the owner can pass it). */
