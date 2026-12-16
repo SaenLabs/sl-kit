@@ -56,7 +56,9 @@
 //       <what>`, `checks: the full run on <sha 12> ran on a dirty tree`, `checks: cut file not cleared: <path>`. With
 //       no run covering H and the three re-run commands set on the default refs: the chain (check-chain.mjs);
 //   (3) the batch rule for H itself (review A M6: the last batch, and a story branch made before the merges; a commit
-//       of docs/releases/ only is no batch commit here), its lines after the others.
+//       of docs/releases/ only is no batch commit here), its lines after the others;
+//   (4) under the 1.8.5 rules, kit 1.8.8: every check a batch check owed is covered by a full run, and nothing owed was
+//       dropped (owed.mjs owedLines), its lines between (2) and (3).
 // A store that cannot be read: `checks: check records cannot be read: <why>`.
 //
 // THE RECORDS FOLDER GUARD, whatever the settings say (review A H1: no tool has a reason to write there). A Bash
@@ -82,6 +84,7 @@ import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, ligh
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { owedLines } from './owed.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
@@ -372,6 +375,8 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
     const before = lines.length
     asking(() => fullRunLines(git, top, epic, at, allow, system, own, told))
     const ran = lines.length > before ? told.ran ?? null : null // the chain named what is open after the full run
+    const failureList = defaultCommands(git).hashes?.failureList ?? null
+    asking(() => owedLines({ top, epic, head: at, t: rules.t, failureList }, withGit(system, git)))
     lines.push(...newTipLines({ git, top, epic, tip: at, base, rules, ran }, system))
   } else {
     const light = recordsOf({ kind: 'light-check', epic }, top, system)

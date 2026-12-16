@@ -19,7 +19,8 @@
 // THE BATCH RULE (batchLines): every commit since the base, on a merged branch too, that changes more than documents
 // needs a green screens line (when the repo sets that part) or a passing link that covers it; and the units parts must
 // be green on the tip. Documents: docs/epics/<epic>/, docs/releases/, and another epic's documents that are as they
-// are on the default branch (check-chain.mjs tools).
+// are on the default branch (check-chain.mjs tools). A red full run that may start a chain (below) ran the screens too
+// (kit 1.8.8, ruling R7): it covers every ancestor of its own commit, never a later one (redRuns).
 // A FIX FOR A RED BATCH (fixProblem). While the batch check of commit R is red, a story may start when its file,
 // committed on the integration tip, has the one line `**Fixes batch check**: <first 12 of R>`, and the story has no
 // file in R's tree. R must be the tip, or the tip only follows it with documents; its red part ran to its end on a
@@ -226,6 +227,11 @@ export function batchLines({ git, t, tip, base, facts, links, ran = null }) {
     const covered = since(line.scope === 'full' ? null : line.base, line.commit)
     open = open.filter((one) => !covered.has(one.id))
   }
+  for (const ran of open.length === 0 ? [] : facts.redRuns ?? []) { // R7: no extra batch check after it
+    if (!t.isAncestor(ran, tip)) continue
+    const covered = since(null, ran)
+    open = open.filter((one) => !covered.has(one.id))
+  }
   for (const link of open.length === 0 ? [] : links) {
     if (!t.isAncestor(link.commit, tip)) continue
     const covered = since(link.since, link.commit)
@@ -362,6 +368,18 @@ export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
   if (list.commit !== F.commit) return no('its list of failed checks is of another commit')
   if (list.failureList !== failureList) return no('its list came from another commands.failureList than the default')
   return { checks: list.checks }
+}
+/** The commits of the epic's red full runs that may start a chain (redStart): each ran every check, the screens too.
+ * failureList: the default refs' hash, or null (then none). A store that cannot be read gives none. */
+export function redRuns({ top, epic, failureList }, system = SYSTEM) {
+  if (failureList === null) return []
+  try {
+    const records = readRecords({ epic }, at(top, system)).map((record, n) => ({ ...record, n }))
+    return records.filter((r) => r.kind === 'full-run' && r.what === 'fail' &&
+      redStart(r, { top, epic, failureList }, system).checks !== undefined).map((r) => r.commit)
+  } catch {
+    return []
+  }
 }
 /** True when a re-run that ran no check needed none: nothing failed, nothing was touched, and every path that changed
  * since its start is a document or a test file (patterns: the default refs' checks.testFiles). */

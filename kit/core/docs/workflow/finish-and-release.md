@@ -124,7 +124,9 @@ not finished and on a tree that is not clean: `<script>: refused: <why>; finish 
 the time limit writes one line for it to the file named by `SAEN_CUT_FILE`: a relative path, or `group:<name>`
 (`parallel-suite.mjs` does this for each group it did not run). A run that exits 0 with lines in that file has result
 `cut`, not `passed`: `wait` and `status` exit 1 and print `cut: <m> files (node .saen/full-check.mjs cut --run <id>)`,
-and `node .saen/full-check.mjs cut [--run ID]` prints each line, then `cut: <m> files on <commit 12>`. Before the PR,
+and `node .saen/full-check.mjs cut [--run ID]` prints each line, then `cut: <m> files on <commit 12>`.
+Kit 1.9.0's two more records are `node .saen/broker.mjs run --record rule-units --epic <epic folder> -- <command>`
+and `--record merge-readers --epic <epic folder> -- <command>`. Before the PR,
 every cut file is cleared by a `cut-rerun` record: run it as `node .saen/broker.mjs run --record cut-rerun --epic <epic
 folder> --class final --what <label> -- <command>`, with the cut file named in the command (for a `group:<name>` line,
 `--what <name>`), on a commit that covers the run's. A cut file that is bad (over 1 MiB or 10,000 lines, or a line
