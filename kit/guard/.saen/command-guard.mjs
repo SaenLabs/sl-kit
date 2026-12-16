@@ -1659,7 +1659,7 @@ if (!process.commandGuardLibrary) {
     if (!key) return process.stderr.write(`${notes.join('\n')}\n`, () => process.exit())
     const line = `command-guard: ${text ?? REASONS[key] ?? REASONS.internal}`
     const record = { guard: guardName, key, ms: Date.now() - STARTED, line } // guard-timing.mjs keepRefusal
-    approvalsHelper().then(async (A) => (await A?.kitModule('./guard-timing.mjs'))?.keepRefusal(A, hookInput, record)).catch(() => {}).finally(() => process.stderr.write(`${before ? `${before}\n` : ''}${line}\n`, () => process.exit()))
+    approvalsHelper().then(async (A) => (await A?.kitModule('./guard-timing.mjs'))?.keepRefusal(A, hookInput, record)).catch(() => {}).then((said) => process.stderr.write(`${before ? `${before}\n` : ''}${said ?? line}\n`, () => process.exit()))
   }
   process.on('uncaughtException', () => (finished ? process.exit(2) : finish('internal')))
 
