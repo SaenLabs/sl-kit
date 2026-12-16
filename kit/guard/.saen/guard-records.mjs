@@ -446,7 +446,9 @@ function pointsOf(request, lines) {
     if (targets.length === 0) return null
     for (const t of targets) out.push({ top: git.top, epic: t.epic, point: pointName(point, t) })
   }
-  return out.length > 0 ? out : null
+  const seen = new Set() // the folder's name and the branch name often give the same story: one point each
+  const points = out.filter((p) => !seen.has(`${p.top}\0${p.epic}\0${p.point}`) && seen.add(`${p.top}\0${p.epic}\0${p.point}`))
+  return points.length > 0 ? points : null
 }
 
 /** In the cached worker: { pass: [{ epic, folder, time }] } or { miss }. */

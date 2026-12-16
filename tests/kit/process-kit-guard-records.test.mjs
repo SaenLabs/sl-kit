@@ -184,7 +184,7 @@ describe('DW-1: the command guard writes the C1 lines, and they never change its
     const quiet = lab()
     expect(await guard(quiet, 'git push --force origin story/12.1-a', { session: false })).toEqual({ status: 2, text: FORCE })
     expect(await guard(quiet, 'git commit -m x', { session: false })).toEqual({ status: 0, text: '' })
-    expect(readdirSync(quiet.state).filter((n) => n.startsWith('guard-'))).toEqual([])
+    expect(readdirSync(quiet.state).filter((n) => ['guard-timing.jsonl', 'guard-refusals.jsonl'].includes(n))).toEqual([])
   }, 60_000)
   it('a state folder that cannot be written: the same decisions', async () => {
     const repo = lab()

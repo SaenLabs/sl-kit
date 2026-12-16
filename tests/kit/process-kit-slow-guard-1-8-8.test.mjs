@@ -7,7 +7,7 @@
  * `approvals cached verdict <folder>`, a timing line `cached`); one changed input, a missing or untrusted store, a
  * stored line of another epic or gate point, an owner message no longer in its log, a fixed refusal, a switch in the
  * text or the pair rules: refused as in 1.8.7, and the refusal names the slowest part and its ms. The slow part is a
- * stand-in: a git on PATH that sleeps 9 s on `git log` (the approvals check's epic start), which the stored verdict's
+ * stand-in: a git on PATH that sleeps 4.5 s on each `git log` (the approvals check's epic start), which the stored verdict's
  * check never runs. `agent-start-guard.mjs` is run with a stand-in worker (its `decide`).
  *
  * Each case makes a real git repo in a temporary folder. No case reads the real home, state folder or session logs.
@@ -101,8 +101,9 @@ function lab({ approved = true, pair = false } = {}) {
   writeFileSync(log, LOG_LINES.join(''))
   return { base, root, story, state, log, script: join(root, '.saen', 'command-guard.mjs') }
 }
-/** A git on PATH that sleeps `wait` seconds on a `git log` (every call when `all`). */
-function slowGit(repo, { wait = 9, all = false } = {}) {
+/** A git on PATH that sleeps `wait` seconds on a `git log` (every call when `all`): under the 5 s each git call of the
+ * approvals check may take, so the calls add up past 8 s rather than one of them failing early. */
+function slowGit(repo, { wait = 4.5, all = false } = {}) {
   const bin = join(repo.base, `bin-${Math.random().toString(36).slice(2)}`)
   mkdirSync(bin)
   const sleep = all ? `sleep ${wait}\n` : `case " $* " in *" log "*) sleep ${wait};; esac\n`

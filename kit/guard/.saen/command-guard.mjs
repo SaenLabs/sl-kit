@@ -1602,7 +1602,7 @@ const recorded = (input) => typeof input?.session_id === 'string' && input.sessi
 function noteCheck(R, guard, t, limit, verdict, input) {
   if (!R || !t) return
   if (recorded(input)) R.timing({ repo: R.repoOf(input.cwd), guard, part: t.part, ms: t.ms, limit, verdict })
-  const warn = ['pass', 'override'].includes(verdict) ? R.warnLine(guard, t, limit) : null
+  const warn = verdict === 'pass' ? R.warnLine(guard, t, limit) : null // an override after a slow check: as 1.8.7
   if (warn) notes.push(warn)
 }
 
