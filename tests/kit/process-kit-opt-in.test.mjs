@@ -262,7 +262,7 @@ const DEFAULTS_17 = {
 }
 const DEFAULTS = {
   ...DEFAULTS_17,
-  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null },
+  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null, ruleUnits: null }, // ruleUnits: story 112.20
   broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 }, // story 111.1, and the three above
   reviewTiers: KIT18_DEFAULTS.reviewTiers,
   sizeLimit: KIT18_DEFAULTS.sizeLimit,
@@ -276,6 +276,7 @@ const DEFAULTS = {
   batchCheck: { targetMinutes: 10, mapMaxCommits: 60 }, // story 111.1
   guard: { warnAt: 0.5 }, context: { remindAt: 500000 }, alerts: { ownerPush: true }, // story 112.3 (R9)
   settingsSilenced: {},
+  riskyPaths: {}, // story 112.20 (R27)
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
 const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
