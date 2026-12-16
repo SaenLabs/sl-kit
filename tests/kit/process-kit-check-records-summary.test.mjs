@@ -194,6 +194,22 @@ describe('DW-8: log files: mode, size, keeping', () => {
     expect(keep('a-log-of-another-repo')).toBe(true)
     expect(keep(`${r.logName(system)}20261210T030000000Z-unnamed`)).toBe(false)
   })
+
+  it('M15: logKeeper finds the integration branch by the committed integrationBranch setting', () => {
+    const dir = temp()
+    const git = (...a) => spawnSync('git', ['-c', 'user.name=k', '-c', 'user.email=k@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' })
+    git('init', '-q', '-b', 'main')
+    mkdirSync(join(dir, '.saen'))
+    writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify({ integrationBranch: 'int/{NN}-{slug}' }))
+    git('add', '-A')
+    git('commit', '-q', '-m', 'one')
+    git('branch', 'int/12-records')
+    const state = temp()
+    const system = { ...r.SYSTEM, cwd: () => dir, stateDir: () => state, repo: () => ({ repo: REPO_ID }) }
+    const id = `${r.logName(system)}20261210T030000000Z-redLive`
+    r.append(recordId0({ exit: 1, log: join(state, 'check-records', 'logs', `${id}.log`), summary: null }), system)
+    expect(r.logKeeper(system)(id)).toBe(true)
+  })
 })
 
 let seq = 0
