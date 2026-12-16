@@ -374,7 +374,7 @@ describe('the settings table has a row for each new setting, and the reader take
     withRepo((dir, settingsOf) => {
       const base = settingsOf({})
       expect(base.ok).toBe(true)
-      expect(base.settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [] })
+      expect(base.settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 }) // 112.3
       expect([base.settings.fullCheck.timeScale, base.settings.fullCheck.maxScale, base.settings.watchman.sessionIdleMinutes, base.settings.drift.allow]).toEqual(['load', 3, 20, []])
       expect(settingsOf({ layers: ['core', 'guard'] }).settings.checks).toMatchObject({ ready: true, batch: true, pr: true })
       expect(settingsOf({ layers: ['core', 'guard'], checks: { batch: false } }).settings.checks).toMatchObject({ ready: true, batch: false, pr: true })

@@ -23,15 +23,13 @@
 // run`, at most an equal share of the CPUs); one that is red or waits never stops another:
 //   units         commands.unitAll. Not set: nothing runs, one line says that the 1.8.4 light check still applies
 //   units-shared  commands.unitShared, with --needs stack
-//   screens       commands.checksForChange, then commands.runChecks
+//   screens       commands.checksForChange, then commands.runChecks (and commands.keyChecks), with SAEN_SHARDS
 // WHICH SCREENS. commands.checksForChange gets SAEN_BASE (the base's full id) and SAEN_MAP_DIR (change-map.mjs), and
-// prints check names, one a line, and may print SHARED or FULL on a line (white space and letter case aside):
-//   names   commands.runChecks gets them in the file $SAEN_FILES, one a line
-//   SHARED  the names as above, then commands.keyChecks; every check when that is not set
-//   FULL    every check: the file $SAEN_FILES then holds the one line FULL, which is never a check's name
-// Every check runs too when there is no map or it is old, and when the answer is empty though code outside tests and
-// documents changed; a line says why. An empty answer for tests and documents alone runs as SHARED: a part that ran
-// nothing is never green. A name with a leading dash (an option to a test runner) or a control character is refused.
+// prints check names, one a line, and may print SHARED or FULL on a line (white space and letter case aside).
+// commands.runChecks gets the names in the file $SAEN_FILES, one a line. With SHARED or FULL, no map or an old one, or
+// an empty answer (code changed, or only tests and documents), the full chain never runs here: owed.mjs says what runs
+// and records the rest as OWED to the full run at the PR. A name with a leading dash or a control character is refused.
+// NODE AND PLAN (owed.mjs). Before any part starts, a Node outside .nvmrc or engines.node refuses; then one line plans.
 //
 // SKIPPED TESTS. Each part's command gets a SAEN_REPORT_DIR of its own, and a part that passed asks commands.skipList
 // for the tests it skipped (skipped-tests.mjs, as a light check does): one that the epic's skips-allowed.json does not
@@ -44,8 +42,7 @@
 // which is kept when a part is red.
 //
 // WHAT THIS DOES NOT COVER. It trusts the repo's commands: a commands.checksForChange that misses a check lets it go
-// unrun until the full run. Parts share one work tree: a command that leaves
-// files in it makes the parts that end meanwhile not clean.
+// unrun until the full run. Parts share one work tree: a command that leaves files in it makes the others not clean.
 //
 // Importing this file runs nothing. It exports SYSTEM, main and parseAnswer, for its tests.
 import { spawn } from 'node:child_process'
@@ -66,15 +63,15 @@ import { gitEnv, isCommitName, openRepo } from './opt-in.mjs'
 import { EPIC, epicOf } from './rerun-records.mjs'
 import { parseChecks } from './rerun.mjs'
 import { safeText } from './run-ledger.mjs'
+import { appendOwed, batchPlan, nodeCheck, nodeHint, screensPlan, shardsOf } from './owed.mjs'
 import { closeSkips, skipCheck } from './skipped-tests.mjs'
 import { workState } from './work-state.mjs'
 
 const NAME = 'batch-check'
-const USAGE = 'usage: node .saen/batch-check.mjs --epic <folder> [--base <commit>] ' +
-  '[--parts units,units-shared]'
+const USAGE = 'usage: node .saen/batch-check.mjs --epic <folder> [--base <commit>] [--parts units,units-shared]'
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
-const PASSED_IN = ['SAEN_BASE', 'SAEN_FILES', 'SAEN_MAP_DIR', 'SAEN_LEASE', 'SAEN_REPORT_DIR']
+const PASSED_IN = ['SAEN_BASE', 'SAEN_FILES', 'SAEN_MAP_DIR', 'SAEN_LEASE', 'SAEN_REPORT_DIR', 'SAEN_SHARDS']
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master',
   'refs/heads/main', 'refs/heads/master']
 const MAX_ANSWER = 16 * 1024 * 1024
@@ -103,8 +100,7 @@ const RUN = [
 class Refusal extends Error { constructor(exit, message) { super(message); this.exit = exit } }
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const why = (error) => safeText(error instanceof Error ? error.message : String(error)).slice(0, 500)
-const short = (commit) => commit.slice(0, 12)
-const minutes = (ms) => `${(ms / 60_000).toFixed(1)} min`
+const [short, minutes] = [(commit) => commit.slice(0, 12), (ms) => `${(ms / 60_000).toFixed(1)} min`]
 
 /** batch-records.mjs's system and what this script needs besides. Tests pass their own. */
 export const SYSTEM = Object.freeze({
@@ -173,34 +169,32 @@ function baseOf(asked, { top, head, parts }, system) {
 }
 
 // ── which browser checks ─────────────────────────────────────────────────────
-/** The answer of commands.checksForChange: { scope: names | shared | full, names }; throws for a bad line. */
+/** The answer of commands.checksForChange: { scope: names | shared | full, names (also beside FULL) }; throws. */
 export function parseAnswer(bytes) {
-  const all = parseChecks(bytes) // rerun.mjs: 'FULL', or every line checked
-  if (all === 'FULL') return { scope: 'full', names: [] }
-  const isShared = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase() === 'SHARED'
-  const names = [...new Set(all.filter((line) => !isShared(line)))].sort()
-  return { scope: all.some(isShared) ? 'shared' : 'names', names }
+  const word = (line) => line.replace(/^\uFEFF/, '').trim().toUpperCase()
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split('\n') // throws for bad bytes
+  const scope = text.some((line) => word(line) === 'FULL') ? 'full' : text.some((line) => word(line) === 'SHARED') ? 'shared' : 'names'
+  const all = parseChecks(Buffer.from(text.filter((line) => !['FULL', 'SHARED'].includes(word(line))).join('\n')))
+  return { scope, names: [...new Set(all)].sort() } // rerun.mjs: every line checked
 }
 
-/** What the screens part runs: { scope, names, said }; throws when the repo's command fails. */
+/** What the screens part runs (owed.mjs screensPlan); throws when the repo's command fails. */
 async function choose(ctx) {
   const { top, base, head, settings, commands, system } = ctx
-  const full = (said) => ({ scope: 'full', names: [], said: `every browser check: ${said}` })
+  const plan = (rest, names = []) => screensPlan({ rest, names, keyChecks: commands.keyChecks })
   const map = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, system)
-  if (map.why !== undefined) return full(map.why)
+  if (map.why !== undefined) return plan(map.why)
   const { scope, names } = parseAnswer(await answerOf(ctx, { SAEN_BASE: base, SAEN_MAP_DIR: map.dir }))
-  if (scope === 'full') return full('commands.checksForChange says FULL')
+  if (scope === 'full') return plan('commands.checksForChange says FULL', names)
   const empty = scope === 'names' && names.length === 0
   if (empty) {
     const diff = system.git(top, ['diff', '--name-only', '--no-renames', '-z', base, head, '--'])
     const isCode = (path) => !isDocument(path) && !isTestFile(path, settings.checks.testFiles)
-    if (diff.status !== 0) return full('the changed files cannot be read')
-    if (diff.stdout.split('\0').filter(Boolean).some(isCode)) return full('no check was named for changed code')
+    if (diff.status !== 0) return plan('the changed files cannot be read')
+    if (diff.stdout.split('\0').filter(Boolean).some(isCode)) return plan('no check was named for changed code')
   }
-  if (scope === 'names' && !empty) return { scope, names, said: `${names.length} checks` }
-  const about = empty ? 'only tests and documents changed' : 'the change touches something every screen uses'
-  if (commands.keyChecks === null) return full(`${about}, and commands.keyChecks is not set`)
-  return { scope: 'shared', names, said: `${names.length} checks and commands.keyChecks: ${about}` }
+  if (scope === 'names' && !empty) return plan(null, names)
+  return plan(empty ? 'only tests and documents changed' : 'the change touches something every screen uses', names)
 }
 
 /** Runs commands.checksForChange: its output as bytes. */
@@ -312,25 +306,24 @@ function inLease(ctx, part, [first, second = ''], extra) {
 async function runPart(ctx, part) {
   const { system, commands, say } = ctx
   const since = system.wall()
-  let [choice, ran] = [{ scope: 'full', names: [] }, null]
+  let [choice, ran, owed] = [{ scope: 'full', names: [] }, null, 0]
   // a light check's skip check, with a report folder of this part's own
   const skips = skipCheck({ top: ctx.top, commit: ctx.head, epic: ctx.epic, of: 'light-check', env: ctx.env })
   try {
     if (part === 'screens') {
       choice = { scope: 'names', names: [] } // what a choice that failed is recorded as: nothing ran
       choice = await choose(ctx)
-      say(`screens: ${choice.said}`)
+      choice.said.forEach((line) => say(`screens: ${line}`))
+      if (choice.owed !== null) owed = (appendOwed({ epic: ctx.epic, commit: ctx.head, ...choice.owed }, system), 1)
     }
-    if (ctx.stopped === null) {
-      const list = join(ctx.folder, 'checks.txt')
-      if (part === 'screens') {
-        const lines = choice.scope === 'full' ? ['FULL'] : choice.names
-        writeFileSync(list, lines.map((line) => `${line}\n`).join(''), { flag: 'wx', mode: 0o600 })
-      }
-      const { unitAll, unitShared, runChecks, keyChecks } = commands
-      const texts = part === 'units' ? [unitAll] : part === 'units-shared' ? [unitShared]
-        : choice.scope !== 'shared' ? [runChecks] : choice.names.length > 0 ? [runChecks, keyChecks] : [keyChecks]
-      const files = part === 'screens' && texts[0] === runChecks ? { SAEN_FILES: list } : {}
+    const [list, { unitAll, unitShared, runChecks, keyChecks }] = [join(ctx.folder, 'checks.txt'), commands]
+    const texts = part === 'units' ? [unitAll] : part === 'units-shared' ? [unitShared]
+      : [...(choice.names.length > 0 ? [runChecks] : []), ...(choice.key ? [keyChecks] : [])] // none: nothing to run
+    if (ctx.stopped === null && texts.length === 0) ran = { exit: 0, signal: null, ranS: 0, note: null, none: true }
+    else if (ctx.stopped === null) {
+      if (part === 'screens') writeFileSync(list, choice.names.map((one) => `${one}\n`).join(''), { flag: 'wx', mode: 0o600 })
+      const files = part !== 'screens' ? {}
+        : { SAEN_SHARDS: String(ctx.shards.shards), ...(texts[0] === runChecks ? { SAEN_FILES: list } : {}) }
       ran = await inLease(ctx, part, texts, { ...skips.env(), ...files })
     }
   } catch (error) {
@@ -341,7 +334,7 @@ async function runPart(ctx, part) {
     const code = 128 + (osConstants.signals[ctx.stopped] ?? 0)
     ran = { ranS: 0, note: null, ...ran, exit: ran === null || ran.exit === 0 ? code : ran.exit, signal: ctx.stopped }
   }
-  const verdict = skips.finish(ran.exit) // asks commands.skipList only after exit 0; removes the folder
+  const verdict = ran.none ? { state: 'not-checked' } : skips.finish(ran.exit) // skipList only after exit 0
   const refused = verdict.state === 'refused'
   if (refused) ran = { ...ran, note: `skipped tests: ${verdict.why}` }
   const now = attempt(() => headState(ctx.top, system))
@@ -349,24 +342,26 @@ async function runPart(ctx, part) {
   const checks = part === 'screens' && choice.scope !== 'full' ? choice.names.length : null
   // the line is never greener than what is said here: a reason for red that no other key holds is an exit that is not 0
   if (ran.note !== null && ran.exit === 0) ran = { ...ran, exit: 1 }
-  const { hash, problem } = record(ctx, part, { ...ran, clean, checks, scope: choice.scope })
-  const lines = closeSkips(verdict, { of: 'light-check', record: hash, commit: ctx.head }, system)
+  const { hash, problem } = record(ctx, part, { ...ran, clean, checks, scope: choice.scope, owed })
+  const lines = ran.none ? [] : closeSkips(verdict, { of: 'light-check', record: hash, commit: ctx.head }, system)
     .filter((line) => !line.endsWith('but was not skipped')) // the allow list is for all parts: another may skip it
-  if (ran.exit === 0 && verdict.state === 'not-checked') ctx.notChecked = lines[0] // not set: said once, at the end
+  if (ran.exit === 0 && verdict.state === 'not-checked' && !ran.none) ctx.notChecked = lines[0] // said once, at the end
   else if (ran.exit === 0) lines.forEach((line) => say(`${part}: ${line}`))
   const red = ran.signal !== null ? `stopped by ${ran.signal}` : ran.exit !== 0 ? `exit ${ran.exit}` : null
-  const reasons = [red, ran.note, clean ? null : 'the tree is not clean or HEAD moved', problem].filter(Boolean)
   const tookMs = system.wall() - since
+  const hint = ran.signal === null && ran.note === null ? nodeHint(ran.exit, tookMs) : null
+  const reasons = [red, ran.note, clean ? null : 'the tree is not clean or HEAD moved', problem, hint].filter(Boolean)
   say(`${part}: ${reasons.length === 0 ? 'passed' : `red (${reasons.join('; ')})`} after ${minutes(tookMs)}`)
   return { part, ok: reasons.length === 0, why: reasons.join('; '), skips: refused ? lines : [], tookMs, ranS: ran.ranS }
 }
 
 /** Writes a part's line: { hash (of the stored line, or null), problem (why it was not written, or null) }. */
-function record(ctx, part, { clean, exit, signal, ranS, checks, scope }) {
+function record(ctx, part, { clean, exit, signal, ranS, checks, scope, owed = 0 }) {
   try {
     const hash = appendPart({
       v: 1, time: new Date(ctx.system.wall()).toISOString(), epic: ctx.epic, commit: ctx.head, base: ctx.base, part,
       clean, exit, signal, ranS, command: commandHash(part, ctx.commands), checks, scope,
+      ...(part === 'screens' ? { owed } : {}),
     }, ctx.system)
     return { hash, problem: null }
   } catch (error) {
@@ -382,6 +377,8 @@ async function check(asked, given) {
   const system = { ...given, cwd: () => top }
   const at = headState(top, system)
   if (at === null) throw new Refusal(1, 'git cannot read HEAD')
+  const node = nodeCheck(top)
+  if (node.refuse) throw new Refusal(1, node.refuse)
   const { ok, errors, settings, commands } = commandsAt(top, at.commit, system)
   if (!ok) throw new Refusal(3, `the settings at HEAD are in error: ${errors.join('; ')}`)
   const all = partsOf(commands)
@@ -413,6 +410,7 @@ async function check(asked, given) {
     throw new Refusal(1, [`${stuck}; finish it, then run again. Nothing ran`, ...problems].join('; '))
   }
   ctx.share = system.share(settings, parts.length)
+  ctx.shards = shardsOf(settings, ctx.share)
   ctx.folder = mkdtempSync(join(system.tmp(), 'saen-batch-')) // 0700
   for (const part of parts) {
     const path = join(ctx.folder, `${part}.log`)
@@ -421,6 +419,8 @@ async function check(asked, given) {
   say(`epic ${ctx.epic}, commit ${short(ctx.head)}, base ${short(ctx.base)} (${base.how}); parts: ${parts.join(', ')}; ` +
     `logs in ${ctx.folder}`)
   if (unset.length > 0) say(`not set, so not run: ${unset.join(', ')}`)
+  node.notes.forEach(say)
+  say(batchPlan({ parts, share: ctx.share, shards: ctx.shards, lines: attempt(() => readBatches({}, system), []) }))
   return runAll(ctx, parts)
 }
 

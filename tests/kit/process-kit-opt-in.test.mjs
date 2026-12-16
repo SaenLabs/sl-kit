@@ -208,7 +208,7 @@ const KIT183_DEFAULT_LINES = ['sessions.mode: single']
 /** What show prints after broker.caps and before the approvals line, with nothing set. */
 const AFTER_17_LINES = [...KIT18_DEFAULT_LINES, ...KIT182_DEFAULT_LINES, ...KIT183_DEFAULT_LINES]
 /** The values that 1.8.2 adds, when none is set and the repo has no guard layer. */
-const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [] }, drift: { allow: [] } }
+const KIT182_DEFAULTS = { checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 }, drift: { allow: [] } } // 112.3: batchWorkers
 /** The values that 1.8.0 adds, when none is set (the settings contract of epic 106, written out). */
 const KIT18_DEFAULTS = {
   broker: {
@@ -274,6 +274,7 @@ const DEFAULTS = {
   ...KIT182_DEFAULTS,
   sessions: { mode: 'single' }, // story 109.1
   batchCheck: { targetMinutes: 10, mapMaxCommits: 60 }, // story 111.1
+  guard: { warnAt: 0.5 }, context: { remindAt: 500000 }, alerts: { ownerPush: true }, // story 112.3 (R9)
   settingsSilenced: {},
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
@@ -348,10 +349,11 @@ const EVERYTHING = {
     'opus-4.5': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   },
   approvals: { since: '2026-12-01', storyBranch: 'build/{story}-*' }, // story 107.1
-  checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'] }, // story 108.1
+  checks: { ready: true, batch: false, pr: true, testFiles: ['e2e/**/*.ts'], batchWorkers: 8 }, // story 108.1, 112.3
   drift: { allow: ['CLAUDE.md:ai-trailer'] },
   sessions: { mode: 'pair' }, // story 109.1
   batchCheck: { targetMinutes: 15, mapMaxCommits: 30 }, // story 111.1
+  guard: { warnAt: 0.4 }, context: { remindAt: 400000 }, alerts: { ownerPush: false }, // story 112.3 (R9)
   settingsSilenced: { 'commands.sqlCheck': 'this repo has no database' },
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
@@ -475,6 +477,7 @@ describe('off by default (DW-1)', () => {
         'fullCheck.cpuPerShard: 3',
         'fullCheck.only: ["npm run e2e*"]',
         'broker.stackHoldMinutes: 45',
+        'checks.batchWorkers: 8', 'guard.warnAt: 0.4', 'context.remindAt: 400000', 'alerts.ownerPush: false', // story 112.3
         'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
@@ -3022,7 +3025,7 @@ const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWe
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
-  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced'].includes(key))),
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced', 'guard', 'context', 'alerts'].includes(key))),
   broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => ![...NEW_BROKER, 'stackHoldMinutes'].includes(key))),
   commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => ![...STACK_HOOKS, ...COMMANDS_185].includes(key))),
   fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'].includes(key))), // 1.8.2, 1.8.5
@@ -3511,8 +3514,8 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
   it('in this order, one line per key', () => {
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
-      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 are printed only when they are set
-      expect(lines).toHaveLength(keys === EVERYTHING ? 73 : 63)
+      // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 and the 4 of 112.3 only when set
+      expect(lines).toHaveLength(keys === EVERYTHING ? 77 : 63)
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
@@ -3806,7 +3809,7 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
   it('no key and no guard layer: every checks gate off, the contract defaults, the five lines', () => {
     const { ok, settings } = reading({})
     expect(ok).toBe(true)
-    expect(settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [] })
+    expect(settings.checks).toEqual({ ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 })
     expect(settings.fullCheck).toMatchObject({ timeScale: 'load', maxScale: 3 })
     expect(settings.watchman.sessionIdleMinutes).toBe(20)
     expect(settings.drift).toEqual({ allow: [] })
@@ -3814,10 +3817,10 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
   })
 
   it('the guard layer turns each unset checks gate on; a key set wins and show marks only the others', () => {
-    expect(reading({ layers: GUARD }).settings.checks).toEqual({ ready: true, batch: true, pr: true, testFiles: [] })
+    expect(reading({ layers: GUARD }).settings.checks).toEqual({ ready: true, batch: true, pr: true, testFiles: [], batchWorkers: 6 })
     expect(lines182({ layers: GUARD })[0]).toBe(GUARD_CHECKS_LINE)
     const mixed = { layers: GUARD, checks: { batch: false } }
-    expect(reading(mixed).settings.checks).toEqual({ ready: true, batch: false, pr: true, testFiles: [] })
+    expect(reading(mixed).settings.checks).toEqual({ ready: true, batch: false, pr: true, testFiles: [], batchWorkers: 6 })
     expect(lines182(mixed)[0]).toBe('checks: ready on (default: guard layer), batch off, pr on (default: guard layer)')
     const set = { checks: { ready: true, batch: true, pr: false } } // no guard layer: keys turn gates on
     expect(lines182(set)[0]).toBe('checks: ready on, batch on, pr off')
@@ -3849,7 +3852,7 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
   it.each([
     ['checks.ready "yes"', { checks: { ready: 'yes' } }, 'checks.ready: must be true or false, found "yes"'],
     ['checks.pr 1', { checks: { pr: 1 } }, 'checks.pr: must be true or false'],
-    ['an unknown checks key', { checks: { merge: true } }, 'checks.merge: unknown key; checks can hold ready, batch, pr, testFiles'],
+    ['an unknown checks key', { checks: { merge: true } }, 'checks.merge: unknown key; checks can hold ready, batch, pr, testFiles, batchWorkers'],
     ['checks not an object', { checks: true }, 'checks: must be an object'],
     ['51 test patterns', { checks: { testFiles: Array.from({ length: 51 }, (_, i) => `t${i}/**`) } }, 'checks.testFiles: must be a list of 0 to 50'],
     ['a test pattern ../x', { checks: { testFiles: ['../x'] } }, 'checks.testFiles[0]: must not have an empty, . or .. part'],
@@ -3887,9 +3890,9 @@ describe('story 108.1, DW-10: checks.*, fullCheck.timeScale and maxScale, watchm
     const commit = commitAll(dir)
     put(dir, withKeys({ checks: { pr: true } }))
     const committed = api(dir, `m.readCommitSettings("${commit}")`).settings
-    expect(committed.checks).toEqual({ ready: true, batch: true, pr: false, testFiles: [] })
+    expect(committed.checks).toEqual({ ready: true, batch: true, pr: false, testFiles: [], batchWorkers: 6 })
     expect(committed.watchman.sessionIdleMinutes).toBe(30)
-    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks).toEqual({ ready: false, batch: false, pr: true, testFiles: [] })
+    expect(api(dir, 'm.readWorkTreeSettings()').settings.checks).toEqual({ ready: false, batch: false, pr: true, testFiles: [], batchWorkers: 6 })
   })
 
   it('the header of opt-in.mjs names each key of kit 1.8.2', () => {
