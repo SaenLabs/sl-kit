@@ -260,20 +260,24 @@ async function driftOf({ hooks, user, process: processJson = { layers: ['core', 
   }, new Map([['app', new Set([top])]]))
   return found
 }
-const entry = (script) => ({ hooks: [{ type: 'command', command: `node "$d/.saen/${script}"` }] })
+const entry = (script, args = '') => ({ hooks: [{ type: 'command', command: `node "$d/.saen/${script}"${args}` }] })
+// 112.8 DW-6: the list also wants the agent lock's three `watch` entries
+const LOCK_ENTRY = { matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', ...entry('agent-lock.mjs') }
+const WATCH = { matcher: '*', ...entry('agent-lock.mjs', ' watch') }
+const LOCK_USER = { PreToolUse: [LOCK_ENTRY, WATCH], PostToolUse: [WATCH], PostToolUseFailure: [WATCH] }
 
 describe('DW-7 hooks-missing uses the hooks.mjs survey', () => {
   const lock = (user) => driftOf({ hooks: { UserPromptSubmit: [entry('session-guard.mjs')], Stop: [entry('session-guard.mjs')], SessionStart: [entry('session-guard.mjs')] }, user })
   it('an entry only in the user file is not missing; one in no file is', async () => {
     const without = (await lock()).filter((f) => f.rule === 'hooks-missing')
-    expect(without.map((f) => f.action)).toEqual(['missing: PreToolUse (agent-lock.mjs)'])
-    const withUser = (await lock({ PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', ...entry('agent-lock.mjs') }] })).filter((f) => f.rule === 'hooks-missing')
+    expect(without.map((f) => f.action)).toEqual(['missing: PreToolUse (agent-lock.mjs), PostToolUse (agent-lock.mjs), PostToolUseFailure (agent-lock.mjs)'])
+    const withUser = (await lock(LOCK_USER)).filter((f) => f.rule === 'hooks-missing')
     expect(withUser).toEqual([])
   })
   it('an entry in the repo\'s local settings file counts as the survey of hooks check counts it', async () => {
     // the repo's file lacks Stop; the user's file holds it
     const found = await driftOf({ hooks: { UserPromptSubmit: [entry('session-guard.mjs')], SessionStart: [entry('session-guard.mjs')] },
-      user: { Stop: [entry('session-guard.mjs')], PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', ...entry('agent-lock.mjs') }] } })
+      user: { Stop: [entry('session-guard.mjs')], ...LOCK_USER } })
     expect(found.filter((f) => f.rule === 'hooks-missing')).toEqual([])
   })
 })
