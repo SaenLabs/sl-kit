@@ -180,6 +180,12 @@ describe('112.35: a screen and the pages under it', () => {
     expect(mod.holdsRoute("goto('/')", '/')).toBe(true)
     expect(mod.holdsRoute("import 'app/other/page.tsx'", 'app/[slug]/page.tsx')).toBe(false)
   })
+  it('finds / only as a quoted address, not in a comment, a division or a separator', () => {
+    const not = ['// a comment', '/* a / b */', "// open '/' first", "/*\n goto('/')\n*/", 'const half = total / 2', "path.split('/')", 'parts.join("/")']
+    for (const text of not) expect([text, mod.holdsRoute(text, '/')]).toEqual([text, false])
+    const opens = ["await page.goto('/') // home", 'goto("/?tab=1")', 'goto(`${BASE}/`)', "// don't\nconst HOME = '/'"]
+    for (const text of opens) expect([text, mod.holdsRoute(text, '/')]).toEqual([text, true])
+  })
 })
 
 describe('DW-7: the size of collision-check.mjs', () => {

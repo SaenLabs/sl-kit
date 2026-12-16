@@ -104,13 +104,31 @@ function overlaps(a, b) {
   return x.slice(0, y.length).every((part, i) => part === y[i] || DYNAMIC.test(part) || DYNAMIC.test(y[i]))
 }
 
+// Comments, strings and escapes of a script, in the order they start, so a comment's quotes are not a string.
+const TOKEN = /\\.|\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g
+// A string that is the address of `/`: the slash alone, after a variable base, or with a query or a fragment.
+const HOME = /^(?:\$\{[^}\n]*\})?\/(?:[?#].*)?$/
+// Before such a string: the slash is a separator for a string operation, not an address.
+const SEPARATOR = /\b(?:split|join|replace|replaceAll|indexOf|lastIndexOf|includes|startsWith|endsWith)\(\s*$/
+
+/** True when a string of `text`, outside its comments, is the address of `/`. */
+function opensHome(text) {
+  for (const { 0: token, index } of text.matchAll(TOKEN)) {
+    if (!/^['"`]/.test(token) || !HOME.test(token.slice(1, -1))) continue
+    if (!SEPARATOR.test(text.slice(Math.max(0, index - 40), index))) return true
+  }
+  return false
+}
+
 /**
  * True when `text` holds `route`, or a page under it, as a whole word: not inside a longer route. `/` holds only
- * itself; a value that does not start with `/` (a file path) compares exactly. A route of dynamic segments only is
- * read literally, so `/[slug]` does not stand for every path in a file.
+ * itself, and only as a quoted address (opensHome): not a comment, a division or a separator. A value that does not
+ * start with `/` (a file path) compares exactly. A route of dynamic segments only is read literally, so `/[slug]`
+ * does not stand for every path in a file.
  */
 export function holdsRoute(text, route) {
-  const page = route.startsWith('/') && route !== '/'
+  if (route === '/') return opensHome(text)
+  const page = route.startsWith('/')
   let source = escapeRegExp(route)
   if (page) {
     const parts = segments(route)
