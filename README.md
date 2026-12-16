@@ -163,9 +163,7 @@ minutes; a `final` or `release` run is only reported ([after the sync](docs/refe
 
 ## Install
 
-You need Node 22.12 or later and a git repo. The package and the command are called `saenlabs-kit`. It is not on npm
-yet, so install it from the release tarball, `saenlabs-kit-1.9.0.tgz`, and check the tarball's sha256 against the one
-`CHANGELOG.md` gives under `## 1.9.0` before you run it.
+You need Node 22.12 or later and a git repo. The package and the command are called `saenlabs-kit`.
 
 1. Create `.saen/process.json` with your own commands in place of the examples
    ([each key explained](docs/reference.md#add-it-to-a-repo)):
@@ -181,12 +179,11 @@ yet, so install it from the release tarball, `saenlabs-kit-1.9.0.tgz`, and check
    }
    ```
 
-2. Check the tarball, then see what the first sync would do. The dry run writes nothing. A file of yours at a kit path
+2. See what the first sync would do. The dry run writes nothing. A file of yours at a kit path
    is replaced without asking, so move it first or list it under `exclude`:
 
    ```sh
-   K="$HOME/Downloads/saenlabs-kit-1.9.0.tgz"    # where you saved the tarball
-   sha256sum "$K"                                 # on macOS: shasum -a 256 "$K"
+   K="saenlabs-kit@1.9.0"
    npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```
 
