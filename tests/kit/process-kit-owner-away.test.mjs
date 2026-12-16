@@ -66,7 +66,7 @@ describe('T4: the owner-away words and ownerOnly (DW-4, DW-5)', () => {
       return found
     })
     expect(result.key).toBe('approvals')
-    expect(result.text).toBe(`epic 12-demo is not approved.\n${WORDS}`)
+    expect(result.text).toBe(`epic 12-demo is not approved.\n${lease.OWNER_PUSH}\n${WORDS}`)
     expect(result.text.endsWith(lease.OWNER_AWAY)).toBe(true)
     expect(refusals.map((one) => [one.key, one.ownerOnly])).toEqual([['approvals', true]])
   })
