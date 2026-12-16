@@ -95,7 +95,7 @@ describe('112.36: broker.mjs run --record', () => {
 
 describe('112.36: the batch check', () => {
   const batch = (during) => {
-    const l = lab({ unitAll: during })
+    const l = lab({ unitAll: `echo units ran && ${during}` })
     const head = l.sh('git rev-parse HEAD')
     const r = l.run('batch-check.mjs', ['--epic', EPIC])
     return { r, head, line: readBatches({}, l.system).at(-1) }
