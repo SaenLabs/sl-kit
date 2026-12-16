@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -69,6 +70,7 @@ async function until(test, what, limit = 30_000) {
 describe('DW-0: the run code lives in broker-run.mjs, behaviour unchanged', () => {
   it('broker.mjs is 470 lines or fewer and broker-run.mjs exports run and command', () => {
     expect(lines('broker.mjs')).toBeLessThanOrEqual(470)
+    expect(lines('broker-builder.mjs')).toBeLessThan(300)
     expect(typeof brokerRun.run).toBe('function')
     expect(typeof brokerRun.command).toBe('function')
   })
@@ -79,5 +81,145 @@ describe('DW-0: the run code lives in broker-run.mjs, behaviour unchanged', () =
     expect(l.spawned[0].env.SAEN_LEASE).toMatch(/^[0-9a-f-]{36}$/)
     l.spawned[0].child.end(7)
     expect(await done).toBe(7)
+  })
+})
+
+/** A git repo on `main` with a source, a test that reads it and an older test; then a story branch that changes the
+ * source and adds a new test, as a builder's work tree. */
+function story() {
+  const dir = temp('kit-builder-repo-')
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'pipe' })
+  const put = (name, text) => { mkdirSync(join(dir, name, '..'), { recursive: true }); writeFileSync(join(dir, name), text) }
+  git('init', '-q', '-b', 'main')
+  put('src/a.mjs', 'export const a = 1\n')
+  put('src/b.mjs', 'export const b = 1\n')
+  put('tests/reads-a.test.mjs', "import { a } from '../src/a.mjs'\n")
+  put('tests/old.test.mjs', "import { b } from '../src/b.mjs'\n")
+  git('add', '-A'); git('commit', '-qm', 'base')
+  git('checkout', '-q', '-b', 'story/x')
+  put('src/a.mjs', 'export const a = 2\n')
+  put('tests/new.test.mjs', "import { a } from '../src/a.mjs'\n")
+  git('add', '-A'); git('commit', '-qm', 'story')
+  return { dir, put }
+}
+/** Runs `command` as a builder run in the story repo; returns { code, l }. Children end at once. */
+async function ran(command, { dir = story().dir, before = [] } = {}) {
+  const l = lab({ cwd: dir })
+  const done = l.run('run', ...before, '--', ...command)
+  await Promise.race([done, until(() => l.spawned.length > 0, 'a start or a refusal')])
+  for (const one of l.spawned) one.child.end(0)
+  return { code: await done, l }
+}
+const refusedRun = (r) => { expect(r.code).toBe(2); expect(r.l.spawned).toEqual([]); expect(r.l.err).toContain('builder run refused') }
+
+describe('DW-1 and DW-6: a builder runs its own files and the readers of its changes', () => {
+  it('its own new test passes', async () => { expect((await ran(['vitest', 'run', 'tests/new.test.mjs'])).code).toBe(0) })
+  it('an unchanged test that reads a changed source file passes', async () => { expect((await ran(['vitest', 'run', 'tests/reads-a.test.mjs'])).code).toBe(0) })
+  it('an older check is refused, with the file and the count', async () => {
+    const r = await ran(['vitest', 'run', 'tests/new.test.mjs', 'tests/old.test.mjs'])
+    refusedRun(r)
+    expect(r.l.err).toContain('1 check or test file outside')
+    expect(r.l.err).toContain('tests/old.test.mjs')
+  })
+  it('names the first three files and the count', async () => {
+    const dir = story().dir
+    const names = ['o1', 'o2', 'o3', 'o4'].map((n) => { writeFileSync(join(dir, `tests/${n}.test.mjs`), ''); return `tests/${n}.test.mjs` })
+    execFileSync('git', ['add', '-A'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'checkout', '-q', 'main'], { cwd: dir })
+    const r = await ran(['vitest', 'run', ...names], { dir })
+    refusedRun(r)
+    expect(r.l.err).toMatch(/\b4 check or test files outside/)
+    expect(r.l.err).toContain('tests/o1.test.mjs, tests/o2.test.mjs, tests/o3.test.mjs')
+    expect(r.l.err).not.toContain('tests/o4.test.mjs')
+  })
+  it('a whole-suite run is refused: no check file named', async () => {
+    const r = await ran(['npm', 'test'])
+    refusedRun(r)
+    expect(r.l.err).toContain('no check file named')
+  })
+  it('--why with a ruling passes and is logged; one without a ruling is a usage error', async () => {
+    const why = 'R65 the owner asked for the whole suite once'
+    const r = await ran(['npm', 'test'], { before: ['--why', why] })
+    expect(r.code).toBe(0)
+    const state = r.l.state
+    expect(readFileSync(join(state, 'builder-why.jsonl'), 'utf8')).toContain(why)
+    for (const bad of ['short', 'x'.repeat(301), 'a long text with no ruling named at all']) {
+      expect((await ran(['npm', 'test'], { before: ['--why', bad] })).code).toBe(2)
+    }
+  })
+  it('a command in a shell text is read too', async () => {
+    refusedRun(await ran(['bash', '-c', 'vitest run tests/old.test.mjs']))
+  })
+})
+
+describe('DW-2: list files', () => {
+  it('a list of own files passes; a list holding an older check is refused; the same list as @file', async () => {
+    const dir = story().dir
+    writeFileSync(join(dir, 'own.txt'), 'tests/new.test.mjs\n# note\n\ntests/reads-a.test.mjs\n')
+    writeFileSync(join(dir, 'wide.txt'), 'tests/new.test.mjs\ntests/old.test.mjs\n')
+    expect((await ran(['runner', 'own.txt'], { dir })).code).toBe(0)
+    expect((await ran(['runner', '@own.txt'], { dir })).code).toBe(0)
+    const r = await ran(['runner', 'wide.txt'], { dir })
+    refusedRun(r)
+    expect(r.l.err).toContain('tests/old.test.mjs')
+  })
+  it('a link, an unreadable file and a file that is not a list are refused, not passed', async () => {
+    const dir = story().dir
+    writeFileSync(join(dir, 'real.txt'), 'tests/new.test.mjs\n')
+    symlinkSync(join(dir, 'real.txt'), join(dir, 'link.txt'))
+    writeFileSync(join(dir, 'notes.txt'), 'tests/new.test.mjs\nhello\n')
+    mkdirSync(join(dir, 'dir.txt'))
+    for (const name of ['link.txt', 'notes.txt', 'dir.txt']) refusedRun(await ran(['runner', name], { dir }))
+  })
+})
+
+describe('DW-3: --for and the lease end', () => {
+  const lease = (l) => JSON.parse(readFileSync(join(l.state, 'leases', readdirSync(join(l.state, 'leases')).find((n) => n.endsWith('.json'))), 'utf8'))
+  async function held(args) {
+    const l = lab()
+    const done = l.run('run', ...args, '--', 'node', '-e', '1')
+    await until(() => l.spawned.length === 1, `the start (${l.err})`)
+    const value = lease(l)
+    const status = lab({ })
+    status.system.stateDir = () => l.state
+    await status.run('status')
+    l.spawned[0].child.end(0)
+    await done
+    return { value, status: status.out }
+  }
+  it('--for sets ends to the start plus the minutes; the default is 30; status prints it', async () => {
+    const { value, status } = await held(['--for', '90'])
+    expect(Date.parse(value.ends) - value.since).toBe(90 * 60_000)
+    expect(status).toContain(`ends ${value.ends.slice(11, 16)} UTC`)
+    const plain = await held([])
+    expect(Date.parse(plain.value.ends) - plain.value.since).toBe(30 * 60_000)
+  })
+  it.each([['0'], ['241'], ['1.5'], ['x']])('--for %s is a usage error (exit 2)', async (bad) => {
+    const l = lab()
+    expect(await l.run('run', '--for', bad, '--', 'node', '-e', '1')).toBe(2)
+    expect(l.spawned).toEqual([])
+  })
+  it('--for and --why need the builder class (DW-4: other classes are unchanged)', async () => {
+    for (const option of [['--for', '5'], ['--why', 'R1 the owner said so']]) {
+      const l = lab()
+      expect(await l.run('run', '--class', 'final', ...option, '--', 'node', '-e', '1')).toBe(2)
+    }
+    const l = lab()
+    const done = l.run('run', '--class', 'final', '--', 'node', '-e', '1')
+    await until(() => l.spawned.length === 1, 'a final run')
+    expect(lease(l).ends).toBeUndefined()
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+  it('the broker does not end a lease that passes its end', async () => {
+    const l = lab()
+    const done = l.run('run', '--for', '1', '--', 'node', '-e', '1')
+    await until(() => l.spawned.length === 1, 'the start')
+    const old = l.system.wall
+    l.system.wall = () => old() + 3_600_000
+    await l.run('status')
+    expect(l.spawned[0].child.exitCode).toBeNull()
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
   })
 })
