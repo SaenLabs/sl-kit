@@ -5,7 +5,7 @@
 // A setting the repo does not need is silenced in the same file:
 //   "settingsSilenced": { "commands.failureList": "why the repo does not need it (10 to 300 characters)" }
 // A silenced setting is said once, in short form. An entry whose reason is not 10 to 300 characters silences nothing.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -66,6 +66,14 @@ export function settingsAdvice(root) {
     if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(key)
     else lines.push(`${key} is not set, so the unit checks of all worktrees share one test database and queue for it; set it and run them under node .saen/test-db.mjs run`)
   }
+  const rules = 'commands.ruleUnits'
+  if (!isSet(valueOf(file, rules))) {
+    // not silenced: settingsSilenced may not name a setting that a 1.8.x reader does not know (opt-in.mjs)
+    lines.push(`${rules} is not set, so a story that adds a check file or a package is merged without the repo's rule tests (rule-units.mjs units)`)
+  }
+  if (isSet(valueOf(file, key)) && valueOf(file, 'optIn.runLedger') !== true) {
+    lines.push('optIn.runLedger is off, so commands.storyDbUp makes no database: test-db.mjs runs every unit command on the shared one; set "optIn": { "runLedger": true }')
+  }
   if (valueOf(file, 'watchman.enabled') !== true) {
     lines.push('watchman.enabled is not true: nothing watches for stuck runs, slow or repeated guard refusals, or runs killed by a reboot; set "watchman": { "enabled": true } in .saen/process.json, then run node .saen/watchman.mjs install')
   }
@@ -80,4 +88,12 @@ export function main(args, system = SYSTEM) {
   return 0
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2))
+function startedFrom() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (startedFrom()) process.exitCode = main(process.argv.slice(2))

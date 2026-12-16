@@ -88,6 +88,7 @@ import { owedLines } from './owed.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
+const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
@@ -272,16 +273,18 @@ export function guardBatch(gits, classify, system = SYSTEM) {
     for (const epic of new Set(stories.filter(Boolean).map((one) => one.epic))) {
       const folder = folderOf(opened.top, epic)
       const starts = [...new Set(stories.filter((one) => one?.epic === epic).map((one) => one.story))]
-      const gate = folder === null ? { ok: true } : batchGate({ repo: opened.top, epic: folder, starts }, system)
-      if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override })
+      const first = (lease?.overrideReason(g.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : g.override) ?? null) !== null // 1.9.0: override first
+      const gate = folder === null ? { ok: true } : first ? { ok: false, lines: [] } : batchGate({ repo: opened.top, epic: folder, starts }, system)
+      if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override, first })
     }
   }
   if (refused.length === 0) return null
   const folders = [...new Set(refused.map((one) => one.folder))].join(', ')
+  const bad = lease?.rangeLine(...refused.map((one) => (one.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : one.override)))
   return {
-    lines: refused.flatMap((one) => one.lines),
+    lines: [...refused.flatMap((one) => one.lines), ...(bad ? [bad] : [])],
     last: `epic ${folders} waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`,
-    pattern: `checks batch ${folders}`,
+    pattern: `checks batch ${folders}${refused.some((one) => one.first) ? ' (unchecked)' : ''}`, // require-lease.mjs allLogged: checked: false
     overrides: refused.map((one) => one.override),
   }
 }
@@ -390,6 +393,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
 }
 
 // ── the records folder guard ─────────────────────────────────────────────────
+const GUARD_LOGS = ['guard-overrides.jsonl', 'guard-refusals.jsonl', 'guard-timing.jsonl'] // written by the kit only (112.9, DW-12)
 /** The records folder: `<state folder>/check-records`. */
 export function recordsFolder(system = SYSTEM) {
   const given = system.stateDir()
@@ -415,12 +419,13 @@ function reaches(path, folder, logs) {
 export function recordsWrite({ command, input, cwd, logs }, system = SYSTEM) {
   if (logs === null || logs === undefined) return false
   const folder = recordsFolder(system)
+  const guarded = [folder, ...GUARD_LOGS.map((name) => join(dirname(folder), name))] // 1.9.0: the guard's own logs too
   if (command === undefined) {
     const path = input?.tool_input?.file_path ?? input?.tool_input?.notebook_path
-    return typeof path === 'string' && reaches(logs.resolvePath(cwd, path), folder, logs)
+    return typeof path === 'string' && guarded.some((one) => reaches(logs.resolvePath(cwd, path), one, logs))
   }
-  const scan = logs.scanFolders(command, [folder], cwd)
-  return scan.writes || scan.paths.some((path) => reaches(path, folder, logs))
+  const scan = logs.scanFolders(command, guarded, cwd)
+  return scan.writes || scan.paths.some((path) => guarded.some((one) => reaches(path, one, logs)))
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
@@ -451,9 +456,14 @@ export async function main(args, system = SYSTEM) {
   }
   const asked = { repo: opened.top, epic }
   const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: given.head, base: given.base }, system)
+  // a --head branch prChecks refused as not here is not read again for the mockup list: one line, not two
+  const named = given.head !== undefined && BRANCH_NAME.test(given.head)
+  const gone = given.head !== undefined && (!named || commitOf(gitOf(opened.top, system), `refs/heads/${given.head}`) === null)
+  const mockups = command !== 'pr' || gone ? { ok: true, lines: [] } : await import('./release-speed.mjs') // kit 1.9.0: prMockupCheck (112.10)
+    .then((m) => m.prMockups(opened.top, epic, given.head), (e) => ({ ok: false, lines: [`checks: cannot check the mockup list: ${safeText(e.message)}`] }))
   if (gate.ok && gate.note) system.out(`${gate.note}\n`)
-  for (const line of gate.lines) system.out(`${line}\n`)
-  return gate.ok ? 0 : 1
+  for (const line of [...gate.lines, ...mockups.lines]) system.out(`${line}\n`)
+  return gate.ok && mockups.ok ? 0 : 1
 }
 /** How node started this script: 'file', 'text', 'search', or null when imported. As check-records.mjs. */
 function startedFrom() {

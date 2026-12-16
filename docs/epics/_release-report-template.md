@@ -9,6 +9,24 @@
 
 ## Mockups changed after approval
 
+## Brief changes after the plan
+
+## Speed
+
+The speed table of the release: each figure from a log a script wrote, within the window; a figure with no such log is
+`not measured` and counts as a miss.
+
+<!-- speed-targets
+Calendar hours per story | about 3 | 1.5 or less
+Full-run starts per green | 6.3 | 2 or less
+Mean broker wait per run | 200 s | 60 s or less
+Minutes queued with 8+ CPUs idle | not measured (7 h once) | 0
+Fix time after the batch merge | 3 h | 45 min or less
+Building stopped by a guard | 5 h 20 min | 0
+Build share of agent minutes | 25-40 % | 50 % or more
+Cache read per build story | 23M Sonnet, 44M Opus | no worse
+-->
+
 ## Where the tokens went
 
 From each epic's `_evidence/agent-runs.jsonl`, by stage and model. A line's `note` is never printed.

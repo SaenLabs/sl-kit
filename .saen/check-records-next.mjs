@@ -5,7 +5,8 @@
 // or kind as a broken chain. So the main store keeps 1.8.7's keys and kinds exactly, and what is new goes to
 // `<repo id>.v19.jsonl`, with a chain of its own that 1.8.x never reads:
 //   { of, log?, summary? }   the log and counts of the main-store record whose line has the sha256 `of`
-//   a whole record           of a kind only 1.9.0 has (rule-units, merge-readers), `result: not-checked` included
+//   a whole record           of a kind only 1.9.0 has (rule-units, merge-readers), `result: not-checked` included,
+//                            and `reason` (why it was accepted)
 // check-records.mjs owns the chain and the record shape and passes them in as `store` ({ chained, appendChained,
 // storeName, isRecord }), so this file imports nothing from it. Importing it runs nothing.
 import { createHash } from 'node:crypto'
@@ -14,7 +15,7 @@ import { openRepo } from './opt-in.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
 export const NEW_KINDS = Object.freeze(['rule-units', 'merge-readers'])
-export const OPTIONAL = Object.freeze(['log', 'summary', 'result'])
+export const OPTIONAL = Object.freeze(['log', 'summary', 'result', 'reason'])
 export const SUFFIX = '.v19.jsonl'
 const HEX64 = /^[0-9a-f]{64}$/
 // eslint-disable-next-line no-control-regex
@@ -23,13 +24,16 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0
 
 /** The optional keys: `log` a path, `summary` null or counts, `result` only `not-checked`, only of a new kind (never
- * exit 0, with files), so no reader of an older kind can take it for a run. */
-export function isOptionalOk({ kind, log, summary, result, exit, files }) {
+ * exit 0, with files), so no reader of an older kind can take it for a run; `reason` 10 to 300 characters, only of a
+ * new kind. */
+export function isOptionalOk({ kind, log, summary, result, reason, exit, files }) {
   const counts = summary === undefined || summary === null || (typeof summary === 'object' &&
     Object.keys(summary).join() === 'pass,fail,skip' && Object.values(summary).every(isCount))
   return counts && (log === undefined || (typeof log === 'string' && log.length <= 4096 && !HIDDEN.test(log))) &&
     (result === undefined || (result === 'not-checked' && NEW_KINDS.includes(kind) && exit > 0 &&
-      Array.isArray(files) && files.length > 0))
+      Array.isArray(files) && files.length > 0)) &&
+    (reason === undefined || (NEW_KINDS.includes(kind) && typeof reason === 'string' && !HIDDEN.test(reason) &&
+      [...reason].length >= 10 && [...reason].length <= 300))
 }
 const shapeOf = (isRecord) => (value) => {
   if (value === null || typeof value !== 'object') return false
@@ -65,13 +69,23 @@ export function readBoth(system, store) {
 }
 /** What the names of this repo's logs start with: the logs folder is shared by every repo. */
 export const logPrefix = (system, store) => `${sha256(store.storeName(system)).slice(0, 12)}-`
+/** The epic's integration branch: the committed setting integrationBranch with {NN} and {slug} filled, else
+ * feature/epic-<folder>, as merge-check.mjs reads it. */
+function integrationOf(settingsText, epic) {
+  let template = null
+  try { template = JSON.parse(settingsText ?? '').integrationBranch } catch { /* no settings: the default */ }
+  const parts = /^(\d+)-(.+)$/.exec(epic)
+  if (typeof template !== 'string' || template === '' || !parts) return `feature/epic-${epic}`
+  return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
+}
 /** For test-summary.mjs's pruneLogs, by a log's name: false (remove) for this repo's logs, unless a red record of an
  * epic whose integration branch exists names it. Another repo's logs are always kept. */
 export function keeper(system, store) {
   const top = openRepo(system.cwd())
   const live = new Map()
+  const settings = top.ok ? system.git(top.top, ['show', 'HEAD:.saen/process.json']).stdout : null
   const branch = (epic) => live.get(epic) ?? (live.set(epic, top.ok && system.git(top.top,
-    ['rev-parse', '--verify', '--quiet', `refs/heads/feature/epic-${epic}`]).status === 0), live.get(epic))
+    ['rev-parse', '--verify', '--quiet', `refs/heads/${integrationOf(settings, epic)}`]).status === 0), live.get(epic))
   const own = logPrefix(system, store)
   const red = readBoth(system, store).map((one) => one.record)
     .filter((one) => one.log && one.exit !== 0 && one.epic !== null && branch(one.epic))

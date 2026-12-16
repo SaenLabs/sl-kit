@@ -30,7 +30,7 @@
 // AFTER READY (kit 1.9.0). With the Ready record counted, a mockup moved to a new path after the UI answer, from a path
 // first committed before it, no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists what changed.
 //
-// Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, firstAdded, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
+// Exports: UNCHECKED, byHand(system), kitStart(top, version), git, commitOf, textsAt, baselineOf, storiesAt, firstAdded, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
 import { spawnSync } from 'node:child_process'
 import { lstatSync } from 'node:fs'
@@ -134,8 +134,8 @@ function textsFor(top, specs) {
   return out
 }
 
-/** True when a lock's text names kitVersion 1.8.4 or later. */
-function atFirst(text) {
+/** True when a lock's text names kitVersion `first` (1.8.4 when not given) or later. */
+function atFirst(text, first = FIRST) {
   let version
   try {
     version = JSON.parse(text)?.kitVersion
@@ -145,11 +145,12 @@ function atFirst(text) {
   const m = typeof version === 'string' ? /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(version) : null
   if (!m) return false
   const [a, b, c] = m.slice(1).map(Number)
-  return a !== FIRST[0] ? a > FIRST[0] : b !== FIRST[1] ? b > FIRST[1] : c >= FIRST[2]
+  return a !== first[0] ? a > first[0] : b !== first[1] ? b > first[1] : c >= first[2]
 }
 
-/** The start of 1.8.4 in ms (THE START OF 1.8.4); null for none (today's rule); NEEDED for a shallow or unread history. */
-export function kitStart(top) {
+/** The start of 1.8.4 in ms (THE START OF 1.8.4); null for none (today's rule); NEEDED for a shallow or unread history.
+ * `version` ([major, minor, patch]) asks for another version's start the same way (kit 1.9.0: the stories rule). */
+export function kitStart(top, version = FIRST) {
   const shallow = git(top, ['rev-parse', '--is-shallow-repository'])
   if (!shallow.ok || shallow.out.trim() !== 'false') return NEEDED
   let first = null
@@ -159,7 +160,7 @@ export function kitStart(top) {
     const rows = r.out.split('\n').map((row) => /^([0-9a-f]{40,64}) (\d+)$/.exec(row)).filter(Boolean)
     const texts = textsAt(top, rows.map((m) => m[1]), LOCK)
     if (texts === null) return NEEDED
-    const hit = rows.findIndex((_, i) => texts[i] !== null && atFirst(texts[i]))
+    const hit = rows.findIndex((_, i) => texts[i] !== null && atFirst(texts[i], version))
     if (hit !== -1 && (first === null || rows[hit][2] * 1000 < first)) first = rows[hit][2] * 1000
   }
   return first

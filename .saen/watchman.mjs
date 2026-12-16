@@ -173,7 +173,7 @@ async function contextOf(system, settings, flags) {
   const mods = {}
   for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
     ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL],
-    ['sessions', 'watchman-sessions.mjs']]) {
+    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs']]) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
@@ -227,9 +227,12 @@ function deadLeases(ctx) {
   ctx.find('run-lost', lost)
 }
 
-/** For a lease of a batch part, a full or release run, or a nightly run: { epic, command } to start it again; else null. */
+/** For a lease of a batch part, a full or release run, or a nightly run: { epic, command } to start it again; else null.
+ * The epic is the worktree's docs/epics/<n>-… folder for the number its folder name starts with, else that name. */
 function rerun(lease) {
-  const epic = /^(\d{1,4}-[A-Za-z0-9._-]*)/.exec(basename(String(lease.worktree ?? '')))?.[1] ?? 'unknown'
+  const name = /^(\d{1,4})-[A-Za-z0-9._-]*/.exec(basename(String(lease.worktree ?? '')))
+  const folder = name && isAbsolute(String(lease.worktree)) ? attempt(() => readdirSync(join(lease.worktree, 'docs', 'epics')), []).find((one) => one.startsWith(`${name[1]}-`) && /^[A-Za-z0-9._-]+$/.test(one)) : undefined
+  const epic = folder ?? name?.[0] ?? 'unknown'
   const part = /^batch ([a-z][a-z0-9-]*)$/.exec(String(lease.what))?.[1]
   if (part !== undefined) return { epic, command: `node .saen/batch-check.mjs --epic ${epic} --parts ${part}` }
   if (lease.class === 'final' || lease.class === 'release') return { epic, command: 'node .saen/full-check.mjs' }
@@ -427,6 +430,7 @@ async function pass(flags, system) {
     const known = knownRepos(ctx)
     if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known))
     await settle(ctx, known)
+    await Promise.resolve().then(() => ctx.mods.attention?.attention(ctx, known)).catch((error) => system.err(`${NAME}: attention failed (${safeText(why(error))})\n`))
     if (flags.dryRun) return 0
     const install = ctx.mods.install
     if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), forInstall(install, system))).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))

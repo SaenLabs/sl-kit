@@ -128,13 +128,14 @@ async function missingHooks(top, pair, system, read) {
   if (hooks === null || typeof hooks.missingHooksDetail !== 'function') return missingFromHead(parsed(read('.claude/settings.json'))?.hooks, pair)
   const got = attempt(() => hooks.missingHooksDetail(top, { home: () => system.home() }), { why: 'unreadable' })
   if (got.why !== undefined) return []
-  return got.missing.flatMap(({ event, matcher, script, file, none }) => {
+  // one name per event and script: the agent lock's guard row and its `watch` row are both under PreToolUse
+  return [...new Set(got.missing.flatMap(({ event, matcher, script, file, none }) => {
     const only = PAIR_ONLY.includes(script)
     if (!pair && only) return []
     if (!none && matcher !== null && event === 'PreToolUse') return pair ? [`${event} (${script}: ${matcher.split('|').join(', ')})`] : []
     if (!none && matcher !== null) return []
     return [only || file !== '.claude/settings.json' ? `${event} (${script})` : event]
-  })
+  }))]
 }
 
 /** The last bytes of a regular file from `from`, at most 1 MiB, never through a link: { text, size } or null. */
@@ -270,8 +271,9 @@ export async function drift(ctx, known) {
     if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
     const missing = await missingHooks(top, inPair(system, top), system, read)
     if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
-    const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
-    if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)
+    const day = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS)
+    const owner = [...new Set(day.filter((one) => one.ownerOnly === true).map((one) => String(one.pattern).slice(0, 80)))] // R111: named apart
+    if (day.length > 0) lead('guard-overrides', 'guard overrides', `${day.length} in 24 h${owner.length > 0 ? `; owner-only: ${owner.join(', ')}` : ''}`)
     days[repo] = today
   }
   ctx.find(repos.length > 0 ? rules : [], found)

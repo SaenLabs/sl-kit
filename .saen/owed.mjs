@@ -11,8 +11,8 @@
 // for changed code), the part runs the named checks and commands.keyChecks (when set), and everything else is owed:
 // one line in the epic's owed record, and the screens line of the batch record (batch-records.mjs) says how many lines
 // it wrote (`owed`). With commands.keyChecks not set it runs the named checks only (none: nothing runs, which is green),
-// and one line says how to set it. The screens part gets SAEN_SHARDS: checks.batchWorkers, fewer only when its share of
-// the CPUs is smaller than that many times fullCheck.cpuPerShard.
+// and one line says how to set it. The screens part gets SAEN_SHARDS: batchWorkers (top-level), fewer only when its
+// share of the CPUs is smaller than that many times fullCheck.cpuPerShard.
 //
 // THE OWED RECORD: `<state folder>/check-records/<repo id>.owed-<epic>.jsonl`, beside the check records, with their
 // modes, lock and `prev` chain (check-records.mjs): an edit by hand to any line but the newest breaks the chain, and a
@@ -91,11 +91,11 @@ export function screensPlan({ rest, names, keyChecks }) {
     owed: { checks: [OWED_ALL], reason: rest } }
 }
 
-/** The shards of the screens part: { shards, fewer (null, or why fewer than checks.batchWorkers) }. */
+/** The shards of the screens part: { shards, fewer (null, or why fewer than batchWorkers) }. */
 export function shardsOf(settings, share) {
   const [workers, per] = [settings.checks.batchWorkers, settings.fullCheck.cpuPerShard]
   const shards = Math.min(workers, Math.max(1, Math.floor(share / per)))
-  const fewer = shards < workers ? `fewer than checks.batchWorkers ${workers}: ${share} CPUs at ${per} a shard` : null
+  const fewer = shards < workers ? `fewer than batchWorkers ${workers}: ${share} CPUs at ${per} a shard` : null
   return { shards, fewer }
 }
 

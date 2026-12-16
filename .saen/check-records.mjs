@@ -41,7 +41,8 @@
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
 //   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: only of
-//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green)
+//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green), reason
+//   (10 to 300 characters, only of those two kinds)
 // THE SECOND STORE (1.9.0): the store above keeps 1.8.7's keys and kinds; what is new is in check-records-next.mjs's.
 // A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
 // --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
@@ -95,6 +96,8 @@ export const ALL_KINDS = Object.freeze([...KINDS, 'full-run'])
 export const FULL_RUN = Object.freeze(['pass', 'cut', 'changed', 'incomplete', 'fail']) // a full-run record's what
 /** The what of a fail-before record that fail-before.mjs's probe ran: the only kind the PR rule takes as proof. */
 export const PROBED = 'fail-before probed'
+/** The labels merge-check.mjs writes itself, never through --record: its summary and its --accept. */
+const MERGE_OWN = ['merge-readers summary', 'merge-readers accept']
 const ZERO = '0'.repeat(64)
 const LOCK_MS = 3000
 const STALE_MS = 10_000
@@ -381,6 +384,9 @@ export async function recorded(asked, given, run) {
   if (asked.record === 'fail-before' && asked.what === PROBED && (word !== 'probe' ||
     basename(String(script)) !== 'fail-before.mjs')) {
     return system.err(`broker: refused: --what ${PROBED} is fail-before.mjs's own label\n`), 2
+  }
+  if (MERGE_OWN.includes(asked.what)) {
+    return system.err(`broker: refused: --what ${asked.what} is merge-check.mjs's own label\n`), 2
   }
   const opened = openRepo(system.cwd())
   const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null

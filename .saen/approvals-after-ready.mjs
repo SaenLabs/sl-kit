@@ -11,9 +11,13 @@
 // changed, or one of those two headings is missing or doubled. Such a section ends at the next heading of level 1 to 3
 // outside a code fence. Any other change passes and is listed in the PR report with the mockups. The approved text is
 // found by its hash in the history of BRIEF.md (at most 300 versions); when it is not found the refusal is the 1.8.7 one.
-// THE STORIES (afterReadyPlan). After the Ready record, a story file added or removed, a non-blank line of a `## Done
-// When` section gone (ticks ignored), or that heading gone or doubled, compared with the commit before the Ready answer,
-// needs the plan approved again (states.plan). So does a history from which that commit cannot be told.
+// THE STORIES (afterReadyPlan, storyChanges). After the Ready record, a story file removed, a non-blank line of a `## Done
+// When` section gone (ticks and the unverified mark ignored; a struck line is gone), or that heading gone or doubled, compared
+// with the stories before the Ready answer, needs the plan approved again (states.plan). So does a history from which
+// that commit cannot be told. R107: a story added with a `**Fixes batch check**` line or naming a ruling of the epic's
+// BATCHES.md passes, and so does a reworded Done When line (no fewer lines) whose section names a new ruling; an epic
+// whose Ready answer is older than the 1.9.0 lock on a default ref is spared. The PR report lists each change
+// (storySection, under `## Stories changed after Ready`).
 // THE MOCKUPS (keptFor). A mockup rewritten in place never refused. After the Ready record, a mockup that 1.8.7 would
 // refuse as added after the UI answer passes when it is the same file moved to a new path (a changed one, one row in
 // changedSince) from a path first committed before the answer, in a story that had screens then. A new mockup, a
@@ -28,13 +32,13 @@
 // With approvals off, or the epic exempt, nothing is tracked: the report says NOT_TRACKED and the check never refuses.
 // THE REPORT (withMockups). release-report.mjs fills the heading `## Mockups changed after approval` of its template.
 //
-// Exports: HEADING, NONE, NOT_TRACKED, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, answerTime, mockupLines,
-// mockupSection, withMockups, prMockupCheck.
+// Exports: HEADING, NONE, NOT_TRACKED, briefAfterPlan, storyChanges, afterReadyPlan, keptFor, mockupLine, uiTimeOf, answerTime,
+// mockupLines, mockupSection, withMockups, prMockupCheck, STORIES_HEADING, storySection.
 import { gate, SYSTEM } from './approvals.mjs'
 import { EXEMPT_WHY } from './approvals-exempt.mjs'
 import { briefHash, hasScreens } from './approvals-records.mjs'
 import { openRepo } from './opt-in.mjs'
-import { baselineOf, byHand, changedSince, commitOf, firstAdded, git, storiesAt, textsAt } from './approvals-mockups.mjs'
+import { baselineOf, byHand, changedSince, commitOf, firstAdded, git, kitStart, storiesAt, textsAt } from './approvals-mockups.mjs'
 
 export const HEADING = '## Mockups changed after approval'
 export const NONE = 'No mockup changed after approval.'
@@ -84,6 +88,16 @@ function lost(from, to) {
   return undefined
 }
 
+/** The lines of `from` that `to` holds fewer times, each once per missing copy. */
+function without(from, to) {
+  const left = lineSet(to)
+  return from.filter((line) => {
+    const n = left.get(line) ?? 0
+    left.set(line, n - 1)
+    return n <= 0
+  })
+}
+
 const cut = (line) => JSON.stringify(line.trim().slice(0, 60))
 
 /** Why a BRIEF.md now needs a new yes (a reason), or null when both scope sections hold the same lines. */
@@ -116,16 +130,74 @@ export function briefAfterPlan(found, plan, text, top, message) {
   return why === null ? null : `${message}; ${why}`
 }
 
-/** The Done When section of a story: { count (of headings), lines (ticks left out) }. */
+/** The Done When section of a story: { count (of headings), lines }: a tick or sl-verify-story's `[⚠️ unverified — …]`
+ * mark reads as `[ ]`, and a line with struck text (`~~…~~`) is a removed line. */
 function doneWhen(text) {
-  const found = section(text, /^## Done When$/, /^#{1,2} /)
-  return { count: found.count, lines: found.lines.map((l) => l.replace(/^(\s*- )\[[xX]\] /, '$1[ ] ')) }
+  const found = section(text ?? '', /^## Done When$/, /^#{1,2} /)
+  const lines = found.lines.filter((l) => !/~~[^~]+~~/.test(l))
+  return { count: found.count, lines: lines.map((l) => l.replace(/^(\s*- )\[(?:[xX ]|\u26a0\ufe0f? ?unverified[^\]]*)\] /, '$1[ ] ')) }
+}
+
+/** The ruling ids BATCHES.md records, each an item that starts `- **R<n>` (R107). */
+const rulingsOf = (text) => new Set([...String(text ?? '').matchAll(/^\s*- \*\*(R\d{1,4}[a-z]?)\b/gm)].map((m) => m[1]))
+/** The rulings of `rulings` a text names. */
+const namedIn = (text, rulings) => [...new Set(String(text).match(/(?<![A-Za-z0-9])R\d{1,4}[a-z]?(?![A-Za-z0-9])/g) ?? [])].filter((r) => rulings.has(r))
+
+/**
+ * The story changes after Ready (THE STORIES, R107): `was` the approved stories and `now` the present ones (Map id ->
+ * text), `rulings` from BATCHES.md. Rows { id, kind (added, removed, heading, changed), line?, why }: why is the reason a
+ * change passes, null for one that needs the plan approved again. An added story passes when it has a `**Fixes batch
+ * check**` line or names a ruling; a changed Done When line passes when the section has as many lines as before and
+ * names a ruling it did not name at Ready; a story removed, a line removed and a heading gone or doubled never pass.
+ */
+export function storyChanges(was, now, rulings) {
+  const rows = []
+  for (const [id, text] of now) {
+    if (was.has(id)) continue
+    const ruled = namedIn(text, rulings)
+    rows.push({ id, kind: 'added', why: /^\*\*Fixes batch check\*\*:/m.test(text) ? '**Fixes batch check**' : ruled.length > 0 ? `ruling ${ruled.join(', ')}` : null })
+  }
+  for (const [id, text] of was) {
+    if (!now.has(id)) {
+      rows.push({ id, kind: 'removed', why: null })
+      continue
+    }
+    const [old, next] = [doneWhen(text), doneWhen(now.get(id))]
+    if (old.count > 1 || next.count > 1 || next.count < old.count) {
+      rows.push({ id, kind: 'heading', why: null })
+      continue
+    }
+    const before = namedIn(old.lines.join('\n'), rulings)
+    const fresh = namedIn(next.lines.join('\n'), rulings).filter((r) => !before.includes(r))
+    const why = next.lines.length >= old.lines.length && fresh.length > 0 ? `ruling ${fresh.join(', ')}` : null
+    rows.push(...without(old.lines, next.lines).map((line) => ({ id, kind: 'changed', line, why })))
+  }
+  return rows
+}
+
+/** The first commit of `head`'s history whose README holds a dated Ready record, or null (none, or git failed). */
+function readyCommit(top, head, folder) {
+  const r = git(top, ['log', '--reverse', '--format=%H', '-G', '^- \\*\\*Ready to implement\\*\\*: [0-9]{4}', head, '--', `docs/epics/${folder}/README.md`])
+  return r.ok ? (/^[0-9a-f]{40,64}$/m.exec(r.out)?.[0] ?? null) : null
+}
+
+/** The refusal of the first change that does not pass, or null. */
+function changeRefusal(rows, was, now) {
+  const names = (map) => [...map.keys()].sort().join(', ')
+  const bad = rows.find((row) => row.why === null)
+  if (!bad) return null
+  if (bad.kind === 'added' || bad.kind === 'removed') return `the stories changed after Ready (was ${names(was)}; now ${names(now)}); show the owner the plan page again`
+  if (bad.kind === 'heading') return `story ${bad.id} has no single "## Done When" heading; show the owner the plan page again`
+  const hint = doneWhen(now.get(bad.id)).lines.length >= doneWhen(was.get(bad.id)).lines.length ? '; a reworded line passes when the section names the ruling of BATCHES.md that records it' : ''
+  return `story ${bad.id} lost a Done When line after Ready: ${cut(bad.line)}; show the owner the plan page again${hint}`
 }
 
 /**
- * Sets `states.plan` when, after the Ready record, a story file was added or removed or a Done When line removed
- * (THE STORIES). `ctx`: mockupState's { found, top, scope, stories, states }; the stories are the gate's own (the work
- * tree). Does nothing when the words were not read.
+ * Sets `states.plan` when, after the Ready record, a story change needs a new yes (THE STORIES, storyChanges). The
+ * approved stories are those at the commit before the Ready answer and at the first commit that holds the Ready record.
+ * An epic whose Ready answer is older than the 1.9.0 lock on a default ref (approvals-mockups.mjs kitStart) is spared.
+ * `ctx`: mockupState's { found, top, scope, stories, states }; the stories are the gate's own (the work tree). Does
+ * nothing when the words were not read.
  */
 export function afterReadyPlan({ found, top, scope, stories, states }) {
   const ready = scope.chosen?.find((c) => c.key === 'ready')
@@ -136,23 +208,14 @@ export function afterReadyPlan({ found, top, scope, stories, states }) {
     states.plan = 'the stories at the Ready answer cannot be read from git (git failed, no commit is older than the answer, or the commit clocks disagree), so a change to them cannot be told'
     return
   }
+  const recorded = readyCommit(top, at.head, found.folder)
+  for (const [id, text] of (recorded === null ? null : storiesAt(top, recorded, found.folder)) ?? []) if (!was.has(id)) was.set(id, text)
   const now = new Map(stories.map((s) => [s.id, s.text]))
-  const names = (map) => [...map.keys()].sort().join(', ')
-  if (names(was) !== names(now)) {
-    states.plan = `the stories changed after Ready (was ${names(was)}; now ${names(now)}); show the owner the plan page again`
-    return
-  }
-  for (const [id, text] of was) {
-    const [old, next] = [doneWhen(text), doneWhen(now.get(id))]
-    const gone = lost(old.lines, next.lines)
-    let why = null
-    if (old.count > 1 || next.count > 1 || next.count < old.count) why = 'has no single "## Done When" heading'
-    else if (gone !== undefined) why = `lost a Done When line after Ready: ${cut(gone)}`
-    if (why) {
-      states.plan = `story ${id} ${why}; show the owner the plan page again`
-      return
-    }
-  }
+  const rulings = rulingsOf(found.copy.read?.(`docs/epics/${found.folder}/BATCHES.md`))
+  const why = changeRefusal(storyChanges(was, now, rulings), was, now)
+  if (why === null) return
+  const start = kitStart(top, [1, 9, 0])
+  if (!(Number.isFinite(start) && ready.message.time < start)) states.plan = why // R107: an epic approved before 1.9.0 is spared
 }
 
 /**
@@ -279,6 +342,7 @@ function listedRows(report, folder) {
  * The PR-head check (R21, DW-8): `{ repo, folder, head, report, approvalTime?, system? }`. Recomputes changedSince at `head`
  * against the blobs at the UI answer and compares its lines with the rows in `report`. Returns { ok, lines }; a refusal
  * is one line per row: `refused: the PR report's changed-mockup list differs at <commit 12>: <path> (missing|extra)`.
+ * A `report` of null (no report names the epic), or one with no such section, passes only when no mockup changed.
  */
 export function prMockupCheck({ repo, folder, head, report, approvalTime, system }) {
   const opened = openRepo(repo)
@@ -289,19 +353,40 @@ export function prMockupCheck({ repo, folder, head, report, approvalTime, system
   const ui = approvalTime === undefined ? answerTime(opened.top, commit, folder, system) : { time: approvalTime }
   const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder }, opened.top, ui.time)
   if (rows === null) return { ok: false, lines: [`refused: the changed mockups cannot be read at ${commit.slice(0, 12)}`] }
-  const listed = listedRows(report, folder)
-  if (listed === null) return { ok: false, lines: [`refused: the PR report has no "${HEADING}" section`] }
+  const listed = listedRows(report ?? '', folder)
   const want = rows.map(mockupLine)
-  const without = (from, to) => {
-    const left = lineSet(to)
-    return from.filter((line) => {
-      const n = left.get(line) ?? 0
-      left.set(line, n - 1)
-      return n <= 0
-    })
-  }
+  // M8: no report naming the epic (null), or one without the section (an older template): refused only when a mockup changed
+  if (listed === null && want.length === 0) return { ok: true, lines: [] }
+  const none = listed !== null ? [] : [`refused: ${report == null ? 'no PR report names the epic' : `the PR report has no "${HEADING}" section`}, and ${want.length} mockup(s) changed after approval`]
   const path = (line) => /^- `([^`]+)`/.exec(line)[1]
-  const differs = [...without(want, listed).map((l) => `${path(l)} (missing)`), ...without(listed, want).map((l) => `${path(l)} (extra)`)]
-  const lines = differs.map((d) => `refused: the PR report's changed-mockup list differs at ${commit.slice(0, 12)}: ${d}`)
+  const differs = [...without(want, listed ?? []).map((l) => `${path(l)} (missing)`), ...without(listed ?? [], want).map((l) => `${path(l)} (extra)`)]
+  const lines = [...none, ...differs.map((d) => `refused: the PR report's changed-mockup list differs at ${commit.slice(0, 12)}: ${d}`)]
   return { ok: lines.length === 0, lines }
+}
+
+export const STORIES_HEADING = '## Stories changed after Ready'
+const KINDS = { added: 'added after Ready', removed: 'removed after Ready', heading: 'its "## Done When" heading is gone or doubled', changed: 'Done When line changed or removed' }
+
+/** The story lines of epic `folder` at `commit` (M5, R107): every change since the first commit that holds the Ready record. */
+function storyLines(top, commit, folder, given) {
+  if (untracked(top, folder, given)) return [NOT_TRACKED]
+  const recorded = readyCommit(top, commit, folder)
+  if (recorded === null) return ['No Ready record in git: nothing to compare.']
+  const [was, now] = [storiesAt(top, recorded, folder), storiesAt(top, commit, folder)]
+  const batches = git(top, ['cat-file', 'blob', `${commit}:docs/epics/${folder}/BATCHES.md`])
+  if (was === null || now === null) return [`The stories of ${clean(folder)} could not be read from git.`]
+  return storyChanges(was, now, rulingsOf(batches.ok ? batches.out : '')).map((row) =>
+    `- story ${clean(row.id)}: ${KINDS[row.kind]}${row.line ? ` "${clean(row.line.trim())}"` : ''}: ${row.why === null ? 'needs a new plan answer' : `passes (${clean(row.why)})`}`)
+}
+
+/** The section's text for the PR report of epics `epics` at HEAD: each story added or removed and each Done When line
+ * changed since the Ready record, with why it passed (R107), or `No story changed after Ready.` */
+export function storySection(top, epics, system) {
+  const head = git(top, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
+  const out = []
+  for (const epic of epics) {
+    const own = head.ok ? storyLines(top, head.out.trim(), epic, system) : [`The stories of ${clean(epic)} could not be read from git.`]
+    out.push(...(epics.length > 1 && own.length > 0 ? [`**${clean(epic)}**`] : []), ...own)
+  }
+  return out.length === 0 ? 'No story changed after Ready.' : out.join('\n')
 }

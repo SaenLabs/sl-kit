@@ -15,14 +15,22 @@
 //
 // THE REMINDER is given, as the extra context of the event, only when ALL hold:
 //   - the C4 file of THIS session (named by the hook's session_id; another session's file is never read) is a plain
-//     file, 4 KiB at most, written within the last 10 minutes, and shows a whole number of tokens from 500,000 to
-//     100,000,000 (text, 1e12 or anything else: silent);
+//     file, 4 KiB at most, written within the last 10 minutes, and shows a whole number of tokens from the repo's
+//     `context.remindAt` to 100,000,000 (text, 1e12 or anything else: silent). `context.remindAt` is read from
+//     .saen/process.json at HEAD of the repo of the hook's cwd, only at a checkpoint (git, 3 s at most); a whole number
+//     from 1000 to 10,000,000, else 500,000;
 //   - the call just made was a checkpoint: a Bash `git merge` at the start of a command that SUCCEEDED (the result
-//     shows `Merge made by`, `Fast-forward` or `Updating a..b`, and no conflict) while the working folder is on an
+//     shows `Merge made by`, `Fast-forward` or `Updating a..b`, and no conflict) while the folder it ran in (the hook's
+//     cwd, or its `git -C <path>` folders taken from there; a quoted -C path is not followed: no checkpoint) is on an
 //     integration branch (`feature/epic-*`); a Bash `gh pr create` whose result shows a `/pull/<n>` link; or an
-//     AskUserQuestion that was answered. A command that only prints the words (an echo) is not one: the words must be
-//     at the start of a command outside quotes, and the result must show the merge. A merge with conflicts, any other
-//     call, a count below 500k, a file that is missing or old: no reminder;
+//     answered AskUserQuestion that is an approval question (a question or header saying approve, approval, sign off,
+//     go ahead or `ready to <verb>`). A command that only prints the words (an echo) is not one: the words must be at
+//     the start of a command outside quotes, and the result must show the merge. A merge with conflicts, any other
+//     call, a count below `context.remindAt`, a file that is missing or old: no reminder;
+//   - the call was the lead's: a call from inside a subagent (the payload has an `agent_id`, as the hooks reference
+//     gives it there) is never reminded; its checkpoint is kept (<state dir>/context/<session id>.pending, mode 0600,
+//     its key and time) and the reminder goes to the lead at the lead's next call this hook sees, within 2 hours, as if
+//     that call were the checkpoint; the pending mark is then removed;
 //   - this checkpoint was not reminded already: the key (the tool_use_id, else a hash of the command and result) is
 //     kept in <state dir>/context/<session id>.reminded (mode 0600; the last key only), so a second run of the hook
 //     for one call is silent, and 50 merges in a row give one reminder each.
@@ -42,9 +50,9 @@
 // THE HOOK ENTRIES are rows of HOOKS in watchman-rules.mjs, added by `node .saen/hooks.mjs add` (R1).
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
@@ -59,6 +67,8 @@ const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const INTEGRATION = /^feature\/epic-/
 const MERGED = /Merge made by|^Fast-forward\s*$|^Updating [0-9a-f]+\.\.[0-9a-f]+/m
 const CONFLICT = /CONFLICT|Automatic merge failed|fix conflicts/i
+const APPROVAL = /\b(?:approv\w*|sign[- ]off|go ahead|ready to \w+)/i
+const PENDING_MS = 2 * 60 * 60_000
 const OVER = /^(?:Done|Merged|Released|Complete|Completed)\b/i
 
 /** The state folder: $SAEN_STATE_DIR (a full path), else .saen-kit in the home of the user record. */
@@ -78,14 +88,14 @@ function readPlain(path, max) {
   } catch { return null } finally { if (fd !== undefined) closeSync(fd) }
 }
 
-/** The tokens of this session's C4 file when it is fresh and sane, else null. */
-export function tokensOf(base, session, nowMs) {
+/** The tokens of this session's C4 file when it is fresh, sane and at least `min`, else null. */
+export function tokensOf(base, session, nowMs, min = MIN_TOKENS) {
   const text = readPlain(join(base, 'context', `${session}.json`), 4096)
   let value
   try { value = JSON.parse(text) } catch { return null }
   const { time, tokens } = value ?? {}
   if (!Number.isFinite(time) || nowMs - time > FRESH_MS || time - nowMs > 60_000) return null
-  return Number.isInteger(tokens) && tokens >= MIN_TOKENS && tokens <= MAX_TOKENS ? tokens : null
+  return Number.isInteger(tokens) && tokens >= min && tokens <= MAX_TOKENS ? tokens : null
 }
 
 /** The commands of a Bash line that run at the start of a command: quotes emptied, split at ; & | and newlines. */
@@ -93,7 +103,14 @@ function starts(command) {
   const bare = String(command).replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
   return bare.split(/&&|\|\||[;&|\n]/).map((part) => part.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ''))
 }
-const GIT_MERGE = /^git(?:\s+(?:-C\s+\S+|-c\s+\S+|--no-pager))*\s+merge(?:\s|$)/
+const GIT_MERGE = /^git((?:\s+(?:-C\s+\S+|-c\s+\S+|--no-pager))*)\s+merge(?:\s|$)/
+
+/** The folder a `git [options] merge` part runs in: the cwd, then each -C path from there; null for a quoted path. */
+function mergeFolder(part, cwd) {
+  const paths = [...GIT_MERGE.exec(part)[1].matchAll(/-C\s+(\S+)/g)].map((m) => m[1])
+  if (paths.includes('""') || typeof cwd !== 'string' || !cwd.startsWith('/')) return null
+  return paths.reduce((at, path) => resolve(at, path), cwd)
+}
 const GH_PR = /^gh\s+pr\s+create(?:\s|$)/
 
 const textOf = (response) => {
@@ -118,6 +135,8 @@ export function isCheckpoint(payload, branch = branchOf) {
   const name = payload?.tool_name
   if (name === 'AskUserQuestion') {
     const answer = payload.tool_response
+    const asked = Array.isArray(payload.tool_input?.questions) ? payload.tool_input.questions : []
+    if (!asked.some((one) => APPROVAL.test(`${one?.question ?? ''} ${one?.header ?? ''}`))) return false
     return typeof answer === 'string' ? answer.trim() !== '' : answer !== null && typeof answer === 'object' && Object.keys(answer).length > 0
   }
   if (name !== 'Bash') return false
@@ -125,8 +144,10 @@ export function isCheckpoint(payload, branch = branchOf) {
   if (typeof command !== 'string') return false
   const result = textOf(payload.tool_response)
   const parts = starts(command)
-  if (parts.some((part) => GIT_MERGE.test(part))) {
-    return MERGED.test(result) && !CONFLICT.test(result) && INTEGRATION.test(branch(payload.cwd))
+  const merge = parts.find((part) => GIT_MERGE.test(part))
+  if (merge !== undefined) {
+    const folder = mergeFolder(merge, payload.cwd)
+    return MERGED.test(result) && !CONFLICT.test(result) && folder !== null && INTEGRATION.test(branch(folder))
   }
   return parts.some((part) => GH_PR.test(part)) && /\/pull\/\d+/.test(result)
 }
@@ -155,14 +176,53 @@ function alreadyOrRecord(base, session, key) {
   } catch { return true }
 }
 
-/** The reminder text for a PostToolUse payload, or null. `nowMs` and `branch` are for tests. */
-export function decide(payload, env = process.env, nowMs = Date.now(), branch = branchOf) {
+/** `context.remindAt` of the repo of `cwd`, read at HEAD; 500,000 when it is not set, not readable or out of range. */
+export function remindAtOf(cwd) {
+  if (typeof cwd !== 'string' || !cwd.startsWith('/')) return MIN_TOKENS
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  const result = spawnSync('git', ['-c', 'safe.bareRepository=explicit', 'show', 'HEAD:.saen/process.json'], {
+    cwd, env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: GIT_MS, encoding: 'utf8', maxBuffer: MAX_FILE,
+  })
+  let value
+  try { value = result.status === 0 ? JSON.parse(result.stdout)?.context?.remindAt : undefined } catch { value = undefined }
+  return Number.isInteger(value) && value >= 1000 && value <= 10_000_000 ? value : MIN_TOKENS
+}
+
+/** The pending mark a subagent's checkpoint left: its key when under 2 hours old, else null; removed when `take`. */
+function pendingOf(base, session, nowMs, take) {
+  const path = join(base, 'context', `${session}.pending`)
+  let mark
+  try { mark = JSON.parse(readPlain(path, 1024)) } catch { mark = null }
+  if (take && mark !== null) { try { unlinkSync(path) } catch { /* gone already */ } }
+  return typeof mark?.key === 'string' && Number.isFinite(mark.time) && nowMs - mark.time <= PENDING_MS && mark.time - nowMs <= 60_000 ? mark.key : null
+}
+
+/** Keeps a subagent's checkpoint for the lead (silent when it cannot be kept). */
+function markPending(base, session, key, nowMs) {
+  const dir = join(base, 'context')
+  const path = join(dir, `${session}.pending`)
+  try {
+    if (lstatSync(dir).isSymbolicLink() || lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return
+    const temp = `${path}.${process.pid}.tmp`
+    writeFileSync(temp, JSON.stringify({ key, time: nowMs }), { mode: 0o600, flag: 'w' })
+    chmodSync(temp, 0o600)
+    renameSync(temp, path)
+  } catch { /* never block */ }
+}
+
+/** The reminder text for a PostToolUse payload, or null. `nowMs`, `branch` and `remindAt` are for tests. */
+export function decide(payload, env = process.env, nowMs = Date.now(), branch = branchOf, remindAt = remindAtOf) {
   const session = payload?.session_id
   if (payload?.hook_event_name !== 'PostToolUse' || typeof session !== 'string' || !SESSION.test(session)) return null
   const base = stateDir(env)
-  const tokens = tokensOf(base, session, nowMs)
-  if (tokens === null || !isCheckpoint(payload, branch)) return null
-  if (alreadyOrRecord(base, session, keyOf(payload))) return null
+  const own = isCheckpoint(payload, branch)
+  if (typeof payload.agent_id === 'string' && payload.agent_id !== '') return (own && markPending(base, session, keyOf(payload), nowMs), null)
+  const pending = pendingOf(base, session, nowMs, true)
+  const key = own ? keyOf(payload) : pending
+  const tokens = key === null ? null : tokensOf(base, session, nowMs, 1000)
+  if (tokens === null || tokens < remindAt(payload.cwd)) return null
+  if (alreadyOrRecord(base, session, key)) return null
   return words(tokens)
 }
 
