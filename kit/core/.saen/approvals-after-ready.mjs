@@ -28,7 +28,7 @@
 // withMockups, prMockupCheck.
 import { briefHash, hasScreens } from './approvals-records.mjs'
 import { openRepo } from './opt-in.mjs'
-import { baselineOf, changedSince, commitOf, git, storiesAt, textsAt } from './approvals-mockups.mjs'
+import { baselineOf, changedSince, commitOf, git, mockupBlobs, storiesAt, textsAt } from './approvals-mockups.mjs'
 
 export const HEADING = '## Mockups changed after approval'
 export const NONE = 'No mockup changed after approval.'
@@ -127,15 +127,17 @@ export function afterReadyPlan({ found, top, scope, states }) {
  * one that passes after Ready (THE MOCKUPS). `ctx`: { top, found, uiTime (ms), ready (the Ready record counted) }.
  */
 export function keptFor({ top, found, uiTime, ready }) {
-  let rows
-  let base
+  let at
   return (path, id) => {
     if (!ready) return false
-    rows ??= changedSince(found, top, uiTime) ?? []
-    if (!rows.some((row) => row.after === path && row.before !== null)) return false
-    base ??= baselineOf(found, top, uiTime)?.base ?? null
-    const was = base === null ? null : storiesAt(top, base, found.folder)
-    return was !== null && hasScreens(was.get(id) ?? '') === true
+    at ??= (() => {
+      const base = baselineOf(found, top, uiTime)?.base ?? null
+      const rows = base === null ? null : changedSince(found, top, uiTime)
+      return { rows, was: base === null ? null : mockupBlobs(top, base, found.folder), stories: base === null ? null : storiesAt(top, base, found.folder) }
+    })()
+    if (at.rows === null || at.was === null || at.stories === null) return false
+    const there = at.was.has(path) || at.rows.some((row) => row.after === path && row.before !== null)
+    return there && hasScreens(at.stories.get(id) ?? '') === true
   }
 }
 

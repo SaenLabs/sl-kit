@@ -31,7 +31,7 @@
 // later (a rewrite, or a move to a new path) no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists
 // what changed. mockupState reads the override first (overrideFirst, require-lease.mjs) and walks nothing with one.
 //
-// Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
+// Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, mockupBlobs, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
 import { spawnSync } from 'node:child_process'
 import { lstatSync } from 'node:fs'
@@ -283,7 +283,7 @@ export function storiesAt(top, commit, folder) {
 }
 
 /** The mockup files of the epic folder in a commit: Map(path under the folder -> blob id), or null. */
-function mockupBlobs(top, commit, folder) {
+export function mockupBlobs(top, commit, folder) {
   const dir = `docs/epics/${folder}/`
   const r = git(top, ['ls-tree', '-r', '-z', commit, '--', `${dir}${MOCKUP_DIR}`], 64 * 1024 * 1024)
   if (!r.ok) return null
