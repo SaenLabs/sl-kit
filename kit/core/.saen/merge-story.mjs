@@ -10,6 +10,8 @@
 //
 // Run it on the integration branch. The steps, in this order:
 //   return      builder-return.mjs check of --reply (without --reply: "not checked")
+//   units       builder-return.mjs unitsCheck of the story tip, with its setting and exemptions (no line when off); a
+//               missing record stops the run and prints the command that makes it
 //   screens     screen-collision.mjs none, only for a story whose Screens line says none
 //   rule-units  rule-units.mjs units, only with commands.ruleUnits set
 //   no-save     rule-units.mjs no-save
@@ -22,7 +24,8 @@
 // run goes on. A step that passed is kept (in the state folder, for the story commit it ran on) and is not run again;
 // a story that is merged is never merged twice. The output of a step that did not pass stays in a log file.
 //
-// Exit codes: 0 done; 1 stopped; 2 bad arguments; 3 done, and a step is "not checked".
+// Exit codes: 0 done; 1 stopped; 2 bad arguments; 3 done, and a step is "not checked", or stopped before the merge
+// because the default branch's settings are in error (units).
 //
 // Also here, for merge-check.mjs: the merge worktree it keeps for each epic (keptTree, claim, moved, setUp, drop,
 // removeTree).
@@ -36,7 +39,8 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { commandsAt } from './batch-records.mjs'
-import { gitEnv, openRepo, readWorkTreeSettings } from './opt-in.mjs'
+import { unitsCheck } from './builder-return.mjs'
+import { gitEnv, openRepo, readDefaultChecks, readWorkTreeSettings } from './opt-in.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { parseScreens } from './screen-collision.mjs'
 import { treeClean } from './work-state.mjs'
@@ -186,6 +190,18 @@ function step(ctx, name, at, work, { mayNotCheck = false } = {}) {
   }
 }
 
+/** No merge without a green record of the whole unit suite at the story tip (builder-return.mjs unitsCheck). */
+function units(ctx, tip, ref) {
+  const { checks, error } = readDefaultChecks(ctx.top)
+  if (error === undefined && (checks.ready !== true || checks.unitsBeforeReady === false)) return
+  const found = unitsCheck({ top: ctx.top, tip, base: ref, story: ctx.id, epic: ctx.epic })
+  if (found.said.length > 0) return found.said.forEach((line) => ctx.out(line))
+  if (found.error !== undefined) ctx.exit = 3
+  step(ctx, 'units', null, () => (found.error !== undefined
+    ? { code: 3, lines: [`settings in error: ${found.error}`] }
+    : { code: found.lines.length === 0 ? 0 : 1, lines: found.lines }))
+}
+
 /** merge-check.mjs clear, before a merge: a block that names only this story lets its new merge go ahead. */
 function gate(ctx) {
   const ran = script(ctx, 'merge-check', ['clear', '--epic', ctx.epic])
@@ -244,6 +260,7 @@ function steps(ctx, { findMerge, integrationRef }) {
     if (ctx.reply === undefined) {
       step(ctx, 'return', null, () => ({ code: 3, lines: ['return: no --reply was given'] }), { mayNotCheck: true })
     } else step(ctx, 'return', tip, () => script(ctx, 'builder-return', ['check', ...args, ctx.reply]))
+    units(ctx, tip, ref)
     if (parseScreens(readFileSync(join(dir, file), 'utf8').split(/\r?\n/)).state === 'none') {
       step(ctx, 'screens', tip, () => script(ctx, 'screen-collision', ['none', '--epic', `docs/epics/${epic}`, '--story', id]),
         { mayNotCheck: true })
@@ -311,7 +328,7 @@ export async function main(args) {
   } catch (error) {
     if (error instanceof Stop) ctx.out(`stopped at ${error.message}; run again after the fix`)
     else err(`an error: ${safeText(error instanceof Error ? error.message : String(error)).slice(0, 300)}`)
-    return 1
+    return ctx.exit ?? 1
   }
 }
 

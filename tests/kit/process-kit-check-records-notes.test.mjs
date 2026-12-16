@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -55,7 +55,7 @@ function lab(commands = {}) {
     expect(r.status, r.stderr).toBe(0)
     return { record: read({}, system).at(-1), head }
   }
-  return { sh, system, run, recorded }
+  return { sh, system, run, recorded, repo, env }
 }
 
 const kept = [
@@ -77,7 +77,8 @@ const voided = [
   ['a detached HEAD', `git checkout -q --detach && ${commit(`${NOTES}/n.md`)}`],
   ['a merge', `git checkout -q -b side && ${commit(`${NOTES}/s.md`)} && git checkout -q - && ` +
     `${GIT} merge -q --no-ff -m m side`],
-  ['a dirty tree', `${commit(`${NOTES}/n.md`)} && echo z >> src/a.js`],
+  ['an empty commit', `${GIT} commit -q --allow-empty -m moved`],
+  ['a dirty tree',`${commit(`${NOTES}/n.md`)} && echo z >> src/a.js`],
   ['an uncommitted note', `echo z >> ${NOTES}/README.md`],
 ]
 
@@ -90,6 +91,33 @@ describe('112.36: broker.mjs run --record', () => {
   it.each(voided)('is voided by %s', (_name, during) => {
     const { record, head } = lab().recorded(during)
     expect(record).toMatchObject({ clean: false, commit: head })
+  })
+})
+
+describe('R120: the unit suite is recorded only from the top folder', () => {
+  const UNITS = 'echo units'
+  const record = (l, cwd, words) => spawnSync(process.execPath,
+    [join(CORE, 'broker.mjs'), 'run', '--record', 'light-check', '--epic', EPIC, '--', ...words],
+    { cwd, env: l.env, encoding: 'utf8', timeout: 60_000 })
+
+  it.each([[['bash', '-c', UNITS]], [UNITS.split(' ')]])('refused below it, with no record and no run: %j', (words) => {
+    const l = lab({ unitAll: UNITS })
+    const r = record(l, join(l.repo, 'src'), words)
+    expect(r.status, r.stderr).toBe(1)
+    expect(r.stderr).toBe(`broker: refused: the unit suite counts only from the top folder; run it from ${l.repo}\n`)
+    expect(r.stdout).toBe('')
+    expect(read({}, l.system)).toEqual([])
+  })
+
+  it('recorded from the top folder, also through a link; another command is recorded from below', () => {
+    const l = lab({ unitShared: UNITS })
+    symlinkSync(l.repo, join(l.repo, '..', 'link'))
+    for (const [cwd, words] of [[l.repo, ['bash', '-c', UNITS]], [join(l.repo, '..', 'link'), ['sh', '-c', UNITS]],
+      [join(l.repo, 'src'), ['bash', '-c', 'echo other']]]) {
+      const r = record(l, cwd, words)
+      expect(r.status, r.stderr).toBe(0)
+    }
+    expect(read({}, l.system)).toHaveLength(3)
   })
 })
 
