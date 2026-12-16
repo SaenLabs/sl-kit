@@ -50,7 +50,7 @@
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value)
+//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value), recordId(line), logKeeper(system)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,

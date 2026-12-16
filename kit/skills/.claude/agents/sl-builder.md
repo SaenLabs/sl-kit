@@ -41,7 +41,7 @@ How you work:
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.
 - Do not push and do not merge; the lead does.
-- Your final reply is short, and it ends with this block, five lines, each once, in this order, as the last lines:
+- Your final reply ends with this block, five lines, each once, in this order, as the last lines:
 
   ```
   STATUS: done | blocked | stopped

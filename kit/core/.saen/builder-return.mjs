@@ -25,7 +25,8 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { chained, openState, recordId, storeName, SYSTEM as RECORDS } from './check-records.mjs'
+import { chained, recordId, storeName, SYSTEM as RECORDS } from './check-records.mjs'
+import { openState } from './run-ledger.mjs'
 
 const NAME = 'builder-return'
 const MAX_REPLY = 64 * 1024

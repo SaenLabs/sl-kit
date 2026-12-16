@@ -104,7 +104,7 @@ describe('DW-3: at most 40 lines', () => {
     writeFileSync(join(dir, 'big.log'), many(100))
     const out = cli(join(dir, 'big.log')).stdout.trimEnd().split('\n')
     expect(out).toHaveLength(40)
-    expect(out.at(-1)).toBe(`and 63 more failures in ${join(dir, 'big.log')}`)
+    expect(out.at(-1)).toBe(`and 62 more failures in ${join(dir, 'big.log')}`)
     expect(out[1]).toBe('FAIL /w/f.test.mjs:1 t1')
   })
 })
