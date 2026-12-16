@@ -279,6 +279,21 @@ describe('DW-8: prMockupCheck at the PR head', () => {
     l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)
     expect(check(l, listOf(l))).toEqual({ ok: true, lines: [] })
   })
+  it('a moved mockup (R82) is listed with its old and new path, before and after; a report without it is refused', () => {
+    const l = lab()
+    // the UI record is committed after the mockups, as in an epic: that commit is the report's baseline
+    l.later({ [`${EPIC}/README.md`]: readme(A.briefHash(BRIEF)).replace('**UI approved**: 2026-12-08', '**UI approved**: 2026-12-09') }, 4)
+    moved(l)
+    const section = R.mockupSection(l.root, [FOLDER])
+    const id = git(l.root, ['rev-parse', `HEAD:${MOCK}/moved.png`]).slice(0, 8)
+    const line = `- \`_evidence/mockups/moved.png\` (story 12.1): before \`_evidence/mockups/list.png\` (${id}), after \`_evidence/mockups/moved.png\` (${id})`
+    expect(section.split('\n')).toContain(line)
+    expect(check(l, section.split('\n'))).toEqual({ ok: true, lines: [] })
+    expect(check(l, section.split('\n').filter((x) => x !== line)).lines).toEqual([
+      expect.stringContaining('_evidence/mockups/moved.png (missing)'),
+    ])
+  })
+
   it('a path missing from the report, and one that is extra: one line each, 12 characters of the commit', () => {
     const l = lab()
     l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)
