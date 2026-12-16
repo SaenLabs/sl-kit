@@ -4,7 +4,9 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
-## 1.9.0 (in progress)
+## 1.9.0
+
+Not yet released. The release date and the tarball sha256 are added here when it is.
 
 - Check records: the kinds `rule-units` and `merge-readers` and `not-checked`, in a second store 1.8.x never reads.
 - Guards: a slow approvals check uses the last approved verdict when nothing it reads changed, and names the slow part.
