@@ -121,7 +121,8 @@
         ".saen/owed.mjs",
         ".saen/test-db.mjs",
         ".saen/screen-collision.mjs",
-        ".saen/approvals-after-ready.mjs"
+        ".saen/approvals-after-ready.mjs",
+        ".saen/merge-check.mjs"
       ]
     },
     "checkpoint": {
