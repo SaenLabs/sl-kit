@@ -9,43 +9,40 @@
 // count), and the tests that affected-tests.mjs gives as readers of those changed files. The run is refused (exit 2) when
 //   (a) it is a test run (vitest, jest, mocha, pytest, `playwright test`, `node --test`, or a package script whose
 //       name is or starts with test, check or e2e, but not a type, lint or format check such as check-types or
-//       check:lint) that names none of those files (a whole-suite run); in a test run a
-//       folder, a glob, or a filter word that fits another test file also counts as another file; or
+//       check:lint) that names none of those files (a whole-suite run); in a test run a folder, a glob, or a filter
+//       word that fits another test file also counts as another file; or
 //   (b) a file it names, or a list file it names, holds a check or test file that is not one of them.
 // Any other command that names no such file (a build, a stack, a server) passes. THE UNIT SUITES. A run that is exactly
 // commands.unitAll or commands.unitShared (its words joined by one space, or `bash|sh -c` and the text) of the settings
 // committed at THE BASE (opt-in.mjs readCommitSettings: never HEAD or the work tree, so a branch cannot allow a command;
 // no base, no pass) passes (a) and (b), logged as a `why` line with the setting's name; never a browser or e2e run
 // (playwright, cypress and the like, an e2e word, --browser), even when the setting holds one. A file is a check or
-// test file by check-records.mjs isTestFile (with checks.testFiles). Shell text (`bash -c`) is split into its commands,
-// each measured, with `cd` followed; `:<line>` and `::<name>` after a path are dropped.
+// test file by check-records.mjs isTestFile (with checks.testFiles) or, here only, a code file under a folder e2e,
+// checks, journeys or browser (never a *.config.*, a .d.ts or in node_modules; in a command or a list only when on
+// disk; not as a word of git, cat, a linter and the like). Shell text (`bash -c`) is split into its commands, each
+// measured, with `cd` followed; `:<line>` and `::<name>` after a path are dropped.
 // THE BASE: the nearest, by commits, local or remote branch other than the current one that fits the settings'
 // integrationBranch or `feature/epic-*`, or is `main`, `master`, `develop`, `trunk` or a remote's HEAD. With no such
 // branch, or outside a git repo, a test run and a run that names a check or test file are refused (they cannot be
-// measured). git runs in the top folder, without GIT_DIR and the like from the environment.
-// LIST FILES. An argument that ends in .txt, .list or .lst, or starts with `@`, and names a file on disk is a list
-// file when at least one line of it (at most the first 1 MiB; blank lines and `#` lines skipped) is the path of a check
-// or test file; its lines are then the files the command names, and another line among them is refused. A file with no
-// such line is no list. A link or an unreadable file is refused.
-// THE WAY OUT: `--why "<text>"`, 10 to 300 characters that name an owner ruling (an `R<n>` number, or the word owner
-// then a date or a quote). A run it lets through is written to the broker's event log (broker-log.mjs, type `why`);
-// when that line cannot be written the run is refused.
-// ONLY AN EXPLICIT `--class builder` is measured and gets an end: a run with no --class (builder by default) is as
-// before. THE LEASE END. `--for <minutes>` (1 to 240; default 30) on a builder run: the lease records `ends` (ISO, the
-// grant time plus the minutes), and `broker status` prints it. Nothing here ends a lease that passes it (watchman
-// reports it).
-// KNOWN GAPS. A run inside another live lease, or with SAEN_BROKER=off, is not measured. A script that ignores the
-// files it is given (a package script or a shell file) is not seen into.
-//
+// measured). git runs in the top folder, without GIT_DIR and the like from the environment. LIST FILES. An argument
+// that ends in .txt, .list or .lst, or starts with `@`, and names a file on disk is a list file when at least one line
+// of it (at most the first 1 MiB; blank lines and `#` lines skipped) is the path of a check or test file; its lines are
+// then the files the command names, and another line among them is refused. A file with no such line is no list. A link
+// or an unreadable file is refused. THE WAY OUT: `--why "<text>"`, 10 to 300 characters that name an owner ruling (an
+// `R<n>` number, or the word owner then a date or a quote). A run it lets through is written to the broker's event log
+// (broker-log.mjs, type `why`); when that line cannot be written the run is refused. ONLY AN EXPLICIT `--class builder`
+// is measured and gets an end: a run with no --class (builder by default) is as before. THE LEASE END.
+// `--for <minutes>` (1 to 240; default 30) on a builder run: the lease records `ends` (ISO, the grant time plus the
+// minutes), and `broker status` prints it. Nothing here ends a lease that passes it (watchman reports it). KNOWN GAPS.
+// A run inside another live lease, or with SAEN_BROKER=off, is not measured. A script that ignores the files it is
+// given (a package script or a shell file) is not seen into.
 //   askProblem(asked)        null, or the usage text for a bad --why or --for (exit 2); both need --class builder
-//   forOf(spec)              the minutes of a builder lease (spec.for), or undefined
-//   endsOf(minutes, since)   { ends: ISO } for a lease granted at `since` (ms), or {}
+//   forOf(spec), endsOf(minutes, since)  a builder lease's minutes (spec.for) or undefined; { ends: ISO } from ms, or {}
 //   check(asked, system, state, run)  the refusal text, or null; state() makes the state folder before a --why line
 //   allowedFiles(cwd, patterns, system, integration)  { files: Set (paths from the top folder), others: [test files
 //                            not in it], readers: bool, top (null outside a git repo), based: bool, base (commit) }
 //   unitSuiteOf(command, top, base, system)  'unitAll', 'unitShared' or null. See THE UNIT SUITES
-//   SYSTEM                   { git(cwd, args), affected(cwd, base), read(path, max), settingsAt(top, commit) } and
-//                            what a test replaces
+//   SYSTEM                   { git, affected, read, settingsAt }: what a test replaces
 import { spawnSync } from 'node:child_process'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -63,6 +60,10 @@ const LIST_MAX = 1024 * 1024
 const LIST_NAME = /\.(?:txt|list|lst)$/
 const RULING = /\bR\d{1,3}\b|\bowner\b[^.]{0,60}?(?:\b\d{4}-\d{2}-\d{2}\b|[\s:(]["'“‘]\S)/i
 const BASES = /^(?:feature\/epic-.+|main|master|develop|trunk)$/
+const CHECK_DIR = /(?:^|\/)(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*[^/]+\.(?:[cm]?[jt]sx?|py)$/ // this limit only
+const NOT_CHECK = /(?:^|\/)node_modules\/|^\.\.\/|\.config\.[cm]?[jt]s$|\.d\.[cm]?ts$/
+const inCheckDir = (path) => CHECK_DIR.test(path) && !NOT_CHECK.test(path)
+const isCheck = (path, patterns) => isTestFile(path, patterns) || inCheckDir(path)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 
 /** The environment without what would point git at another repo than the folder's. */
@@ -132,17 +133,17 @@ export function allowedFiles(cwd, patterns, system = SYSTEM) {
     if (Number.isFinite(count) && (best === null || count < best.count)) best = { base, count }
   }
   const changed = [...list('diff', '--name-only', '--no-renames', best?.base ?? 'HEAD'), ...list('ls-files', '--others', '--exclude-standard')]
-  const files = new Set(changed.filter((path) => isTestFile(path, patterns)))
+  const files = new Set(changed.filter((path) => isCheck(path, patterns)))
   let readers = false
   if (best !== null && changed.length > 0) {
     const result = system.affected(top, best.base)
     // it exits 1 both with a list (no test reaches a code file) and when git failed: only the summary line says read
     if (/^affected-tests: \d+ tests for /m.test(result?.stdout ?? '') && [0, 1].includes(result.status)) {
       readers = true
-      for (const line of result.stdout.split('\n')) if (isTestFile(line, patterns)) files.add(line)
+      for (const line of result.stdout.split('\n')) if (isCheck(line, patterns)) files.add(line)
     }
   }
-  const others = list('ls-files', '--cached', '--others', '--exclude-standard').filter((path) => isTestFile(path, patterns) && !files.has(path))
+  const others = list('ls-files', '--cached', '--others', '--exclude-standard').filter((path) => isCheck(path, patterns) && !files.has(path))
   return { files, others, readers, top, based: best !== null, base: best?.base ?? null }
 }
 
@@ -154,6 +155,7 @@ const SCRIPT = /^(?:test|check|e2e)(?:$|[:_.-])/
 // a type, lint or format check by its name (check-types, check:lint): a build step, never a test run
 const STATIC = /^check[:_.-](?:types?|typecheck|tsc|ts|lint|eslint|format|fmt|prettier|style)(?:$|[:_.-])/
 const NOT_A_RUN = /^(?:echo|printf|grep|rg|cat|ls|which|pkill|pgrep|git|mkdir|rm|cp|mv)$/
+const READS_ONLY = /^(?:eslint|prettier|biome|tsc)$/ // as after NOT_A_RUN, their words run no file of a check folder
 const INSTALLS = /^(?:install|add|remove|uninstall|i|ci|update|up)$/
 const DIRECTED = /^(?:-C|--dir|--prefix|--cwd|--filter|-F|-w|--workspace)$/
 // an option whose next word is its own value, never a file or a filter of the run
@@ -204,21 +206,22 @@ function runnerAt(words) {
 /** What a command names: { named, problems, wide, unnamed } (paths from the top folder). See the top of this file. */
 function namedBy(command, cwd, top, others, patterns, system) {
   const [named, problems, wide] = [new Set(), new Set(), new Set()]
-  let [at, runs, unnamed, piped] = [cwd, 0, 0, false]
+  let [at, runs, unnamed, piped, quiet] = [cwd, 0, 0, false, false]
   const shown = (word) => safeText(word).slice(0, 80)
   const rel = (word) => relative(top, isAbsolute(word) ? word : resolve(at, word))
   const stat = (word) => attempt(() => lstatSync(resolve(at, word), { throwIfNoEntry: false }))
+  const isNamed = (word) => isTestFile(rel(word), patterns) || (inCheckDir(rel(word)) && stat(word)?.isFile() === true)
   /** The check or test files of one word; true when it named any. */
   const read = (raw) => {
     const word = raw.replace(/^-[^=]*=/, '').replace(/^(?:\$?\()+|^['"]|['";&|)]+$/g, '').replace(/::.*$/, '').replace(/(?::\d+)+$/, '')
     if (word === '' || word.startsWith('-') || /[*?{]/.test(word)) return false
-    if (isTestFile(rel(word), patterns)) return named.add(rel(word)), true
+    if (quiet ? isTestFile(rel(word), patterns) : isNamed(word)) return named.add(rel(word)), true
     const listed = word.replace(/^@/, '')
     if (!(word.startsWith('@') || LIST_NAME.test(word)) || stat(listed) === undefined) return false
     const got = system.read(resolve(at, listed), LIST_MAX)
     if (got.problem) return problems.add(`${shown(word)} is ${got.problem}`), false
     const entries = got.text.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'))
-    const tests = entries.filter((line) => !/\s/.test(line) && isTestFile(rel(line), patterns))
+    const tests = entries.filter((line) => !/\s/.test(line) && isNamed(line))
     if (tests.length === 0) return false
     if (tests.length !== entries.length) problems.add(`${shown(word)} is not a list of check or test files only`)
     for (const line of tests) named.add(rel(line))
@@ -226,6 +229,8 @@ function namedBy(command, cwd, top, others, patterns, system) {
   }
   for (const words of segmentsOf(command)) {
     if (words[0] === 'cd' && words[1] !== undefined) { at = resolve(at, words[1]); continue }
+    const head = words.filter((word) => !/^\w+=/.test(word)).slice(0, 3).map(nameOf)
+    quiet = NOT_A_RUN.test(head[0] ?? '') || head.some((word) => READS_ONLY.test(word))
     const found = words.flatMap((word) => (/\s/.test(word) ? [word, ...word.split(/\s+/)] : [word])).map(read)
     const start = runnerAt(words)
     if (words.some((word) => basename(word) === 'xargs')) piped = true

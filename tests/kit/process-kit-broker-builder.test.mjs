@@ -364,3 +364,62 @@ describe('the unit suites: a run that is exactly commands.unitAll or commands.un
     expect(r.l.err).toContain('no check file named')
   })
 })
+
+describe('112.32: a code file under e2e, checks, journeys or browser is a check file to the builder limit', () => {
+  const OTHER = 'tests/e2e/checks/a.mjs'
+  const OWN = 'tests/e2e/checks/own.mjs'
+  const HELPERS = ['tools/helper.mjs', 'e2e/playwright.config.ts', 'e2e/env.d.ts', 'node_modules/p/browser/cli.js', 'e2e/notes.md']
+  function repo() {
+    const made = story([OTHER, ...HELPERS])
+    made.put(OWN, '')
+    return made
+  }
+  it.each([['e2e/x.mjs'], ['pkg/checks/x.ts'], ['journeys/deep/x.tsx'], ['tests/browser/x.py']])('%s is refused when another story made it', async (name) => {
+    const r = await ran(['node', name], { dir: story([name]).dir })
+    refusedRun(r)
+    expect(r.l.err).toContain(name)
+  })
+  it('isTestFile itself does not change', async () => {
+    const { isTestFile } = await load('check-records.mjs')
+    expect(isTestFile(OTHER, [])).toBe(false)
+  })
+  it('another story\'s check is refused with no setting: directly, by a runner, by a filter word and through a list', async () => {
+    const { dir, put } = repo()
+    put('lanes.txt', `${OWN}\n${OTHER}\n`)
+    put('one.txt', `${OTHER}\n`)
+    for (const command of [['node', OTHER], ['playwright', 'test', OTHER], ['bash', '-c', `node ${OTHER}`], ['node', 'run.mjs', 'lanes.txt'], ['node', 'run.mjs', '@one.txt'], ['vitest', 'run', OWN, 'checks/a']]) {
+      const r = await ran(command, { dir })
+      refusedRun(r)
+      expect(r.l.err).toContain(OTHER)
+    }
+  })
+  it('its own check passes, directly and through a list', async () => {
+    const { dir, put } = repo()
+    put('lanes.txt', `${OWN}\n`)
+    for (const command of [['node', OWN], ['node', 'run.mjs', 'lanes.txt'], ['playwright', 'test', '--config', 'e2e/playwright.config.ts', OWN]]) {
+      expect((await ran(command, { dir })).code).toBe(0)
+    }
+  })
+  it.each([
+    ['a helper outside those folders', ['node', 'tools/helper.mjs']],
+    ['a build', ['pnpm', 'build']],
+    ['a server', ['node', 'src/a.mjs']],
+    ['a config file', ['node', 'serve.mjs', '--config=e2e/playwright.config.ts']],
+    ['a declaration file', ['node', 'gen.mjs', 'e2e/env.d.ts']],
+    ['an installed package', ['node', 'node_modules/p/browser/cli.js']],
+    ['a file that is not code', ['node', 'gen.mjs', 'e2e/notes.md']],
+    ['a URL', ['curl', 'http://localhost:3000/browser/app.js']],
+    ['git on a check', ['git', 'add', OTHER]],
+    ['a linter on a check', ['npx', 'eslint', OTHER]],
+  ])('%s passes', async (_, command) => { expect((await ran(command, { dir: repo().dir })).code).toBe(0) })
+  it('commands.unitAll still passes', async () => {
+    const unitAll = 'vitest run --project unit'
+    const { dir } = story()
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'pipe' })
+    git('checkout', '-q', 'main')
+    mkdirSync(join(dir, '.saen'))
+    writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify({ commands: { unitAll } }))
+    git('add', '-A'); git('commit', '-qm', 'settings'); git('checkout', '-q', '-b', 'story/y')
+    expect((await ran(unitAll.split(' '), { dir })).code).toBe(0)
+  })
+})
