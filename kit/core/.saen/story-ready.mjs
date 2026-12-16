@@ -401,7 +401,7 @@ async function approvals(system, asked, root) {
   if (!allowed && !result.settingsError && lease !== null) {
     const value = system.env?.('SAEN_GUARD_OVERRIDE') ?? null
     if (result.epic && (await ownerOverride(system, asked, root, result.epic, value))) return { allowed: true, lines: [`${NAME}: approvals passed by the owner's words in SAEN_GUARD_OVERRIDE, logged`] }
-    if (!onlyNotChecked(result)) lines.push(...[lease.rangeLine(value), lease.OWNER_AWAY].filter(Boolean))
+    if (!onlyNotChecked(result)) lines.push(...[lease.rangeLine(value), lease.ownerPush(root), lease.OWNER_AWAY].filter(Boolean))
   }
   return { allowed, settingsError: result.settingsError === true, lines }
 }
