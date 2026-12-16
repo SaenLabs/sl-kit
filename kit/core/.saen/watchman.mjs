@@ -173,7 +173,7 @@ async function contextOf(system, settings, flags) {
   const mods = {}
   for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
     ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL],
-    ['sessions', 'watchman-sessions.mjs']]) {
+    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs']]) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
@@ -427,6 +427,7 @@ async function pass(flags, system) {
     const known = knownRepos(ctx)
     if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known))
     await settle(ctx, known)
+    await Promise.resolve().then(() => ctx.mods.attention?.attention(ctx, known)).catch((error) => system.err(`${NAME}: attention failed (${safeText(why(error))})\n`))
     if (flags.dryRun) return 0
     const install = ctx.mods.install
     if (typeof install?.escalate === 'function') await Promise.resolve().then(() => install.escalate(openIncidents(system), forInstall(install, system))).catch((error) => system.err(`${NAME}: escalate failed (${safeText(why(error))})\n`))
