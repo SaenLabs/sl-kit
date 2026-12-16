@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
   writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -225,6 +226,35 @@ describe('DW-4: a story merged with no merge-readers summary is a warning', () =
     lab.write('app.js', 'later\n')
     lab.commit('later')
     expect(lab.run(['--epic', EPIC, '--base', merged]).stdout).not.toContain('warning:')
+  })
+})
+
+describe('DW-6: a story merged with no unit record is a warning beside the readers one', () => {
+  const guard = (more = {}) => ({ layers: ['core', 'guard'], ...more })
+  /** A green unit record of the lab's commands.unitAll at `commit`. */
+  const units = (lab, story, commit) => append({ v: 1, time: new Date().toISOString(), kind: 'own-tests', story,
+    epic: EPIC, commit, clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'units',
+    argv: createHash('sha256').update(['bash', '-c', 'echo units ran'].join('\0')).digest('hex') }, lab.system)
+  const warnings = (r) => r.stdout.match(/warning: .*unit record.*/g) ?? []
+
+  it('lists the story merged by hand, not the one with a record at its tip, and stays green', () => {
+    const lab = new Lab({ commands: only, settings: guard() })
+    lab.merge('12.1')
+    lab.merge('12.2')
+    units(lab, '12.2', lab.git('rev-parse', 'story/12.2-x'))
+    const r = lab.run(['--epic', EPIC, '--base', lab.base])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    const tip = lab.git('rev-parse', 'story/12.1-x').slice(0, 12)
+    expect(warnings(r)).toEqual([`warning: 12.1 was merged in this batch with no green unit record covering its tip ${tip}`])
+    expect(r.stdout).toContain('warning: 12.1 was merged in this batch with no merge-readers summary')
+  })
+
+  it('turned off: no unit warning', () => {
+    const lab = new Lab({ commands: only, settings: guard({ unitsBeforeReady: false }) })
+    lab.merge('12.1')
+    const r = lab.run(['--epic', EPIC, '--base', lab.base])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(warnings(r)).toEqual([])
   })
 })
 
