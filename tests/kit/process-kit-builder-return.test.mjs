@@ -107,7 +107,7 @@ describe('DW-10: the block is checked against git and the check records', () => 
 
   it('each CHECKS entry must be a record of the story with that kind and exit code', () => {
     const fx = fixture()
-    const record = { story: '12.1', kind: 'own-tests', exit: 0 }
+    const record = { story: '12.1', kind: 'own-tests', exit: 0, commit: fx.tip }
     const records = [{ record, line: LINE }]
     const id = rec.recordId(LINE)
     expect(run(fx, block({ COMMIT: fx.tip, CHECKS: `${id} own-tests 0` }), { records }).status).toBe(0)
@@ -118,6 +118,36 @@ describe('DW-10: the block is checked against git and the check records', () => 
     }
     const other = [{ record: { ...record, story: '12.2' }, line: LINE }]
     expect(run(fx, block({ COMMIT: fx.tip, CHECKS: `${id} own-tests 0` }), { records: other }).status).toBe(1)
+  })
+
+  it('a check must have run at COMMIT or an ancestor of it, and the output says which', () => {
+    const fx = fixture()
+    const id = rec.recordId(LINE)
+    const at = (commit) => run(fx, block({ COMMIT: fx.tip, CHECKS: `${id} own-tests 0` }),
+      { records: [{ record: { story: '12.1', kind: 'own-tests', exit: 0, commit }, line: LINE }] })
+    expect(at(fx.tip).out).toContain(`check ${id} ran at the returned commit`)
+    expect(at(fx.git('rev-parse', 'HEAD~1')).out).toContain(`check ${id} ran at the earlier commit`)
+    const r = at('b'.repeat(40))
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('not at COMMIT or an ancestor of it')
+  })
+
+  it('an empty CHECKS list and a blank OPEN reason are refused', () => {
+    const fx = fixture()
+    for (const CHECKS of [';', ';;']) expect(run(fx, block({ COMMIT: fx.tip, CHECKS })).out).toContain('CHECKS: no entry')
+    const r = run(fx, block({ COMMIT: fx.tip, STATUS: 'blocked', OPEN: '   ' }))
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('OPEN: missing')
+  })
+
+  it('a renamed file is listed by both paths; two branches of the story are refused', () => {
+    const fx = fixture()
+    fx.git('mv', 'base.txt', 'moved.txt')
+    fx.git('commit', '-q', '-m', 'move')
+    const tip = fx.git('rev-parse', 'HEAD')
+    expect(run(fx, block({ COMMIT: tip, FILES: 'b.mjs, src/a.mjs, base.txt, moved.txt' })).status).toBe(0)
+    fx.git('branch', 'story/12.1-old', 'HEAD~1')
+    expect(run(fx, block({ COMMIT: tip })).out).toContain('more than one branch matches')
   })
 
   it('keys out of order or missing are refused', () => {

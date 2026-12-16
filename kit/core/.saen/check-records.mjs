@@ -40,8 +40,9 @@
 //   exit     the run's exit code; signal: the signal that ended the command, or null; ranS: the command's seconds
 //   lease    the lease it ran in, or null (SAEN_BROKER=off); what: the --what label
 //   argv     the sha256 of the command's words joined by NUL: the words themselves are never stored
-//   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: with exit
-//   over 0 and files naming what no check read, so it is never green for a reader)
+//   optional (1.9.0): log (the log's path), summary ({ pass, fail, skip } or null), result (`not-checked`: only of
+//   rule-units and merge-readers, with exit over 0 and files naming what no check read, so it is never green)
+// THE SECOND STORE (1.9.0): the store above keeps 1.8.7's keys and kinds; what is new is in check-records-next.mjs's.
 // A full-run record (review A M2, lead contract: written by full-check.mjs's runner through append, never by
 // --record): the same keys, with story null, epic required, commit the run's commit, clean true only when the tree
 // was clean at it, files the cut files ([] when none), what one of pass, cut, changed, incomplete, fail (FULL_RUN),
@@ -50,7 +51,7 @@
 // be over 1 MiB is not written (2000 files fit unless their paths are long).
 //
 // FOR THE OTHER KIT SCRIPTS:
-//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value), recordId(line), logKeeper(system)
+//   KINDS, ALL_KINDS, FULL_RUN, PROBED, isRecord(value), recordId(line), readAll, logKeeper(system), logName(system)
 //   askProblem(asked)        null, or why --record, --story and --epic of `broker.mjs run` are wrong (exit 2)
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
@@ -81,6 +82,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
+import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from './check-records-next.mjs'
 import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
@@ -114,7 +116,6 @@ const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 const KEYS = ['v', 'time', 'kind', 'story', 'epic', 'commit', 'clean', 'files', 'exit', 'signal', 'ranS', 'lease',
   'what', 'argv']
-const OPTIONAL = ['log', 'summary', 'result'] // 1.9.0's; a record without them reads as before
 // the kit's test-file rule, as affected-tests.mjs has it (a test pins the two equal)
 const JS = ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts']
 const TEST_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.(?:test|spec)\\.(?:${JS.join('|')})|test_[^/]*\\.py|[^/]+_test\\.py)$`)
@@ -148,28 +149,13 @@ const isFileEntry = (entry) =>
 const isText = (value, shape) => typeof value === 'string' && shape.test(value)
 const isOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0
-/** The optional keys: `log` a path, `summary` null or counts, `result` only `not-checked` (never exit 0, with files). */
-function isOptionalOk({ log, summary, result, exit, files }) {
-  const counts = summary === undefined || summary === null || (typeof summary === 'object' &&
-    Object.keys(summary).join() === 'pass,fail,skip' && Object.values(summary).every(isCount))
-  return counts && (log === undefined || (typeof log === 'string' && log.length <= 4096 && !HIDDEN.test(log))) &&
-    (result === undefined || (result === 'not-checked' && exit > 0 && Array.isArray(files) && files.length > 0))
-}
-/** The id of a stored record: the first 12 hex of the sha256 of its line (what `append` returns); a log is `<id>.log`. */
+/** The id of a stored record: the first 12 hex of the sha256 of its line (what `append` returns). */
 export const recordId = (line) => sha256(line).slice(0, 12)
-/** For test-summary.mjs's pruneLogs, by a log's name: false (remove) only for a log this repo's records name, unless
- * a red record of an epic whose integration branch exists names it. The logs folder is shared by every repo. */
-export function logKeeper(system = SYSTEM) {
-  const top = openRepo(system.cwd())
-  const live = new Map()
-  const branch = (epic) => live.get(epic) ?? (live.set(epic, top.ok && system.git(top.top,
-    ['rev-parse', '--verify', '--quiet', `refs/heads/feature/epic-${epic}`]).status === 0), live.get(epic))
-  const logged = chained(openState(system), storeName(system)).map((one) => one.record).filter((one) => one.log)
-  const idOf = (record) => basename(record.log, '.log')
-  const keep = new Set(logged.filter((one) => one.exit !== 0 && one.epic !== null && branch(one.epic)).map(idOf))
-  const named = new Set(logged.map(idOf))
-  return (id) => !named.has(id) || keep.has(id)
-}
+const STORE = { chained, appendChained, storeName, isRecord } // for check-records-next.mjs, the 1.9.0 store
+/** Both stores' records as [{ record, line }]: check-records-next.mjs's readBoth. */
+export const readAll = (system = SYSTEM) => readBoth(system, STORE)
+export const logKeeper = (system = SYSTEM) => keeper(system, STORE)
+export const logName = (system = SYSTEM) => logPrefix(system, STORE)
 /** True when `value` is a record of the shape at the top of this file, with exactly its keys. */
 export function isRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -238,7 +224,7 @@ export function append(record, system = SYSTEM) {
   if (Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`) > MAX_LINE) {
     throw new Error(`the record is over 1 MiB (${record.files.length} files)`)
   }
-  return appendChained(record, system, storeName(system), isRecord)
+  return writeRecord(record, system, STORE)
 }
 /** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
  * line. Throws why it cannot. */
@@ -268,7 +254,7 @@ export function appendChained(record, system, name, valid) {
 export function read(filter = {}, system = SYSTEM) {
   const fits = (value) => ['kind', 'story', 'epic'].every((key) => filter[key] === undefined ||
     value[key] === filter[key])
-  return chained(openState(system), storeName(system)).map((one) => one.record).filter(fits)
+  return readAll(system).map((one) => one.record).filter(fits)
 }
 
 // ── the rules the gates share ────────────────────────────────────────────────
@@ -435,7 +421,7 @@ export async function main(args, system = SYSTEM) {
   }
   let [records, skips] = [null, null]
   try {
-    records = chained(openState(system), storeName(system)).filter(({ record }) => Object.keys(filter)
+    records = readAll(system).filter(({ record }) => Object.keys(filter)
       .every((key) => record[key] === filter[key]))
     skips = skipStates(system)
   } catch (error) {

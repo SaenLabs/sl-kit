@@ -22,13 +22,13 @@
 //   MAX_LINES                 40
 //   openLog(folder, id)       -> { path, write(chunk), close() }: writeLog's file, filled as a run goes
 //   writeLog(folder, id, text) -> the path of `<folder>/<id>.log`, mode 0600 (the folder 0700, an existing log is never
-//                             overwritten), the text cut at 64 MiB with a line saying so; throws when it cannot write
+//                             overwritten), the middle of a text over 64 MiB cut with a line saying so; throws when it cannot write
 //   pruneLogs(folder, { now, keep }) -> the ids removed: a log is removed when it is over 7 days old and keep(id) is
-//                             false (check-records.mjs logKeeper: kept are the logs no record of this repo names, and those
-//                             of red records of an epic whose integration branch still exists); a link or another kind of entry is never touched
+//                             false (check-records.mjs logKeeper: kept are other repos' logs, and those of this repo's red
+//                             records of an epic whose integration branch still exists); a link or another kind of entry is never touched
 // ANSI colours are removed; control and direction characters in a name are shown as \u{...} escapes.
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync,
-  writeSync } from 'node:fs'
+  writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -38,6 +38,7 @@ export const MAX_LINES = 40
 const TAIL = 20
 const MAX_READ = 64 * 1024 * 1024
 const MAX_NAME = 200
+const MAX_TEXT = 2048 // of one line, before it is matched or printed
 const USAGE = `usage: node .saen/${NAME}.mjs <log file>`
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
@@ -47,6 +48,11 @@ const escapeOne = (ch) => `\\u{${ch.codePointAt(0).toString(16)}}`
 const clean = (text) => String(text).replace(HIDDEN, escapeOne)
 const cap = (text) => (text.length > MAX_NAME ? `${text.slice(0, MAX_NAME)}...` : text)
 const count = (match) => (match === null ? null : Number(match[1]))
+/** The sum of the first group over every line that matches (a log may hold several runs); null when none does. */
+const total = (lines, pattern) => lines.reduce((sum, line) => {
+  const found = pattern.exec(line)
+  return found === null ? sum : (sum ?? 0) + Number(found[1])
+}, null)
 
 /** A path as the log shows it, made relative to the working folder when it is inside it. */
 function shortPath(path) {
@@ -84,7 +90,7 @@ function readTap(lines) {
     failures.push({ file: place === null ? null : shortPath(place[1]), line: place === null ? null : Number(place[2]),
       name: [...parents, bad[2].replace(/\s+#.*$/, '')].join(' > ') })
   }
-  const field = (name) => count(lines.map((line) => new RegExp(`^# ${name} (\\d+)$`).exec(line)).findLast(Boolean) ?? null)
+  const field = (name) => total(lines, new RegExp(`^# ${name} (\\d+)$`))
   const [pass, fail, skip] = [field('pass'), field('fail'), field('skipped')]
   return { format: 'tap', counts: pass === null || fail === null ? null : { pass, fail, skip: skip ?? 0 }, failures }
 }
@@ -113,7 +119,7 @@ function readSpec(lines) {
   } else {
     for (const path of paths.values()) failures.push({ file: null, line: null, name: path })
   }
-  const field = (name) => count(lines.map((line) => new RegExp(`^ℹ ${name} (\\d+)$`).exec(line)).findLast(Boolean) ?? null)
+  const field = (name) => total(lines, new RegExp(`^ℹ ${name} (\\d+)$`))
   const [pass, fail, skip] = [field('pass'), field('fail'), field('skipped')]
   return { format: 'node-test', counts: pass === null || fail === null ? null : { pass, fail, skip: skip ?? 0 }, failures }
 }
@@ -132,10 +138,10 @@ function readVitest(lines) {
     failures.push({ file: shortPath(head[1]), line: place === null ? null : Number(place[2]),
       name: head[2] ?? '(the file failed)' })
   }
-  const pick = (label) => lines.findLast((line) => new RegExp(`^\\s*${label}\\s+\\d`).test(line)) ?? null
-  const row = pick('Tests') ?? pick('Test Files')
-  const part = (word) => count(row === null ? null : new RegExp(`(\\d+) ${word}\\b`).exec(row))
-  const counts = row === null ? null : { pass: part('passed') ?? 0, fail: part('failed') ?? 0, skip: (part('skipped') ?? 0) + (part('todo') ?? 0) }
+  const rows = (label) => lines.filter((line) => new RegExp(`^\\s*${label}\\s+\\d`).test(line))
+  const found = rows('Tests').length > 0 ? rows('Tests') : rows('Test Files')
+  const part = (word) => total(found, new RegExp(`(\\d+) ${word}\\b`)) ?? 0
+  const counts = found.length === 0 ? null : { pass: part('passed'), fail: part('failed'), skip: part('skipped') + part('todo') }
   return { format: 'vitest', counts, failures }
 }
 
@@ -146,7 +152,7 @@ function readPlaywright(lines) {
     const head = /^\s+\d+\) (?:\[[^\]]*\] › )?(\S+?):(\d+):\d+ › (.*?)(?: ─+)?$/.exec(line)
     if (head !== null) failures.push({ file: shortPath(head[1]), line: Number(head[2]), name: head[3].trim() })
   }
-  const one = (word) => count(lines.map((line) => new RegExp(`^\\s+(\\d+) ${word}\\b`).exec(line)).findLast(Boolean) ?? null)
+  const one = (word) => total(lines, new RegExp(`^\\s+(\\d+) ${word}\\b`))
   const [pass, fail, skip, flaky] = [one('passed'), one('failed'), one('skipped'), one('flaky')]
   const counts = pass === null && fail === null ? null : { pass: (pass ?? 0) + (flaky ?? 0), fail: fail ?? 0, skip: skip ?? 0 }
   return { format: 'playwright', counts, failures }
@@ -166,7 +172,7 @@ const unknown = (lines, logPath) => ({ format: null, counts: null, failures: [],
 
 /** The summary of a log's text. See the top of this file. `logPath` is only named in the lines. */
 export function summarize(text, logPath = 'the log') {
-  const lines = String(text).replace(ANSI, '').split(/\r?\n/)
+  const lines = String(text).replace(ANSI, '').split(/\r?\n/).map((line) => line.slice(0, MAX_TEXT))
   while (lines.length > 0 && lines.at(-1) === '') lines.pop()
   const reader = detect(lines)
   const read = reader === null ? null : reader(lines)
@@ -206,8 +212,9 @@ export function readLog(path) {
 
 const LOG_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const KEEP_MS = 7 * 24 * 3600 * 1000
-/** Starts a run's log, `<folder>/<id>.log`: a new 0600 file in this user's own 0700 folder. write(chunk) adds up to
- * 64 MiB in all, then one line saying it was cut; close() ends it. Throws when it cannot be made. */
+/** Starts a run's log, `<folder>/<id>.log`: a new 0600 file in this user's own 0700 folder. write(chunk) keeps up to
+ * 64 MiB: the first half as it comes, and the last half (the counts and failures are at a run's end), which close()
+ * adds after one line saying the log was cut. Throws when it cannot be made. */
 export function openLog(folder, id) {
   if (!LOG_ID.test(id)) throw new Error('the log name is not safe')
   mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -217,20 +224,32 @@ export function openLog(folder, id) {
   }
   const path = join(folder, `${id}.log`)
   const fd = openSync(path, 'wx', 0o600)
-  let [size, cut] = [0, false]
+  const half = MAX_READ / 2
+  let [size, ring, at] = [0, null, 0] // ring: the last `half` bytes past the first half, the oldest at `at`
   return {
     path,
     write(chunk) {
       const bytes = Buffer.from(chunk)
-      const part = bytes.subarray(0, Math.max(0, MAX_READ - size))
-      if (part.length > 0) writeSync(fd, part)
-      size += part.length
-      if (part.length < bytes.length && !cut) {
-        cut = true
-        writeSync(fd, `\n${NAME}: log cut at 64 MiB\n`)
+      const head = bytes.subarray(0, Math.max(0, half - size))
+      if (head.length > 0) writeFileSync(fd, head)
+      size += bytes.length
+      const rest = bytes.subarray(head.length).subarray(-half)
+      if (rest.length === 0) return
+      ring ??= Buffer.allocUnsafe(half)
+      const first = rest.copy(ring, at)
+      rest.copy(ring, 0, first)
+      at = (at + rest.length) % half
+    },
+    close() {
+      try {
+        if (size > MAX_READ) writeFileSync(fd, `\n${NAME}: log cut at 64 MiB, its middle is left out\n`)
+        const held = Math.min(Math.max(0, size - half), half)
+        if (held > 0 && held < half) writeFileSync(fd, ring.subarray(0, held))
+        if (held === half) for (const part of [ring.subarray(at), ring.subarray(0, at)]) writeFileSync(fd, part)
+      } finally {
+        closeSync(fd)
       }
     },
-    close: () => closeSync(fd),
   }
 }
 /** Writes a run's whole log at once: openLog, write, close; the path. */

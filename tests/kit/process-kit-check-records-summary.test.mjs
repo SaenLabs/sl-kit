@@ -5,9 +5,9 @@
  * KIT_BROKER_SCRIPT another broker.mjs (to show these tests failing on the base).
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -56,10 +56,48 @@ describe('DW-14: the kinds rule-units and merge-readers, and the not-checked sha
     expect(r.isRecord(recordOf({ result: 'checked', exit: 1 }))).toBe(false)
   })
 
-  it('a not-checked record is never green: no exit 0 for a reader to count', () => {
-    const one = recordOf({ result: 'not-checked', exit: 2 })
-    expect(r.isRecord(one)).toBe(true)
-    expect(one.exit === 0 && one.result !== 'not-checked').toBe(false)
+  it('no reader of an older kind can meet a not-checked record, and the fail-before reader refuses one', async () => {
+    for (const kind of ['own-tests', 'light-check', 'fail-before', 'cut-rerun', 'live-call']) {
+      expect(r.isRecord(recordOf({ kind, result: 'not-checked', exit: 1 })), kind).toBe(false)
+    }
+    const { perFileLines } = await import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'check-chain.mjs')).href)
+    const lines = (more) => perFileLines({ records: [recordOf({ kind: 'fail-before', what: 'fail-before probed', exit: 1, ...more })],
+      tests: ['a.test.mjs'], sums: new Map([['a.test.mjs', sha('x')]]), epic: '12-records', patterns: [] })
+    expect(lines({})).toEqual([])
+    expect(lines({ result: 'not-checked' })[0]).toContain('not proven')
+    const system = stores()
+    r.append(recordOf({ kind: 'merge-readers', result: 'not-checked', exit: 1 }), system)
+    for (const kind of ['own-tests', 'fail-before']) expect(r.read({ kind }, system)).toEqual([])
+    expect(r.read({ kind: 'merge-readers' }, system)).toMatchObject([{ result: 'not-checked', exit: 1 }])
+  })
+})
+
+/** A repo and a state folder of its own, for the store. */
+function stores() {
+  const [dir, state] = [temp(), temp()]
+  spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
+  return { ...r.SYSTEM, cwd: () => dir, stateDir: () => state, repo: () => ({ repo: REPO_ID }), err: () => {} }
+}
+
+describe('R88: the store 1.8.7 reads keeps its keys and kinds', () => {
+  it('1.8.7 reads the shared folder with 1.9.0 records in it as an intact chain; 1.9.0 reads both stores', async () => {
+    const old = temp()
+    cpSync(join(REPO, 'kit', 'core', '.saen'), old, { recursive: true })
+    const shown = spawnSync('git', ['show', '13e4d49:kit/core/.saen/check-records.mjs'], { cwd: REPO, encoding: 'utf8' })
+    expect(shown.status, shown.stderr).toBe(0)
+    writeFileSync(join(old, 'check-records.mjs'), shown.stdout)
+    const before = await import(pathToFileURL(join(old, 'check-records.mjs')).href)
+    const system = stores()
+    const counts = { pass: 1, fail: 0, skip: 0 }
+    before.append(recordOf(), system)
+    r.append(recordOf({ log: '/x/a.log', summary: counts }), system)
+    r.append(recordOf({ kind: 'rule-units', story: null }), system)
+    r.append(recordOf({ kind: 'merge-readers', result: 'not-checked', exit: 1 }), system)
+    before.append(recordOf({ kind: 'light-check' }), system)
+    expect(before.read({}, system).map((one) => one.kind)).toEqual(['own-tests', 'own-tests', 'light-check'])
+    const now = r.read({}, system)
+    expect(now.map((one) => one.kind)).toEqual(['own-tests', 'own-tests', 'light-check', 'rule-units', 'merge-readers'])
+    expect(now[1]).toMatchObject({ log: '/x/a.log', summary: counts })
   })
 })
 
@@ -94,14 +132,21 @@ describe('DW-8: log files: mode, size, keeping', () => {
     expect(() => s.writeLog(folder, '../evil', 'x')).toThrow()
   })
 
-  it('a log over 64 MiB is cut, with a line saying so', () => {
+  it('a log over 64 MiB keeps its start and its end, so the counts are still read', () => {
     const folder = temp()
-    const path = s.writeLog(folder, 'big000000001', Buffer.alloc(64 * 1024 * 1024 + 10, 'a').toString())
-    const size = statSync(path).size
+    const log = s.openLog(folder, 'big000000001')
+    log.write('first line\n')
+    const block = Buffer.alloc(1024 * 1024, `${'a'.repeat(1023)}\n`)
+    for (let n = 0; n < 70; n += 1) log.write(block)
+    log.write('TAP version 13\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n')
+    log.close()
+    const size = statSync(log.path).size
     expect(size).toBeLessThan(64 * 1024 * 1024 + 100)
     expect(size).toBeGreaterThan(64 * 1024 * 1024)
-    const tail = readFileSync(path).subarray(-60).toString()
-    expect(tail).toContain('log cut at 64 MiB')
+    const all = readFileSync(log.path, 'utf8')
+    expect(all.startsWith('first line\n')).toBe(true)
+    expect(all).toContain('log cut at 64 MiB')
+    expect(s.summarize(s.readLog(log.path)).counts).toEqual({ pass: 1, fail: 0, skip: 0 })
   })
 
   it('pruneLogs removes old logs of green records, keeps new ones and kept ids, and leaves links alone', () => {
@@ -139,7 +184,7 @@ describe('DW-8: log files: mode, size, keeping', () => {
     for (const [key, more] of Object.entries({
       redLive: { exit: 1 }, redGone: { exit: 1, epic: '13-gone' }, green: { exit: 0 },
     })) {
-      ids[key] = `20261210T030000000Z-${key}`
+      ids[key] = `${r.logName(system)}20261210T030000000Z-${key}`
       r.append(recordId0({ ...more, log: join(state, 'check-records', 'logs', `${ids[key]}.log`), summary: null }), system)
     }
     const keep = r.logKeeper(system)
@@ -147,6 +192,7 @@ describe('DW-8: log files: mode, size, keeping', () => {
     expect(keep(ids.redGone)).toBe(false)
     expect(keep(ids.green)).toBe(false)
     expect(keep('a-log-of-another-repo')).toBe(true)
+    expect(keep(`${r.logName(system)}20261210T030000000Z-unnamed`)).toBe(false)
   })
 })
 
@@ -170,9 +216,16 @@ describe('DW-6: broker.mjs run --record keeps the output in a log and prints its
     const run = (args, more = {}) => spawnSync(process.execPath, [BROKER, 'run', ...args, '--', 'node', 'run.mjs'],
       { cwd: dir, env: { ...env, HOME: temp(), SAEN_STATE_DIR: state, SAEN_BROKER: 'off', ...more }, encoding: 'utf8', timeout: 30_000 })
     const folder = join(state, 'check-records')
-    const records = () => readdirSync(folder).filter((n) => n.endsWith('.jsonl'))
-      .flatMap((n) => readFileSync(join(folder, n), 'utf8').trim().split('\n'))
-    return { state, folder, run, records }
+    const lines = (name) => readFileSync(join(folder, name), 'utf8').trim().split('\n')
+    const main = () => readdirSync(folder).find((n) => /^[^.]+\.jsonl$/.test(n))
+    const records = () => lines(main())
+    /** The record of the main store's first line with what the second store adds to it. */
+    const whole = () => {
+      const side = lines(main().replace('.jsonl', '.v19.jsonl')).map((line) => JSON.parse(line))
+        .find((one) => one.of === sha(records()[0]))
+      return { ...JSON.parse(records()[0]), log: side.log, summary: side.summary }
+    }
+    return { dir, state, folder, run, records, whole }
   }
   const RECORD = ['--record', 'own-tests', '--story', '12.1']
   const TAP = "console.log('TAP version 13\\nok 1 - fine\\n# tests 1\\n# pass 1\\n# fail 0\\n# skipped 0')\n" +
@@ -185,8 +238,8 @@ describe('DW-6: broker.mjs run --record keeps the output in a log and prints its
     expect(done.stdout).toBe('test-summary: tap: 1 passed, 0 failed, 0 skipped\n')
     expect(done.stderr).not.toContain('a line on stderr')
     const [line] = l.records()
-    const record = JSON.parse(line)
-    expect(record.log).toMatch(/check-records\/logs\/\d{8}T\d{9}Z-[0-9a-f]{8}\.log$/)
+    const record = l.whole()
+    expect(record.log).toMatch(/check-records\/logs\/[0-9a-f]{12}-\d{8}T\d{9}Z-[0-9a-f]{8}\.log$/)
     expect(record.summary).toEqual({ pass: 1, fail: 0, skip: 0 })
     expect(record.exit).toBe(0)
     expect(statSync(record.log).mode & 0o777).toBe(0o600)
@@ -210,7 +263,26 @@ describe('DW-6: broker.mjs run --record keeps the output in a log and prints its
     const done = l.run([...RECORD, '--cpu', '1', '--mem', '1G'], { SAEN_BROKER: '' })
     expect(done.status, done.stderr).toBe(2)
     expect(done.stdout).toContain('1 passed')
-    expect(readFileSync(JSON.parse(l.records()[0]).log, 'utf8')).toContain('# pass 1')
+    expect(readFileSync(l.whole().log, 'utf8')).toContain('# pass 1')
+  })
+
+  it('SIGTERM to a captured run ends the command: exit 143, in the record too', async () => {
+    const l = lab("import { writeFileSync } from 'node:fs'\nconsole.log('started')\n" +
+      "writeFileSync(process.env.UP, 'x')\nsetTimeout(() => {}, 20000)\n")
+    const up = join(temp(), 'up')
+    const child = spawn(process.execPath, [BROKER, 'run', ...RECORD, '--', 'node', 'run.mjs'],
+      { cwd: l.dir, env: { ...env, HOME: temp(), SAEN_STATE_DIR: l.state, SAEN_BROKER: 'off', UP: up }, stdio: 'ignore' })
+    const ended = new Promise((done) => child.once('close', done))
+    for (let n = 0; n < 1000 && !existsSync(up); n += 1) await new Promise((done) => setTimeout(done, 10))
+    child.kill('SIGTERM')
+    expect(await ended).toBe(143)
+    expect(l.whole().exit).toBe(143)
+    expect(readFileSync(l.whole().log, 'utf8')).toContain('started')
+  })
+
+  it('a command that exits 0 while its log counts failures is told', () => {
+    const l = lab("console.log('TAP version 13\\nnot ok 1 - x\\n# tests 1\\n# pass 0\\n# fail 1')\n")
+    expect(l.run(RECORD).stdout).toContain('exited 0, but the log counts 1 failed')
   })
 
   it('a process left holding the pipe does not hold the run', () => {

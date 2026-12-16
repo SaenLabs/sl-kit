@@ -12,7 +12,8 @@
 //         COMMIT: <12 to 40 hex>                    the start of the tip of the branch `story/<id>-*`
 //         FILES: <path>, <path>, ...                the same set as `git diff --name-only <base>...<COMMIT>`
 //         CHECKS: <record id> <kind> <exit>; ...    or `none`: each a check record of the story with that kind and
-//                                                   exit code (the id is check-records.mjs recordId)
+//                                                   exit code (the id is check-records.mjs recordId), run at
+//                                                   COMMIT or an ancestor of it
 //         OPEN: <one line> | none                   `none` is not allowed with blocked or stopped
 //       <base> defaults to the integration branch `feature/epic-<folder name>`.
 //       Prints `builder-return: ok` (done with `CHECKS: none` also prints `builder-return: no checks recorded`) and
@@ -25,8 +26,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { chained, recordId, storeName, SYSTEM as RECORDS } from './check-records.mjs'
-import { openState } from './run-ledger.mjs'
+import { readAll, recordId } from './check-records.mjs'
 
 const NAME = 'builder-return'
 const MAX_REPLY = 64 * 1024
@@ -49,7 +49,7 @@ function gitRun(args) {
 /** The kit's own system; a test passes git, records (the store's lines) and its own out, err and input. */
 export const SYSTEM = Object.freeze({
   git: gitRun,
-  records: () => chained(openState(RECORDS), storeName(RECORDS)),
+  records: () => readAll(),
   input: (from) => (from === '-' ? readFileSync(0) : readFileSync(from)),
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
@@ -68,25 +68,28 @@ export function parseBlock(text) {
   const keys = {}
   for (const [at, key] of KEYS.entries()) {
     const line = last.length === KEYS.length ? last[at] : undefined
-    if (line === undefined || !line.startsWith(`${key}: `) || line.length === key.length + 2) {
+    if (line === undefined || !line.startsWith(`${key}: `) || line.slice(key.length + 2).trim() === '') {
       problems.push(`${key}: missing or not in order (line ${at + 1} of the last 5)`)
     } else keys[key] = line.slice(key.length + 2).trim()
   }
   return problems.length > 0 ? { problems } : { keys }
 }
 
-/** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). */
-export function compare(keys, { story, epic, base }, system = SYSTEM) {
+/** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
+ * for each accepted check: whether it ran at the returned commit or an earlier one. */
+export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
   const out = []
+  let full = null
   if (!WORDS.includes(keys.STATUS)) out.push(`STATUS: ${esc(keys.STATUS)} is not ${WORDS.join(', ')}`)
   if (['blocked', 'stopped'].includes(keys.STATUS) && keys.OPEN === 'none') out.push(`OPEN: needs a reason when STATUS is ${keys.STATUS}`)
   const tips = system.git(['for-each-ref', '--format=%(objectname)', `refs/heads/story/${story}-*`])
   const tip = tips.stdout.trim().split('\n').filter(Boolean)
   if (!/^[0-9a-f]{12,40}$/.test(keys.COMMIT)) out.push(`COMMIT: ${esc(keys.COMMIT)} is not 12 to 40 hex`)
+  else if (tip.length > 1) out.push(`COMMIT: more than one branch matches story/${story}-*`)
   else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of story/${story}-*`)
   else {
-    const full = tip.find((id) => id.startsWith(keys.COMMIT))
-    const diff = system.git(['diff', '--name-only', '-z', `${base ?? `feature/epic-${epic}`}...${full}`])
+    full = tip.find((id) => id.startsWith(keys.COMMIT))
+    const diff = system.git(['diff', '--name-only', '--no-renames', '-z', `${base ?? `feature/epic-${epic}`}...${full}`])
     if (diff.status !== 0) out.push(`FILES: git cannot diff ${esc(base ?? `feature/epic-${epic}`)}...${keys.COMMIT}`)
     else {
       const real = new Set(diff.stdout.split('\0').filter(Boolean))
@@ -98,11 +101,20 @@ export function compare(keys, { story, epic, base }, system = SYSTEM) {
   if (keys.CHECKS !== 'none') {
     let stored = []
     try { stored = system.records() } catch (error) { out.push(`CHECKS: records cannot be read (${esc(error.message)})`) }
-    for (const entry of keys.CHECKS.split(';').map((e) => e.trim()).filter(Boolean)) {
+    const entries = keys.CHECKS.split(';').map((e) => e.trim()).filter(Boolean)
+    if (entries.length === 0) out.push('CHECKS: no entry; write none when no check ran')
+    for (const entry of entries) {
       const [id, kind, exit, extra] = entry.split(/\s+/)
-      const found = extra === undefined && stored.some((one) => recordId(one.line) === id && one.record.story === story &&
-        one.record.kind === kind && String(one.record.exit) === exit)
-      if (!found) out.push(`CHECKS: no record ${esc(entry)}`)
+      const found = extra === undefined ? stored.find((one) => recordId(one.line) === id && one.record.story === story &&
+        one.record.kind === kind && String(one.record.exit) === exit) : undefined
+      if (found === undefined) out.push(`CHECKS: no record ${esc(entry)}`)
+      else if (full !== null && found.record.commit === full) notes.push(`check ${id} ran at the returned commit`)
+      else if (full !== null) { // with no commit of the story, COMMIT is already a mismatch
+        const at = String(found.record.commit).slice(0, 12)
+        if (system.git(['merge-base', '--is-ancestor', found.record.commit, full]).status !== 0) {
+          out.push(`CHECKS: ${id} ran at ${at}, not at COMMIT or an ancestor of it`)
+        } else notes.push(`check ${id} ran at the earlier commit ${at}`)
+      }
     }
   }
   return out
@@ -127,9 +139,10 @@ export function main(args, system = SYSTEM) {
     system.out(`${block.bare ? block.problems[0] : block.problems.map((p) => `${NAME}: ${p}`).join('\n')}\n`)
     return 1
   }
-  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base }, system)
+  const notes = []
+  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base }, system, notes)
   if (problems.length > 0) return system.out(`${problems.join('\n')}\n`), 1
-  system.out(`${NAME}: ok\n${block.keys.STATUS === 'done' && block.keys.CHECKS === 'none' ? `${NAME}: no checks recorded\n` : ''}`)
+  system.out(`${notes.map((n) => `${NAME}: ${n}\n`).join('')}${NAME}: ok\n${block.keys.STATUS === 'done' && block.keys.CHECKS === 'none' ? `${NAME}: no checks recorded\n` : ''}`)
   return 0
 }
 

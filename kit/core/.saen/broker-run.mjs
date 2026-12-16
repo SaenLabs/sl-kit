@@ -4,18 +4,15 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It was moved out of broker.mjs with no change of behaviour (broker.mjs was at its line cap). broker.mjs calls
 // run(asked, system, helpers) and passes the lease functions it owns (acquire, release, grantOf, limitsOf, folder, locked,
-// writeEntry, report, Refused, CAPS, BLIND), so none of them is imported from broker.mjs (only its
-// SYSTEM, to know its own spawn from a test's: a cycle, read only once a run starts). Importing this file runs nothing.
-// A `--record` run's output (1.9.0) goes to `<state folder>/check-records/logs/<time>-<random>.log` instead of the
+// writeEntry, report, Refused, CAPS, BLIND), so nothing is imported from broker.mjs. Importing this file runs nothing.
+// A `--record` run's output (1.9.0) goes to `<state folder>/check-records/logs/<repo>-<time>-<random>.log` instead of the
 // terminal, and test-summary.mjs's summary of it is printed; the record gets `log` and `summary`. The exit code, the
 // signals and the process group are the same. When no log can be made the output goes through as before.
-import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, unlinkSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { join } from 'node:path'
 import * as BUILDER from './broker-builder.mjs'
-import { SYSTEM as BROKER } from './broker.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
@@ -36,9 +33,6 @@ const signalCode = (name) => 128 + (osConstants.signals[name] ?? 0)
 export const command = (argv, cpus, env, system, started) => LOG.runCommand(argv, cpus, env, started, system)
 /** A --cpu or --mem maximum as asked: its maximum, else 4, or the minimum when more (R1). */
 const maxOf = (range) => range?.max ?? Math.max(range?.min ?? 1, DEFAULT_MAX)
-/** As broker.mjs's spawn (its own process group, M2), with the output on pipes. */
-const piped = (program, args, env) => spawn(program, args, { env, stdio: ['inherit', 'pipe', 'pipe'], shell: false, detached: true })
-
 /** `go` with the command's output in a log; then the summary, and `ended` with the log and the counts. */
 async function captured(asked, system, h) {
   let log
@@ -46,7 +40,7 @@ async function captured(asked, system, h) {
     const folder = join(openState(system).path, 'check-records', 'logs')
     const now = system.wall()
     attempt(() => pruneLogs(folder, { now, keep: RECORDS.logKeeper({ ...RECORDS.SYSTEM, ...system }) }))
-    log = openLog(folder, `${new Date(now).toISOString().replace(/[-:.]/g, '')}-${randomBytes(4).toString('hex')}`)
+    log = openLog(folder, `${RECORDS.logName({ ...RECORDS.SYSTEM, ...system })}${new Date(now).toISOString().replace(/[-:.]/g, '')}-${randomBytes(4).toString('hex')}`)
   } catch (error) {
     system.err(`${NAME}: no log for this run, its output goes through (${safeText(why(error))})\n`)
     return go(asked, system, h)
@@ -56,7 +50,7 @@ async function captured(asked, system, h) {
   const own = {
     ...system,
     spawn: (program, args, env) => {
-      child = (system.spawn === BROKER.spawn ? piped : system.spawn)(program, args, env)
+      child = system.spawn(program, args, env, ['inherit', 'pipe', 'pipe']) // the system's spawn takes the stdio
       closed = new Promise((done) => child.once('close', done))
       child.stdout?.on('data', keep)
       child.stderr?.on('data', keep)
@@ -75,7 +69,7 @@ async function captured(asked, system, h) {
       child.stderr?.destroy()
     }
   } finally {
-    attempt(() => log.close())
+    try { log.close() } catch (error) { broken ??= why(error) }
     if (!child?.stdout) attempt(() => unlinkSync(log.path)) // nothing ran, or no output came here to keep
   }
   if (!child?.stdout) {
@@ -86,6 +80,11 @@ async function captured(asked, system, h) {
   const summary = text === null ? null : summarize(text, log.path)
   if (broken !== null) system.err(`${NAME}: the log is not whole (${safeText(broken)})\n`)
   if (summary !== null) system.out(`${summary.lines.join('\n')}\n`)
+  // fail-before's probe says why in lines of its own: they are the kit's, not the test's output, and stay on stderr
+  if (asked.what === RECORDS.PROBED) for (const line of text?.split('\n') ?? []) {
+    if (line.startsWith('fail-before: probe: ')) system.err(`${safeText(line).slice(0, 500)}\n`)
+  }
+  if (code === 0 && summary?.counts?.fail > 0) system.out(`test-summary: the command exited 0, but the log counts ${summary.counts.fail} failed\n`)
   if (code !== 0) system.out(`test-summary: the command exited ${code}, so this run is not a pass\n`)
   if (facts !== null) system.ended({ ...facts, log: log.path, summary: summary?.counts ?? null })
   return code

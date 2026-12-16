@@ -132,6 +132,19 @@ describe('DW-4: an unknown format, or no count line', () => {
   })
 })
 
+describe('long lines and several runs in one log', () => {
+  it('cuts a line of megabytes before it is matched or printed', () => {
+    const s = m.summarize(`✖ ${'a '.repeat(2_000_000)}\n`)
+    expect(s.lines.join('\n').length).toBeLessThan(5000)
+  })
+  it('adds up the counts of each run, so an earlier failure is not lost', () => {
+    const one = (fail) => `TAP version 13\n# tests 2\n# pass ${2 - fail}\n# fail ${fail}\n`
+    expect(m.summarize(one(1) + one(0)).counts).toEqual({ pass: 3, fail: 1, skip: 0 })
+    const row = (text) => `      Tests  ${text} (2)\n`
+    expect(m.summarize(row('1 failed | 1 passed') + row('2 passed')).counts).toEqual({ pass: 3, fail: 1, skip: 0 })
+  })
+})
+
 describe('DW-5: summarize(text)', () => {
   it('returns { format, counts, failures, lines }', () => {
     const s = m.summarize(text('vitest.log'))
