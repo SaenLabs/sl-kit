@@ -55,7 +55,8 @@
 //   begin(asked, system)     the facts at the start: { record } (all but exit, signal, ranS, lease), or { why }
 //   finish(started, code, ended, system)  writes the record of a run that ended (ended: runCommand's { signal,
 //                            ranS, lease }); a record not written prints `broker: check record not written (<why>)`
-//   recorded(asked, system, run)  begin, run(system with `ended`), finish; returns run's exit code. Before anything
+//   recorded(asked, system, run)  begin, run(system with `ended`), finish, which prints `broker: record <recordId>`;
+//                            returns run's exit code. Before anything
 //                            runs it refuses (exit 1, no record, `broker: refused: <line>; finish it, then run
 //                            again`) a merge, rebase, am, cherry-pick or revert not finished, or a tree not clean
 //                            (work-state.mjs; for fail-before the one test file of the command may be untracked,
@@ -156,15 +157,18 @@ function isOptionalOk({ log, summary, result, exit, files }) {
 }
 /** The id of a stored record: the first 12 hex of the sha256 of its line (what `append` returns); a log is `<id>.log`. */
 export const recordId = (line) => sha256(line).slice(0, 12)
-/** For test-summary.mjs's pruneLogs: true for the log of a red record of an epic whose integration branch exists. */
+/** For test-summary.mjs's pruneLogs, by a log's name: false (remove) only for a log this repo's records name, unless
+ * a red record of an epic whose integration branch exists names it. The logs folder is shared by every repo. */
 export function logKeeper(system = SYSTEM) {
   const top = openRepo(system.cwd())
   const live = new Map()
   const branch = (epic) => live.get(epic) ?? (live.set(epic, top.ok && system.git(top.top,
     ['rev-parse', '--verify', '--quiet', `refs/heads/feature/epic-${epic}`]).status === 0), live.get(epic))
-  const red = chained(openState(system), storeName(system)).filter((one) => one.record.exit !== 0 && one.record.epic !== null)
-  const keep = new Set(red.filter((one) => branch(one.record.epic)).map((one) => recordId(one.line)))
-  return (id) => keep.has(id)
+  const logged = chained(openState(system), storeName(system)).map((one) => one.record).filter((one) => one.log)
+  const idOf = (record) => basename(record.log, '.log')
+  const keep = new Set(logged.filter((one) => one.exit !== 0 && one.epic !== null && branch(one.epic)).map(idOf))
+  const named = new Set(logged.map(idOf))
+  return (id) => !named.has(id) || keep.has(id)
 }
 /** True when `value` is a record of the shape at the top of this file, with exactly its keys. */
 export function isRecord(value) {
@@ -369,7 +373,8 @@ export function finish(started, code, ended, system = SYSTEM) {
     const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
     const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
     const ranS = Number.isFinite(ended.ranS) && ended.ranS >= 0 ? Math.round(ended.ranS) : 0
-    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease }, system)
+    const kept = ended.log === undefined ? {} : { log: ended.log, summary: ended.summary ?? null }
+    return append({ ...started.record, clean, exit: isCount(code) ? code : 1, signal, ranS, lease, ...kept }, system)
   } catch (error) {
     return fail(why(error))
   }
@@ -405,6 +410,7 @@ export async function recorded(asked, given, run) {
   const verdict = ended === null ? null : checked // a command that did not run: no record, no skip line
   if (verdict?.state === 'refused' && code === 0) code = 1
   const record = finish(started, code, ended, system)
+  if (record !== null) system.err(`broker: record ${record.slice(0, 12)}\n`) // recordId of the stored line
   const facts = { of: asked.record, record, commit: started.record?.commit }
   for (const line of verdict === null ? [] : closeSkips(verdict, facts, system)) system.err(`${line}\n`)
   return code

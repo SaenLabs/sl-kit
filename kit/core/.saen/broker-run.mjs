@@ -4,19 +4,29 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It was moved out of broker.mjs with no change of behaviour (broker.mjs was at its line cap). broker.mjs calls
 // run(asked, system, helpers) and passes the lease functions it owns (acquire, release, grantOf, limitsOf, folder, locked,
-// writeEntry, report, Refused, CAPS, BLIND), so this file imports nothing from broker.mjs. Importing this file runs nothing.
-import { existsSync } from 'node:fs'
+// writeEntry, report, Refused, CAPS, BLIND), so none of them is imported from broker.mjs (only its
+// SYSTEM, to know its own spawn from a test's: a cycle, read only once a run starts). Importing this file runs nothing.
+// A `--record` run's output (1.9.0) goes to `<state folder>/check-records/logs/<time>-<random>.log` instead of the
+// terminal, and test-summary.mjs's summary of it is printed; the record gets `log` and `summary`. The exit code, the
+// signals and the process group are the same. When no log can be made the output goes through as before.
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, unlinkSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { join } from 'node:path'
 import * as BUILDER from './broker-builder.mjs'
+import { SYSTEM as BROKER } from './broker.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
-import { safeText } from './run-ledger.mjs'
+import * as RECORDS from './check-records.mjs'
+import { openState, safeText } from './run-ledger.mjs'
+import { openLog, pruneLogs, readLog, summarize } from './test-summary.mjs'
 
 const NAME = 'broker'
 const DEFAULT_MAX = 4 // CPUs and GB
+const DRAIN_MS = 2000 // for output still coming once the command has ended: a process it left behind may hold the pipe
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
@@ -26,7 +36,64 @@ const signalCode = (name) => 128 + (osConstants.signals[name] ?? 0)
 export const command = (argv, cpus, env, system, started) => LOG.runCommand(argv, cpus, env, started, system)
 /** A --cpu or --mem maximum as asked: its maximum, else 4, or the minimum when more (R1). */
 const maxOf = (range) => range?.max ?? Math.max(range?.min ?? 1, DEFAULT_MAX)
-export async function run(asked, system, h) {
+/** As broker.mjs's spawn (its own process group, M2), with the output on pipes. */
+const piped = (program, args, env) => spawn(program, args, { env, stdio: ['inherit', 'pipe', 'pipe'], shell: false, detached: true })
+
+/** `go` with the command's output in a log; then the summary, and `ended` with the log and the counts. */
+async function captured(asked, system, h) {
+  let log
+  try {
+    const folder = join(openState(system).path, 'check-records', 'logs')
+    const now = system.wall()
+    attempt(() => pruneLogs(folder, { now, keep: RECORDS.logKeeper({ ...RECORDS.SYSTEM, ...system }) }))
+    log = openLog(folder, `${new Date(now).toISOString().replace(/[-:.]/g, '')}-${randomBytes(4).toString('hex')}`)
+  } catch (error) {
+    system.err(`${NAME}: no log for this run, its output goes through (${safeText(why(error))})\n`)
+    return go(asked, system, h)
+  }
+  let [child, closed, facts, broken] = [null, null, null, null]
+  const keep = (chunk) => { try { log.write(chunk) } catch (error) { broken ??= why(error) } }
+  const own = {
+    ...system,
+    spawn: (program, args, env) => {
+      child = (system.spawn === BROKER.spawn ? piped : system.spawn)(program, args, env)
+      closed = new Promise((done) => child.once('close', done))
+      child.stdout?.on('data', keep)
+      child.stderr?.on('data', keep)
+      return child
+    },
+    ...(system.ended ? { ended: (more) => (facts = more) } : {}),
+  }
+  let code
+  try {
+    code = await go(asked, own, h)
+    if (child !== null) {
+      let timer
+      await Promise.race([closed, new Promise((done) => (timer = setTimeout(done, DRAIN_MS)))])
+      clearTimeout(timer)
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }
+  } finally {
+    attempt(() => log.close())
+    if (!child?.stdout) attempt(() => unlinkSync(log.path)) // nothing ran, or no output came here to keep
+  }
+  if (!child?.stdout) {
+    if (facts !== null) system.ended(facts)
+    return code
+  }
+  const text = readLog(log.path)
+  const summary = text === null ? null : summarize(text, log.path)
+  if (broken !== null) system.err(`${NAME}: the log is not whole (${safeText(broken)})\n`)
+  if (summary !== null) system.out(`${summary.lines.join('\n')}\n`)
+  if (code !== 0) system.out(`test-summary: the command exited ${code}, so this run is not a pass\n`)
+  if (facts !== null) system.ended({ ...facts, log: log.path, summary: summary?.counts ?? null })
+  return code
+}
+
+export const run = (asked, system, h) => (asked.record ? captured(asked, system, h) : go(asked, system, h))
+
+async function go(asked, system, h) {
   const { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND } = h
   const env = system.env()
   if (env.SAEN_BROKER === 'off') {

@@ -1,13 +1,13 @@
 /**
  * process-kit-check-records-summary.test.mjs — story 112.17: the record kinds and optional keys of check-records.mjs
- * (DW-7, DW-14), and the log code of test-summary.mjs (DW-8). DW-6 (the `--record` capture in broker-run.mjs) is
- * added with task T6. KIT_CHECK_RECORDS_SCRIPT and KIT_TEST_SUMMARY_SCRIPT name other copies of the scripts (to show
- * these tests failing on the base).
+ * (DW-7, DW-14), the log code of test-summary.mjs (DW-8) and the `--record` capture in broker-run.mjs (DW-6, each
+ * case a real broker.mjs run). KIT_CHECK_RECORDS_SCRIPT and KIT_TEST_SUMMARY_SCRIPT name other copies of the scripts,
+ * KIT_BROKER_SCRIPT another broker.mjs (to show these tests failing on the base).
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url'
 const REPO = join(__dirname, '..', '..')
 const RECORDS = process.env.KIT_CHECK_RECORDS_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'check-records.mjs')
 const SUMMARY = process.env.KIT_TEST_SUMMARY_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'test-summary.mjs')
+const BROKER = process.env.KIT_BROKER_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'broker.mjs')
 const REPO_ID = 'fixture-0123456789ab'
 const sha = (text) => createHash('sha256').update(text).digest('hex')
 
@@ -137,11 +138,15 @@ describe('DW-8: log files: mode, size, keeping', () => {
     const ids = {}
     for (const [key, more] of Object.entries({
       redLive: { exit: 1 }, redGone: { exit: 1, epic: '13-gone' }, green: { exit: 0 },
-    })) ids[key] = r.append(recordId0(more), system).slice(0, 12)
+    })) {
+      ids[key] = `20261210T030000000Z-${key}`
+      r.append(recordId0({ ...more, log: join(state, 'check-records', 'logs', `${ids[key]}.log`), summary: null }), system)
+    }
     const keep = r.logKeeper(system)
     expect(keep(ids.redLive)).toBe(true)
     expect(keep(ids.redGone)).toBe(false)
     expect(keep(ids.green)).toBe(false)
+    expect(keep('a-log-of-another-repo')).toBe(true)
   })
 })
 
@@ -149,3 +154,81 @@ let seq = 0
 function recordId0(more) {
   return recordOf({ time: new Date(Date.parse('2026-12-10T03:00:00.000Z') + (++seq) * 1000).toISOString(), ...more })
 }
+
+describe('DW-6: broker.mjs run --record keeps the output in a log and prints its summary', () => {
+  const env = { PATH: process.env.PATH ?? '', TMPDIR: tmpdir(), LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  /** A committed repo holding `script` as run.mjs, and a state folder; run(args) is one real broker.mjs run. */
+  function lab(script) {
+    const [dir, state] = [temp(), temp()]
+    const git = (...a) => spawnSync('git', ['-c', 'user.name=k', '-c', 'user.email=k@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, env, encoding: 'utf8' })
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'run.mjs'), script)
+    mkdirSync(join(dir, '.saen'))
+    writeFileSync(join(dir, '.saen', 'process.json'), '{}\n')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'one')
+    const run = (args, more = {}) => spawnSync(process.execPath, [BROKER, 'run', ...args, '--', 'node', 'run.mjs'],
+      { cwd: dir, env: { ...env, HOME: temp(), SAEN_STATE_DIR: state, SAEN_BROKER: 'off', ...more }, encoding: 'utf8', timeout: 30_000 })
+    const folder = join(state, 'check-records')
+    const records = () => readdirSync(folder).filter((n) => n.endsWith('.jsonl'))
+      .flatMap((n) => readFileSync(join(folder, n), 'utf8').trim().split('\n'))
+    return { state, folder, run, records }
+  }
+  const RECORD = ['--record', 'own-tests', '--story', '12.1']
+  const TAP = "console.log('TAP version 13\\nok 1 - fine\\n# tests 1\\n# pass 1\\n# fail 0\\n# skipped 0')\n" +
+    "console.error('a line on stderr')\n"
+
+  it('prints the summary in place of the output; the record holds the log, the counts and the exit code', () => {
+    const l = lab(TAP)
+    const done = l.run(RECORD)
+    expect(done.status).toBe(0)
+    expect(done.stdout).toBe('test-summary: tap: 1 passed, 0 failed, 0 skipped\n')
+    expect(done.stderr).not.toContain('a line on stderr')
+    const [line] = l.records()
+    const record = JSON.parse(line)
+    expect(record.log).toMatch(/check-records\/logs\/\d{8}T\d{9}Z-[0-9a-f]{8}\.log$/)
+    expect(record.summary).toEqual({ pass: 1, fail: 0, skip: 0 })
+    expect(record.exit).toBe(0)
+    expect(statSync(record.log).mode & 0o777).toBe(0o600)
+    const logged = readFileSync(record.log, 'utf8')
+    expect(logged).toContain('# pass 1')
+    expect(logged).toContain('a line on stderr')
+    expect(done.stderr).toContain(`broker: record ${sha(line).slice(0, 12)}\n`)
+  })
+
+  it('a summary that reads 0 failed beside a non-zero exit prints both, and the record keeps the exit code', () => {
+    const l = lab(`${TAP}process.exitCode = 3\n`)
+    const done = l.run(RECORD)
+    expect(done.status).toBe(3)
+    expect(done.stdout).toContain('0 failed')
+    expect(done.stdout).toContain('test-summary: the command exited 3, so this run is not a pass')
+    expect(JSON.parse(l.records()[0]).exit).toBe(3)
+  })
+
+  it('under a lease the command still runs, is captured and keeps its code', () => {
+    const l = lab(`${TAP}process.exitCode = 2\n`)
+    const done = l.run([...RECORD, '--cpu', '1', '--mem', '1G'], { SAEN_BROKER: '' })
+    expect(done.status, done.stderr).toBe(2)
+    expect(done.stdout).toContain('1 passed')
+    expect(readFileSync(JSON.parse(l.records()[0]).log, 'utf8')).toContain('# pass 1')
+  })
+
+  it('a process left holding the pipe does not hold the run', () => {
+    const l = lab("import { spawn } from 'node:child_process'\n" +
+      "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'inherit', detached: true }).unref()\n")
+    const from = Date.now()
+    expect(l.run(RECORD).status).toBe(0)
+    expect(Date.now() - from).toBeLessThan(15_000)
+  })
+
+  it('two runs make two logs; a run with no --record prints the output itself and makes none', () => {
+    const l = lab(TAP)
+    l.run(RECORD)
+    l.run(RECORD)
+    expect(readdirSync(join(l.folder, 'logs'))).toHaveLength(2)
+    const plain = l.run([])
+    expect(plain.stdout).toContain('# pass 1')
+    expect(plain.stderr).toContain('a line on stderr')
+    expect(readdirSync(join(l.folder, 'logs'))).toHaveLength(2)
+  })
+})

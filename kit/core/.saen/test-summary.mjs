@@ -20,11 +20,12 @@
 //   summarize(text, logPath)  -> { format, counts: { pass, fail, skip } | null, failures: [{ file, line, name }],
 //                             lines }   format: 'node-test', 'tap', 'vitest', 'playwright' or null; lines: at most 40
 //   MAX_LINES                 40
+//   openLog(folder, id)       -> { path, write(chunk), close() }: writeLog's file, filled as a run goes
 //   writeLog(folder, id, text) -> the path of `<folder>/<id>.log`, mode 0600 (the folder 0700, an existing log is never
 //                             overwritten), the text cut at 64 MiB with a line saying so; throws when it cannot write
 //   pruneLogs(folder, { now, keep }) -> the ids removed: a log is removed when it is over 7 days old and keep(id) is
-//                             false (check-records.mjs logKeeper: the log of a red record of an epic whose integration
-//                             branch still exists is kept); a link or another kind of entry is never touched
+//                             false (check-records.mjs logKeeper: kept are the logs no record of this repo names, and those
+//                             of red records of an epic whose integration branch still exists); a link or another kind of entry is never touched
 // ANSI colours are removed; control and direction characters in a name are shown as \u{...} escapes.
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync,
   writeSync } from 'node:fs'
@@ -205,21 +206,42 @@ export function readLog(path) {
 
 const LOG_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const KEEP_MS = 7 * 24 * 3600 * 1000
-/** Writes a run's full log to `<folder>/<id>.log`, 0600, at most 64 MiB. See the top of this file. */
-export function writeLog(folder, id, text) {
+/** Starts a run's log, `<folder>/<id>.log`: a new 0600 file in this user's own 0700 folder. write(chunk) adds up to
+ * 64 MiB in all, then one line saying it was cut; close() ends it. Throws when it cannot be made. */
+export function openLog(folder, id) {
   if (!LOG_ID.test(id)) throw new Error('the log name is not safe')
   mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const bytes = Buffer.from(String(text))
-  const cut = bytes.length > MAX_READ
-  const body = cut ? Buffer.concat([bytes.subarray(0, MAX_READ), Buffer.from(`\n${NAME}: log cut at 64 MiB\n`)]) : bytes
+  const stat = lstatSync(folder)
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) {
+    throw new Error('the log folder is not this user\'s own (mode 0700)')
+  }
   const path = join(folder, `${id}.log`)
   const fd = openSync(path, 'wx', 0o600)
-  try {
-    writeSync(fd, body)
-  } finally {
-    closeSync(fd)
+  let [size, cut] = [0, false]
+  return {
+    path,
+    write(chunk) {
+      const bytes = Buffer.from(chunk)
+      const part = bytes.subarray(0, Math.max(0, MAX_READ - size))
+      if (part.length > 0) writeSync(fd, part)
+      size += part.length
+      if (part.length < bytes.length && !cut) {
+        cut = true
+        writeSync(fd, `\n${NAME}: log cut at 64 MiB\n`)
+      }
+    },
+    close: () => closeSync(fd),
   }
-  return path
+}
+/** Writes a run's whole log at once: openLog, write, close; the path. */
+export function writeLog(folder, id, text) {
+  const log = openLog(folder, id)
+  try {
+    log.write(String(text))
+  } finally {
+    log.close()
+  }
+  return log.path
 }
 /** Removes the logs of green or old records: see the top of this file. */
 export function pruneLogs(folder, { now, keep = () => false }) {
