@@ -19,6 +19,10 @@ const record = (key, words) => `- **${key}**: 2026-12-08, the owner: "${words}"`
 const readme = (words) => ['# Epic', '', '## Approvals', '', record('Plan approved', words), '- **UI approved**: not needed: no screens', record('Ready to implement', words), ''].join('\n')
 const COPY = '.saen/session-guard.mjs' // a root copy the sync writes
 const SOURCE = `kit/guard/${COPY}`
+const SKILL = '.claude/skills/sl-next/SKILL.md'
+const AGENT = '.claude/agents/sl-builder.md'
+const OWN_AGENT = '.claude/agents/own.md' // the repo's own: no lock lists it
+const SETTINGS = '.claude/settings.json'
 
 function g(cwd, ...args) {
   const date = '2026-12-05T12:00:00Z'
@@ -53,7 +57,7 @@ function call(top, act, command = 'saenlabs-kit sync --kit kit') {
       input: JSON.stringify({ hook_event_name: name, tool_name: 'Bash', tool_input: { command }, cwd: top, tool_use_id: id, transcript_path: LOG }),
       encoding: 'utf8',
     })
-  const paths = [LOCK, COPY, 'docs/WORKFLOW.md', '.saen/process.json']
+  const paths = [LOCK, COPY, 'docs/WORKFLOW.md', '.saen/process.json', SKILL, AGENT, OWN_AGENT, SETTINGS]
   expect(watch('PreToolUse').status).toBe(0)
   const before = bytesOf(top, paths)
   act()
@@ -88,7 +92,10 @@ function inTree(key, test) {
 beforeAll(() => {
   HOME = scratch('lock-sync-home-')
   STATE = scratch('lock-sync-state-')
-  MAIN = makeRepo(['core', 'guard'], (c) => (c.approvals = { since: '2026-12-01' }))
+  MAIN = makeRepo(['core', 'guard', 'skills'], (c) => {
+    c.approvals = { since: '2026-12-01' }
+    c.judgeFiles = ['.claude/agents/**']
+  })
   cpSync(KIT, join(MAIN, 'kit'), { recursive: true })
   const synced = sync(MAIN, [], join(MAIN, 'kit'))
   if (synced.code !== 0) throw new Error(synced.text)
@@ -179,6 +186,29 @@ describe('the kit lock in an approved epic (112.29)', () => {
       refused(call(top, () => realSync(top, outside)))
     })
   }, 120_000)
+
+  it('R105: a sync of a kit skill and a kit agent stands', () => {
+    inTree('int', (top) => {
+      for (const path of [SKILL, AGENT]) appendFileSync(join(top, 'kit/skills', path), '\nchange\n')
+      g(top, 'commit', '-q', '-am', 'kit skill and agent')
+      const r = call(top, () => realSync(top))
+      expect([r.status, r.stderr, r.kept]).toEqual([0, '', [LOCK, SKILL, AGENT]])
+    })
+  }, 60_000)
+
+  it("R105: the repo's own agent file and settings.json written in the same call are put back", () => {
+    for (const [path, text] of [[OWN_AGENT, 'own\n'], [SETTINGS, '{ "hooks": {} , "env": { "A": "1" } }\n']]) {
+      inTree('int', (top) => {
+        appendFileSync(join(top, 'kit/skills', SKILL), '\nchange\n')
+        g(top, 'commit', '-q', '-am', 'kit skill')
+        const act = () => {
+          realSync(top)
+          put(top, path, text)
+        }
+        refused(call(top, act))
+      })
+    }
+  }, 60_000)
 
   it('DW-3: in a story worktree the sync is put back with the line, though the story lists the lock', () => {
     inTree('story', (top) => {

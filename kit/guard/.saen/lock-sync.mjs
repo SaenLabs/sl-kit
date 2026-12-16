@@ -17,7 +17,8 @@
  * THE RESULT is judged, never the command. The kit source is the one folder of `kit/` and `process-kit/` whose
  * kit.json HEAD holds (none, or both: nothing stands). Then all of these hold:
  *   - every changed path but the lock is listed in the new lock, is a file whose SHA-256 is the lock's, and is not
- *     .saen/process.json or under .claude/;
+ *     .saen/process.json; under .claude/ only the kit's own skills and agents (.claude/skills/sl-*,
+ *     .claude/agents/sl-*) may change (ruling R105);
  *   - every lock entry that is new or differs, and every changed path, has the hash of that path's file in the
  *     source as committed at HEAD, in a layer .saen/process.json at HEAD takes and does not exclude;
  *   - an entry gone from the lock is of a path that source no longer syncs;
@@ -32,6 +33,7 @@ import { gate, readSettings } from './approvals.mjs'
 
 const LOCK = '.saen/process-kit.lock.json'
 const SOURCES = ['kit', 'process-kit']
+const KIT_CLAUDE = /^\.claude\/(skills|agents)\/sl-/
 
 function git(top, args, encoding = 'utf8') {
   const r = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], { cwd: top, env: gitEnv({ LC_ALL: 'C' }), encoding, timeout: 2000, maxBuffer: 16 * 1024 * 1024 })
@@ -59,7 +61,7 @@ function matchesSource(top, oldLock, lock, changed) {
   for (const { path, sha } of changed) {
     if (path === LOCK) continue
     const folded = path.toLowerCase()
-    if (folded === '.saen/process.json' || folded.startsWith('.claude/')) return false
+    if (folded === '.saen/process.json' || (folded.startsWith('.claude/') && !KIT_CLAUDE.test(path))) return false
     if (sha === null || listed(path) !== `sha256-${sha}` || listed(path) !== sourceHash(path)) return false
   }
   for (const [path, hash] of Object.entries(now.files)) if (was.files[path] !== hash && sourceHash(path) !== hash) return false
