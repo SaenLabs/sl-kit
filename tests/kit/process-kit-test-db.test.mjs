@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { keyOf, main } from '../../kit/core/.saen/test-db.mjs'
 import { settingsAdvice } from '../../kit/core/.saen/settings-advice.mjs'
@@ -9,11 +10,11 @@ afterEach(cleanup)
 
 const LEDGER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 
-function rig({ hook = 'make-db {story}', branch = 'story/112.28-test-db', env = {}, dbStatus = 0, cmdStatus = 0 } = {}) {
+function rig({ hook = 'make-db {story}', branch = 'story/112.28-test-db', env = {}, dbStatus = 0, cmdStatus = 0, ledger = true } = {}) {
   const top = scratch('testdb-')
   mkdirSync(join(top, '.saen'), { recursive: true })
   const commands = hook === null ? {} : { storyDbUp: hook }
-  writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ commands }))
+  writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ commands, optIn: { runLedger: ledger } }))
   const calls = []
   const lines = []
   const errs = []
@@ -68,6 +69,23 @@ describe('test-db wrapper', () => {
     expect(r.calls).toHaveLength(1)
     expect(r.calls[0].file).toBe('npm')
     expect(r.calls[0].options.env.SAEN_TEST_DB).toBeUndefined()
+  })
+
+  it('F1: storyDbUp set and optIn.runLedger off: one line, the command runs on the shared database, no db-up', () => {
+    const r = rig({ ledger: false, cmdStatus: 4 })
+    expect(main(['run', '--', 'npm', 'test'], r.system)).toBe(4)
+    expect(r.lines).toEqual(["test-db: optIn.runLedger is off (db-up needs the run ledger), so this runs on the repo's shared test database"])
+    expect(r.calls).toHaveLength(1)
+    expect(r.calls[0].file).toBe('npm')
+    expect(r.calls[0].options.env.SAEN_TEST_DB).toBeUndefined()
+  })
+
+  it('H4: started through a linked folder it runs the command and keeps its exit code', () => {
+    const top = scratch('testdb-link-')
+    const link = join(scratch('link-'), 'kit')
+    symlinkSync(join(import.meta.dirname, '../../kit/core/.saen'), link)
+    const r = spawnSync(process.execPath, [join(link, 'test-db.mjs'), 'run', '--', 'sh', '-c', 'exit 7'], { cwd: top, encoding: 'utf8' })
+    expect(r.status).toBe(7)
   })
 
   it('DW-4: {port} comes from SAEN_PORT, else exit 2 naming --ports 1', () => {

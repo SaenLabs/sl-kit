@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { writeFileSync } from 'node:fs'
+import { symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { ADVICE, main, settingsAdvice } from '../../kit/core/.saen/settings-advice.mjs'
 import { processCommand } from '../../src/commands/process.mjs'
@@ -9,7 +10,8 @@ afterEach(cleanup)
 
 const KEYS = ADVICE.map(([k]) => k)
 const ALL_SET = () => ({
-  commands: { unitAll: 'a', unitShared: 'b', checksForChange: 'c', runChecks: 'd', failureList: 'e', keyChecks: 'f', skipList: 'g', storyDbUp: 'i' },
+  commands: { unitAll: 'a', unitShared: 'b', checksForChange: 'c', runChecks: 'd', failureList: 'e', keyChecks: 'f', skipList: 'g', storyDbUp: 'i', ruleUnits: 'j' },
+  optIn: { runLedger: true }, // the storyDbUp row needs the run ledger on
   fullCheck: { only: 'h' },
   watchman: { enabled: true }, // 112.6: the advice also names a watchman that is off
 })
@@ -71,5 +73,30 @@ describe('settings advice', () => {
     writeFileSync(join(repo, '.saen/process.json'), '{ not json')
     expect(settingsAdvice(repo)).toEqual([])
     expect(settingsAdvice(scratch())).toEqual([])
+  })
+
+  it('F3: commands.ruleUnits not set is named by the sync advice, and can be silenced', () => {
+    const repo = repoWith((c) => Object.assign(c, ALL_SET()) && delete c.commands.ruleUnits)
+    const lines = settingsAdvice(repo)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^commands\.ruleUnits is not set, so /)
+    const quiet = repoWith((c) => Object.assign(c, ALL_SET(), { settingsSilenced: { 'commands.ruleUnits': REASON } }) && delete c.commands.ruleUnits)
+    expect(settingsAdvice(quiet)).toEqual(['settings silenced: commands.ruleUnits'])
+  })
+
+  it('F1: commands.storyDbUp set with optIn.runLedger off says the database is the shared one', () => {
+    const repo = repoWith((c) => Object.assign(c, ALL_SET(), { optIn: { ...c.optIn, runLedger: false } }))
+    const lines = settingsAdvice(repo)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^optIn\.runLedger is off, so commands\.storyDbUp makes no database/)
+  })
+
+  it('H4: started through a linked folder it still runs and prints the advice', () => {
+    const repo = repoWith(() => {})
+    const link = join(scratch('link-'), 'kit')
+    symlinkSync(join(import.meta.dirname, '../../kit/core/.saen'), link)
+    const r = spawnSync(process.execPath, [join(link, 'settings-advice.mjs')], { cwd: repo, encoding: 'utf8' })
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('commands.failureList is not set')
   })
 })
