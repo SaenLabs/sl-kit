@@ -248,7 +248,8 @@ function refusalOf(ctx, s, target, prefix, override, point) {
   const result = ctx.A.gate({ repo: s.top, story: target.story, epic: target.story ? undefined : target.epic, transcriptPath: ctx.transcript })
   if (result.allowed && point) records?.keepVerdict({ s, target, point, transcript: ctx.transcript, why: result.why }) // 1.8.8
   if (result.allowed) return null
-  return { lines: ctx.A.refusalLines(result, prefix), pattern: `approvals ${result.epic ?? `epic ${target.epic ?? '?'}`}`, override }
+  const n = target.epic ?? '?', lines = ctx.A.refusalLines(result, prefix) // M1: with no folder the line names `epic <n> ` for the owner's quote
+  return { lines: result.epic ? lines : lines.map((l) => l.replace('the approvals cannot', `the approvals of epic ${n} cannot`)), pattern: `approvals ${result.epic ?? `epic ${n}`}`, override }
 }
 
 /** L3: true when the gate is on where the hook runs, in the repo whose kit runs this guard, or in a repo a git command

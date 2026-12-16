@@ -271,8 +271,9 @@ export async function drift(ctx, known) {
     if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
     const missing = await missingHooks(top, inPair(system, top), system, read)
     if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
-    const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
-    if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)
+    const day = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS)
+    const owner = [...new Set(day.filter((one) => one.ownerOnly === true).map((one) => String(one.pattern).slice(0, 80)))] // R111: named apart
+    if (day.length > 0) lead('guard-overrides', 'guard overrides', `${day.length} in 24 h${owner.length > 0 ? `; owner-only: ${owner.join(', ')}` : ''}`)
     days[repo] = today
   }
   ctx.find(repos.length > 0 ? rules : [], found)
