@@ -1595,7 +1595,7 @@ async function checkApprovals(command, input) {
 const STARTED = Date.now()
 const notes = [] // lines printed when the call passes
 let guardName = 'command-guard' // the guard a refusal is recorded for (the pair rules: pair-guard)
-const recordsHelper = () => import(new URL('guard-records.mjs', import.meta.url).href).catch(() => null)
+const recordsHelper = () => approvalsHelper().then((A) => A?.kitModule('./guard-records.mjs')).catch(() => null) // no own import
 /** Only a hook call that names its session is recorded (a hand-run or test payload is not). */
 const recorded = (input) => typeof input?.session_id === 'string' && input.session_id !== ''
 /** One timing line of a check, and its line when it passed after half its limit. */
