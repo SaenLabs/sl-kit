@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
 import { main as hooksMain, SYSTEM as HOOKS_SYSTEM } from '../../kit/core/.saen/hooks.mjs'
-import { decide, epicFolder, focus, isCheckpoint, main, tokensOf, words } from '../../kit/checkpoint/.saen/context-watch.mjs'
+import { decide, epicFolder, focus, isCheckpoint, main, remindAtOf, tokensOf, words } from '../../kit/checkpoint/.saen/context-watch.mjs'
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0)
 let dirs = []
@@ -29,7 +29,9 @@ const bash = (command, response, over = {}) => ({
   tool_input: { command }, tool_response: response, ...over,
 })
 const onIntegration = () => 'feature/epic-112-kit'
-const run = (payload, branch = onIntegration) => decide(payload, { SAEN_STATE_DIR: base }, NOW, branch)
+const run = (payload, branch = onIntegration, remindAt) => decide(payload, { SAEN_STATE_DIR: base }, NOW, branch, remindAt)
+const ask = (question, over = {}) => ({ hook_event_name: 'PostToolUse', session_id: 's1', tool_use_id: 'q', tool_name: 'AskUserQuestion',
+  tool_input: { questions: [{ question, header: 'Plan', options: [{ label: 'Yes' }, { label: 'No' }] }] }, tool_response: { answers: { q: 'Yes' } }, ...over })
 
 describe('the reminder (DW-2)', () => {
   it('says the words after a successful merge into the integration branch, past 500k, with a fresh file', () => {
@@ -43,7 +45,62 @@ describe('the reminder (DW-2)', () => {
     c4('s1', fresh())
     expect(run(bash('git merge story/a', { stdout: 'Updating 1a2b3c4..5d6e7f8\nFast-forward\n' }, { tool_use_id: 'a' }))).not.toBeNull()
     expect(run(bash('gh pr create --title x', { stdout: 'https://github.com/o/r/pull/12\n' }, { tool_use_id: 'b' }))).not.toBeNull()
-    expect(run({ hook_event_name: 'PostToolUse', session_id: 's1', tool_use_id: 'c', tool_name: 'AskUserQuestion', tool_input: {}, tool_response: { answers: { q: 'Yes' } } })).not.toBeNull()
+    expect(run(ask('Ready to implement?', { tool_use_id: 'c' }))).not.toBeNull()
+  })
+
+  it('an answered question that is no approval question is not a checkpoint', () => {
+    c4('s1', fresh())
+    expect(run(ask('Which colour should the button be?', { tool_use_id: 'd' }))).toBeNull()
+    expect(run({ ...ask('x', { tool_use_id: 'e' }), tool_input: {} })).toBeNull()
+    expect(run(ask('Do you approve the epic plan?', { tool_use_id: 'f' }))).not.toBeNull()
+  })
+
+  it('reads context.remindAt: reminded at 150k with remindAt 150000, silent at 600k with remindAt 700000', () => {
+    c4('s1', fresh(150000))
+    expect(run(bash('git merge x', merged, { tool_use_id: 'r1' }), onIntegration, () => 150000)).toBe(words(150000))
+    c4('s1', fresh(600000))
+    expect(run(bash('git merge x', merged, { tool_use_id: 'r2' }), onIntegration, () => 700000)).toBeNull()
+  })
+
+  it('remindAtOf reads .saen/process.json at HEAD of the repo; 500000 when unset or out of range', () => {
+    const top = temp()
+    const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: top })
+    git('init', '-q')
+    mkdirSync(join(top, '.saen'))
+    expect(remindAtOf(top)).toBe(500000)
+    writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ context: { remindAt: 150000 } }))
+    git('add', '.'), git('commit', '-qm', 'a')
+    expect(remindAtOf(top)).toBe(150000)
+    writeFileSync(join(top, '.saen', 'process.json'), JSON.stringify({ context: { remindAt: 5 } }))
+    expect(remindAtOf(top)).toBe(150000) // the working copy is not read
+    git('commit', '-qam', 'b')
+    expect(remindAtOf(top)).toBe(500000)
+    expect(remindAtOf('relative')).toBe(500000)
+  })
+
+  it('the merge of a subagent is kept for the lead: the subagent is silent, the lead is reminded at its next call, once', () => {
+    c4('s1', fresh())
+    expect(run(bash('git merge story/a', merged, { tool_use_id: 'sub1', agent_id: 'a1', agent_type: 'merger' }))).toBeNull()
+    expect(run(bash('ls', { stdout: '' }, { tool_use_id: 'sub2', agent_id: 'a1' }))).toBeNull()
+    expect(run(bash('git status', { stdout: '' }, { tool_use_id: 'lead1' }))).toBe(words(612000))
+    expect(run(bash('git status', { stdout: '' }, { tool_use_id: 'lead2' }))).toBeNull()
+    expect(run(bash('git status', { stdout: '' }, { tool_use_id: 'lead3' }))).toBeNull()
+  })
+
+  it('a pending mark over 2 hours old is dropped', () => {
+    c4('s1', fresh())
+    decide(bash('git merge story/a', merged, { tool_use_id: 'old', agent_id: 'a1' }), { SAEN_STATE_DIR: base }, NOW - 3 * 3_600_000, onIntegration)
+    expect(run(bash('git status', { stdout: '' }, { tool_use_id: 'lead1' }))).toBeNull()
+  })
+
+  it('git -C <folder> merge reads the branch of that folder, from the cwd; a quoted -C path is not followed', () => {
+    c4('s1', fresh())
+    const seen = []
+    const branch = (folder) => (seen.push(folder), folder === '/int/wt' ? 'feature/epic-12-x' : 'main')
+    expect(run(bash('git -C /int/wt merge story/a', merged, { tool_use_id: 'c1', cwd: '/srv/me' }), branch)).not.toBeNull()
+    expect(run(bash('git -C ../int -C wt merge story/a', merged, { tool_use_id: 'c2', cwd: '/x/y' }), branch)).toBeNull()
+    expect(run(bash('git -C "/int/wt" merge story/a', merged, { tool_use_id: 'c3', cwd: '/int/wt' }), branch)).toBeNull()
+    expect(seen).toEqual(['/int/wt', '/x/int/wt'])
   })
 
   it('a merge after a cd and with git options still counts; a merge off the integration branch does not', () => {
@@ -70,7 +127,7 @@ describe('when it stays silent (DW-3)', () => {
     expect(run(bash('git merge story/a', { stdout: 'Already up to date.\n' }))).toBeNull()
     expect(run(bash('gh pr create', { stdout: 'error: no commits' }))).toBeNull()
     expect(run({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Edit', tool_input: {}, tool_response: {} })).toBeNull()
-    expect(run({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'AskUserQuestion', tool_input: {}, tool_response: '' })).toBeNull()
+    expect(run(ask('Ready to implement?', { tool_use_id: undefined, tool_response: '' }))).toBeNull()
   })
 
   it('no reminder below 500k, or with the file missing, old, from another session or broken', () => {
