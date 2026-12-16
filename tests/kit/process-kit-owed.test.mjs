@@ -109,7 +109,7 @@ describe('DW-3, DW-4: shards and the plan line', () => {
   it('6 shards when the share holds them, fewer with a line when it does not', () => {
     expect(shardsOf(settings(), 15)).toEqual({ shards: 6, fewer: null })
     expect(shardsOf(settings(), 12)).toEqual({ shards: 6, fewer: null })
-    expect(shardsOf(settings(), 7)).toEqual({ shards: 3, fewer: 'fewer than checks.batchWorkers 6: 7 CPUs at 2 a shard' })
+    expect(shardsOf(settings(), 7)).toEqual({ shards: 3, fewer: 'fewer than batchWorkers 6: 7 CPUs at 2 a shard' })
     expect(shardsOf(settings(), 1).shards).toBe(1)
     expect(shardsOf(settings(4), 32)).toEqual({ shards: 4, fewer: null })
   })
@@ -122,7 +122,7 @@ describe('DW-3, DW-4: shards and the plan line', () => {
       line('screens', 999, 'SIGINT')]
     expect(batchPlan({ parts: ['units', 'screens'], share: 7, shards: shardsOf(settings(), 7), lines }))
       .toBe('plan: about 5.0 min (the mean of the last run); units 7 CPUs; screens 7 CPUs and 3 shards ' +
-        '(fewer than checks.batchWorkers 6: 7 CPUs at 2 a shard)')
+        '(fewer than batchWorkers 6: 7 CPUs at 2 a shard)')
     expect(batchPlan({ parts: ['units'], share: 7, shards, lines })).toBe('plan: about 2.0 min (the mean of the last 3 runs); units 7 CPUs')
   })
   it('the full plan: its CPUs and shards, or none without commands.unitAll', () => {
@@ -177,21 +177,22 @@ describe('R9: the new setting keys of Epic 112, with their defaults (opt-in.mjs)
     writeFileSync(join(one.repo, '.saen', 'process.json'), JSON.stringify(keys))
     return readWorkTreeSettings(one.repo)
   }
-  it('missing: checks.batchWorkers 6, guard.warnAt 0.5, context.remindAt 500000, alerts.ownerPush on', () => {
+  it('missing: batchWorkers 6, guard.warnAt 0.5, context.remindAt 500000, alerts.ownerPush on', () => {
     const { ok, settings } = reading({})
     expect(ok).toBe(true)
     expect([settings.checks.batchWorkers, settings.guard, settings.context, settings.alerts])
       .toEqual([6, { warnAt: 0.5 }, { remindAt: 500000 }, { ownerPush: true }])
   })
   it('set: each value is read', () => {
-    const { ok, settings } = reading({ checks: { batchWorkers: 3 }, guard: { warnAt: 0.25 }, context: { remindAt: 300000 },
+    const { ok, settings } = reading({ batchWorkers: 3, guard: { warnAt: 0.25 }, context: { remindAt: 300000 },
       alerts: { ownerPush: false } })
     expect(ok).toBe(true)
     expect([settings.checks.batchWorkers, settings.guard.warnAt, settings.context.remindAt, settings.alerts.ownerPush])
       .toEqual([3, 0.25, 300000, false])
   })
   it.each([
-    [{ checks: { batchWorkers: 0 } }, 'checks.batchWorkers: must be a whole number from 1 to 64'],
+    [{ batchWorkers: 0 }, 'batchWorkers: must be a whole number from 1 to 64'], // top-level since M9
+    [{ checks: { batchWorkers: 3 } }, 'checks.batchWorkers: unknown key'],
     [{ guard: { warnAt: 1.5 } }, 'guard.warnAt: must be a number above 0 and at most 1'],
     [{ context: { remindAt: 10 } }, 'context.remindAt: must be a whole number from 1000 to 10000000'],
     [{ alerts: { ownerPush: 'on' } }, 'alerts.ownerPush: must be true or false'],

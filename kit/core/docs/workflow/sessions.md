@@ -312,7 +312,8 @@ has changed, and prints `... used the approved verdict of <time>`; a refusal is 
 adds the `statusLine` entry that runs `statusline-context.mjs` when the settings have none; with a status line of your
 own, pipe its input through `node .saen/statusline-context.mjs --quiet`. At `context.remindAt` tokens (500000 when not
 set), after a merge into the integration branch, a `gh pr create` or an answered approval question, a hook reminds the
-session to write its state to files and run `/compact`; at compaction it names what the summary must keep.
+session (a subagent's checkpoint: the lead, at its next call) to write its state to files and run `/compact`; at
+compaction it names what the summary must keep.
 
 **Attention items** (where `watchman.enabled` is on). The watchman writes them to
 `<state folder>/check-records/attention/<repo id>/<epic>.jsonl`, for five reasons: `agent-idle`, `lease-overtime`,

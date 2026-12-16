@@ -17,7 +17,8 @@ typed yes.
 reads `SAEN_TEST_DB`, and its unit commands run under `node .saen/test-db.mjs run -- <command>`, which creates the
 database once for the story (else the folder) and sets the variable; `run-ledger.mjs finish --story <key>` drops it. The
 repo also drops the shared database's name (the broker's needs flag) from its unit commands, or they still queue on it.
-Without `commands.storyDbUp` the command runs on the shared database and says so.
+Without `commands.storyDbUp`, or with `optIn.runLedger` off (db-up keeps its record in the run ledger), the command
+runs on the shared database and says so.
 
 **Per-merge units.** `commands.unitAll` gets the unit test files to run in the file `$SAEN_FILES`; a command that does
 not read it runs every unit test, and the check prints one line saying so with the time.
@@ -97,7 +98,7 @@ not read it runs every unit test, and the check prints one line saying so with t
 | `watchman.sessionIdleMinutes` | optional: a whole number from 5 to 240; 20 when missing: the minutes a main session with work in flight may show no change before the watchman reports rule `session-idle` (level `owner`); read with the rest of the `watchman` group: off until `watchman.enabled` is set |
 | `commands.ruleUnits` | optional: the repo's own rule tests; `node .saen/rule-units.mjs units` runs them when a story adds a check file, an env name, a port or an import into `scripts/`; not set: it says so and passes |
 | `riskyPaths` | optional: `money`, `permissions`, `auth`, `user data`, `untrusted input` and `migration`, each 1 to 50 path patterns; in 1.9.0 only the lead reads it, to mark a risky story. A top-level key that 1.8.x ignores |
-| `checks.batchWorkers` | optional: 1 to 64; 6 when missing: the screen shards of a batch check. 1.8.x calls it unknown and errors: set it only once every worktree has 1.9.0 |
+| `batchWorkers` | optional: 1 to 64; 6 when missing: the screen shards of a batch check. A top-level key that 1.8.x ignores; inside `checks` it is settings in error |
 | `guard.warnAt` | optional: above 0 and at most 1; 0.5 when missing: the share of its time limit after which a guard check says it was slow |
 | `context.remindAt` | optional: 1000 to 10000000; 500000 when missing: the context tokens after which a session is reminded to compact at its next checkpoint |
 | `alerts.ownerPush` | optional: `true` or `false`; `true` when missing: read from 1.9.1, when the phone push comes; until then it does nothing |

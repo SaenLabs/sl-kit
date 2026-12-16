@@ -168,12 +168,12 @@ describe('DW-3: the screens part gets SAEN_SHARDS', () => {
     expect([lab.ran('shards'), lab.ran('units')]).toEqual(['6', 'none'])
     expect(r.text).toContain('units 15 CPUs; screens 15 CPUs and 6 shards\n')
   })
-  it('fewer when its share is smaller, and the line says so; checks.batchWorkers sets the most', async () => {
+  it('fewer when its share is smaller, and the line says so; batchWorkers sets the most', async () => {
     const lab = new Lab()
     const r = await lab.inProcess(5)
     expect(r.status, r.text).toBe(0)
     expect(lab.ran('shards')).toBe('2')
-    expect(r.text).toContain('screens 5 CPUs and 2 shards (fewer than checks.batchWorkers 6: 5 CPUs at 2 a shard)')
+    expect(r.text).toContain('screens 5 CPUs and 2 shards (fewer than batchWorkers 6: 5 CPUs at 2 a shard)')
     const three = new Lab({ settings: { batchWorkers: 3 } }) // top-level since M9
     expect((await three.inProcess(15)).status).toBe(0)
     expect(three.ran('shards')).toBe('3')

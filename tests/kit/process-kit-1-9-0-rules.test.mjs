@@ -39,10 +39,10 @@ const where = (words) => Object.entries(F).filter(([k, f]) => k !== 'CHANGELOG' 
 
 describe('112.14: the kit 1.9.0 rules', () => {
   it('DW-1: the batch rule stands in build.md and the others point there', () => {
-    has(F.BUILD, ['Never the full browser run at a batch', '`checks.batchWorkers` shards (6 when not set)',
+    has(F.BUILD, ['Never the full browser run at a batch', '`batchWorkers` shards (a top-level key; 6 when not set)',
       'a `planned time` line prints first', '`commands.keyChecks`; the rest is written as OWED',
       "the PR's one full run must cover it"])
-    expect(where('`checks.batchWorkers` shards')).toEqual(['BUILD'])
+    expect(where('`batchWorkers` shards')).toEqual(['BUILD'])
     for (const file of [F.WORKFLOW, F.CONSTITUTION, F.MERGER, F.FAST]) has(file, ['"Batch gate"'])
   })
 
@@ -73,7 +73,7 @@ describe('112.14: the kit 1.9.0 rules', () => {
   it('DW-5: settings.md has the new keys, the set keys and the test database contract', () => {
     for (const key of SET_KEYS) has(F.SETTINGS, [`\`${key}\``])
     has(F.SETTINGS, ['`commands.ruleUnits`', '`riskyPaths`', 'only the lead reads it', '1.8.x ignores',
-      '`checks.batchWorkers`', '`alerts.ownerPush`', 'read from 1.9.1', '`settingsSilenced["broker.commands"]`',
+      '`batchWorkers` | optional: 1 to 64', '`alerts.ownerPush`', 'read from 1.9.1', '`settingsSilenced["broker.commands"]`',
       'Turn `watchman.enabled` on', '`commands.storyDbUp`', '`commands.storyDbDown`', '`SAEN_TEST_DB`', 'test-db.mjs run',
       'drops the shared database', '`$SAEN_FILES`'])
   })

@@ -12,6 +12,7 @@ Not yet released. The release date and the tarball sha256 are added here when it
 - Guards: a slow approvals check uses the last approved verdict when nothing it reads changed, and names the slow part.
 - Approvals: newest owner words and a bounded log tail are read, so a long session log no longer stops the check.
 - Batch check: never the full chain; all units and changed screens, and what it skips is OWED to the run at the PR.
+  With no change map and no `commands.keyChecks` it runs no browser check, and records them all as OWED.
 - Agent lock: interpreter text that writes a judge file is refused, and a watch restores judge files changed by a call.
 - Owner command: `saenlabs-kit set` changes a few settings on the owner's typed yes.
 - Watchman: run-lost, slow and repeated refusal rules; attention items, a status file and `stop-server.mjs`.
@@ -23,6 +24,7 @@ Not yet released. The release date and the tarball sha256 are added here when it
 - Screens: stories name their screens; two stories of one batch never share one.
 - Rule tests: `rule-units.mjs` runs rule tests when a story adds what they read, and refuses unsaved packages.
 - Merge readers: `merge-check.mjs` checks what reads a story's files on the merged commit, without blocking.
+  `readers` exits 3 when a story is not checked (owed), and the merger goes on; a fix on the branch clears a red.
 - Full run: a gate list, a dry-run preflight, the smoke part first, a shard plan and re-run first after a red run.
 - Release report: a speed table of eight measures, from logs a script wrote.
 - Builders: a fixed return block checked against git, and broker runs bounded to the story's own tests.

@@ -137,7 +137,7 @@ review and the final review, and for a missing or unreadable token log.
   or a test, check or e2e script) names none of the story's own test files (changed ones and their readers), or names a
   test or check file or list holding another. Builds, servers, stacks pass. `--why "<text>"` (an owner ruling) lets one
   through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end.
-- **Stop your own server with `node .saen/stop-server.mjs <port>`:** it stops only the listener on that port, your own.
+- **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of
@@ -278,8 +278,8 @@ own commands too. A history rewrite of an integration branch goes onto a new bra
 Each batch merge gets one batch check, run by the coordinator or the merger, never by builders. It has four parts:
 
 1. Each story is READY (step 4).
-2. **The batch rule** (stated here only; every other file points here). Screens run on `checks.batchWorkers` shards
-   (6 when not set), and a `planned time` line prints first. On the merged tip, with a clean tree and the
+2. **The batch rule** (stated here only; every other file points here). Screens run on `batchWorkers` shards (a
+   top-level key; 6 when not set), and a `planned time` line prints first. On the merged tip, with a clean tree and the
    generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`. All unit tests
    (`commands.unitAll`, and `commands.unitShared` for those that need the shared stack) and the browser tests of the
    changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
