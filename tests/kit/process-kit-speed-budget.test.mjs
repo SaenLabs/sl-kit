@@ -111,7 +111,8 @@ const typedLine = (text, time) => `${JSON.stringify({
  * messages, and a default ref. Returns the fixture, with the paths the check needs.
  */
 function approvalsFixture() {
-  const fixture = makeBudgetFixture() // a disk with no room throws here with its reason: the test fails, never skips
+  // its own base folder: the generator removes old folders of its prefix in its base, which must not reach another test file's
+  const fixture = makeBudgetFixture({ base: temp('kit-speed-budget-base-') }) // a disk with no room throws here with its reason: the test fails, never skips
   try {
     const { repo, epic, log } = fixture
     cpSync(join(KIT, 'core', '.saen'), join(repo, '.saen'), { recursive: true })
