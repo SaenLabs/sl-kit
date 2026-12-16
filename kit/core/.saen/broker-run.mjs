@@ -1,0 +1,81 @@
+// broker-run.mjs: starts the command of `broker.mjs run`: the lease, the spawn in its own process group, the signal
+// pass-on, the exit code and the `{cpus}` filling.
+//
+// Part of the process kit (core layer): identical in every repo, not edited in a repo.
+// It was moved out of broker.mjs with no change of behaviour (broker.mjs was at its line cap). broker.mjs calls
+// run(asked, system, helpers) and passes the lease functions it owns (acquire, release, grantOf, limitsOf, folder, locked,
+// writeEntry, report, Refused, CAPS, BLIND), so this file imports nothing from broker.mjs. Importing this file runs nothing.
+import { existsSync } from 'node:fs'
+import { constants as osConstants } from 'node:os'
+import { join } from 'node:path'
+import * as FULL from './broker-full-only.mjs'
+import * as LOG from './broker-log.mjs'
+import * as NAMES from './broker-names.mjs'
+import * as PORTS from './broker-ports.mjs'
+import { safeText } from './run-ledger.mjs'
+
+const NAME = 'broker'
+const DEFAULT_MAX = 4 // CPUs and GB
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
+const why = (error) => (error instanceof Error ? error.message : String(error))
+const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
+const gb = (n) => String(tenth(n))
+const signalCode = (name) => 128 + (osConstants.signals[name] ?? 0)
+
+export const command = (argv, cpus, env, system, started) => LOG.runCommand(argv, cpus, env, started, system)
+/** A --cpu or --mem maximum as asked: its maximum, else 4, or the minimum when more (R1). */
+const maxOf = (range) => range?.max ?? Math.max(range?.min ?? 1, DEFAULT_MAX)
+export async function run(asked, system, h) {
+  const { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND } = h
+  const env = system.env()
+  if (env.SAEN_BROKER === 'off') {
+    const dropped = [...Object.entries(asked.names ?? {}).flatMap(([kind, list]) => list.map((name) => `--${kind} ${name}`)), ...(asked.ports ? [`--ports ${asked.ports}`] : [])]
+    system.err(`${NAME}: off (SAEN_BROKER=off), running directly${dropped.length > 0 ? `; not held: ${dropped.join(', ')}` : ''}\n`)
+    const cpus = maxOf(asked.cpu)
+    return command(asked.command, cpus, PORTS.withPorts({ ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(maxOf(asked.mem)) }, []), system)
+  }
+  const outer = env.SAEN_LEASE === undefined ? null : attempt(() => grantOf(env.SAEN_LEASE, system))
+  const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // names: the outer lease's only
+  if (missing !== null) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
+  const only = await FULL.refusal(asked.command, outer === null ? null : env.SAEN_LEASE, system) // fullCheck.only
+  if (only !== null) throw new Refused(2, only)
+  if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
+    const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(asked.ports, outer, env.SAEN_LEASE) : null]
+    if (held?.refused) throw new Refused(2, held.refused)
+    system.err(`${NAME}: inside lease ${env.SAEN_LEASE}, running within its grant (${cpus} CPUs, ${gb(mem)} GB)\n`)
+    const inner = { ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(mem) }
+    return command(asked.command, cpus, held === null ? inner : PORTS.withPorts(inner, held.ports), system)
+  }
+  if (env.SAEN_LEASE !== undefined) system.err(`${NAME}: SAEN_LEASE names no live lease of this user; it is ignored\n`)
+  const { settings } = limitsOf(system)
+  let [stop, signal] = [new AbortController(), null]
+  const off = system.onSignals((name) => ((signal ??= name), stop.abort()))
+  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined }
+  const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
+  if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
+  if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)
+  const [{ cpu, mem }, where, ports] = [lease, folder(system, false), PORTS.portsOf(lease)]
+  system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB${ports.length > 0 ? `, ports ${ports.join(',')}` : ''}${BLIND.has(lease) ? ` (${PORTS.BLIND})` : ''}\n`)
+  LOG.kickWatchman(settings, system)
+  const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
+  let [code, watch, pressure, stack, idleMin, own, facts] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}]
+  // facts at once, the lease file under the lock: the reap at the run's end reads facts, even while the lock is held
+  const note = (more) => (Object.assign(facts, more), locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
+  try {
+    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, (n) => note({ stack: n }), system)
+    if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
+    const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
+    const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)
+    own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
+    code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system, (group) => note(group)) // the reap's group (M2)
+  } catch (error) {
+    code = report(error, system) // a stack that could not start
+  } finally {
+    attempt(() => pressure?.stop()); attempt(() => own?.stop()); watch.stop()
+    const free = () => release(lease.id, system).catch((error) => system.err(`${NAME}: the lease ${lease.id} could not be freed (its process's end frees it): ${safeText(why(error))}\n`))
+    idleMin = await LOG.endRun({ ...lease, ...facts }, { stack, settings, on, free }, system)
+  }
+  if (idleMin !== null) return system.err(`${NAME}: stopped '${safeText(lease.what).slice(0, 200)}' after ${idleMin} min idle (rule 6); do not retry, report it\n`), 75
+  system.err(`${NAME}: ${lease.class} '${lease.what}' finished with exit ${code}\n`)
+  return code
+}

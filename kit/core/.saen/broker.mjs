@@ -56,6 +56,7 @@
 // LIVE CAPS (broker-caps.mjs, called from CAPS only): with them on, a lease of `run` records its systemd `scope` and
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
 // leaves rebalance the grants of the runs in scopes for the head (give-back and raise-back).
+// THE COMMAND'S START (the spawn, its process group, the signal pass-on, the exit code, `{cpus}`) is broker-run.mjs.
 // MODULES (broker-log.mjs, each when its file is here): broker-psi.mjs, broker-stacks.mjs (take, give and sweep around
 // a `--needs stack` run), broker-idle.mjs (watchOwn: rule 6 on the run's own lease; reap at each lease end); a quick
 // watchman pass at each start, wait and end.
@@ -72,7 +73,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { loadavg, constants as osConstants } from 'node:os'
+import { loadavg } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -82,6 +83,7 @@ import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import * as RECORDS from './check-records.mjs'
+import { run } from './broker-run.mjs'
 import { statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
@@ -112,7 +114,6 @@ const why = (error) => (error instanceof Error ? error.message : String(error))
 const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const sum = (list, of) => list.reduce((total, one) => total + of(one), 0)
-const signalCode = (name) => 128 + (osConstants.signals[name] ?? 0)
 const named = (given, fail) => { try { return NAMES.parseNames(given ?? {}) } catch (error) { throw fail(error.message) } }
 /** broker-caps.mjs's system (env, memory, memoryUse, exec) and what this script needs besides. A test passes its own. */
 export const SYSTEM = Object.freeze({
@@ -368,62 +369,6 @@ export function snapshot(system = SYSTEM) {
 }
 
 // ── the commands ─────────────────────────────────────────────────────────────
-const command = (argv, cpus, env, system, started) => LOG.runCommand(argv, cpus, env, started, system)
-/** A --cpu or --mem maximum as asked: its maximum, else 4, or the minimum when more (R1). */
-const maxOf = (range) => range?.max ?? Math.max(range?.min ?? 1, DEFAULT_MAX)
-async function run(asked, system) {
-  const env = system.env()
-  if (env.SAEN_BROKER === 'off') {
-    const dropped = [...Object.entries(asked.names ?? {}).flatMap(([kind, list]) => list.map((name) => `--${kind} ${name}`)), ...(asked.ports ? [`--ports ${asked.ports}`] : [])]
-    system.err(`${NAME}: off (SAEN_BROKER=off), running directly${dropped.length > 0 ? `; not held: ${dropped.join(', ')}` : ''}\n`)
-    const cpus = maxOf(asked.cpu)
-    return command(asked.command, cpus, PORTS.withPorts({ ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(maxOf(asked.mem)) }, []), system)
-  }
-  const outer = env.SAEN_LEASE === undefined ? null : attempt(() => grantOf(env.SAEN_LEASE, system))
-  const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // names: the outer lease's only
-  if (missing !== null) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
-  const only = await FULL.refusal(asked.command, outer === null ? null : env.SAEN_LEASE, system) // fullCheck.only
-  if (only !== null) throw new Refused(2, only)
-  if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
-    const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(asked.ports, outer, env.SAEN_LEASE) : null]
-    if (held?.refused) throw new Refused(2, held.refused)
-    system.err(`${NAME}: inside lease ${env.SAEN_LEASE}, running within its grant (${cpus} CPUs, ${gb(mem)} GB)\n`)
-    const inner = { ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(mem) }
-    return command(asked.command, cpus, held === null ? inner : PORTS.withPorts(inner, held.ports), system)
-  }
-  if (env.SAEN_LEASE !== undefined) system.err(`${NAME}: SAEN_LEASE names no live lease of this user; it is ignored\n`)
-  const { settings } = limitsOf(system)
-  let [stop, signal] = [new AbortController(), null]
-  const off = system.onSignals((name) => ((signal ??= name), stop.abort()))
-  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined }
-  const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
-  if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
-  if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)
-  const [{ cpu, mem }, where, ports] = [lease, folder(system, false), PORTS.portsOf(lease)]
-  system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB${ports.length > 0 ? `, ports ${ports.join(',')}` : ''}${BLIND.has(lease) ? ` (${PORTS.BLIND})` : ''}\n`)
-  LOG.kickWatchman(settings, system)
-  const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
-  let [code, watch, pressure, stack, idleMin, own, facts] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}]
-  // facts at once, the lease file under the lock: the reap at the run's end reads facts, even while the lock is held
-  const note = (more) => (Object.assign(facts, more), locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
-  try {
-    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, (n) => note({ stack: n }), system)
-    if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
-    const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
-    const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)
-    own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
-    code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system, (group) => note(group)) // the reap's group (M2)
-  } catch (error) {
-    code = report(error, system) // a stack that could not start
-  } finally {
-    attempt(() => pressure?.stop()); attempt(() => own?.stop()); watch.stop()
-    const free = () => release(lease.id, system).catch((error) => system.err(`${NAME}: the lease ${lease.id} could not be freed (its process's end frees it): ${safeText(why(error))}\n`))
-    idleMin = await LOG.endRun({ ...lease, ...facts }, { stack, settings, on, free }, system)
-  }
-  if (idleMin !== null) return system.err(`${NAME}: stopped '${safeText(lease.what).slice(0, 200)}' after ${idleMin} min idle (rule 6); do not retry, report it\n`), 75
-  system.err(`${NAME}: ${lease.class} '${lease.what}' finished with exit ${code}\n`)
-  return code
-}
 async function status(id, system) {
   let [code, limits] = [0, null]
   try { limits = limitsOf(system) } catch (error) { code = report(error, system) }
@@ -464,6 +409,8 @@ function parse([name, ...rest]) {
   asked.what ??= basename(asked.command[0]).replace(/[^A-Za-z0-9 ._-]/g, '_').slice(0, 64) || 'a run'
   return asked
 }
+/** What broker-run.mjs's run needs of this file (it imports nothing from here). */
+const HELPERS = { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND }
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, system = SYSTEM) {
   let asked
@@ -471,7 +418,7 @@ export async function main(args, system = SYSTEM) {
   if (system.platform !== 'linux' && system.platform !== 'darwin') return report(new Refused(3, 'this runs on Linux and macOS only'), system)
   try {
     if (asked.name === 'status') return await status(asked.id, system)
-    const runs = (own) => run(asked, own) // with --record, check-records.mjs runs it and writes the record after
+    const runs = (own) => run(asked, own, HELPERS) // with --record, check-records.mjs runs it and writes the record after
     if (asked.name === 'run') return await (asked.record ? RECORDS.recorded(asked, system, runs) : runs(system))
     const freed = await release(asked.id, system)
     return system.out(`${NAME}: ${freed ? 'released' : 'no lease'} ${asked.id}\n`), freed ? 0 : 1
