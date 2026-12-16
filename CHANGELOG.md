@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.9.0
 
 Released 2026-12-16. Tarball `saenlabs-kit-1.9.0.tgz`, sha256
-`cd4f89db70a8f462036529a14902fe119b5745a970614bdd5f7adfa9b0cb5dc8`.
+`b1cc496b43b3275c3729333dbbf13608b88bd87a07dc5a84ec129fba3b442583`.
 
 - Check records: the kinds `rule-units` and `merge-readers` and `not-checked`, in a second store 1.8.x never reads.
 - Guards: a slow approvals check uses the last approved verdict when nothing it reads changed, and names the slow part.
