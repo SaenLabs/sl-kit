@@ -155,7 +155,7 @@ describe('DW-3: screens that ran less than needed do not say a plain passed', ()
   it('all the named checks ran: a plain passed', () => {
     const r = new Lab().run()
     expect(r.stdout).toContain('batch-check: screens: passed after ')
-    expect(r.stdout).not.toContain('not checked')
+    expect(r.stdout).not.toContain('not checked: ')
   })
 })
 

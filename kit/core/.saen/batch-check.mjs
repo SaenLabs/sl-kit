@@ -443,7 +443,7 @@ async function runAll(ctx, parts) {
     for (const { fd } of Object.values(ctx.logs)) closeSync(fd)
   }
   const took = system.wall() - since
-  await report(ctx, results)
+  report(ctx, results)
   const { targetMinutes } = settings.batchCheck
   const slowest = results.reduce((a, b) => (b.tookMs > a.tookMs ? b : a))
   const waited = minutes(Math.max(0, slowest.tookMs - slowest.ranS * 1000))

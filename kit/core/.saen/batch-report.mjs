@@ -22,6 +22,9 @@ import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { read } from './check-records.mjs'
+// merge-check.mjs imports batch-check.mjs, which imports this file: a cycle, safe while nothing is used at load time.
+// It must stay a static import: import() would wait for batch-check.mjs, which waits for this.
+import { findMerge } from './merge-check.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { skippedInLog } from './skipped-tests.mjs'
 import { readLog, summarize } from './test-summary.mjs'
@@ -77,8 +80,7 @@ function sayPart(say, one, path) {
 }
 
 /** The ids of the stories merged in base..head with no merge-readers summary. */
-async function unread({ top, system, epic, base, head }) {
-  const { findMerge } = await import('./merge-check.mjs') // it imports batch-check.mjs, so not at the top
+function unread({ top, system, epic, base, head }) {
   const git = (...args) => {
     const ran = system.git(top, args)
     return ran.status === 0 ? ran.stdout : null
@@ -99,7 +101,7 @@ async function unread({ top, system, epic, base, head }) {
  * say, epic, base, head, folder (the temp folder), logs: { part: { path } } }. results: { part, ok, none (no command
  * ran), skipState }.
  */
-export async function report(ctx, results) {
+export function report(ctx, results) {
   const { system, say, folder, logs, epic } = ctx
   let kept = null
   if (results.every((one) => one.ok)) {
@@ -120,7 +122,7 @@ export async function report(ctx, results) {
   }
   if (kept !== null) say(`logs kept in ${kept} (the newest ${KEEP} runs of ${epic})`)
   try {
-    for (const id of await unread(ctx)) {
+    for (const id of unread(ctx)) {
       say(`warning: ${id} was merged in this batch with no merge-readers summary; run node .saen/merge-check.mjs ` +
         `readers --epic ${epic} --story ${id}`)
     }
