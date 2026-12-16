@@ -93,7 +93,7 @@ const LIMITS = Object.freeze({ input: MIB, inputMs: 5000, transcript: 512 * MIB,
 const MAX_TEXT = 200
 const STAGES = [
   'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review',
-  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release',
+  'final-review', 'fix', 'fix-review', 'other', 'plan', 'batch-check', 'final', 'release', 'diff-review',
 ]
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
 // A story id is `\d+\.\d+[a-z]?` (token-sessions.mjs STORY_ID; this layer cannot import it); idOf drops a second letter.

@@ -154,6 +154,7 @@
         ".saen/agent-lock.mjs",
         ".saen/guard-records.mjs",
         ".saen/guard-timing.mjs",
+        ".saen/override-first.mjs",
         ".saen/session-guard.mjs",
         ".saen/agent-runs.mjs",
         ".saen/agent-start-guard.mjs",

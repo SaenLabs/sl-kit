@@ -63,10 +63,12 @@ function guard(stdin, nodeArgs = [], script = GUARD, options = {}, parts) {
 const payload = (command, tool = 'Bash') =>
   JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } })
 
-/** A missing script or a crash is `broken`, never a pass: a refusal needs exit 2 and one guard line. */
+// Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
+const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+/** A missing script or a crash is `broken`, never a pass: a refusal needs exit 2 and one guard line (and, owner-only, AWAY). */
 function verdict(r) {
   if (r.status === 0 && r.stdout === '' && r.stderr === '') return 'none'
-  if (r.status === 2 && r.stdout === '' && /^command-guard: [^\n]+\n$/.test(r.stderr)) return 'refused'
+  if (r.status === 2 && r.stdout === '' && /^command-guard: [^\n]+\n$/.test(r.stderr.replace(`${AWAY}\n`, ''))) return 'refused'
   return 'broken'
 }
 /** Runs the cases four at a time and fails with the list of every wrong result. */
@@ -2138,7 +2140,8 @@ describe('broker commands (106.9)', () => {
     })
     it('a good override passes and is logged once; a bad one does not', async () => {
       const own = repoWith({ fullCheck: { only: ONLY } })
-      expect((await inRepo(own, 'SAEN_GUARD_OVERRIDE=x npm run e2e')).stderr).toBe(only(ONLY[0]))
+      // Epic 112 (DW-3): a reason out of range is named
+      expect((await inRepo(own, 'SAEN_GUARD_OVERRIDE=x npm run e2e')).stderr).toBe('command-guard: SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.\n')
       expect((await inRepo(own, 'SAEN_GUARD_OVERRIDE="trying one spec" npm run e2e')).status).toBe(0)
       const log = readFileSync(join(own.state, 'guard-overrides.jsonl'), 'utf8').trim().split('\n').map((row) => JSON.parse(row))
       expect(log).toMatchObject([{ pattern: 'npm run e2e', reason: 'trying one spec' }])
@@ -2249,20 +2252,22 @@ describe('broker commands (106.9)', () => {
     expect(await results(repo, ['vitest run e2e'], { SAEN_GUARD_OVERRIDE: 'from the hook env' })).toEqual(want(['vitest run e2e'], 0, ''))
     const [one, two, ...rest] = lines()
     expect(rest).toEqual([])
-    expect(Object.keys(one).sort()).toEqual(['pattern', 'reason', 'repo', 'time'])
+    expect(Object.keys(one).sort()).toEqual(['checked', 'pattern', 'reason', 'repo', 'time']) // Epic 112 (DW-11)
     expect([one.pattern, one.reason, two.pattern, two.reason]).toEqual(['playwright test', 'no stack on this host', 'vitest run e2e*', 'from the hook env'])
     expect(typeof one.repo).toBe('string')
     expect(Date.parse(one.time)).toBeGreaterThanOrEqual(before - 1000)
     expect(readFileSync(log, 'utf8')).not.toContain('MARKER')
     expect(statSync(log).mode & 0o777).toBe(0o600)
   }, 60_000)
-  it('DW-4 break-it: an empty, short or 1 000-character reason does not pass; the command\'s own empty one hides the hook\'s', async () => {
+  it('DW-4 break-it: an empty, short or 1 001-character reason does not pass; the command\'s own empty one hides the hook\'s', async () => {
     const repo = repoWith({ broker: { commands: TABLE } })
-    const bad = bash('SAEN_GUARD_OVERRIDE= npx playwright test', 'SAEN_GUARD_OVERRIDE=ab npx playwright test', `SAEN_GUARD_OVERRIDE=${'x'.repeat(1000)} npx playwright test`,
+    const bad = bash('SAEN_GUARD_OVERRIDE= npx playwright test', 'SAEN_GUARD_OVERRIDE=ab npx playwright test', `SAEN_GUARD_OVERRIDE=${'x'.repeat(1001)} npx playwright test`,
       'SAEN_GUARD_OVERRIDE="$WHY" npx playwright test')
-    expect(await results(repo, bad)).toEqual(want(bad, 2, NEEDS_STACK))
+    // Epic 112 (DW-3): the range is 3 to 1000 characters, and a reason set out of it is named
+    const RANGE = 'command-guard: SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.\n'
+    expect(await results(repo, bad)).toEqual(bad.map((c, n) => [c, 2, '', n === 1 || n === 2 ? RANGE : NEEDS_STACK]))
     expect(await results(repo, ['SAEN_GUARD_OVERRIDE= npx playwright test'], { SAEN_GUARD_OVERRIDE: 'a good reason' })).toEqual(want(['SAEN_GUARD_OVERRIDE= npx playwright test'], 2, NEEDS_STACK))
-    for (const reason of ['', 'ab', 'y'.repeat(1000)]) expect(await results(repo, ['npx playwright test'], { SAEN_GUARD_OVERRIDE: reason })).toEqual(want(['npx playwright test'], 2, NEEDS_STACK))
+    for (const reason of ['', 'ab', 'y'.repeat(1001)]) expect(await results(repo, ['npx playwright test'], { SAEN_GUARD_OVERRIDE: reason })).toEqual(want(['npx playwright test'], 2, reason === '' ? NEEDS_STACK : RANGE))
     expect(existsSync(join(repo.state, 'guard-overrides.jsonl'))).toBe(false)
   }, 60_000)
   it('DW-4: when the line cannot be written the call is refused (no unlogged override)', async () => {

@@ -888,7 +888,7 @@ model, its minutes, `start` and `end` (the first and last time of its transcript
 the kit agent's type (`sl-builder` build, `sl-reviewer` final-review, `sl-walker` walk, `sl-merger` merge) or from a
 `Stage: <stage>` line of the agent's first message, with the stage one of `research`, `stories`, `plan`,
 `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`,
-`fix`, `fix-review` or `release`; any other word is no stage.
+`fix`, `fix-review`, `diff-review` or `release`; any other word is no stage.
 
 ### Idle sessions, handoffs, repo drift and the exemption list
 

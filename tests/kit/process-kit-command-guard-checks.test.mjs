@@ -218,7 +218,9 @@ describe('DW-4: gh pr create on the epic branch prints the PR rule\'s lines firs
       'needs one', noRun])
     expect(lines[2]).toBe(mergeLine(lab).trimEnd()) // review A M6: the last batch's light check, after the others
     expect(lines[3]).toMatch(/^release-report: /)
-    expect(lines.at(-1)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")
+    // Epic 112 (DW-4, R89): the owner-away words end the refusal.
+    expect(lines.at(-2)).toBe("command-guard: the epic PR waits for the release report and the owner's answers")
+    expect(lines.at(-1)).toMatch(/^Only the owner can pass this\. /)
   }, 60_000)
 })
 

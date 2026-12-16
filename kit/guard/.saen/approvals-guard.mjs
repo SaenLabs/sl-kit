@@ -221,7 +221,7 @@ export function docsOnly(ctx, top, dir, point, epic, stages) {
 const realOf = (dir) => { try { return realpathSync(dir) } catch { return null } }
 
 /** A staging step's repo and paths: { top: null } when its repo can't be known (it then counts for every commit). */
-function stageOf(ctx, g, point) {
+export function stageOf(ctx, g, point) {
   const dir = g.cwd === null ? null : point.dirs.reduce((at, d) => resolve(at, d), g.cwd)
   const s = dir !== null && existsSync(dir) ? settingsOf(ctx, dir) : { error: true }
   if (s.noRepo) return null
@@ -459,13 +459,14 @@ export function withLimit(promise, ms = LIMIT_MS) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
-/** Each refusal passes only with a good override, logged with the pattern `approvals <folder>`; else its lines. */
+/** Each refusal passes only with a good override, logged; else its lines. An `approvals <folder>` one never passes here:
+ * it is owner-only, and only override-first.mjs ownerBar passes it (kit 1.9.0). */
 export async function settle(verdict, envOverride) {
   const refusals = verdict.refusals ?? []
   if (refusals.length === 0) return null
   const lease = await kitModule('./require-lease.mjs')
   const reasons = refusals.map((r) => lease?.overrideReason(r.override === undefined ? envOverride : r.override) ?? null)
-  const unmet = reasons.findIndex((reason) => reason === null)
+  const unmet = reasons.findIndex((reason, n) => reason === null || /^approvals (?!slow check)/.test(refusals[n].pattern))
   if (unmet >= 0) return refusals[unmet].lines
   // Every override is logged before the call passes; one that cannot be is a refusal.
   for (const [n, refusal] of refusals.entries()) if (!(await lease.logOverride(refusal.pattern, reasons[n]))) return refusal.lines

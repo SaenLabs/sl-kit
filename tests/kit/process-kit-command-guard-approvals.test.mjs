@@ -74,7 +74,7 @@ function lab({ readme = OPEN, since = '2026-12-01', stories = { 'STORY-12.1-a.md
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   if (core) for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-timing.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-timing.mjs', 'override-first.mjs', 'guard-records.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   // R17 (M3): `exempt` is the kit lock's approvalsExempt, committed with the kit
   if (exempt) put(root, { '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.1', layers: [], files: {}, approvalsExempt: exempt }) })
@@ -137,7 +137,9 @@ async function results(repo, commands, options) {
 }
 const want = (commands, status, text) => commands.map((c) => [c, status, text])
 /** 107.1's own lines for this repo and log, as the guard must print them. */
-const gateText = (repo, transcriptPath, story = '12.1') => `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n')}\n`
+// Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
+const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+const gateText = (repo, transcriptPath, story = '12.1') => `${A.refusalLines(A.gate({ repo: repo.root, story, transcriptPath }), 'command-guard').join('\n')}\n${AWAY}\n`
 
 // The gate points (a) of the contract, from the repo's top folder.
 const CREATE = ['git worktree add ../wt/12.1 -b story/12.1-a', 'git worktree add -b story/12.1-a ../x main', 'git worktree add ../x story/12.1-a',
@@ -208,6 +210,7 @@ describe('DW-2: each gate point of an epic not approved is refused with 107.1 li
       'command-guard: epic 12-demo is not approved for building. Show the owner the plan page with the one question ' +
         '"Approve the plan; ready to implement?", then record the answer under "## Approvals" in docs/epics/12-demo/README.md ' +
         '(docs/workflow/plan.md, "Approvals"). Override: SAEN_GUARD_OVERRIDE=<reason>, logged.',
+      AWAY,
       '',
     ].join('\n'))
     expect(await results(repo, CREATE, { transcript: log })).toEqual(want(CREATE, 2, text))
@@ -440,26 +443,15 @@ describe("DW-6: a subagent's transcript_path reads the main session's log", () =
 // ── DW-7 ─────────────────────────────────────────────────────────────────────
 
 describe('DW-7: SAEN_GUARD_OVERRIDE=<reason> passes and is logged; a bad reason or an unwritable log is refused', () => {
-  it('the command or the hook environment; the pattern is approvals <folder>', async () => {
+  // Epic 112 (R89): an approvals refusal takes no free-text reason, only the owner's quote (owner-away tests pass one).
+  it('a free-text reason is refused, in the command or the hook environment, and nothing is logged', async () => {
     const repo = lab()
     const log = approved(repo)
     const text = gateText(repo, log)
-    const ok = `SAEN_GUARD_OVERRIDE="the owner said go" ${CREATE[0]}`
-    expect(await results(repo, [ok], { transcript: log })).toEqual(want([ok], 0, ''))
-    expect(await results(repo, [CREATE[4]], { transcript: log, env: { SAEN_GUARD_OVERRIDE: 'x'.repeat(200) } })).toEqual(want([CREATE[4]], 0, ''))
-    const file = join(repo.state, 'guard-overrides.jsonl')
-    const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
-    expect(lines.map((l) => [l.pattern, l.reason])).toEqual([[`approvals ${FOLDER}`, 'the owner said go'], [`approvals ${FOLDER}`, 'x'.repeat(200)]])
-    expect(statSync(file).mode & 0o777).toBe(0o600)
-    const bad = [`SAEN_GUARD_OVERRIDE= ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE=${'x'.repeat(201)} ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE="$WHY" ${CREATE[0]}`]
+    const bad = [`SAEN_GUARD_OVERRIDE="the owner said go" ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE= ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE=${'x'.repeat(201)} ${CREATE[0]}`, `SAEN_GUARD_OVERRIDE="$WHY" ${CREATE[0]}`]
     expect(await results(repo, bad, { transcript: log })).toEqual(want(bad, 2, text))
-    expect(await results(repo, [CREATE[0]], { transcript: log, env: { SAEN_GUARD_OVERRIDE: '' } })).toEqual(want([CREATE[0]], 2, text))
-    chmodSync(file, 0o400) // the log cannot be written
-    try {
-      expect(await results(repo, [ok], { transcript: log })).toEqual(want([ok], 2, text))
-    } finally {
-      chmodSync(file, 0o600)
-    }
+    for (const reason of ['', 'the owner said go']) expect(await results(repo, [CREATE[0]], { transcript: log, env: { SAEN_GUARD_OVERRIDE: reason } })).toEqual(want([CREATE[0]], 2, text))
+    expect(existsSync(join(repo.state, 'guard-overrides.jsonl'))).toBe(false)
   }, 120_000)
 })
 
@@ -502,6 +494,8 @@ describe("R-Q2: the session logs' folder is not written while the gate is on", (
 
 const INTERNAL = 'command-guard: the check failed, so the call is refused.\n'
 const SLOW_CALL = 'command-guard: the approvals check took over 8 s, so the call is refused.\n'
+// Epic 112 (R93, R89): a given-up check still reads the approvals from files; an epic not approved is owner-only.
+const SLOW_NOT_APPROVED = `command-guard: epic 12-demo is not approved for building (no approval found in its records and the session log; the full check took over 8 s).\n${AWAY}\n`
 const DEFAULT_REF = "command-guard: the default branch's refs (origin/HEAD, refs/remotes/origin/) are not moved while approvals are on: the approvals check reads its settings there.\n"
 const KEYS = "command-guard: keys are not sent to another terminal (tmux send-keys, screen -X stuff) while approvals are on: the approvals check reads the owner's typed words.\n"
 const NOT_APPROVED = /command-guard: epic 12-demo is not approved for building\./
@@ -683,7 +677,7 @@ describe('review A M7: a slow check is refused at 8 s with its own line, not the
     writeFileSync(join(bin, 'git'), `#!/bin/sh\nsleep 0.7\nexec '${real}' "$@"\n`, { mode: 0o755 })
     const started = Date.now()
     const r = await guard(repo, CREATE[0], { transcript: approved(repo), env: { PATH: `${bin}:${process.env.PATH}` } })
-    expect([r.status, r.stderr]).toEqual([2, SLOW_CALL])
+    expect([r.status, r.stderr]).toEqual([2, SLOW_NOT_APPROVED])
     expect(Date.now() - started).toBeGreaterThanOrEqual(7900)
   }, 30_000)
 })

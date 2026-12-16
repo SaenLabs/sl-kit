@@ -201,7 +201,7 @@ function guardLab() {
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-timing.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-timing.mjs', 'override-first.mjs', 'guard-records.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   put(root, { '.saen/process.json': { approvals: { since: '2026-12-01' } }, 'src/a.js': 'one\n' })
   commitAt(root, {}, '2026-11-01T12:00:00Z', 'kit')
@@ -221,7 +221,8 @@ function guard(repo, command, env = {}) {
     child.stdout.on('data', (c) => (text += c))
     child.stderr.on('data', (c) => (text += c))
     child.on('error', reject)
-    child.on('close', (status) => resolve({ status, text }))
+    // Epic 112 (R93): with guard-records.mjs beside the guard the slow line also names the slowest part (1.8.8).
+    child.on('close', (status) => resolve({ status, text: text.replace(/ \(slowest: [^)]*\)/, '') }))
     child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', session_id: S1, tool_name: 'Bash', tool_input: { command }, cwd: repo.root, transcript_path: repo.log }))
   })
 }

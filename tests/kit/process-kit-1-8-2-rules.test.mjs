@@ -148,7 +148,7 @@ const PINS = [
   ['R11', F.REFERENCE, 'usage', '"By stage" (the rows plan, research, build, merge, checks, final, walk, review, fix, release, other, lead and total,'],
   ['R12', F.REFERENCE, 'usage', 'With no token log it prints `usage: no token log for <folder> (turn the hook on: node .saen/watchman.mjs hooks --print)` and exits 1;'],
   ['R13', F.REFERENCE, 'usage', 'The log is written by the token hook: two entries in the repo\'s committed `.claude/settings.json`'],
-  ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review` or `release`; any other word is no stage.'],
+  ['R14', F.REFERENCE, 'usage', 'or from a `Stage: <stage>` line of the agent\'s first message, with the stage one of `research`, `stories`, `plan`, `design-attack`, `tests`, `build`, `merge`, `checks`, `batch-check`, `final`, `walk`, `security-review`, `final-review`, `fix`, `fix-review`, `diff-review` or `release`; any other word is no stage.'],
   ['R15', F.REFERENCE, 'idle', 'The finding is rule `session-idle`, level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.'],
   ['R16', F.REFERENCE, 'idle', 'The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or `docs/releases/<slug>/HANDOFF.md`.'],
   ['R17', F.REFERENCE, 'idle', 'it prints `session-guard: the handoff names <folder>/, but this session works on <branch>; point docs/epics/SESSION-ACTIVE.md at this work\'s handoff`'],

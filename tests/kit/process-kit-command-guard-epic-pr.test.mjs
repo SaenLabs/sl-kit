@@ -15,7 +15,9 @@ const KIT = join(__dirname, '..', '..', 'kit')
 const GUARD = join(KIT, 'guard', '.saen', 'command-guard.mjs')
 const CORE = join(KIT, 'core', '.saen')
 const EPIC = '106-kit'
-const WAITS = "command-guard: the epic PR waits for the release report and the owner's answers\n"
+// Epic 112 (DW-4, R89): approvals, epic-PR and main refusals end with the owner-away words.
+const AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+const WAITS = `command-guard: the epic PR waits for the release report and the owner's answers\n${AWAY}\n`
 const NO_REPORT = `release-report: no report for ${EPIC}: run release-report.mjs first\n`
 const RUNS = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/agent-runs.mjs" || exit 0; exec node "$d/.saen/agent-runs.mjs"'
 const HOOKS = { hooks: { SubagentStop: [{ hooks: [{ type: 'command', command: RUNS }] }], SessionEnd: [{ hooks: [{ type: 'command', command: RUNS }] }] } }
@@ -38,7 +40,7 @@ function epicRepo(ready, branch = `feature/epic-${EPIC}`) {
   for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(saen, name))
   copyFileSync(GUARD, join(saen, 'command-guard.mjs'))
   // review A H2: the guard reads the PR's head with check-gate.mjs prHead, loaded through approvals-guard.mjs
-  for (const name of ['approvals-guard.mjs', 'approvals-git.mjs', 'guard-timing.mjs']) copyFileSync(join(dirname(GUARD), name), join(saen, name))
+  for (const name of ['approvals-guard.mjs', 'approvals-git.mjs', 'guard-timing.mjs', 'override-first.mjs']) copyFileSync(join(dirname(GUARD), name), join(saen, name))
   const file = (path, text) => {
     mkdirSync(join(root, path, '..'), { recursive: true })
     writeFileSync(join(root, path), text)
