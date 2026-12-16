@@ -423,3 +423,38 @@ describe('112.32: a code file under e2e, checks, journeys or browser is a check 
     expect((await ran(unitAll.split(' '), { dir })).code).toBe(0)
   })
 })
+
+describe('112.32 review: no false block on readers and helpers; whole check folders', () => {
+  const OTHER = 'tests/e2e/checks/a.mjs'
+  const HELPERS = ['tests/e2e/fixtures/server.mjs', 'tests/e2e/global-setup.ts', 'tests/e2e/auth.setup.ts', 'dist/browser/server.mjs']
+  const repo = () => story([OTHER, 'tests/e2e/run-all.sh', ...HELPERS])
+  it('a check that imports the story\'s changed code passes, directly, through a helper and by a named path', async () => {
+    const { dir, put } = story(['e2e/checks/direct.mjs', 'e2e/checks/via.mjs', 'e2e/checks/named.mjs', 'e2e/lib/h.mjs'])
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'pipe' })
+    git('checkout', '-q', 'main')
+    put('e2e/checks/direct.mjs', "import { a } from '../../src/a.mjs'\n")
+    put('e2e/checks/via.mjs', "import '../lib/h.mjs'\n")
+    put('e2e/lib/h.mjs', "export * from '../../src/a'\n")
+    put('e2e/checks/named.mjs', "readFileSync('src/a.mjs')\n")
+    git('add', '-A'); git('commit', '-qm', 'checks'); git('checkout', '-q', 'story/x'); git('merge', '-q', '--no-edit', 'main')
+    for (const name of ['direct', 'via', 'named']) expect((await ran(['node', `e2e/checks/${name}.mjs`], { dir })).code).toBe(0)
+  })
+  it.each([
+    ['a fixture server', ['node', 'tests/e2e/fixtures/server.mjs']],
+    ['a global setup', ['npx', 'tsx', 'tests/e2e/global-setup.ts']],
+    ['a setup file', ['node', 'tests/e2e/auth.setup.ts']],
+    ['a loaded file', ['node', '--import', `./${OTHER}`, 'src/a.mjs']],
+    ['a syntax check', ['node', '--check', OTHER]],
+    ['a build output', ['node', 'dist/browser/server.mjs']],
+    ['a syntax check loop', ['bash', '-c', 'for f in tests/e2e/checks/*.mjs; do node --check "$f"; done']],
+    ['a linter on the folder', ['npx', 'eslint', 'tests/e2e/checks']],
+    ['a script type check', ['pnpm', 'checks:types']],
+  ])('%s passes', async (_, command) => { expect((await ran(command, { dir: repo().dir })).code).toBe(0) })
+  it.each([
+    ['a run-all script', ['bash', 'tests/e2e/run-all.sh']],
+    ['a checks script', ['pnpm', 'checks']],
+    ['a journeys script', ['npm', 'run', 'journeys']],
+    ['a script given the check folder', ['node', 'src/a.mjs', 'tests/e2e/checks']],
+    ['a loop over the folder', ['bash', '-c', 'for f in tests/e2e/checks/*.mjs; do node "$f"; done']],
+  ])('%s is refused', async (_, command) => { refusedRun(await ran(command, { dir: repo().dir })) })
+})
