@@ -38,7 +38,7 @@ function epicRepo(ready, branch = `feature/epic-${EPIC}`) {
   for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(saen, name))
   copyFileSync(GUARD, join(saen, 'command-guard.mjs'))
   // review A H2: the guard reads the PR's head with check-gate.mjs prHead, loaded through approvals-guard.mjs
-  for (const name of ['approvals-guard.mjs', 'approvals-git.mjs']) copyFileSync(join(dirname(GUARD), name), join(saen, name))
+  for (const name of ['approvals-guard.mjs', 'approvals-git.mjs', 'guard-timing.mjs']) copyFileSync(join(dirname(GUARD), name), join(saen, name))
   const file = (path, text) => {
     mkdirSync(join(root, path, '..'), { recursive: true })
     writeFileSync(join(root, path), text)

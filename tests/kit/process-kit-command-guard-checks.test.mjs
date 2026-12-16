@@ -244,6 +244,7 @@ describe('lead ruling: gh pr create --head judges that branch\'s commit', () => 
 describe('DW-9: the guard grows by at most 40 lines', () => {
   it('command-guard.mjs is at most 40 lines longer than at the base commit', () => {
     const now = readFileSync(join(KIT, 'guard', '.saen', 'command-guard.mjs'), 'utf8').split('\n').length
-    expect(now).toBeLessThanOrEqual(1646 + 40)
+    // R45 (Epic 112, 2026-12-15): 112.1 call sites; the code lives in guard-timing.mjs (+10)
+    expect(now).toBeLessThanOrEqual(1646 + 40 + 10)
   })
 })

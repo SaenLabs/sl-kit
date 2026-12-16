@@ -134,7 +134,7 @@ function lab({ approved = true } = {}) {
   const root = join(base, 'repo')
   mkdirSync(join(root, '.saen'), { recursive: true })
   for (const name of readdirSync(CORE).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(CORE, name), join(root, '.saen', name))
-  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-records.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
+  for (const name of ['command-guard.mjs', 'approvals-guard.mjs', 'approvals-git.mjs', 'logs-guard.mjs', 'guard-records.mjs', 'guard-timing.mjs']) copyFileSync(join(GUARD_DIR, name), join(root, '.saen', name))
   git(root, ['init', '-q', '-b', 'main'])
   put(root, { '.saen/process.json': { approvals: { since: '2026-12-01' } }, 'src/a.js': 'one\n' })
   commitAt(root, {}, '2026-11-01T12:00:00Z', 'kit')
