@@ -5,10 +5,10 @@
  * Each case makes a git repo in a temporary folder and runs the script with node, as a repo runs it.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { tmpdir, userInfo } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const REPO = join(__dirname, '..', '..')
@@ -23,7 +23,9 @@ afterAll(() => {
 })
 const HOME = mkdtempSync(join(tmpdir(), 'kit-rule-units-home-'))
 scratch.push(HOME)
-const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir() }
+// the kit takes the home folder from the user record, not $HOME, so the state folder is moved by name
+const STATE = join(HOME, 'state')
+const ENV = { PATH: process.env.PATH ?? '', HOME, XDG_CONFIG_HOME: HOME, TMPDIR: tmpdir(), SAEN_STATE_DIR: STATE }
 
 function git(dir, ...args) {
   const r = spawnSync(
@@ -371,6 +373,24 @@ describe('review fixes: M4 the story tree, M15 integrationBranch', () => {
       { ...mod.SYSTEM, cwd: () => dir, run: () => 9, out: (t) => out.push(t), err: (t) => out.push(t) })
     expect(out.join('')).toBe('rule-units: nothing added that the rule tests read\n')
     expect(code).toBe(0)
+  })
+})
+
+describe('story 112.39 DW-5: the check record stays in the scratch state folder', () => {
+  const records = (folder) => (existsSync(folder) ? readdirSync(folder) : [])
+
+  it('writes the rule-units record there and no file in the real ~/.saen-kit', () => {
+    const dir = storyRepo({
+      settings: { commands: { ruleUnits: 'true' } },
+      base: { 'docs/epics/e-1/stories/STORY-1.1-x.md': '# Story 1.1\n' },
+      change: { 'e2e/a.spec.ts': 'x\n' },
+    })
+    const r = spawnSync(process.execPath, [RULE_UNITS, 'units', '--epic', 'e-1', '--story', '1.1'],
+      { cwd: dir, encoding: 'utf8', env: { ...ENV, SAEN_BROKER: 'off' }, timeout: 20_000 })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    const own = (name) => name.startsWith(`${basename(dir)}-`)
+    expect(records(join(STATE, 'check-records')).filter(own)).not.toEqual([])
+    expect(records(join(userInfo().homedir, '.saen-kit', 'check-records')).filter(own)).toEqual([])
   })
 })
 

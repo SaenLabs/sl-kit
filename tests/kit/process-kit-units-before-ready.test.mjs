@@ -255,6 +255,16 @@ describe('DW-4: on by default, off by the setting, quiet where it cannot apply',
   })
 })
 
+describe('an approvals refusal at READY asks for one push to the owner, unless alerts.ownerPush is false', () => {
+  it.each([['on by default', {}, true], ['off', { alerts: { ownerPush: false } }, false]])('%s', async (_name, alerts, asks) => {
+    const made = lab({ settings: { approvals: { since: '2026-12-01' }, ...alerts },
+      onMain: { [`docs/epics/${FOLDER}/README.md`]: '# Epic 12\n\n## Approvals\n\n' } })
+    const { out } = await made.run()
+    expect(out).toContain('Only the owner can pass this.')
+    expect(out.includes('Send the owner one push notification now')).toBe(asks)
+  })
+})
+
 describe('DW-5: sl-builder says when and how', () => {
   it('last, after the story\'s own tests, with the command', () => {
     const text = readFileSync(join(__dirname, '../../kit/skills/.claude/agents/sl-builder.md'), 'utf8').replace(/\s+/g, ' ')

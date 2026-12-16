@@ -37,7 +37,7 @@ How you work:
   for a fix alike: `node .saen/broker.mjs run --record own-tests --story <id> --class builder --what <id>-units -- bash
   -c '<commands.unitAll>'`, and the same for `commands.unitShared` when set. Green, or you are not done:
   `story-ready.mjs` and `builder-return.mjs check` refuse without it and print the command. This is the one exception to
-  "never the whole suite"; with no `commands.unitAll` there is nothing to run.
+  the whole-suite rule above; with no `commands.unitAll` there is nothing to run.
 - A story whose header has `**Live service**: <name>` (not `none`) needs one real call to it before READY:
   `node .saen/broker.mjs run --record live-call --story <id> -- <command>`.
 - Never change a contract value, a fixed name, a check's input, a test's expected value or a Done When line to make a

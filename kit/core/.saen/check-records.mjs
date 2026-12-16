@@ -85,7 +85,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from './check-records-next.mjs'
-import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
@@ -309,7 +309,7 @@ function epicOf(story, top) {
   return found.length === 1 ? found[0].name : null
 }
 const NOTE = /^:(?:000000|100644) (?:000000|100644) \S+ \S+ [AMD]\0docs\/epics\/[^\0]+\.(?:md|jsonl|txt)$/
-/** True when `to` is ahead of `from` by at most 100 commits, none a merge, each touching only notes: plain Markdown,
+/** True when `to` is ahead of `from` by at most 100 commits, none a merge or empty, each touching only notes: plain Markdown,
  * JSONL or text files under docs/epics. Each commit is read by itself, so a change taken back again still counts. */
 function onlyNotes(top, from, to, system) {
   if (system.git(top, ['merge-base', '--is-ancestor', from, to]).status !== 0) return false
@@ -320,7 +320,7 @@ function onlyNotes(top, from, to, system) {
     if (ids.length !== 2) return false
     const diff = system.git(top, ['diff-tree', '-r', '--raw', '--no-renames', '--no-commit-id', '-z', ids[0], '--'])
     const parts = diff.stdout.split('\0').slice(0, -1) // pairs: modes and status, then the path
-    return diff.status === 0 && parts.length % 2 === 0 &&
+    return diff.status === 0 && parts.length > 0 && parts.length % 2 === 0 &&
       parts.every((part, at) => at % 2 === 1 || NOTE.test(`${part}\0${parts[at + 1]}`))
   })
 }
@@ -400,6 +400,13 @@ function untrackedAllowed(asked, top, system) {
     .filter((file) => isTestFile(file.path, patterns))
   return tests.length === 1 ? [tests[0].path] : []
 }
+/** The top folder, when `argv` is commands.unitAll or unitShared (as unitsCheck matches it) started below it. */
+function unitBelowTop(argv, cwd, top) {
+  const read = attempt(() => realpathSync(cwd) !== realpathSync(top)) ? readCommitSettings('HEAD', top) : null
+  const texts = read?.ok ? [read.settings.commands.unitAll, read.settings.commands.unitShared].filter(Boolean) : []
+  const forms = (text) => [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
+  return texts.flatMap(forms).some((words) => words.join('\0') === argv.join('\0')) ? top : null
+}
 /** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
   const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
@@ -412,6 +419,8 @@ export async function recorded(asked, given, run) {
     return system.err(`broker: refused: --what ${asked.what} is merge-check.mjs's own label\n`), 2
   }
   const opened = openRepo(system.cwd())
+  const root = opened.ok ? unitBelowTop(asked.command, system.cwd(), opened.top) : null
+  if (root !== null) return system.err(`broker: refused: the unit suite counts only from the top folder; run it from ${safeText(root)}\n`), 1
   const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null
   if (stuck !== null) return system.err(`broker: refused: ${stuck}; finish it, then run again\n`), 1
   const started = begin(asked, system)

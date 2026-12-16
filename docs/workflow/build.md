@@ -80,10 +80,9 @@ the worktree with `{story}` and `{port}` filled in; it prepares the worktree the
 
 Before the builders start, and before a browser run, the lead runs `node .saen/stack-doctor.mjs [--stack <n>]`: it runs
 the repo's own `commands.stackDoctor` hook (the checks are the repo's) and prints `stack-doctor: ok` or `stack-doctor:
-commands.stackDoctor failed (exit <c>)` with the last lines of its output. A failure may end `(timed out after 300 s)`
-or `(interrupted by <signal>)` instead; with `--stack <n>`, success is `stack-doctor: ok (stack <n>)`. Examples:
-`docs/workflow/recipes/`. The brief says which stack a builder uses: after a migration story merges, the lead applies
-the pending migrations to the shared stack, or builders use the epic's own stack.
+commands.stackDoctor failed (exit <c>)` with the last lines of its output. Examples: `docs/workflow/recipes/`. The brief
+says which stack a builder uses: after a migration story merges, the lead applies the pending migrations to the shared
+stack, or builders use the epic's own stack.
 
 ### Frozen acceptance tests (before step 2)
 
@@ -109,7 +108,7 @@ In the same turn it starts a background agent or a long run, the lead arms `node
 that long, `DONE <file>` when the done file exists, or `INCIDENT <id>` when the repo opens an incident for the lead or
 the owner; the lead wakes on those and on nothing else. Each brief carries a wall-clock budget: past N minutes the agent
 writes what it has and stops. Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder
-says.
+says. Agents use own scratch folders.
 
 Every agent prompt carries one line `Stage: <stage>` (the words are in `docs/reference.md`, "Usage and the token hook");
 the token hook logs it with the agent's real totals, and `node .saen/usage.mjs <epic folder>` prints them by stage.
@@ -156,6 +155,7 @@ review and the final review, and for a missing or unreadable token log.
   `node .saen/broker.mjs run --record own-tests --story XX.N --class builder --what <label> -- <command>`, naming each
   test file you added or changed. `node .saen/story-ready.mjs` refuses READY without that `own-tests` record, passing,
   clean and covering your last commit (`checks.ready`); only the story's evidence may change after it.
+- **Last, record all unit tests** (`unitsBeforeReady`), fixes too.
 - A story whose header has `**Live service**: <name>` (not `none`) makes one real call to it through `node
   .saen/broker.mjs run --record live-call --story XX.N -- <command>` before READY; `story-ready.mjs` refuses it without
   that record (`checks.ready`).
@@ -169,7 +169,7 @@ review and the final review, and for a missing or unreadable token log.
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting
   carries a written reason beside it. When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to
   make it faster (`sl-fast-checks`) before the local gate is turned on.
-- Never add an entry to `.saen/known-failures.json`: only the owner or the coordinator adds one (§ 3).
+- Never add to `.saen/known-failures.json` (owner or coordinator only, § 3). Name a base failure's commit.
 - **Never edit a script while a run of it is going:** bash reads a script as it runs, so an edit can break the run. Copy
   the script and edit the copy.
 - **A shared test database is named:** a command that needs it alone starts with `--needs <name>` (§ 2). `node
@@ -211,9 +211,9 @@ review and the final review, and for a missing or unreadable token log.
 
 ### Merge (step 4)
 
-**The merger's scripts** (`sl-merger`; the lead runs none by hand): `builder-return.mjs check` compares the reply with
-git and the records, so nobody reads a log; `screen-collision.mjs none`, `rule-units.mjs units` and
-`rule-units.mjs no-save` come before the merge, `merge-check.mjs readers` and `clear` after it. A story marked
+**The merger's one command** (`sl-merger`; the lead runs none by hand): `node .saen/merge-story.mjs` runs
+`builder-return.mjs check` (so nobody reads a log), the unit record check, `screen-collision.mjs none`,
+`rule-units.mjs units`, `rule-units.mjs no-save`, the merge, `merge-check.mjs readers` and `clear`. A story marked
 `**Model**: sonnet + opus review (<reason>)` (risky) also gets one **Opus** agent that reads the story and its diff
 only, before READY; Sonnet fixes each finding once; nothing is re-reviewed.
 
@@ -283,7 +283,7 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
    part. The target is about 10 minutes (`batchCheck.targetMinutes`: printed, never a limit; no test is dropped). What
    the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
-   - Green: every part is green on that commit. The next batch starts only on green.
+   - Green: every part is green on that commit. The next batch starts only on green. Its last line names the gaps.
    - Red: fix everything together, then run the same complete check again, never one part alone. Meanwhile one fix
      story at a time may start: its file is new since the red commit, with `**Fixes batch check**: <first 12 of that>`.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses,
@@ -315,7 +315,7 @@ wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the ow
 Remove the batch's worktrees and story branches. The next batch branches from the new integration tip, so it always
 builds on checked work. A fix found later (at a later batch gate or at the final gate) recreates the story branch from
 the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is
-merged as step 4 says.
+merged as step 4 says. The lead fills free lanes and acts on finished background runs in the same turn.
 
 Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node
 .saen/run-ledger.mjs report`.
