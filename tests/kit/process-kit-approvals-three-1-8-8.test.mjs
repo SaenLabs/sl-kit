@@ -2,8 +2,8 @@
  * process-kit-approvals-three-1-8-8.test.mjs: story 112.10 (kit 1.9.0, in its 1.8.8 form), three approvals per epic.
  *
  * DW-1: after the Ready record a changed mockup no longer refuses; before it, as 1.8.7. DW-4, DW-9: a BRIEF.md changed
- * after the Plan answer passes unless a promise weakens (an In scope line removed or changed, a line added to Out of
- * scope, a missing or doubled heading); a story file added or removed, or a Done When item gone, after Ready refuses.
+ * after the Plan answer passes unless a line under In scope or Out of scope is added, removed or changed, or a heading
+ * is missing or doubled; a story file added or removed, or a Done When line gone, after Ready refuses.
  * DW-5: the approved brief is found by its hash in the history, or the 1.8.7 refusal stands. DW-6: a yes typed in
  * another session counts when the record names it. DW-8: prMockupCheck recomputes the list at the PR head. DW-10: after
  * Ready only a mockup that was there at the UI answer may change. DW-12: the sizes.
@@ -122,6 +122,16 @@ describe('DW-1: after Ready a changed mockup no longer refuses', () => {
     moved(l)
     expect(l.verdict()).toMatchObject(OK)
   })
+  it('with SAEN_GUARD_OVERRIDE set, mockupState still walks the mockups', () => {
+    const l = lab({ ready: false })
+    moved(l)
+    process.env.SAEN_GUARD_OVERRIDE = 'a reason'
+    try {
+      expect(l.verdict(FIRST).lines).toContain(LATE('moved.png'))
+    } finally {
+      delete process.env.SAEN_GUARD_OVERRIDE
+    }
+  })
   it('a mockup rewritten in place passes before and after Ready, as in 1.8.7', () => {
     const l = lab()
     l.later({ [`${MOCK}/list.png`]: 'a rewritten picture' }, 5)
@@ -160,20 +170,17 @@ describe('DW-10: after Ready only a mockup that was there at the UI answer may c
 })
 
 describe('DW-4, DW-9: the brief and the stories after the approvals', () => {
-  it('a change that weakens nothing passes: a line added to In scope, other text changed', () => {
+  it('text outside the two scope sections changed: passes', () => {
     const l = lab()
-    l.later({ [`${EPIC}/BRIEF.md`]: brief((b) => b.replace('- two\n', '- two\n- three\n').replace('first text', 'second text')) }, 5)
-    expect(l.verdict()).toMatchObject(OK)
-  })
-  it('a line removed from Out of scope passes', () => {
-    const l = lab()
-    l.later({ [`${EPIC}/BRIEF.md`]: brief((b) => b.replace('- not this\n', '')) }, 5)
+    l.later({ [`${EPIC}/BRIEF.md`]: brief((b) => b.replace('first text', 'second text')) }, 5)
     expect(l.verdict()).toMatchObject(OK)
   })
   it.each([
-    ['an In scope line changed', (b) => b.replace('- two', '- two, reworded'), 'an In scope line was removed or changed'],
-    ['an In scope line removed', (b) => b.replace('- two\n', ''), 'an In scope line was removed or changed'],
-    ['a line added to Out of scope', (b) => b.replace('- not this\n', '- not this\n- nor that\n'), 'a line was added to Out of scope'],
+    ['an In scope line changed', (b) => b.replace('- two', '- two, reworded'), 'a line under In scope was removed or changed'],
+    ['an In scope line removed', (b) => b.replace('- two\n', ''), 'a line under In scope was removed or changed'],
+    ['an In scope line added', (b) => b.replace('- two\n', '- two\n- three\n'), 'a line was added under In scope'],
+    ['an Out of scope line removed', (b) => b.replace('- not this\n', ''), 'a line under Out of scope was removed or changed'],
+    ['a line added to Out of scope', (b) => b.replace('- not this\n', '- not this\n- nor that\n'), 'a line was added under Out of scope'],
     ['a doubled heading', (b) => `${b}\n### In scope\n\n- extra\n`, 'no single "### In scope"'],
     ['a missing heading', (b) => b.replace('### Out of scope', '### Left out'), 'no single "### In scope" or "### Out of scope"'],
   ])('%s: refused until the plan is approved again', (_, change, why) => {
@@ -185,6 +192,40 @@ describe('DW-4, DW-9: the brief and the stories after the approvals', () => {
     expect(r.lines[0].startsWith(CHANGED(A.briefHash(BRIEF)))).toBe(true)
     expect(r.lines[0]).toContain(why)
   })
+  it.each([
+    ['under a sub-heading', '#### Details\n\n- deep'],
+    ['under a # line in a code fence', '```\n# a comment\n```\n- deep'],
+  ])('a line removed %s of In scope is still compared', (_, block) => {
+    const approved = BRIEF.replace('- two\n', `- two\n${block}\n`)
+    const l = lab({ hash: A.briefHash(approved) })
+    l.later({ [`${EPIC}/BRIEF.md`]: approved }, 4)
+    expect(l.verdict()).toMatchObject(OK)
+    l.later({ [`${EPIC}/BRIEF.md`]: approved.replace('- deep\n', '') }, 5)
+    expect(l.verdict().lines[0]).toContain('a line under In scope was removed or changed: "- deep"')
+  })
+  it('a continuation line of a Done When item removed, or a second heading above it: refused', () => {
+    const done = ['- [ ] **DW-1** one', '      and its second line', '- [ ] **DW-2** two']
+    const lost = story(['list.png', 'new.png'], [done[0], done[2]])
+    const l = lab()
+    const file = `${EPIC}/stories/STORY-12.1-a.md`
+    l.later({ [file]: story(['list.png', 'new.png'], done) }, 1)
+    l.later({ [file]: lost }, 5)
+    expect(l.verdict().lines[0]).toMatch(/story 12\.1 lost a Done When line after Ready: "and its second line"/)
+    l.later({ [file]: lost.replace('## Done When', `## Done When\n\n${done.join('\n')}\n\n## Done When`) }, 6)
+    expect(l.verdict().lines[0]).toMatch(/story 12\.1 has no single "## Done When" heading/)
+  })
+  it('a story gutted in the work tree only is seen before it is committed', () => {
+    const l = lab()
+    writeFileSync(join(l.root, `${EPIC}/stories/STORY-12.1-a.md`), story(['list.png', 'new.png'], ['- [ ] **DW-1** one']))
+    expect(l.verdict().lines[0]).toMatch(/story 12\.1 lost a Done When line/)
+  })
+  it('no commit older than the Ready answer: the stories cannot be compared, refused', () => {
+    const l = lab()
+    const states = {}
+    const scope = { chosen: [{ key: 'ready', message: { time: Date.parse('2026-12-01T00:00:00Z') } }] }
+    R.afterReadyPlan({ found: { copy: { commit: l.head() }, folder: FOLDER }, top: l.root, scope, stories: [], states })
+    expect(states.plan).toMatch(/cannot be read from git/)
+  })
   it('a story file added after Ready: refused; a story file removed: refused', () => {
     const l = lab()
     l.later({ [`${EPIC}/stories/STORY-12.3-c.md`]: NO_UI.replace('12.2', '12.3') }, 5)
@@ -193,10 +234,10 @@ describe('DW-4, DW-9: the brief and the stories after the approvals', () => {
     m.later({}, 5, [`${EPIC}/stories/STORY-12.2-b.md`])
     expect(m.verdict().lines[0]).toMatch(/^approvals: Plan approved: the stories changed after Ready \(was 12\.1, 12\.2; now 12\.1\)/)
   })
-  it('a Done When item removed after Ready: refused; a tick, or an item added: allowed', () => {
+  it('a Done When line removed after Ready: refused; a tick, or a line added: allowed', () => {
     const l = lab()
     l.later({ [`${EPIC}/stories/STORY-12.1-a.md`]: story(['list.png', 'new.png'], ['- [ ] **DW-1** one']) }, 5)
-    expect(l.verdict().lines[0]).toMatch(/^approvals: Plan approved: story 12\.1 lost a Done When item after Ready: "\*\*DW-2\*\* two"/)
+    expect(l.verdict().lines[0]).toMatch(/^approvals: Plan approved: story 12\.1 lost a Done When line after Ready: "- \[ \] \*\*DW-2\*\* two"/)
     const m = lab()
     m.later({ [`${EPIC}/stories/STORY-12.1-a.md`]: story(['list.png', 'new.png'], ['- [x] **DW-1** one', '- [ ] **DW-2** two', '- [ ] **DW-3** three']) }, 5)
     expect(m.verdict()).toMatchObject(OK)
@@ -252,6 +293,34 @@ describe('DW-8: prMockupCheck at the PR head', () => {
     l.later({ [`${MOCK}/new.png`]: 'a picture' }, 6)
     expect(check(l, [R.NONE])).toEqual({ ok: true, lines: [] })
   })
+  it('a row with the wrong story, before or after, and a row listed twice, are refused', () => {
+    const l = lab()
+    l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)
+    const [row] = listOf(l)
+    expect(check(l, [row.replace('story 12.1', 'story 12.2')]).lines).toHaveLength(2)
+    expect(check(l, [row, row]).lines).toEqual([expect.stringMatching(/new\.png \(extra\)$/)])
+  })
+  it('a report of two epics: only the rows under this epic are compared', () => {
+    const l = lab()
+    l.later({ [`${MOCK}/new.png`]: 'a newer picture' }, 5)
+    const other = '- `_evidence/mockups/other.png` (story 13.1): before none, after none'
+    expect(check(l, [`**${FOLDER}**`, ...listOf(l), '**13-other**', other])).toEqual({ ok: true, lines: [] })
+  })
+  it('a UI time git cannot read is unread, never "no mockup changed"', () => {
+    const l = lab()
+    const bad = '0'.repeat(40)
+    expect(R.uiTimeOf(l.root, bad, FOLDER)).toEqual({ unread: true })
+    expect(R.mockupLines(l.root, bad, [FOLDER])).toEqual({ lines: [], unread: [FOLDER] })
+  })
+  it('a second UI approval moves the baseline; a session added to the first record does not', () => {
+    const l = lab()
+    const first = R.uiTimeOf(l.root, l.head(), FOLDER)
+    const text = readme(A.briefHash(BRIEF))
+    l.later({ [`${EPIC}/README.md`]: text.replace(`"${UI}" (session ${S1})`, `"${UI}" (session ${S2})`) }, 5)
+    expect(R.uiTimeOf(l.root, l.head(), FOLDER)).toEqual(first)
+    l.later({ [`${EPIC}/README.md`]: text.replace(UI, 'the new screens are approved') }, 6)
+    expect(R.uiTimeOf(l.root, l.head(), FOLDER)).toEqual({ time: Date.parse('2026-12-08T10:06:01Z') })
+  })
   it('a report with no such section, and a head git cannot read, are refused', () => {
     const l = lab()
     expect(R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: '## Review\n', approvalTime: UI_TIME }).lines[0]).toMatch(/has no "## Mockups changed after approval" section/)
@@ -259,7 +328,7 @@ describe('DW-8: prMockupCheck at the PR head', () => {
   })
   it('without an approval time it takes the commit that recorded the UI answer', () => {
     const l = lab()
-    expect(R.uiTimeOf(l.root, l.head(), FOLDER)).toBe((Date.parse('2026-12-05T12:00:00Z') / 1000 + 1) * 1000)
+    expect(R.uiTimeOf(l.root, l.head(), FOLDER)).toEqual({ time: Date.parse('2026-12-05T12:00:01Z') })
   })
 })
 

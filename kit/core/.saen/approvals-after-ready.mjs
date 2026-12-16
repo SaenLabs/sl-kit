@@ -7,13 +7,13 @@
 // changes nothing. Importing it runs nothing.
 //
 // THE BRIEF (briefAfterPlan). The Plan record carries the hash of the BRIEF.md the owner approved. A BRIEF.md that
-// differs from it needs a new Plan answer ONLY when a promise weakens: a line of `### In scope` removed or changed, a
-// line added to `### Out of scope`, a missing or doubled one of those two headings. Any other change passes and is
-// listed in the PR report with the mockups. The approved text is found by its hash in the history of BRIEF.md (at
-// most 300 versions); when it is not found the refusal is the 1.8.7 one.
-// THE STORIES (afterReadyPlan). After the Ready record, a story file added or removed, or a Done When item (a line
-// `- [ ] ...` or `- [x] ...`, its tick ignored) gone, compared with the commit before the Ready answer, needs the plan
-// approved again (states.plan).
+// differs from it needs a new Plan answer when a line under `### In scope` or `### Out of scope` is added, removed or
+// changed, or one of those two headings is missing or doubled. Such a section ends at the next heading of level 1 to 3
+// outside a code fence. Any other change passes and is listed in the PR report with the mockups. The approved text is
+// found by its hash in the history of BRIEF.md (at most 300 versions); when it is not found the refusal is the 1.8.7 one.
+// THE STORIES (afterReadyPlan). After the Ready record, a story file added or removed, a non-blank line of a `## Done
+// When` section gone (ticks ignored), or that heading gone or doubled, compared with the commit before the Ready answer,
+// needs the plan approved again (states.plan). So does a history from which that commit cannot be told.
 // THE MOCKUPS (keptFor). A mockup rewritten in place never refused. After the Ready record, a mockup that 1.8.7 would
 // refuse as added after the UI answer passes when it is the same file moved to a new path (a changed one, one row in
 // changedSince) from a path first committed before the answer, in a story that had screens then. A new mockup, a
@@ -21,8 +21,9 @@
 // THE PR (prMockupCheck). The PR report lists the mockups changed since the UI answer (approvals-mockups.mjs
 // changedSince), each line "- `<path>` (story <id>): before ..., after ...", under `## Mockups changed after
 // approval`. prMockupCheck recomputes the list at the PR head against the blobs at the UI answer, never the previous
-// commit, and refuses a report whose list differs: one line per path, `(missing)` or `(extra)`. 112.24 calls it from
-// `check-gate.mjs pr`. The UI answer's time is the one given, else the commit that recorded `UI approved` (uiTimeOf).
+// commit, and refuses a report whose rows differ: one line per row, `(missing)` or `(extra)`. In a report of several
+// epics it reads the rows under the epic's `**<folder>**` line. 112.24 calls it from `check-gate.mjs pr`. The UI
+// answer's time is the one given, else the last commit that recorded a new `UI approved` record (uiTimeOf).
 // THE REPORT (withMockups). release-report.mjs fills the heading `## Mockups changed after approval` of its template.
 //
 // Exports: HEADING, NONE, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, mockupLines, mockupSection,
@@ -41,34 +42,61 @@ const lineSet = (lines) => {
   return out
 }
 
+const linesOf = (text) => String(text).split('\n').map((l) => l.replace(/\r$/, '').trimEnd())
+
+/**
+ * The sections of `text` under the headings `head` matches, outside code fences: { count, lines }, `lines` the non-blank
+ * lines of the first, up to the next heading `end` matches.
+ */
+function section(text, head, end) {
+  let [fence, count, open] = [null, 0, false]
+  const lines = []
+  for (const line of linesOf(text)) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence === null) {
+      if (head.test(line)) {
+        open = ++count === 1
+        continue
+      }
+      if (end.test(line)) open = false
+      if (mark) fence = mark
+    } else if (mark?.startsWith(fence) && line.trim() === mark) fence = null
+    if (open && line !== '') lines.push(line)
+  }
+  return { count, lines }
+}
+
 /** The non-blank lines under the one `### <name>` heading of a BRIEF.md, or null for none or two such headings. */
 function sectionLines(text, name) {
-  const lines = String(text).split('\n').map((l) => l.replace(/\r$/, ''))
-  const heads = lines.flatMap((l, i) => (l.trimEnd() === `### ${name}` ? [i] : []))
-  if (heads.length !== 1) return null
-  const rest = lines.slice(heads[0] + 1)
-  const end = rest.findIndex((l) => /^#{1,6} /.test(l))
-  return (end === -1 ? rest : rest.slice(0, end)).map((l) => l.trimEnd()).filter((l) => l.trim() !== '')
+  const found = section(text, new RegExp(`^### ${name}$`), /^#{1,3} /)
+  return found.count === 1 ? found.lines : null
+}
+
+/** A line of `from` that `to` holds fewer times, or undefined. */
+function lost(from, to) {
+  const kept = lineSet(to)
+  for (const [line, n] of lineSet(from)) if ((kept.get(line) ?? 0) < n) return line
+  return undefined
 }
 
 const cut = (line) => JSON.stringify(line.trim().slice(0, 60))
 
-/** Why a BRIEF.md now weakens the one approved (a reason), or null when only other lines changed. */
-function weakened(approved, now) {
-  const [inOld, inNow] = [sectionLines(approved, 'In scope'), sectionLines(now, 'In scope')]
-  const [outOld, outNow] = [sectionLines(approved, 'Out of scope'), sectionLines(now, 'Out of scope')]
-  if (inOld === null || inNow === null || outOld === null || outNow === null) {
-    return 'BRIEF.md has no single "### In scope" or "### Out of scope" heading'
+/** Why a BRIEF.md now needs a new yes (a reason), or null when both scope sections hold the same lines. */
+function scopeChanged(approved, now) {
+  for (const name of ['In scope', 'Out of scope']) {
+    const [was, is] = [sectionLines(approved, name), sectionLines(now, name)]
+    if (was === null || is === null) return 'BRIEF.md has no single "### In scope" or "### Out of scope" heading'
+    const gone = lost(was, is)
+    if (gone !== undefined) return `a line under ${name} was removed or changed: ${cut(gone)}`
+    const added = lost(is, was)
+    if (added !== undefined) return `a line was added under ${name}: ${cut(added)}`
   }
-  const [keptIn, wasOut] = [lineSet(inNow), lineSet(outOld)]
-  for (const [line, n] of lineSet(inOld)) if ((keptIn.get(line) ?? 0) < n) return `an In scope line was removed or changed: ${cut(line)}`
-  for (const [line, n] of lineSet(outNow)) if ((wasOut.get(line) ?? 0) < n) return `a line was added to Out of scope: ${cut(line)}`
   return null
 }
 
 /**
  * Called by approvals.mjs when BRIEF.md's hash is not the Plan record's. Returns null when the change passes (it is
- * listed in the PR report), else the refusal `message` (with the reason when a promise weakened).
+ * listed in the PR report), else the refusal `message` (with the reason when a scope section changed).
  */
 export function briefAfterPlan(found, plan, text, top, message) {
   const commit = commitOf(found.copy)
@@ -79,46 +107,45 @@ export function briefAfterPlan(found, plan, text, top, message) {
   const texts = shas.length === 0 ? null : textsAt(top, shas, path)
   const hit = texts === null ? -1 : texts.findIndex((t) => t !== null && briefHash(t) === plan.brief)
   if (hit === -1) return message
-  const why = weakened(texts[hit], text)
+  const why = scopeChanged(texts[hit], text)
   return why === null ? null : `${message}; ${why}`
 }
 
-/** The Done When items of a story: each `- [ ]` or `- [x]` line with the tick left out. */
-const items = (text) => {
-  const lines = String(text).split('\n').map((l) => l.replace(/\r$/, ''))
-  const start = lines.findIndex((l) => /^## Done When[ \t]*$/.test(l))
-  if (start === -1) return []
-  const rest = lines.slice(start + 1)
-  const end = rest.findIndex((l) => /^#{1,2} /.test(l))
-  return (end === -1 ? rest : rest.slice(0, end)).filter((l) => /^- \[[ xX]\] /.test(l)).map((l) => l.replace(/^- \[[ xX]\] /, '').trimEnd())
+/** The Done When section of a story: { count (of headings), lines (ticks left out) }. */
+function doneWhen(text) {
+  const found = section(text, /^## Done When$/, /^#{1,2} /)
+  return { count: found.count, lines: found.lines.map((l) => l.replace(/^(\s*- )\[[xX]\] /, '$1[ ] ')) }
 }
 
 /**
- * Sets `states.plan` when, after the Ready record, a story file was added or removed or a Done When item removed
- * (THE STORIES). `ctx`: mockupState's { found, top, scope, states }. Does nothing when the words were not read.
+ * Sets `states.plan` when, after the Ready record, a story file was added or removed or a Done When line removed
+ * (THE STORIES). `ctx`: mockupState's { found, top, scope, stories, states }; the stories are the gate's own (the work
+ * tree). Does nothing when the words were not read.
  */
-export function afterReadyPlan({ found, top, scope, states }) {
+export function afterReadyPlan({ found, top, scope, stories, states }) {
   const ready = scope.chosen?.find((c) => c.key === 'ready')
   if (!ready || states.plan) return
   const at = baselineOf(found, top, ready.message.time)
-  if (at === null || at.base === null) return
-  const [was, now] = [storiesAt(top, at.base, found.folder), storiesAt(top, at.head, found.folder)]
-  if (was === null || now === null) {
-    states.plan = 'the stories at the Ready answer cannot be read from git, so a change to them cannot be told'
+  const was = at === null || at.base === null ? null : storiesAt(top, at.base, found.folder)
+  if (was === null) {
+    states.plan = 'the stories at the Ready answer cannot be read from git (git failed, no commit is older than the answer, or the commit clocks disagree), so a change to them cannot be told'
     return
   }
+  const now = new Map(stories.map((s) => [s.id, s.text]))
   const names = (map) => [...map.keys()].sort().join(', ')
   if (names(was) !== names(now)) {
     states.plan = `the stories changed after Ready (was ${names(was)}; now ${names(now)}); show the owner the plan page again`
     return
   }
   for (const [id, text] of was) {
-    const left = lineSet(items(now.get(id)))
-    for (const [item, n] of lineSet(items(text))) {
-      if ((left.get(item) ?? 0) < n) {
-        states.plan = `story ${id} lost a Done When item after Ready: ${cut(item)}; show the owner the plan page again`
-        return
-      }
+    const [old, next] = [doneWhen(text), doneWhen(now.get(id))]
+    const gone = lost(old.lines, next.lines)
+    let why = null
+    if (old.count > 1 || next.count > 1 || next.count < old.count) why = 'has no single "## Done When" heading'
+    else if (gone !== undefined) why = `lost a Done When line after Ready: ${cut(gone)}`
+    if (why) {
+      states.plan = `story ${id} ${why}; show the owner the plan page again`
+      return
     }
   }
 }
@@ -154,13 +181,28 @@ export const mockupLine = (row) =>
   `- \`${clean(row.path)}\` (story ${row.story === null ? 'none' : clean(row.story)}): before ${shown(row.before, row.beforeId)}, after ${shown(row.after, row.afterId)}`
 
 /**
- * The time (ms, a second after the commit) of the first commit that recorded `UI approved` with a date in the epic's
- * README, so the mockups of that commit count as approved; null when none (a "not needed" record, or no record).
+ * The UI answer at `commit`: { time (ms, a second after the commit that last added a new dated `UI approved` record to
+ * the epic's README, so the mockups of that commit count as approved) }, { none: true } when no dated record was ever
+ * there (a "not needed" record, or none), { unread: true } when git cannot say.
  */
 export function uiTimeOf(top, commit, folder) {
-  const r = git(top, ['log', '--reverse', '--format=%ct', '-G', '^- \\*\\*UI approved\\*\\*: [0-9]{4}', commit, '--', `docs/epics/${folder}/README.md`])
-  const first = r.ok ? r.out.split('\n').find((l) => /^\d+$/.test(l)) : undefined
-  return first === undefined ? null : (Number(first) + 1) * 1000
+  const path = `docs/epics/${folder}/README.md`
+  const r = git(top, ['log', '--reverse', '--format=%H %ct', '-G', '^- \\*\\*UI approved\\*\\*: [0-9]{4}', commit, '--', path])
+  if (!r.ok) return { unread: true }
+  const rows = r.out.split('\n').map((row) => /^([0-9a-f]{40,64}) (\d+)$/.exec(row)).filter(Boolean)
+  const texts = textsAt(top, rows.map((m) => m[1]), path)
+  if (texts === null) return { unread: true }
+  const seen = new Set()
+  let time = null
+  rows.forEach((m, i) => {
+    for (const line of linesOf(texts[i] ?? '')) {
+      if (!/^- \*\*UI approved\*\*: [0-9]{4}/.test(line)) continue
+      const record = line.replace(/ \(session [^)]*\)$/, '')
+      if (!seen.has(record)) time = (Number(m[2]) + 1) * 1000
+      seen.add(record)
+    }
+  })
+  return time === null ? { none: true } : { time }
 }
 
 /** The changed-mockup lines of epics `epics` at `commit`: { lines, unread } (HEADING above). */
@@ -168,19 +210,18 @@ export function mockupLines(top, commit, epics) {
   const lines = []
   const unread = []
   for (const epic of epics) {
-    const time = uiTimeOf(top, commit, epic)
-    const rows = time === null ? [] : changedSince({ copy: { commit }, folder: epic }, top, time)
+    const ui = uiTimeOf(top, commit, epic)
+    const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder: epic }, top, ui.time)
     if (rows === null) unread.push(epic)
     else lines.push(...(epics.length > 1 && rows.length > 0 ? [`**${clean(epic)}**`] : []), ...rows.map(mockupLine))
   }
-  return { lines: lines.length > 0 ? lines : [NONE], unread }
+  return { lines: lines.length === 0 && unread.length === 0 ? [NONE] : lines, unread }
 }
 
 /** The section's text for the PR report of epics `epics` at HEAD. */
 export function mockupSection(top, epics) {
   const head = git(top, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
-  if (!head.ok) return NONE
-  const { lines, unread } = mockupLines(top, head.out.trim(), epics)
+  const { lines, unread } = head.ok ? mockupLines(top, head.out.trim(), epics) : { lines: [], unread: epics }
   return [...lines, ...unread.map((epic) => `The mockups of ${clean(epic)} could not be read from git.`)].join('\n')
 }
 
@@ -189,39 +230,46 @@ export function withMockups(report, top, epics) {
   return report.replace(/^## Mockups changed after approval[ \t]*$/m, (heading) => `${heading}\n\n${mockupSection(top, epics)}`)
 }
 
-/** The paths listed under HEADING in a PR report: [path], or null when it has no such section. */
-function listedPaths(report) {
-  const lines = String(report).split('\n').map((l) => l.replace(/\r$/, ''))
-  const start = lines.findIndex((l) => /^## Mockups changed after approval[ \t]*$/.test(l))
+/** The rows of epic `folder` under HEADING in a PR report, or null when it has no such section. */
+function listedRows(report, folder) {
+  const lines = linesOf(report)
+  const start = lines.findIndex((l) => /^## Mockups changed after approval$/.test(l))
   if (start === -1) return null
   const rest = lines.slice(start + 1)
   const end = rest.findIndex((l) => /^#{1,2} /.test(l))
+  let epic = null
   return (end === -1 ? rest : rest.slice(0, end)).flatMap((l) => {
-    const m = /^- `([^`]+)`/.exec(l)
-    return m ? [m[1]] : []
+    epic = /^\*\*(.+)\*\*$/.exec(l)?.[1] ?? epic
+    return /^- `[^`]+`/.test(l) && (epic === null || epic === clean(folder)) ? [l] : []
   })
 }
 
 /**
  * The PR-head check (R21, DW-8): `{ repo, folder, head, report, approvalTime? }`. Recomputes changedSince at `head`
- * against the blobs at the UI answer and compares it with the list in `report`. Returns { ok, lines }; a refusal is
- * one line per path: `refused: the PR report's changed-mockup list differs at <commit 12>: <path> (missing|extra)`.
+ * against the blobs at the UI answer and compares its lines with the rows in `report`. Returns { ok, lines }; a refusal
+ * is one line per row: `refused: the PR report's changed-mockup list differs at <commit 12>: <path> (missing|extra)`.
  */
 export function prMockupCheck({ repo, folder, head, report, approvalTime }) {
   const opened = openRepo(repo)
   const id = opened.ok ? git(opened.top, ['rev-parse', '--verify', '-q', `${head}^{commit}`]) : { ok: false }
   if (!opened.ok || !id.ok) return { ok: false, lines: [`refused: the PR head ${clean(head)} cannot be read from git`] }
   const commit = id.out.trim()
-  const time = approvalTime ?? uiTimeOf(opened.top, commit, folder)
-  const rows = time === null ? [] : changedSince({ copy: { commit }, folder }, opened.top, time)
+  const ui = approvalTime === undefined ? uiTimeOf(opened.top, commit, folder) : { time: approvalTime }
+  const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder }, opened.top, ui.time)
   if (rows === null) return { ok: false, lines: [`refused: the changed mockups cannot be read at ${commit.slice(0, 12)}`] }
-  const listed = listedPaths(report)
+  const listed = listedRows(report, folder)
   if (listed === null) return { ok: false, lines: [`refused: the PR report has no "${HEADING}" section`] }
-  const [want, have] = [rows.map((row) => clean(row.path)), new Set(listed)]
-  const differs = [
-    ...want.filter((p) => !have.has(p)).map((p) => `${p} (missing)`),
-    ...listed.filter((p) => !want.includes(p)).map((p) => `${p} (extra)`),
-  ]
+  const want = rows.map(mockupLine)
+  const without = (from, to) => {
+    const left = lineSet(to)
+    return from.filter((line) => {
+      const n = left.get(line) ?? 0
+      left.set(line, n - 1)
+      return n <= 0
+    })
+  }
+  const path = (line) => /^- `([^`]+)`/.exec(line)[1]
+  const differs = [...without(want, listed).map((l) => `${path(l)} (missing)`), ...without(listed, want).map((l) => `${path(l)} (extra)`)]
   const lines = differs.map((d) => `refused: the PR report's changed-mockup list differs at ${commit.slice(0, 12)}: ${d}`)
   return { ok: lines.length === 0, lines }
 }

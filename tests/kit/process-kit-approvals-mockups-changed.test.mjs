@@ -4,13 +4,13 @@
  * DW-2: `changedSince(found, top, approvalTime)` returns [{ path, story, before, after }] for the mockups that differ
  * between the commit before the approval and the epic's commit; `before` is null for a new mockup and `after` null
  * for a removed one; a moved mockup is one row; it reads git, never the work tree.
- * DW-11: `mockupState` reads the override (`overrideFirst`) before its mockup walk.
+ * A history whose commit clocks cannot tell what was there at the approval gives null.
  *
  * Each case makes a real git repo in a temporary folder with epic `docs/epics/12-demo/`; no case reads the real home.
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as M from '../../kit/core/.saen/approvals-mockups.mjs'
@@ -112,34 +112,15 @@ describe('DW-2: changedSince', () => {
     expect(rows.map((r) => [r.before, r.after !== null])).toEqual([[null, true], [null, true], [null, true]])
   })
 
+  it('a commit dated before the approval on top of one dated after it: the clocks cannot tell, null', () => {
+    const l = lab()
+    commitAt(l.root, { [`${MOCK}/a.png`]: 'A2' }, at(5))
+    commitAt(l.root, { [`${MOCK}/b.png`]: 'B2' }, at(1))
+    expect(l.rows()).toBe(null)
+  })
+
   it('a head git cannot read gives null', () => {
     const l = lab()
     expect(M.changedSince({ copy: { commit: '0'.repeat(40) }, folder: FOLDER }, l.root, UI_TIME)).toBe(null)
-  })
-})
-
-describe('DW-11: the override is read before the mockup walk', () => {
-  const ctx = (extra) => ({ found: null, top: '/nonexistent', ref: null, scope: {}, stories: [], keys: ['ui'], records: { ui: { words: 'x' } }, states: {}, ...extra })
-
-  it('with a valid override, mockupState returns at once: no hook, no git', () => {
-    const states = {}
-    let called = 0
-    M.mockupState(ctx({ states, overrideFirst: () => true, after: { afterReadyPlan: () => { called++ } } }))
-    expect(called).toBe(0)
-    expect(states).toEqual({})
-  })
-
-  it('with none, the walk goes on: the after-Ready hook is called with the same context', () => {
-    let seen = null
-    M.mockupState(ctx({ overrideFirst: () => false, after: { afterReadyPlan: (c) => { seen = c } } }))
-    expect(seen?.top).toBe('/nonexistent')
-  })
-
-  it('the source reads overrideFirst before kitStart and the mockup walk', () => {
-    const text = readFileSync(join(__dirname, '..', '..', 'kit', 'core', '.saen', 'approvals-mockups.mjs'), 'utf8')
-    const body = text.slice(text.indexOf('export function mockupState'))
-    expect(body.indexOf('overrideFirst')).toBeGreaterThan(-1)
-    expect(body.indexOf('overrideFirst')).toBeLessThan(body.indexOf('kitStart(top)'))
-    expect(body.indexOf('overrideFirst')).toBeLessThan(body.indexOf('folderIndex('))
   })
 })

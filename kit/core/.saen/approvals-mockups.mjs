@@ -28,7 +28,7 @@
 // 1.8.7 also one added more than once or ever deleted) is asked of git on its own, as before.
 //
 // AFTER READY (kit 1.9.0). With the Ready record counted, a mockup moved to a new path after the UI answer, from a path
-// first committed before it, no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists what changed. mockupState reads the override first (overrideFirst, require-lease.mjs) and walks nothing with one.
+// first committed before it, no longer refuses (approvals-after-ready.mjs keptFor); changedSince lists what changed.
 //
 // Exports: UNCHECKED, byHand(system), kitStart(top), git, commitOf, textsAt, baselineOf, storiesAt, firstAdded, changedSince, mockupState(ctx), lineOf(key, state), guardListed(top),
 // notChecked(result), onlyNotChecked(result), refusalLines(result, prefix), verdictLines(result, prefix, words).
@@ -46,8 +46,6 @@ export { UNCHECKED }
 
 /** session-roles.mjs, or null when it cannot be loaded (then no log is found by hand: not checked). */
 const ROLES = await import('./session-roles.mjs').catch(() => null)
-/** require-lease.mjs (112.9's overrideFirst), or null when it cannot be loaded. */
-const LEASE = await import('./require-lease.mjs').catch(() => null)
 
 const LOCK = '.saen/process-kit.lock.json'
 const GIT_MS = 5000
@@ -256,18 +254,22 @@ const MOCKUP_DIR = '_evidence/mockups/'
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/
 
 /** The commit the epic is read from, and the newest first-parent commit of it that is committed before the second of
- * `time` (ms): { head, base }, base null when there is none; null when git cannot say. */
+ * `time` (ms): { head, base }, base null when there is none; null when git cannot say, or when the commit clocks cannot
+ * tell (a commit not before that second lies under one that is). */
 export function baselineOf(found, top, time) {
   const head = commitOf(found.copy)
   if (head === null || !Number.isFinite(time)) return null
   const r = git(top, ['log', '--first-parent', '--format=%H %ct', head], 64 * 1024 * 1024, undefined, LOG_MS)
   if (!r.ok) return null
   const second = Math.floor(time / 1000)
+  let base = null
   for (const row of r.out.split('\n')) {
     const m = /^([0-9a-f]{40,64}) (\d+)$/.exec(row)
-    if (m && Number(m[2]) < second) return { head, base: m[1] }
+    if (!m) continue
+    if (Number(m[2]) < second) base ??= m[1]
+    else if (base !== null) return null
   }
-  return { head, base: null }
+  return { head, base }
 }
 
 /** The stories of the epic folder in a commit: Map(id -> text), or null when git cannot say. */
@@ -331,7 +333,6 @@ export function changedSince(found, top, approvalTime) {
  */
 export function mockupState(ctx) {
   const { found, top, ref, scope, stories, keys, records, states, after } = ctx
-  if ((ctx.overrideFirst ?? LEASE?.overrideFirst)?.()) return // 112.9: a valid override is read before any git call
   after?.afterReadyPlan?.(ctx) // kit 1.9.0: the plan rules after the Ready record (approvals-after-ready.mjs)
   if (!keys.includes('ui') || states.ui || !records.ui?.words) return
   const pick = scope.chosen?.find((c) => c.key === 'ui')
