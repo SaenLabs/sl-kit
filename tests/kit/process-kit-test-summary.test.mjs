@@ -87,3 +87,63 @@ describe('names are made safe', () => {
     expect(m.summarize(log).failures[0].name).toBe('bad \\u{202e}evil\\u{7} name')
   })
 })
+
+describe('DW-3: at most 40 lines', () => {
+  const many = (n) => ['TAP version 13',
+    ...Array.from({ length: n }, (_, i) => `not ok ${i + 1} - t${i + 1}\n  ---\n  location: '/w/f.test.mjs:${i + 1}:1'\n  ...`),
+    `1..${n}`, `# tests ${n}`, '# pass 0', `# fail ${n}`, ''].join('\n')
+  it('shows 39 failures whole', () => {
+    const s = m.summarize(many(39))
+    expect(s.lines).toHaveLength(40)
+    expect(s.lines.at(-1)).toBe('FAIL /w/f.test.mjs:39 t39')
+  })
+  it('cuts 100 failures to 40 lines ending with the count and the log path', () => {
+    const r = spawnSync(process.execPath, [SCRIPT, join(temp(), 'x.log')], { encoding: 'utf8' })
+    expect(r.status).toBe(2) // an unreadable file
+    const dir = temp()
+    writeFileSync(join(dir, 'big.log'), many(100))
+    const out = cli(join(dir, 'big.log')).stdout.trimEnd().split('\n')
+    expect(out).toHaveLength(40)
+    expect(out.at(-1)).toBe(`and 63 more failures in ${join(dir, 'big.log')}`)
+    expect(out[1]).toBe('FAIL /w/f.test.mjs:1 t1')
+  })
+})
+
+describe('DW-4: an unknown format, or no count line', () => {
+  it('prints the not-known line and the last 20 lines, never "0 failed"', () => {
+    const dir = temp()
+    const body = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join('\n')
+    writeFileSync(join(dir, 'u.log'), `${body}\n`)
+    const out = cli(join(dir, 'u.log')).stdout.trimEnd().split('\n')
+    expect(out[0]).toBe(`test-summary: format not known, read ${join(dir, 'u.log')}`)
+    expect(out.slice(1)).toEqual(Array.from({ length: 20 }, (_, i) => `line ${i + 31}`))
+    expect(out.join('\n')).not.toMatch(/failed/)
+  })
+  it('a TAP log cut before its count lines is not known', () => {
+    const s = m.summarize('TAP version 13\nok 1 - a\nnot ok 2 - b\n', 'x.log')
+    expect(s.format).toBeNull()
+    expect(s.lines[0]).toBe('test-summary: format not known, read x.log')
+  })
+  it('a Vitest log with no count line is not known', () => {
+    expect(m.summarize(' FAIL  a.test.mjs > t\nboom\n').counts).toBeNull()
+  })
+  it('empty text is not known', () => {
+    expect(m.summarize('').lines).toEqual(['test-summary: format not known, read the log'])
+  })
+})
+
+describe('DW-5: summarize(text)', () => {
+  it('returns { format, counts, failures, lines }', () => {
+    const s = m.summarize(text('vitest.log'))
+    expect(Object.keys(s).sort()).toEqual(['counts', 'failures', 'format', 'lines'])
+    expect(s.failures[0]).toEqual({ file: 'v.test.mjs', line: 4, name: 'suite one > breaks' })
+  })
+  it('counts is null when not found, with format null', () => {
+    const s = m.summarize('nothing here')
+    expect(s).toMatchObject({ format: null, counts: null, failures: [] })
+  })
+  it('the CLI refuses a call with no file or two', () => {
+    expect(cli().status).toBe(2)
+    expect(cli('a', 'b').status).toBe(2)
+  })
+})
