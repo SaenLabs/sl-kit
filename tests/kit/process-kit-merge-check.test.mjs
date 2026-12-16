@@ -255,7 +255,7 @@ describe('review fixes: M11 a fix on the branch, M13 browser specs, M6 the reser
     const picked = await selectReaders(lab.repo, `${merge}^1`, merge, [], lab.system)
     expect(picked.units).not.toContain('e2e/login.spec.js')
     expect(picked.checks).toContain('e2e/login.spec.js')
-    const off = new Lab({ commands: { runChecks: null } })
+    const off = new Lab({ commands: { runChecks: null, checksForChange: null } })
     const other = off.merge('12.1', { 'e2e/login.spec.js': "go('/login')\n" })
     const none = await selectReaders(off.repo, `${other}^1`, other, [], off.system)
     expect(none.units).toEqual([])
