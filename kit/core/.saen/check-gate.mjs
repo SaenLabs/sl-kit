@@ -456,7 +456,10 @@ export async function main(args, system = SYSTEM) {
   }
   const asked = { repo: opened.top, epic }
   const gate = command === 'batch' ? batchGate(asked, system) : prChecks({ ...asked, branch: given.head, base: given.base }, system)
-  const mockups = command !== 'pr' ? { ok: true, lines: [] } : await import('./release-speed.mjs') // kit 1.9.0: prMockupCheck (112.10)
+  // a --head branch prChecks refused as not here is not read again for the mockup list: one line, not two
+  const named = given.head !== undefined && BRANCH_NAME.test(given.head)
+  const gone = given.head !== undefined && (!named || commitOf(gitOf(opened.top, system), `refs/heads/${given.head}`) === null)
+  const mockups = command !== 'pr' || gone ? { ok: true, lines: [] } : await import('./release-speed.mjs') // kit 1.9.0: prMockupCheck (112.10)
     .then((m) => m.prMockups(opened.top, epic, given.head), (e) => ({ ok: false, lines: [`checks: cannot check the mockup list: ${safeText(e.message)}`] }))
   if (gate.ok && gate.note) system.out(`${gate.note}\n`)
   for (const line of [...gate.lines, ...mockups.lines]) system.out(`${line}\n`)
