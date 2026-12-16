@@ -33,6 +33,7 @@
         ".saen/deps-gate.mjs",
         ".saen/nightly.mjs",
         ".saen/release-report.mjs",
+        ".saen/release-speed.mjs",
         ".saen/workers.mjs",
         ".saen/affected-tests.mjs",
         "docs/workflow/settings.md",

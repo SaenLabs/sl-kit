@@ -180,7 +180,8 @@
     ],
     "core/docs/epics/_release-report-template.md": [
       { "lines": 77, "bytes": 2993, "reason": "added in kit 1.5.0 by 101.13; the size at the batch 2 merge" },
-      { "lines": 80, "bytes": 3307, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" }
+      { "lines": 80, "bytes": 3307, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
+      { "lines": 116, "bytes": 4704, "reason": "112.24: the speed table and brief changes; the size at the batch 3 merge" }
     ],
     "core/.saen/checks-ran.mjs": [
       { "lines": 438, "bytes": 22794, "reason": "added in kit 1.5.0 by 101.3; the size at the batch 2 merge" },
