@@ -52,13 +52,17 @@
 //     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding.
 //     Kit 1.8.5: when the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it
 //     fails one line says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
+//   - UNIT SUITES (1.9.0, unless checks.unitsBeforeReady is false): commands.unitAll, and unitShared when set, of the
+//     settings at the merge base each need an own-tests or light-check record of exactly that command (`bash -c`, `sh -c`
+//     or its words), exit 0, clean, that `covers` T. Not checked, with one line on stderr: no unitAll, or a story cut
+//     from a kit without this rule (the merge base's copy of this file). builder-return.mjs asks the same.
 // Every printed value has its control characters and direction marks escaped.
-//
-// Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
+// Exports: SYSTEM, readySettings, readyFindings, unitFindings, requirementTexts, fixStories (release-report.mjs lists them).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { readDefaultChecks } from './opt-in.mjs'
+import { createHash } from 'node:crypto'
+import { readCommitSettings, readDefaultChecks } from './opt-in.mjs'
 import { collectTokens } from './usage.mjs'
 
 /** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
@@ -121,7 +125,7 @@ const attemptReal = (path) => { try { return realpathSync(path) } catch { return
 export function readySettings(top, system = SYSTEM) {
   const read = readDefaultChecks(top, (...args) => system.git(top, args))
   if (read.error !== undefined) return { error: read.error }
-  return { on: read.checks.ready === true, testFiles: read.checks.testFiles }
+  return { on: read.checks.ready === true, testFiles: read.checks.testFiles, units: read.checks.unitsBeforeReady !== false }
 }
 
 /** The `DW-n` items of `## Done When` (DONE WHEN TEXT above): [{ id, text }], in order; items with no id left out. */
@@ -257,6 +261,27 @@ function baseFinding(git, { base, from, tip, folder }) {
   return fits ? null : `--base ${show(base)} is not the epic's integration branch (${names}) or its merge base with the story`
 }
 
+/** UNIT SUITES above, for tip `tip` cut at merge base `from`: { lines (findings), said (for stderr) }. */
+export function unitFindings({ top, tip, from, id, folder }, records, system = SYSTEM) {
+  const skip = (text) => ({ lines: [], said: [`units not checked: ${text}`] })
+  const old = system.git(top, ['cat-file', 'blob', `${from}:.saen/story-ready-records.mjs`]) // the kit the story was cut from
+  if (old.status === 0 && !old.stdout.includes('unitsBeforeReady')) return skip('the story was cut before the kit had this rule')
+  const read = readCommitSettings(from, top)
+  const { commands } = read.settings // the defaults (no unitAll) when in error
+  if (!read.ok) return skip(`the settings at ${from.slice(0, 12)} are in error`)
+  if (commands.unitAll === null) return skip('commands.unitAll is not set')
+  const lines = []
+  for (const name of ['unitAll', 'unitShared'].filter((one) => commands[one])) {
+    const text = commands[name]
+    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
+    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
+    const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
+      argv.includes(r.argv) && covers(r, tip, folder === null ? [] : [`docs/epics/${folder}/`], top, system))
+    const run = `node .saen/broker.mjs run --record own-tests --story ${id} --class builder --what ${id}-units -- bash -c '${text.replaceAll("'", "'\\''")}'`
+    if (!green) lines.push(`no green unit record (commands.${name}) covering ${tip.slice(0, 12)}; run: ${show(run)}`)
+  }
+  return { lines, said: [] }
+}
 /** The own-tests and live-call findings, from the records of the story. */
 function recordFindings(context, records, system) {
   const { git, top, tip, mergeBase, id, folder, text, testFiles } = context
@@ -392,7 +417,7 @@ function tokenFindings(top, folder, id, system) {
  * path), --base `base` (null when not given): { lines, notes, text } (text: the story's committed text at T, or null
  * when it cannot be read), or { usage } for exit 2.
  */
-export function readyFindings({ top, storyPath, base, testFiles = [] }, system = SYSTEM) {
+export function readyFindings({ top, storyPath, base, testFiles = [], units = true }, system = SYSTEM) {
   const git = (...args) => system.git(top, args)
   const one = (line) => ({ lines: [`${NAME}: ${line}`], notes: [], text: null })
   if (base === null) return one('--base is needed while checks.ready is on (the branch the story was cut from)')
@@ -434,6 +459,7 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   const mergeBase = git('merge-base', from, tip).stdout.trim()
   const folder = EPIC_FOLDER.exec(path)?.[1] ?? null
   let records = null
+  let suites = { lines: [], said: [] }
   try {
     records = system.readRecords({ story: id }, system).filter((r) => folder === null || r.epic === folder)
   } catch (error) {
@@ -442,12 +468,14 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   if (!COMMIT.test(mergeBase)) lines.push(`${NAME}: ${show(base)} and ${tip.slice(0, 12)} have no merge base`)
   else if (records !== null) {
     lines.push(...recordFindings({ git, top, tip, mergeBase, id, folder, text, testFiles }, records, system))
+    if (units) suites = unitFindings({ top, tip, from: mergeBase, id, folder }, records, system)
+    lines.push(...suites.lines.map((line) => `${NAME}: ${line}`))
   }
   const before = textAt(git, from, path)
   if (before === null) lines.push(`${NAME}: the story file is not on ${show(base)}: ${show(path)}`)
   else lines.push(...textFindings(before, text))
   const tokens = tokenFindings(top, folder, id, system)
-  return { lines: [...lines, ...tokens.lines], notes: [...notes, ...tokens.notes], text }
+  return { lines: [...lines, ...tokens.lines], notes: [...notes, ...tokens.notes], said: suites.said.map((line) => `${NAME}: ${line}`), text }
 }
 
 /** The story files of an epic with a `**Fixes batch check**` or `**Fixes full run**` line: [{ story, kind, commit }]. */

@@ -175,6 +175,7 @@
 //   batchWorkers                a whole number from 1 to 64; 6. The shards a batch check's screens part gets
 //                               (SAEN_SHARDS), fewer only when its share of the CPUs is smaller (batch-check.mjs).
 //                               Top-level, as a 1.8.x reader refuses an unknown key in checks; read as checks.batchWorkers
+//   unitsBeforeReady            false: off; read as checks.unitsBeforeReady
 //   guard.warnAt                a number above 0 and at most 1; 0.5. The share of its time limit after which a guard
 //                               check warns
 //   context.remindAt            a whole number from 1000 to 10000000; 500000. The context tokens after which a session
@@ -392,7 +393,7 @@ const GROUPS = {
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
   watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
   approvals: ['since', 'storyBranch'],
-  checks: ['ready', 'batch', 'pr', 'testFiles'],
+  checks: ['ready', 'batch', 'pr', 'testFiles', 'unitsBeforeReady'],
   drift: ['allow'],
   sessions: ['mode'],
   batchCheck: ['targetMinutes', 'mapMaxCommits'],
@@ -402,7 +403,7 @@ const GROUPS = {
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers', 'unitsBeforeReady']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
@@ -1417,10 +1418,11 @@ function readRiskyPaths(value, settings, wrong) {
   if (good) settings.riskyPaths = out
 }
 
-// ── the keys of kit 1.8.8 (story 112.3, ruling R9: every new key of Epic 112) ──
+// ── the keys of kit 1.8.8 (story 112.3, ruling R9) ──
 const MAX_REMIND_AT = 10_000_000
-/** Checks the keys of kit 1.8.8 (see the top of this file), and puts each good value in `settings`. */
+/** The 1.8.8 keys: each good value goes in `settings`. */
 function readKeys188(file, groups, settings, wrong) {
+  for (const from of [file, groups.checks]) readFlag(from, 'checks', 'unitsBeforeReady', settings.checks, wrong)
   if (has(file, 'riskyPaths')) readRiskyPaths(file.riskyPaths, settings, wrong)
   if (has(file, 'batchWorkers')) {
     if (isIntIn(file.batchWorkers, 1, MAX_SHARDS)) settings.checks.batchWorkers = file.batchWorkers
@@ -1434,7 +1436,7 @@ function readKeys188(file, groups, settings, wrong) {
   readFlag(groups.alerts, 'alerts', 'ownerPush', settings.alerts, wrong)
 }
 
-/** The lines of `show` for the keys of kit 1.8.5 and 1.8.8: only those whose value is not the default. */
+/** `show` lines of the 1.8.5 and 1.8.8 keys that are not the default. */
 function lines185(settings) {
   const normal = defaults()
   const one = (group, key) => {
@@ -1448,6 +1450,7 @@ function lines185(settings) {
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
     ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
+    ...one('checks', 'unitsBeforeReady'),
     ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
       .flatMap(([group, key]) => one(group, key)),
     ...(Object.keys(settings.riskyPaths).length === 0 ? [] : [`riskyPaths: ${safeText(JSON.stringify(settings.riskyPaths))}`]),
@@ -1856,11 +1859,12 @@ export function readDefaultChecks(top, run = gitText(top)) {
     if (!ok) return { error: errors.join('; ') }
     for (const key of gates) checks[key] ||= settings.checks[key]
     checks.testFiles = [...new Set([...checks.testFiles, ...settings.checks.testFiles])]
+    if (settings.checks.unitsBeforeReady === false) checks.unitsBeforeReady = false
   }
   return { checks }
 }
 
-// ── the commands ─────────────────────────────────────────────────────────────
+// ── the commands ────────────────────────────────────────
 
 function show(settings, listed = false) {
   const list = (value) => (value.length === 0 ? 'none' : safeText(JSON.stringify(value)))

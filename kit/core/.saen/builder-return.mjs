@@ -15,6 +15,8 @@
 //                                                   exit code (the id is check-records.mjs recordId), run at
 //                                                   COMMIT or an ancestor of it
 //         OPEN: <one line> | none                   `none` is not allowed with blocked or stopped
+//       A done return, a fix return too, also needs story-ready.mjs's unit record at COMMIT when checks.ready is on
+//       (story-ready-records.mjs UNIT SUITES; `UNITS: ...`, with the command that makes it).
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
 //       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
 //       Prints `builder-return: ok` (done with `CHECKS: none` also prints `builder-return: no checks recorded`) and
@@ -28,6 +30,7 @@ import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readAll, recordId } from './check-records.mjs'
+import { readySettings, unitFindings } from './story-ready-records.mjs'
 
 const NAME = 'builder-return'
 const MAX_REPLY = 64 * 1024
@@ -86,6 +89,23 @@ function integrationOf(settingsText, epic) {
   return template.replaceAll('{NN}', parts[1]).replaceAll('{slug}', parts[2])
 }
 
+/** UNITS: story-ready.mjs's unit-suite rule for the returned commit `tip`; what was not checked goes to stderr. */
+function units(tip, { story, epic, from }, system) {
+  const top = system.git(['rev-parse', '--show-toplevel']).stdout.trim()
+  const gits = { git: (_, args) => system.git(args) }
+  const settings = top === '' ? { on: false } : readySettings(top, gits)
+  const base = system.git(['merge-base', from, tip]).stdout.trim()
+  if (settings.error !== undefined) return system.err(`${NAME}: units not checked: the settings are in error\n`), []
+  if (!settings.on || !settings.units || base === '') return []
+  let records
+  try { records = system.records().map((one) => one.record).filter((r) => r.story === story) } catch (error) {
+    return [`UNITS: records cannot be read (${esc(error.message)})`]
+  }
+  const found = unitFindings({ top, tip, from: base, id: story, folder: epic }, records, gits)
+  for (const line of found.said) system.err(`${NAME}: ${line}\n`)
+  return found.lines.map((line) => `UNITS: ${line}`)
+}
+
 /** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
  * for each accepted check: whether it ran at the returned commit or an earlier one. */
 export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
@@ -101,6 +121,7 @@ export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []
   else {
     full = tip.find((id) => id.startsWith(keys.COMMIT))
     const from = base ?? integrationOf(system.git(['show', 'HEAD:.saen/process.json']).stdout, epic)
+    if (keys.STATUS === 'done') out.push(...units(full, { story, epic, from }, system))
     const diff = system.git(['diff', '--name-only', '--no-renames', '-z', `${from}...${full}`])
     if (diff.status !== 0) out.push(`FILES: git cannot diff ${esc(from)}...${keys.COMMIT}`)
     else {
