@@ -116,6 +116,12 @@ describe('112.14: the kit 1.9.0 rules', () => {
     expect(entry.split('\n').filter((l) => l.length > 120)).toEqual([])
   })
 
+  it('DW-11: fitting build.md in its cap drops no rule: the batch order, and step 6 starting with its condition', () => {
+    has(F.BUILD, ['Batches run one after another: the next batch starts from the merged result of the one before.',
+      'Two groups of stories that could run at the same time are one batch, not two parallel batches.'])
+    expect(raw(F.BUILD).split('\n').filter((l) => l.startsWith('Where `optIn.runLedger` is on: The batch notes'))).toHaveLength(1)
+  })
+
   it('DW-11: the stage files stay within their caps', () => {
     // The size records the merger adds: build.md, finish-and-release.md, plan.md, settings.md and the skills.
     for (const file of [F.BUILD, F.FINISH, F.PLAN, F.SETTINGS, F.SESSIONS]) {
