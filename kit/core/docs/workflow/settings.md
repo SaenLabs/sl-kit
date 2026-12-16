@@ -20,8 +20,8 @@ repo also drops the shared database's name (the broker's needs flag) from its un
 Without `commands.storyDbUp`, or with `optIn.runLedger` off (db-up keeps its record in the run ledger), the command
 runs on the shared database and says so.
 
-**Per-merge units.** `commands.unitAll` gets the unit test files to run in the file `$SAEN_FILES`; a command that does
-not read it runs every unit test, and the check prints one line saying so with the time.
+**Per-merge units.** A `commands.unitAll` that names `SAEN_FILES` runs at each story merge, on the files listed there;
+any other waits for the batch check.
 
 | Key | What it holds |
 |---|---|
@@ -65,7 +65,7 @@ not read it runs every unit test, and the check prints one line saying so with t
 | `broker.maxWall` | optional: minutes by class, with the keys `release`, `final`, `builder` and `nightly` only, each a whole number from 1 to 10080 (`{}` when missing: no limit); a run that outlasts its class's limit is reported and never stopped: off until set |
 | `broker.psi` | optional: `holdAvg10` (above 0 and at most 100; 10 when missing) and `disturbAvg10` (above 0 and at most 100; 25 when missing): the memory pressure percent (Linux `some avg10`) above which a new run waits, and above which a `final` or `release` run is logged as disturbed; a computer with no pressure file is not touched: harmless until set |
 | `broker.commands` | optional: a list of at most 64 `{ "pattern", "needs", "quiet", "changes" }`, only `pattern` required (`[]` when missing): a heavy command, as 1 to 8 words with an optional `*` at the end, that the command guard refuses outside the broker with `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`; the other three are the names the run must hold: off until set |
-| `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4) and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 1 CPU gets 1-1, 4 get 1-3, 8 get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45; `full-check.mjs` takes the same range: harmless until set |
+| `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: the formula: `docs/reference.md`; `full-check.mjs` takes the same range: harmless until set |
 | `broker.ports` | optional: `"<from>-<to>"`, whole numbers 1024 to 65535, at most 4096 ports; `"20000-20999"` when missing. `--ports <n>` (1 to 16) on `broker.mjs run` or `full-check.mjs start` leases the n lowest free ports of it and sets `SAEN_PORTS` (a comma list) and `SAEN_PORT` (the first). Set it only once every worktree has kit 1.8.4: an older kit calls the key unknown. Move fixed test ports out of this range: harmless until set |
 | `commands.stackUp` | optional: the repo's own command that starts one stack of the pool, 1 to 4000 characters, with `{stack}` (the stack's number) replaced and `SAEN_STACK_ID` in its environment (`{story}` and `{port}` are errors); run in the worktree of the run that takes the stack: off until set |
 | `commands.stackDown` | optional: the repo's own command that stops stack `{stack}`, run when a stack has sat idle for `broker.stacks.idleStopMin` minutes or its reset fails: off until set |
@@ -101,7 +101,8 @@ not read it runs every unit test, and the check prints one line saying so with t
 | `batchWorkers` | optional: 1 to 64; 6 when missing: the screen shards of a batch check. A top-level key that 1.8.x ignores; inside `checks` it is settings in error |
 | `guard.warnAt` | optional: above 0 and at most 1; 0.5 when missing: the share of its time limit after which a guard check says it was slow |
 | `context.remindAt` | optional: 1000 to 10000000; 500000 when missing: the context tokens after which a session is reminded to compact at its next checkpoint |
-| `alerts.ownerPush` | optional: `true` or `false`; `true` when missing: read from 1.9.1, when the phone push comes; until then it does nothing |
+| `alerts.ownerPush` | optional: `true` or `false`; `true` when missing: an owner-only refusal also asks the session for one push to the owner. The kit's own phone push: read from 1.9.1, when it comes |
+| `unitsBeforeReady` | optional: `false` lets a story be READY without a unit record (`docs/workflow/build.md`, worker rules); top-level, read from the default branch |
 | `drift.allow` | optional: 0 to 100 texts `"<path>:<rule id>"`, `[]` when missing, where the rule id is `builder-suite`, `builder-none`, `batch-full`, `approval-per-step`, `ai-trailer` or `attribution`: a line of the repo's instruction file that the owner accepts, so `saenlabs-kit check` prints `note: drift allowed: <path>:<rule id>` in its place and exits 0 when nothing else is wrong: harmless until set |
 | `sessions.mode` | optional: `single` or `pair`; `single` when missing. `pair` splits an epic between a lead session and a worker session (`docs/workflow/sessions.md`); the guards enforce it with the `guard` layer. Read from the committed settings of every default ref, `pair` when any says so, so a branch cannot turn it off; a bad value or another key under `sessions` is settings in error, which the build guards refuse, never `single` |
 | `tokenWeights` | optional: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`; at most 16) with `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 (`{}` when missing); the release report's cost column shows `weights not set` for a model with none: harmless until set |

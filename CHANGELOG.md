@@ -6,8 +6,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.9.0
 
-Released 2026-12-16. Tarball `saenlabs-kit-1.9.0.tgz`, sha256
-`1b128012f358fe996ad16f71f528bd6dfb0d40057310167aabb7a677a3fc6593`.
+Not yet released.
 
 - Check records: the kinds `rule-units` and `merge-readers` and `not-checked`, in a second store 1.8.x never reads.
 - Guards: a slow approvals check uses the last approved verdict when nothing it reads changed, and names the slow part.
@@ -35,6 +34,32 @@ Released 2026-12-16. Tarball `saenlabs-kit-1.9.0.tgz`, sha256
 - Upgrade order: sync every repo and every worktree to 1.9.0 before `node .saen/hooks.mjs add`. The new user-level
   watch entries run only where `.saen/lock-sync.mjs` exists, so a repo or worktree still on 1.8.x sees nothing.
 - Docs: each new rule stands once and the other files point to it.
+
+### Added before release
+
+- A story or fix is not ready without a green record of the whole unit suite (`unitsBeforeReady: false` turns it
+  off).
+- `merge-story.mjs`: one command for a story's merge checks. It stops without that unit record, and the batch check
+  warns for a story merged by hand without it.
+- Merge readers keep one worktree per epic, and leave a `unitAll` that takes no file list to the batch check.
+- Batch check: keeps the logs of a green run, names skipped tests and unread stories, and says which browser checks
+  it did not run.
+- Builder limit: code files in `e2e`, `checks`, `journeys` and `browser` folders count as check files.
+- Screens: a screen and the pages under it collide.
+- Check records: a commit of epic notes during a run no longer voids it.
+- Release report: fix time runs from the batch's last story merge to the first green of every part; else `not
+  measured`.
+- Guard: the kill refusal names `stop-server.mjs`. With `alerts.ownerPush` on, an owner-only refusal asks for one
+  push to the owner; the kit sends nothing.
+- Docs: four short rules for the lead and agents.
+
+### Known limits
+
+- A unit run narrowed by an environment variable still counts; the batch check's own unit run catches it.
+- A unit run started from a subfolder may still count.
+- The builder limit does not see into a script that finds files itself (`find | xargs`, other loop forms or
+  runner-script names), or through alias and package imports.
+- The builder limit tells a helper from a check by its folder or name.
 
 ### Moved to later versions
 

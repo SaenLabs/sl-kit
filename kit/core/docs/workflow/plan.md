@@ -52,7 +52,8 @@ stories and, at the end, the retro. The epics folder is `docs/epics` in every re
 
 Each story has a `**Screens**:` line (routes, each starting `/`, or `none`). Before a batch starts, the lead runs
 `node .saen/screen-collision.mjs screens docs/epics/XX-epic-name` and `node .saen/collision-check.mjs
-docs/epics/XX-epic-name --screens`: two stories of one batch never share a screen. One builder works a story's tasks in
+docs/epics/XX-epic-name --screens`: two stories of one batch never share a screen, nor a screen and a page under it.
+One builder works a story's tasks in
 order, in one context.
 Each story is a tight spec written from `docs/epics/_story-template.md`: `## Goal`, `## Done When` (each item provable
 with one command or one browser check), `## Files` (Create/Modify), a `**Model**:` line, a `**Risk**:` line and, for a
