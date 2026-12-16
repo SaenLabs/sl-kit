@@ -34,6 +34,7 @@
 //   story    <epic>.<n>[a-z] or null; epic: an epic folder name or null (with a story: the one docs/epics/<NN>-*)
 //   commit   HEAD of the command's top folder at the start; clean: the tree clean at the start and at the end
 //            (work-state.mjs treeClean: CLEAN as full-check.mjs has it, the token log excused), and HEAD did not move
+//            (or only forward on its branch, by notes commits: onlyNotes; commit stays the one at the start)
 //   files    each argument of the command that names a regular file inside the top folder (relative to the working
 //            folder, or absolute; no link anywhere on its path; no control character), relative, sorted, with the
 //            sha256 of its bytes at the start; at most 2000
@@ -84,7 +85,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from './check-records-next.mjs'
-import { gitEnv, isCommitName, matchesPath, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
@@ -307,12 +308,34 @@ function epicOf(story, top) {
     .filter((entry) => Number(/^(\d+)-/.exec(entry.name)?.[1]) === number)
   return found.length === 1 ? found[0].name : null
 }
-/** HEAD and whether the work tree is clean, or null when git cannot say. */
-export function headState(top, system) {
+const NOTE = /^:(?:000000|100644) (?:000000|100644) \S+ \S+ [AMD]\0docs\/epics\/[^\0]+\.(?:md|jsonl|txt)$/
+/** True when `to` is ahead of `from` by at most 100 commits, none a merge or empty, each touching only notes: plain Markdown,
+ * JSONL or text files under docs/epics. Each commit is read by itself, so a change taken back again still counts. */
+function onlyNotes(top, from, to, system) {
+  if (system.git(top, ['merge-base', '--is-ancestor', from, to]).status !== 0) return false
+  const list = system.git(top, ['rev-list', '--parents', '--max-count=101', `${from}..${to}`])
+  const commits = list.stdout.split('\n').filter(Boolean).map((line) => line.split(' '))
+  if (list.status !== 0 || commits.length === 0 || commits.length > 100) return false
+  return commits.every((ids) => {
+    if (ids.length !== 2) return false
+    const diff = system.git(top, ['diff-tree', '-r', '--raw', '--no-renames', '--no-commit-id', '-z', ids[0], '--'])
+    const parts = diff.stdout.split('\0').slice(0, -1) // pairs: modes and status, then the path
+    return diff.status === 0 && parts.length > 0 && parts.length % 2 === 0 &&
+      parts.every((part, at) => at % 2 === 1 || NOTE.test(`${part}\0${parts[at + 1]}`))
+  })
+}
+/** HEAD, its branch (null: detached) and whether the work tree is clean, or null when git cannot say. With `since` (an
+ * earlier answer), commit is since's when HEAD is on the same branch and moved on by notes commits only. */
+export function headState(top, system, since = null) {
   const head = system.git(top, ['rev-parse', '--verify', 'HEAD^{commit}'])
-  const commit = head.stdout.trim()
+  let commit = head.stdout.trim()
   if (head.status !== 0 || !COMMIT.test(commit)) return null
-  return { commit, clean: treeClean(top, system) === true } // work-state.mjs: the token log is excused
+  const ref = system.git(top, ['symbolic-ref', '--quiet', 'HEAD'])
+  const branch = ref.status === 0 ? ref.stdout.trim() : ref.status === 1 ? null : undefined
+  const kept = since !== null && commit !== since.commit && branch !== undefined && branch === since.branch &&
+    onlyNotes(top, since.commit, commit, system)
+  if (kept) commit = since.commit
+  return { commit, branch, clean: treeClean(top, system) === true } // work-state.mjs: the token log is excused
 }
 /** Each word that names a regular file inside `top` (no link on its path), relative, sorted, at most 2000. */
 export function filesOf(words, cwd, top) {
@@ -346,7 +369,7 @@ export function begin(asked, system = SYSTEM) {
       what: asked.what,
       argv: sha256(asked.command.join('\0')),
     }
-    return { record, top: opened.top }
+    return { record, top: opened.top, at }
   } catch (error) {
     return { why: why(error) }
   }
@@ -357,7 +380,7 @@ export function finish(started, code, ended, system = SYSTEM) {
   if (started.why !== undefined) return fail(started.why)
   if (ended === null) return fail('the command did not run')
   try {
-    const now = headState(started.top, system)
+    const now = headState(started.top, system, started.at)
     const clean = started.record.clean && now !== null && now.clean && now.commit === started.record.commit
     const lease = typeof ended.lease === 'string' && UUID.test(ended.lease) ? ended.lease : null
     const signal = typeof ended.signal === 'string' && SIGNAL.test(ended.signal) ? ended.signal : null
@@ -377,6 +400,13 @@ function untrackedAllowed(asked, top, system) {
     .filter((file) => isTestFile(file.path, patterns))
   return tests.length === 1 ? [tests[0].path] : []
 }
+/** The top folder, when `argv` is commands.unitAll or unitShared (as unitsCheck matches it) started below it. */
+function unitBelowTop(argv, cwd, top) {
+  const read = attempt(() => realpathSync(cwd) !== realpathSync(top)) ? readCommitSettings('HEAD', top) : null
+  const texts = read?.ok ? [read.settings.commands.unitAll, read.settings.commands.unitShared].filter(Boolean) : []
+  const forms = (text) => [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
+  return texts.flatMap(forms).some((words) => words.join('\0') === argv.join('\0')) ? top : null
+}
 /** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
   const system = { git: SYSTEM.git, maxStoreBytes: MAX_STORE, ...given }
@@ -389,6 +419,8 @@ export async function recorded(asked, given, run) {
     return system.err(`broker: refused: --what ${asked.what} is merge-check.mjs's own label\n`), 2
   }
   const opened = openRepo(system.cwd())
+  const root = opened.ok ? unitBelowTop(asked.command, system.cwd(), opened.top) : null
+  if (root !== null) return system.err(`broker: refused: the unit suite counts only from the top folder; run it from ${safeText(root)}\n`), 1
   const stuck = opened.ok ? workState(opened.top, { allow: untrackedAllowed(asked, opened.top, system) }) : null
   if (stuck !== null) return system.err(`broker: refused: ${stuck}; finish it, then run again\n`), 1
   const started = begin(asked, system)

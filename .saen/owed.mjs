@@ -36,7 +36,7 @@
 // version; an alias such as lts/* or node cannot be judged) and package.json engines.node (a range: || sets of
 // comparators with >=, >, <, <=, =, ^, ~, x and *, and hyphen ranges). A Node outside one refuses with one line naming
 // the Node found and the range; one that cannot be judged gives one line, and the run goes on. A part that ends in under
-// 10 s with exit 1 or 127 adds "check `node --version`" (nodeHint).
+// 10 s with exit 1 or 127, with no test result in its log, adds "check `node --version`" (nodeHint).
 //
 // THE PLAN LINE (batchPlan, fullPlan): one line at the start: the planned time (for each part the mean of its last 3
 // runs, the slowest part counting; or "no earlier run"), and the CPUs and shards of each part.
@@ -51,6 +51,7 @@ import { redStart } from './chain-links.mjs'
 import { uncleared } from './check-chain.mjs'
 import { appendChained, chained, read as readRecords, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openState, safeText } from './run-ledger.mjs'
+import { summarize } from './test-summary.mjs'
 
 export const OWED_ALL = 'FULL'
 const KEYS = ['v', 'time', 'epic', 'commit', 'checks', 'reason']
@@ -203,8 +204,10 @@ export function nodeCheck(top, found = process.versions.node) {
   return { notes }
 }
 
-/** The hint for a part that ended at once with exit 1 or 127, or null. */
-export const nodeHint = (exit, ms) => ((exit === 1 || exit === 127) && ms < HINT_MS ? 'check `node --version`' : null)
+const RESULT_LINE = /^\s*(?:(?:not )?ok \d+|[✓✔✖×↓] |FAIL\s)/m
+/** The hint for a part that ended at once with exit 1 or 127 and whose log shows no test result, or null. */
+export const nodeHint = (exit, ms, log = '') => ((exit === 1 || exit === 127) && ms < HINT_MS &&
+  !RESULT_LINE.test(log) && summarize(log).counts === null ? 'check `node --version`' : null)
 
 // ── the owed record ──────────────────────────────────────────────────────────
 /** Why `name` cannot be an owed check, or null. */
