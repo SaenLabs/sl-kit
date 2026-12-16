@@ -13,6 +13,7 @@
 // a *.config.*, a .d.ts, a build output or node_modules; in a command or a list only when on disk; not a word of git, cat, a linter, `node --check`, or a loaded --import.
 // A RUNNER: the script a command executes (no test run), under e2e or browser and in no checks or journeys folder, passes when that command also names, after it, one of
 // the story's own checks (a path, a bare name without extension, or in a list file). Alone it is a check. Judged by the command, never by a file's text.
+// KNOWN LIMIT: a bare word equal to the story's own check name lets a runner pass though it may run more (it stops habit, not a deliberate trick).
 // THE UNIT SUITES. A run that is exactly commands.unitAll or commands.unitShared (words joined by one space, or `bash|sh -c` and the text) of the settings committed
 // at THE BASE (never HEAD or the work tree; no base, no pass) passes, logged as a `why` line with its name; never a browser or e2e run (playwright, cypress and the
 // like, an e2e word, --browser). THE BASE: the nearest, by commits, local or remote branch other than the current one that fits the settings' integrationBranch or
