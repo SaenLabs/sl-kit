@@ -62,7 +62,7 @@ decision. A repo that has no `DECISIONS.md` yet creates it with its first entry.
 **Rejected**: <the alternative considered and dropped, or "none considered">
 ```
 
-A decision you do
+`DECISIONS.md` is the running record of intent behind the product: why it looks the way it does. A decision you do
 not write down is a decision the next session will argue again. `/sl-sync-it` writes these entries at each
 checkpoint, where the repo has that skill; if you skipped it, append them by hand. During an epic the coordinator
 writes them; workers never edit the file.

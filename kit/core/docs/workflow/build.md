@@ -169,9 +169,9 @@ review and the final review, and for a missing or unreadable token log.
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting
   carries a written reason beside it. When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to
   make it faster (`sl-fast-checks`) before the local gate is turned on.
-- Never add an entry to `.saen/known-failures.json` (the owner or coordinator does, § 3). Trace a failure already on the
-  base to its commit before calling it old.
-- **Never edit a script while a run of it is going:** copy it and edit the copy.
+- Never add an entry to `.saen/known-failures.json` (owner or coordinator only, § 3). Name a base failure's commit.
+- **Never edit a script while a run of it is going:** bash reads a script as it runs, so an edit can break the run. Copy
+  the script and edit the copy.
 - **A shared test database is named:** a command that needs it alone starts with `--needs <name>` (§ 2). `node
   .saen/turn.mjs run <name> -- <command>` stays for repos that already use it: first come first served, with a gap
   between holds, until each shard and builder has its own database (`sl-fast-checks`). Where `commands.storyDbUp` is
@@ -212,8 +212,8 @@ review and the final review, and for a missing or unreadable token log.
 ### Merge (step 4)
 
 **The merger's one command** (`sl-merger`; the lead runs none by hand): `node .saen/merge-story.mjs` runs
-`builder-return.mjs check` (so nobody reads a log), `screen-collision.mjs none`, `rule-units.mjs units`,
-`rule-units.mjs no-save`, the unit record check, the merge, `merge-check.mjs readers` and `clear`. A story marked
+`builder-return.mjs check` (so nobody reads a log), the unit record check, `screen-collision.mjs none`,
+`rule-units.mjs units`, `rule-units.mjs no-save`, the merge, `merge-check.mjs readers` and `clear`. A story marked
 `**Model**: sonnet + opus review (<reason>)` (risky) also gets one **Opus** agent that reads the story and its diff
 only, before READY; Sonnet fixes each finding once; nothing is re-reviewed.
 

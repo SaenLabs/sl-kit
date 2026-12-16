@@ -47,6 +47,7 @@ Not yet released.
 - Builder limit: code files in `e2e`, `checks`, `journeys` and `browser` folders count as check files.
 - Screens: a screen and the pages under it collide.
 - Check records: a commit of epic notes during a run no longer voids it.
+- Check records: a run of `commands.unitAll` or `unitShared` started below the top folder is refused.
 - Release report: fix time runs from the batch's last story merge to the first green of every part; else `not
   measured`.
 - Guard: the kill refusal names `stop-server.mjs`. With `alerts.ownerPush` on, an owner-only refusal asks for one
@@ -56,7 +57,7 @@ Not yet released.
 ### Known limits
 
 - A unit run narrowed by an environment variable still counts; the batch check's own unit run catches it.
-- A unit run started from a subfolder may still count.
+- In a story that changes `commands.unitAll` or `unitShared`, a run of the old command from a subfolder may still count.
 - The builder limit does not see into a script that finds files itself (`find | xargs`, other loop forms or
   runner-script names), or through alias and package imports.
 - The builder limit tells a helper from a check by its folder or name.

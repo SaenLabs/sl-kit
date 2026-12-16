@@ -875,13 +875,15 @@ files the scripts keep. Nothing here applies until `commands.unitAll` is set; be
 | `settings-advice.mjs` | names each setting a repo has not set and what it costs (`saenlabs-kit sync` prints it; no check does), unless `settingsSilenced` holds it |
 
 **One story's merge** (kit 1.9.0). `node .saen/merge-story.mjs --epic <folder> --story <id> [--reply <file>]
-[--accept "<reason>"]`, on the integration branch: the builder's return, `screens-none`, `rule-units`, `no-save`,
-the unit record (above), `git merge --no-ff`, `merge-check.mjs readers` and `clear`, and the run ledger's `finish`.
+[--accept "<reason>"]`, on the integration branch: the builder's return, the unit record (above), `screens-none`,
+`rule-units`, `no-save`, `git merge --no-ff`, `merge-check.mjs readers` and `clear`, and the run ledger's `finish`.
 A step that does not apply prints no line. Exit 0 done; 3 done with a step "not checked" (no reply, no change map,
 a file no check reads); 1 stopped at the step it names; 2 bad arguments. Run it again after the fix: a passed step
 is not repeated and a story is never merged twice. A conflict is aborted, never resolved. `readers` keeps one
-worktree per epic and runs `commands.worktreeSetup` again only when its text, a lock file or a `package.json`
-changed; `merge-check.mjs clean --epic <folder>` removes it after a green batch check.
+worktree per epic. It runs `commands.worktreeSetup` again only when the command's text, a lock file, a `package.json`
+or another install or tool settings file (`.npmrc`, `.nvmrc`, `go.mod`, `requirements*.txt` and the like) changed; a
+setup that leaves more than installed packages (a build) runs every time. `merge-check.mjs clean --epic <folder>`
+removes the worktree after a green batch check.
 
 **What a batch check says** (kit 1.9.0). Each part's test totals; with `commands.skipList` unset, up to 40 skipped
 tests by name. A green run keeps its logs in the state folder (the newest 5 runs of an epic) and prints the path.
