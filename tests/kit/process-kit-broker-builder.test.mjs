@@ -141,9 +141,9 @@ describe('DW-1 and DW-6: a builder runs its own files and the readers of its cha
     const why = 'R65 the owner asked for the whole suite once'
     const r = await ran(['npm', 'test'], { before: ['--why', why] })
     expect(r.code).toBe(0)
-    const state = r.l.state
-    expect(readFileSync(join(state, 'builder-why.jsonl'), 'utf8')).toContain(why)
-    for (const bad of ['short', 'x'.repeat(301), 'a long text with no ruling named at all']) {
+    const events = readFileSync(join(r.l.state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    expect(events.find((event) => event.type === 'why')).toMatchObject({ class: 'builder', why })
+    for (const bad of ['short', 'x'.repeat(301), 'a long text with no ruling named at all', 'owner not asked, running all anyway']) {
       expect((await ran(['npm', 'test'], { before: ['--why', bad] })).code).toBe(2)
     }
   })
@@ -211,6 +211,8 @@ describe('DW-3: --for and the lease end', () => {
       const l = lab()
       expect(await l.run('run', '--class', 'final', ...option, '--', 'node', '-e', '1')).toBe(2)
     }
+    const bare = lab()
+    expect(await bare.run('run', '--for', '5', '--', 'node', '-e', '1')).toBe(2)
     const l = lab()
     const done = l.run('run', '--class', 'final', '--', 'node', '-e', '1')
     await until(() => l.spawned.length === 1, 'a final run')
@@ -224,9 +226,73 @@ describe('DW-3: --for and the lease end', () => {
     await until(() => l.spawned.length === 1, 'the start')
     const old = l.system.wall
     l.system.wall = () => old() + 3_600_000
-    await l.run('status')
+    const first = readdirSync(join(l.state, 'leases')).find((n) => n.endsWith('.json'))
+    const next = l.run('run', '--class', 'builder', '--', 'node', '-e', '1') // its grant sweeps the folder
+    await until(() => l.spawned.length === 2, `a second start (${l.err})`)
+    expect(readdirSync(join(l.state, 'leases'))).toContain(first)
     expect(l.spawned[0].child.exitCode).toBeNull()
-    l.spawned[0].child.end(0)
+    for (const one of l.spawned) one.child.end(0)
     expect(await done).toBe(0)
+    expect(await next).toBe(0)
+  })
+})
+
+describe('review findings', () => {
+  const OWN = 'tests/new.test.mjs'
+  it.each([
+    ['a folder', ['vitest', 'run', OWN, 'tests/']],
+    ['a playwright folder', ['playwright', 'test', OWN, 'tests']],
+    ['a glob', ['vitest', 'run', OWN, 'tests/**']],
+    ['a filter word', ['vitest', 'run', OWN, 'old']],
+    ['a line suffix', ['playwright', 'test', 'tests/old.test.mjs:42']],
+    ['a pytest suffix', ['pytest', 'tests/test_old.py::test_a']],
+    ['shell punctuation', ['bash', '-c', `vitest run tests/old.test.mjs; true`]],
+    ['a second command', ['bash', '-c', `vitest run ${OWN}; vitest run`]],
+    ['node --test alone', ['node', '--test']],
+    ['a check script', ['pnpm', 'run', 'check:e2e']],
+  ])('%s is refused', async (_, command) => { refusedRun(await ran(command)) })
+  it.each([
+    ['a build', ['pnpm', 'build']],
+    ['a build of a folder', ['tsc', '-b', 'src']],
+    ['a server', ['node', 'src/a.mjs']],
+    ['a browser install', ['npx', 'playwright', 'install', 'chromium']],
+    ['a runner install', ['pnpm', 'add', '-D', 'vitest']],
+    ['its own test with a reporter', ['bash', '-c', `vitest run ${OWN} --reporter dot 2>&1 | tee run.txt`]],
+    ['its own test after cd', ['bash', '-c', 'cd tests && vitest run new.test.mjs']],
+  ])('%s passes', async (_, command) => { expect((await ran(command)).code).toBe(0) })
+  it('a home-made runner with a list of older checks is refused', async () => {
+    const dir = story().dir
+    writeFileSync(join(dir, 'lanes.txt'), 'tests/old.test.mjs\n')
+    refusedRun(await ran(['node', 'lanes.mjs', 'lanes.txt'], { dir }))
+  })
+  it('a text file with no test path is no list', async () => {
+    const dir = story().dir
+    writeFileSync(join(dir, 'run.txt'), ' ok tests/new.test.mjs (1)\n')
+    writeFileSync(join(dir, 'requirements.txt'), 'pytest==8\n')
+    expect((await ran(['bash', '-c', `pip install -r requirements.txt && vitest run ${OWN} | tee run.txt`], { dir })).code).toBe(0)
+  })
+  it('outside a git repo a test run is refused and a build passes', async () => {
+    refusedRun(await ran(['npm', 'test'], { dir: temp('kit-builder-bare-') }))
+    expect((await ran(['pnpm', 'build'], { dir: temp('kit-builder-bare-') })).code).toBe(0)
+  })
+  it('an untracked new test runs from a subfolder', async () => {
+    const { dir, put } = story()
+    put('packages/x/test/fresh.test.ts', '')
+    expect((await ran(['vitest', 'run', 'test/fresh.test.ts'], { dir: join(dir, 'packages', 'x') })).code).toBe(0)
+  })
+  it('a base named develop is found; with no base the run is refused', async () => {
+    const { dir } = story()
+    const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' })
+    git('branch', '-m', 'main', 'develop')
+    expect((await ran(['vitest', 'run', OWN], { dir })).code).toBe(0)
+    git('branch', '-m', 'develop', 'elsewhere')
+    const r = await ran(['vitest', 'run', OWN], { dir })
+    refusedRun(r)
+    expect(r.l.err).toContain('no integration branch found')
+  })
+  it('readers are not marked read when affected-tests gave no list', async () => {
+    const { allowedFiles, SYSTEM } = await load('broker-builder.mjs')
+    const found = allowedFiles(story().dir, [], { ...SYSTEM, affected: () => ({ status: 1, stdout: '' }) })
+    expect(found.readers).toBe(false)
   })
 })

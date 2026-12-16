@@ -268,8 +268,9 @@ function step(me, limits, caps, where, system, hold) {
   // memory pressure (broker-psi.mjs holdNew) holds it, but never the only run: with no lease live it starts as before
   if (head?.id === me.id && ports?.ports !== null && ((me.cpu.min <= free.cpu && me.mem.min <= free.mem && !hold) || leases.length === 0)) {
     const { arrival, memCap, scoped, wantPorts, forMin, ...rest } = me
+    const since = system.wall()
     const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(me[part].max, free[part])) })
-    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since: system.wall(), ...BUILDER.endsOf(forMin, system.wall()), ...(scoped ? CAPS.scope(caps, me) : {}) }
+    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}) }
     writeEntry(where.dir, `${me.id}.json`, lease)
     remove(where.dir, `${me.id}.wait`)
     return { lease, blind: ports?.blind === true }
