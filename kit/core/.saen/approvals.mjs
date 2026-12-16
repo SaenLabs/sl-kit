@@ -33,7 +33,7 @@
 // a story id whose `STORY-<id>-*` file exists (R17, M4); which ids count, compared as numbers, and which branches never
 // are a story's: approvals-exempt.mjs, STORY IDS IN A NAME (review D L1, L2).
 // RECORDS, under `## Approvals` of the epic's README.md only (approvals-records.mjs). With a BRIEF.md, the Plan record
-// carries ` (brief <hex>)` and a BRIEF.md changed since refuses until the plan is approved again.
+// carries ` (brief <hex>)`; a BRIEF.md changed since refuses only when a promise weakens (approvals-after-ready.mjs).
 // EPIC COPIES. The README and stories come from the work tree of each worktree on the epic's integration branch or the
 // default branch (never a story worktree), then the integration branch's committed tip: the first copy whose README has
 // a dated record under `## Approvals`, else the first with that heading. The epic folder is the one `docs/epics/<NN>-*`
@@ -67,6 +67,7 @@ import * as log from './approvals-transcript.mjs'
 import { briefHash, commitReadmes, hasRecord, hasScreens, isBugLane, parseRecords, RECORDS } from './approvals-records.mjs'
 import * as ex from './approvals-exempt.mjs'
 import { byHand, lineOf, mockupState, refusalLines, verdictLines } from './approvals-mockups.mjs'
+import * as after from './approvals-after-ready.mjs' // kit 1.9.0: the rules after Plan and after Ready
 
 export { briefHash, hasScreens, parseRecords, refusalLines, verdictLines }
 export const { EXEMPT_WHY, isExemptList } = ex
@@ -415,12 +416,12 @@ export function gate({ repo, story, epic: asked, folder: named, transcriptPath, 
 }
 
 /** The Plan record's state for the brief part, or null when it fits. */
-function briefState(found, plan) {
+function briefState(found, plan, top) {
   const text = found.copy.read(`docs/epics/${found.folder}/BRIEF.md`)
   const command = `node .saen/approvals.mjs brief docs/epics/${show(found.folder)}`
   if (text === null) return plan.brief ? `names brief ${plan.brief}, but the epic has no BRIEF.md` : null
   if (!plan.brief) return `no " (brief <hex>)" after the words; ${command} prints it for the plan the owner approved`
-  return briefHash(text) === plan.brief ? null : `BRIEF.md changed since the plan approval (brief ${plan.brief}); show the owner the plan page again`
+  return briefHash(text) === plan.brief ? null : after.briefAfterPlan(found, plan, text, top, `BRIEF.md changed since the plan approval (brief ${plan.brief}); show the owner the plan page again`)
 }
 
 function verdict(found, settings, transcriptPath, words, system, scope) {
@@ -428,7 +429,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   const stories = storiesOf(found)
   const states = {}
   for (const [key] of RECORDS) if (records.problems[key]) states[key] = records.problems[key]
-  const brief = records.plan ? briefState(found, records.plan) : null
+  const brief = records.plan ? briefState(found, records.plan, settings.top) : null
   if (brief) states.plan = brief
   const bugLane = isBugLane(found.copy, found.folder, stories)
   const screens = stories.map((s) => ({ id: s.id, has: hasScreens(s.text) }))
@@ -440,7 +441,7 @@ function verdict(found, settings, transcriptPath, words, system, scope) {
   const r1 = Boolean(records.ui?.notNeeded) && screens.every((s) => s.has === false)
   const tsys = { ...system, words, found, screens, top: settings.top, sessions: settings.sessions, cacheDir: cacheDirOf(settings.top), since: scope.start }
   const stop = log.checkWords(records, keys, r1, transcriptPath, tsys, states, scope); if (stop) return stop
-  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states })
+  mockupState({ found, top: settings.top, ref: settings.ref, scope, stories, keys, records, states, after })
   const open = keys.filter((key) => states[key])
   if (open.length === 0) return { allowed: true, why: bugLane ? 'bug lane' : 'approved', wordsChecked: words }
   return {
