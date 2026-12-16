@@ -6,9 +6,9 @@
  * temporary state folder and a stand-in worker; none reads the real home, state folder or session logs.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import * as lease from '../../kit/core/.saen/require-lease.mjs'
 
 const GUARD = join(__dirname, '..', '..', 'kit', 'guard', '.saen')
@@ -155,5 +155,43 @@ describe('T3: override first in the pair guard; diff-review in its stage list (D
   it('DW-13: the agent stage list holds diff-review', async () => {
     const { STAGES } = await import(join(GUARD, 'pair-guard.mjs'))
     expect(STAGES).toContain('diff-review')
+  })
+})
+
+// ── T5: overrideFirst() in the agent-start guard and story-ready (DW-14) ─────
+
+describe('T5: the agent-start guard and story-ready read the override first (DW-14)', () => {
+  /** A folder holding every kit file, as a repo's .saen/ does, so the guard finds require-lease.mjs beside it. */
+  async function lab() {
+    const dir = join(temp(), '.saen')
+    mkdirSync(dir, { recursive: true })
+    for (const from of [CORE, GUARD]) for (const name of readdirSync(from).filter((n) => n.endsWith('.mjs'))) copyFileSync(join(from, name), join(dir, name))
+    return dir
+  }
+  it('the agent-start guard passes a good override within 1 s while the check never ends, logged unchecked and owner-only', async () => {
+    const dir = await lab()
+    const guard = await import(join(dir, 'agent-start-guard.mjs'))
+    const payload = Buffer.from(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { prompt: 'p', subagent_type: 'x' }, cwd: '/x' }))
+    const errors = []
+    const began = Date.now()
+    const { result, logged } = await withOverride(REASON, () => guard.main([], {
+      stdin: async () => payload, err: (text) => errors.push(text), env: () => process.env, limitMs: 8000,
+      decide: () => new Promise(() => {}), records: () => null, settle: async () => null,
+    }))
+    expect(result).toBe(0)
+    expect(Date.now() - began).toBeLessThan(1000)
+    expect(errors).toEqual([])
+    expect(logged.map(({ pattern, checked, ownerOnly }) => ({ pattern, checked, ownerOnly }))).toEqual([{ pattern: 'approvals agent start', checked: false, ownerOnly: true }])
+  })
+  it('story-ready logs a good override before its check runs (a story that is not there still exits 2)', async () => {
+    const dir = await lab()
+    const ready = await import(join(dir, 'story-ready.mjs'))
+    const errors = []
+    const system = { ...ready.SYSTEM, cwd: () => dirname(dir), env: () => process.env, err: (text) => errors.push(text), out: () => {} }
+    const { result, logged } = await withOverride(REASON, () => ready.main(['--story', 'docs/epics/1-x/stories/STORY-1.1-a.md'], system))
+    expect(result).toBe(2)
+    expect(logged.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: 'approvals story-ready', checked: false }])
+    const none = await withOverride(undefined, () => ready.main(['--story', 'docs/epics/1-x/stories/STORY-1.1-a.md'], system))
+    expect(none.logged).toEqual([])
   })
 })

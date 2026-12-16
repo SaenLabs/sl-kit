@@ -56,8 +56,9 @@
 // for the epic of the story (the story id from the file's name, STORY-<epic>.<n>-*.md): nothing when the gate is
 // off; `approvals: approved` (or the exempt line, `bug lane`); or the `approvals: <record>: <state>`
 // lines and the `story-ready: epic <folder> is not approved for building. ...` line, with no `ready` line before
-// them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE: this script reads no override, and
-// only the guard does. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
+// them, and the exit code is 1. Those lines do not offer SAEN_GUARD_OVERRIDE. Kit 1.9.0 (override first): a good
+// SAEN_GUARD_OVERRIDE in the environment is read before the approvals check, logged `checked: false`, and the line
+// `story-ready: approvals not checked: SAEN_GUARD_OVERRIDE is set and logged` takes the place of the approvals lines. Settings in error print `approvals: settings in error: ...` and exit 3. Without --transcript
 // (kit 1.8.4) the words are read as `approvals.mjs check` reads them by hand: from the log of the session each record
 // names, else the caller's (CLAUDE_CODE_SESSION_ID), so invented words are refused. With no log to read it prints that
 // the owner's words were not checked; that alone is exit 0 when every default ref's kit lock lists the guard layer
@@ -84,6 +85,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
+import { overrideFirst } from './require-lease.mjs'
 import { gate, verdictLines } from './approvals.mjs'
 import { byHand, guardListed, onlyNotChecked } from './approvals-mockups.mjs'
 import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-ready-records.mjs'
@@ -386,6 +388,7 @@ function check(system, asked) {
 
 /** approvals.mjs's verdict for the story's epic, as lines (APPROVALS above); none when the gate is off. */
 function approvals(system, asked, root) {
+  if (asked.unchecked) return { allowed: true, lines: [`${NAME}: approvals not checked: SAEN_GUARD_OVERRIDE is set and logged`] }
   const id = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)-/.exec(basename(asked.story))?.[1] ?? null
   const transcriptPath = asked.transcript !== null ? resolve(system.cwd(), asked.transcript) : null
   const lookup = transcriptPath === null ? byHand({ env: system.env, home: system.home }) : {}
@@ -410,6 +413,7 @@ export async function main(args, system = SYSTEM) {
     return found.code
   }
   try {
+    asked.unchecked = asked.epic === undefined && await overrideFirst('approvals story-ready', [system.env().SAEN_GUARD_OVERRIDE], { ownerOnly: true }).catch(() => false)
     return check(system, asked)
   } catch (error) {
     if (error instanceof CannotCheck) system.err(`${NAME}: ${show(error.message)}\n`)

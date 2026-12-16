@@ -21,7 +21,7 @@
 // workflow script that names `sl-builder` counts as a builder start.
 // THE PAIR RULES (kit 1.8.3), in pair mode, come first: outside the worker session a start passes only on the list in
 // pair-guard.mjs beside this file. The mode and the role are those of the repo whose .saen/ holds this file.
-// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 200 printable characters) passes and is logged by
+// SAEN_GUARD_OVERRIDE=<reason> in the hook's environment (3 to 1000 characters; kit 1.9.0: read before the check) passes and is logged by
 // require-lease.mjs with the pattern `approvals <folder>` or `pair agent`; one that cannot be logged is a refusal.
 // 1.8.8, with guard-records.mjs beside this file: a start named by its session writes a timing line for the check and
 // a line for each refusal; a refusal for time names the slowest part; a start that passes after half the limit prints
@@ -143,6 +143,8 @@ export async function main(args, given = SYSTEM) {
     if (request === null) return 0
     R = await Promise.resolve(system.records?.()).catch(() => null)
     const progress = { started: Date.now(), parts: {}, part: 'start', at: Date.now(), seen: false }
+    const lease = await (await helper().catch(() => null))?.kitModule('./require-lease.mjs') // kit 1.9.0: override first, before the check
+    if (await lease?.overrideFirst('approvals agent start', [system.env().SAEN_GUARD_OVERRIDE], { ownerOnly: true })) return 0
     const verdict = await withLimit(
       Promise.resolve(system.decide({ kind: 'agent', ...request }, progress)).then(async (v) => ({ v, lines: v.refusals ? await system.settle(v, system.env().SAEN_GUARD_OVERRIDE) : null })),
       system.limitMs,
