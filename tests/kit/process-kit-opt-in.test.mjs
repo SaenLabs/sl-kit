@@ -262,7 +262,7 @@ const DEFAULTS_17 = {
 }
 const DEFAULTS = {
   ...DEFAULTS_17,
-  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null },
+  commands: { ...DEFAULTS_17.commands, ...KIT18_DEFAULTS.commands, unitAll: null, unitShared: null, keyChecks: null, ruleUnits: null }, // ruleUnits: story 112.20
   broker: { ...DEFAULTS_17.broker, ...KIT18_DEFAULTS.broker, stackHoldMinutes: 30 }, // story 111.1, and the three above
   reviewTiers: KIT18_DEFAULTS.reviewTiers,
   sizeLimit: KIT18_DEFAULTS.sizeLimit,
@@ -276,6 +276,7 @@ const DEFAULTS = {
   batchCheck: { targetMinutes: 10, mapMaxCommits: 60 }, // story 111.1
   guard: { warnAt: 0.5 }, context: { remindAt: 500000 }, alerts: { ownerPush: true }, // story 112.3 (R9)
   settingsSilenced: {},
+  riskyPaths: {}, // story 112.20 (R27)
 }
 /** True when a fixture repo's layers hold guard: its checks.* are on by default (story 108.1). */
 const hasGuard = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).layers.includes('guard')
@@ -304,7 +305,7 @@ const rangeName = (first, last) => `U+${first.toString(16)} to U+${last.toString
 
 const ALL_ON = Object.fromEntries([...SWITCHES_14, ...NEW_SWITCHES].map((name) => [name, true]))
 /** The commands of 1.8.5 (story 111.1). */
-const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks']
+const COMMANDS_185 = ['unitAll', 'unitShared', 'keyChecks', 'ruleUnits'] // ruleUnits: story 112.20
 /** An exception to the quality floor with every field, good (story 101.1). */
 const EXCEPTION = { reason: 'the linter is added in epic 102', approvedBy: 'the owner', date: '2026-12-04', reviewBy: '2027-01-04' }
 const EVERYTHING = {
@@ -322,6 +323,7 @@ const EVERYTHING = {
     stackUp: 'scripts/stack.sh up {stack}', stackDown: 'scripts/stack.sh down {stack} {stack}',
     stackReset: 'scripts/stack.sh reset {stack}', stackDoctor: 'scripts/stack.sh doctor',
     unitAll: 'npm test', unitShared: 'npm run test:shared', keyChecks: 'npm run e2e:key', // story 111.1
+    ruleUnits: 'npm run test:rules', // story 112.20
   },
   qualityFloor: { exceptions: { secrets: EXCEPTION }, baselines: [{ file: 'eslint-baseline.json', kind: 'eslint' }] },
   deps: { approvedFile: 'docs/approved-deps.json' },
@@ -355,6 +357,7 @@ const EVERYTHING = {
   batchCheck: { targetMinutes: 15, mapMaxCommits: 30 }, // story 111.1
   guard: { warnAt: 0.4 }, context: { remindAt: 400000 }, alerts: { ownerPush: false }, // story 112.3 (R9)
   settingsSilenced: { 'commands.sqlCheck': 'this repo has no database' },
+  riskyPaths: { auth: ['src/auth/**'] }, // story 112.20
 }
 /** Every switch asked for, and valid: whatever breaks next to it must turn all of them off. */
 const ON = {
@@ -471,6 +474,7 @@ describe('off by default (DW-1)', () => {
         'commands.unitAll: npm test',
         'commands.unitShared: npm run test:shared',
         'commands.keyChecks: npm run e2e:key',
+        'commands.ruleUnits: npm run test:rules', // story 112.20
         'batchCheck.targetMinutes: 15',
         'batchCheck.mapMaxCommits: 30',
         'fullCheck.minShards: 8',
@@ -478,6 +482,7 @@ describe('off by default (DW-1)', () => {
         'fullCheck.only: ["npm run e2e*"]',
         'broker.stackHoldMinutes: 45',
         'checks.batchWorkers: 8', 'guard.warnAt: 0.4', 'context.remindAt: 400000', 'alerts.ownerPush: false', // story 112.3
+        'riskyPaths: {"auth":["src/auth/**"]}', // story 112.20
         'settingsSilenced.commands.sqlCheck: this repo has no database',
         'approvals: on from 2026-12-01; story branches build/{story}-*',
         '',
@@ -1471,6 +1476,7 @@ describe('the repo comes from the working folder', () => {
       'pathPatternProblem',
       'readCommitSettings',
       'readDefaultChecks',
+      'readDefaultRiskyPaths', // story 112.20
       'readWorkTreeSettings',
     ])
     const link = join(temp(), 'link.mjs')
@@ -3025,7 +3031,7 @@ const NEW_TOP = ['reviewTiers', 'sizeLimit', 'kitFeedback', 'watchman', 'tokenWe
 const NEW_BROKER = ['stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu']
 const STACK_HOOKS = ['stackUp', 'stackDown', 'stackReset', 'stackDoctor']
 const without18 = (settings) => ({
-  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced', 'guard', 'context', 'alerts'].includes(key))),
+  ...Object.fromEntries(Object.entries(settings).filter(([key]) => ![...NEW_TOP, 'batchCheck', 'settingsSilenced', 'guard', 'context', 'alerts', 'riskyPaths'].includes(key))),
   broker: Object.fromEntries(Object.entries(settings.broker).filter(([key]) => ![...NEW_BROKER, 'stackHoldMinutes'].includes(key))),
   commands: Object.fromEntries(Object.entries(settings.commands).filter(([key]) => ![...STACK_HOOKS, ...COMMANDS_185].includes(key))),
   fullCheck: Object.fromEntries(Object.entries(settings.fullCheck).filter(([key]) => !['timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'].includes(key))), // 1.8.2, 1.8.5
@@ -3515,7 +3521,7 @@ describe('story 106.5, DW-5: show prints the 1.8.0 keys after broker.caps', () =
     for (const keys of [{}, EVERYTHING]) {
       const lines = optIn(repo(withKeys(keys)), ['show']).stdout.trimEnd().split('\n')
       // the last, approvals, by story 107.1; 5 before it by 108.1; the 10 of 111.1 and the 4 of 112.3 only when set
-      expect(lines).toHaveLength(keys === EVERYTHING ? 77 : 63)
+      expect(lines).toHaveLength(keys === EVERYTHING ? 79 : 63) // 79: ruleUnits and riskyPaths, story 112.20
       expect(lines[33]).toMatch(/^broker\.caps: /)
       expect(lines.slice(34, 34 + KIT18_DEFAULT_LINES.length).map((line) => line.split(':')[0])).toEqual(KEYS_18)
       expect(KEYS_18).toEqual([
