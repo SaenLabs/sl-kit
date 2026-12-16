@@ -4,6 +4,11 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.0 (in progress)
+
+- Check records: the new kinds `rule-units` and `merge-readers` (with `--epic`), the optional keys `log` and `summary`,
+  and the `not-checked` result, which carries `files` and a non-zero exit and is never green for a reader.
+
 ## 1.8.7
 
 Released 2026-12-15. Tarball `saenlabs-kit-1.8.7.tgz`, sha256

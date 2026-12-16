@@ -474,7 +474,7 @@ export function perFileLines({ records, tests, sums, epic, patterns }) {
     if (newest === undefined) {
       return [`checks: no fail-before run of ${shown}: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     }
-    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null) return []
+    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null && newest.result === undefined) return []
     if (newest.exit === 0 && newest.signal === null) return [`checks: ${shown} passed on the base`]
     const ended = `exit ${newest.exit}${newest.signal ? ` (${newest.signal})` : ''}`
     if (newest.signal !== null || newest.exit >= 126) {
