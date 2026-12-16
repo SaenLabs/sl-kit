@@ -576,6 +576,16 @@ describe('cli registration', () => {
     expect(r.stdout).toContain('saenlabs-kit status [--repos <dir>…]')
     expect(r.stdout).toMatch(/Exit codes: 0 clean · 1 drift/)
   })
+
+  it('--help lists set and every key it takes (story 112.5 DW-7)', () => {
+    const r = runBin(['--help'], scratch())
+    expect(r.code, r.stderr).toBe(0)
+    expect(r.stdout).toContain('saenlabs-kit set <key> <json value>')
+    const text = r.stdout.replace(/\s+/g, ' ')
+    expect(text).toContain(
+      'The keys it takes: watchman.enabled, watchman.everyMin, watchman.fix, watchman.sessionIdleMinutes, checks.batch.',
+    )
+  })
 })
 
 // ---- DW-21, DW-27 -----------------------------------------------------------
