@@ -20,7 +20,7 @@
 //         SAEN_LEASE names a waiting run (`<id>.wait`, live, the caller's repo, holding the names) and the pool's start
 //         record of stack SAEN_STACK_ID (broker-stacks.mjs startOf) names it and a process that is a parent of the
 //         caller: the sweep's stackUp for that run (R49, M6)                                         exit 0
-//         SAEN_GUARD_OVERRIDE=<reason>   3 to 200 printable characters: exit 0, logged as command-guard.mjs logs an
+//         SAEN_GUARD_OVERRIDE=<reason>   3 to 1000 characters, no control characters: exit 0, logged as command-guard.mjs logs an
 //                                        override (pattern `require-lease` and its flags); refused when the line
 //                                        cannot be written
 //         otherwise                      exit 2 and `require-lease: run it through the broker: node .saen/broker.mjs
@@ -56,8 +56,20 @@
 //                                reason and all are logged
 //   leaseHolds(names, system)    a promise: true when SAEN_LEASE (this process's) passes as above: a live lease (or a
 //                                waiting run with its start record) of this user and repo, holding every name
-//   overrideReason(value)        the reason when value is 3 to 200 printable characters, else null
-//   logOverride(pattern, reason, system)  a promise: true once the line is written, false when it cannot be
+//   overrideReason(value)        the reason when value is 3 to 1000 characters with no control character, else null
+//   rangeLine(...values)         the range line when a value is a text set out of that range, else null (kit 1.9.0)
+//   overrideFirst(pattern, overrides, { ownerOnly }, system)  a promise: true when each override (undefined: the
+//                                environment's) is a good reason and all are logged before any slow check, each line
+//                                with `checked: false` (and `ownerOnly: true` when the caller says so); else false
+//   OVERRIDABLE                  the patterns an override may pass (kit 1.9.0): `approvals <epic>`, `approvals slow
+//                                check`, `checks batch`, `pair <rule>`, `require-lease` and `gh pr create`; overridable(
+//                                pattern) tells whether a pattern begins with one of them; overrideFirst refuses others
+//   OWNER_AWAY, ownerAway(text), ownerAwayIn(text)  the owner-away words that end a refusal only the owner can pass,
+//                                the text with them added, and whether a text holds them
+//   ownerQuote(reason, path, since, system)  a promise: { offset } when the reason quotes 3 words in a row of an owner
+//                                message of the log at path newer than `since` (ms; the log's last 8 MiB), else null
+//   logOverride(pattern, reason, system, more)  a promise: true once the line is written (more: fields added to it),
+//                                false when it cannot be
 //   flagsOf(names)               `--needs a,b --quiet c` (needs, quiet, changes), or `--class builder` with none
 //   scriptTexts(name, dir, wide)  a promise of the texts of package.json script `name` (and `pre<name>`, `post<name>`)
 //                                in dir's package.json and, wide (a workspace flag), in each package.json up to
@@ -86,7 +98,8 @@ const NO_SCRIPT = /^(?:--check|-c|-n|-e|-p|--eval|--print|-m|-)$/ // it reads th
 const FLAG_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|--conditions|-C|-W|-X|-o)$/
 const PATTERN = /^[A-Za-z0-9@%+=:,./_-]{1,64}\*?( [A-Za-z0-9@%+=:,./_-]{1,64}\*?){0,7}$/
 /** Printable: no control, format or unassigned character, and no line or paragraph separator. */
-const REASON = /^[^\p{C}\p{Zl}\p{Zp}]{3,200}$/u
+const REASON = /^[^\p{C}\p{Zl}\p{Zp}]{3,1000}$/u
+const RANGE_LINE = 'SAEN_GUARD_OVERRIDE was set, but the reason must be 3 to 1000 characters with no control characters.'
 
 const attempt = (fn, otherwise = null) => {
   try {
@@ -339,21 +352,62 @@ export async function scriptTexts(name, dir, wide = false) {
 }
 
 /** Writes one line of the override log; false when it cannot. See the top of this file. */
-export async function logOverride(pattern, reason, system = SYSTEM) {
+export async function logOverride(pattern, reason, system = SYSTEM, more = {}) {
   try {
     const repo = await system.repo(system.cwd()).catch(() => null)
-    await system.append({ time: new Date(system.now()).toISOString(), repo, pattern, reason })
+    await system.append({ time: new Date(system.now()).toISOString(), repo, pattern, reason, ...more })
     return true
   } catch {
     return false
   }
 }
 
+/** Kit 1.9.0: the patterns an override may pass. See the top of this file. */
+export const OVERRIDABLE = Object.freeze(['approvals <epic>', 'approvals slow check', 'checks batch', 'pair <rule>', 'require-lease', 'gh pr create'])
+const STEMS = OVERRIDABLE.map((one) => one.replace(/ <.*$/, ''))
+export const overridable = (pattern) => typeof pattern === 'string' && STEMS.some((stem) => pattern === stem || pattern.startsWith(`${stem} `))
+
+export const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next message with this line, then go on with the stories that are not blocked. Do not set SAEN_GUARD_OVERRIDE for the owner.'
+export const ownerAway = (text) => (typeof text === 'string' && text !== '' ? `${text}\n${OWNER_AWAY}` : OWNER_AWAY)
+export const ownerAwayIn = (text) => typeof text === 'string' && text.includes(OWNER_AWAY)
+
+const OWNER_WINDOW = 8 * 1024 * 1024
+/** { offset } when the reason quotes an owner message (see the top of this file), else null. */
+export async function ownerQuote(reason, path, since, system = SYSTEM) {
+  try {
+    const words = (text) => String(text).toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+    const mine = words(reason)
+    if (mine.length < 3 || !Number.isFinite(since)) return null
+    const read = (await kit('./approvals-transcript.mjs')).ownerMessages(path)
+    if (!read.ok) return null
+    const floor = Math.max(0, statSync(path).size - OWNER_WINDOW)
+    for (const m of read.messages) {
+      if (!(m.time > since) || m.n < floor) continue
+      const theirs = ` ${words(m.text).join(' ')} `
+      for (let n = 0; n + 3 <= mine.length; n++) if (theirs.includes(` ${mine.slice(n, n + 3).join(' ')} `)) return { offset: m.n }
+    }
+  } catch { /* no quote found */ }
+  return null
+}
+
+/** The range line when one value is a text out of range (kit 1.9.0), else null. */
+export const rangeLine = (...values) => (values.some((v) => typeof v === 'string' && v !== '' && overrideReason(v) === null) ? RANGE_LINE : null)
+
+/** Override first (kit 1.9.0): the overrides are read and logged before the slow check. See the top of this file. */
+export async function overrideFirst(pattern, overrides, { ownerOnly = false } = {}, system = SYSTEM) {
+  if (!overridable(pattern)) return false // DW-9: a pattern on no list refuses
+  const reasons = overrides.map((one) => overrideReason(one === undefined ? system.env().SAEN_GUARD_OVERRIDE : one))
+  if (reasons.length === 0 || reasons.some((reason) => reason === null)) return false
+  for (const reason of new Set(reasons)) if (!(await logOverride(pattern, reason, system, { checked: false, ...(ownerOnly ? { ownerOnly } : {}) }))) return false
+  return true
+}
+
 /** Whether every override is a good reason and logged. See the top of this file. */
 export async function allLogged(pattern, overrides, system = SYSTEM) {
   const reasons = overrides.map((one) => overrideReason(one === undefined ? system.env().SAEN_GUARD_OVERRIDE : one))
   if (reasons.some((reason) => reason === null)) return false
-  for (const reason of reasons) if (!(await logOverride(pattern, reason, system))) return false
+  const more = / \(unchecked\)$/.test(pattern) ? { checked: false } : {} // check-gate.mjs guardBatch: taken before the check
+  for (const reason of reasons) if (!(await logOverride(pattern, reason, system, more))) return false
   return true
 }
 /** The text to refuse the runs found with, or null. See the top of this file. */
@@ -363,16 +417,16 @@ export async function unheld(found, system = SYSTEM) {
     const byRun = !entry.only && held !== null &&
       Object.entries(entry.names).every(([kind, list]) => list.every((name) => held[kind]?.includes(name)))
     if (byRun) continue
-    if (entry.only ? await system.inFull(system.env().SAEN_LEASE ?? null).catch(() => false)
-      : await leaseHolds(entry.names, system)) continue
+    const reason = overrideReason(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) // null: none
+    if (reason === null && (entry.only ? await system.inFull(system.env().SAEN_LEASE ?? null).catch(() => false)
+      : await leaseHolds(entry.names, system))) continue // kit 1.9.0: with a good override the lease is not looked for
     const text = entry.only ? (await kit('./broker-full-only.mjs')).onlyLine(entry.text)
       : `run it through the broker: node .saen/broker.mjs run ${flagsOf(entry.names)} -- <command>`
-    const reason = overrideReason(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) // false: none
-    if (reason === null) return text
+    if (reason === null) return rangeLine(override === undefined ? system.env().SAEN_GUARD_OVERRIDE : override) ?? text
     open.set(JSON.stringify([text, entry.text, reason]), { text, pattern: entry.text, reason })
   }
   // Every override is logged before the call passes; one that can't be is a refusal.
-  for (const { text, pattern, reason } of open.values()) if (!(await logOverride(pattern, reason, system))) return text
+  for (const { text, pattern, reason } of open.values()) if (!(await logOverride(pattern, reason, system, { checked: false }))) return text
   return null
 }
 
@@ -399,7 +453,7 @@ export async function main(args, system = SYSTEM) {
     if (await logOverride(`${pattern} (SAEN_BROKER=off)`, reason ?? 'SAEN_BROKER=off', system)) return system.err(`${NAME}: SAEN_BROKER=off; not checked, logged\n`), 0
   } else if (await leaseHolds(asked, system)) return 0
   if (reason !== null && (await logOverride(pattern, reason, system))) return 0
-  return system.err(`${refusal(NAME, asked)}\n`), 2
+  return system.err(`${rangeLine(env.SAEN_GUARD_OVERRIDE) ?? refusal(NAME, asked)}\n`), 2
 }
 
 /** How node started this script: 'file', 'text' (stdin, -e), 'search' (`node <folder>`), or null when imported. */
