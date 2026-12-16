@@ -44,7 +44,8 @@ describe('DW-29 stop-server', () => {
     expect(other.err.join('')).toContain("another user's")
     expect([...none.killed, ...other.killed]).toEqual([])
   })
-  const pids = (extra) => fake({ run: () => ({ status: 0, stdout: '321\n322\n' }), uid: 1000, uidOf: () => 1000, pid: 900, parentOf: () => 1, nameOf: () => 'node', ...extra })
+  const pids = (extra) => fake({ run: () => ({ status: 0, stdout: '321\n322\n' }), uid: 1000, uidOf: () => 1000, pid: 900, parentOf: () => 1, nameOf: () => 'node',
+    tree: () => '/w/repo', cwdOf: () => '/w/repo/app', ...extra })
   it('a container or tunnel program, or a nameless one: refused with one line, nothing signalled', () => {
     for (const name of ['rootlesskit', 'docker-proxy', 'slirp4netns', 'pasta.avx2', 'vpnkit', 'conmon', 'ssh', null]) {
       const f = pids({ nameOf: (pid) => (pid === 322 ? name : 'node') })
@@ -62,6 +63,23 @@ describe('DW-29 stop-server', () => {
     const f = pids({ kill: (pid) => { if (pid === 322) throw new Error('no') } })
     expect(S.main(['5000'], f.system)).toBe(1)
     expect(f.err.join('')).toContain('stopped already: 321')
+  })
+  it('only a listener inside this work tree: outside, a look-alike folder, unreadable, or no work tree is refused', () => {
+    for (const [extra, said] of [
+      [{ cwdOf: (pid) => (pid === 322 ? '/w/other' : '/w/repo') }, 'pid 322 (node) runs outside this work tree'],
+      [{ cwdOf: (pid) => (pid === 322 ? '/w/repo-2/app' : '/w/repo') }, 'pid 322 (node) runs outside this work tree'],
+      [{ cwdOf: (pid) => (pid === 322 ? null : '/w/repo') }, 'pid 322 (node) has a working folder that cannot be read'],
+      [{ tree: () => null }, 'not inside a git work tree'],
+    ]) {
+      const f = pids(extra)
+      expect(S.main(['5000'], f.system)).toBe(1)
+      expect(f.err).toHaveLength(1)
+      expect(f.err[0]).toContain(said)
+      expect(f.killed).toEqual([])
+    }
+    const top = pids({ cwdOf: () => '/w/repo' })
+    expect(S.main(['5000'], top.system)).toBe(0)
+    expect(top.killed).toEqual([321, 322])
   })
   it('falls back to ss where lsof is missing', () => {
     const run = (cmd) => (cmd === 'lsof' ? { error: new Error('ENOENT') } : { status: 0, stdout: 'LISTEN 0 5 127.0.0.1:5000 0.0.0.0:* users:(("node",pid=55,fd=3))\nLISTEN 0 5 *:15000 *:* users:(("x",pid=66,fd=3))\n' })
