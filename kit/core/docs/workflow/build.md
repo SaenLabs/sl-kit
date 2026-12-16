@@ -283,7 +283,7 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
    part. The target is about 10 minutes (`batchCheck.targetMinutes`: printed, never a limit; no test is dropped). What
    the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
-   - Green: every part is green on that commit. The next batch starts only on green; the last line names the gaps.
+   - Green: every part is green on that commit. The next batch starts only on green. Its last line names the gaps.
    - Red: fix everything together, then run the same complete check again, never one part alone. Meanwhile one fix
      story at a time may start: its file is new since the red commit, with `**Fixes batch check**: <first 12 of that>`.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses,
