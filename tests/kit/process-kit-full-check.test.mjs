@@ -1703,6 +1703,8 @@ describe('the broker lease (story 104.4 DW-3)', () => {
   /** A lab whose check writes its SAEN_LEASE, SAEN_CPUS and SAEN_MEM_GB to lease.txt, then runs the stand-in. */
   const leaseLab = (settings = {}) => {
     const lab = new Lab(settings)
+    // no folder counts as in memory: with the real answer, a TMPDIR on tmpfs adds `tmpKept` to `started`
+    lab.config({ inMemory: [] })
     const out = join(lab.dir, 'lease.txt')
     lab.settings(settings, `printf '%s %s %s' "$SAEN_LEASE" "$SAEN_CPUS" "$SAEN_MEM_GB" > '${out}'; ${lab.check({ life: 3000 })}`)
     return { lab, seen: () => readFileSync(out, 'utf8').split(' ') }
