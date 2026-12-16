@@ -41,7 +41,7 @@ function worktree(root, branch) {
 }
 
 /** Runs the hook of the checkout at `top` for an agent on `branch`. */
-function run(top, branch) {
+function run(top, branch, stderr = '') {
   const path = join(scratch('agent-target-t-'), 't.jsonl')
   const at = { cwd: '/work/repo', ...(branch ? { gitBranch: branch } : {}), timestamp: '2026-12-08T10:00:00.000Z' }
   const items = [
@@ -51,7 +51,7 @@ function run(top, branch) {
   writeFileSync(path, `${items.map((item) => JSON.stringify(item)).join('\n')}\n`)
   const input = { hook_event_name: 'SubagentStop', agent_id: 'a1', agent_type: 'general-purpose', agent_transcript_path: path }
   const ran = spawnSync(process.execPath, [join(top, '.saen', 'agent-runs.mjs')], { cwd: top, input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 })
-  expect({ status: ran.status, stderr: ran.stderr }).toEqual({ status: 0, stderr: '' })
+  expect({ status: ran.status, stderr: ran.stderr }).toEqual({ status: 0, stderr })
 }
 
 const noStray = (...tops) => tops.forEach((top) => expect(existsSync(join(top, '.saen', 'agent-runs.jsonl'))).toBe(false))
@@ -132,7 +132,7 @@ describe('112.30 DW-4: never through a link', () => {
         writeFileSync(join(target, 'agent-runs.jsonl'), '')
         symlinkSync(join(target, 'agent-runs.jsonl'), join(root, FALLBACK))
       }
-      expect(() => run(root, 'fix-x')).toThrow(/not a plain file/)
+      run(root, 'fix-x', 'agent-runs: the log is not a plain file; nothing was logged\n')
       expect(existsSync(join(target, 'agent-runs.jsonl')) ? readFileSync(join(target, 'agent-runs.jsonl'), 'utf8') : '').toBe('')
       noStray(root)
     }
