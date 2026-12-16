@@ -89,6 +89,11 @@
 //   - for {{usage}}, what `node .saen/usage.mjs <epic>` prints (by the report only, never by prGate or check), or why
 //     it cannot be read, then the findings part (KIT 1.8.5 below).
 //
+// THE CHANGED MOCKUPS (kit 1.9.0). The template's heading `## Mockups changed after approval` gets, from git at HEAD, one
+// line for each mockup of each epic that differs from the commit before the owner's UI answer (approvals-after-ready.mjs
+// withMockups): its path, story, before and after; or "No mockup changed after approval.". It is the report's first
+// section. A template without the heading gets none.
+//
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
 // version is refused, its bytes unchanged. Every text from a file or from GitHub is printed with control characters
@@ -163,6 +168,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
+import { withMockups } from './approvals-after-ready.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
@@ -1907,7 +1913,7 @@ export async function main(argv, system = SYSTEM) {
       usage: `${usagePart(system, top, asked.epics)}\n\n${await findingsPart(system, top, asked.epics, entries, head)}`,
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
-    const report = fill(template, values)
+    const report = withMockups(fill(template, values), top, asked.epics) // kit 1.9.0: the changed mockups, first
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
     else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
     for (const item of unread) err(`could not read: ${item}`)
