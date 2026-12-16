@@ -9,8 +9,9 @@
 // whole-suite run); in it a folder, a glob, or a filter word fitting another test file is another file; or (b) a file it names, or a list file it names, holds a check
 // or test file that is not one of them, or a script is given a whole check folder, or a `for` loop runs a check folder's files, that hold another check. Any other
 // command that names no such file (a build, a stack, a server) passes. A CHECK OR TEST FILE is one by check-records.mjs isTestFile (with checks.testFiles) or, here
-// only, a code file or run-all script under a folder e2e, checks, journeys or browser: never a helper (by folder or name: setup, server, fixtures, utils and the like),
-// a *.config.*, a .d.ts, a build output or node_modules; in a command or a list only when on disk; not a word of git, cat, a linter, `node --check`, or a loaded --import.
+// only, a code file under a folder checks or journeys, or a run-all script under one of those or e2e or browser (their other files, as a runner or a helper there, are
+// none by folder alone): never a helper (by folder or name: setup, server, fixtures, utils and the like), a *.config.*, a .d.ts, a build output or node_modules; in a
+// command or a list only when on disk; not a word of git, cat, a linter, `node --check`, or a loaded --import.
 // THE UNIT SUITES. A run that is exactly commands.unitAll or commands.unitShared (words joined by one space, or `bash|sh -c` and the text) of the settings committed
 // at THE BASE (never HEAD or the work tree; no base, no pass) passes, logged as a `why` line with its name; never a browser or e2e run (playwright, cypress and the
 // like, an e2e word, --browser). THE BASE: the nearest, by commits, local or remote branch other than the current one that fits the settings' integrationBranch or
@@ -40,8 +41,7 @@ const [WHY_MIN, WHY_MAX, LIST_MAX] = [10, 300, 1024 * 1024]
 const LIST_NAME = /\.(?:txt|list|lst)$/
 const RULING = /\bR\d{1,3}\b|\bowner\b[^.]{0,60}?(?:\b\d{4}-\d{2}-\d{2}\b|[\s:(]["'“‘]\S)/i
 const BASES = /^(?:feature\/epic-.+|main|master|develop|trunk)$/
-// this limit only: a check folder's code and run-all scripts, without helpers and build output
-const CHECK_DIR = /(?:^|\/)(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*(?:[^/]+\.(?:[cm]?[jt]sx?|py)|(?:run[-_])?all(?:[-_][\w-]+)?\.sh|run[-_](?:checks|e2e|journeys)[\w-]*\.sh)$/
+const CHECK_DIR = /(?:^|\/)(?:(?:checks|journeys)\/(?:[^/]+\/)*[^/]+\.(?:[cm]?[jt]sx?|py)|(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*(?:(?:run[-_])?all(?:[-_][\w-]+)?|run[-_](?:checks|e2e|journeys)[\w-]*)\.(?:[cm]?[jt]sx?|py|sh))$/
 const NOT_CHECK = /(?:^|\/)(?:node_modules|dist|build|out|coverage|\.next|fixtures?|helpers?|support|utils?|lib|mocks?|page-objects)\/|^\.\.\/|\.config\.[cm]?[jt]s$|\.d\.[cm]?ts$/
 const HELPER = /(?:^|\/)(?:_[^/]*|(?:[^/]*[-_.])?(?:setup|teardown|server|helpers?|fixtures?|utils?|env|support|seed|mocks?))\.[a-z]+$/
 const CHECK_FOLDER = /(?:^|\/)(?:e2e|tests?)\/(?:[^/]+\/)*(?:checks|journeys|e2e)$|^(?:checks|journeys|e2e)$/
