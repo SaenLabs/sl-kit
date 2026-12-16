@@ -12,9 +12,13 @@
 //       check:lint) that names none of those files (a whole-suite run); in a test run a
 //       folder, a glob, or a filter word that fits another test file also counts as another file; or
 //   (b) a file it names, or a list file it names, holds a check or test file that is not one of them.
-// Any other command that names no such file (a build, a stack, a server) passes. A file is a check or test file by
-// check-records.mjs isTestFile (with checks.testFiles). Shell text (`bash -c`) is split into its commands, each
-// measured, with `cd` followed; `:<line>` and `::<name>` after a path are dropped.
+// Any other command that names no such file (a build, a stack, a server) passes. THE UNIT SUITES. A run that is exactly
+// commands.unitAll or commands.unitShared (its words joined by one space, or `bash|sh -c` and the text) of the settings
+// committed at THE BASE (opt-in.mjs readCommitSettings: never HEAD or the work tree, so a branch cannot allow a command;
+// no base, no pass) passes (a) and (b), logged as a `why` line with the setting's name; never a browser or e2e run
+// (playwright, cypress and the like, an e2e word, --browser), even when the setting holds one. A file is a check or
+// test file by check-records.mjs isTestFile (with checks.testFiles). Shell text (`bash -c`) is split into its commands,
+// each measured, with `cd` followed; `:<line>` and `::<name>` after a path are dropped.
 // THE BASE: the nearest, by commits, local or remote branch other than the current one that fits the settings'
 // integrationBranch or `feature/epic-*`, or is `main`, `master`, `develop`, `trunk` or a remote's HEAD. With no such
 // branch, or outside a git repo, a test run and a run that names a check or test file are refused (they cannot be
@@ -38,8 +42,10 @@
 //   endsOf(minutes, since)   { ends: ISO } for a lease granted at `since` (ms), or {}
 //   check(asked, system, state, run)  the refusal text, or null; state() makes the state folder before a --why line
 //   allowedFiles(cwd, patterns, system, integration)  { files: Set (paths from the top folder), others: [test files
-//                            not in it], readers: bool, top (null outside a git repo), based: bool }
-//   SYSTEM                   { git(cwd, args), affected(cwd, base), read(path, max) } and what a test replaces
+//                            not in it], readers: bool, top (null outside a git repo), based: bool, base (commit) }
+//   unitSuiteOf(command, top, base, system)  'unitAll', 'unitShared' or null. See THE UNIT SUITES
+//   SYSTEM                   { git(cwd, args), affected(cwd, base), read(path, max), settingsAt(top, commit) } and
+//                            what a test replaces
 import { spawnSync } from 'node:child_process'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -47,6 +53,7 @@ import { fileURLToPath } from 'node:url'
 import * as LOG from './broker-log.mjs'
 import { safeText } from './run-ledger.mjs'
 import { isTestFile } from './check-records.mjs'
+import { readCommitSettings } from './opt-in.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const FOR_DEFAULT = 30
@@ -83,6 +90,7 @@ export const SYSTEM = Object.freeze({
       if (fd !== null) closeSync(fd)
     }
   },
+  settingsAt: (top, commit) => readCommitSettings(commit, top),
 })
 
 /** The usage text for a bad --why or --for, or null. See the top of this file. */
@@ -108,7 +116,7 @@ function templateOf(text) {
 /** The files the story's branch may run and whether its readers were read. See the top of this file. */
 export function allowedFiles(cwd, patterns, system = SYSTEM) {
   const top = system.git(cwd, ['rev-parse', '--show-toplevel']).stdout?.trim()
-  if (!top) return { files: new Set(), others: [], readers: false, top: null, based: false }
+  if (!top) return { files: new Set(), others: [], readers: false, top: null, based: false, base: null }
   const out = (...args) => { const r = system.git(top, args); return r.status === 0 ? r.stdout : null }
   const list = (...args) => (out(...args) ?? '').split('\n').filter(Boolean)
   const current = out('symbolic-ref', '-q', 'HEAD')?.trim().replace(/^refs\/heads\//, '')
@@ -135,7 +143,7 @@ export function allowedFiles(cwd, patterns, system = SYSTEM) {
     }
   }
   const others = list('ls-files', '--cached', '--others', '--exclude-standard').filter((path) => isTestFile(path, patterns) && !files.has(path))
-  return { files, others, readers, top, based: best !== null }
+  return { files, others, readers, top, based: best !== null, base: best?.base ?? null }
 }
 
 // ── the command's words ──────────────────────────────────────────────────────
@@ -239,12 +247,29 @@ function namedBy(command, cwd, top, others, patterns, system) {
   return { named: [...named], problems: [...problems], wide: [...wide], runs, unnamed }
 }
 
+// a browser or e2e run by its words: never one of the unit suites
+const BROWSER = /^(?:playwright|cypress|wdio|testcafe|nightwatch|puppeteer)$|(?:^|[^a-z0-9])e2e(?:$|[^a-z0-9])|^--browser(?:=|$)/i
+/** The settings' name of the unit suite this command is exactly, at the base, or null. See THE UNIT SUITES. */
+export function unitSuiteOf(command, top, base, system = SYSTEM) {
+  // what an exclude or ignore option holds is left out of the run, not a browser run
+  const left = (word, before = '') => /^--(?:exclude|ignore)/.test(word) || /^--(?:exclude|ignore)[\w-]*$/.test(before)
+  const browser = (words) => words.some((word, i) => BROWSER.test(nameOf(word)) && !left(word, words[i - 1]))
+  if (top === null || !base || segmentsOf(command).some(browser)) return null
+  const read = attempt(() => system.settingsAt(top, base))
+  if (!read?.ok) return null
+  const shell = command.length === 3 && SHELLS.test(basename(command[0])) && command[1] === '-c' ? command[2] : null
+  return ['unitAll', 'unitShared'].find((name) => {
+    const text = read.settings.commands?.[name]
+    return typeof text === 'string' && text.trim() !== '' && (text === shell || text === command.join(' '))
+  }) ?? null
+}
+
 /** The refusal text for a builder run, or null when it may run. See the top of this file. */
 export function check(asked, system, state, run = SYSTEM) {
   if (asked.class !== 'builder' || !asked.classGiven) return null // a run with no --class is the old default: not measured
   const cwd = system.cwd()
   const patterns = attempt(() => system.settings(cwd).settings.checks?.testFiles, []) ?? []
-  const { files, others, readers, top, based } = allowedFiles(cwd, patterns, run)
+  const { files, others, readers, top, based, base } = allowedFiles(cwd, patterns, run)
   const { named, problems, wide, runs, unnamed } = namedBy(asked.command, cwd, top ?? cwd, others, patterns, run)
   const bad = [...problems, ...named.filter((path) => !files.has(path)), ...wide]
   const measured = runs > 0 || named.length > 0 || problems.length > 0
@@ -253,13 +278,15 @@ export function check(asked, system, state, run = SYSTEM) {
   else if (bad.length > 0) line = `${bad.length} check or test file${bad.length === 1 ? '' : 's'} outside this branch's own and the readers of its changed files: ${bad.slice(0, 3).join(', ')}`
   else if (unnamed > 0) line = 'no check file named (a whole-suite run), count 0'
   if (line === null) return null
-  if (asked.why !== undefined) {
+  const suite = unitSuiteOf(asked.command, top, base, run) // THE UNIT SUITES: logged as a why line, with the name
+  const why = suite !== null ? `commands.${suite}` : asked.why
+  if (why !== undefined) {
     try {
       state()
-      LOG.write({ type: 'why', class: 'builder', what: asked.what, why: safeText(asked.why), files: bad.slice(0, 20) }, system)
+      LOG.write({ type: 'why', class: 'builder', what: asked.what, why: safeText(why), files: suite !== null ? [] : bad.slice(0, 20) }, system)
       return null
     } catch (error) {
-      return `builder run refused: the --why line could not be written to the broker log (${safeText(String(error?.message ?? error))})`
+      return `builder run refused: the ${suite !== null ? why : '--why'} line could not be written to the broker log (${safeText(String(error?.message ?? error))})`
     }
   }
   const unread = top !== null && based && !readers ? ' (the readers of the changed files were not read)' : ''

@@ -299,3 +299,68 @@ describe('review findings', () => {
     expect(found.readers).toBe(false)
   })
 })
+
+describe('the unit suites: a run that is exactly commands.unitAll or commands.unitShared of the settings at the base', () => {
+  const UNIT_ALL = 'vitest run --project unit'
+  /** The story repo with settings committed on main before the branch; `branch` commits other settings on the story. */
+  function suites(commands, branch = null) {
+    const dir = temp('kit-builder-suites-')
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'pipe' })
+    const settings = (value) => { mkdirSync(join(dir, '.saen'), { recursive: true }); writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify({ commands: value })) }
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'a.mjs'), 'export const a = 1\n')
+    settings(commands)
+    git('add', '-A'); git('commit', '-qm', 'base')
+    git('checkout', '-q', '-b', 'story/x')
+    mkdirSync(join(dir, 'tests'))
+    writeFileSync(join(dir, 'tests', 'new.test.mjs'), "import { a } from '../a.mjs'\n")
+    if (branch !== null) settings(branch)
+    git('add', '-A'); git('commit', '-qm', 'story')
+    return dir
+  }
+  const events = (l) => readFileSync(join(l.state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  const lease = (l) => JSON.parse(readFileSync(join(l.state, 'leases', readdirSync(join(l.state, 'leases')).find((n) => n.endsWith('.json'))), 'utf8'))
+
+  it('commands.unitAll passes, is logged with its name, and still gets its lease and end', async () => {
+    const l = lab({ cwd: suites({ unitAll: UNIT_ALL }) })
+    const done = l.run('run', '--class', 'builder', '--for', '45', '--what', 'units', '--', ...UNIT_ALL.split(' '))
+    await until(() => l.spawned.length === 1, `the start (${l.err})`)
+    const value = lease(l)
+    expect(Date.parse(value.ends) - value.since).toBe(45 * 60_000)
+    expect(value.class).toBe('builder')
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+    expect(events(l).find((event) => event.type === 'why')).toMatchObject({ class: 'builder', what: 'units', why: 'commands.unitAll', files: [] })
+  })
+  it('commands.unitShared passes, given as a shell text too', async () => {
+    const dir = suites({ unitAll: UNIT_ALL, unitShared: 'pnpm run test:shared --workers 2' })
+    const r = await ran(['bash', '-c', 'pnpm run test:shared --workers 2'], { dir })
+    expect(r.code).toBe(0)
+    expect(events(r.l).find((event) => event.type === 'why')).toMatchObject({ why: 'commands.unitShared' })
+    expect((await ran(['pnpm', 'run', 'test:shared', '--workers', '2'], { dir })).code).toBe(0)
+  })
+  it('a near-copy of commands.unitAll is refused as a whole-suite run', async () => {
+    const dir = suites({ unitAll: UNIT_ALL })
+    for (const command of [[...UNIT_ALL.split(' '), '--reporter', 'dot'], ['vitest', 'run', '--project', 'units'], ['vitest', 'run'], ['bash', '-c', `${UNIT_ALL} `]]) {
+      const r = await ran(command, { dir })
+      refusedRun(r)
+      expect(r.l.err).toContain('no check file named')
+    }
+  })
+  it('a playwright whole-suite run is refused, also when commands.unitAll holds it', async () => {
+    refusedRun(await ran(['npx', 'playwright', 'test'], { dir: suites({ unitAll: UNIT_ALL }) }))
+    const dir = suites({ unitAll: 'npx playwright test', unitShared: 'pnpm run test:e2e' })
+    refusedRun(await ran(['npx', 'playwright', 'test'], { dir }))
+    refusedRun(await ran(['bash', '-c', 'npx playwright test'], { dir }))
+    refusedRun(await ran(['pnpm', 'run', 'test:e2e'], { dir }))
+  })
+  it('a unit suite that leaves e2e out by an exclude option still passes', async () => {
+    const unitAll = 'vitest run --exclude e2e'
+    expect((await ran(unitAll.split(' '), { dir: suites({ unitAll }) })).code).toBe(0)
+  })
+  it('settings the branch changed do not count: only those committed at the base', async () => {
+    const r = await ran(['vitest', 'run'], { dir: suites({ unitAll: UNIT_ALL }, { unitAll: 'vitest run' }) })
+    refusedRun(r)
+    expect(r.l.err).toContain('no check file named')
+  })
+})

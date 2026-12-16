@@ -137,7 +137,8 @@ review and the final review, and for a missing or unreadable token log.
 - **A builder's runs are bounded.** An explicit `--class builder` run is refused (exit 2) when a test run (a test runner
   or a test, check or e2e script) names none of the story's own test files (changed ones and their readers), or names a
   test or check file or list holding another. Builds, servers, stacks pass. `--why "<text>"` (an owner ruling) lets one
-  through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end.
+  through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end. A run that is exactly
+  `commands.unitAll` or `commands.unitShared` where the branch began passes, logged; never a browser or e2e one.
 - **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
@@ -164,8 +165,7 @@ review and the final review, and for a missing or unreadable token log.
   `node .saen/broker.mjs run --class builder --what <label> -- <command>`, and give its workers `{cpus}`
   (`pytest -n {cpus}`). It waits for its grant by itself: never check the load, sleep or ask again.
 - Checks run in parallel. A lock or a turn is only for a shared service a check writes to, such as one local test
-  database; checks that don't touch it run side by side, each on its own port. A builder never runs another story's
-  checks.
+  database; the others run side by side, each on its own port. A builder never runs another story's checks.
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting
   carries a written reason beside it. When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to
   make it faster (`sl-fast-checks`) before the local gate is turned on.
