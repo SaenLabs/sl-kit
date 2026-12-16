@@ -60,6 +60,9 @@ export function settingsAdvice(root) {
     if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(key)
     else lines.push(`${key} is not set: ${cost}`)
   }
+  if (valueOf(file, 'watchman.enabled') !== true) {
+    lines.push('watchman.enabled is not true: nothing watches for stuck runs, slow or repeated guard refusals, or runs killed by a reboot; set "watchman": { "enabled": true } in .saen/process.json, then run node .saen/watchman.mjs install')
+  }
   if (quiet.length > 0) lines.push(`settings silenced: ${quiet.join(', ')}`)
   return lines
 }

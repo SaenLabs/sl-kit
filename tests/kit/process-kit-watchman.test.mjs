@@ -299,7 +299,13 @@ describe('DW-4 the daily drift', () => {
     const hooks = JSON.parse(goodHooks)
     delete hooks.Stop
     delete hooks.SessionEnd
-    const w = drifted({ files: files({ '.saen/process.json': JSON.stringify({ layers: ['core'] }), '.claude/settings.json': JSON.stringify({ hooks }) }), repoSettings: repoSettings() })
+    // 112.6 DW-7: hooks-missing reads the work tree through hooks.mjs, so this repo is a real folder
+    const real = temp('kit-watchman-top-')
+    mkdirSync(join(real, '.saen')), mkdirSync(join(real, '.claude'))
+    writeFileSync(join(real, '.saen', 'process-kit.lock.json'), JSON.stringify({ files: Object.fromEntries(['command-guard', 'session-guard', 'agent-runs'].map((n) => [`.saen/${n}.mjs`, 'x'])) }))
+    writeFileSync(join(real, '.claude', 'settings.json'), JSON.stringify({ hooks }))
+    const all = files({ '.saen/process.json': JSON.stringify({ layers: ['core'] }) })
+    const w = world({ leases: [lease(L1, { worktree: real })], folders: [real], files: { [real]: all[TOP] }, repoSettings: { [real]: repoSettings()[TOP] } })
     writeFileSync(join(w.state, 'guard-overrides.jsonl'), [
       { time: new Date(NOW - MIN).toISOString(), repo: 'app', pattern: 'p', reason: 'r' }, { time: new Date(NOW - 2 * MIN).toISOString(), repo: 'app' },
       { time: new Date(NOW - 2 * 24 * 60 * MIN).toISOString(), repo: 'app' }, { time: new Date(NOW).toISOString(), repo: 'other' }, 'bad',

@@ -9,7 +9,8 @@
  * Story 110.6: HOOKS, the one list of wanted hook entries that hooks.mjs and `watchman.mjs hooks --print` read.
  */
 import { describe, it, expect, beforeAll } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -30,6 +31,7 @@ const EXPECTED = {
   'drift-kit-check': 'lead', 'drift-kit-behind': 'lead', 'drift-commands-empty': 'lead', 'drift-command-missing': 'lead', 'doctor-failed': 'lead',
   'final-stuck': 'owner', 'memory-pressure': 'owner', 'disk-low': 'owner', 'guard-layer-missing': 'owner', 'hooks-missing': 'owner',
   'guard-overrides': 'owner', 'wait-queue': 'owner', recurring: 'owner', 'fix-failed': 'owner', 'watchman-install-stale': 'owner', 'timer-node-missing': 'owner',
+  'run-lost': 'lead', 'guard-slow': 'lead', 'refusal-repeat': 'owner', 'owner-only': 'owner', // 112.6
 }
 
 describe('DW-5 the table', () => {
@@ -211,11 +213,18 @@ describe('109.4 DW-5 the hook check asks for the ask guard only in pair mode', (
     }
     const settings = { watchman: { enabled: true }, broker: { commands: [{ pattern: 'x' }] }, commands: {} }
     const found = []
-    await drift({
-      system: { exists: () => true, err: () => {}, settings: () => ({ ok: true, settings }), git },
-      now: NOW, flags: { dryRun: true }, state: '/nowhere/state', io: { readJson: (_path, otherwise) => otherwise },
-      call: async () => [], find: (_rules, list) => found.push(...list),
-    }, new Map([['app', new Set(['/work/app'])]]))
+    // 112.6 DW-7: the hook survey of hooks.mjs reads the work tree, so the repo is a real folder
+    const top = mkdtempSync(join(tmpdir(), 'kit-hooks-top-'))
+    mkdirSync(join(top, '.saen')), mkdirSync(join(top, '.claude'))
+    writeFileSync(join(top, '.saen', 'process-kit.lock.json'), JSON.stringify({ files: Object.fromEntries(R.HOOKS.filter((row) => row.file === 'repo' && row.layer === 'guard').map((row) => [`.saen/${row.script}`, 'x'])) }))
+    writeFileSync(join(top, '.claude', 'settings.json'), JSON.stringify({ hooks }))
+    try {
+      await drift({
+        system: { exists: () => true, err: () => {}, settings: () => ({ ok: true, settings }), git, home: () => join(top, 'home') },
+        now: NOW, flags: { dryRun: true }, state: '/nowhere/state', io: { readJson: (_path, otherwise) => otherwise },
+        call: async () => [], find: (_rules, list) => found.push(...list),
+      }, new Map([['app', new Set([top])]]))
+    } finally { rmSync(top, { recursive: true, force: true }) }
     return found.filter((one) => one.rule === 'hooks-missing').map((one) => one.action)
   }
   const ASK = 'missing: PreToolUse (ask-guard.mjs)'
@@ -249,7 +258,7 @@ describe('109.4 DW-5 the hook check asks for the ask guard only in pair mode', (
   const PAIR = { [`${ORIGIN}/main`]: mode('pair') }
   const SINGLE = { [`${ORIGIN}/main`]: mode('single') }
   const form = (matcher, script) => ({ ...(matcher === undefined ? {} : { matcher }),
-    hooks: [{ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/.saen/${script}`] }] })
+    hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/.saen/${script}"` }] })
   const withPre = (...pre) => ({ ...R.hookEntries(), PreToolUse: pre })
   const AGENT = form('Agent|Task|Workflow|EnterWorktree', 'agent-start-guard.mjs')
   const ASKS = form('AskUserQuestion', 'ask-guard.mjs')
