@@ -6,7 +6,7 @@
 // scripts beside it. It starts git, broker.mjs and /bin/bash with the repo's own commands. Importing it runs nothing.
 //
 //   node .saen/merge-check.mjs readers --epic <folder> --story <id>
-//   node .saen/merge-check.mjs clear --epic <folder> [--accept "<reason>"]
+//   node .saen/merge-check.mjs clear --epic <folder> [[--story <id>] --accept "<reason>"]   --story: only that story
 //   node .saen/merge-check.mjs clean --epic <folder>      removes the epic's kept worktree (after a green batch check)
 // (merge-story.mjs runs readers and clear as steps of one story's merge.)
 //
@@ -67,7 +67,7 @@ import { treeClean } from './work-state.mjs'
 const NAME = 'merge-readers'
 const SUMMARY = 'merge-readers summary'
 const ACCEPTED = 'merge-readers accept' // its `reason` key holds --accept's reason
-const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [--accept "<reason>"] | clean --epic <folder>'
+const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [[--story <id>] --accept "<reason>"] | clean --epic <folder>'
 const EPIC = /^(\d{1,4})-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const IDS = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\w])/
@@ -382,7 +382,7 @@ async function withTree(ctx, work) {
 }
 
 // ── clear ────────────────────────────────────────────────────────────────────
-async function clear(system, top, epic, accept) {
+async function clear(system, top, epic, accept, only) {
   const git = run(system, top)
   const ref = integrationRef(git, epic)
   const records = read({ kind: 'merge-readers', epic }, system)
@@ -406,8 +406,9 @@ async function clear(system, top, epic, accept) {
       if (!covered) bad.push([id, 'not checked, and no OWED line covers it', merge.commit])
     } else if (last.exit !== 0) bad.push([id, 'its readers are red', merge.commit])
   }
-  if (accept !== undefined && bad.length > 0) {
-    const [id, reason, commit] = bad[0]
+  const at = bad.findIndex(([id]) => only === undefined || id === only)
+  if (accept !== undefined && at !== -1) {
+    const [id, reason, commit] = bad[at]
     const logged = await logOverride(`merge-check clear ${epic} ${id} (${reason})`, accept,
       { ...LOG_SYSTEM, cwd: () => top })
     if (!logged) return system.err(`${NAME}: clear: the override could not be logged\n`), 1
@@ -417,7 +418,7 @@ async function clear(system, top, epic, accept) {
     append(entry, system)
     records.push(entry)
     system.out(`${NAME}: clear: ${id} passed by --accept (logged)\n`)
-    bad.shift()
+    bad.splice(at, 1)
   }
   listAccepted(system, records)
   for (const [id, reason] of bad) system.err(`${NAME}: clear: ${id}: ${reason}\n`)
@@ -437,7 +438,8 @@ function parse([command, ...rest]) {
   if (command === 'readers') return STORY.test(opts.story ?? '') && opts.accept === undefined ? { command, ...opts } : null
   if (command === 'clean') return opts.story === undefined && opts.accept === undefined ? { command, ...opts } : null
   const good = opts.accept === undefined || ACCEPT.test(opts.accept)
-  return command === 'clear' && opts.story === undefined && good ? { command, ...opts } : null
+  const named = opts.story === undefined || (STORY.test(opts.story) && opts.accept !== undefined)
+  return command === 'clear' && named && good ? { command, ...opts } : null
 }
 
 export async function main(args, given = SYSTEM) {
@@ -452,7 +454,7 @@ export async function main(args, given = SYSTEM) {
       const removed = removeTree(top, asked.epic, system)
       return system.out(`${NAME}: clean: ${removed ? 'the kept worktree is gone' : 'a run is using it: kept'}\n`), 0
     }
-    if (asked.command === 'clear') return await clear(system, top, asked.epic, asked.accept)
+    if (asked.command === 'clear') return await clear(system, top, asked.epic, asked.accept, asked.story)
     if (treeClean(top, system) !== true || headState(top, system) === null) {
       throw new Refusal('the work tree is not clean; finish it, then run again')
     }

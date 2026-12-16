@@ -150,6 +150,34 @@ describe('DW-1, DW-2: a conflict, and running again', () => {
   }, 90_000)
 })
 
+describe('review: --accept is the named story\'s, and "not checked" is tried again', () => {
+  const REASON = 'known broken check, fixed in the next story'
+
+  it('H1: another red story stops the merge; its own --accept passes it', () => {
+    const lab = new Lab({ commands: { unitAll: 'test -s "$SAEN_FILES" && grep -q fixed app.js' } })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.branch('12.2', { 'other.test.js': '// new\n' })
+    lab.run('12.1')
+    const other = lab.run('12.2', '--accept', REASON)
+    expect(other.status, other.text).toBe(1)
+    expect(other.stdout).toContain('clear blocks')
+    expect(lab.merges()).toBe('1')
+    const own = lab.run('12.1', '--accept', REASON)
+    expect(own.status, own.text).toBe(3)
+    expect(own.stdout).toContain('readers (accepted)')
+  }, 90_000)
+
+  it('runs the readers again after "not checked"', () => {
+    const lab = new Lab()
+    lab.branch('12.1', { 'config.yml': 'a: 1\n' })
+    expect(lab.run('12.1').status).toBe(3)
+    const again = lab.run('12.1')
+    expect(again.status, again.text).toBe(3)
+    expect(again.stdout).toContain('readers: not checked')
+    expect(again.stdout).not.toContain('(before)')
+  }, 90_000)
+})
+
 describe('DW-6: the merger names the one command', () => {
   it('has it in place of the eight, and is shorter', () => {
     const text = readFileSync(join(REPO, 'kit', 'skills', '.claude', 'agents', 'sl-merger.md'), 'utf8')

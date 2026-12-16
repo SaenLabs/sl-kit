@@ -340,6 +340,58 @@ describe('R114: one worktree an epic, set up again only when a lock file or pack
     expect(lab.ran('pwd').trim()).not.toBe(tree)
     expect(trees(lab)).toBe(1)
   }, 90_000)
+
+  it('H2: no run sees what an earlier one built; a setup that builds runs every time; .npmrc counts', () => {
+    const lab = new Lab({ commands: { runChecks: 'test ! -e dist/old && mkdir -p dist && touch dist/old' } })
+    lab.write('.gitignore', 'node_modules\ndist\nbuilt\n')
+    lab.commit('ignore build output')
+    const file = join(lab.repo, '.saen', 'process.json')
+    const all = JSON.parse(readFileSync(file, 'utf8'))
+    const setup = (command) => {
+      all.commands.worktreeSetup = `${command}; echo set >> '${lab.out}/setup'`
+      writeFileSync(file, JSON.stringify(all))
+      lab.commit('setup')
+    }
+    setup('mkdir -p node_modules')
+    change(lab, { 'app.js': 'export const a = 2\n' })
+    change(lab, { 'app.js': 'export const a = 3\n' }) // dist/old of the first run is gone
+    expect(setups(lab)).toBe(1)
+    change(lab, { '.npmrc': 'a=1\n', 'app.js': 'export const a = 4\n' })
+    expect(setups(lab)).toBe(2)
+    setup('test ! -e built && touch built')
+    change(lab, { 'app.js': 'export const a = 5\n' })
+    change(lab, { 'app.js': 'export const a = 6\n' })
+    expect(setups(lab)).toBe(4)
+  }, 90_000)
+
+  it('a dead lock is taken over by one process at a time', async () => {
+    const { claim } = await import(join(CORE, 'merge-story.mjs'))
+    const dir = mkdtempSync(join(tmpdir(), 'kit-merge-claim-'))
+    scratch.push(dir)
+    const lock = join(dir, 'x.lock')
+    writeFileSync(lock, '999999999\n')
+    mkdirSync(`${lock}.take`) // another is taking it over
+    expect(claim(lock)).toBe(false)
+    rmSync(`${lock}.take`, { recursive: true })
+    expect(claim(lock)).toBe(true)
+    expect(claim(lock)).toBe(false)
+    expect(existsSync(`${lock}.take`)).toBe(false)
+  })
+})
+
+describe('H1: --accept with --story passes that story only', () => {
+  it('leaves an earlier red story blocking', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.readers('12.1')
+    lab.merge('12.2', { 'app.js': 'export const a = 3\n' })
+    const r = lab.clear('--story', '12.2', '--accept', 'known broken check, fixed in the next story')
+    expect(r.status, r.text).toBe(1)
+    expect(r.stdout).toContain('12.2 passed by --accept')
+    expect(r.text).toContain('12.1: its readers are red')
+    expect(lab.records('12.1').map((one) => one.what)).not.toContain('merge-readers accept')
+    expect(lab.clear('--story', '12.2').status).toBe(2)
+  }, 90_000)
 })
 
 describe('DW-7: only Markdown runs no browser check', () => {

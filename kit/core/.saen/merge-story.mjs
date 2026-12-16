@@ -16,7 +16,7 @@
 //   merge       git merge --no-ff of the story branch. Before it, merge-check.mjs clear: a block that names another
 //               story stops here. A conflict or a refused commit is aborted, never resolved.
 //   readers     merge-check.mjs readers
-//   clear       merge-check.mjs clear (--accept goes to it: one story, for this call)
+//   clear       merge-check.mjs clear (--accept goes to it: the story of --story only, for this call)
 //   ledger      run-ledger.mjs finish, only with optIn.runLedger on
 // Each step prints one line. A real fail stops the run; exit 3 of screens, readers or ledger is "not checked" and the
 // run goes on. A step that passed is kept (in the state folder, for the story commit it ran on) and is not run again;
@@ -29,8 +29,8 @@
 // Exports: keptTree, claim, drop, moved, setUp, removeTree, main.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync,
-  writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync,
+  rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -46,7 +46,7 @@ const USAGE = `usage: node .saen/${NAME}.mjs --epic <folder> --story <id> [--rep
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 // what commands.worktreeSetup installs from
-const MANIFESTS = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(lock|workspace)\.yaml|bun\.lockb|go\.(mod|sum)|requirements[^/]*\.txt|[^/]+\.lock)$/
+const MANIFESTS = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(lock|workspace)\.yaml|bun\.lockb|go\.(mod|sum)|turbo\.json|\.npmrc|\.nvmrc|\.node-version|\.yarnrc\.yml|\.tool-versions|requirements[^/]*\.txt|[^/]+\.lock)$/
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 
@@ -67,13 +67,23 @@ export function keptTree(system, top, epic) {
 
 /** True when this process now holds the lock: none did, or every process (-n: a group) it names is gone. */
 export function claim(lock) {
-  for (let tries = 0; tries < 2; tries += 1) {
-    if (attempt(() => (writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 }), true), false)) return true
+  const mine = () => attempt(() => (writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 }), true), false)
+  if (mine()) return true
+  // one process at a time takes a dead lock over, or two could each remove the other's new one
+  const take = `${lock}.take`
+  if (!attempt(() => (mkdirSync(take), true), false)) {
+    // left by a killed process: dropped after a minute
+    if (attempt(() => Date.now() - statSync(take).mtimeMs > 60_000, false)) attempt(() => rmdirSync(take))
+    return false
+  }
+  try {
     const pids = attempt(() => readFileSync(lock, 'utf8').split('\n').map(Number), [])
     if (pids.some((pid) => pid && attempt(() => (process.kill(pid, 0), true), false))) return false
     rmSync(lock, { force: true })
+    return mine()
+  } finally {
+    rmdirSync(take)
   }
-  return false
 }
 
 export function drop(git, tree) {
@@ -81,17 +91,30 @@ export function drop(git, tree) {
   rmSync(tree, { recursive: true, force: true })
 }
 
-/** True when the kept worktree now holds `commit`; its ignored files (the installed packages) stay. */
+/**
+ * True when the kept worktree now holds `commit` and nothing of an earlier run but the installed packages: ignored
+ * build output goes too, so that no check reads what an earlier story built.
+ */
 export function moved(system, tree, commit) {
   const at = (...args) => system.git(tree, args).status === 0
   // without its .git file, git would act on a repo above it
   return existsSync(join(tree, '.git')) && at('checkout', '--quiet', '--force', '--detach', commit) &&
-    at('clean', '-fdq', '-e', 'node_modules')
+    at('clean', '-fdqx', '-e', 'node_modules')
+}
+
+/** True when the tree holds only the commit and installed packages, so that leaving the setup out loses nothing. */
+function onlyInstalled(ctx) {
+  const empty = (...args) => {
+    const ran = ctx.system.git(ctx.tree, args)
+    return ran.status === 0 && ran.stdout.trim() === ''
+  }
+  return empty('clean', '-ndx', '-e', 'node_modules') && empty('status', '--porcelain', '--untracked-files=no')
 }
 
 /**
  * commands.worktreeSetup of ctx.merge.commit in ctx.tree, unless ctx.stamp (the kept worktree) already had it for the
- * same command, lock files and package.json files. False when it failed.
+ * same command, lock files, package.json and tool settings files. A setup that leaves anything but installed packages
+ * (a build) gets no stamp, so it runs every time. False when it failed.
  */
 export function setUp(ctx, say) {
   const { commit } = ctx.merge
@@ -108,7 +131,7 @@ export function setUp(ctx, say) {
   if (ctx.stamp) rmSync(ctx.stamp, { force: true }) // first: a killed setup runs again
   const ran = spawnSync('/bin/bash', ['-c', setup], { cwd: ctx.tree, stdio: 'inherit', env: gitEnv() })
   if (ran.status !== 0) return false
-  if (ctx.stamp) writeFileSync(ctx.stamp, want, { mode: 0o600 })
+  if (ctx.stamp && onlyInstalled(ctx)) writeFileSync(ctx.stamp, want, { mode: 0o600 })
   return true
 }
 
@@ -139,13 +162,9 @@ function script(ctx, name, args) {
 
 const show = (ctx, lines) => lines.forEach((line) => ctx.print(`    ${safeText(line)}`))
 
-/** One step: runs it unless it passed before at `at`, prints its line, keeps it, and stops at a real fail. */
+/** One step: runs it unless it passed before at `at`, prints its line, keeps a pass, and stops at a real fail. */
 function step(ctx, name, at, work, { mayNotCheck = false } = {}) {
-  const before = at === null ? null : ctx.state[name]
-  if (before?.at === at) {
-    if (before.result !== 'ok') ctx.notChecked.push(name)
-    return ctx.out(`${name}: ${before.result} (before)`)
-  }
+  if (at !== null && ctx.state[name] === at) return ctx.out(`${name}: ok (before)`)
   const ran = work()
   if (ran.code !== 0 && !(mayNotCheck && ran.code === 3)) {
     ctx.out(`${name}: failed (exit ${ran.code})${ran.log ? `, log: ${ran.log}` : ''}`)
@@ -160,8 +179,9 @@ function step(ctx, name, at, work, { mayNotCheck = false } = {}) {
     const own = ran.lines.filter((line) => /^(screens-none|merge-readers|run-ledger|return)\b|not checked/.test(line))
     show(ctx, own.length > 0 ? own : ran.lines.slice(-10))
   }
-  if (at !== null) {
-    ctx.state[name] = { at, result }
+  // "not checked" is not kept: a later run may be able to check it
+  if (at !== null && result === 'ok') {
+    ctx.state[name] = at
     writeFileSync(ctx.stateFile, JSON.stringify(ctx.state), { mode: 0o600 })
   }
 }
@@ -171,9 +191,8 @@ function gate(ctx) {
   const ran = script(ctx, 'merge-check', ['clear', '--epic', ctx.epic])
   if (ran.code === 0) return
   const blocked = ran.lines.map((line) => /^merge-readers: clear: (\d+\.\d+[a-z]?): /.exec(line)?.[1]).filter(Boolean)
-  const others = blocked.filter((id) => id !== ctx.id)
-  // --accept passes one story, at the clear after the merge
-  if (blocked.length > 0 && others.length <= (ctx.accept === undefined ? 0 : 1)) return
+  // --accept is for this story only, at the clear after its merge: another story's block stops here
+  if (blocked.length > 0 && blocked.every((id) => id === ctx.id)) return
   ctx.out(`merge: not run: clear blocks (exit ${ran.code}), log: ${ran.log}`)
   show(ctx, ran.lines.slice(-20))
   throw new Stop('merge')
@@ -244,7 +263,7 @@ function steps(ctx, { findMerge, integrationRef }) {
     if (!(error instanceof Stop) || ctx.accept === undefined) throw error
     red = true // --accept is about this: clear decides
   }
-  const accept = ctx.accept === undefined ? [] : ['--accept', ctx.accept]
+  const accept = ctx.accept === undefined ? [] : ['--story', id, '--accept', ctx.accept]
   step(ctx, 'clear', null, () => script(ctx, 'merge-check', ['clear', '--epic', epic, ...accept]))
   if (red) ctx.notChecked.push('readers (accepted)')
   const ledger = readWorkTreeSettings(top)
