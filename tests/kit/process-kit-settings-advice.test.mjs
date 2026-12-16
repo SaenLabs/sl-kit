@@ -75,13 +75,11 @@ describe('settings advice', () => {
     expect(settingsAdvice(scratch())).toEqual([])
   })
 
-  it('F3: commands.ruleUnits not set is named by the sync advice, and can be silenced', () => {
+  it('F3: commands.ruleUnits not set is named by the sync advice', () => {
     const repo = repoWith((c) => Object.assign(c, ALL_SET()) && delete c.commands.ruleUnits)
     const lines = settingsAdvice(repo)
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatch(/^commands\.ruleUnits is not set, so /)
-    const quiet = repoWith((c) => Object.assign(c, ALL_SET(), { settingsSilenced: { 'commands.ruleUnits': REASON } }) && delete c.commands.ruleUnits)
-    expect(settingsAdvice(quiet)).toEqual(['settings silenced: commands.ruleUnits'])
   })
 
   it('F1: commands.storyDbUp set with optIn.runLedger off says the database is the shared one', () => {

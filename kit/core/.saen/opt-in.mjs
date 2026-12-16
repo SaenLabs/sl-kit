@@ -172,8 +172,9 @@
 //                               and migration; each is 1 to 50 repo-relative path patterns (no .., none absolute)
 // The keys of kit 1.8.8. All are optional; an older reader calls them unknown: set them only once every worktree has
 // 1.8.8:
-//   checks.batchWorkers         a whole number from 1 to 64; 6. The shards a batch check's screens part gets
-//                               (SAEN_SHARDS), fewer only when its share of the CPUs is smaller (batch-check.mjs)
+//   batchWorkers                a whole number from 1 to 64; 6. The shards a batch check's screens part gets
+//                               (SAEN_SHARDS), fewer only when its share of the CPUs is smaller (batch-check.mjs).
+//                               Top-level, as a 1.8.x reader refuses an unknown key in checks; read as checks.batchWorkers
 //   guard.warnAt                a number above 0 and at most 1; 0.5. The share of its time limit after which a guard
 //                               check warns
 //   context.remindAt            a whole number from 1000 to 10000000; 500000. The context tokens after which a session
@@ -391,7 +392,7 @@ const GROUPS = {
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
   watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
   approvals: ['since', 'storyBranch'],
-  checks: ['ready', 'batch', 'pr', 'testFiles', 'batchWorkers'],
+  checks: ['ready', 'batch', 'pr', 'testFiles'],
   drift: ['allow'],
   sessions: ['mode'],
   batchCheck: ['targetMinutes', 'mapMaxCommits'],
@@ -401,7 +402,7 @@ const GROUPS = {
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
@@ -1421,7 +1422,10 @@ const MAX_REMIND_AT = 10_000_000
 /** Checks the keys of kit 1.8.8 (see the top of this file), and puts each good value in `settings`. */
 function readKeys188(file, groups, settings, wrong) {
   if (has(file, 'riskyPaths')) readRiskyPaths(file.riskyPaths, settings, wrong)
-  readWhole(groups.checks, 'checks', ['batchWorkers'], [1, MAX_SHARDS], settings.checks, wrong)
+  if (has(file, 'batchWorkers')) {
+    if (isIntIn(file.batchWorkers, 1, MAX_SHARDS)) settings.checks.batchWorkers = file.batchWorkers
+    else wrong('batchWorkers', `must be a whole number from 1 to ${MAX_SHARDS}, ${found(file.batchWorkers)}`)
+  }
   if (has(groups.guard, 'warnAt')) {
     if (isNumberUpTo(groups.guard.warnAt, 1)) settings.guard.warnAt = groups.guard.warnAt
     else wrong('guard.warnAt', `must be a number above 0 and at most 1, ${found(groups.guard.warnAt)}`)
@@ -1443,7 +1447,8 @@ function lines185(settings) {
     ...['targetMinutes', 'mapMaxCommits'].flatMap((key) => one('batchCheck', key)),
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
-    ...[['checks', 'batchWorkers'], ['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
+    ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
+    ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
       .flatMap(([group, key]) => one(group, key)),
     ...(Object.keys(settings.riskyPaths).length === 0 ? [] : [`riskyPaths: ${safeText(JSON.stringify(settings.riskyPaths))}`]),
     ...Object.entries(settings.settingsSilenced).map(([name, reason]) => `settingsSilenced.${name}: ${safeText(reason)}`),

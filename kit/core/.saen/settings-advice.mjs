@@ -68,9 +68,8 @@ export function settingsAdvice(root) {
   }
   const rules = 'commands.ruleUnits'
   if (!isSet(valueOf(file, rules))) {
-    const why = silences[rules]
-    if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(rules)
-    else lines.push(`${rules} is not set, so a story that adds a check file or a package is merged without the repo's rule tests (rule-units.mjs units)`)
+    // not silenced: settingsSilenced may not name a setting that a 1.8.x reader does not know (opt-in.mjs)
+    lines.push(`${rules} is not set, so a story that adds a check file or a package is merged without the repo's rule tests (rule-units.mjs units)`)
   }
   if (isSet(valueOf(file, key)) && valueOf(file, 'optIn.runLedger') !== true) {
     lines.push('optIn.runLedger is off, so commands.storyDbUp makes no database: test-db.mjs runs every unit command on the shared one; set "optIn": { "runLedger": true }')
