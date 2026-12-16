@@ -60,7 +60,7 @@
 // full-check-results.mjs noNewRun.
 import { COMMAND_KEYS, commandHashes, epicOf, rerunLines } from './rerun-records.mjs'
 import { batchFacts, batchLines, builtBefore, Doubt, FIXES_FULL, fixProblem, later, linkOf, namedFix, newestRun,
-  newStory, onlyTests, readLinks, redStart, rulesOf, unitsLines } from './chain-links.mjs'
+  newStory, onlyTests, readLinks, redRuns, redStart, rulesOf, unitsLines } from './chain-links.mjs'
 import { findMap, isDocument } from './change-map.mjs'
 import { isTestFile, PROBED, read as readRecords } from './check-records.mjs'
 import { readDefaultChecks } from './opt-in.mjs'
@@ -221,6 +221,8 @@ export function newRules({ git, top, epic, tip }, system) {
   if (!refs.includes(main)) return { ...found, line: moved }
   const facts = batchFacts({ top, epic, refs }, { ...system, git: (_top, args) => git(...args) })
   if (facts.line) return { ...found, line: facts.line }
+  const failureList = defaultCommands(git).hashes?.failureList ?? null // kit 1.8.8, R7: chain-links.mjs batchLines
+  facts.redRuns = redRuns({ top, epic, failureList }, { ...system, git: (_top, args) => git(...args) })
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
   let links = null
   try {
@@ -472,7 +474,7 @@ export function perFileLines({ records, tests, sums, epic, patterns }) {
     if (newest === undefined) {
       return [`checks: no fail-before run of ${shown}: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     }
-    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null) return []
+    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null && newest.result === undefined) return []
     if (newest.exit === 0 && newest.signal === null) return [`checks: ${shown} passed on the base`]
     const ended = `exit ${newest.exit}${newest.signal ? ` (${newest.signal})` : ''}`
     if (newest.signal !== null || newest.exit >= 126) {

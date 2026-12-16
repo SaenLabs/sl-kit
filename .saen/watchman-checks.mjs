@@ -21,8 +21,18 @@
 //                         `watchman-install-stale` finding (owner, machine). A report: nothing is updated (R56 M2).
 //   leftoverBrowsers(ctx) this user's browser processes over 10 minutes old whose environment holds SAEN_LEASE naming
 //                         no live lease: one `leftover-browser` finding with the count (R56 M6). Never a signal.
+//   guardRecords(ctx)     each pass (kit 1.8.8): the C1 files of guard-records.mjs in the state folder, read from the end,
+//                         only what was added since the last pass (the byte offset is kept in <state>/watchman/
+//                         guard-offsets.json, never a time) and at most the last 1 MiB. guard-timing.jsonl: a line whose
+//                         `ms` is over half its `limit` is a `guard-slow` finding, one per guard and part. guard-
+//                         refusals.jsonl: the same refusal (guard and key, per repo) 3 times within 15 minutes of each
+//                         other is `refusal-repeat`; a line with `ownerOnly: true` is `owner-only`. A missing file is no
+//                         finding; a line that is not JSON is skipped and counted in the pass line.
+//   runLost(ctx)          a `<part>.status` of a batch check with a `start` line and no `end` line, older than this
+//                         boot, whose runner is gone: one `run-lost` finding (the dead leases of runs are in watchman.mjs).
 //   browsers(system)      Linux: the browser processes, each { pid, name, ageS, uid, lease }; other systems: none.
-import { readdirSync, readFileSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, constants } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, normalize } from 'node:path'
 import { behind, commandRefs, HOOK_EVENTS, newest } from './watchman-rules.mjs'
 
@@ -30,6 +40,8 @@ const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
 const DAY_MS = 24 * 60 * 60_000
 const BROWSER_AGE_S = 600
+const [READ_MAX, REPEAT_N, REPEAT_MS, RECENT_MAX] = [1024 * 1024, 3, 15 * 60_000, 200]
+const GUARD_FILES = Object.freeze({ timing: 'guard-timing.jsonl', refusals: 'guard-refusals.jsonl' })
 const BROWSERS = /^(chrome|chromium|headless_shell|firefox)/
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/
 const LEASE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -98,8 +110,8 @@ function inPair(system, top) {
 const takes = (matcher, tool) => matcher === undefined || matcher === '' || matcher === '*' ||
   (typeof matcher === 'string' && matcher.length <= 1000 && attempt(() => new RegExp(`^(?:${matcher})$`).test(tool), false))
 
-/** What .claude/settings.json's `hooks` lacks of HOOK_EVENTS, as the finding names it. */
-function missingHooks(hooks, pair) {
+/** What .claude/settings.json's `hooks` lacks of HOOK_EVENTS, as the finding names it (HEAD's file: the fallback of a copy with no hooks.mjs). */
+function missingFromHead(hooks, pair) {
   return HOOK_EVENTS.flatMap(([event, script, , matcher]) => {
     if (!pair && PAIR_ONLY.includes(script)) return []
     const mine = [hooks?.[event] ?? []].flat().filter((one) => JSON.stringify(one ?? null).includes(`.saen/${script}`))
@@ -108,6 +120,110 @@ function missingHooks(hooks, pair) {
     const unseen = matcher.split('|').filter((tool) => !mine.some((one) => takes(one.matcher, tool)))
     return unseen.length > 0 ? [`${event} (${script}: ${unseen.join(', ')})`] : []
   })
+}
+
+/** What the kit's hook survey (hooks.mjs check: the repo's file, its local file, the user's file) lacks, as the finding names it. */
+async function missingHooks(top, pair, system, read) {
+  const hooks = await import('./hooks.mjs').catch(() => null)
+  if (hooks === null || typeof hooks.missingHooksDetail !== 'function') return missingFromHead(parsed(read('.claude/settings.json'))?.hooks, pair)
+  const got = attempt(() => hooks.missingHooksDetail(top, { home: () => system.home() }), { why: 'unreadable' })
+  if (got.why !== undefined) return []
+  return got.missing.flatMap(({ event, matcher, script, file, none }) => {
+    const only = PAIR_ONLY.includes(script)
+    if (!pair && only) return []
+    if (!none && matcher !== null && event === 'PreToolUse') return pair ? [`${event} (${script}: ${matcher.split('|').join(', ')})`] : []
+    if (!none && matcher !== null) return []
+    return [only || file !== '.claude/settings.json' ? `${event} (${script})` : event]
+  })
+}
+
+/** The last bytes of a regular file from `from`, at most 1 MiB, never through a link: { text, size } or null. */
+function readFrom(path, from) {
+  const fd = attempt(() => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK))
+  if (fd === null) return null
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return null
+    const begin = from > stat.size ? 0 : from // a file shorter than the offset was replaced: read it whole
+    const start = Math.max(begin, stat.size - READ_MAX)
+    const bytes = Buffer.alloc(stat.size - start)
+    readSync(fd, bytes, 0, bytes.length, start)
+    return { text: bytes.toString('utf8'), size: stat.size, cut: start > begin }
+  } catch { return null } finally { closeSync(fd) }
+}
+
+/** See the top of this file. */
+export function guardRecords(ctx) {
+  const offsets = ctx.io.readJson(join(ctx.state, 'watchman', 'guard-offsets.json'), {})
+  const next = { recent: [] }
+  const found = []
+  let skipped = 0
+  const lines = (name) => {
+    const got = readFrom(join(ctx.state, GUARD_FILES[name]), Number.isSafeInteger(offsets?.[name]) ? offsets[name] : 0)
+    if (got === null) { next[name] = 0; return [] }
+    let text = got.text
+    if (got.cut) text = text.slice(text.indexOf('\n') + 1 || text.length) // a cut first line
+    const end = text.lastIndexOf('\n') + 1 // a last line still being written waits for the next pass
+    next[name] = got.size - Buffer.byteLength(text.slice(end))
+    return text.slice(0, end).split('\n').filter((line) => line !== '').flatMap((line) => {
+      const one = parsed(line)
+      if (one === null || typeof one !== 'object' || Array.isArray(one)) { skipped += 1; return [] }
+      return [one]
+    })
+  }
+  const slow = new Map()
+  for (const one of lines('timing')) {
+    if (!(Number(one.limit) > 0) || !(Number(one.ms) > Number(one.limit) / 2) || typeof one.guard !== 'string') continue
+    const key = `${one.repo}\0${one.guard}\0${one.part}`
+    if (!slow.has(key) || slow.get(key).ms < one.ms) slow.set(key, one)
+  }
+  for (const one of slow.values()) {
+    found.push({ rule: 'guard-slow', subject: `${one.guard} ${one.part ?? ''}`.trim(), repo: typeof one.repo === 'string' ? one.repo : undefined, action: `${one.guard} ${one.part ?? ''} took ${one.ms} ms of its ${one.limit} ms limit`.replace('  ', ' ') })
+  }
+  const asked = [...(Array.isArray(offsets?.recent) ? offsets.recent : []), ...lines('refusals').map((one) => ({ t: Date.parse(one.time), repo: one.repo, guard: one.guard, key: one.key, owner: one.ownerOnly === true }))]
+    .filter((one) => Number.isFinite(one.t) && typeof one.guard === 'string')
+  const groups = new Map()
+  for (const one of asked) {
+    const id = `${one.repo}\0${one.guard}\0${one.key}`
+    groups.set(id, [...(groups.get(id) ?? []), one])
+  }
+  const top = Math.max(0, ...asked.map((one) => one.t)) // the newest record, never this machine's clock (a clock that moved back)
+  for (const list of groups.values()) {
+    list.sort((a, b) => a.t - b.t)
+    const [first] = list
+    const repo = typeof first.repo === 'string' ? first.repo : undefined
+    const subject = `${first.guard} ${first.key ?? ''}`.trim()
+    if (list.some((one) => one.owner)) found.push({ rule: 'owner-only', subject, repo, action: `${first.guard} refused ${first.key ?? ''}, which only the owner can pass`.replace('  ', ' ') })
+    if (list.some((one, at) => at + REPEAT_N - 1 < list.length && list[at + REPEAT_N - 1].t - one.t <= REPEAT_MS)) {
+      found.push({ rule: 'refusal-repeat', subject, repo, action: `${first.guard} refused ${first.key ?? ''} ${REPEAT_N} times within 15 min`.replace('  ', ' ') })
+    }
+    next.recent.push(...list.filter((one) => one.t > top - REPEAT_MS).slice(-RECENT_MAX))
+  }
+  next.recent = next.recent.slice(-RECENT_MAX)
+  if (skipped > 0) ctx.system.out(`watchman: guard records: ${skipped} lines skipped (not JSON)\n`)
+  ctx.find(['guard-slow', 'refusal-repeat', 'owner-only'], found)
+  if (!ctx.flags.dryRun) attempt(() => ctx.io.writeOwn(ctx.io.ownDir('watchman', true), 'guard-offsets.json', JSON.stringify(next)))
+}
+
+/** See the top of this file. */
+export function runLost(ctx) {
+  const { system } = ctx
+  const boot = attempt(() => system.bootMs?.(), null)
+  const found = []
+  if (Number.isFinite(boot)) {
+    const root = attempt(() => system.tmpdir?.(), null) ?? tmpdir()
+    for (const folder of attempt(() => readdirSync(root), []).filter((name) => /^saen-batch-[A-Za-z0-9]+$/.test(name))) {
+      for (const name of attempt(() => readdirSync(join(root, folder)), []).filter((one) => /^[a-z][a-z0-9-]*\.status$/.test(one))) {
+        const path = join(root, folder, name)
+        const stat = system.lstat(path)
+        const text = attempt(() => readFileSync(path, 'utf8'), '')
+        if (!stat?.isFile() || stat.uid !== system.uid || stat.mtimeMs >= boot || !/^start \d+ \d+$/m.test(text) || /^end \d+ \d+$/m.test(text)) continue
+        const part = name.slice(0, -7)
+        found.push({ rule: 'run-lost', subject: `${folder}/${name}`, action: `batch ${part} was killed by a reboot; start it again: node .saen/batch-check.mjs --epic <epic folder> --parts ${part}` })
+      }
+    }
+  }
+  ctx.find('run-lost', found)
 }
 
 /** See the top of this file. */
@@ -139,7 +255,9 @@ export async function drift(ctx, known) {
     const layers = parsed(read('.saen/process.json'))?.layers
     const guard = Array.isArray(layers) && layers.includes('guard')
     if (!guard) lead('guard-layer-missing', 'guard layer', '.saen/process.json leaves out the guard layer')
-    if (guard && !(settings.broker?.commands?.length > 0)) lead('drift-commands-empty', 'broker.commands', 'broker.commands is empty while the guard layer is on')
+    const why = parsed(read('.saen/process.json'))?.settingsSilenced?.['broker.commands']
+    const silenced = typeof why === 'string' && why.length >= 10 && why.length <= 300
+    if (guard && !silenced && !(settings.broker?.commands?.length > 0)) lead('drift-commands-empty', 'broker.commands', 'broker.commands is empty while the guard layer is on')
     const pkg = parsed(read('package.json'))
     for (const [key, text] of Object.entries(settings.commands ?? {})) {
       if (typeof text !== 'string') continue
@@ -150,7 +268,7 @@ export async function drift(ctx, known) {
     const idle = pool.find((one) => one?.repo === repo && one.state === 'free')
     const doctor = typeof settings.commands?.stackDoctor === 'string' && idle ? own('doctor', ['--stack', String(idle.stack)], top) : null
     if (doctor !== null && doctor?.status !== 0) lead('doctor-failed', `stack ${idle.stack}`, 'stack-doctor.mjs failed')
-    const missing = missingHooks(parsed(read('.claude/settings.json'))?.hooks, inPair(system, top))
+    const missing = await missingHooks(top, inPair(system, top), system, read)
     if (missing.length > 0) lead('hooks-missing', 'hook entries', `missing: ${missing.join(', ')}`)
     const count = overrides.filter((one) => one?.repo === repo && now - Date.parse(one.time) < DAY_MS).length
     if (count > 0) lead('guard-overrides', 'guard overrides', `${count} in 24 h`)

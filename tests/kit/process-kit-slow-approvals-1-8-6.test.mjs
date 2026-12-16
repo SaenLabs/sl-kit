@@ -151,16 +151,18 @@ describe('1.8.6 part 1: the mockups of a large epic are read with one index, and
   })
 })
 
-describe('1.8.6 part 1: a mockup renamed inside the epic folder counts as added at the rename', () => {
-  it('renamed after the owner\'s words: refused as late; renamed before them: counts', () => {
-    for (const [date, late] of [['2026-12-09T12:00:00Z', true], ['2026-12-08T09:00:00Z', false]]) {
+// Owner, 2026-12-15, and ruling R82 (story 112.10): after Ready a changed mockup needs no new yes and is listed in the PR
+// report instead, a move or rename from a path committed at the UI answer included. So the late rename below passes.
+describe('1.8.6 part 1: a mockup renamed inside the epic folder', () => {
+  it('renamed after or before the owner\'s words: counts, with Ready recorded (R82)', () => {
+    for (const date of ['2026-12-09T12:00:00Z', '2026-12-08T09:00:00Z']) {
       const t = mockLab({ links: ['list.png'], mockups: { 'old.png': picture('list') } })
       git(t.root, ['mv', `${MOCKS}/old.png`, `${MOCKS}/list.png`])
       git(t.root, ['commit', '-q', '-m', 'rename'], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date })
       const r = t.verdict()
-      if (late) expect(r.lines).toEqual([LATE('list.png')])
-      else expect(r).toMatchObject({ allowed: true })
-      expect(perFile(r.calls)).toEqual([])
+      expect(r).toMatchObject({ allowed: true })
+      // the new path is read from the index; only a late rename asks git when the old path was first committed
+      expect(perFile(r.calls).map((c) => c.split(' -- ')[1])).toEqual(date > '2026-12-09' ? [`${MOCKS}/old.png`] : [])
     }
   })
 })
@@ -174,7 +176,7 @@ describe('1.8.6 part 1: an index git call that fails falls back to the call per 
     const t = mockLab({ links: ['list.png'], mockups: { 'old.png': picture('list') } })
     git(t.root, ['mv', `${MOCKS}/old.png`, `${MOCKS}/list.png`])
     git(t.root, ['commit', '-q', '-m', 'rename'], { GIT_COMMITTER_DATE: '2026-12-09T12:00:00Z', GIT_AUTHOR_DATE: '2026-12-09T12:00:00Z' })
-    expect(t.verdict({ fail: '--no-renames' }).lines).toEqual([LATE('list.png')])
+    expect(t.verdict({ fail: '--no-renames' })).toMatchObject({ allowed: true }) // R82, as above
   })
   it('the folder ls-tree fails: each mockup\'s own ls-tree answers, with the same verdicts', () => {
     const r = mockLab({ links: ['a.png', 'empty.png'], mockups: { 'a.png': picture('a'), 'empty.png': '' } }).verdict({ fail: 'ls-tree -r' })

@@ -7,6 +7,8 @@
 
 **Epics in this release:** {{epics}}
 
+## Mockups changed after approval
+
 ## Where the tokens went
 
 From each epic's `_evidence/agent-runs.jsonl`, by stage and model. A line's `note` is never printed.

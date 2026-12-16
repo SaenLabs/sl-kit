@@ -366,6 +366,8 @@ describe('DW-12: a mockup added after the owner\'s UI approved message', () => {
   it('first committed after the message: refused; before it: counts', () => {
     const late = mockLab({ mockupsAt: '2026-12-09T12:00:00Z' })
     expect(late.verdict().lines).toEqual([
+      // R83 (story 112.10): this lab's commit clocks disagree, so the Ready-record rule refuses too, and stays
+      'approvals: Plan approved: the stories at the Ready answer cannot be read from git (git failed, no commit is older than the answer, or the commit clocks disagree), so a change to them cannot be told',
       "approvals: UI approved: 12.1's mockup _evidence/mockups/list.png was added after the approval; show it on the plan page and ask a new question that names what changed",
     ])
     expect(mockLab({ mockupsAt: '2026-12-08T09:00:00Z' }).verdict()).toMatchObject({ allowed: true })

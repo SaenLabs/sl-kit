@@ -60,6 +60,15 @@ export function settingsAdvice(root) {
     if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(key)
     else lines.push(`${key} is not set: ${cost}`)
   }
+  const key = 'commands.storyDbUp'
+  if ((isSet(valueOf(file, 'commands.unitAll')) || isSet(valueOf(file, 'commands.unitShared'))) && !isSet(valueOf(file, key))) {
+    const why = silences[key]
+    if (typeof why === 'string' && why.length >= 10 && why.length <= 300) quiet.push(key)
+    else lines.push(`${key} is not set, so the unit checks of all worktrees share one test database and queue for it; set it and run them under node .saen/test-db.mjs run`)
+  }
+  if (valueOf(file, 'watchman.enabled') !== true) {
+    lines.push('watchman.enabled is not true: nothing watches for stuck runs, slow or repeated guard refusals, or runs killed by a reboot; set "watchman": { "enabled": true } in .saen/process.json, then run node .saen/watchman.mjs install')
+  }
   if (quiet.length > 0) lines.push(`settings silenced: ${quiet.join(', ')}`)
   return lines
 }

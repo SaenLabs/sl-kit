@@ -28,7 +28,7 @@
 //   update(lines, outcomes, checked, nowMs)  the incident lines to add to one repo's file, see INCIDENTS below
 //   isRule(id)                  whether id is a row of RULES
 //   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
-//                               onFailure?, layer, file }. layer: the kit layer that ships the script; file: `repo`
+//                               onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer that ships the script; file: `repo`
 //                               (the repo's .claude/settings.json) or `user` (the user's ~/.claude/settings.json, the
 //                               agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
 //   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
@@ -196,6 +196,11 @@ export const HOOKS = Object.freeze([
   hook('SessionEnd', 'agent-runs.mjs', null, 'guard', 'repo', { timeout: 30 }),
   hook('PreToolUse', 'agent-lock.mjs', 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', 'guard', 'user',
     { onFailure: 'block' }),
+  hook('PostToolUse', 'context-watch.mjs', 'Bash|AskUserQuestion', 'checkpoint'),
+  hook('PreCompact', 'context-watch.mjs', null, 'checkpoint'),
+  // 112.4's judge-file watch: the same script, run with `watch` after every tool call and before the guarded ones
+  ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) =>
+    hook(event, 'agent-lock.mjs', '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
   hook('PostToolUse', 'brief-warning.mjs', 'Write|Edit|MultiEdit', 'core'),
 ])
 export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
@@ -205,7 +210,7 @@ export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'gu
 /** The settings entry of a row of HOOKS. See the top of this file. */
 export function entryOf(row) {
   const file = `"$d/.saen/${row.script}"`
-  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0; exec node ${file}`
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0; exec node ${file}${row.args ? ` ${row.args}` : ''}`
   const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
   return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
 }

@@ -18,6 +18,7 @@
 // and the run goes on as without it. Each gets its own SYSTEM with the state folder of the caller and `log`.
 //
 //   log(event, system)            adds one event; never throws for a write (it throws for an unknown type)
+//   write(event, system)          as log, but throws when the line cannot be written (a builder's --why, 112.26)
 //   history(filter, system)       the events, oldest first, across events.jsonl.1 and events.jsonl; bad lines skipped.
 //                                 filter: { type?, lease?, what?, repo? }, each compared as is
 //   expected(what, repo, system)  the median `ranS` of the last 5 `end` events of that `what` and repo, or null
@@ -62,7 +63,7 @@ import { waitLine, waitReason } from './broker-status.mjs'
 import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'broker'
-export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed'])
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why'])
 export const EVENTS = 'leases/events.jsonl'
 const MAX_BYTES = 10 * 1024 * 1024
 const LAST = 5 // ended runs that make the expected time
@@ -98,17 +99,23 @@ function ownFolder(name, system, make) {
   return path
 }
 
+/** Adds one event, or throws. See the top of this file. */
+export function write(event, system = SYSTEM) {
+  if (!TYPES.includes(event?.type)) throw new Error(`not an event type: ${safeText(String(event?.type))}`)
+  const state = openState(system)
+  const path = join(state.path, EVENTS)
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  // one kept: the full file moves aside before the next line (a link or another user's file is left to appendLine)
+  if (stat?.isFile() && stat.uid === system.uid && stat.size >= MAX_BYTES) renameSync(path, `${path}.1`)
+  const { time, ...rest } = event
+  appendLine(state, EVENTS, { time: time ?? new Date(system.wall()).toISOString(), ...rest })
+}
+
 /** Adds one event. See the top of this file. */
 export function log(event, system = SYSTEM) {
   if (!TYPES.includes(event?.type)) throw new Error(`not an event type: ${safeText(String(event?.type))}`)
   try {
-    const state = openState(system)
-    const path = join(state.path, EVENTS)
-    const stat = lstatSync(path, { throwIfNoEntry: false })
-    // one kept: the full file moves aside before the next line (a link or another user's file is left to appendLine)
-    if (stat?.isFile() && stat.uid === system.uid && stat.size >= MAX_BYTES) renameSync(path, `${path}.1`)
-    const { time, ...rest } = event
-    appendLine(state, EVENTS, { time: time ?? new Date(system.wall()).toISOString(), ...rest })
+    write(event, system)
   } catch (error) {
     system.err(`${NAME}: an event could not be logged (${safeText(why(error))}); the run goes on\n`)
   }

@@ -71,6 +71,10 @@
 // the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
 // checks are saved, and wait and status print each of them. Not set: none of this.
 //
+// KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node before anything starts,
+// and prints one `plan:` line (the planned time, the CPUs and the shards) before the runner starts; a failed run that
+// ended in under 10 s with exit 1 or 127 gets the line `hint: check \`node --version\``.
+//
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
 // The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_CUT_FILE (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
@@ -144,10 +148,11 @@ import { progressFile } from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { acquire, grantOf, release, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
-import { append as appendCheckRecord, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { append as appendCheckRecord, read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import * as AROUND from './full-check-results.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
+import { fullPlan, nodeCheck, nodeHint } from './owed.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 import { closeSkips, skipCheck } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
@@ -1087,6 +1092,8 @@ function describe(run, word, overridden, extra = []) {
     const code = result.signal ? `signal ${result.signal}` : result.exitCode === null ? 'none' : String(result.exitCode)
     lines.push(`exit code: ${code}`, `time: ${Math.round(result.seconds)} s`)
     if (result.why) lines.push(`why: ${String(result.why).slice(0, 400)}`)
+    const hint = word === 'failed' && !result.signal ? nodeHint(result.exitCode, result.seconds * 1000) : null
+    if (hint !== null) lines.push(`hint: ${hint}`) // kit 1.8.8: a run that ended at once may have the wrong Node
     const cutLine = `cut: ${result.cut?.length} files (node .saen/full-check.mjs cut --run ${run.id})`
     if (result.cut?.length > 0) lines.push(cutLine)
     if (typeof result.recordNotWritten === 'string') lines.push(`check record: not written (${result.recordNotWritten})`)
@@ -1169,6 +1176,9 @@ function report(run, word, system, top, overridden) {
 }
 
 async function start(asked, { top, state, repoId, out, err, system }) {
+  const node = nodeCheck(top) // kit 1.8.8: before anything starts
+  if (node.refuse) refuse(node.refuse)
+  node.notes.forEach((line) => err(line))
   const stuck = workState(top, {}, system)
   if (stuck?.endsWith(' not finished')) refuse(`${stuck}; finish it, then run again`) // else the clean check below
   const head = readHead(system, top)
@@ -1193,6 +1203,8 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   if (plan.refused !== undefined) refuse(plan.refused)
   if (asked.again !== undefined && !(await AROUND.logAgain(top, asked.again, state))) refuse('the reason of --again cannot be written to the override log')
   if (plan.note) err(plan.note)
+  const runs = attemptOr(() => readCheckRecords({ kind: 'full-run' }, { ...system, cwd: () => top }), [])
+  out(fullPlan({ plan, runs }))
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]

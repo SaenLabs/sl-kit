@@ -164,6 +164,16 @@
 //                               ("commands.failureList", "fullCheck.only"), each value the reason, 10 to 300
 //                               characters with no control character (settings-advice.mjs). A name that is no setting
 //                               of the kit is an error
+// The keys of kit 1.8.8. All are optional; an older reader calls them unknown: set them only once every worktree has
+// 1.8.8:
+//   checks.batchWorkers         a whole number from 1 to 64; 6. The shards a batch check's screens part gets
+//                               (SAEN_SHARDS), fewer only when its share of the CPUs is smaller (batch-check.mjs)
+//   guard.warnAt                a number above 0 and at most 1; 0.5. The share of its time limit after which a guard
+//                               check warns
+//   context.remindAt            a whole number from 1000 to 10000000; 500000. The context tokens after which a session
+//                               is reminded to compact at its next checkpoint
+//   alerts.ownerPush            true or false; true. A refusal only the owner can pass tells the session to send the
+//                               owner a phone push
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -295,6 +305,7 @@
 //                 batchCheck: { targetMinutes, mapMaxCommits },  whole numbers
 //                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
 //                 broker also has { stackHoldMinutes }:          a whole number
+//                 checks also has { batchWorkers }; guard: { warnAt }; context: { remindAt }; alerts: { ownerPush }
 //                 settingsSilenced,                              an object, {} when none: setting -> reason
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
@@ -372,10 +383,13 @@ const GROUPS = {
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
   watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
   approvals: ['since', 'storyBranch'],
-  checks: ['ready', 'batch', 'pr', 'testFiles'],
+  checks: ['ready', 'batch', 'pr', 'testFiles', 'batchWorkers'],
   drift: ['allow'],
   sessions: ['mode'],
   batchCheck: ['targetMinutes', 'mapMaxCommits'],
+  guard: ['warnAt'],
+  context: ['remindAt'],
+  alerts: ['ownerPush'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -495,10 +509,13 @@ function defaults() {
     watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
-    checks: { ready: false, batch: false, pr: false, testFiles: [] },
+    checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 },
     drift: { allow: [] },
     sessions: { mode: 'single' },
     batchCheck: { targetMinutes: 10, mapMaxCommits: 60 },
+    guard: { warnAt: 0.5 },
+    context: { remindAt: 500000 },
+    alerts: { ownerPush: true },
     settingsSilenced: {},
   }
 }
@@ -727,6 +744,7 @@ function readKeys(file, errors) {
   readKeys18(file, groups, settings, wrong)
   readKeys182(file, groups, settings, wrong)
   readKeys185(file, groups, settings, wrong)
+  readKeys188(groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1370,7 +1388,20 @@ function readKeys185(file, groups, settings, wrong) {
   }
 }
 
-/** The lines of `show` for the keys of kit 1.8.5: only those whose value is not the default. */
+// ── the keys of kit 1.8.8 (story 112.3, ruling R9: every new key of Epic 112) ──
+const MAX_REMIND_AT = 10_000_000
+/** Checks the keys of kit 1.8.8 (see the top of this file), and puts each good value in `settings`. */
+function readKeys188(groups, settings, wrong) {
+  readWhole(groups.checks, 'checks', ['batchWorkers'], [1, MAX_SHARDS], settings.checks, wrong)
+  if (has(groups.guard, 'warnAt')) {
+    if (isNumberUpTo(groups.guard.warnAt, 1)) settings.guard.warnAt = groups.guard.warnAt
+    else wrong('guard.warnAt', `must be a number above 0 and at most 1, ${found(groups.guard.warnAt)}`)
+  }
+  readWhole(groups.context, 'context', ['remindAt'], [1000, MAX_REMIND_AT], settings.context, wrong)
+  readFlag(groups.alerts, 'alerts', 'ownerPush', settings.alerts, wrong)
+}
+
+/** The lines of `show` for the keys of kit 1.8.5 and 1.8.8: only those whose value is not the default. */
 function lines185(settings) {
   const normal = defaults()
   const one = (group, key) => {
@@ -1383,6 +1414,8 @@ function lines185(settings) {
     ...['targetMinutes', 'mapMaxCommits'].flatMap((key) => one('batchCheck', key)),
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
+    ...[['checks', 'batchWorkers'], ['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
+      .flatMap(([group, key]) => one(group, key)),
     ...Object.entries(settings.settingsSilenced).map(([name, reason]) => `settingsSilenced.${name}: ${safeText(reason)}`),
   ]
 }

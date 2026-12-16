@@ -104,6 +104,11 @@
         ".saen/batch-check.mjs",
         ".saen/batch-records.mjs",
         ".saen/broker-full-only.mjs",
+        ".saen/broker-run.mjs",
+        ".saen/broker-builder.mjs",
+        ".saen/test-summary.mjs",
+        ".saen/builder-return.mjs",
+        ".saen/check-records-next.mjs",
         ".saen/change-map.mjs",
         ".saen/failure-log.mjs",
         ".saen/settings-advice.mjs",
@@ -113,12 +118,17 @@
         ".saen/full-check-results.mjs",
         ".saen/pr-base.mjs",
         ".saen/stricter-tests.mjs",
-        ".saen/owed.mjs"
+        ".saen/owed.mjs",
+        ".saen/test-db.mjs",
+        ".saen/screen-collision.mjs",
+        ".saen/approvals-after-ready.mjs"
       ]
     },
     "checkpoint": {
       "files": [
-        ".claude/skills/sl-sync-it/SKILL.md"
+        ".claude/skills/sl-sync-it/SKILL.md",
+        ".saen/context-watch.mjs",
+        ".saen/statusline-context.mjs"
       ]
     },
     "skills": {
