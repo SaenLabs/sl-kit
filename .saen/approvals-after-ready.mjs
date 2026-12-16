@@ -23,14 +23,16 @@
 // approval`. prMockupCheck recomputes the list at the PR head against the blobs at the UI answer, never the previous
 // commit, and refuses a report whose rows differ: one line per row, `(missing)` or `(extra)`. In a report of several
 // epics it reads the rows under the epic's `**<folder>**` line. 112.24 calls it from `check-gate.mjs pr`. The UI
-// answer's time is the one given, else the last commit that recorded a new `UI approved` record (uiTimeOf).
+// answer's time is the one given, else the time of the owner's message, read from the session log by the gate itself
+// (answerTime), so every move the gate let through is listed; a message that cannot be read is "could not be read".
 // THE REPORT (withMockups). release-report.mjs fills the heading `## Mockups changed after approval` of its template.
 //
-// Exports: HEADING, NONE, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, mockupLines, mockupSection,
-// withMockups, prMockupCheck.
+// Exports: HEADING, NONE, briefAfterPlan, afterReadyPlan, keptFor, mockupLine, uiTimeOf, answerTime, mockupLines,
+// mockupSection, withMockups, prMockupCheck.
+import { gate, SYSTEM } from './approvals.mjs'
 import { briefHash, hasScreens } from './approvals-records.mjs'
 import { openRepo } from './opt-in.mjs'
-import { baselineOf, changedSince, commitOf, firstAdded, git, storiesAt, textsAt } from './approvals-mockups.mjs'
+import { baselineOf, byHand, changedSince, commitOf, firstAdded, git, storiesAt, textsAt } from './approvals-mockups.mjs'
 
 export const HEADING = '## Mockups changed after approval'
 export const NONE = 'No mockup changed after approval.'
@@ -205,12 +207,26 @@ export function uiTimeOf(top, commit, folder) {
   return time === null ? { none: true } : { time }
 }
 
+/**
+ * The UI answer's time for the report: as uiTimeOf for { none } and { unread }; else { time } of the owner's message
+ * the gate picks for the `UI approved` record (by hand: the log the record names, or the caller's), or { unread: true }
+ * when the gate reads none.
+ */
+export function answerTime(top, commit, folder, given = SYSTEM) {
+  const recorded = uiTimeOf(top, commit, folder)
+  if (recorded.unread || recorded.none) return recorded
+  const system = { ...SYSTEM, ...given }
+  let time
+  gate({ repo: top, epic: Number(/^\d+/.exec(folder)?.[0]), folder }, { ...system, ...byHand(system), picked: (at) => (time = at) })
+  return time === undefined ? { unread: true } : { time }
+}
+
 /** The changed-mockup lines of epics `epics` at `commit`: { lines, unread } (HEADING above). */
-export function mockupLines(top, commit, epics) {
+export function mockupLines(top, commit, epics, system) {
   const lines = []
   const unread = []
   for (const epic of epics) {
-    const ui = uiTimeOf(top, commit, epic)
+    const ui = answerTime(top, commit, epic, system)
     const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder: epic }, top, ui.time)
     if (rows === null) unread.push(epic)
     else lines.push(...(epics.length > 1 && rows.length > 0 ? [`**${clean(epic)}**`] : []), ...rows.map(mockupLine))
@@ -219,15 +235,15 @@ export function mockupLines(top, commit, epics) {
 }
 
 /** The section's text for the PR report of epics `epics` at HEAD. */
-export function mockupSection(top, epics) {
+export function mockupSection(top, epics, system) {
   const head = git(top, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
-  const { lines, unread } = head.ok ? mockupLines(top, head.out.trim(), epics) : { lines: [], unread: epics }
+  const { lines, unread } = head.ok ? mockupLines(top, head.out.trim(), epics, system) : { lines: [], unread: epics }
   return [...lines, ...unread.map((epic) => `The mockups of ${clean(epic)} could not be read from git.`)].join('\n')
 }
 
 /** `report` with the list written under its HEADING line (the template carries the heading); no heading, no change. */
-export function withMockups(report, top, epics) {
-  return report.replace(/^## Mockups changed after approval[ \t]*$/m, (heading) => `${heading}\n\n${mockupSection(top, epics)}`)
+export function withMockups(report, top, epics, system) {
+  return report.replace(/^## Mockups changed after approval[ \t]*$/m, (heading) => `${heading}\n\n${mockupSection(top, epics, system)}`)
 }
 
 /** The rows of epic `folder` under HEADING in a PR report, or null when it has no such section. */
@@ -245,16 +261,16 @@ function listedRows(report, folder) {
 }
 
 /**
- * The PR-head check (R21, DW-8): `{ repo, folder, head, report, approvalTime? }`. Recomputes changedSince at `head`
+ * The PR-head check (R21, DW-8): `{ repo, folder, head, report, approvalTime?, system? }`. Recomputes changedSince at `head`
  * against the blobs at the UI answer and compares its lines with the rows in `report`. Returns { ok, lines }; a refusal
  * is one line per row: `refused: the PR report's changed-mockup list differs at <commit 12>: <path> (missing|extra)`.
  */
-export function prMockupCheck({ repo, folder, head, report, approvalTime }) {
+export function prMockupCheck({ repo, folder, head, report, approvalTime, system }) {
   const opened = openRepo(repo)
   const id = opened.ok ? git(opened.top, ['rev-parse', '--verify', '-q', `${head}^{commit}`]) : { ok: false }
   if (!opened.ok || !id.ok) return { ok: false, lines: [`refused: the PR head ${clean(head)} cannot be read from git`] }
   const commit = id.out.trim()
-  const ui = approvalTime === undefined ? uiTimeOf(opened.top, commit, folder) : { time: approvalTime }
+  const ui = approvalTime === undefined ? answerTime(opened.top, commit, folder, system) : { time: approvalTime }
   const rows = ui.unread ? null : ui.none ? [] : changedSince({ copy: { commit }, folder }, opened.top, ui.time)
   if (rows === null) return { ok: false, lines: [`refused: the changed mockups cannot be read at ${commit.slice(0, 12)}`] }
   const listed = listedRows(report, folder)

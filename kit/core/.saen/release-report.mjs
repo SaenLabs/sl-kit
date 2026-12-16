@@ -1913,7 +1913,7 @@ export async function main(argv, system = SYSTEM) {
       usage: `${usagePart(system, top, asked.epics)}\n\n${await findingsPart(system, top, asked.epics, entries, head)}`,
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
-    const report = withMockups(fill(template, values), top, asked.epics) // kit 1.9.0: the changed mockups, first
+    const report = withMockups(fill(template, values), top, asked.epics, system.approvals) // kit 1.9.0: the changed mockups, first
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
     else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
     for (const item of unread) err(`could not read: ${item}`)

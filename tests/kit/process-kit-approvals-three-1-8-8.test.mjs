@@ -70,22 +70,22 @@ const ALL = [...FIRST, typed(READY, 3)]
 const story = (links, done = ['- [ ] **DW-1** one', '- [ ] **DW-2** two']) =>
   `# Story 12.1: a\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\n${links.map((l) => `- [x](../_evidence/mockups/${l})`).join('\n')}\n\n## Done When\n\n${done.join('\n')}\n`
 const NO_UI = '# Story 12.2: b\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\nNo UI\n\n## Done When\n\n- [ ] **DW-1** x\n'
-const readme = (hash, { ready = true } = {}) => [
+const readme = (hash, { ready = true, ui = true } = {}) => [
   '# Epic 12', '', '## Approvals', '',
   `- **Plan approved**: 2026-12-08, the owner: "${PLAN}" (brief ${hash}) (session ${S1})`,
-  `- **UI approved**: 2026-12-08, the owner: "${UI}" (session ${S1})`,
+  ...(ui ? [`- **UI approved**: 2026-12-08, the owner: "${UI}" (session ${S1})`] : []),
   ...(ready ? [`- **Ready to implement**: 2026-12-08, the owner: "${READY}" (session ${S1})`] : []), '',
 ].join('\n')
 
 /** Epic 12: one story with two mockups, both committed the day before the answers. */
-function lab({ hash, ready = true } = {}) {
+function lab({ hash, ready = true, ui = true } = {}) {
   const base = temp()
   const [root, home] = [join(base, 'repo'), join(base, 'home')]
   mkdirSync(root)
   git(root, ['init', '-q', '-b', 'main'])
   const approved = hash ?? A.briefHash(BRIEF)
   commitAt(root, {
-    [`${EPIC}/README.md`]: readme(approved, { ready }), [`${EPIC}/BRIEF.md`]: BRIEF,
+    [`${EPIC}/README.md`]: readme(approved, { ready, ui }), [`${EPIC}/BRIEF.md`]: BRIEF,
     [`${EPIC}/stories/STORY-12.1-a.md`]: story(['list.png', 'new.png']), [`${EPIC}/stories/STORY-12.2-b.md`]: NO_UI,
     '.saen/process.json': { approvals: { since: '2026-12-01' } },
   }, '2026-12-05T12:00:00Z')
@@ -101,7 +101,8 @@ function lab({ hash, ready = true } = {}) {
     return A.gate({ repo: root, story: '12.1', transcriptPath: file }, { ...T.SYSTEM, home: () => home })
   }
   const later = (files, minute, remove) => commitAt(root, files, `2026-12-08T10:${String(minute).padStart(2, '0')}:00Z`, remove)
-  return { root, home, log, verdict, later, head: () => git(root, ['rev-parse', 'HEAD']) }
+  const system = { ...T.SYSTEM, home: () => home, env: () => undefined }
+  return { root, home, system, log, verdict, later, head: () => git(root, ['rev-parse', 'HEAD']) }
 }
 const LATE = (name) => `approvals: UI approved: 12.1's mockup _evidence/mockups/${name} was added after the approval; show it on the plan page and ask a new question that names what changed`
 const CHANGED = (hash) => `approvals: Plan approved: BRIEF.md changed since the plan approval (brief ${hash}); show the owner the plan page again`
@@ -281,10 +282,9 @@ describe('DW-8: prMockupCheck at the PR head', () => {
   })
   it('a moved mockup (R82) is listed with its old and new path, before and after; a report without it is refused', () => {
     const l = lab()
-    // the UI record is committed after the mockups, as in an epic: that commit is the report's baseline
-    l.later({ [`${EPIC}/README.md`]: readme(A.briefHash(BRIEF)).replace('**UI approved**: 2026-12-08', '**UI approved**: 2026-12-09') }, 4)
+    l.log(ALL)
     moved(l)
-    const section = R.mockupSection(l.root, [FOLDER])
+    const section = R.mockupSection(l.root, [FOLDER], l.system)
     const id = git(l.root, ['rev-parse', `HEAD:${MOCK}/moved.png`]).slice(0, 8)
     const line = `- \`_evidence/mockups/moved.png\` (story 12.1): before \`_evidence/mockups/list.png\` (${id}), after \`_evidence/mockups/moved.png\` (${id})`
     expect(section.split('\n')).toContain(line)
@@ -292,6 +292,26 @@ describe('DW-8: prMockupCheck at the PR head', () => {
     expect(check(l, section.split('\n').filter((x) => x !== line)).lines).toEqual([
       expect.stringContaining('_evidence/mockups/moved.png (missing)'),
     ])
+  })
+
+  it('R85: a move between the UI answer and the commit of its record is listed, and the PR check wants it', () => {
+    const l = lab({ ui: false })
+    l.log(ALL)
+    moved(l)
+    l.later({ [`${EPIC}/README.md`]: readme(A.briefHash(BRIEF)) }, 6)
+    const lines = R.mockupSection(l.root, [FOLDER], l.system).split('\n')
+    expect(lines).toEqual([expect.stringContaining('`_evidence/mockups/moved.png` (story 12.1): before `_evidence/mockups/list.png`')])
+    const pr = (rows) => R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: report(rows), system: l.system })
+    expect(pr(lines)).toEqual({ ok: true, lines: [] })
+    expect(pr([R.NONE]).lines).toEqual([expect.stringContaining('moved.png (missing)')])
+  })
+
+  it('R85: with no owner message to read, the list is "could not be read", never empty', () => {
+    const l = lab()
+    l.log([typed(PLAN, 1)])
+    expect(R.mockupSection(l.root, [FOLDER], l.system)).toBe(`The mockups of ${FOLDER} could not be read from git.`)
+    const pr = R.prMockupCheck({ repo: l.root, folder: FOLDER, head: l.head(), report: report([R.NONE]), system: l.system })
+    expect(pr.lines).toEqual([expect.stringContaining('cannot be read')])
   })
 
   it('a path missing from the report, and one that is extra: one line each, 12 characters of the commit', () => {
