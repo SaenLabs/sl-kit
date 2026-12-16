@@ -253,6 +253,71 @@ describe('DW-4: on by default, off by the setting, quiet where it cannot apply',
     const made = lab({ onMain: { '.saen/builder-return.mjs': own } })
     expect((await made.run()).out).toContain(refusal('unitAll'))
   })
+  it('a kit lock of 1.9.0 or later, or one that cannot be read, is asked even with no copy of the script', async () => {
+    for (const text of [lock('1.9.0'), lock('1.10.0'), lock('2.0.0'), '{']) {
+      const made = lab({ onMain: { '.saen/process-kit.lock.json': text } })
+      expect((await made.run()).out, text).toContain(refusal('unitAll'))
+    }
+  })
+  it('a base with the rule is asked whatever its lock says', async () => {
+    const own = readFileSync(join(__dirname, '../../kit/core/.saen/builder-return.mjs'), 'utf8')
+    const made = lab({ onMain: { ...base187, '.saen/builder-return.mjs': own } })
+    expect((await made.run()).out).toContain(refusal('unitAll'))
+  })
+})
+
+/** The kit lock of a repo that took kit `version`. */
+function lock(version) {
+  return JSON.stringify({ schemaVersion: 1, kitVersion: version, layers: ['core', 'guard'], files: {} })
+}
+/** A base as kit 1.8.7 left it: its lock and gate scripts, and no builder-return.mjs. */
+const base187 = {
+  '.saen/process-kit.lock.json': lock('1.8.7'),
+  '.saen/story-ready.mjs': '// kit 1.8.7\n',
+  '.saen/check-records.mjs': '// kit 1.8.7\n',
+}
+
+describe('DW-4: a story built on kit 1.8.x before the sync is not refused', () => {
+  it('READY and the builder return pass with no unit record', async () => {
+    const made = lab({ onMain: base187 })
+    made.record(['true'])
+    expect(await made.run()).toMatchObject({ code: 0, err: expect.stringContaining('cut before the kit had this rule') })
+    expect(made.giveBack().code).toBe(0)
+  })
+  /** Merges the story with merge-story.mjs, or by hand, then runs the batch check of that merge. */
+  const merged = (onMain, byHand) => {
+    const made = lab({ unitAll: 'true', onMain: { [`docs/epics/${FOLDER}/README.md`]: '# Epic 12\n', ...onMain } })
+    const env = { ...ENV, HOME: temp('kit-units-home-'), SAEN_STATE_DIR: temp('kit-units-merge-state-'), SAEN_BROKER: 'off',
+      GIT_AUTHOR_NAME: 'kit', GIT_COMMITTER_NAME: 'kit', GIT_AUTHOR_EMAIL: 'kit@example.invalid', GIT_COMMITTER_EMAIL: 'kit@example.invalid' }
+    const script = (name, ...args) => {
+      const r = spawnSync(process.execPath, [join(__dirname, '../../kit/core/.saen', name), ...args],
+        { cwd: made.repo, env, encoding: 'utf8', timeout: 60_000 })
+      return r.stdout + r.stderr
+    }
+    made.git('switch', '-q', '-c', `feature/epic-${FOLDER}`, 'main')
+    let merge = ''
+    if (byHand) made.git('merge', '-q', '--no-ff', '-m', 'Merge story 12.1', 'story/12.1-a')
+    else merge = script('merge-story.mjs', '--epic', FOLDER, '--story', '12.1')
+    const count = made.git('rev-list', '--merges', '--count', 'HEAD')
+    return { merge, count, batch: script('batch-check.mjs', '--epic', FOLDER, '--parts', 'units', '--base', 'main') }
+  }
+  const warning = 'was merged in this batch with no green unit record'
+
+  it('merge-story.mjs merges it and says why; the batch check gives no unit warning', () => {
+    const made = merged(base187, false)
+    expect(made.merge).toContain('cut before the kit had this rule')
+    expect(made.count, made.merge).toBe('1')
+    expect(made.batch).toContain('batch-check: ')
+    expect(made.batch).not.toContain(warning)
+    expect(merged(base187, true).batch).not.toContain(warning)
+  }, 120_000)
+  it('the same story on a 1.9.0 lock is stopped at units, and warned when merged by hand', () => {
+    const base = { ...base187, '.saen/process-kit.lock.json': lock('1.9.0') }
+    const stopped = merged(base, false)
+    expect(stopped.merge).toContain('stopped at units')
+    expect(stopped.count).toBe('0')
+    expect(merged(base, true).batch).toContain(warning)
+  }, 120_000)
 })
 
 describe('an approvals refusal at READY asks for one push to the owner, unless alerts.ownerPush is false', () => {
