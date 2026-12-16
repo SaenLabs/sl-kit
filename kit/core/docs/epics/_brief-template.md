@@ -54,8 +54,10 @@
 ## Mockups
 
 <!-- For work that adds or changes a screen. At plan time, list each screen and its states here; the drawn mockups are
-the second ask, shown after the plan answer. They stay out of this brief: a change to it after the plan answer voids
-that answer. Each story links its mockups in its `## Screens and flow`. -->
+the second ask, shown after the plan answer. They stay out of this brief. After the plan answer, a change to it needs a
+new yes only when a line under In scope or Out of scope is added, removed or changed, or one of those headings is
+missing or doubled; any other change passes and is listed in the PR report. Each story links its mockups in its
+`## Screens and flow`. -->
 
 - Each new or changed screen, in each state (empty, loading, error, success, no access), listed here by name. The
   files are committed under `_evidence/mockups/` and linked from each story's `## Screens and flow`, and the plan page

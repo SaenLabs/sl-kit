@@ -25,7 +25,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 - Release report: a speed table of eight measures, from logs a script wrote.
 - Builders: a fixed return block checked against git, and broker runs bounded to the story's own tests.
 - Test database: `test-db.mjs` gives each worktree its own database, so two never queue for one.
-- Kit lock: in an approved epic's integration worktree only the sync command changes it.
+- Kit lock: in an approved epic's integration worktree, a change is kept only when it matches the committed kit source.
 - Docs: each new rule stands once and the other files point to it.
 
 ### Moved to later versions

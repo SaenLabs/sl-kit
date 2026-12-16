@@ -498,10 +498,13 @@ script file written first and run second, a name built at run time (from charact
 after each call, puts a changed one back and refuses: it misses a change made and put back inside one call,
 and one made between two calls is taken as the owner's and logged.
 
-**The kit lock** (kit 1.9.0). In the integration worktree of an approved epic, the kit's sync command (`saenlabs-kit
-sync`, or the repo's own `process sync`) may change the lock, and the change is logged; a hand edit, a script or a copy
-over it is refused there, and a sync's change to the lock in a story worktree is refused with "sync the lock in the
-integration worktree".
+**The kit lock** (kit 1.9.0). In the integration worktree of an approved epic (the full approvals check), a change
+to the lock or a lock-listed file is judged by its result, not by the command that made it: it is kept only when the
+new lock lists the path, its bytes match the new hash and that hash matches the kit source committed at HEAD. With
+no committed source it is refused. Under `.claude/`, only lock-listed kit skills and `agents/sl-*.md` follow this
+rule; the settings files, `.saen/process.json` and anything the lock does not list stay refused. A forged kit source
+committed there is trusted: the PR's reviews and the owner's merge cover that. In a story worktree a lock change is
+refused with "sync the lock in the integration worktree".
 
 Turn it on once, for every repo: add this one entry to `hooks.PreToolUse` in your user-level Claude settings,
 `~/.claude/settings.json`, keeping what is there. It runs the lock only where the repo has `.saen/agent-lock.mjs`, and
