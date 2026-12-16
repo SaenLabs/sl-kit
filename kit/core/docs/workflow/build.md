@@ -108,7 +108,7 @@ In the same turn it starts a background agent or a long run, the lead arms `node
 that long, `DONE <file>` when the done file exists, or `INCIDENT <id>` when the repo opens an incident for the lead or
 the owner; the lead wakes on those and on nothing else. Each brief carries a wall-clock budget: past N minutes the agent
 writes what it has and stops. Each brief says that the commit-msg hook rejects AI trailers, whatever a global reminder
-says. Each agent uses its own scratch folder.
+says. Agents use own scratch folders.
 
 Every agent prompt carries one line `Stage: <stage>` (the words are in `docs/reference.md`, "Usage and the token hook");
 the token hook logs it with the agent's real totals, and `node .saen/usage.mjs <epic folder>` prints them by stage.
@@ -155,7 +155,7 @@ review and the final review, and for a missing or unreadable token log.
   `node .saen/broker.mjs run --record own-tests --story XX.N --class builder --what <label> -- <command>`, naming each
   test file you added or changed. `node .saen/story-ready.mjs` refuses READY without that `own-tests` record, passing,
   clean and covering your last commit (`checks.ready`); only the story's evidence may change after it.
-- **Last, all unit tests, as a record** (`unitsBeforeReady`): a story or fix is refused without it, with the command.
+- **Last, record all unit tests** (`unitsBeforeReady`), fixes too.
 - A story whose header has `**Live service**: <name>` (not `none`) makes one real call to it through `node
   .saen/broker.mjs run --record live-call --story XX.N -- <command>` before READY; `story-ready.mjs` refuses it without
   that record (`checks.ready`).
@@ -169,7 +169,7 @@ review and the final review, and for a missing or unreadable token log.
 - The full chain uses the machine: it runs in shards sized to its grant (`SAEN_CPUS`), and a single-worker setting
   carries a written reason beside it. When `commands.verifyPr` takes over 30 minutes, the next epic plans a story to
   make it faster (`sl-fast-checks`) before the local gate is turned on.
-- Never add an entry to `.saen/known-failures.json` (owner or coordinator only, § 3). Name a base failure's commit.
+- Never add to `.saen/known-failures.json` (owner or coordinator only, § 3). Name a base failure's commit.
 - **Never edit a script while a run of it is going:** bash reads a script as it runs, so an edit can break the run. Copy
   the script and edit the copy.
 - **A shared test database is named:** a command that needs it alone starts with `--needs <name>` (§ 2). `node
@@ -315,7 +315,7 @@ wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the ow
 Remove the batch's worktrees and story branches. The next batch branches from the new integration tip, so it always
 builds on checked work. A fix found later (at a later batch gate or at the final gate) recreates the story branch from
 the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is
-merged as step 4 says. The lead fills a free lane, and acts on a finished background run in the same turn.
+merged as step 4 says. The lead fills free lanes and acts on finished background runs in the same turn.
 
 Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node
 .saen/run-ledger.mjs report`.
