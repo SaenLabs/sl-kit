@@ -5,9 +5,9 @@ parallel **workers** (each in its own git worktree), merges them into one integr
 result, and reports to the owner. This file is the process source of truth. `docs/process/CONSTITUTION-CORE.md`
 (`CONST-STORY-FIRST`, `CONST-PHASE-ISOLATION`) and `docs/process/RULES.md` point here.
 
-This is a kit file ("Keeping documents current"). A step that needs a value that differs between repos names a key
-of `.saen/process.json`, read with `node .saen/read-process.mjs <key>`; a missing required key is an error, never a
-reason to guess.
+This file is part of the process kit. It is identical in every repo and is not edited in a repo. Where a step needs a
+value that differs between repos, it names a key of `.saen/process.json`. Read a key with
+`node .saen/read-process.mjs <key>`; a missing required key is an error, never a reason to guess.
 
 <!-- workflow:index -->
 ## Read this first
@@ -91,18 +91,24 @@ The model names in the kit are tiers. Use the closest model you have:
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.
 
+A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is
+built on **Opus** when the story was built on Sonnet.
 Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reason when `opus`) and a
 `**Risk**:` line, and the batch plan lists the model. Approval of the epic plan covers both.
 
 ## Which model runs each stage
 
 - Coordinator: **Opus**, at medium effort, for every epic.
+- Research: **Sonnet**.
 - Story files (with `Model:`, `Risk:` and a break-it list if risky): **Opus**; a story of a page or less the
   coordinator may write.
+- The walk at the PR, personas included: **Sonnet**; it reads screens and settles no risky design.
 - The coach `/sl-next`: **Sonnet**, or a script; it reads state and changes nothing.
 - A step the coordinator does itself, without starting an agent (the READY check included), runs on the
   coordinator's own model.
 - The test writer, where `optIn.frozenTests` is on: **Sonnet** (§ 2, "Frozen acceptance tests").
+- Build: **Sonnet**; **Opus** for a risky story.
+- The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
 - At the PR (§ 3): the fail-before run and the full run as scripts; the walk on **Sonnet**; the security review on
   **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a
@@ -113,6 +119,7 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
   code where the repo has the tools.
 - The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's
   final review ("The bug path").
+- A fix from the PR: on the story's model; **Opus** for a Sonnet story with a High or Medium.
 
 <!-- workflow:index -->
 ## Research before the plan
