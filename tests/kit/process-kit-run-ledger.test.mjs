@@ -2347,12 +2347,41 @@ describe('safe files', () => {
   it('[fixture] a name cannot lead out of the state folder', () => {
     const w = world()
     const state = api.openState(w)
-    for (const name of ['', '.', '..', '../x', '/x', 'a//b', 'a/', 'a/../b', '.hidden', 'a/.b', 'a\nb', 'a b']) {
+    const long = `a${'b'.repeat(200)}` // 201 characters: one past the limit
+    for (const name of ['', '.', '..', '../x', '/x', 'a//b', 'a/', 'a/../b', '.hidden', 'a/.b', 'a\nb', 'a b', 'a\tb',
+      'a\u0000b', 'a\u007fb', 'a‮b', `x/${long}`, long]) {
       expect(() => state.read(name), name).toThrow(/is not a name in the state folder/)
       expect(() => api.appendLine(state, name, line), name).toThrow(/is not a name in the state folder/)
       expect(() => api.saveOnce(state, name, 'x'), name).toThrow(/is not a name in the state folder/)
     }
     expect(existsSync(w.state)).toBe(false)
+  })
+
+  it('[fixture] story 113.10: every state name the kit makes fits, with a long epic folder name and repo id', () => {
+    const repo = `demo-repo-${'x'.repeat(23)}` // 33 characters, as a real repo id
+    const reported = '19-free-conversation' // the epic folder name of the report: 67 characters as an owed `.1`
+    const long = `19-${'long-epic-name-'.repeat(7).slice(0, 97)}` // a 100-character epic folder name
+    const widest = [`${'r'.repeat(64)}`, `9999-${'e'.repeat(100)}`] // the longest repo id and owed.mjs's longest epic
+    expect([repo.length, long.length, widest[1].length]).toEqual([33, 100, 105])
+    const uuid = '0123abcd-0123-4abc-8abc-0123456789ab'
+    const names = []
+    for (const [id, epic] of [[repo, reported], [repo, long], widest]) {
+      for (const suffix of ['.jsonl', '.v19.jsonl', '.batches.jsonl', '.batches.v19.jsonl', `.owed-${epic}.jsonl`]) {
+        for (const end of ['', '.1']) names.push(`check-records/${id}${suffix}${end}`)
+        names.push(`check-records/${id}${suffix.replace(/\.jsonl$/, '.lock')}`)
+      }
+      names.push(`merge-check/${'0'.repeat(12)}-${epic}-113.10.pid`, `incidents/${id}.jsonl`, `checks/${id}/${uuid}/one`)
+    }
+    names.push(`leases/${uuid}.json`, `leases/${uuid}.wait`, `idle/${uuid}.json`, `idle/${uuid}.stopped`)
+    expect(Math.max(...names.map((name) => Math.max(...name.split('/').map((part) => part.length))))).toBe(183)
+    const w = world()
+    const state = api.openState(w)
+    for (const name of names) {
+      expect(state.read(name), name).toBe(null)
+      expect(api.saveOnce(state, name, 'x'), name).toBe(true)
+      expect(state.read(name)?.toString(), name).toBe('x')
+      expect(() => api.appendLine(state, `${name}.log`, line), name).not.toThrow()
+    }
   })
 
   it('[fixture] SAEN_STATE_DIR must be a full path, and a / at its end does not hide a link', () => {
