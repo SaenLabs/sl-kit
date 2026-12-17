@@ -70,6 +70,9 @@ Added:
   needs the guard layer's command guard and every hook entry. After the full run, only the epic's folder and
   `docs/releases/` may change. Merges are read by first parent. Only the batch check's own fix plan is used.
   `broker.stacks.oldLeases` refuses `..`.
+- A driver's budget or hours stop takes only the owner's answer: `escalate.mjs` refuses a lead's answer and a
+  `withdraw` of that entry, which stays open, and `drive.mjs start` names the owner's command and the drive's state file.
+- Watchman `stray-server`: a server inside a live lease's scope (its control group, on Linux) is leased, not listed.
 - Guards: a read-only command (`cat`, `grep`, `git log` and the like, no redirect) passes with a variable, `$(...)`
   or a glob; the refusal log records each refused command's shape; one red story blocks only the merges of stories
   that share a file with it; the session guard holds no stop for a status ping; changed refusal lines end with the
