@@ -229,9 +229,17 @@ describe('security M2: the cost and time caps are the owner\'s', () => {
     expect([stopped.end, stopped.capStop, stopped.escalation]).toEqual(['stopped: the budget of $20 is spent; resume with a higher --max-usd', true, 'E1'])
     const again = fake(l)
     expect(await start(again)).toBe(1)
-    expect(again.calls.err[0]).toBe('drive: the driver stopped at a cap (stopped: the budget of $20 is spent; resume with a higher --max-usd); it resumes after the owner answers E1 in ESCALATIONS.md')
-    expect(answer(l, '--lead', 'go on').status).toBe(0)
-    expect(await start(fake(l))).toBe(1) // the lead's answer is not the owner's
+    const command = `node .saen/escalate.mjs answer --epic ${EPIC} --id E1 --owner "<words>"`
+    expect(again.calls.err[0]).toBe(`drive: the driver stopped at a cap (stopped: the budget of $20 is spent; resume with a higher --max-usd); it resumes after the owner answers: ${command} (drive state: ${join(l.dir(), 'state.json')})`)
+    const refused = answer(l, '--lead', 'go on') // R28: the lead cannot close the cap entry
+    expect([refused.status, refused.stderr]).toEqual([1, `escalate: E1 is a driver cap: only the owner answers it: ${command}\n`])
+    const open = spawnSync(process.execPath, ['.saen/escalate.mjs', 'list', '--epic', EPIC, '--open'], { cwd: l.root, encoding: 'utf8', env: { ...GIT_ENV, HOME: l.base } })
+    expect(open.stdout).toMatch(/^E1 open drive /)
+    expect(await start(fake(l))).toBe(1)
+    // the owner's later answer of the same entry lets it resume
+    expect(answer(l, '--owner', 'go on').status).toBe(0)
+    expect(await start(fake(l, { crash: () => true }), '--max-usd', '300')).toBe(1)
+    expect(stateOf(l).capStop).toBeUndefined() // the resumed drive holds no cap stop
     expect([D.answeredBy('## E1: answered\n- Answer: 2026-12-17, the owner: "go on"\n', 'E1'), D.answeredBy('## E1: answered\n- Answer: 2026-12-17, the lead: go on\n', 'E1'),
       D.answeredBy('## E2: answered\n- Answer: 2026-12-17, the owner: "go on"\n', 'E1'), D.answeredBy('x', null)]).toEqual([true, false, false, false])
     // the owner's answer lets the resume go, with new hours
