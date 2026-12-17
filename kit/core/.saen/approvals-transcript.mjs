@@ -48,10 +48,11 @@
 // (a forked log repeats the first's lines). When the kit lock (the work tree's or a default branch's) lists a script of the pair rules and
 // it cannot be loaded, nothing is approved in either mode.
 // BY HAND (kit 1.8.4: `tsys.find`, no transcript): the log a record names, else `tsys.caller`'s; unread: UNCHECKED.
+// A DRIVER'S LOG (kit 1.9.2): the log of a session drive.mjs started (sessions.mjs driverOf, or SAEN_DRIVE_SESSION of this process)
+// is never read: { ok: false, why: DRIVER }, so it approves nothing and passes no owner-only refusal (its prompts are typed by a script).
 //
 // Exports, beside those explained where they stand: ownerMessages(path, system) -> { ok: true, messages: [{ n, time, text, kind, question?
-// }] } or { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); checkWords (the records' messages,
-// for approvals.mjs). Importing this file runs nothing.
+// }] } or { ok: false, why } (n is the line's byte offset, so messages are in log order; time is in ms); checkWords. Importing runs nothing.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -60,30 +61,27 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
 
-/** The pair rules, or null when approvals-sessions.mjs or session-roles.mjs cannot be loaded (unloaded() below). */
-const [PAIR, ROLES] = [await import('./approvals-sessions.mjs').catch(() => null), await import('./session-roles.mjs').catch(() => null)]
+/** The pair rules, or null when approvals-sessions.mjs or session-roles.mjs cannot be loaded (unloaded() below); the driver's list. */
+const [PAIR, ROLES, DRIVE] = [await import('./approvals-sessions.mjs').catch(() => null), await import('./session-roles.mjs').catch(() => null),
+  await import('./sessions.mjs').catch(() => null)]
 const [LOADED, BESIDE] = [['.saen/approvals-sessions.mjs', '.saen/session-roles.mjs'], ['.saen/sessions.mjs', '.saen/pair-guard.mjs']]
 const [LOCK, LOCK_REFS] = ['.saen/process-kit.lock.json', ['remotes/origin/HEAD', 'remotes/origin/main', 'remotes/origin/master', 'heads/main', 'heads/master']]
 
 export const [MAX_READ, MAX_LINE] = [256 * 1024 * 1024, 4 * 1024 * 1024]
 const [CHUNK, FIRST_READ] = [1024 * 1024, 64 * 1024] // a candidate line is read FIRST_READ bytes far first (L13)
-const [MAX_CACHE, MARK, DAY, EARLIER] = [16 * 1024 * 1024, 4096, 86_400_000, 3_600_000]
-const [UUID, NEWLINE] = [/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 0x0a]
+const [MAX_CACHE, MARK, DAY, EARLIER, UUID, NEWLINE] = [16 * 1024 * 1024, 4096, 86_400_000, 3_600_000, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 0x0a]
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g // eslint-disable-line no-control-regex
-/** The records' names. */
-export const TITLE = Object.freeze({ plan: 'Plan approved', ui: 'UI approved', ready: 'Ready to implement' })
+export const TITLE = Object.freeze({ plan: 'Plan approved', ui: 'UI approved', ready: 'Ready to implement' }) // the records' names
 const PRIOR = { plan: 'before the plan approval', ui: 'before the UI approval' }
-const NO_OWNER = 'no owner message found; if Claude Code changed its log format, use the override'
+const [NO_OWNER, DRIVER] = ['no owner message found; if Claude Code changed its log format, use the override', "a driver session's log never counts as the owner"]
 export const UNCHECKED = "the owner's words were not checked ("
 
 /** A text as it may be printed: a control or direction character as \uNNNN. */
 export const show = (text) => String(text).replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
-/** Everything this file asks of the system besides the log. A test passes its own. */
-export const SYSTEM = Object.freeze({ uid: () => (typeof process.getuid === 'function' ? process.getuid() : null), cacheDir: null, maxRead: MAX_READ })
+export const SYSTEM = Object.freeze({ uid: () => (typeof process.getuid === 'function' ? process.getuid() : null), cacheDir: null, maxRead: MAX_READ }) // a test passes its own
 
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+const [isObject, own] = [(value) => value !== null && typeof value === 'object' && !Array.isArray(value), (object, key) => Object.prototype.hasOwnProperty.call(object, key)]
 /** The main session's log: `<dir>/<session>/subagents/agent-<x>.jsonl` gives `<dir>/<session>.jsonl`. */
 export function mainTranscript(path) {
   if (typeof path !== 'string' || path === '') return null
@@ -94,7 +92,6 @@ export function mainTranscript(path) {
 export const sessionOf = (path) => basename(path).replace(/\.jsonl$/, '')
 /** The log of session `id` beside the main log `main`, or null when `id` is not a UUID. */
 export const sessionPath = (main, id) => (UUID.test(id) ? join(dirname(main), `${id}.jsonl`) : null)
-
 // ── matching ─────────────────────────────────────────────────────────────────
 /** NFC, curly quotes made straight, white space runs to one space, trimmed, lower case. */
 export const normalise = (text) => String(text).normalize('NFC')
@@ -340,7 +337,9 @@ function saveCache(file, read, stat, size, offsets, start, since) {
 // ── reading ──────────────────────────────────────────────────────────────────
 /** The owner's messages of the log at `path` (OWNER MESSAGES, THE START above). */
 export function ownerMessages(path, system = SYSTEM) {
-  const opened = typeof path !== 'string' || path === '' ? { why: 'no transcript path' } : openLog(path, system)
+  const id = typeof path !== 'string' || path === '' ? null : sessionOf(mainTranscript(path)) // A DRIVER'S LOG
+  const driven = id !== null && (process.env.SAEN_DRIVE_SESSION === id ? {} : DRIVE?.driverOf(id) ?? null)
+  const opened = driven ? { why: driven.why ?? DRIVER } : id === null ? { why: 'no transcript path' } : openLog(path, system)
   if (opened.why) return { ok: false, why: opened.why }
   const { fd, stat } = opened
   const [began, counted, notes] = [performance.now(), { bytes: 0 }, []]

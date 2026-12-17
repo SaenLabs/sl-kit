@@ -234,9 +234,9 @@ release report names and skips a line whose `model` has any other character, suc
 - **The owner opens one main session**, on the coordinator's model ("The model follows the risk"), in the repo, for
   the coordinator. The coordinator session starts inside the repo, so the repo's hooks apply. That session starts
   every worker and reviewer itself, as parallel subagents in their own worktrees. No extra sessions are needed.
-- **At each batch boundary** the coordinator writes `STATUS.md` and its Next Session Notes, so a fresh session could
-  resume from them, and goes on in the same session. When the session has grown long, it tells the owner, who opens
-  the next session: only the owner opens sessions. The coordinator never stops and waits idle for the owner.
+- **At each batch boundary** the coordinator writes `STATUS.md` and its Next Session Notes and goes on, never idle;
+  the owner opens the next session when one grows long. **The owner's last word before the PR is "Ready to implement"**:
+  `node .saen/drive.mjs start` then drives the epic to the PR (`docs/workflow/drive.md`), the other opener of sessions.
 - **Clear points.** The coordinator has four: after the owner approves the plan, after each batch merge, after the
   release run's fixes are checked, and after a release report. At each one it first writes the epic's `HANDOFF.md`
   with `/sl-sync-it`, where the repo takes the checkpoint layer; without it, the coordinator writes `HANDOFF.md` by
@@ -247,4 +247,4 @@ release report names and skips a line whose `model` has any other character, suc
   The coordinator says exactly which command to run. In `pair` mode the owner opens both (`docs/workflow/sessions.md`).
 - If the owner has opened other sessions, the coordinator hands work to them in the same roles (`ListAgents`,
   `SendMessage`) instead of waiting for them.
-- Planning can happen elsewhere. Building always happens in the coordinator session (in `pair` mode, the worker).
+- Planning can happen elsewhere. Building happens in the coordinator session (`pair` mode: the worker) or the driver's.

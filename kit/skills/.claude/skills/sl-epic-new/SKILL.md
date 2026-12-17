@@ -405,7 +405,9 @@ coordinator finishes the epic without asking anything more, except the report's 
 guard layer is on); it stops and asks only for the urgent or critical cases
 of `docs/workflow/plan.md`, "The approval gate" (a new paid service, cost or owner-only step; a security or privacy
 trade-off that lowers protection; a change that drops or shrinks what the brief promised). Every other decision is its
-own recorded ruling.
+own recorded ruling. "Ready to implement" is the owner's last word before the PR: once its record is written and
+committed, this skill ends with `node .saen/drive.mjs start --epic NN-name` (`/sl-drive`), and the driver takes the
+epic to the PR (`docs/workflow/drive.md`).
 
 A change to a mockup after the plan answer re-opens the plan answer only when it drops or weakens a Done When. Until the
 records the epic needs are written (the three, or `Plan approved` and `Ready to implement` with the UI line
@@ -444,7 +446,8 @@ Output exactly:
 
 1. The path to the new epic folder
 2. A one-line summary of each story created, with its batch and model
-3. The state of the approvals: which asks are answered and recorded, and which one waits on the owner
+3. The state of the approvals: which asks are answered and recorded, and which one waits on the owner; after "Ready
+   to implement", what `node .saen/drive.mjs start --epic NN-name` printed when it started the driver
 4. **Phase isolation reminder** (`CONST-PHASE-ISOLATION`): "Implementation runs as the batches of
    `docs/WORKFLOW.md` § 2: each worker is a subagent with a fresh context that reads the
    constitution files, its story and at most two architecture docs. Working alone instead, run
