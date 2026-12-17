@@ -418,6 +418,8 @@ function citationProblems(texts, workflowFiles) {
     it('the core is at most 250 lines and 20,480 bytes; docs/workflow/ holds the five files, each at most 350 lines and 30,720 bytes', () => {
       const problems = sizeProblems(files(), stageNames())
       expect(problems, problems.join('\n')).toEqual([])
+      // 1.9.2 (113.9): the two extra pages are there, and neither is a stage file
+      expect([...EXTRA_PAGES].map((name) => existsSync(join(STAGE_DIR, name)) && !stageNames().includes(name))).toEqual([true, true])
     })
 
     it('fails on a stage file over either limit, the core over either limit, and a sixth file', () => {

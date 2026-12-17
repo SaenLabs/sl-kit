@@ -1313,6 +1313,7 @@ describe('the 1.6.0 notes in docs/reference.md (moved from the README in 105.2) 
     const shipped = readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'), { withFileTypes: true })
       .filter((e) => !['sessions.md', 'drive.md'].includes(e.name) && (e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
     expect(shipped).toEqual([...stageFiles].sort());
+    expect(readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'))).toContain('drive.md');
     for (const file of stageFiles) expect(readme, file).toContain(`\`${file}\``);
   });
 });
