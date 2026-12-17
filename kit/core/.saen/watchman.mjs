@@ -4,11 +4,12 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. A script: it spends no tokens.
 // It never starts a builder, fixer or session (the epic's lead does, on its `watch:` line; kit 1.9.2), only one
 // judgement agent with no tool (watchman-checks.mjs afterSettle), and the same complete batch check or units record a
-// run lost (detached, in a clean worktree). It never stops a `final` or `release` run, never signals a process it chose by its name, and
+// run lost (detached, in a clean worktree, by that worktree's own batch-check.mjs or broker.mjs, which a session there
+// may have changed). It never stops a `final` or `release` run, never signals a process it chose by its name, and
 // never deletes data, worktrees or code: it removes only its own files and the broker's dead lease files. It runs git
 // only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks, for-each-ref, merge-base, log), its own copies of
 // process-kit-check.mjs and stack-doctor.mjs (beside this file, in a repo's top folder: watchman-checks.mjs drift;
-// never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
+// for the drift never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
 // sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of
 // them.
 //

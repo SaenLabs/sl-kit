@@ -38,7 +38,7 @@ import { accessSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { loadavg, tmpdir, userInfo } from 'node:os'
 import { basename, isAbsolute, join, normalize } from 'node:path'
 import { batchPlan, behind, clip, commandRefs, HOOK_EVENTS, judgeAnswer, judgeArgs, judgeFits, judgeInput, judgeItems, measureFindings,
-  judgeEnv, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, startEnv, storyPlan, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
+  judgeEnv, mergedIds, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, rerunTrees, startEnv, storyPlan, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
 
 const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
@@ -359,10 +359,11 @@ function storyWork(ctx, w) {
   if (tip === undefined) return
   const read = (path) => { const got = git(ctx, w.top, ['cat-file', '-p', `${tip}:${path}`]); return got.ok ? got.text : '' }
   const [folder, merges] = [`docs/epics/${w.epic}`, git(ctx, w.top, ['log', '--merges', '--format=%s', '-n', '1000', tip]).text]
+  const named = mergedIds(merges)
   const stories = git(ctx, w.top, ['ls-tree', '--name-only', tip, `${folder}/stories/`]).text.split('\n').flatMap((path) => {
     const id = /\/STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/.exec(path)?.[1]
     const branch = w.branches.find((b) => b.name === `story/${id}` || b.name.startsWith(`story/${id}-`))
-    const merged = merges.includes(`'story/${id}'`) || merges.includes(`'story/${id}-`) || (branch !== undefined && ancestor(ctx, w.top, branch.commit, tip))
+    const merged = merges.includes(`'story/${id}'`) || merges.includes(`'story/${id}-`) || named.has(id) || (branch !== undefined && ancestor(ctx, w.top, branch.commit, tip))
     return id === undefined ? [] : [{ id, text: read(path), started: branch !== undefined, merged, branch }]
   })
   const plan = storyPlan(read(`${folder}/BATCHES.md`), stories, w.settings.workers?.max ?? 4)
@@ -426,7 +427,7 @@ export function epicWork(ctx, known) {
       if (reruns[key] !== undefined && never.length > 0 && now - reruns[key] >= 10 * MIN) found.push(watchFinding('batch-red-nofix', repo, subject.split(' ')[0], subject, never)) // red again after its re-run (M3)
       if (reruns[key] !== undefined || found.some((f) => f.rule === 'part-never-ran' && f.subject === subject && f.repo === repo) || live.some((one) => /^batch /.test(String(one.what)))) return
       const fix = () => {
-        const at = reruns[key] === undefined ? (tree ? [{ path: tree, head: commit }] : w.list).find((one) => one.head === commit && clean(ctx, one.path)) : undefined
+        const at = reruns[key] === undefined ? (tree ? [{ path: tree, head: commit }] : rerunTrees(w.list)).find((one) => one.head === commit && clean(ctx, one.path)) : undefined
         if (at === undefined) return { ok: false, action: `no clean worktree at ${commit.slice(0, 12)}, or started already` }
         reruns[key] = now
         keep(ctx, 'reruns.json', Object.fromEntries(Object.entries(reruns).filter(([, t]) => now - t < 7 * DAY_MS)))

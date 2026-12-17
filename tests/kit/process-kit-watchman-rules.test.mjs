@@ -372,6 +372,12 @@ describe('113.5 DW-2 the measures (measureFindings)', () => {
     expect(R.measureFindings(look({ queue: [wait()], free: { cpu: 1, mem: 10 }, idle }))).toEqual([])
     expect(idle).toEqual({ app: 0 })
   })
+  it('final review Low 6: a wait for memory or for a stack adds nothing to the idle-wait figure', () => {
+    const idle = {}
+    expect(R.measureFindings(look({ queue: [wait({ mem: { min: 12 } })], free: { cpu: 6, mem: 10 }, idle }))).toEqual([])
+    expect(R.measureFindings(look({ queue: [wait({ needs: ['stack'] })], free: { cpu: 6, mem: 10 }, idle })).map((one) => one.rule)).toEqual(['stack-wait'])
+    expect(idle).toEqual({ app: 0 })
+  })
   it('stack-wait at 5 minutes, not before', () => {
     expect(R.measureFindings(look({ queue: [wait({ needs: ['stack'], arrival: NOW - 6 * MIN })] })).map((one) => one.rule)).toEqual(['stack-wait'])
     expect(R.measureFindings(look({ queue: [wait({ needs: ['stack'], arrival: NOW - 4 * MIN })] }))).toEqual([])
