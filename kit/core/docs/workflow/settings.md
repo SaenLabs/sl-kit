@@ -7,7 +7,8 @@ name, and what each holds.
 
 **The watchman.** Turn `watchman.enabled` on: without it, leases past their end, idle agents and queued runs on idle
 CPUs are not checked; `settings-advice.mjs` says so until it is on. `settingsSilenced["broker.commands"]` with a reason
-of 10 to 300 characters also silences the watchman's empty-commands note.
+of 10 to 300 characters also silences the watchman's empty-commands note. Installed, the watchman acts on the kit-owned
+rows for every repo that does not set `watchman.fix` to `off` (kit 1.9.2), whatever its `watchman.enabled`.
 
 **What the owner can set.** `saenlabs-kit set <key> <json value>`, in a terminal and never in a Claude session, changes
 only `watchman.enabled`, `watchman.everyMin`, `watchman.fix`, `watchman.sessionIdleMinutes` and `checks.batch`, after a

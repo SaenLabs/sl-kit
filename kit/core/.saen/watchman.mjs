@@ -2,9 +2,11 @@
 // watchman.mjs: one pass over this machine's kit state, deciding each finding by watchman-rules.mjs's table.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. A script: it spends no tokens.
-// It never starts an agent, never stops a `final` or `release` run, never signals a process it chose by its name, and
+// It never starts a builder, fixer or session (the epic's lead does, on its `watch:` line; kit 1.9.2), only one
+// judgement agent with no tool (watchman-checks.mjs afterSettle), and the same complete batch check or units record a
+// run lost (detached, in a clean worktree). It never stops a `final` or `release` run, never signals a process it chose by its name, and
 // never deletes data, worktrees or code: it removes only its own files and the broker's dead lease files. It runs git
-// only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks), its own copies of
+// only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks, for-each-ref, merge-base, log), its own copies of
 // process-kit-check.mjs and stack-doctor.mjs (beside this file, in a repo's top folder: watchman-checks.mjs drift;
 // never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
 // sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of
@@ -39,8 +41,8 @@
 // (`run-lost`), and the guard record files (`guard-slow`, `refusal-repeat`, `owner-only`, watchman-checks.mjs guardRecords). Main sessions
 // idle with work in flight (kit 1.8.2, rule `session-idle`, notes kept for status): watchman-sessions.mjs, when beside.
 // RULE 6 AND THE FIX MODE OF A LEASE are its own repo's: broker.idle and watchman.fix read at HEAD of the lease's
-// worktree (a repo whose watchman.enabled is not true there: report only; settings that cannot be read: the pass's,
-// R56 M4). KNOWN REPOS: the repo and worktree of live leases and waits, the repos of events.jsonl and the pools, and
+// worktree (with no watchman setting there it acts on the kit-owned rows; watchman.fix off: report only; settings that
+// cannot be read: the pass's, R56 M4). Kit 1.9.2: the measures, epicWork and afterSettle of watchman-checks.mjs. KNOWN REPOS: the repo and worktree of live leases and waits, the repos of events.jsonl and the pools, and
 // the folders seen before (<state>/watchman/repos.json).
 // INCIDENTS: `<state>/incidents/<repo>.jsonl` (run-ledger.mjs appendLine: 0600), as watchman-rules.mjs update() says.
 // A finding of no one repo (memory, disk, a browser, a dead lease with no repo) goes to `incidents/machine.jsonl`.
@@ -56,12 +58,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
-import { decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
-import { browsers, drift, guardRecords, installStale, leftoverBrowsers, runLost } from './watchman-checks.mjs'
+import { clip, decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+import { afterSettle, askJudge, browsers, drift, epicWork, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
-const READ_GIT = ['rev-parse', 'cat-file', 'ls-tree', 'symbolic-ref', 'status']
+const READ_GIT = ['rev-parse', 'cat-file', 'ls-tree', 'symbolic-ref', 'status', 'for-each-ref', 'merge-base', 'log']
+// The judgement agent's whole prompt (113.5 DW-4); its input is ids and numbers only (watchman-rules.mjs judgeInput).
+const JUDGE_PROMPT = 'You judge why test runs wait on a shared machine. Each input line is one finding: an id, a rule and numbers. Answer with exactly one line, `<action> <id>`, the id taken from the input, and nothing else. Actions: none (leave it), wake (the waiting run looks for room again), give-back (lower other runs towards their minimum for it), start-stack (one more test stack for it), stop-idle (stop a builder or nightly run with no progress), tell-lead (the lead looks). Choose what ends the waiting soonest without stopping work that progresses.'
 const [ENTRY, REPO_FILE] = [/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/, /^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\.jsonl$/]
 const [ID, INSTALL, FLAGS] = [/^[a-z0-9-]{1,64}$/, 'watchman-install.mjs', { '--dry-run': 'dryRun', '--quick': 'quick', '--installed': 'installed' }]
 const USAGE = 'usage: node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed] | status | ack <id> | install | uninstall | hooks --print'
@@ -106,6 +110,7 @@ export const SYSTEM = Object.freeze({
   memory: () => readMemory(LEDGER_SYSTEM),
   disk: (path) => { const s = statfsSync(path); return { free: s.bavail * s.bsize, total: s.blocks * s.bsize } },
   processes: function () { return browsers(this) },
+  start: startDetached, judge: askJudge, // the detached start of a check or record (113.5 DW-3); the judgement agent (DW-4)
   /** When this boot began (ms), from /proc/uptime; null where there is none. */
   bootMs: () => { const up = Number(attempt(() => readFileSync('/proc/uptime', 'latin1').split(' ')[0], NaN)); return Number.isFinite(up) ? Date.now() - up * 1000 : null },
   /** The last `max` bytes of a regular file, never through a link; null otherwise. */
@@ -173,7 +178,7 @@ async function contextOf(system, settings, flags) {
   const mods = {}
   for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
     ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL],
-    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs']]) {
+    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs'], ['batches', 'batch-records.mjs'], ['records', 'check-records.mjs']]) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
@@ -193,14 +198,17 @@ async function contextOf(system, settings, flags) {
   ctx.io = { readJson, writeOwn, ownDir: (name, make) => ownDir(system, name, make) }
   ctx.worktrees = new Map([...ctx.snap.leases, ...ctx.snap.queue].map((one) => [one.repo, one.worktree]))
   const repoSettings = new Map()
-  ctx.repoSettings = (repo) => { // R56 M4: the settings of a lease's own repo, at HEAD of its worktree
+  ctx.repoSettings = (repo) => { // R56 M4: the settings of a lease's own repo, at HEAD of its worktree; only its watchman.fix off stops acting (113.5 DW-1b)
     if (!repoSettings.has(repo)) {
-      const [path, own] = [ctx.worktrees.get(repo), (s) => (s.watchman?.enabled === true ? s : { ...s, watchman: { ...s.watchman, fix: 'off' } })]
+      const path = ctx.worktrees.get(repo)
       const read = typeof path === 'string' && isAbsolute(path) ? attempt(() => system.settings(path)) : null
-      repoSettings.set(repo, read?.ok === true && read.settings ? own(read.settings) : settings)
+      repoSettings.set(repo, read?.ok === true && read.settings ? read.settings : settings)
     }
     return repoSettings.get(repo)
   }
+  ctx.acts = { giveBack: (head) => giveBack(ctx, head), lead: (repo, id) => { // the judgement's tell-lead: one lead incident naming the finding
+    const line = { id: incidentId('judge-lead', fileId(repo), id), time: new Date(ctx.now).toISOString(), level: 'lead', rule: 'judge-lead', subject: id, action: `the judgement agent asks the lead to look at ${id}`, state: 'open' }
+    return attempt(() => (appendLine(openState(system), `incidents/${fileId(repo)}.jsonl`, line), { ok: true, action: `told the lead: ${line.id}` }), { ok: false, action: 'not written' }) } }
   return ctx
 }
 
@@ -220,7 +228,7 @@ function deadLeases(ctx) {
     }
     if (!ctx.worktrees.has(value.repo)) ctx.worktrees.set(value.repo, value.worktree)
     const again = rerun(value)
-    if (again !== null && value.bootId !== ctx.me.bootId) lost.push({ rule: 'run-lost', subject: name, repo: value.repo, action: `${value.class} '${value.what}' was killed by a reboot (epic ${again.epic}); start it again: ${again.command}` })
+    if (again !== null && value.bootId !== ctx.me.bootId) (ctx.lost ??= []).push(value), lost.push({ rule: 'run-lost', subject: name, repo: value.repo, action: `${value.class} '${value.what}' was killed by a reboot (epic ${again.epic}); start it again: ${again.command}` })
     found.push({ rule: 'dead-lease', subject: name, repo: value.repo, action: `pid ${value.pid} is gone or another process`, fix })
   }
   ctx.find('dead-lease', found)
@@ -292,18 +300,21 @@ async function waits(ctx, idleHolder) {
     const label = `${wait.class} '${wait.what}' waits ${Math.floor(waitedMs / MIN)} min`
     found.push({ rule: 'wait-long', subject: wait.id, repo: wait.repo, action: `${label}: ${reason}` })
     const step = ladder({
-      stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5,
+      stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5, lendFits: wait === head && lendFits(ctx, wait, ctx.repoSettings(wait.repo)),
+      stackPool: typeof ctx.repoSettings(wait.repo).commands?.stackUp === 'string' || pool.some((one) => one?.repo === wait.repo), // none: nothing to start (113.5 DW-1)
       idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true, idleHolder,
     })
     const sweep = async () => { const done = await ctx.sweepOnce(); return { ok: true, action: `sweep: ${done.map((a) => `${a.act} stack ${a.stack}`).join(', ') || 'nothing to do'}` } }
     if (step === 'stack-start' || step === 'stack-idle') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: sweep })
+    else if (step === 'lend-wake') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: () => wake(ctx) })
     else if (step === 'give-back') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: () => giveBack(ctx, head) })
     else if (step === 'idle-holder') found.push({ rule: step, subject: idleHolder.id, repo: idleHolder.repo, action: `idle while ${label}` })
     else {
       const left = (lease) => (Number.isFinite(lease.expectedS) ? lease.expectedS - (now - lease.since) / 1000 : null)
       const ahead = [...snap.leases.map((lease) => ({ leftS: left(lease) })),
         ...snap.queue.slice(0, at).map((one) => ({ leftS: attempt(() => mods.log.expected(one.what, one.repo, ctx.sys(mods.log))) }))]
-      found.push({ rule: 'wait-queue', subject: wait.id, repo: wait.repo, action: `${label}: ${queueText(ahead)}` })
+      const nums = { waitedMin: waitedMs / MIN, freeCpu: look.free.cpu, freeMem: look.free.mem, needCpu: Number(wait.cpu?.min ?? 1), needMem: Number(wait.mem?.min ?? 1), ahead: ahead.length }
+      found.push({ rule: 'wait-queue', subject: wait.id, repo: wait.repo, action: `${label}: ${queueText(ahead)}`, target: { wait: wait.id }, nums })
     }
   })
   ctx.find(['wait-long', 'wait-queue'], found)
@@ -404,11 +415,12 @@ async function settle(ctx, known) {
   const would = (one) => system.out(`${NAME}: would ${one.act} ${one.level} ${one.rule} ${fileId(one.repo)} ${incidentId(one.rule, one.repo ?? 'machine', one.subject)}\n`)
   if (flags.dryRun) return void outcomes.forEach(would)
   const repos = new Set([...incidentRepos(system), ...outcomes.map((one) => fileId(one.repo))])
-  const state = openState(system)
+  const [state, byId] = [openState(system), new Map(ctx.findings.map((one) => [incidentId(one.rule, fileId(one.repo), clip(one.subject)), one]))]
   for (const repo of repos) {
     const mine = outcomes.filter((one) => fileId(one.repo) === repo).map((one) => ({ ...one, repo }))
     for (const line of update(incidentLines(system, repo), mine, ctx.checked, ctx.now)) {
       attempt(() => appendLine(state, `incidents/${repo}.jsonl`, line))
+      if (line.state === 'open' && line.level !== 'fixed') ctx.opened.push({ id: line.id, rule: line.rule, repo, finding: byId.get(line.id) })
       const verb = line.level === 'fixed' ? (line.state === 'done' ? 'fixed' : 'fix failed') : line.state === 'done' ? 'closed' : 'opened'
       system.out(`${NAME}: ${verb} ${line.level} ${line.rule} ${repo} ${line.id}\n`)
     }
@@ -426,10 +438,12 @@ async function pass(flags, system) {
   if (lock.holder !== undefined) return (system.out(`${NAME}: a pass is running (pid ${lock.holder})\n`), 0)
   try {
     const ctx = await contextOf(system, settings, flags)
-    deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
+    deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), measures(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
     const known = knownRepos(ctx)
-    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known))
+    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known), epicWork(ctx, known))
+    ctx.opened = []
     await settle(ctx, known)
+    await Promise.resolve().then(() => afterSettle(ctx, ctx.opened, JUDGE_PROMPT)).catch((error) => system.err(`${NAME}: judgement failed (${safeText(why(error))})\n`))
     await Promise.resolve().then(() => ctx.mods.attention?.attention(ctx, known)).catch((error) => system.err(`${NAME}: attention failed (${safeText(why(error))})\n`))
     if (flags.dryRun) return 0
     const install = ctx.mods.install

@@ -49,7 +49,8 @@ function world(o = {}) {
   const home = temp('kit-watchman-home-')
   const w = { state, home, out: [], err: [], calls: [], unlinks: [], git: [], node: [], nodeAt: [], tails: [], live: new Set([ME, 900, ...(o.live ?? [])]), now: o.now ?? NOW }
   const settings = { watchman: { enabled: true, fix: o.fix ?? 'kit-owned' }, broker: {}, commands: {}, ...(o.settings ?? {}) }
-  const snap = { leases: o.leases ?? [], queue: o.queue ?? [], free: { cpu: 0, mem: 0 }, caps: { on: o.capsOn === true } }
+  const snap = { leases: o.leases ?? [], queue: o.queue ?? [], free: o.free ?? { cpu: 0, mem: 0 }, caps: { on: o.capsOn === true } }
+  w.snap = snap
   const mods = {
     'broker.mjs': { snapshot: () => snap },
     'broker-log.mjs': { log: () => {}, history: () => o.events ?? [], expected: (what) => o.expected?.[what] ?? null, givebacks: () => {} },
@@ -60,6 +61,7 @@ function world(o = {}) {
     'broker-names.mjs': { withLock: async (dir, me, sys, alive, work) => (w.calls.push(['lock', dir]), work()), canTake: () => ({ ok: true }) },
     'broker-status.mjs': { waitReason: () => o.reason ?? '2 CPUs / 0 GB short' },
     ...(o.install ? { 'watchman-install.mjs': o.install } : {}),
+    ...(o.mods ?? {}), // 113.5: a fuller broker-caps.mjs, batch-records.mjs, check-records.mjs
   }
   w.system = {
     here: () => o.here ?? '/nowhere/copy', platform: o.platform ?? 'linux', pid: ME, uid: process.getuid(), cwd: () => '/nowhere/app', home: () => home, stateDir: () => state,
@@ -82,6 +84,7 @@ function world(o = {}) {
     disk: () => o.disk ?? { free: 500 * GIB, total: 1000 * GIB },
     processes: () => o.processes ?? [],
     tail: (p, max) => { w.tails.push(p); try { return readFileSync(p, 'utf8').slice(-max) } catch { return null } },
+    ...(o.system ?? {}), // 113.5: start, judge, git, loadavg of a test; no test starts a real process or agent
   }
   w.run = (...args) => W.main(args, w.system)
   w.text = () => w.out.join('')
@@ -332,10 +335,10 @@ describe('DW-4 the daily drift', () => {
 
 describe('DW-6 the ladder in a pass', () => {
   const waiting = (o) => world({ queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, needs: o.needs }], ...o })
-  it('start a stack: sweep() for a stack wait with room', async () => {
-    const w = waiting({ needs: ['stack'], availableGb: 20, sweep: [{ stack: 1, repo: 'app', act: 'start', why: 'waits for a stack' }] })
+  it('start a stack: sweep() for a stack wait with room, in a repo with a pool (113.5: commands.stackUp)', async () => {
+    const w = waiting({ needs: ['stack'], availableGb: 20, sweep: [{ stack: 1, repo: 'app', act: 'start', why: 'waits for a stack' }], settings: { commands: { stackUp: 'x' } } })
     await w.run('pass')
-    expect(w.rules().map((r) => r[0])).toEqual(['stack-start', 'wait-long', 'stack-start'])
+    expect(w.rules().map((r) => r[0])).toEqual(['stack-start', 'wait-long', 'stack-start', 'stack-wait']) // 113.5 measures the stack wait too
   })
   it('give-back when caps are on, under leases/.lock', async () => {
     const w = waiting({ capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] })
@@ -622,11 +625,294 @@ describe('PR review B: the watchman', () => {
       expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([['stop', L1]])
       expect(w.rules('b')).toEqual([])
     })
-    it.each([['fix off', { watchman: { enabled: true, fix: 'off' } }], ['the watchman off', { watchman: { enabled: false } }]])('repo b with %s: its stop is a report only', async (_, settings) => {
+    it.each([['fix off', { watchman: { enabled: true, fix: 'off' } }], ['fix off and the watchman off', { watchman: { enabled: false, fix: 'off' } }]])('repo b with %s: its stop is a report only (113.5 DW-1b: only fix off stops acting)', async (_, settings) => {
       const w = world({ leases: [lease(L2, { repo: 'b', worktree: B })], reviewOf: idle35, repoSettings: { [B]: settings } })
       await w.run('pass')
       expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([])
       expect(w.rules('b')).toEqual([['rule6-stop', 'lead', 'open']])
+    })
+  })
+})
+
+// Story 113.5: the watcher measures, does what needs no judgement, and gets the lead moving. Every start and every
+// judgement agent is a stub (system.start, system.judge): no test starts a process, an agent or a session.
+describe('113.5 the watcher acts', () => {
+  const C = 'c'.repeat(40)
+  const D = 'd'.repeat(40)
+  const EPIC = '9-demo'
+  const TOP = '/work/app'
+  const iso = (ms) => new Date(ms).toISOString()
+  const part = (name, over = {}) => ({ v: 1, epic: EPIC, commit: C, base: D, part: name, exit: 0, signal: null, clean: true, ranS: 300, time: iso(NOW - 20 * MIN), ...over })
+  /** A world whose git answers from a table of [pattern of the joined arguments, text]; `status` is clean unless told. */
+  function acting(o = {}) {
+    const starts = []
+    const asked = []
+    const table = o.gitTable ?? []
+    const w = world({
+      ...o,
+      folders: [TOP, `${TOP}/.saen/batch-check.mjs`, ...(o.folders ?? [])],
+      mods: { 'batch-records.mjs': { readBatches: () => o.lines ?? [] }, ...(o.mods ?? {}) },
+      system: {
+        start: (script, args, cwd, log) => (starts.push({ script, args, cwd, log }), { ok: true, pid: 4321 }),
+        ...(o.judge ? { judge: (one) => (asked.push(one), o.judge(one)) } : {}),
+        git: (top, args) => {
+          w.git.push(args)
+          const key = args.join(' ')
+          for (const [pattern, text] of table) if (pattern.test(key)) return { ok: true, text }
+          return args[0] === 'status' ? { ok: true, text: o.dirty ? ' M a.txt\n' : '' } : { ok: false, text: '' }
+        },
+        ...(o.system ?? {}),
+      },
+    })
+    mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(w.state, 'watchman', 'repos.json'), JSON.stringify({ app: [TOP] }))
+    Object.assign(w, { starts, asked })
+    return w
+  }
+  const opened = (w, rule) => w.incidents().filter((l) => l.rule === rule && l.state === 'open')
+  const TREE = [/^worktree list/, `worktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n`]
+
+  describe('DW-1 and DW-1b: the causes of the zero actions', () => {
+    const B = '/work/b'
+    const idle = (snap) => snap.leases.map((l) => ({ lease: l.id, act: 'stop', why: 'idle 35 min' }))
+    it.each([['no watchman setting', { commands: {} }], ['watchman.enabled false', { watchman: { enabled: false } }]])('a repo with %s: the kit-owned rows act', async (_, settings) => {
+      const w = world({ leases: [lease(L2, { repo: 'b', worktree: B })], reviewOf: idle, repoSettings: { [B]: settings } })
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([['stop', L2]])
+      expect(w.rules('b')).toEqual([['rule6-stop', 'fixed', 'done']])
+    })
+    it('watchman.fix off still turns acting off', async () => {
+      const w = world({ leases: [lease(L2, { repo: 'b', worktree: B })], reviewOf: idle, repoSettings: { [B]: { watchman: { fix: 'off' } } } })
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([])
+    })
+    it('a stack wait in a repo with no pool is not stack-start: the ladder goes on to give-back', async () => {
+      const w = world({ queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, needs: ['stack'] }], availableGb: 20, capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(w.rules().map((r) => r[0])).not.toContain('stack-start')
+      expect(w.rules()).toContainEqual(['give-back', 'fixed', 'done'])
+    })
+    it('a head that fits the lent room (1.9.1 lending) is woken: lend-wake, the wake file made and removed', async () => {
+      const caps = { rebalance: () => [], settle: () => {}, lendRoom: () => ({ cpu: 8, mem: 10 }), cpuUsed: () => 0.5, machineCpus: () => 32, reserveOf: () => ({ reserveCpu: 4, reserveMemGb: 8 }) }
+      const w = world({ leases: [lease(L1)], queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, scoped: true, cpu: { min: 4, max: 4 }, mem: { min: 2, max: 2 } }], capsOn: true, mods: { 'broker-caps.mjs': caps }, system: { loadavg: () => [2, 2, 2] } })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(w.rules()).toContainEqual(['lend-wake', 'fixed', 'done'])
+      expect(w.unlinks.filter((p) => p.startsWith(join(w.state, 'leases', '.watchman-wake-')))).toHaveLength(1)
+      expect(readdirSync(join(w.state, 'leases'))).toEqual([])
+    })
+    it('lending off in the repo (broker.lend off): no wake', async () => {
+      const caps = { rebalance: () => [], settle: () => {}, lendRoom: () => ({ cpu: 8, mem: 10 }), cpuUsed: () => 0.5, machineCpus: () => 32, reserveOf: () => ({ reserveCpu: 4, reserveMemGb: 8 }) }
+      const w = world({ leases: [lease(L1)], queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, scoped: true, cpu: { min: 4, max: 4 }, mem: { min: 2, max: 2 } }], capsOn: true, mods: { 'broker-caps.mjs': caps }, settings: { broker: { lend: 'off' } }, system: { loadavg: () => [2, 2, 2] } })
+      await w.run('pass')
+      expect(w.rules().map((r) => r[0])).not.toContain('lend-wake')
+    })
+  })
+
+  describe('DW-2 the measures', () => {
+    it('idle-wait: a run waits while CPUs are free; idle-wait.json holds the repo\'s minutes (0600, a regular file), added up each pass', async () => {
+      const w = world({ queue: [{ ...lease(W1), arrival: NOW - 12 * MIN }], free: { cpu: 6, mem: 20 } })
+      await w.run('pass')
+      const file = join(w.state, 'watchman', 'idle-wait.json')
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ app: 12 })
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+      expect(opened(w, 'idle-wait')).toHaveLength(1)
+      w.now = NOW + 5 * MIN
+      await w.run('pass')
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ app: 17 })
+    })
+    it('idle-wait stays 0 (the target) when the free CPUs do not cover the run\'s minimum', async () => {
+      const w = world({ queue: [{ ...lease(W1), arrival: NOW - 12 * MIN, cpu: { min: 8, max: 8 } }], free: { cpu: 6, mem: 20 } })
+      await w.run('pass')
+      expect(JSON.parse(readFileSync(join(w.state, 'watchman', 'idle-wait.json'), 'utf8'))).toEqual({ app: 0 })
+      expect(opened(w, 'idle-wait')).toEqual([])
+    })
+    it('booked against used per lease, a final included; no progress for 15 min; a run waiting on a stack', async () => {
+      const caps = { rebalance: () => [], settle: () => {}, cpuUsed: (l) => (l.id === L1 ? 2 : 1) }
+      const w = world({
+        leases: [lease(L1, { class: 'final', since: NOW - 30 * MIN, cpu: { min: 18, max: 18, grant: 18 } }), lease(L2, { since: NOW - 30 * MIN })],
+        queue: [{ ...lease(W1), arrival: NOW - 6 * MIN, needs: ['stack'] }], mods: { 'broker-caps.mjs': caps },
+      })
+      mkdirSync(join(w.state, 'progress'), { recursive: true })
+      writeFileSync(join(w.state, 'progress', `${L2}.txt`), 'step 1')
+      utimesSync(join(w.state, 'progress', `${L2}.txt`), new Date(NOW - 20 * MIN), new Date(NOW - 20 * MIN))
+      await w.run('pass')
+      expect(opened(w, 'booked-unused').map((l) => [l.subject, l.action])).toEqual([[L1, "final 'tests' booked 18 CPUs, uses 2"]])
+      expect(opened(w, 'run-stalled').map((l) => l.subject)).toEqual([L2])
+      expect(opened(w, 'stack-wait').map((l) => l.subject)).toEqual([W1])
+    })
+    it('a red batch check with no fix started: one `watch: <id> <epic> fix <parts>` line, as the lead incident\'s action', async () => {
+      const w = acting({ lines: [part('units', { exit: 1 }), part('screens')], gitTable: [TREE] })
+      await w.run('pass')
+      const [line] = opened(w, 'batch-red-nofix')
+      expect(line.level).toBe('lead')
+      expect(line.action).toBe(`watch: ${line.id} ${EPIC} fix units`)
+      expect(w.starts).toEqual([]) // a part that ran red is never run again on the same commit
+    })
+    it('no fix line while the red is under 10 minutes old, or once a fix/ branch newer than it exists', async () => {
+      const young = acting({ lines: [part('units', { exit: 1, time: iso(NOW - 5 * MIN) })], gitTable: [TREE] })
+      await young.run('pass')
+      expect(opened(young, 'batch-red-nofix')).toEqual([])
+      const fixing = acting({ lines: [part('units', { exit: 1 })], gitTable: [TREE, [/^for-each-ref/, `fix/units ${D} ${Math.floor((NOW - 5 * MIN) / 1000)}\n`]] })
+      await fixing.run('pass')
+      expect(opened(fixing, 'batch-red-nofix')).toEqual([])
+    })
+    const STORIES = {
+      '9.1': '**Status**: Approved\n**Batch**: 1\n', '9.2': '**Status**: Approved\n**Batch**: 2\n', '9.3': '**Status**: Approved\n**Batch**: 2\n', '9.4': '**Status**: Approved\n**Batch**: 3\n',
+    }
+    const storyTable = (extra = []) => [TREE, ...extra,
+      [/^ls-tree --name-only/, Object.keys(STORIES).map((id) => `docs/epics/${EPIC}/stories/STORY-${id}-x.md`).join('\n')],
+      [/^cat-file -p .*BATCHES\.md$/, '## Batch 1\n## Batch 2\n## Batch 3\n'],
+      ...Object.entries(STORIES).map(([id, text]) => [new RegExp(`^cat-file -p .*STORY-${id.replace('.', '\\.')}-x\\.md$`), text]),
+    ]
+    it('a next batch with approved stories and no builder, and free worker slots: `build` lines with the story ids', async () => {
+      const w = acting({ lines: [part('units')], gitTable: storyTable([[/^log --merges/, "Merge branch 'story/9.1-x' into feature/epic-9\n"]]) })
+      await w.run('pass')
+      const [first] = opened(w, 'batch-no-builder')
+      expect(first.action).toBe(`watch: ${first.id} ${EPIC} build 9.2,9.3`)
+      const [more] = opened(w, 'slots-free')
+      expect(more.action).toBe(`watch: ${more.id} ${EPIC} build 9.4`)
+    })
+    it('an agent waiting on its merge turn (its records pass on its tip, nothing of it runs): a `close` line', async () => {
+      const T = 'e'.repeat(40)
+      const records = { read: () => [{ kind: 'own-tests', commit: T, exit: 0, clean: true, what: '9.2-tests' }, { kind: 'own-tests', commit: T, exit: 0, clean: true, what: '9.2-units' }] }
+      const tree = [/^worktree list/, `worktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n\nworktree /work/w92\nHEAD ${T}\nbranch refs/heads/story/9.2-x\n`]
+      const w = acting({ lines: [part('units')], mods: { 'check-records.mjs': records }, gitTable: [tree, [/^for-each-ref/, `story/9.2-x ${T} 1765000000\n`], ...storyTable().slice(1)] })
+      await w.run('pass')
+      const close = opened(w, 'record-wait')
+      expect(close.map((l) => l.action)).toEqual([`watch: ${close[0].id} ${EPIC} close 9.2`])
+    })
+    it('with a driver (the epic\'s drive state folder), each new `watch:` line is appended there and printed', async () => {
+      const w = acting({ lines: [part('units', { exit: 1 })], gitTable: [TREE] })
+      mkdirSync(join(w.state, 'drive', 'app', EPIC), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      const [line] = opened(w, 'batch-red-nofix')
+      expect(readFileSync(join(w.state, 'drive', 'app', EPIC, 'watch'), 'utf8')).toBe(`${line.action}\n`)
+      expect(w.text()).toContain(`watchman: ${line.action}\n`)
+      await w.run('pass') // still open: no second line
+      expect(readFileSync(join(w.state, 'drive', 'app', EPIC, 'watch'), 'utf8')).toBe(`${line.action}\n`)
+    })
+  })
+
+  describe('DW-3 what needs no judgement', () => {
+    it('a part that never ran (under 1 s, not clean at the start): the same complete check starts once, in the clean worktree at that commit', async () => {
+      const w = acting({ lines: [part('units'), part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })
+      await w.run('pass')
+      expect(w.starts.map((s) => [s.script, s.args, s.cwd])).toEqual([[`${TOP}/.saen/batch-check.mjs`, ['--epic', EPIC, '--parts', 'units,screens'], TOP]])
+      expect(w.rules()).toContainEqual(['part-never-ran', 'fixed', 'done'])
+      await w.run('pass')
+      expect(w.starts).toHaveLength(1) // once per commit
+    })
+    it('a part that ran red beside one that never ran: nothing is run again on that commit (break-it)', async () => {
+      const w = acting({ lines: [part('units', { exit: 1 }), part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })
+      await w.run('pass')
+      expect(w.starts).toEqual([])
+      expect(opened(w, 'batch-red-nofix')).toHaveLength(1)
+    })
+    it('no clean worktree at that commit, a batch run live, or watchman.fix off: nothing starts', async () => {
+      const dirty = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE], dirty: true })
+      await dirty.run('pass')
+      expect(dirty.starts).toEqual([])
+      const busy = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE], leases: [lease(L1, { what: 'batch units' })] })
+      await busy.run('pass')
+      expect(busy.starts).toEqual([])
+      const off = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE], fix: 'off' })
+      await off.run('pass')
+      expect(off.starts).toEqual([])
+    })
+    it('a units record a builder waited 10 min for: a `close` line naming it; once its wait is gone the watchman starts the same record', async () => {
+      const tree = join(temp('kit-watchman-tree-'), '9.2')
+      mkdirSync(join(tree, 'docs', 'epics', EPIC), { recursive: true })
+      mkdirSync(join(tree, '.saen'))
+      writeFileSync(join(tree, '.saen', 'broker.mjs'), '')
+      const w = acting({ queue: [{ ...lease(W1, { worktree: tree, what: '9.2-units' }), arrival: NOW - 12 * MIN }], gitTable: [[/^rev-parse HEAD$/, `${C}\n`], TREE], settings: { commands: { unitAll: 'npm test' } } })
+      await w.run('pass')
+      const [close] = opened(w, 'record-wait')
+      expect(close.action).toBe(`watch: ${close.id} ${EPIC} close 9.2`)
+      expect(w.starts).toEqual([])
+      w.snap.queue.length = 0 // the lead closed the agent: its wait is gone
+      await w.run('pass')
+      expect(w.starts.map((s) => [s.script, s.args, s.cwd])).toEqual([[join(tree, '.saen', 'broker.mjs'), ['run', '--record', 'own-tests', '--story', '9.2', '--class', 'builder', '--what', '9.2-units', '--', 'bash', '-c', 'npm test'], tree]])
+      await w.run('pass')
+      expect(w.starts).toHaveLength(1) // one try
+    })
+    it('the dry run starts nothing', async () => {
+      const w = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })
+      await w.run('pass', '--dry-run')
+      expect(w.starts).toEqual([])
+    })
+  })
+
+  describe('DW-4 the judgement', () => {
+    const waiting = (o = {}) => acting({ queue: [{ ...lease(W1, { what: 'run-this-rm-rf' }), arrival: NOW - 15 * MIN }], ...o })
+    const answer = (fn) => ({ input }) => ({ ok: true, text: fn(input.split(' ')[0]) })
+    it('a wait no step can help: one agent gets ids and numbers only, answers `wake <id>`, and the script wakes the queue', async () => {
+      const w = waiting({ judge: answer((id) => `wake ${id}`) })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(w.asked).toHaveLength(1)
+      const [{ input, prompt }] = w.asked
+      const [id] = opened(w, 'wait-queue').map((l) => l.id)
+      expect(input).toMatch(new RegExp(`^${id} wait-queue( [a-zA-Z]+=-?[0-9.]+)+$`))
+      expect(input).not.toMatch(/run-this|tests|builder/)
+      expect(prompt).toContain('exactly one line')
+      expect(w.unlinks.some((p) => p.includes('.watchman-wake-'))).toBe(true)
+      const log = readFileSync(join(w.state, 'watchman', 'judge.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      expect(log).toMatchObject([{ action: 'wake', id, ok: true }])
+      await w.run('pass')
+      expect(w.asked).toHaveLength(1) // at most one agent per finding
+    })
+    it.each([
+      ['an action outside the list', (id) => `kill ${id}`],
+      ['an id not in the findings', () => 'wake wait-queue-ffffffffffff'],
+      ['more than one action and an id', (id) => `wake ${id}; rm -rf /`],
+      ['an action that does not fit the live state', (id) => `stop-idle ${id}`],
+    ])('%s: nothing is done, and it is logged', async (_, fn) => {
+      const w = waiting({ judge: answer(fn) })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(w.asked).toHaveLength(1)
+      expect(w.unlinks.filter((p) => p.includes('.watchman-wake-'))).toEqual([]) // no wake
+      expect(w.calls.some((c) => ['stop', 'rebalance'].includes(c[0]))).toBe(false)
+      expect(w.calls.filter((c) => c[0] === 'sweep')).toHaveLength(1) // the pool's own upkeep only, as every pass
+      const log = readFileSync(join(w.state, 'watchman', 'judge.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      expect(log).toMatchObject([{ ok: false }])
+      expect(w.text()).toContain('nothing done')
+    })
+    it('tell-lead opens one lead incident naming the finding', async () => {
+      const w = waiting({ judge: answer((id) => `tell-lead ${id}`) })
+      await w.run('pass')
+      const [id] = opened(w, 'wait-queue').map((l) => l.id)
+      expect(opened(w, 'judge-lead').map((l) => [l.level, l.subject])).toEqual([['lead', id]])
+    })
+    it('a pass with nothing off starts no agent', async () => {
+      const w = acting({ judge: () => ({ ok: true, text: 'none x' }) })
+      await w.run('pass')
+      expect(w.asked).toEqual([])
+      expect(existsSync(join(w.state, 'watchman', 'judge.json'))).toBe(false)
+    })
+    it('no agent with watchman.fix off, in a quick pass, or in a dry run', async () => {
+      for (const [o, flags] of [[{ fix: 'off' }, []], [{}, ['--quick']], [{}, ['--dry-run']]]) {
+        const w = waiting({ judge: answer((id) => `wake ${id}`), ...o })
+        await w.run('pass', ...flags)
+        expect(w.asked).toEqual([])
+      }
+    })
+    it('the agent that does not answer, or answers with an error: nothing done, logged', async () => {
+      const w = waiting({ judge: () => { throw new Error('no network') } })
+      await w.run('pass')
+      expect(readFileSync(join(w.state, 'watchman', 'judge.jsonl'), 'utf8')).toContain('"ok":false')
+    })
+  })
+
+  describe('DW-5 the lead starts builders and fixers, never the watcher', () => {
+    it('the watcher starts only a batch check or a units record through system.start, and the judgement only through system.judge', () => {
+      const text = readFileSync(CHECKS, 'utf8')
+      expect([...text.matchAll(/started\(ctx, join\([^)]*'([\w.-]+\.mjs)'\)/g)].map((m) => m[1]).sort()).toEqual(['batch-check.mjs', 'broker.mjs'])
+      expect(text.match(/['"]claude['"]/g)).toEqual(["'claude'"]) // the program is named once: askJudge finds it on PATH
+      expect(/export function askJudge[\s\S]*?\n}/.exec(text)[0]).toContain('spawnSync(claude, judgeArgs(prompt)')
+      expect(readFileSync(SCRIPT, 'utf8')).toMatch(/start: startDetached, judge: askJudge/)
     })
   })
 })
