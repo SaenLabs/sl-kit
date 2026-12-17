@@ -15,18 +15,16 @@ node .saen/drive.mjs next --epic <folder>
 ```
 
 - `start` refuses inside a session the driver started, when `node .saen/approvals.mjs check <folder>` does not exit 0
-  (the Plan record, the UI record when a story has screens, and Ready to implement), while a keeper of the same
-  epic lives (one driver per epic; `keep` also takes `keeper.lock`, so a second keeper refuses), and when an allow rule
-  of `~/.claude/settings.json` or the repo's `.claude/settings*.json` would widen every session (`Bash`, `Bash(*)`,
-  `Edit`, `Write`, or `Bash(<program>:*)` for a shell, `env`, `node`, `npx`, `npm`, `git` and the like): narrow it
-  first. It makes the epic's integration worktree when there is none (build.md step 1),
-  claims the worker role in `pair` mode, writes its state, and installs and starts the user unit
-  `saen-drive-<repo id>-<folder>.service` (`~/.config/systemd/user/`, `Restart=on-failure`, `WantedBy=default.target`,
-  the PATH of the shell that ran `start`, as the watchman's timer is installed): a closed terminal does not stop it and,
-  with lingering on (`loginctl enable-linger <user>`), a reboot resumes it; a keeper started on a drive that has ended
-  exits 0 at once. On macOS, and with `--foreground`, the keeper runs in the terminal that started it (a launchd unit
-  waits for one recorded Mac run). A second `start` after a stop resumes: the steps done are kept, a failed one is
-  tried again, and a budget stop needs a higher `--max-usd`.
+  (the Plan record, the UI record when a story has screens, and Ready to implement), while a keeper of the same epic
+  lives, and when an allow rule of `~/.claude/settings.json` or the repo's `.claude/settings*.json` would widen every
+  session (`Bash`, `Bash(*)`, `Edit`, `Write`, or `Bash(<program>:*)` for a shell, `env`, `node`, `npx`, `npm`, `git`
+  and the like): narrow it first. It makes the epic's integration worktree when there is none (build.md step 1), claims
+  the worker role in `pair` mode, writes its state, and installs and starts the systemd user unit
+  `saen-drive-<repo id>-<folder>.service` (restarted on failure, with the PATH of the shell that ran `start`): a closed
+  terminal does not stop it and, with lingering on (`loginctl enable-linger <user>`), a reboot resumes it; a keeper
+  started on a drive that has ended exits 0 at once. On macOS, and with `--foreground`, the keeper runs in the terminal
+  that started it. A second `start` after a stop resumes: the steps done are kept, a failed one is tried again, and a
+  budget stop needs a higher `--max-usd`.
 - `status` prints one screen: the open escalations first (`escalate.mjs list --open`), then the end or the keeper's
   pid, the cost and tokens so far, each running step with its minutes and model, and the idle figure (The log).
 - `stop` disables and removes the unit; the keeper stops each running step (its process group) and releases its leases
@@ -214,26 +212,17 @@ to a session.
 
 The tests (`tests/kit/process-kit-drive.test.mjs`) cover the refusals of `start`, the order on fixture epics, the allow
 rules against each bypass form (a model of the matching above), the start line, the environment, the judgement's input
-and answers, the caps, the log's idle figure, and the owner rules. They fake `claude`; the permission system itself was
-checked once by two real headless calls with the driver's own start lines (Sonnet, no MCP server, permissions not
-skipped, in an empty scratch folder; recorded in the story's evidence, not part of the suite):
+and answers, the caps, the log's idle figure, and the owner rules. They fake `claude`. Two real headless calls with the
+driver's own start lines (Sonnet, no MCP server, permissions not skipped, an empty scratch folder) checked the
+permission system once: a review's line loaded only Read, Glob, Grep and Bash, mode `default`, and refused a Bash
+command off its list; a builder's line allowed P1 a Write in the work folder, P2 a Read of the steps folder and P10 the
+runner rule, and refused, with no file made, P3 a Read outside, P4 `git log --output=<file>`, P5 `<runner rule> &&
+touch`, P6 `<runner rule> $(touch …)`, P7 `broker.mjs run -- touch`, P8 `git status > ../file` and P9 a Write outside.
 
-- a review's line: only Read, Glob, Grep and Bash loaded, mode `default`; a Bash command off its list refused, no file;
-- a builder's line: P1 Write in the work folder allowed; P2 Read of the steps folder allowed; P10 the runner rule
-  allowed; refused, with no file made: P3 a Read outside, P4 `git log --output=<file>`, P5 `<runner rule> && touch`,
-  P6 `<runner rule> $(touch …)`, P7 `broker.mjs run -- touch`, P8 `git status > ../file`, P9 a Write outside.
-
-The one real unattended run is done by the lead, after the story's review, never by a builder:
-
-1. A scratch repo with no remote, in a scratch folder outside every other repo: `git init -b main <scratch>/trial`;
-   the kit synced into it (`saenlabs-kit sync --kit <kit checkout>/kit`, layers `core`, `skills` and `guard`), with
-   `commands.unitAll` and `commands.verifyPr` set to one short test command, committed.
-2. A two-story epic `docs/epics/1-trial/` (one batch, both stories `**Model**: sonnet` and `**Screens**: none`, each a
-   one-file change with its test), its README's `## Approvals` records written from the owner's own answers in the
-   lead session.
-3. A scratch state folder: `export SAEN_STATE_DIR=<scratch>/state` (never the real one).
-4. In the scratch repo: `node .saen/drive.mjs start --epic 1-trial --foreground --no-push --max-usd 40 --max-hours 3`
-   (no unit is installed; Ctrl-C is `stop`; two Fable reviews are most of the cost).
-5. The run ends `PR ready (not pushed: --no-push)`, or `report ready` when the scratch repo fails the owner's PR gates,
-   with no key pressed; `docs/epics/1-trial/_evidence/drive-log.jsonl`
-   is then copied to this epic's `_evidence/drive-real-run.jsonl`.
+The one real unattended run is the lead's, never a builder's: a scratch repo with no remote, outside every other repo,
+with the kit synced in (layers `core`, `skills` and `guard`; `commands.unitAll` and `commands.verifyPr` one short test
+command); a two-story epic `1-trial` (one batch, `**Model**: sonnet`, `**Screens**: none`) with its `## Approvals`
+records from the owner's own answers; `SAEN_STATE_DIR` set to a scratch folder; then `node .saen/drive.mjs start --epic
+1-trial --foreground --no-push --max-usd 40 --max-hours 3`. It ends `PR ready (not pushed: --no-push)`, or `report
+ready` when the scratch repo fails the owner's PR gates, with no key pressed; its `_evidence/drive-log.jsonl` is the
+proof.
