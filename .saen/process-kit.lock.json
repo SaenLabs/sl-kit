@@ -145,18 +145,18 @@
     "docs/epics/_retro-template.md": "sha256-f80097b6e017c4572eb0f2a44457f10eb148723405000934ae8ea7daa53391d8",
     "docs/epics/_story-template.md": "sha256-62ad7d63143de8be4f86ef801c5862088125eb9bec0d7dbd75a3c4b4ddd565bd",
     "docs/process/CONSTITUTION-CORE.md": "sha256-11b8bb2ec0e7a2fa75d58533659106bcd1bdc1a49ce2e68be23f6803c0d87630",
-    "docs/process/RULES.md": "sha256-9a337a7cb7428d68a2cf0719808aa729cec8cb00f0c8579f0df4247275df3b7e",
-    "docs/workflow/bug-path.md": "sha256-2cc1685e792dade45efe80b445463cd5f9d8728f177836b0956b35cec2efb18b",
+    "docs/process/RULES.md": "sha256-73c581948c85a713fca01aeef48ad708b0bb10161463b6c78740bc109d660c84",
+    "docs/workflow/bug-path.md": "sha256-9f08d4531d0088012d7760988a33770522df5d3c66512410f6f7fdc97ace90a5",
     "docs/workflow/build.md": "sha256-b79732a36f7b330498bffb0f3d4bbf3c309eeebd7542c18fe7c2e3d0e6128e64",
     "docs/workflow/drive.md": "sha256-86d17ac7f86fc16bc4d56a15384435f151e461bac0744e1abbda5fb0d5a92c01",
-    "docs/workflow/finish-and-release.md": "sha256-53cc74b94170ef88893ebe694eb94b2d73e690b8331a95a545c0b4c5fa9a5c88",
+    "docs/workflow/finish-and-release.md": "sha256-378282dca14d4983d3a5f6c72d54408d476d312acdb3a67dfb423954c7fbdd10",
     "docs/workflow/plan.md": "sha256-1eba12eebc884369003ac360d98495a4e16132d415b1ca9c58bb1c3e65b7e8de",
     "docs/workflow/recipes/playwright-progress.md": "sha256-ee3f1f08c58df23c3f5009df962dc9963be06dcd652dec9770bcaeb4c0931ccb",
     "docs/workflow/recipes/progress-reporter.mjs": "sha256-3474acd965f8b8167af5e131400d37686ee2a864442096370b81052f5cb3c911",
     "docs/workflow/recipes/stack-pool.md": "sha256-924b3232a1150c220e165bfc6d465288c2ab31a5ba1450b8f725818115f2f591",
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
-    "docs/workflow/sessions.md": "sha256-19a3bea56ad25e575bd247f7fa218120131e1afc90dd5d2615cae9606363a7f8",
+    "docs/workflow/sessions.md": "sha256-9a7d182f51d1dbbadf61a9ab4a31d297a3696f4e66286c376e74c47636dd40c5",
     "docs/workflow/settings.md": "sha256-5254c1a4161107b301135390dd7c1f6b606ec9e67ccf3738fd4c359f570a0837"
   }
 }
