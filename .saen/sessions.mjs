@@ -40,10 +40,22 @@
 // Exit codes: 0 done; 1 refused (a role held, the file unreadable or in error, the lock busy); 2 usage (a --session
 // that is not a lower-case UUID, a bad --epic, --branch or --handoff: nothing is written); 3 settings in error, in the
 // work tree or as session-roles.mjs readMode finds them.
-// Exports: SYSTEM, main(args, system). Importing runs nothing.
+//
+// DRIVER SESSIONS (kit 1.9.2, docs/workflow/drive.md). drive.mjs claims the worker role in pair mode with its own id
+// (this script's main, run in the epic's worktree), and adds one line to `<state folder>/drive/sessions.jsonl` for each
+// session it starts, before it starts it: { session, driver, epic, time } (the state folder: SAEN_STATE_DIR, a full
+// path, else ~/.saen-kit, as run-ledger.mjs has it). driverOf(id) reads it: { driver, epic } for a listed id; { why }
+// when the file is there but is a link, another user's, over 4 MiB or unreadable, so that a caller takes every id as a
+// driver's; else null. drivenHere(id) is true when this process runs inside the driver's session `id`
+// (SAEN_DRIVE_SESSION, set by drive.mjs; a hook gets its session's environment). A driver session never counts as the
+// owner (approvals-transcript.mjs, override-first.mjs); in pair mode a listed session of the driver that holds the
+// worker role is the worker (pair-guard.mjs). A mistake guard like the rest: any process of this user can add a line.
+// Exports: SYSTEM, main(args, system), DRIVEN, driverOf(id, system), drivenHere(id, env). Importing runs nothing.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
+import {
+  closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -342,6 +354,40 @@ function showRoles(system) {
   lines.push(worker === null ? 'worker: none' : `worker: ${worker.id} since ${worker.since} epic ${worker.epic}`)
   return { code: 0, lines }
 }
+
+// ── driver sessions (DRIVER SESSIONS above) ──────────────────────────────────
+
+export const DRIVEN = 'drive/sessions.jsonl'
+const DRIVEN_MAX = 4 * 1024 * 1024
+
+/** { driver, epic } of a session a driver started, { why } when the list cannot be read, or null. */
+export function driverOf(id, system = SYSTEM) {
+  if (typeof id !== 'string' || !roles.ID.test(id)) return null
+  const given = (system.env ?? (() => process.env))().SAEN_STATE_DIR
+  if (given !== undefined && !isAbsolute(given)) return { why: 'SAEN_STATE_DIR is not a full path' }
+  const path = join(given ?? join(system.home(), '.saen-kit'), DRIVEN)
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat === undefined) return null
+    const uid = system.uid()
+    if (!stat.isFile() || (uid !== null && stat.uid !== uid) || stat.size > DRIVEN_MAX) {
+      return { why: `${DRIVEN} is not a plain file of this user under 4 MiB` }
+    }
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      if (!line.includes(id)) continue
+      const one = JSON.parse(line)
+      if (one?.session === id && typeof one.driver === 'string') return { driver: one.driver, epic: one.epic ?? null }
+    }
+    return null
+  } catch {
+    return { why: `${DRIVEN} cannot be read` }
+  }
+}
+
+/** True when this process runs inside the driver's session `id` (or any, with id null). */
+export const drivenHere = (id = null, env = process.env) =>
+  typeof env.SAEN_DRIVE_SESSION === 'string' && env.SAEN_DRIVE_SESSION !== '' &&
+  (id === null || env.SAEN_DRIVE_SESSION === id)
 
 /** Runs the command; returns the exit code. */
 export function main(args, system = SYSTEM) {

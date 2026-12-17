@@ -98,6 +98,13 @@ missing`, and a session's first prompt says the same.
 A role counts only in its place: the lead is a session opened in the main worktree, the worker one opened in the
 worktree on its epic's integration branch. A session that the role file names anywhere else has no role.
 
+**The driver as the worker (kit 1.9.2).** The owner's last word before the PR is "Ready to implement": the lead then
+runs `node .saen/drive.mjs start --epic <folder>` (`docs/workflow/drive.md`), and the owner opens no worker. The driver
+claims the worker role with its own id; each session it starts is listed in `<state folder>/drive/sessions.jsonl` and
+counts as the worker wherever it runs, and never as the owner (its log approves nothing and passes no owner-only
+refusal). `drive.mjs start` is the one command that may open sessions besides the owner: any other `drive.mjs` form
+than `start`, `status`, `stop` and `next` is refused as a session opener. Its stop gives the worker role back.
+
 ## Files are the contract
 
 | File | Who writes it | Who reads it |

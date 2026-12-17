@@ -117,7 +117,7 @@
 //                               (2 or more names, none empty, none holding /) stands for each of its names, 64 forms at
 //                               most, and { } are allowed nowhere else; baseline one path with no *
 //   kitFeedback                 off, draft-only or form (ask is an error); off
-//   watchman                    { enabled, everyMin, fix }; { false, 10, "kit-owned" }. enabled is true or false,
+//   watchman                    { enabled, everyMin, fix }; { false, 5, "kit-owned" }. enabled is true or false,
 //                               everyMin a whole number from 1 to 1440, fix is kit-owned, off or all
 //   tokenWeights                an object of at most 16 entries; {}. Each key is a model name part (1 to 32 of a-z,
 //                               0-9, . and -), each value exactly { in, out, cacheRead, cacheWrite }, numbers from
@@ -538,7 +538,7 @@ function defaults() {
     reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
-    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
+    watchman: { enabled: false, everyMin: 5, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
     checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 },
