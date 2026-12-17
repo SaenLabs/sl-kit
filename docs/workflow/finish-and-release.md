@@ -220,6 +220,8 @@ data blocks the PR until it is fixed or the owner accepts it in writing.
   Sonnet story). The fixer also runs every test that `node .saen/affected-tests.mjs --base <the commit before the fix>`
   lists, and the fix's evidence holds that list and its result.
 - The fix pass ends with the checks that step 3 of "The PR's checks" asks for. Nothing is re-reviewed or re-walked.
+- A check still failing after two fix attempts: escalate the model, then try a different approach; ask the owner only
+  if it still blocks the epic (`docs/workflow/plan.md`, "The approval gate").
 
 ### The retro
 

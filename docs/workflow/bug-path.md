@@ -9,6 +9,7 @@ The headings and step numbers are the ones `docs/WORKFLOW.md` cites.
 
 A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), except where the fix lane below applies.
 
+- A bug in a story's own work, found before the story reports, is fixed by that story's worker within its `## Files`.
 - A bug found at a batch gate or at the final gate goes back to the story that caused it. The fix is committed with
   the story's id, and the gate re-checks the fix as its section says (§ 2 step 5; § 3 "After a final-gate
   finding").
@@ -19,7 +20,12 @@ A bug is fixed through a story, like any other change (`CONST-STORY-FIRST`), exc
   works without one. The owner gives one answer, on the plan (the table below), recorded as `Plan approved` under
   `## Approvals` in the folder's README; with no `BRIEF.md`, one batch and only bug-fix stories, no other record is
   needed (`docs/workflow/plan.md`, "Approvals"). A bug-fix story with screens also needs the `UI approved` record.
-- Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`, with the evidence that section records.
+- Every bug fix follows the Bug Fix Loop in `docs/process/RULES.md`: reproduce, state the root cause, fix,
+  re-reproduce, add a regression test, adjacent grep. The story's `## Test Evidence`, or the fix note, holds the
+  regression test with its failing and passing runs.
+- A Sonnet-built story with a High or Medium from the PR's reviews is fixed on Opus (see "The model follows the
+  risk"). A failure that survives two fix attempts escalates the model, then tries a different approach, and goes to
+  the owner only if it still blocks the epic, as § 1 says.
 
 | The bug | What is written | The owner's answer |
 |---|---|---|

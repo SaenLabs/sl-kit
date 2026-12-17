@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.9.2
 
 Released 2026-12-17. Tarball `saenlabs-kit-1.9.2.tgz`, sha256
-`9ae5ff8c8d967b7370a3e901e4fc77b8561c3e96030a16f6cfaf8dee2a898239`.
+`a69d445f45b2eccfda2cc656bf29754ae946452622e166d759d14faa91caad85`.
 
 1.9.1 was never published: this release holds its changes too (the part "From 1.9.1" below). 1.9.2 is about speed
 with every check still run: the next batch builds while the last is checked, a red batch check is fixed in one round,
@@ -93,11 +93,9 @@ Removed:
   replaces it. The rule docs lost its lines.
 - Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the constitution's repeated "how to
   use" step and wordy notes, a repeated step in build.md's clean-up, and the driver page's trial-run steps written out
-  once in prose. Also gone, each said elsewhere: three bug-path bullets (a worker fixing its own story's bug, the Bug
-  Fix Loop's steps, the Opus and two-fix escalation), the two-fix line after a final-gate finding, why the decision
-  journal exists, and one sentence on role-file writes in `sessions.md`. No rule changed. Counted with `wc -l`: the set
-  was 2,022 lines at 1.9.0 and is 2,288 now. The new driver page (`docs/workflow/drive.md`) is 267 of them; the pages
-  1.9.0 had are 2,021, one line fewer than at 1.9.0. Most remaining sentences, and the line count of
+  once in prose. Counted with `wc -l`: the set was 2,022 lines at 1.9.0 and is 2,299 now. The new driver page
+  (`docs/workflow/drive.md`) is 267 of them; the pages 1.9.0 had are 2,032, ten lines more than at 1.9.0, so the
+  cuts did not make up for this release's additions to them. Most remaining sentences, and the line count of
   `docs/WORKFLOW.md`, are pinned by the rule tests.
 
 Speed figures, stated plainly:
