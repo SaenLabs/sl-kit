@@ -75,14 +75,16 @@
 // only in a comment still counts, and a common name (`SKILL.md`, `index.ts`) fits every file so named: the list errs
 // on the side of more tests. The release's full run catches what these shapes hide.
 //
-// Importing this file runs nothing. It exports main and SYSTEM, for its tests; a test passes its own system to main.
+// Importing this file runs nothing. It exports main and SYSTEM; a caller passes its own system to main, which may add
+// testFiles (checks.testFiles patterns: more test files) and each(path, tests, how) (per changed file; how: reached,
+// group or none).
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { gitEnv, isCommitName, openRepo, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, isCommitName, matchesPath, openRepo, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'affected-tests'
 const USAGE = 'usage: node .saen/affected-tests.mjs [--base <commit>] [<path> ...]'
@@ -696,7 +698,9 @@ function run(system, asked) {
   const ws = readWorkspaces(top, known)
   if (ws.error) err(`${NAME}: the workspace list cannot be read (${escapeText(ws.error)}): changed files no test reaches are placed by their group\n`)
   const graph = new Graph(top, known, ws.packages, err)
-  const tests = [...known].filter(isTest).sort()
+  const isRoot = (path) => isTest(path) || (system.testFiles ?? []).some((pattern) => matchesPath(pattern, path))
+  const each = system.each ?? (() => {})
+  const tests = [...known].filter(isRoot).sort()
   const into = new Map() // file -> the files that reach it in one step
   const seen = new Set(tests)
   const queue = [...tests]
@@ -717,13 +721,13 @@ function run(system, asked) {
   let placed = 0
   let unreached = 0
   for (const c of [...changed].sort()) {
-    if (isTest(c) && existsSync(join(top, c))) affected.add(c)
+    if (isRoot(c) && existsSync(join(top, c))) affected.add(c)
     const reach = new Set()
     const back = [...targets.get(c)].filter((t) => seen.has(t))
     const visited = new Set(back)
     while (back.length > 0) {
       const f = back.pop()
-      if (isTest(f)) reach.add(f)
+      if (isRoot(f)) reach.add(f)
       for (const from of into.get(f) ?? []) {
         if (!visited.has(from)) {
           visited.add(from)
@@ -731,8 +735,9 @@ function run(system, asked) {
         }
       }
     }
-    for (const t of reach) if (known.has(t) && existsSync(join(top, t))) affected.add(t)
-    if (reach.size > 0 || isTest(c)) continue
+    const live = [...reach].filter((t) => known.has(t) && existsSync(join(top, t))).sort()
+    for (const t of live) affected.add(t)
+    if (reach.size > 0 || isRoot(c)) { each(c, live, 'reached'); continue }
     let why = null
     if (ws.error) why = 'the workspace list cannot be read'
     else why = graph.suspect.find((s) => under(c, s.folder))?.why ?? null
@@ -741,11 +746,13 @@ function run(system, asked) {
     if (why === null) {
       unreached += 1
       err(`${NAME}: no test reaches ${escapeText(c)}\n`)
+      each(c, [], 'none')
       continue
     }
     placed += 1
     const g = group(c, tests)
     for (const t of g.tests) if (existsSync(join(top, t))) affected.add(t)
+    each(c, g.tests.filter((t) => existsSync(join(top, t))), 'group', why)
     err(`${NAME}: cannot place ${escapeText(c)} (${why}): its group ${escapeText(g.folder || '.')}/ is listed\n`)
   }
 

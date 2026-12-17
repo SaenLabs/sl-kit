@@ -32,26 +32,29 @@
 //       inside a lease; one that cannot be written says so on stderr and keeps the command's exit code. --ports <n>
 //       (1 to 16): test ports of broker.ports in SAEN_PORTS and SAEN_PORT (broker-ports.mjs); off: none, said.
 //   node .saen/broker.mjs status [<lease>] | release <id>   what runs, waits, is free (broker-status.mjs) | frees a lease
-// Exit codes (status, release, run before its command): 0 done; 1 no such lease, or this process cannot be read;
-// 2 bad arguments, an unknown class, a minimum above what the computer has beside the reserve, not started from its
-// file, or a command of fullCheck.only outside a full check (broker-full-only.mjs); 3 the settings at HEAD are in error,
-// its CPUs or memory cannot be read, or the system is neither Linux nor macOS. THE RESERVE
-// (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
+//   node .saen/broker.mjs cancel <id>   ends a waiting run for good (`leases/<id>.cancel`; its `run` exits 4, one line), only
+//       from its parent chain (broker-caps.mjs inChain; in a shell: `exec node .saen/broker.mjs cancel <id>`)
+// Exit codes (status, release, cancel, run before its command): 0 done; 1 no such lease or waiting run, a cancel from
+// outside the chain, or this process cannot be read; 2 bad arguments, an unknown class, a minimum above what the computer
+// has beside the reserve, not started from its file, or a command of fullCheck.only outside a full check (broker-full-only.mjs);
+// 3 the settings at HEAD are in error, its CPUs or memory cannot be read, or the system is neither Linux nor macOS; 4 (run)
+// cancelled while it waited. THE RESERVE (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
 // literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, lent?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
-// each wait, grant, give-back and end in `leases/events.jsonl`, which wakes nobody.
+// each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
 // FREE CPU: the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
 // live holds of holds.jsonl (each its `cpu`, or 1); with the one-minute load per CPU over workers.maxLoad, also less
 // the load that these leave unexplained, but by at most half of the CPUs less the reserve. FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the part of its grant not used yet (broker-caps.mjs
 // useOf; all of it when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
-// name blocks; only it starts, when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease
-// is live, with its minimum. A run behind it waits even when it would fit; a run that a name blocks is passed over. A
-// waiting run looks again when the folder changes (a watch) and every WAKE_MS. SETTINGS (at HEAD, through
+// name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
+// with its minimum. A run behind it starts only by broker-status.mjs mayPass (a builder or nightly head younger than 10 min
+// that cannot start now) when its own minimum fits, granted that minimum, taking no name the head needs; a run a name
+// blocks is passed over. A waiting run looks again when the folder changes (a watch) and every WAKE_MS. SETTINGS (at HEAD, through
 // opt-in.mjs): broker.reserveCpu (4), broker.reserveMemGb (8), broker.caps (auto), broker.classCpu, broker.ports, workers.maxLoad.
 // LIVE CAPS (broker-caps.mjs, called from CAPS only): with them on, a lease of `run` records its systemd `scope` and
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
@@ -76,21 +79,19 @@
 //   reserveOf(settings, cpus, totalGb)  { reserveCpu, reserveMemGb } (or (settings, system))
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
 import * as BUILDER from './broker-builder.mjs'
 import { capsAvailable, classRange, cpuUsed, dropUse, lendRoom, machineCpus, rebalance, reserveOf as capped, sampleCpu, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM, takeBack } from './broker-caps.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
-import { run } from './broker-run.mjs'
+import { parse as parseArgs, run, startedFrom } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
-import { statusOf } from './broker-status.mjs'
+import { mayPass, statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -104,13 +105,11 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ENTRY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(json|wait)$/
 const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/
-const CPU_ARG = /^(\d{1,4})(?:-(\d{1,4}))?$/
-const MEM_ARG = /^(\d{1,5}(?:\.\d)?)(?:-(\d{1,5}(?:\.\d)?))?G$/
 const BAD_CLASS = 'the class must be release, final, builder or nightly'
 const USAGE = [
   'usage: node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]',
   '       (and [--record <kind> [--story <id>] [--epic <folder>]] [--ports <n>] before --)',
-  '       node .saen/broker.mjs status [<lease>] | release <id>',
+  '       node .saen/broker.mjs status [<lease>] | release <id> | cancel <id>',
 ].join('\n')
 /** A refusal with its exit code; its message is safe to print. */
 class Refused extends Error { constructor(exit, message) { super(message); this.exit = exit } }
@@ -290,31 +289,35 @@ const locked = (where, me, system, work) => NAMES.withLock(where.dir, me, system
 /** One look, under the lock: { lease } when this run may start now, else { place }. */
 function step(me, limits, caps, where, system, hold, lend = { on: false }) {
   const { leases, waits, stale } = readEntries(where, system)
-  for (const name of stale) remove(where.dir, name), dropUse(name.slice(0, 36), system)
+  for (const name of stale) remove(where.dir, name), remove(where.dir, `${name.slice(0, 36)}.cancel`), dropUse(name.slice(0, 36), system)
+  if (remove(where.dir, `${me.id}.cancel`)) throw new Refused(4, `${me.class} '${me.what}' was cancelled while it waited (broker.mjs cancel); it did not start`)
   const held = heldCpus(where, system)
   const free = freeOf(leases, held, limits, system)
   const queue = ordered([...waits.filter((one) => one.id !== me.id), me])
-  // only the head starts: when its minimum fits or, while no lease is live, with its minimum however little seems free
-  const head = headOf(queue, leases)
+  const head = headOf(queue, leases) // THE QUEUE: the head when its minimum fits or, with no lease live, at its minimum
   // the ports (broker-ports.mjs) with the CPUs and the names, under this lock: never shared, so needed even with no lease
   const ports = me.wantPorts ? PORTS.choose(me.wantPorts, PORTS.rangeIn(limits.settings), leases, system) : null
   // memory pressure (broker-psi.mjs holdNew) holds it, but never the only run: with no lease live it starts as before
-  const [fits, mine] = [(room) => me.cpu.min <= room.cpu && me.mem.min <= room.mem, head?.id === me.id && ports?.ports !== null]
-  // lent room (LENDING): only for a run whose scope can be lowered again, and only when the booked room is too small
-  const lent = mine && !hold && leases.length > 0 && !fits(free) && lend.on && me.scoped ? LEND.room(leases, held, limits, system) : null
+  const fits = (room, one = me) => one.cpu.min <= room.cpu && one.mem.min <= room.mem
+  // THE QUEUE's pass (mayPass): behind a young builder or nightly head that cannot start now, booked or lent, a run that
+  // fits starts at its minimum, and never takes a name the head needs
+  const pass = head !== null && head.id !== me.id && leases.length > 0 && mayPass(head, system.wall()) && NAMES.canTake(me, { leases }).ok && NAMES.canTake(head, { leases: [...leases, me] }).ok && !fits(free, head) && !(lend.on && head.scoped && fits(LEND.room(leases, held, limits, system), head))
+  const mine = (head?.id === me.id || pass) && ports?.ports !== null
+  // lent room (LENDING): only for the head, whose scope can be lowered again, and only when the booked room is too small
+  const lent = mine && !pass && !hold && leases.length > 0 && !fits(free) && lend.on && me.scoped ? LEND.room(leases, held, limits, system) : null
   const borrow = lent !== null && fits(lent)
   if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow)) {
     const { arrival, memCap, scoped, wantPorts, forMin, ...rest } = me
     const [since, room] = [system.wall(), borrow ? lent : free]
-    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(me[part].max, room[part])) })
+    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(pass ? me[part].min : me[part].max, room[part])) })
     const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}), ...(borrow ? { lent: true } : {}) }
     writeEntry(where.dir, `${me.id}.json`, lease)
     remove(where.dir, `${me.id}.wait`)
-    return { lease, blind: ports?.blind === true }
+    return { lease, blind: ports?.blind === true, leases }
   }
   if (!waits.some((one) => one.id === me.id)) writeEntry(where.dir, `${me.id}.wait`, me)
   const short = ports?.ports === null ? { ports: PORTS.shortOf(me.wantPorts, ports.free) } : {}
-  return { place: queue.indexOf(me) + 1, blocked: NAMES.blockOf(me, { leases, queue, settings: limits.settings, now: system.wall() }), free, head, ...short, changes: CAPS.shift({ leases, queue, free, caps, head }, where, system) }
+  return { leases, place: queue.indexOf(me) + 1, blocked: NAMES.blockOf(me, { leases, queue, settings: limits.settings, now: system.wall() }), free, head, ...short, changes: CAPS.shift({ leases, queue, free, caps, head }, where, system) }
 }
 /** Wakes a waiting run when the lease folder changes, or after WAKE_MS. */
 function waker(dir, system) {
@@ -359,7 +362,7 @@ export async function acquire(spec, system = SYSTEM) {
       const got = await locked(where, me, system, () => step(me, limits, caps, where, system, typeof hold === 'string' ? hold : null, lend))
       if (got.blind) BLIND.add(got.lease) // the start line says so
       if (got.lease && lend.on) sampler(got.lease, limits, where, system)
-      if (got.lease) return LOG.log({ type: 'grant', ...LOG.tagOf(got.lease), waitedS: Math.round((system.wall() - me.arrival) / 1000), ...(got.lease.lent ? { lent: true } : {}) }, system), got.lease
+      if (got.lease) return LOG.granted(got.lease, got.leases, Math.round((system.wall() - me.arrival) / 1000), system), got.lease
       CAPS.settle(got.changes, system)
       wait = LOG.tellWait(wait, me, got, typeof hold === 'string' ? hold : null, limits.settings, system)
       stopped()
@@ -368,7 +371,7 @@ export async function acquire(spec, system = SYSTEM) {
     }
   } catch (error) {
     // a waiting run that leaves: the room kept for it goes back, as when a lease ends
-    const leave = () => (remove(where.dir, `${me.id}.wait`), caps.on ? CAPS.shift(view(system, limits, caps), where, system) : [])
+    const leave = () => (remove(where.dir, `${me.id}.wait`), remove(where.dir, `${me.id}.cancel`), caps.on ? CAPS.shift(view(system, limits, caps), where, system) : [])
     await locked(where, me, system, leave).then((changes) => CAPS.settle(changes, system), () => {})
     throw error
   } finally {
@@ -378,7 +381,7 @@ export async function acquire(spec, system = SYSTEM) {
 /** Frees a lease, or a waiting entry. See the top of this file. */
 export async function release(id, system = SYSTEM) {
   if (typeof id !== 'string' || !UUID.test(id)) throw new Refused(2, 'not a lease id')
-  SAMPLERS.get(id)?.()
+  SAMPLERS.get(id)?.(), LOG.endTracked(id, system) // a lease of acquire() alone (a full check) logs its `end` here
   const where = folder(system, false)
   if (!existsSync(where.dir)) return false
   const limits = attempt(() => limitsOf(system))
@@ -390,6 +393,8 @@ export async function release(id, system = SYSTEM) {
   })
   return CAPS.settle(changes, system), freed
 }
+/** `cancel <id>` (broker-log.mjs cancelWait). See the top of this file. */
+const cancel = (id, system) => LOG.cancelWait(id, { folder, locked, readEntries, writeEntry, self }, system)
 const BLIND = new WeakSet() // leases granted while the listening ports could not be read
 /** A live lease's grant: { cpu, mem, ports? }, or null. */
 export function grantOf(id, system = SYSTEM) {
@@ -421,38 +426,8 @@ async function status(id, system) {
   return system.out(`${(await statusOf(look, limits, (await LOG.modules(system)).on, id, system)).join('\n')}\n`), code
 }
 const report = (error, system) => (system.err(`${NAME}: ${error instanceof Refused ? error.message : safeText(why(error))}\n`), error instanceof Refused ? error.exit : 1)
-/** The command and its options; throws a Refused(2) when they are badly shaped. */
-function parse([name, ...rest]) {
-  const bad = (message = 'the arguments are missing, unknown or badly shaped') => new Refused(2, message)
-  if ((name === 'status' && rest.length === 0) || (['status', 'release'].includes(name) && rest.length === 1 && UUID.test(rest[0]))) return { name, id: rest[0] }
-  if (name !== 'run') throw bad()
-  const asked = { name, class: 'builder', cpu: undefined, mem: undefined, what: undefined }
-  const range = (match) => {
-    if (match === null || !(Number(match[1]) > 0) || Number(match[2] ?? match[1]) < Number(match[1])) throw bad()
-    return { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
-  }
-  let [seen, at] = [new Set(), 0]
-  for (; rest[at] !== '--'; at += 2) {
-    const [option, value] = [rest[at], rest[at + 1]]
-    if (value === undefined || seen.has(option)) throw bad()
-    seen.add(option)
-    if (option === '--class' && CLASSES.includes(value)) [asked.class, asked.classGiven] = [value, true]
-    else if (option === '--class') throw bad(BAD_CLASS)
-    else if (option === '--cpu') asked.cpu = range(CPU_ARG.exec(value))
-    else if (option === '--mem') asked.mem = range(MEM_ARG.exec(value))
-    else if (option === '--what' && WHAT.test(value)) asked.what = value
-    else if (option === '--ports' && PORTS.countOf(value) !== null) asked.ports = PORTS.countOf(value)
-    else if (['--needs', '--quiet', '--changes'].includes(option)) (asked.names ??= {})[option.slice(2)] = value
-    else if (['--record', '--story', '--epic', '--why', '--for'].includes(option)) asked[option.slice(2)] = value
-    else throw bad()
-  }
-  const problem = RECORDS.askProblem(asked) ?? BUILDER.askProblem(asked)
-  if (problem !== null) throw bad(problem)
-  ;[asked.names, asked.command] = [named(asked.names, bad), rest.slice(at + 1)]
-  if (asked.command.length === 0 || asked.command[0] === '') throw bad()
-  asked.what ??= basename(asked.command[0]).replace(/[^A-Za-z0-9 ._-]/g, '_').slice(0, 64) || 'a run'
-  return asked
-}
+/** The command and its options (broker-run.mjs parse); throws a Refused(2) when they are badly shaped. */
+const parse = (args) => parseArgs(args, { Refused, UUID, WHAT, CLASSES, BAD_CLASS })
 /** What broker-run.mjs's run needs of this file (it imports nothing from here). */
 const HELPERS = { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND }
 /** Returns the exit code. A test passes its own system. */
@@ -461,7 +436,7 @@ export async function main(args, system = SYSTEM) {
   try { asked = parse(args) } catch (error) { return system.err(`${NAME}: ${error.message}\n${USAGE}\n`), 2 } // never a value
   if (system.platform !== 'linux' && system.platform !== 'darwin') return report(new Refused(3, 'this runs on Linux and macOS only'), system)
   try {
-    if (asked.name === 'status') return await status(asked.id, system)
+    if (asked.name === 'status' || asked.name === 'cancel') return await (asked.name === 'status' ? status : cancel)(asked.id, system)
     const runs = (own) => run(asked, own, HELPERS) // with --record, check-records.mjs runs it and writes the record after
     if (asked.name === 'run') return await (asked.record ? RECORDS.recorded(asked, system, runs) : runs(system))
     const freed = await release(asked.id, system)
@@ -470,22 +445,7 @@ export async function main(args, system = SYSTEM) {
     return report(error, system)
   }
 }
-/** How node started this script: 'file', 'text' (stdin, -e), 'search' (`node <folder>`, `node x`), or null when imported. As workers.mjs. */
-function startedFrom() {
-  try {
-    const own = fileURLToPath(import.meta.url)
-    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
-    const [, arg] = process.argv
-    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
-    const script = realpathSync(own)
-    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
-    if (!isAbsolute(arg)) return null
-    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
-  } catch {
-    return null
-  }
-}
 
-const started = startedFrom()
+const started = startedFrom(import.meta.url) // how node started this script (broker-run.mjs startedFrom)
 if (started === 'file') process.exitCode = await main(process.argv.slice(2))
 else if (started !== null) process.exitCode = (process.stderr.write(`${NAME}: start this script from its file, by its full name, not from a folder, through stdin or with -e\n${USAGE}\n`), 2)

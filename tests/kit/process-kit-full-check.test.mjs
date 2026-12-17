@@ -1905,6 +1905,27 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(b.reports()).toEqual([])
   }, 90_000)
 
+  it('[real] 113.3 review H2: a queued full check whose wait is cancelled (broker.mjs cancel) is refused with that line; it never runs outside the broker', async () => {
+    const [a, b] = roomForOne([4000, 300])
+    expect(a.run(['start']).status).toBe(0)
+    const second = b.run(['start'])
+    expect(second.stdout).toMatch(/^queued: /m)
+    const files = () => a.runs().find((one) => one.id === runIdOf(second)).files // one state folder for both labs
+    const waits = () => readdirSync(join(a.state, 'leases')).filter((name) => name.endsWith('.wait'))
+    expect(waits()).toHaveLength(1)
+    // the mark broker.mjs cancel writes, put in this test's own state folder (the runner was started detached, so no
+    // process of this test is in its parent chain)
+    writeFileSync(join(a.state, 'leases', waits()[0].replace(/\.wait$/, '.cancel')), JSON.stringify({ by: nodeProcess.pid, at: Date.now() }), { mode: 0o600 })
+    const end = Date.now() + 30_000
+    while (files().result === undefined && Date.now() < end) await new Promise((done) => setTimeout(done, 100))
+    expect(files().result).toMatchObject({ state: 'refused' })
+    expect(files().result.why).toMatch(/was cancelled while it waited \(broker\.mjs cancel\); it did not start/)
+    expect(files().started).toBeUndefined()
+    expect(waits()).toEqual([])
+    expect(word(a.run(['wait']))).toBe('passed')
+    expect(b.reports()).toEqual([])
+  }, 90_000)
+
   it('[real] F5 and 110.12 DW-12: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 14-21 CPUs (classRange) and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
     const settings = { broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
     const files = { '/proc/meminfo': `MemTotal:       ${59 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }

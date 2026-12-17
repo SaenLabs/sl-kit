@@ -6,10 +6,11 @@
 // It uses Node built-ins, reads the check records (check-records.mjs) and starts only git, from a list of arguments
 // and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
 //
-//   node .saen/builder-return.mjs check --epic <folder> --story <id> [--base <branch>] <file | ->
+//   node .saen/builder-return.mjs check --epic <folder> --story <id> [--base <branch>] [--branch fix/<name>] <file | ->
 //       reads the last 5 lines of the reply (a file, or `-` for standard input) and checks, in this order:
 //         STATUS: done | blocked | stopped          any other word, `running` included, is refused
-//         COMMIT: <12 to 40 hex>                    the start of the tip of the branch `story/<id>-*`
+//         COMMIT: <12 to 40 hex>                    the start of the tip of the branch `story/<id>-*` (with --branch,
+//                                                   kit 1.9.2: of that fix branch)
 //         FILES: <path>, <path>, ...                the same set as `git diff --name-only <base>...<COMMIT>`
 //         CHECKS: <record id> <kind> <exit>; ...    or `none`: each a check record of the story with that kind and
 //                                                   exit code (the id is check-records.mjs recordId), run at
@@ -47,7 +48,7 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const MAX_REPLY = 64 * 1024
 const KEYS = ['STATUS', 'COMMIT', 'FILES', 'CHECKS', 'OPEN']
 const WORDS = ['done', 'blocked', 'stopped']
-const USAGE = `usage: node .saen/${NAME}.mjs check --epic <folder> --story <id> [--base <branch>] <file | ->`
+const USAGE = `usage: node .saen/${NAME}.mjs check --epic <folder> --story <id> [--base <branch>] [--branch fix/<name>] <file | ->`
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
@@ -162,16 +163,17 @@ function units(tip, { story, epic, from }, system) {
 
 /** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
  * for each accepted check: whether it ran at the returned commit or an earlier one. */
-export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
+export function compare(keys, { story, epic, base, branch }, system = SYSTEM, notes = []) {
   const out = []
   let full = null
   if (!WORDS.includes(keys.STATUS)) out.push(`STATUS: ${esc(keys.STATUS)} is not ${WORDS.join(', ')}`)
   if (['blocked', 'stopped'].includes(keys.STATUS) && keys.OPEN === 'none') out.push(`OPEN: needs a reason when STATUS is ${keys.STATUS}`)
-  const tips = system.git(['for-each-ref', '--format=%(objectname)', `refs/heads/story/${story}-*`])
+  const named = branch ?? `story/${story}-*` // kit 1.9.2: a fix/<name> branch (merge-story.mjs --branch)
+  const tips = system.git(['for-each-ref', '--format=%(objectname)', `refs/heads/${named}`])
   const tip = tips.stdout.trim().split('\n').filter(Boolean)
   if (!/^[0-9a-f]{12,40}$/.test(keys.COMMIT)) out.push(`COMMIT: ${esc(keys.COMMIT)} is not 12 to 40 hex`)
-  else if (tip.length > 1) out.push(`COMMIT: more than one branch matches story/${story}-*`)
-  else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of story/${story}-*`)
+  else if (tip.length > 1) out.push(`COMMIT: more than one branch matches ${named}`)
+  else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of ${esc(named)}`)
   else {
     full = tip.find((id) => id.startsWith(keys.COMMIT))
     const from = base ?? integrationOf(system.git(['show', 'HEAD:.saen/process.json']).stdout, epic)
@@ -218,12 +220,13 @@ export function main(args, system = SYSTEM) {
   const asked = {}
   let from = null
   for (let i = 0; i < rest.length; i++) {
-    if (['--epic', '--story', '--base'].includes(rest[i]) && i + 1 < rest.length) asked[rest[i].slice(2)] = rest[++i]
+    if (['--epic', '--story', '--base', '--branch'].includes(rest[i]) && i + 1 < rest.length) asked[rest[i].slice(2)] = rest[++i]
     else if (from === null && (rest[i] === '-' || !rest[i].startsWith('-'))) from = rest[i]
     else return system.err(`${USAGE}\n`), 2
   }
   if (verb !== 'check' || from === null || !STORY.test(asked.story ?? '') || !FOLDER.test(basename(asked.epic ?? '')) ||
-    (asked.base !== undefined && !BRANCH.test(asked.base))) return system.err(`${USAGE}\n`), 2
+    (asked.base !== undefined && !BRANCH.test(asked.base)) ||
+    (asked.branch !== undefined && !/^fix\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(asked.branch))) return system.err(`${USAGE}\n`), 2
   let text
   try { text = system.input(from).toString('utf8') } catch { return system.err(`${NAME}: cannot read ${esc(from)}\n`), 2 }
   const block = parseBlock(text)
@@ -232,7 +235,8 @@ export function main(args, system = SYSTEM) {
     return 1
   }
   const notes = []
-  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base }, system, notes)
+  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base,
+    branch: asked.branch }, system, notes)
   if (problems.length > 0) return system.out(`${problems.join('\n')}\n`), problems.settingsError ? 3 : 1
   system.out(`${notes.map((n) => `${NAME}: ${n}\n`).join('')}${NAME}: ok\n${block.keys.STATUS === 'done' && block.keys.CHECKS === 'none' ? `${NAME}: no checks recorded\n` : ''}`)
   return 0

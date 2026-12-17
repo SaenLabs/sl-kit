@@ -260,26 +260,37 @@ describe('session guard: the prompt-submit reminder (DW-5)', () => {
   })
 })
 
-describe('session guard: the stop hold (DW-5)', () => {
-  it('holds a stop once with exit 2 when the handoff is stale and a file changed since', async () => {
+// Story 113.4 DW-5 (kit 1.9.2): a handoff that exists never holds a Stop, stale or not; the hold stays only when files
+// changed (in the last 30 minutes) and no handoff exists at all. The 1.8.1 tests of a stale hold now pass the stop.
+const NO_HANDOFF = 'session-guard: files changed in the last 30 minutes and this work has no handoff; write it before ending this turn: /sl-sync-it\n'
+describe('session guard: the stop hold (DW-5; 113.4 DW-5)', () => {
+  it('113.4: a stale handoff with a file changed since no longer holds the stop; the 5th prompt still names it', async () => {
     const t = guardRepo({ handoffAge: 45 })
     put(t.repo, 'src/b.ts', 'export const b = 1\n')
-    const r = await stop(t)
-    expect(r.status).toBe(2)
-    expect(r.stdout).toBe('')
-    expect(r.stderr).toMatch(new RegExp(`^session-guard: ${HOLD.replace(/[/]/g, '\\/')} \\(docs/epics/01-one/HANDOFF\\.md is 4\\d minutes old and files changed since\\)\\.\\n$`))
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect((await fivePrompts(t))[4].stdout).toMatch(/^session-guard: the handoff docs\/epics\/01-one\/HANDOFF\.md is 4\d minutes old\./)
   })
 
-  it('never holds twice in a row: with stop_hook_active true the stop goes through', async () => {
-    const t = guardRepo({ handoffAge: 45 })
+  it('113.4: files changed and no handoff at all: held with exit 2 and the line that ends with the command', async () => {
+    const t = guardRepo({ handoff: null })
     put(t.repo, 'src/b.ts', 'export const b = 1\n')
+    expect(await stop(t)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+    expect(NO_HANDOFF.trimEnd()).toMatch(/: \/sl-sync-it$/) // DW-6: the line ends with the one command to do next
+  })
+
+  it('never holds twice in a row: with stop_hook_active true the stop goes through; with the slot, once per session', async () => {
+    const t = guardRepo({ handoff: null })
+    put(t.repo, 'src/b.ts', 'export const b = 1\n')
+    expect(await stop(t, true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
     expect((await stop(t, false)).status).toBe(2)
-    const again = await stop(t, true)
-    expect([again.status, again.stdout, again.stderr]).toEqual([0, '', ''])
+    expect(await stop(t, true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(t, false)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // held once for this session
+    const other = await guard(t, { hook_event_name: 'Stop', session_id: 's2', cwd: t.repo, stop_hook_active: false })
+    expect(other.status).toBe(2)
   })
 
-  it('counts a commit after the handoff as a change', async () => {
-    const t = guardRepo({ handoffAge: 45 })
+  it('counts a commit in the last 30 minutes as a change', async () => {
+    const t = guardRepo({ handoff: null })
     put(t.repo, 'src/c.ts', 'export {}\n')
     g(t.repo, 'add', '-A')
     g(t.repo, 'commit', '-q', '-m', 'c')
@@ -287,10 +298,14 @@ describe('session guard: the stop hold (DW-5)', () => {
     expect((await stop(t)).status).toBe(2)
   })
 
-  it('lets the stop through when nothing changed since the stale handoff', async () => {
-    const t = guardRepo({ handoffAge: 45 })
-    const r = await stop(t)
-    expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
+  it('lets the stop through when nothing changed in the last 30 minutes, or when docs/epics holds no epic folder', async () => {
+    const quiet = guardRepo({ handoff: null })
+    expect(await stop(quiet)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    const templates = guardRepo({ handoff: null, pointer: false })
+    spawnSync('rm', ['-rf', join(templates.repo, 'docs', 'epics', '01-one')])
+    put(templates.repo, 'src/b.ts', 'x\n')
+    const r = await stop(templates) // 110.14: the slot may say there is no epic for this session; never a hold
+    expect([r.status, r.stdout, r.stderr.includes('/sl-sync-it')]).toEqual([0, '', false])
   })
 
   it('lets the stop through when the handoff is fresh, even with changes', async () => {
@@ -299,20 +314,34 @@ describe('session guard: the stop hold (DW-5)', () => {
     expect((await stop(t)).status).toBe(0)
   })
 
-  it('never holds when the handoff is missing, broken or named wrongly', async () => {
-    const missing = guardRepo({ handoff: null })
-    put(missing.repo, 'src/b.ts', 'x\n')
-    expect(await stop(missing)).toMatchObject({ status: 0, stdout: '', stderr: '' })
-
+  it('113.4: a handoff named wrongly while one exists is no hold; a folder where the handoff should be is none at all', async () => {
     const escaping = guardRepo({ handoffAge: 45 })
     put(escaping.repo, 'docs/epics/SESSION-ACTIVE.md', 'Handoff: docs/epics/../01-one/HANDOFF.md\n')
     put(escaping.repo, 'src/b.ts', 'x\n')
     expect(await stop(escaping)).toMatchObject({ status: 0, stdout: '', stderr: '' })
 
+    // review M6: another epic's handoff is not the work in hand's: the pointer names 01-one's, which is missing
+    const elsewhere = guardRepo({ handoff: null })
+    put(elsewhere.repo, 'docs/epics/07-seven/HANDOFF.md', handoffText())
+    put(elsewhere.repo, 'src/b.ts', 'x\n')
+    expect(await stop(elsewhere)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+
     const folder = guardRepo({ handoff: null })
     mkdirSync(join(folder.repo, HANDOFF))
     put(folder.repo, 'src/b.ts', 'x\n')
-    expect(await stop(folder)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(folder)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+  })
+
+  it('review M6: a finished epic\'s old handoff does not switch the hold off for a new epic with none', async () => {
+    const t = guardRepo({ handoffAge: 300, pointer: false })
+    put(t.repo, 'docs/epics/01-one/README.md', '# Epic\n\n**Status**: Done\n')
+    age(join(t.repo, 'docs/epics/01-one/README.md'), 300)
+    put(t.repo, 'docs/epics/02-two/STATUS.md', '# Status\n')
+    g(t.repo, 'checkout', '-q', '-b', 'feature/epic-02-two')
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+    put(t.repo, 'docs/epics/02-two/HANDOFF.md', handoffText()) // the work in hand has one now: no hold
+    expect(await guard(t, { hook_event_name: 'Stop', session_id: 's2', cwd: t.repo, stop_hook_active: false })).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
   it('never holds when the "already blocked" flag is missing or the payload cannot be read', async () => {
@@ -323,13 +352,14 @@ describe('session guard: the stop hold (DW-5)', () => {
     }
   })
 
-  it('with no pointer, takes the handoff of the epic the branch names, not the newest (110.14)', async () => {
+  it('with no pointer, takes the handoff of the epic the branch names, not the newest (110.14): the reminder shows it', async () => {
     const t = guardRepo({ handoffAge: 200, pointer: false })
     put(t.repo, 'docs/epics/02-two/HANDOFF.md', handoffText())
     age(join(t.repo, 'docs/epics/02-two/HANDOFF.md'), 45)
     g(t.repo, 'checkout', '-q', '-b', 'feature/epic-01-one')
     put(t.repo, 'src/b.ts', 'x\n')
-    expect((await stop(t)).stderr).toContain('docs/epics/01-one/HANDOFF.md is 2')
+    expect((await stop(t)).status).toBe(0)
+    expect((await fivePrompts(t))[4].stdout).toContain('docs/epics/01-one/HANDOFF.md is 2')
   })
 })
 
@@ -598,41 +628,29 @@ function ledger(t, state) {
 const pingMark = (t, session = 's1') => join(t.repo, '.git', 'saen-session-guard', `${session}.ping`)
 const waiting = (minutes = 15) => [said(minutes + 5), launched(minutes + 1, 'a1b2c3d4e5f6a7b8c'), said(minutes), toolCall(minutes - 1)]
 
-describe('session guard: the status ping (story 104.12)', () => {
-  it('fixes its interval and the tail it reads in the script, not in settings', () => {
+// Story 113.4 DW-5 (kit 1.9.2): the status ping is gone. Each 1.7.0 case that held a Stop for it now lets it through.
+describe('113.4 DW-5: no Stop is held for a status ping (the 1.7.0 rule of story 104.12 is gone)', () => {
+  it('the script has no ping interval, tail, ping line or transcript reader left', () => {
     const text = readFileSync(SOURCE, 'utf8')
-    expect(text).toMatch(/^const PING_MINUTES = 10$/m)
-    expect(text).toMatch(/^const TAIL_BYTES = 256 \* 1024$/m)
-    expect(text).toContain("'post a one-line status (what runs, what is next) before waiting again'")
+    for (const gone of ['PING_MINUTES', 'TAIL_BYTES', 'post a one-line status', 'transcriptFacts', 'statusPing']) expect(text, gone).not.toContain(gone)
   })
 
-  it('DW-1: holds the stop once with the status line when an agent it started is pending and its last message is 15 minutes old', async () => {
+  it('an agent it started is pending and its last message is 15 or 30 minutes old: the stop goes through', async () => {
     const t = guardRepo()
-    const r = await stopWith(t, transcript(waiting(15)))
-    expect([r.status, r.stdout, r.stderr]).toEqual([2, '', `${PING}\n`])
+    for (const minutes of [15, 30]) {
+      expect(await stopWith(t, transcript(waiting(minutes)))).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    }
+    expect(existsSync(pingMark(t))).toBe(false)
+    expect(PING).toContain('post a one-line status') // the line no stop prints any more
   })
 
-  it('DW-1: at most once per 10 minutes: the next stop goes through, and one 11 minutes later is held again', async () => {
-    const t = guardRepo()
-    const log = transcript(waiting(30))
-    expect((await stopWith(t, log)).status).toBe(2)
-    expect(await stopWith(t, log, { active: true })).toMatchObject({ status: 0, stdout: '', stderr: '' })
-    expect(await stopWith(t, log)).toMatchObject({ status: 0, stdout: '', stderr: '' })
-    writeFileSync(pingMark(t), `${Date.now() - 9 * 60 * 1000}\n`)
-    expect((await stopWith(t, log)).status).toBe(0)
-    writeFileSync(pingMark(t), `${Date.now() - 11 * 60 * 1000}\n`)
-    expect((await stopWith(t, log)).status).toBe(2)
-    // the interval is kept per session
-    expect((await stopWith(t, log, { session: 's2' })).status).toBe(2)
-  })
-
-  it('DW-1: lets the stop through when the last message is under 10 minutes old, though work runs', async () => {
+  it('lets the stop through when the last message is under 10 minutes old, though work runs', async () => {
     const t = guardRepo()
     const r = await stopWith(t, transcript([launched(20, 'a1b2c3d4e5f6a7b8c'), said(5)]))
     expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
   })
 
-  it('DW-1: never holds a session with nothing running: no launch, or every launch has its notification', async () => {
+  it('never holds a session with nothing running: no launch, or every launch has its notification', async () => {
     const t = guardRepo()
     for (const lines of [
       [said(40), toolCall(30)],
@@ -644,22 +662,21 @@ describe('session guard: the status ping (story 104.12)', () => {
     expect(existsSync(pingMark(t))).toBe(false)
   })
 
-  it('DW-1: a background command with no notification yet counts as running', async () => {
+  it('a background command with no notification yet: the stop goes through', async () => {
     const t = guardRepo()
-    expect((await stopWith(t, transcript([said(25), backgrounded(24, 'bkzip2arc'), toolCall(20)]))).status).toBe(2)
+    expect(await stopWith(t, transcript([said(25), backgrounded(24, 'bkzip2arc'), toolCall(20)]))).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
-  it('DW-1: an open run-ledger entry of this repo that is up counts as running work; one that is gone does not', async () => {
+  it('an open run-ledger entry of this repo that is up, or one that is gone: the stop goes through', async () => {
     const quiet = [said(25), toolCall(20)]
-    const up = guardRepo()
-    ledger(up, 'up')
-    expect((await stopWith(up, transcript(quiet))).status).toBe(2)
-    const gone = guardRepo()
-    ledger(gone, 'gone')
-    expect(await stopWith(gone, transcript(quiet))).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    for (const state of ['up', 'gone']) {
+      const t = guardRepo()
+      ledger(t, state)
+      expect(await stopWith(t, transcript(quiet)), state).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    }
   })
 
-  it('DW-1: a live broker lease whose process works in this repo counts; one working in another folder does not', async () => {
+  it('a live broker lease whose process works in this repo, or in another folder: the stop goes through', async () => {
     const { identity } = await import(pathToFileURL(join(KIT, 'core', '.saen', 'run-ledger.mjs')).href)
     const quiet = [said(25), toolCall(20)]
     const leaseOf = (t, child) => {
@@ -678,7 +695,7 @@ describe('session guard: the status ping (story 104.12)', () => {
       const inRepo = spawn('sleep', ['60'], { cwd: join(here.repo, 'src'), stdio: 'ignore' })
       children.push(inRepo)
       leaseOf(here, inRepo)
-      expect((await stopWith(here, transcript(quiet))).status).toBe(2)
+      expect(await stopWith(here, transcript(quiet))).toMatchObject({ status: 0, stdout: '', stderr: '' })
 
       const there = guardRepo()
       const elsewhere = spawn('sleep', ['60'], { cwd: scratch('session-guard-elsewhere-'), stdio: 'ignore' })
@@ -690,50 +707,23 @@ describe('session guard: the status ping (story 104.12)', () => {
     }
   })
 
-  it('DW-1: with no message to the owner in the tail, the oldest time there bounds its age', async () => {
-    const t = guardRepo()
-    const filler = Array.from({ length: 400 }, () => ({ ...toolCall(20), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_9', name: 'Bash', input: { command: 'x'.repeat(1000) } }] } }))
-    const r = await stopWith(t, transcript([said(60), ...filler, launched(19, 'a1b2c3d4e5f6a7b8c'), toolCall(18)]))
-    expect(r.status).toBe(2)
-  })
-
-  it('DW-2: a log that is missing, a folder, not JSON or without times: no hold, one line on stderr', async () => {
+  it('a log that is missing, a folder, not JSON or without times is never read: nothing on either stream', async () => {
     const t = guardRepo()
     ledger(t, 'up')
     const cases = [
       join(scratch('session-guard-nolog-'), 'gone.jsonl'),
       scratch('session-guard-dir-'),
       transcript(['not json at all', '{"also": "not', '']),
-      transcript([{ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }]),
       transcript([[1, 2], 'null', '"text"']),
     ]
-    for (const path of cases) {
-      const r = await stopWith(t, path)
-      expect(r.status, path).toBe(0)
-      expect(r.stdout).toBe('')
-      expect(r.stderr).toMatch(/^session-guard: [^\n]+; nothing was held\.\n$/)
-    }
+    for (const path of cases) expect(await stopWith(t, path), path).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stopWith(t, transcript(waiting(20)), { session: '../x' })).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
-  it('DW-2: a session id it cannot keep a mark for: no hold, one line on stderr', async () => {
-    const t = guardRepo()
-    const r = await stopWith(t, transcript(waiting(20)), { session: '../x' })
-    expect(r.status).toBe(0)
-    expect(r.stderr).toMatch(/^session-guard: [^\n]+; nothing was held\.\n$/)
-  })
-
-  it('DW-3: a payload with no transcript_path behaves as before: nothing on either stream', async () => {
-    const t = guardRepo()
-    ledger(t, 'up')
-    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
-  })
-
-  it('DW-3: the handoff hold comes first, with its own words', async () => {
-    const t = guardRepo({ handoffAge: 45 })
+  it('the handoff hold (no handoff at all, files changed) still holds with a transcript, with its own words', async () => {
+    const t = guardRepo({ handoff: null })
     put(t.repo, 'src/b.ts', 'export const b = 1\n')
-    const r = await stopWith(t, transcript(waiting(20)))
-    expect(r.status).toBe(2)
-    expect(r.stderr).toContain(HOLD)
+    expect(await stopWith(t, transcript(waiting(20)))).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
   })
 
   it('break-it: a builder subagent is never held, on its own Stop lines or on SubagentStop', async () => {
@@ -744,21 +734,16 @@ describe('session guard: the status ping (story 104.12)', () => {
     expect(await stopWith(t, transcript(waiting(20)), { event: 'SubagentStop' })).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
-  it('break-it: a 50 MB log is read from its end only, in under 200 ms, and still holds', async () => {
+  it('break-it: a 50 MB log is not read at all: the stop goes through fast', async () => {
     const t = guardRepo()
     const path = join(scratch('session-guard-big-'), 'session.jsonl')
     writeFileSync(path, '')
     truncateSync(path, 50 * 1024 * 1024) // sparse: the size counts, not the disk
     appendFileSync(path, `\n${waiting(20).map((line) => JSON.stringify(line)).join('\n')}\n`)
-    const { transcriptFacts } = await import(pathToFileURL(join(t.repo, '.saen', 'session-guard.mjs')).href)
     const started = performance.now()
-    const facts = transcriptFacts(path)
-    const ms = performance.now() - started
-    expect(facts).toMatchObject({ is: 'read', subagent: false, pending: ['a1b2c3d4e5f6a7b8c'] })
-    expect(ms).toBeLessThan(200)
     const r = await stopWith(t, path)
-    expect([r.status, r.stderr]).toEqual([2, `${PING}\n`])
-    expect(r.ms).toBeLessThan(1500)
+    expect([r.status, r.stderr]).toEqual([0, ''])
+    expect(performance.now() - started).toBeLessThan(1500)
   })
 })
 
@@ -886,13 +871,12 @@ describe('session guard: the handoff slot (story 108.6)', () => {
   const otherLine = (folder, branch) =>
     `session-guard: the handoff names ${folder}, but this session works on ${branch}; point docs/epics/SESSION-ACTIVE.md at this work's handoff`
 
-  it('DW-5: accepts a release handoff named by the pointer: a stale one with a change holds the stop with the 1.8.1 line', async () => {
+  it('DW-5: accepts a release handoff named by the pointer: a stale one is named by the reminder (113.4: no Stop hold)', async () => {
     const t = guardRepo({ handoff: null })
     named(t, RELEASE, 45)
     put(t.repo, 'src/b.ts', 'x\n')
-    const r = await stop(t)
-    expect(r.status).toBe(2)
-    expect(r.stderr).toMatch(new RegExp(`^session-guard: ${HOLD.replace(/[/]/g, '\\/')} \\(docs/releases/2026-12-x/HANDOFF\\.md is 4\\d minutes old and files changed since\\)\\.\\n$`))
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect((await fivePrompts(t))[4].stdout).toMatch(/^session-guard: the handoff docs\/releases\/2026-12-x\/HANDOFF\.md is 4\d minutes old\./)
   })
 
   it('DW-5: a path outside the two patterns, with `..`, or through a link is refused as before: no hold, the pointer line', async () => {
@@ -909,49 +893,46 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     symlinkSync(join(folderLink.repo, 'docs', 'epics', '01-one'), join(folderLink.repo, 'docs', 'releases', 'r1'))
     point(folderLink, 'docs/releases/r1/HANDOFF.md')
     put(folderLink.repo, 'src/b.ts', 'x\n')
+    // 113.4 review M6: a path through a folder link is refused (no hold); a handoff that is itself a link is none: held
     expect(await stop(folderLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
     const fileLink = guardRepo({ handoffAge: 45 })
     mkdirSync(join(fileLink.repo, 'docs', 'releases', 'r2'), { recursive: true })
     symlinkSync(join(fileLink.repo, HANDOFF), join(fileLink.repo, 'docs', 'releases', 'r2', 'HANDOFF.md'))
     point(fileLink, 'docs/releases/r2/HANDOFF.md')
     put(fileLink.repo, 'src/b.ts', 'x\n')
-    expect(await stop(fileLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(fileLink)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
   })
 
-  it('break-it: a pointer naming a release handoff that does not exist: the no-handoff line, no hold', async () => {
+  it('break-it: a pointer naming a release handoff that does not exist: the no-handoff line; held (113.4 review M6)', async () => {
     const t = guardRepo({ handoffAge: 45 })
     point(t, RELEASE)
     put(t.repo, 'src/b.ts', 'x\n')
-    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(t)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF }) // 01-one's handoff is not this work's
     expect((await fivePrompts(t))[4].stdout).toContain(`the handoff ${RELEASE} is missing or not a plain file`)
   })
 
-  it('DW-6: a session in a worktree on release/x with commits newer than the handoff, the main checkout unchanged: held once', async () => {
+  it('DW-6 (113.4): no handoff at all and commits only in the session\'s worktree, the main checkout unchanged: held once', async () => {
     const t = guardRepo({ handoff: null })
-    named(t, RELEASE, 45)
-    g(t.repo, 'add', '-A')
-    g(t.repo, 'commit', '-q', '-m', 'handoff')
-    for (const file of ['.git/logs/HEAD', '.git/index', RELEASE, 'docs/epics/SESSION-ACTIVE.md']) age(join(t.repo, file), 45)
+    for (const file of ['.git/logs/HEAD', '.git/index', 'docs/epics/SESSION-ACTIVE.md']) age(join(t.repo, file), 180)
     const wt = worktree(t, 'release/x')
     put(wt, 'src/r.ts', 'export const r = 1\n')
     g(wt, 'add', '-A')
     g(wt, 'commit', '-q', '-m', 'release work')
     expect(await stopAt(t, t.repo)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // the main checkout: no change
-    const r = await stopAt(t, wt)
-    expect(r.status).toBe(2)
-    expect(r.stderr).toMatch(new RegExp(`^session-guard: ${HOLD.replace(/[/]/g, '\\/')} \\(${RELEASE.replace(/[.]/g, '\\.')} is 4\\d minutes old and files changed since\\)\\.\\n$`))
+    expect(await stopAt(t, wt)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
     expect((await guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd: wt, stop_hook_active: true })).status).toBe(0)
+    put(wt, HANDOFF, handoffText()) // the work's handoff in the session's own worktree counts: no hold
+    expect(await stopAt(t, wt, 's2')).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
-  it('DW-6: the same with an epic handoff (the fail-before case): the 1.8.1 line, with the other-work line', async () => {
+  it('DW-6 (113.4): a stale epic handoff with changes in the worktree: no hold; the reminder names it and the other work', async () => {
     const t = guardRepo({ handoffAge: 45 })
     const wt = worktree(t, 'release/x')
     put(wt, 'src/r.ts', 'x\n')
-    expect((await stopAt(t, t.repo)).status).toBe(0)
-    const r = await stopAt(t, wt)
-    expect(r.status).toBe(2)
-    expect(r.stderr).toContain(`session-guard: ${HOLD} (${HANDOFF} is 4`)
-    expect(r.stderr).toContain(otherLine('docs/epics/01-one/', 'release/x'))
+    expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    const said = (await fivePrompts(t, { cwd: wt }))[4].stdout
+    expect(said).toContain(`the handoff ${HANDOFF} is 4`)
+    expect(said).toContain(otherLine('docs/epics/01-one/', 'release/x'))
   })
 
   it('DW-6: a cwd in another repo, a relative cwd or one that is gone is not the session\'s worktree', async () => {
@@ -962,7 +943,7 @@ describe('session guard: the handoff slot (story 108.6)', () => {
   })
 
   for (const branch of ['feature/epic-09-y', 'release/z']) {
-    it(`DW-7: the handoff names docs/epics/11-x/ while the session works on ${branch}: the line on the 5th prompt and one Stop hold`, async () => {
+    it(`DW-7: the handoff names docs/epics/11-x/ while the session works on ${branch}: the line on the 5th prompt, no Stop hold (113.4)`, async () => {
       const t = guardRepo({ handoff: null })
       named(t, 'docs/epics/11-x/HANDOFF.md', 1)
       const wt = worktree(t, branch)
@@ -970,9 +951,7 @@ describe('session guard: the handoff slot (story 108.6)', () => {
       const said = await fivePrompts(t, { cwd: wt })
       expect(said.slice(0, 4).map((r) => r.stdout)).toEqual(['', '', '', ''])
       expect(said[4].stdout).toBe(`${line}\n`)
-      expect(await stopAt(t, wt)).toMatchObject({ status: 2, stdout: '', stderr: `${line}\n` })
-      expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // once per session and line
-      expect((await stopAt(t, wt, 's2')).status).toBe(2) // another session gets its own
+      expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: '' })
     })
   }
 
@@ -987,7 +966,7 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     const t = guardRepo({ handoff: null })
     named(t, RELEASE, 1)
     const wt = worktree(t, 'feature/epic-09-y')
-    expect((await stopAt(t, wt)).stderr).toBe(`${otherLine('docs/releases/2026-12-x/', 'feature/epic-09-y')}\n`)
+    expect((await fivePrompts(t, { cwd: wt }))[4].stdout).toBe(`${otherLine('docs/releases/2026-12-x/', 'feature/epic-09-y')}\n`)
   })
 
   it('break-it: a 300-character branch is printed cut to 200', async () => {
@@ -995,11 +974,11 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     named(t, 'docs/epics/11-x/HANDOFF.md', 1)
     const branch = `feature/epic-09-${'a'.repeat(200)}/${'b'.repeat(84)}`
     const wt = worktree(t, branch)
-    expect((await stopAt(t, wt)).stderr).toBe(`${otherLine('docs/epics/11-x/', branch.slice(0, 200))}\n`)
+    expect((await fivePrompts(t, { cwd: wt }))[4].stdout).toBe(`${otherLine('docs/epics/11-x/', branch.slice(0, 200))}\n`)
   })
 
-  it('DW-8: a session-handoff.mjs that fails to load is 1.8.1; one that throws is exit 0 and never a hold', async () => {
-    const broken = guardRepo({ handoffAge: 45 })
+  it('DW-8: a session-handoff.mjs that fails to load is 1.8.1 (113.4: no handoff and a change holds); one that throws is exit 0 and never a hold', async () => {
+    const broken = guardRepo({ handoff: null })
     writeFileSync(join(broken.repo, '.saen', 'session-handoff.mjs'), "throw new Error('broken')\n")
     put(broken.repo, 'src/b.ts', 'x\n')
     expect((await stop(broken)).status).toBe(2)
@@ -1016,92 +995,20 @@ describe('session guard: the handoff slot (story 108.6)', () => {
   })
 })
 
-describe('session guard: a stale handoff is held once per session per state (R17, kit 1.8.2)', () => {
+// Story 113.4 DW-5: the R17 rule (kit 1.8.2: a stale handoff held once per session per state) is gone with the stale
+// hold: no stale state is marked, and a stop in any stale state goes through with nothing on either stream.
+describe('113.4 DW-5: a stale handoff is never held, so no stale state is kept (R17, kit 1.8.2, is gone)', () => {
   const staleMark = (t, session = 's1') => join(t.repo, '.git', 'saen-session-guard', `${session}.stale`)
-  const stopAs = (t, session) => guard(t, { hook_event_name: 'Stop', session_id: session, cwd: t.repo, stop_hook_active: false })
-  const NOTICE = 'session-guard: docs/epics/01-one/HANDOFF.md is still stale; held once for this state, so this stop goes through.\n'
-  /** A repo with a stale handoff and a change since, held once by session s1. */
-  async function heldOnce() {
+  it('stale with changes, a changed file time, another session, or a broken mark: every stop goes through, no mark', async () => {
     const t = guardRepo({ handoffAge: 45 })
     put(t.repo, 'src/b.ts', 'export const b = 1\n')
-    expect((await stop(t)).status).toBe(2)
-    return t
-  }
-
-  it('the second stop in the same stale state goes through, exit 0, with one notice line', async () => {
-    const t = await heldOnce()
-    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: NOTICE })
-    put(t.repo, 'src/c.ts', 'export const c = 1\n') // more changes, the same handoff: still the same state
-    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: NOTICE })
-    expect(readFileSync(staleMark(t), 'utf8')).toMatch(/^docs\/epics\/01-one\/HANDOFF\.md\n\d+(\.\d+)?\n$/)
-  })
-
-  it('a changed handoff file time holds again, once', async () => {
-    const t = await heldOnce()
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
     age(join(t.repo, HANDOFF), 40)
-    expect((await stop(t)).status).toBe(2)
-    expect((await stop(t)).status).toBe(0)
-  })
-
-  it('another session holds on its own', async () => {
-    const t = await heldOnce()
-    expect((await stopAs(t, 's2')).status).toBe(2)
-    expect((await stopAs(t, 's2')).status).toBe(0)
-  })
-
-  it('keeps stop_hook_active: with it true the stop goes through silently, and the state is not marked', async () => {
-    const t = guardRepo({ handoffAge: 45 })
-    put(t.repo, 'src/b.ts', 'x\n')
-    expect(await stop(t, true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect((await guard(t, { hook_event_name: 'Stop', session_id: 's2', cwd: t.repo, stop_hook_active: false })).status).toBe(0)
     expect(existsSync(staleMark(t))).toBe(false)
-    expect((await stop(t)).status).toBe(2)
-  })
-
-  it('break-it: a broken mark (a folder, too large, unreadable) fails open: exit 0, one notice line, nothing written', async () => {
-    const OPEN = 'session-guard: the stale-handoff mark cannot be kept; nothing was held.\n'
-    const folder = guardRepo({ handoffAge: 45 })
-    put(folder.repo, 'src/b.ts', 'x\n')
-    mkdirSync(staleMark(folder), { recursive: true })
-    expect(await stop(folder)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
-    const large = guardRepo({ handoffAge: 45 })
-    put(large.repo, 'src/b.ts', 'x\n')
-    mkdirSync(join(large.repo, '.git', 'saen-session-guard'), { recursive: true })
-    writeFileSync(staleMark(large), 'x'.repeat(5000))
-    expect(await stop(large)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
-    expect(readFileSync(staleMark(large), 'utf8')).toBe('x'.repeat(5000))
-    if (process.getuid?.() !== 0) {
-      const locked = guardRepo({ handoffAge: 45 })
-      put(locked.repo, 'src/b.ts', 'x\n')
-      mkdirSync(join(locked.repo, '.git', 'saen-session-guard'), { recursive: true })
-      writeFileSync(staleMark(locked), 'old state\n')
-      chmodSync(staleMark(locked), 0o000)
-      expect(await stop(locked)).toMatchObject({ status: 0, stdout: '', stderr: OPEN })
-      chmodSync(staleMark(locked), 0o600)
-    }
-  })
-
-  it('a session id that cannot name a mark fails open with the notice', async () => {
-    const t = guardRepo({ handoffAge: 45 })
-    put(t.repo, 'src/b.ts', 'x\n')
-    expect(await stopAs(t, '../escape')).toMatchObject({ status: 0, stdout: '', stderr: 'session-guard: the stale-handoff mark cannot be kept; nothing was held.\n' })
-  })
-
-  it('the 108.6 other-work line keeps its once per session and line beside it', async () => {
-    const t = guardRepo({ handoff: null })
-    put(t.repo, 'docs/epics/11-x/HANDOFF.md', handoffText())
-    age(join(t.repo, 'docs/epics/11-x/HANDOFF.md'), 45)
-    put(t.repo, 'docs/epics/SESSION-ACTIVE.md', '# Active Session\nHandoff: docs/epics/11-x/HANDOFF.md\n')
-    const wt = join(scratch('session-guard-wt-'), 'wt')
-    g(t.repo, 'worktree', 'add', '-q', '-b', 'release/z', wt)
-    put(wt, 'src/r.ts', 'x\n')
-    const at = () => guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd: wt, stop_hook_active: false })
-    const first = await at()
-    expect(first.status).toBe(2)
-    expect(first.stderr).toContain(HOLD)
-    expect(first.stderr).toContain('session-guard: the handoff names docs/epics/11-x/, but this session works on release/z')
-    const second = await at()
-    expect(second.status).toBe(0)
-    expect(second.stderr).toBe('session-guard: docs/epics/11-x/HANDOFF.md is still stale; held once for this state, so this stop goes through.\n')
+    mkdirSync(staleMark(t, 's3'), { recursive: true })
+    expect(await guard(t, { hook_event_name: 'Stop', session_id: 's3', cwd: t.repo, stop_hook_active: false })).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 })
 
@@ -1227,12 +1134,14 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
     expect(r.stderr).toBe(`${NONE}\n`)
   })
 
+  // 113.4 DW-5: a stale handoff no longer holds a Stop, so the choice is read from the 5th-prompt reminder
+  const choice = async (t, cwd) => ((await fivePrompts(t, cwd === undefined ? undefined : { cwd }))[4].stdout)
+
   it('DW-10 a pointer to an epic in progress chooses that handoff, whatever is newer', async () => {
     const t = twoEpics({ oneAge: 45, twoAge: 1, pointer: true })
     put(t.repo, 'src/b.ts', 'x\n')
-    const r = await stop(t)
-    expect(r.status).toBe(2)
-    expect(r.stderr).toContain('docs/epics/01-one/HANDOFF.md is 4')
+    expect((await stop(t)).status).toBe(0)
+    expect(await choice(t)).toContain('docs/epics/01-one/HANDOFF.md is 4')
   })
 
   it('DW-10 a pointer to a finished epic\'s handoff: no hold, one line to move the pointer', async () => {
@@ -1243,29 +1152,29 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
   })
 
   for (const branch of ['feature/epic-2-x', 'epic-02/work', 'story/2.3']) {
-    it(`DW-11 no pointer, the branch ${branch}: its epic's stale handoff holds, not another's newer one`, async () => {
+    it(`DW-11 no pointer, the branch ${branch}: its epic's stale handoff is chosen, not another's newer one`, async () => {
       const t = twoEpics({ oneAge: 1, twoAge: 45 })
       const wt = worktree(t, branch)
       put(wt, 'src/w.ts', 'x\n')
-      const r = await stopAt(t, wt)
-      expect(r.status).toBe(2)
-      expect(r.stderr).toContain(`${HOLD} (docs/epics/02-two/HANDOFF.md is 4`)
+      expect((await stopAt(t, wt)).status).toBe(0)
+      expect(await choice(t, wt)).toContain('the handoff docs/epics/02-two/HANDOFF.md is 4')
     })
   }
 
-  it('DW-11 a newer handoff of another epic is never chosen: the branch\'s fresh one, no hold', async () => {
+  it('DW-11 a newer handoff of another epic is never chosen: the branch\'s fresh one, no line', async () => {
     const t = twoEpics({ oneAge: 45, twoAge: 1 })
     put(t.repo, 'docs/epics/03-three/HANDOFF.md', handoffText()) // the newest
     const wt = worktree(t, 'feature/epic-01-one')
     put(wt, 'src/w.ts', 'x\n')
-    const held = await stopAt(t, wt)
-    expect(held).toMatchObject({ status: 2, stdout: '' })
-    expect(held.stderr).toMatch(new RegExp(`^session-guard: ${HOLD} \\(docs/epics/01-one/HANDOFF.md is 4\\d minutes old`))
-    expect(held.stderr).not.toContain('03-three')
+    expect(await stopAt(t, wt)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    const said = await choice(t, wt)
+    expect(said).toMatch(/^session-guard: the handoff docs\/epics\/01-one\/HANDOFF.md is 4\d minutes old/)
+    expect(said).not.toContain('03-three')
     const fresh = twoEpics({ oneAge: 1, twoAge: 45 })
     const tree = worktree(fresh, 'feature/epic-01-one')
     put(tree, 'src/w.ts', 'x\n')
     expect(await stopAt(fresh, tree)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await choice(fresh, tree)).toBe('')
   })
 
   for (const name of ['2.3', '02-work']) {
@@ -1273,9 +1182,8 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
       const t = twoEpics({ oneAge: 1, twoAge: 45 })
       const wt = worktree(t, 'fix/thing', name)
       put(wt, 'src/w.ts', 'x\n')
-      const r = await stopAt(t, wt)
-      expect(r.status).toBe(2)
-      expect(r.stderr).toContain(`${HOLD} (docs/epics/02-two/HANDOFF.md is 4`)
+      expect((await stopAt(t, wt)).status).toBe(0)
+      expect(await choice(t, wt)).toContain('the handoff docs/epics/02-two/HANDOFF.md is 4')
     })
   }
 
@@ -1295,7 +1203,8 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
     done(t, '02-two', 'README.md', 'In progress, done soon')
     const wt = worktree(t, 'feature/epic-02-two')
     put(wt, 'src/w.ts', 'x\n')
-    expect((await stopAt(t, wt)).status).toBe(2)
+    expect((await stopAt(t, wt)).status).toBe(0)
+    expect(await choice(t, wt)).toContain('the handoff docs/epics/02-two/HANDOFF.md is 4')
   })
 
   it('DW-13 no epic: a branch and a folder that name none, a name that fits no folder, or two', async () => {
@@ -1348,6 +1257,7 @@ describe('session guard: the session\'s own handoff (story 110.14)', () => {
     const old = readFileSync(SLOT_SOURCE, 'utf8').replace('export function chosen(', 'function chosen(')
     writeFileSync(join(t.repo, '.saen', 'session-handoff.mjs'), old)
     put(t.repo, 'src/b.ts', 'x\n')
-    expect((await stop(t)).stderr).toContain('docs/epics/02-two/HANDOFF.md is 4')
+    expect((await stop(t)).status).toBe(0)
+    expect(await choice(t)).toContain('docs/epics/02-two/HANDOFF.md is 4')
   })
 })

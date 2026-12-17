@@ -172,23 +172,12 @@ function batchLab() {
 }
 
 describe('T6: the check gate (DW-7, DW-1)', () => {
-  it('a good override is read before the batch check: no record is read, the pattern says unchecked, and allLogged logs checked: false', async () => {
-    const lab = batchLab()
-    const run = await inState(async () => {
-      const found = gateFile.guardBatch(lab.gits, classify, lab.system)
-      const logged = await lease.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined))
-      return { found, logged }
-    }, 'free text reason')
-    expect(run.result.found.pattern).toBe(`checks batch ${EPIC} (unchecked)`)
-    expect([run.result.found.lines, run.result.logged, lab.reads.n]).toEqual([[], true, 0])
-    expect(run.overrides.map(({ pattern, checked }) => ({ pattern, checked }))).toEqual([{ pattern: `checks batch ${EPIC} (unchecked)`, checked: false }])
-  })
-  it('without an override the batch check runs as before (the store is read once; the refusal names no owner-away words)', async () => {
-    const lab = batchLab()
-    const run = await inState(() => gateFile.guardBatch(lab.gits, classify, lab.system), undefined)
-    expect(run.result.pattern).toBe(`checks batch ${EPIC}`)
-    expect(lab.reads.n).toBe(1)
-    expect(JSON.stringify(run.result)).not.toContain('Only the owner')
+  it('kit 1.9.2 (story 113.1): with or without an override, a story worktree is not held: nothing read, nothing logged', async () => {
+    for (const reason of ['free text reason', undefined]) {
+      const lab = batchLab()
+      const run = await inState(() => gateFile.guardBatch(lab.gits, classify, lab.system), reason)
+      expect([run.result, lab.reads.n, run.overrides]).toEqual([null, 0, []])
+    }
   })
 })
 

@@ -4,12 +4,25 @@
 // broker-status.mjs); it has no command line. It uses Node built-ins and starts only git (the repo's id, through
 // run-ledger.mjs and opt-in.mjs) and, when it is on, `node .saen/watchman.mjs pass --quick`, from a list of arguments
 // and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
+// The CPU readings and the caller's right come through the system it is given (broker-caps.mjs SYSTEM's cpuUsed,
+// cpuSecondsOf and inChain, which broker.mjs's SYSTEM has); a system without them reads nothing and refuses every cancel.
 //
 // THE EVENT LOG: `<state folder>/leases/events.jsonl`, mode 0600, one line of JSON an event (run-ledger.mjs's
 // appendLine): { time (ISO), type, lease?, class?, what?, repo?, reason?, waitedS?, ranS?, ... }. `type` is one of
 // TYPES. At MAX_BYTES the file moves to `events.jsonl.1` (one kept) before the next line. A write that fails (a full
 // disk, a link, another user's file, a looser mode) prints one line on stderr and never fails a run. broker.mjs's
 // waiting runs do not look again when this file changes (its waker leaves these names out).
+// BOOKED AND USED (story 113.3): `grant` has `booked` ({ cpu, memGb }: its grant) and `machine`; the first `wait` of a
+// run has `asked` ({ cpu, memGb }: its minimum) and `machine`; `machine` is { booked (the live leases' grants, summed),
+// usedCpu (the CPUs they use by broker-caps.mjs cpuUsed, summed over those measured; null when none is), unmeasured
+// (how many are not), idleCpu (the machine's CPUs less the one-minute load, at that moment; null when unread) }.
+// USE PER MINUTE: from its grant, the run's process reads the lease's CPU-seconds every 5 s (broker-caps.mjs
+// cpuSecondsOf: its scope's cgroup cpu.stat, else its process tree); its `end` has `booked` (its grant as granted),
+// `usedCpu` (CPUs on average over the run) and `usedPerMin` (CPUs in each minute, the last one partial), both left
+// out when nothing could be read; a lease taken with acquire() alone (a full check) gets the same `end` when this process
+// releases it (endTracked). THE STACK WAIT: a run that waits for a pool stack logs `stack-wait` ({ reason }) when that
+// wait starts, and again ({ reason, stack (null when none was taken, a throw too), waitedS, waitedMin }) when it ends. `cancel`: a waiting
+// run that `broker.mjs cancel` ended ({ by: the caller's pid }).
 // THE FILES OF A RUN: `<state folder>/progress/<lease>.txt` (the folder 0700; the file is the command's to write,
 // SAEN_PROGRESS_FILE), `<state folder>/idle/<lease>.json` (what rule 6 kept of the lease) and `idle/<lease>.stopped`
 // (written by broker-idle.mjs when rule 6 stopped the run); all are removed when the lease ends.
@@ -39,6 +52,11 @@
 //                                 wait (broker-status.mjs's wait line); note(stack) records it; the stack or null
 //   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
 //   tagOf(lease)                  { lease, class, what, repo? } for an event
+//   granted(lease, leases, waitedS, system)  logs `grant` (BOOKED AND USED; leases: the others live) and track()s it
+//   track(lease, system) / untrack(id)  USE PER MINUTE: starts the readings / stops them: { usedCpu, usedPerMin } or {}
+//   endTracked(id, system)        broker.mjs release: the `end` of a lease tracked here that endRun did not end
+//   bookedOf(lease), machineOf(leases, system)  the `booked` and `machine` fields of BOOKED AND USED
+//   cancelWait(id, h, system)     broker.mjs cancel (see the function)
 //   runCommand(argv, cpus, env, started, system)  broker.mjs run's command: system.spawn (its own process group, M2)
 //                                 with `{cpus}` replaced; signals passed on to its group (system.killGroup, else the
 //                                 child); started({ pgid, pgidStart }) once it runs; its exit code (128 + a signal;
@@ -65,14 +83,16 @@ import { waitLine, waitReason } from './broker-status.mjs'
 import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'broker'
-export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back'])
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back', 'cancel', 'stack-wait'])
 export const EVENTS = 'leases/events.jsonl'
 const MAX_BYTES = 10 * 1024 * 1024
 const LAST = 5 // ended runs that make the expected time
 const MODULES = ['psi', 'idle', 'stacks']
 const TELL_MS = 10 * 60_000 // a waiting run says again why it waits
 const STACK_MS = 5_000 // between two takes
-const why = (error) => (error instanceof Error ? error.message : String(error))
+const TRACK_MS = 5_000 // between two readings of a lease's CPU-seconds (USE PER MINUTE)
+const tenth = (n) => Math.round(n * 10) / 10
+const why =(error) => (error instanceof Error ? error.message : String(error))
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 
 export const SYSTEM = Object.freeze({
@@ -235,26 +255,93 @@ export async function modules(system = SYSTEM) {
 
 /** Takes a pool stack (take), waiting while it says wait; note(stack) records it in the lease. The stack, or null. */
 export async function takeStack(lease, settings, stacks, note, system = SYSTEM) {
-  for (let said = null, at = 0; ;) {
-    const got = await stacks.take(lease, settings, moduleSystem(stacks, system)) // a stack that cannot start throws
-    if (typeof got?.wait !== 'string') return Number.isInteger(got?.stack) ? (await note(got.stack), got.stack) : null
-    if (got.wait !== said || system.wall() - at >= TELL_MS) {
-      system.err(`${waitLine({ class: lease.class, what: lease.what, since: lease.since, reason: (said = got.wait), place: 1 }, system)}\n`)
-      at = system.wall()
+  let [said, from, taken] = [null, null, null]
+  try {
+    for (let at = 0; ;) {
+      const got = await stacks.take(lease, settings, moduleSystem(stacks, system)) // a stack that cannot start throws
+      if (typeof got?.wait !== 'string') return Number.isInteger(got?.stack) ? ((taken = got.stack), await note(got.stack), got.stack) : null
+      if (from === null) stackWait(lease, got.wait, (from = system.wall()), undefined, system)
+      if (got.wait !== said || system.wall() - at >= TELL_MS) {
+        system.err(`${waitLine({ class: lease.class, what: lease.what, since: lease.since, reason: (said = got.wait), place: 1 }, system)}\n`)
+        at = system.wall()
+      }
+      await new Promise((done) => system.timer(STACK_MS, done))
     }
-    await new Promise((done) => system.timer(STACK_MS, done))
+  } finally {
+    if (from !== null) stackWait(lease, said, from, taken, system) // the wait closes however it ends (a throw: stack null)
   }
 }
 
+/** A `stack-wait` event: when the wait starts (stack undefined), and when it ends (the stack taken, or null) with the
+ * minutes it waited. See THE STACK WAIT at the top of this file. */
+function stackWait(lease, reason, from, stack, system) {
+  const waitedS = Math.max(0, Math.round((system.wall() - from) / 1000))
+  log({ type: 'stack-wait', ...tagOf(lease), reason, ...(stack === undefined ? {} : { stack, waitedS, waitedMin: tenth(waitedS / 60) }) }, system)
+}
+
+// ── booked and used (USE PER MINUTE at the top of this file) ─────────────────
+const TRACKS = new Map() // lease id -> { stop, base, marks, last }
+/** What a lease booked: { cpu, memGb } of its grant. */
+export const bookedOf = (lease) => ({ cpu: lease.cpu.grant, memGb: tenth(lease.mem.grant) })
+/** The machine as a wait or a grant sees it: the live leases' booking, their measured use, the CPUs idle by load. */
+export function machineOf(leases, system = SYSTEM) {
+  const used = leases.map((one) => attempt(() => system.cpuUsed(one))).filter(Number.isFinite)
+  const [cpus, load] = [attempt(() => system.cpus()), attempt(() => system.loadavg()[0])]
+  const idleCpu = Number.isFinite(cpus) && Number.isFinite(load) ? Math.max(0, tenth(cpus - load)) : null
+  const booked = leases.reduce((all, one) => ({ cpu: all.cpu + one.cpu.grant, memGb: tenth(all.memGb + one.mem.grant) }), { cpu: 0, memGb: 0 })
+  return { booked, usedCpu: used.length === 0 ? null : tenth(used.reduce((a, b) => a + b, 0)), unmeasured: leases.length - used.length, idleCpu }
+}
+/** Starts reading the lease's CPU-seconds every TRACK_MS (an unref'd timer), for its `end` event. */
+export function track(lease, system = SYSTEM) {
+  if (TRACKS.has(lease.id)) return
+  const kept = { base: lease.scope === undefined ? null : { at: lease.since, cpuS: 0 }, marks: [], last: null } // a new scope starts at 0
+  const tick = () => {
+    const cpuS = attempt(() => system.cpuSecondsOf(lease))
+    if (!Number.isFinite(cpuS)) return
+    const now = { at: system.wall(), cpuS }
+    kept.base ??= now
+    if (now.cpuS < kept.base.cpuS) return
+    if (now.at - (kept.marks.at(-1) ?? kept.base).at >= 60_000) kept.marks.push(now)
+    kept.last = now
+  }
+  const timer = setInterval(tick, TRACK_MS)
+  timer.unref?.()
+  TRACKS.set(lease.id, { lease, kept, tick, stop: () => clearInterval(timer) })
+  tick()
+}
+/** A lease that this process tracks and that ends without endRun (acquire and release alone, as full-check.mjs and
+ * parallel-suite.mjs do): untrack it and log its `end` with booked and used. Nothing when it is not tracked here. */
+export function endTracked(id, system = SYSTEM) {
+  const lease = TRACKS.get(id)?.lease
+  if (lease === undefined) return
+  const use = untrack(id)
+  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)), booked: bookedOf(lease), ...use }, system)
+}
+/** Stops the reading of a lease, after a last one; its use: { usedCpu, usedPerMin } (CPUs: the run's average, each
+ * minute's), or {} when nothing was read. */
+export function untrack(id) {
+  const found = TRACKS.get(id)
+  if (found === undefined) return {}
+  found.stop()
+  TRACKS.delete(id)
+  found.tick() // a scope that has gone by now is not read: the last reading stands
+  const { base, marks, last } = found.kept
+  if (base === null || last === null || last.at <= base.at) return {}
+  const points = [base, ...marks, ...(marks.at(-1) === last ? [] : [last])]
+  const rate = (a, b) => Math.max(0, tenth((b.cpuS - a.cpuS) / ((b.at - a.at) / 1000)))
+  return { usedCpu: rate(base, last), usedPerMin: points.slice(1).map((one, at) => rate(points[at], one)) }
+}
+
 /** The end of a run's lease, its command ended: give the stack, reap (R15), free() the lease, drop its files, log
- * `end`, sweep the pool, a quick watchman pass. The idle minutes when rule 6 stopped it, else null. */
+ * `end` (booked and used), sweep the pool, a quick watchman pass. The idle minutes when rule 6 stopped it, else null. */
 export async function endRun(lease, { stack, settings, on, free }, system = SYSTEM) {
+  const use = untrack(lease.id) // before free(), which stops it too
   if (stack !== null) await on('stacks', 'give', { ...lease, stack })
   await on('idle', 'reap', lease) // before the lease file goes
   const idleMin = stoppedAfter(lease.id, settings.broker?.idle?.stopMin ?? 30, system)
   await free()
   dropRun(lease.id, system)
-  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)) }, system)
+  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)), booked: bookedOf(lease), ...use }, system)
   await on('stacks', 'sweep', settings)
   kickWatchman(settings, system)
   return idleMin
@@ -267,7 +354,7 @@ export const tagOf = (lease) => ({ lease: lease.id, class: lease.class, what: le
  * prints the wait line when it starts to wait, when the reason changes and every TELL_MS. The new wait state. */
 export function tellWait(wait, me, got, hold, settings, system = SYSTEM) {
   const [reason, now] = [waitReason({ me, ...got, hold }, system), system.wall()]
-  if (wait === null) log({ type: 'wait', ...tagOf(me), reason }, system), kickWatchman(settings, system)
+  if (wait === null) log({ type: 'wait', ...tagOf(me), reason, asked: { cpu: me.cpu.min, memGb: tenth(me.mem.min) }, machine: machineOf(got.leases ?? [], system) }, system), kickWatchman(settings, system)
   if (reason === hold && !wait?.held) log({ type: 'psi-hold', ...tagOf(me), reason }, system)
   const tell = wait === null || reason !== wait.reason || now - wait.at >= TELL_MS
   if (tell) system.err(`${waitLine({ class: me.class, what: me.what, since: me.arrival, reason, place: got.place }, system)}\n`)
@@ -281,6 +368,28 @@ export function givebacks(changes, system = SYSTEM) {
     if (back) log({ type: 'take-back', ...tagOf(lease), reason: `${-cpu} CPUs: lent room short`, cpu: lease.cpu.grant }, system)
     else if (head && (cpu < 0 || mem < 0)) log({ type: 'giveback', ...tagOf(lease), reason: `${given} for ${head.class} '${head.what}'` }, system)
   }
+}
+
+/** broker.mjs cancel <id>: under the lock, marks a waiting run cancelled (`leases/<id>.cancel`; its own look then ends it
+ * with exit 4) when the caller is in its parent chain (broker-caps.mjs inChain). h: broker.mjs's folder, locked,
+ * readEntries, writeEntry and self. The exit code: 0 marked; 1 no such waiting run, or refused (one line each). */
+export async function cancelWait(id, h, system = SYSTEM) {
+  const [where, caller] = [h.folder(system, false), attempt(() => system.identity(system.ppid()))]
+  const refused = !existsSync(where.dir) ? `no waiting run ${id}` : await h.locked(where, h.self(system), system, () => {
+    const wait = h.readEntries(where, system).waits.find((one) => one.id === id)
+    if (wait === undefined) return `no waiting run ${id}`
+    if (attempt(() => system.inChain(wait, caller?.is === 'running' ? caller : null)) !== true) return `cancel refused: the caller (process ${system.ppid()}) is not in the parent chain of the waiting run's process ${wait.pid}`
+    h.writeEntry(where.dir, `${id}.cancel`, { by: caller.pid, at: system.wall() })
+    log({ type: 'cancel', ...tagOf(wait), by: caller.pid }, system)
+    return null
+  })
+  return refused === null ? (system.out(`${NAME}: cancelled ${id}\n`), 0) : (system.err(`${NAME}: ${refused}\n`), 1)
+}
+
+/** Logs a `grant` (its booking and the machine at that moment) and starts reading its use. */
+export function granted(lease, leases, waitedS, system = SYSTEM) {
+  log({ type: 'grant', ...tagOf(lease), waitedS, ...(lease.lent ? { lent: true } : {}), booked: bookedOf(lease), machine: machineOf(leases, system) }, system)
+  track(lease, system)
 }
 
 /** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), expectedS

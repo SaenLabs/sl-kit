@@ -172,11 +172,13 @@ async function doctors(top, settings, system) {
       .map((one) => one.stack), [])
     : [null]
   if (stacks.length === 0) return [{ ok: true, text: 'stack doctor: ok (no free pool stack)' }]
+  // `{stack}` is the stack's own name, as in the stack commands (broker-stacks.mjs, 113.7 M4); SAEN_STACK_ID its number
+  const names = new Map(attempt(() => (system.poolStacks ?? poolStacks)(system).filter((one) => one.repo === repo).map((one) => [one.stack, one.name ?? String(one.stack)]), []))
   return Promise.all(stacks.map(async (n) => {
     const env = { ...system.env() }
     delete env.SAEN_STACK_ID
     if (n !== null) env.SAEN_STACK_ID = String(n)
-    const why = await doctorRun(n === null ? hook : hook.replaceAll('{stack}', String(n)), top, env, system.doctorMs ?? DOCTOR_MS)
+    const why = await doctorRun(n === null ? hook : hook.replaceAll('{stack}', names.get(n) ?? String(n)), top, env, system.doctorMs ?? DOCTOR_MS)
     const name = n === null ? 'stack' : `stack ${n}`
     return line(`${name} doctor`, why === null ? null : `${name} doctor ${why}`)
   }))
