@@ -7,7 +7,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 ## 1.9.2
 
 Released 2026-12-17. Tarball `saenlabs-kit-1.9.2.tgz`, sha256
-`a69d445f45b2eccfda2cc656bf29754ae946452622e166d759d14faa91caad85`.
+`9ae5ff8c8d967b7370a3e901e4fc77b8561c3e96030a16f6cfaf8dee2a898239`.
 
 1.9.1 was never published: this release holds its changes too (the part "From 1.9.1" below). 1.9.2 is about speed
 with every check still run: the next batch builds while the last is checked, a red batch check is fixed in one round,
