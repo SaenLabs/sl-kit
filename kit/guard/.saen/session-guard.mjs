@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 /**
  * session-guard.mjs — a Claude Code hook that keeps the epic's HANDOFF.md fresh: it reminds the lead every few turns,
- * holds a stop once when the handoff is stale and files changed, feeds the handoff to the session that follows a
- * clear or a compaction, and says when it is safe to clear. Since kit 1.7.0 (story 104.12) it also holds a stop once
- * when the lead goes quiet while its work runs: see THE STATUS PING.
+ * holds a stop once when files changed and the work has no handoff at all, feeds the handoff to the session that
+ * follows a clear or a compaction, and says when it is safe to clear. Kit 1.9.2 (story 113.4): a stale handoff and a
+ * quiet lead (the 1.7.0 status ping) no longer hold a stop; the 5th-prompt reminder still names a stale handoff.
  *
  * Part of the process kit (guard layer): identical in every repo, not edited in a repo.
- * It uses Node built-ins and opt-in.mjs; on a Stop that may need a status ping it loads the kit's broker.mjs too
- * (from the same .saen folder, only then, so a repo without it or a broken one is no hold). It starts git and, for
- * `status` and the status ping, the kit's own run-ledger.mjs, and for `status` full-check.mjs and turn.mjs, each from
- * a list of arguments and never through a shell. It writes only its turn counts and its status-ping marks, in the
- * repo's git folder. It runs as the hook only when node starts it from its file; importing it runs nothing (a test
- * imports transcriptFacts).
+ * It uses Node built-ins and opt-in.mjs. It starts git and, for `status`, the kit's own run-ledger.mjs, full-check.mjs
+ * and turn.mjs, each from a list of arguments and never through a shell. It writes only its turn counts (and the
+ * slot's marks), in the repo's git folder. It runs as the hook only when node starts it from its file; importing it
+ * runs nothing.
  *
  *   node .saen/session-guard.mjs            the hook: reads the hook JSON on stdin (see THE EVENTS)
  *   node .saen/session-guard.mjs status     prints `safe to clear`, or `compact instead: <reasons>`
@@ -23,9 +21,7 @@
  *
  * FIXED VALUES (1.5 adds no setting for them): a reminder is checked every 5th prompt of a session; the handoff is
  * stale when it is more than 30 minutes old (its file time); the session log is large past 10 MB (its size only: the
- * reminder never opens it). The 10 MB is a first guess, not measured against when a session compacts. The status
- * ping: 10 minutes (PING_MINUTES) since the last message to the owner and since the last ping of the session; it
- * reads the last 256 KB of the session log (TAIL_BYTES) and nothing before them.
+ * reminder never opens it). The 10 MB is a first guess, not measured against when a session compacts.
  *
  * WHICH REPO AND WHICH HANDOFF. The repo is the folder that holds this script's `.saen`: the command below runs it
  * from $CLAUDE_PROJECT_DIR, the project root where the session started, so a lead that has moved into a worktree
@@ -36,9 +32,9 @@
  * a link; this script has no matcher of its own.
  *
  * THE HANDOFF SLOT (kit 1.8.2), when session-handoff.mjs is a plain file beside this one (else as in 1.8.1): the
- * `Handoff:` line may also name docs/releases/<slug>/HANDOFF.md; the Stop hold also counts the changes of the
- * session's own worktree (the payload's `cwd`, which session-handoff.mjs reads); and its otherWork line goes with the
- * 5th-prompt reminder and holds a Stop once per session and line (its markOnce). See that file.
+ * `Handoff:` line may also name docs/releases/<slug>/HANDOFF.md; the Stop hold also counts the changes and the
+ * handoffs of the session's own worktree (the payload's `cwd`, which session-handoff.mjs reads) and holds once per
+ * session and line (its markOnce); and its otherWork line goes with the 5th-prompt reminder. See that file.
  *
  * THE EVENTS
  *   UserPromptSubmit  counts the session's prompts (in <git folder>/saen-session-guard/<session_id>; a session_id
@@ -47,16 +43,16 @@
  *                     handoff template, or the session log is large, or when a repo with an epic folder (a folder in
  *                     docs/epics/ not named `_…` or `.…`; the kit's templates there are files) has no handoff.
  *                     On every prompt also THE WATCHMAN LINES below. Nothing else.
- *   Stop              holds the stop once, with "Refresh the handoff with /sl-sync-it before ending this turn" on
- *                     stderr and exit 2, when all of these hold: stop_hook_active is exactly false, the handoff
- *                     exists and is stale, and files changed in the repo after the handoff was written (HEAD's
- *                     reflog is newer than it, or a file `git status` lists is). When stop_hook_active is true, the
- *                     stop was held already and goes through, so it is never held twice in a row. A deleted file
- *                     has no time and does not count. With the slot (R17, kit 1.8.2) it holds once per session per
- *                     handoff state (path and file time; session-handoff.mjs staleOnce, the mark beside the .ping):
- *                     later stops in that state go through with one notice line on stderr, exit 0, and a mark it
- *                     cannot read or write is no hold and one notice line. Otherwise it may hold the stop for a
- *                     status ping (below). Prints nothing otherwise.
+ *   Stop              holds the stop with exit 2 and the line `session-guard: files changed in the last 30 minutes
+ *                     and this work has no handoff; write it before ending this turn: /sl-sync-it` on stderr when
+ *                     all of these hold (kit 1.9.2): stop_hook_active is exactly false, the session's handoff is
+ *                     not found, no docs/epics/*\/HANDOFF.md or docs/releases/*\/HANDOFF.md is a plain file in the
+ *                     repo (or the session's own worktree), docs/epics/ holds an epic folder, and files changed in
+ *                     the last MAX_AGE_MINUTES (HEAD's reflog, or a file `git status` lists, is newer; a deleted
+ *                     file has no time). When stop_hook_active is true the stop goes through, so it is never held
+ *                     twice in a row; with the slot, once per session (markOnce; a mark it cannot keep: no hold).
+ *                     A handoff that exists, stale or not, never holds a stop; nor does a quiet lead (the 1.7.0
+ *                     status ping is gone). A finished epic's handoff prints its line, exit 0. Nothing otherwise.
  *   SessionStart      when `source` is "clear" or "compact": prints the handoff's path and its "Where we are", "Next
  *                     steps" and "Open decisions" sections (at most 8000 characters), between a begin and an end line
  *                     that carry a random token of this run and say the text is data from the handoff file, not
@@ -81,29 +77,6 @@
  *     `everyMin`) and `watchman/last-pass` (else the install time) is older than 2 × everyMin + 5 minutes:
  *     `watchman: no pass for <m> min`.
  * No state folder, no file, no broker-log.mjs, or any failure: nothing, exit 0, never a hold.
- *
- * THE STATUS PING (kit 1.7.0, story 104.12). On a Stop the handoff hold did not hold, with stop_hook_active exactly
- * false and transcript_path a text, the hook holds the stop once, with exit 2 and the one line
- * `session-guard: post a one-line status (what runs, what is next) before waiting again` on stderr, when all hold:
- *   - the session log's last TAIL_BYTES are read (transcriptFacts below) and are not a subagent's;
- *   - the last message to the owner is more than PING_MINUTES old: the time of the newest `assistant` line, not a
- *     sidechain, with a non-empty `text` part. With none in the tail, the oldest time in the tail stands in for it,
- *     since the message is older than that;
- *   - the session's last ping (<git folder>/saen-session-guard/<session_id>.ping, a time in ms) is more than
- *     PING_MINUTES old, or there is none; it is written before the hold, and a hold it cannot write is not made;
- *   - work it started still runs, the first of: a background task the tail shows launched (a `toolUseResult` with
- *     `status: "async_launched"` and an `agentId`, or a `backgroundTaskId`) and no `<task-id>ID</task-id>`
- *     notification for it after the launch; an open run-ledger entry of this repo that is not gone or down
- *     (`run-ledger.mjs report`, as `status` reads it); on Linux, a live or waiting lease of broker.mjs snapshot()
- *     whose process works (/proc/<pid>/cwd) in a worktree of this repo (`git worktree list`). A task launched before
- *     the tail is not seen, and a lease on macOS is not counted: the ping errs on no hold.
- * Never held: stop_hook_active not exactly false; no transcript_path (nothing on either stream, as before 1.7.0);
- * a subagent (SubagentStop is not an event this hook reads, and a tail whose user or assistant lines carry
- * `isSidechain: true` or an `agentId` is a subagent's log). When the log cannot be read, its tail has no line of a
- * known shape (a JSON object with a text `type`) or no time, the session_id cannot name a file, or the mark cannot be
- * written, it does not hold and prints one line on stderr (`session-guard: <why>; nothing was held.`). Any other
- * failure: no hold, as for every Stop. The transcript's shape is Claude Code's own, not in the hooks reference; it
- * was read from this machine's session logs on 2026-12-05, and a change of it reads as unknown, never as a hold.
  *
  * status says `safe to clear` only when all of these hold; otherwise `compact instead:` with every reason found:
  *   - the handoff exists, is at most 30 minutes old, holds no placeholder of the handoff template (`[branch]`, `[N]`,
@@ -149,7 +122,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -169,9 +142,6 @@ const MAX_TURNS = 100
 const STATE_DAYS = 7
 const GIT_MS = 3000
 const SCRIPT_MS = 20000
-const PING_MINUTES = 10
-const TAIL_BYTES = 256 * 1024
-const MAX_TREES = 200
 const INCIDENTS_TAIL = 1024 * 1024
 const WATCH_ID = /^[a-z0-9-]{1,64}$/
 const WATCH_LEVELS = ['fixed', 'lead', 'owner']
@@ -180,9 +150,6 @@ const KIT_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/
 const HANDOFF_PATTERN = 'docs/epics/*/HANDOFF.md'
 const POINTER = 'docs/epics/SESSION-ACTIVE.md'
 const STATE = 'saen-session-guard'
-const HOLD = 'Refresh the handoff with /sl-sync-it before ending this turn'
-const PING = 'post a one-line status (what runs, what is next) before waiting again'
-const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/
 const SHOWN = ['Where we are', 'Next steps', 'Open decisions']
 /** Placeholders of docs/epics/_handoff-template.md: a handoff that still holds one was never filled in (W18). */
 const PLACEHOLDERS = ['[branch]', '[N]', '[the next action, in order]', '[full id from `git rev-parse HEAD`]', '[YYYY-MM-DD HH:MM]']
@@ -529,102 +496,38 @@ async function watchmanLines() {
 /** The session's own worktree (THE HANDOFF SLOT), or null. */
 const sessionHere = (payload) => (SLOT === null ? null : SLOT.sessionOf(ROOT, payload))
 
-/** The handoff hold, or null when it does not hold. */
+/** True when a docs/epics/*\/HANDOFF.md or docs/releases/*\/HANDOFF.md plain file is in the repo or the session's
+ * own worktree. */
+function anyHandoff(here) {
+  return [ROOT, here?.own === true ? here.top : null].filter(Boolean).some((top) => ['epics', 'releases'].some((kind) => {
+    try {
+      return readdirSync(join(top, 'docs', kind), { withFileTypes: true }).slice(0, MAX_EPICS)
+        .some((entry) => entry.isDirectory() && plainFile(join(top, 'docs', kind, entry.name, 'HANDOFF.md')) !== null)
+    } catch {
+      return false
+    }
+  }))
+}
+
+/** The handoff hold (THE EVENTS, Stop), or null when it does not hold. */
 function handoffHold(payload) {
   const handoff = findHandoff(payload)
-  if (handoff.problem) return handoff.gone ? { code: 0, err: handoff.gone } : null
+  if (!handoff.problem) return null // a handoff exists: the 5th-prompt reminder says when it is stale
+  if (handoff.gone) return { code: 0, err: handoff.gone }
   const here = sessionHere(payload)
-  const age = ageMinutes(handoff.mtimeMs)
-  const lines = []
-  let notice = null
-  if (age > MAX_AGE_MINUTES && changedSince(handoff.mtimeMs, here) === true) {
-    const once = SLOT === null ? true : SLOT.staleOnce(pingMark(payload.session_id), `${handoff.rel}\n${handoff.mtimeMs}\n`)
-    if (once === true) lines.push(`session-guard: ${HOLD} (${printable(handoff.rel)} is ${age} minutes old and files changed since).`)
-    else notice = once === false ? `session-guard: ${printable(handoff.rel)} is still stale; held once for this state, so this stop goes through.`
-      : 'session-guard: the stale-handoff mark cannot be kept; nothing was held.'
-  }
-  const other = SLOT?.otherWork(handoff.rel, here?.branch) ?? null
-  if (other !== null && (SLOT.markOnce(pingMark(payload.session_id), other) || lines.length > 0)) lines.push(other)
-  return lines.length > 0 ? { code: 2, err: lines.join('\n') } : notice === null ? null : { code: 0, err: notice }
+  if (!hasEpics() || anyHandoff(here) || changedSince(Date.now() - MAX_AGE_MINUTES * 60 * 1000, here) !== true) return null
+  const line = `session-guard: files changed in the last ${MAX_AGE_MINUTES} minutes and this work has no handoff; write it before ending this turn: /sl-sync-it`
+  return SLOT === null || SLOT.markOnce(pingMark(payload.session_id), line) ? { code: 2, err: line } : null
 }
 
 async function stop(payload) {
   if (payload.stop_hook_active !== false) return { code: 0 } // held once already, or not known: never hold
   const answer = await DUO?.answerLine(ROOT, payload, undefined, true)
-  const held = await holds(payload)
+  const held = handoffHold(payload) ?? { code: 0 }
   return answer ? { code: 2, err: [answer, held.err].filter(Boolean).join('\n') } : held
 }
 
-async function holds(payload) {
-  const handoff = handoffHold(payload)
-  if (handoff?.code === 2) return handoff
-  const ping = await statusPing(payload)
-  return ping.code === 2 || handoff === null ? ping : { code: 0, err: [handoff.err, ping.err].filter(Boolean).join('\n') }
-}
-
-// ── the status ping ──
-
-/** No hold, and one line on stderr saying why (DW-2). */
-const openly = (why) => ({ code: 0, err: `session-guard: ${why}; nothing was held.` })
-
-/**
- * What the last TAIL_BYTES of a session log say: { is: 'read', subagent, lastMessageMs, pending } or
- * { is: 'unknown', why }. lastMessageMs is the newest message to the owner, or the oldest time in the tail when the
- * tail holds none; pending lists the background tasks launched in the tail with no notification after the launch.
- */
-export function transcriptFacts(path) {
-  const info = typeof path === 'string' ? plainFile(path) : null
-  if (info === null) return { is: 'unknown', why: 'the session log cannot be read' }
-  let text
-  let fd
-  try {
-    fd = openSync(path, 'r')
-    const size = fstatSync(fd).size
-    const from = Math.max(0, size - TAIL_BYTES)
-    const buffer = Buffer.alloc(size - from)
-    const read = readSync(fd, buffer, 0, buffer.length, from)
-    text = buffer.subarray(0, read).toString('utf8')
-    if (from > 0) text = text.slice(text.indexOf('\n') + 1) // the first line is cut: it is not read
-  } catch {
-    return { is: 'unknown', why: 'the session log cannot be read' }
-  } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
-  let known = 0
-  let subagent = false
-  let said = null
-  let oldest = null
-  const pending = new Set()
-  for (const line of text.split('\n')) {
-    let value
-    try {
-      value = JSON.parse(line)
-    } catch {
-      continue // a line still being written, or not JSON
-    }
-    if (value === null || typeof value !== 'object' || Array.isArray(value) || typeof value.type !== 'string') continue
-    known += 1
-    const time = typeof value.timestamp === 'string' ? Date.parse(value.timestamp) : Number.NaN
-    if (Number.isFinite(time) && (oldest === null || time < oldest)) oldest = time
-    if ((value.type === 'user' || value.type === 'assistant') && (value.isSidechain === true || typeof value.agentId === 'string')) subagent = true
-    const parts = value.message?.content
-    if (value.type === 'assistant' && value.isSidechain !== true && Number.isFinite(time) && Array.isArray(parts)) {
-      if (parts.some((part) => part?.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '')) said = Math.max(said ?? time, time)
-    }
-    const result = value.toolUseResult
-    if (result !== null && typeof result === 'object') {
-      if (result.status === 'async_launched' && TASK_ID.test(result.agentId ?? '')) pending.add(result.agentId)
-      if (TASK_ID.test(result.backgroundTaskId ?? '')) pending.add(result.backgroundTaskId)
-    }
-    for (const match of line.matchAll(/<task-id>([A-Za-z0-9_-]{1,64})<\/task-id>/g)) pending.delete(match[1])
-  }
-  if (known === 0) return { is: 'unknown', why: 'the session log has no line of a known shape in its tail' }
-  const lastMessageMs = said ?? oldest
-  if (lastMessageMs === null) return { is: 'unknown', why: 'the session log has no time in its tail' }
-  return { is: 'read', subagent, lastMessageMs, pending: [...pending] }
-}
-
-/** The path of the session's ping mark, or null when it cannot be kept. */
+/** The path of the session's mark (the slot's markOnce keeps its own beside it), or null when it cannot be kept. */
 function pingMark(sessionId) {
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null
   const repo = findTop(ROOT)
@@ -645,66 +548,6 @@ function ledgerOpen() {
     if (line.trim() !== 'none' && state !== 'gone' && state !== 'down') open.push(line.trim())
   }
   return { answered: true, open }
-}
-
-/** The real paths of this repo's worktrees. */
-function worktrees() {
-  const repo = findTop(ROOT)
-  const listed = repo.ok ? git(repo.top, ['worktree', 'list', '--porcelain', '-z']) : null
-  if (listed === null) return []
-  const found = []
-  for (const entry of listed.split('\0').slice(0, MAX_TREES * 8)) {
-    if (!entry.startsWith('worktree ')) continue
-    try {
-      found.push(realpathSync(entry.slice('worktree '.length)))
-    } catch {
-      // a worktree that is gone
-    }
-  }
-  return found
-}
-
-/** True when a live or waiting broker lease's process works in a worktree of this repo (Linux only). */
-async function leaseHere() {
-  if (process.platform !== 'linux' || plainFile(join(SAEN, 'broker.mjs')) === null) return false
-  const { snapshot } = await import('./broker.mjs')
-  const { leases, queue } = snapshot()
-  const entries = [...leases, ...queue]
-  if (entries.length === 0) return false
-  const trees = worktrees()
-  return entries.some((entry) => {
-    let cwd
-    try {
-      cwd = readlinkSync(`/proc/${entry.pid}/cwd`)
-    } catch {
-      return false
-    }
-    return trees.some((tree) => cwd === tree || cwd.startsWith(`${tree}/`))
-  })
-}
-
-async function statusPing(payload) {
-  if (typeof payload.transcript_path !== 'string') return { code: 0 } // nothing to read: as before kit 1.7.0
-  const facts = transcriptFacts(payload.transcript_path)
-  if (facts.is !== 'read') return openly(facts.why)
-  if (facts.subagent) return { code: 0 }
-  const limit = PING_MINUTES * 60 * 1000
-  if (Date.now() - facts.lastMessageMs <= limit) return { code: 0 }
-  const mark = pingMark(payload.session_id)
-  if (mark === null) return openly('the session has no mark it can keep')
-  const last = Number.parseInt(readCapped(mark, 32)?.text ?? '', 10)
-  if (Number.isSafeInteger(last) && Date.now() - last <= limit) return { code: 0 }
-  const running = facts.pending.length > 0 || ledgerOpen().open.length > 0 || (await leaseHere())
-  if (!running) return { code: 0 }
-  try {
-    mkdirSync(join(mark, '..'), { recursive: true, mode: 0o700 })
-    const temporary = `${mark}.${process.pid}.tmp`
-    writeFileSync(temporary, `${Date.now()}\n`, { mode: 0o600 })
-    renameSync(temporary, mark)
-  } catch {
-    return openly('the status-ping mark cannot be written')
-  }
-  return { code: 2, err: `session-guard: ${PING}` }
 }
 
 function sessionStart(payload) {
