@@ -19,7 +19,11 @@
 //              docs/epics/ passes, and an empty commit does not.
 //   heavy run  outside the worker: the runs in HEAVY of a .saen/ folder's scripts, a match of a broker.commands entry
 //              or of a command in the settings' CHECKS (package.json scripts are followed on both sides).
-//   session    in every session: a `claude` command that opens a session, also through tmux, screen or script.
+//   session    in every session: a `claude` command that opens a session, also through tmux, screen or script. The
+//              one allowed opener is `node .saen/drive.mjs start` (kit 1.9.2, docs/workflow/drive.md): a drive.mjs
+//              run whose first word is not start, status, stop or next opens sessions and is refused.
+//              The driver claims the worker role with its own id; a session sessions.mjs driverOf lists for that
+//              driver and its epic is the worker wherever it was opened (its worktree is the driver's choice).
 //   file       in every session: a write to the main worktree's SESSION-ACTIVE.md, its removal, a link to it, and the
 //              git commands of pair-files.mjs. A target that cannot be known counts when the text holds SESSION-ACTIVE.
 //   claim      in every session: of a script named sessions.mjs in any folder (a copy is one too), show and pointer
@@ -84,6 +88,7 @@ function setsId(text) {
   return false
 }
 const OPENS = /(?:^|[\s;&|(])claude(?:$|[\s;&|)])/
+const DRIVE_FORMS = new Set(['start', 'status', 'stop', 'next'])
 const RUNTIME = /^(node|nodejs|bun|deno|tsx)$/
 const RUNTIME_VALUE = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--env-file)$/
 const NOT_A_RUN = /^(-c|--check|-e|-p|-pe|--eval|--print)$/
@@ -120,7 +125,7 @@ function kitScript(words, at, cwd, P) {
     }
   }
   const name = words[k] && /^([a-z-]+)\.mjs$/.exec(P.programName(words[k]))?.[1]
-  if (!name || (name !== 'sessions' && !Object.hasOwn(HEAVY, name))) return null
+  if (!name || (name !== 'sessions' && name !== 'drive' && !Object.hasOwn(HEAVY, name))) return null
   const path = pathOf(words[k], cwd, P)
   const inKit = (file) => basename(dirname(file)) === '.saen'
   const kit = name === 'sessions' || path === null || inKit(path.path) || inKit(realUp(path.path))
@@ -199,7 +204,10 @@ function reader({ found, file, patterns, holds, named, gated, P }) {
       if (!before(asks)) found.opens.push({})
     } else if (!P.isLiteral(words[at]) && OPENS.test(words[at].raw)) found.opens.push({}) // $(command -v claude) -p x
     const script = kitScript(words, at, cwd, P)
-    if (script?.name === 'sessions') {
+    if (script?.name === 'drive') { // the one allowed opener is `drive.mjs start`; the keeper's own forms open sessions
+      const first = script.args[0]
+      if (before(isXargs) || !first || !P.isLiteral(first) || !DRIVE_FORMS.has(first.value)) found.opens.push({})
+    } else if (script?.name === 'sessions') {
       if (before(isXargs)) other()
       else found.sessions.push({ cwd, args: script.args.map((w) => (P.isLiteral(w) ? w.value : null)) })
     } else if (script) {
@@ -283,7 +291,9 @@ export async function checkCommand(command, input, P, lease) {
   const touched = file.roots.size + file.added.size + found.sessions.length + found.opens.length + found.heavy.length
   if (!asks && touched === 0) return null
   const who = { transcriptPath: input.transcript_path ?? null, sessionId: input.session_id ?? null }
-  const request = { ...found, ...who, kind: 'pair', cwd, files: [...file.roots], added: [...file.added] }
+  const driver = (await gate.kitModule('./sessions.mjs'))?.driverOf?.(who.sessionId) // kit 1.9.2: the driver's sessions
+  const request = { ...found, ...who, kind: 'pair', cwd, files: [...file.roots], added: [...file.added],
+    driven: driver?.driver ? { driver: driver.driver, epic: driver.epic } : null }
   const first = await gate.kitModule('./override-first.mjs') // kit 1.9.0: override first
   if (await first?.pairFirst(gate, request)) return null
   const pending = gate.runWorker(request, true)
@@ -334,7 +344,9 @@ function placesOf(ctx, roles) {
     const { mode, why } = known ? { mode: 'single' } : roles.readMode(dir)
     if (mode === 'single') return { mode, blocked: false }
     const { active, why: bad } = roles.activeRoles(dir)
-    const role = roles.roleIn(dir, KIT_TOP, active, session)
+    const { driven } = ctx.request // a session the worker's driver started is the worker (kit 1.9.2)
+    const role = roles.roleIn(dir, KIT_TOP, active, session) ?? (bad === null && driven &&
+      driven.driver === active.worker?.id && driven.epic === active.worker?.epic ? 'worker' : null)
     const unread = bad ?? (roles.activeFile(dir).missing ? 'it is missing' : null)
     const said = (text) =>
       text.replace(`${ACTIVE} is in error: `, '').replace(ACTIVE, 'it').replace(/\p{C}/gu, '?').slice(0, 300)
