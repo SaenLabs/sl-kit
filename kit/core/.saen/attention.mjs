@@ -21,20 +21,35 @@
 //   stray-server    a listening TCP server over 30 minutes old, in a worktree of the repo (or in the temporary folder,
 //                   in a path that holds the repo id), on no standingServices port of THAT repo (read at HEAD of the
 //                   worktree, or of a known folder of the repo for the temporary folder; not read: not reported), held
-//                   by no live lease. Its story is the worktree's (watchman-status.mjs storyOf), so its item goes to
-//                   the story's epic file. A server in a worktree is told to be stopped from that worktree
-//                   (stop-server.mjs stops only listeners inside the work tree it runs in); one elsewhere, by hand.
+//                   by no live lease. Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
+//                   a `claude/versions/` folder), an ancestor of a live Claude program, a port in standingServices of
+//                   ANY known repo (or of the pass's settings), and a listener with a terminal of its own (one that no
+//                   live Claude program holds). When the process list cannot be read, nothing is checked; when a known
+//                   repo's settings cannot be read (at HEAD of each of its folders that exists), none is listed. Its
+//                   story is the worktree's (watchman-status.mjs storyOf), so its item goes to the story's epic file.
+//                   The item says "look at it", with port, pid, program, folder and age. It names
+//                   `node .saen/stop-server.mjs <port>` (from the worktree) only when the run ledger or a broker lease
+//                   shows that a kit run started the process: the pid or an ancestor, with its start time, this boot.
+//                   An alert is not permission to stop a process.
 // Incident ids are made from the repo's file name (as the store's folder), so an item opens and closes one incident.
 //
 //   attention(ctx, known)   the pass's step (watchman.mjs): ctx as contextOf makes it
 //   listeners(system)       [{ pid, port, cwd, ageS, pgrp }] of the listening TCP processes, or null when neither
 //                           /proc (Linux) nor lsof (macOS) answers
+//   processTable(system)    Map pid -> { pid, parent, group, tty, start, name, exe } of every live process, or null.
+//                           tty is 0 for none; start is run-ledger.mjs identity's start; exe null when unreadable
+//   guarded(table)          { claude, ancestors, ttys }: the pids of Claude programs, of their ancestors, and their ttys
+//   standingOf(folders, read, exists)  { ports, unread }: the standingServices ports of each repo (folders: repo ->
+//                           paths; the first existing path whose settings `read` gives ok), and the repos none of whose
+//                           existing paths could be read. A repo with no existing path is skipped
+//   strayItems(ctx, known, scanned)  the stray-server items a pass would find, written nowhere and nothing signalled;
+//                           null when they could not be checked
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync, writeSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
-import { openState, safeText, appendLine } from './run-ledger.mjs'
+import { basename, join, sep } from 'node:path'
+import { identity, openState, safeText, appendLine } from './run-ledger.mjs'
 import { clip, incidentId } from './watchman-rules.mjs'
 import { agentsOf, epicOf, statusText, storyOf as storyAt } from './watchman-status.mjs'
 
@@ -94,6 +109,95 @@ function fromLsof(run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', 
 /** See the top of this file. */
 export const listeners = (system) => (system.platform === 'linux' ? fromProc() : system.platform === 'darwin' ? fromLsof() : null)
 
+const CLAUDE_EXE = /(?:^|\/)claude\/versions\//
+const MAC_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/
+
+/** See the top of this file. Linux from /proc (zombies left out); macOS from ps, as run-ledger.mjs reads a start. */
+export function processTable(system = {}) {
+  const platform = system.platform ?? process.platform
+  const table = new Map()
+  if (platform === 'linux') {
+    for (const one of attempt(() => readdirSync('/proc'), []).filter((name) => /^[1-9]\d*$/.test(name))) {
+      const text = attempt(() => readFileSync(`/proc/${one}/stat`, 'latin1'))
+      if (text === null) continue
+      const cut = text.lastIndexOf(')')
+      const field = text.slice(cut + 2).split(' ')
+      if (field.length < 20 || /[ZXx]/.test(field[0])) continue
+      const pid = Number(one)
+      table.set(pid, { pid, parent: Number(field[1]), group: Number(field[2]), tty: Number(field[4]), start: field[19],
+        name: Buffer.from(text.slice(text.indexOf('(') + 1, cut), 'latin1').toString('utf8'), exe: attempt(() => readlinkSync(`/proc/${one}/exe`)) })
+    }
+  } else if (platform === 'darwin') {
+    const got = spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'tty=', '-o', 'lstart=', '-o', 'comm='],
+      { encoding: 'utf8', timeout: 10_000, shell: false, env: { LC_ALL: 'C', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'ignore'] })
+    if (got.error || got.status !== 0) return null
+    for (const line of String(got.stdout).split('\n')) {
+      const m = MAC_LINE.exec(line)
+      if (m === null) continue
+      const pid = Number(m[1])
+      table.set(pid, { pid, parent: Number(m[2]), group: Number(m[3]), tty: m[4] === '??' || m[4] === '-' ? 0 : m[4], start: m[5], name: basename(m[6]), exe: m[6] })
+    }
+  } else return null
+  return table.size > 0 ? table : null
+}
+
+/** A Claude program: named `claude`, or an executable under a `claude/versions/` folder (named by its version). */
+const isClaude = (one) => basename(String(one.name ?? '')) === 'claude' || CLAUDE_EXE.test(String(one.exe ?? ''))
+
+/** See the top of this file. */
+export function guarded(table) {
+  const [claude, ancestors, ttys] = [new Set(), new Set(), new Set()]
+  for (const one of table.values()) {
+    if (!isClaude(one)) continue
+    claude.add(one.pid)
+    if (one.tty) ttys.add(one.tty)
+    for (let at = one.parent, steps = 0; Number.isInteger(at) && at > 0 && !ancestors.has(at) && steps < 4096; at = table.get(at)?.parent, steps += 1) ancestors.add(at)
+  }
+  return { claude, ancestors, ttys }
+}
+
+/** See the top of this file. */
+export function standingOf(folders, read, exists = existsSync) {
+  const [ports, unread] = [new Set(), []]
+  for (const [repo, paths] of folders) {
+    const there = [...paths].filter((path) => typeof path === 'string' && attempt(() => exists(path), false))
+    if (there.length === 0) continue
+    let list = null
+    for (const at of there) {
+      const got = attempt(() => read(at))
+      if (got?.ok === true) { list = got.settings?.standingServices ?? []; break }
+    }
+    if (list === null) unread.push(repo)
+    else for (const service of list) if (Number.isInteger(service?.port)) ports.add(service.port)
+  }
+  return { ports, unread }
+}
+
+/** Who started a process, by the run ledger or a broker lease (the pid or an ancestor, with its start, this boot). */
+function startedBy(ctx, table) {
+  const boot = ctx.me?.bootId ?? attempt(() => identity(process.pid).bootId)
+  const marks = []
+  const ledger = attempt(() => openState(ctx.system).read('run-ledger.jsonl')?.toString() ?? '', '')
+  for (const line of ledger.split('\n')) {
+    const one = attempt(() => JSON.parse(line))
+    if (Number.isSafeInteger(one?.pid) && typeof one.start === 'string' && one.bootId === boot) marks.push({ pid: one.pid, start: one.start, from: 'the run ledger' })
+  }
+  for (const lease of ctx.snap.leases ?? []) {
+    if (lease?.bootId !== boot) continue
+    if (Number.isSafeInteger(lease.pgid) && typeof lease.pgidStart === 'string') marks.push({ pid: lease.pgid, start: lease.pgidStart, from: `broker lease ${lease.id}` })
+    if (Number.isSafeInteger(lease.pid) && typeof lease.start === 'string') marks.push({ pid: lease.pid, start: lease.start, from: `broker lease ${lease.id}` })
+  }
+  return (pid) => {
+    for (let at = pid, steps = 0; Number.isInteger(at) && at > 1 && steps < 4096; at = table.get(at)?.parent, steps += 1) {
+      const one = table.get(at)
+      if (one === undefined) return null
+      const mark = marks.find((m) => m.pid === at && m.start === one.start)
+      if (mark) return mark.from
+    }
+    return null
+  }
+}
+
 /** The lines of one store, or { refused } for a link, not a file, or over 4 MiB. */
 function readStore(path) {
   const stat = attempt(() => lstatSync(path))
@@ -125,9 +229,16 @@ function folder(state, repo, make) {
   return path
 }
 
-/** The listening servers that are strays of a known repo, as found items. */
+/** The listening servers that are strays of a known repo, as found items; false when they could not be checked. */
 function strays(ctx, known, scanned, item) {
   const { snap, system } = ctx
+  const table = attempt(() => (system.processTable ?? (() => processTable(system)))())
+  if (!(table instanceof Map)) return (system.out('watchman: stray servers not checked (the process list cannot be read)\n'), false)
+  const all = attempt(() => standingOf(known, (at) => system.settings(at), system.exists ?? existsSync), { ports: new Set(), unread: ['all'] })
+  for (const service of ctx.settings?.standingServices ?? []) if (Number.isInteger(service?.port)) all.ports.add(service.port)
+  if (all.unread.length > 0) return (system.out(`watchman: stray servers: the settings of ${all.unread.length} known repo(s) cannot be read, so none is listed\n`), true)
+  const guard = guarded(table)
+  const started = startedBy(ctx, table)
   const given = system.tmpdir?.() ?? tmpdir()
   const temp = attempt(() => realpathSync(given), given)
   const trees = new Map()
@@ -146,6 +257,9 @@ function strays(ctx, known, scanned, item) {
   }
   for (const one of scanned) {
     if (!(one.ageS > SERVER_S) || typeof one.cwd !== 'string' || one.pid === system.pid) continue
+    const proc = table.get(one.pid)
+    if (proc === undefined || guard.claude.has(one.pid) || guard.ancestors.has(one.pid) || all.ports.has(one.port)) continue
+    if (proc.tty && !guard.ttys.has(proc.tty)) continue // a terminal of its own: a person's server
     for (const [repo, paths] of known) {
       const tree = treesOf(repo, paths).find((path) => within(one.cwd, path))
       if (tree === undefined && !(within(one.cwd, temp) && one.cwd.slice(temp.length).includes(repo))) continue
@@ -153,13 +267,24 @@ function strays(ctx, known, scanned, item) {
       const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port))
       if (kept !== null && !leased && !kept.some((service) => service.port === one.port)) {
         const story = tree === undefined ? null : storyAt(ctx, tree)
-        item(repo, epicOf(ctx, known, repo, story, tree ?? one.cwd), story, 'stray-server', `${one.pid}:${one.port}`, {
-          what: `a server on port ${one.port} (pid ${one.pid}) in ${one.cwd}`, why: `listening for ${Math.floor(one.ageS / 60)} minutes with no lease and not a standing service`,
-          recommend: tree === undefined ? `look at pid ${one.pid} and stop it by hand if it is not needed` : `stop it from ${tree} with: node .saen/stop-server.mjs ${one.port}` })
+        const [minutes, program, from] = [Math.floor(one.ageS / 60), safeText(String(proc.name)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 64), started(one.pid)]
+        const look = `look at it: port ${one.port}, pid ${one.pid}, program ${program}, folder ${one.cwd}, ${minutes} minutes old`
+        // the subject is new in 1.9.1, so an item opened by 1.9.0 (with its stop command) closes at the next pass
+        item(repo, epicOf(ctx, known, repo, story, tree ?? one.cwd), story, 'stray-server', `look:${one.pid}:${one.port}`, {
+          what: `a server on port ${one.port} (pid ${one.pid}) in ${one.cwd}`, why: `listening for ${minutes} minutes with no lease and not a standing service`,
+          recommend: from !== null && tree !== undefined ? `${look}; ${from} shows a kit run started it, so it may be stopped from ${tree} with: node .saen/stop-server.mjs ${one.port}`
+            : `${look}. An alert is not permission to stop a process.` })
       }
       break
     }
   }
+}
+
+/** The stray-server items a pass would find, written nowhere: [{ repo, epic, story, subject, what, why, recommend }], or null. */
+export function strayItems(ctx, known, scanned) {
+  const list = []
+  const read = strays(ctx, known, scanned, (repo, epic, story, reason, subject, text) => list.push({ repo, epic, story, subject, ...text }))
+  return read === false ? null : list
 }
 
 /** See the top of this file. */
@@ -227,7 +352,7 @@ export async function attention(ctx, known) {
   }
   const scanned = attempt(() => (system.listeners ?? (() => listeners(system)))())
   if (scanned === null) system.out('watchman: stray servers not checked\n')
-  else { checked.add('stray-server'); strays(ctx, known, scanned, item) }
+  else if (strays(ctx, known, scanned, item) !== false) checked.add('stray-server')
 
   // the store: what is open, what is new, what no longer holds
   const writes = new Map() // path -> lines

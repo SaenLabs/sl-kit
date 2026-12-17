@@ -1,25 +1,37 @@
 #!/usr/bin/env node
 // stop-server.mjs: stops the server that listens on one TCP port, and nothing else.
 //
-// Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins and starts
-// only lsof (or ss where lsof is missing) and, where /proc is missing, ps, each from a list of arguments.
+// Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins, the kit's
+// attention.mjs (the process list and the standing ports), run-ledger.mjs (a process's identity) and opt-in.mjs (the
+// settings at HEAD), and starts only git, lsof (or ss where lsof is missing) and, where /proc is missing, ps, each from
+// a list of arguments.
 //
 //   node .saen/stop-server.mjs <port>   SIGTERM to each process LISTENING on the port that is this user's, never a
 //                                       connected client, never this process or an ancestor of it, and only one whose
 //                                       working folder is inside the git work tree this command runs in. Exit 0: each
-//                                       signalled, one line. Exit 1, one line: a port that is no number 1 to 65535, no
-//                                       listener, a listener of another user, a container or tunnel program (CARRIERS:
-//                                       stopping it cuts more than one server) or one with no readable name, a
-//                                       listener whose working folder cannot be read or is outside this work tree
-//                                       (naming its pid and program), no work tree here (then nothing is signalled),
-//                                       a failed signal (saying what was stopped), or no lsof and no ss.
+//                                       signalled, one line. Exit 1, one line, nothing signalled: a port that is no
+//                                       number 1 to 65535, no listener, a listener of another user, no work tree here,
+//                                       a port in standingServices of this work tree or of any repo the watchman knows
+//                                       (<state>/watchman/repos.json), settings that cannot be read (this work tree's,
+//                                       a known repo's at every folder of it that exists, or that list), a process list
+//                                       that cannot be read, a Claude program (named `claude`, or an executable under a
+//                                       `claude/versions/` folder), an ancestor of any live Claude program, a container
+//                                       or tunnel program (CARRIERS: stopping it cuts more than one server) or one with
+//                                       no readable name, a listener whose working folder cannot be read or is outside
+//                                       this work tree (naming its pid and program), or no lsof and no ss. Just before
+//                                       the signal it reads each listener again: the same pid, start time (this boot)
+//                                       and port, or nothing is signalled. Exit 1 also for a failed signal (saying what
+//                                       was stopped). A watchman alert is not permission to stop a process.
 //
 // FOR TESTS. Importing this file runs nothing; the system argument of main is for tests.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import process from 'node:process'
-import { basename, sep } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { processTable, guarded, standingOf } from './attention.mjs'
+import { identity, openState, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
+import { readCommitSettings } from './opt-in.mjs'
 
 export const SYSTEM = Object.freeze({
   run: (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', shell: false, timeout: 10_000 }),
@@ -53,11 +65,31 @@ export const SYSTEM = Object.freeze({
     const got = run('git', ['rev-parse', '--show-toplevel'])
     try { return got.status === 0 && got.stdout.trim() !== '' ? realpathSync(got.stdout.trim()) : null } catch { return null }
   },
+  /** Every live process (attention.mjs processTable), or null. */
+  processes: () => processTable({ platform: process.platform }),
+  /** { is: 'running', bootId, start, ... } of a process (run-ledger.mjs identity), or another `is`. */
+  identity: (pid) => identity(pid),
+  /** The state folder (run-ledger.mjs: SAEN_STATE_DIR, else ~/.saen-kit). */
+  stateDir: () => process.env.SAEN_STATE_DIR,
+  /** { ports, unread }: standingServices of this work tree and of every repo the watchman knows. */
+  standing: (tree, system) => {
+    const folders = new Map([['this work tree', [tree]]])
+    const state = openState({ ...LEDGER_SYSTEM, stateDir: system.stateDir }).path
+    const path = join(state, 'watchman', 'repos.json')
+    if (existsSync(path)) {
+      let seen
+      try { seen = JSON.parse(readFileSync(path, 'utf8')) } catch { return { ports: new Set(), unread: ['the watchman\'s list of repos'] } }
+      if (seen === null || typeof seen !== 'object' || Array.isArray(seen)) return { ports: new Set(), unread: ['the watchman\'s list of repos'] }
+      for (const [repo, paths] of Object.entries(seen)) folders.set(`repo ${repo}`, [paths].flat())
+    }
+    return standingOf(folders, (at) => readCommitSettings('HEAD', at), existsSync)
+  },
   uid: process.getuid?.(), pid: process.pid,
   kill: (pid) => process.kill(pid, 'SIGTERM'),
   out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text),
 })
 
+const clean = (text) => text.replace(/[^A-Za-z0-9._ -]/g, '?')
 const inside = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
 const CARRIERS = /^(?:rootless(?:kit|port)|docker|containerd|slirp4netns|pasta|passt|vpnkit|conmon|podman|gvproxy|ssh|autossh|cloudflared|ngrok|com\.docker|kubectl)/
 
@@ -91,11 +123,31 @@ export function main(args, system = SYSTEM) {
   if (pids.some((pid) => system.uidOf(pid, system.run) !== system.uid)) return no(`the listener on port ${port} is another user's`)
   const tree = system.tree(system.run)
   if (tree === null) return no('not inside a git work tree: nothing stopped')
+  let standing
+  try { standing = system.standing(tree, system) } catch { standing = { unread: ['the state folder'] } }
+  if (!(standing?.ports instanceof Set) || standing.unread?.length > 0) return no(`the settings of ${clean(String(standing?.unread?.[0] ?? 'this work tree')).slice(0, 120)} cannot be read: nothing stopped`)
+  if (standing.ports.has(port)) return no(`port ${port} is a standing service: nothing stopped`)
+  let table = null
+  try { table = system.processes() } catch {}
+  if (!(table instanceof Map)) return no('the process list cannot be read: nothing stopped')
+  const guard = guarded(table)
+  for (const pid of pids) {
+    if (guard.claude.has(pid)) return no(`port ${port}: pid ${pid} is a Claude program: nothing stopped`)
+    if (guard.ancestors.has(pid)) return no(`port ${port}: pid ${pid} is an ancestor of a live Claude program: nothing stopped`)
+  }
   for (const pid of pids) {
     const name = system.nameOf(pid, system.run)
-    if (name === null || CARRIERS.test(name)) return no(`port ${port} is held by ${name === null ? 'a program with no readable name' : `${name.replace(/[^A-Za-z0-9._-]/g, '?')}, a container or tunnel program`}: nothing stopped`)
+    if (name === null || CARRIERS.test(name)) return no(`port ${port} is held by ${name === null ? 'a program with no readable name' : `${clean(name)}, a container or tunnel program`}: nothing stopped`)
     const cwd = system.cwdOf(pid, system.run)
-    if (cwd === null || !inside(cwd, tree)) return no(`port ${port}: pid ${pid} (${name.replace(/[^A-Za-z0-9._-]/g, '?')}) ${cwd === null ? 'has a working folder that cannot be read' : 'runs outside this work tree'}: nothing stopped`)
+    if (cwd === null || !inside(cwd, tree)) return no(`port ${port}: pid ${pid} (${clean(name)}) ${cwd === null ? 'has a working folder that cannot be read' : 'runs outside this work tree'}: nothing stopped`)
+  }
+  const before = new Map(pids.map((pid) => [pid, system.identity(pid)]))
+  for (const [pid, one] of before) if (one?.is !== 'running') return no(`port ${port}: pid ${pid} cannot be identified: nothing stopped`)
+  // just before the signal: the same pid, start time and port, or nothing is signalled
+  const again = listenersOn(port, system.run) ?? []
+  for (const [pid, one] of before) {
+    const now = system.identity(pid)
+    if (now?.is !== 'running' || now.start !== one.start || now.bootId !== one.bootId || !again.includes(pid)) return no(`port ${port}: pid ${pid} changed before the signal: nothing stopped`)
   }
   const done = []
   for (const pid of pids) {
