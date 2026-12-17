@@ -721,7 +721,7 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
     const why = / waits \d+ min: (.+) \(queue \d+\)\n?$/.exec(line)?.[1]
     if (k !== undefined) onWait(Number(k), why === undefined ? undefined : safeText(why).slice(0, 200))
   }
-  return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
+  return acquire(spec, { ...system, err }).catch((error) => { if (error?.exit === 4) throw error; return { noLease: safeText(String(error?.message ?? error)).slice(0, 200) } }) // 4: cancelled (113.3): refused, never run outside
 }
 
 /** The user's cache folder (THE TEMP FOLDER, top of this file), or null when no full path is known. */
