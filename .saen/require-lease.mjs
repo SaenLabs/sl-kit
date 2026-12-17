@@ -60,9 +60,9 @@
 //   overrideFirst(pattern, overrides, { ownerOnly }, system)  a promise: true when each override (undefined: the
 //                                environment's) is a good reason and all are logged before any slow check, each line
 //                                with `checked: false` (and `ownerOnly: true` when the caller says so); else false
-//   OVERRIDABLE                  the patterns an override may pass (kit 1.9.0): `approvals <epic>`, `approvals slow
-//                                check`, `checks batch`, `pair <rule>`, `require-lease` and `gh pr create`; overridable(
-//                                pattern) tells whether a pattern begins with one of them; overrideFirst refuses others
+//   OVERRIDABLE                  override patterns (1.9.0): `approvals <epic>`, `approvals slow check`, `checks batch`
+//                                (unused since 1.9.2: no batch hold), `pair <rule>`, `require-lease`, `gh pr create`;
+//                                overridable(pattern): begins with one of them; overrideFirst refuses others
 //   OWNER_AWAY, ownerAway(text, cwd), ownerAwayIn(text)  the words that end an owner-only refusal; the text with them
 //                                added, OWNER_PUSH on the line before; whether a text holds them
 //   OWNER_PUSH, ownerPush(cwd)   the ask for one push to the owner (the kit sends nothing); null: alerts.ownerPush false
