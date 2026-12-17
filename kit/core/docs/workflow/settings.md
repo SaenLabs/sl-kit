@@ -34,6 +34,11 @@ give one database to two runs. Example, a repo with stacks t1 to t10 and a scrip
 3. In the same change, remove the script's own lease and release commands and its lease files (until they are gone,
    the broker refuses the runs that need a stack), and any fixed port or fixed address of a shared stack in the tests.
 4. Set `broker.stacks.min` to the stacks to keep running (10 keeps t1 to t10 up; 0 lets idle ones stop).
+5. Ports: run each command that serves something with `--ports <n>` (1 to 16 of `broker.ports`) and read
+   `SAEN_PORTS` (a comma list) or `SAEN_PORT` (the first) instead of a fixed port. For example a dev server on 4321
+   moves to the first port, stand-in servers on 4801 and 4802 to the second and third, and browser shards that counted
+   from a base of 5100 take their ports from the same list (16 at most a run); the old numbers stay only as defaults
+   for a run by hand, outside `broker.ports`.
 A stack starts or stops only while no run is `--quiet docker` (a container start breaks page loads in every browser
 on the machine); a free stack that is up is still handed out, and the sweep starts one more only when none is free.
 
