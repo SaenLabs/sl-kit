@@ -200,6 +200,9 @@
 //                               users (broker-names.mjs SHARED SERVICES)
 //   broker.portBlock            a whole number from 1 to 4096; 64. A run's port block: `--ports block` takes that many,
 //                               and `--ports <n>` at most that many, and never over 64 (broker-ports.mjs)
+//   drive.maxUsd, drive.maxHours  whole numbers from 1 to 100000 and from 1 to 720; 300 and 24. The owner's ceilings of
+//                               an epic driver's budget and hours, which drive.mjs reads from the default refs'
+//                               committed copies only (the lowest of them), never from a branch
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -335,6 +338,7 @@
 //                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
 //                 broker also has { stackHoldMinutes }:          a whole number
 //                 checks also has { batchWorkers }; guard: { warnAt }; context: { remindAt }; alerts: { ownerPush }
+//                 drive: { maxUsd, maxHours }                    whole numbers, each only when set; absent when neither is
 //                 settingsSilenced,                              an object, {} when none: setting -> reason
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
@@ -419,6 +423,7 @@ const GROUPS = {
   guard: ['warnAt'],
   context: ['remindAt'],
   alerts: ['ownerPush'],
+  drive: ['maxUsd', 'maxHours'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -1152,9 +1157,10 @@ function readStackPool(stacks, into, wrong) {
   readWhole(stacks, 'broker.stacks', ['ports'], [1, MAX_STACK_PORTS], into, wrong)
   if (has(stacks, 'oldLeases')) {
     const path = stacks.oldLeases
-    const good = isText(path) && path.length <= 400 && path.includes('{stack}') && /^(\/|~\/)/.test(path) && !/[\u0000-\u001f]/.test(path)
+    const good = isText(path) && path.length <= 400 && path.includes('{stack}') && /^(\/|~\/)/.test(path) && !/[\u0000-\u001f]/.test(path) &&
+      !path.split('/').includes('..')
     if (good) into.oldLeases = path
-    else wrong('broker.stacks.oldLeases', `must be a path of up to 400 characters that starts with / or ~/ and holds {stack}, ${found(path)}`)
+    else wrong('broker.stacks.oldLeases', `must be a path of up to 400 characters that starts with / or ~/, holds {stack} and no .. part, ${found(path)}`)
   }
 }
 
@@ -1412,7 +1418,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock'].includes(name)), // 1.9.1, 1.9.2: an older reader calls them unknown
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours'].includes(name)), // 1.9.1, 1.9.2: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1496,6 +1502,9 @@ function readKeys188(file, groups, settings, wrong) {
   }
   readWhole(groups.context, 'context', ['remindAt'], [1000, MAX_REMIND_AT], settings.context, wrong)
   readFlag(groups.alerts, 'alerts', 'ownerPush', settings.alerts, wrong)
+  if (Object.keys(groups.drive).length > 0) settings.drive = {} // kit 1.9.2: absent when not set
+  readWhole(groups.drive, 'drive', ['maxUsd'], [1, 100000], settings.drive, wrong)
+  readWhole(groups.drive, 'drive', ['maxHours'], [1, 720], settings.drive, wrong)
 }
 
 /** `show` lines of the 1.8.5 and 1.8.8 keys that are not the default. */

@@ -277,7 +277,7 @@ export function mergeGate({ repo, epic, story, tip, head, into }, system = SYSTE
       return `of story ${id} is not the clean merge of its two parents: merge stories with merge-story.mjs`
     }
     const units = unitsCheck({ top, tip: second, base: first, story: id, epic }, own)
-    return units.lines.length === 0 ? null : `of story ${id} has no green unit record on its story tip`
+    return units.lines.length === 0 ? null : `of story ${id} has no green unit record on its story tip; finish its batch first: ${run}`
   }
   try {
     const line = mergeProblem({ git, t, holds, red, joined, head, base: mergeBase(git, head, main), epic, story, tip, into,

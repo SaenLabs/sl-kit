@@ -30,7 +30,7 @@
 //   judgeInput(items)           the agent's input: ids, rule names and numbers only, never a subject or log text
 //   judgeAnswer(text, ids)      { ok, action, id } of `<action> <finding id>`, checked against JUDGE_ACTIONS and ids
 //   judgeArgs, judgeItems, judgeFits, measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees,
-//   parseRefs                   the pure parts of THE WATCHER ACTS (each documented where it is)
+//   parseRefs, mergedIds, rerunTrees  the pure parts of THE WATCHER ACTS (each documented where it is)
 //
 // THE WATCHER ACTS (kit 1.9.2, story 113.5; watchman-checks.mjs runs it, and when in doubt it does nothing and reports).
 // measures(ctx), each pass: measureFindings; the idle-wait minutes of the day to <state>/watchman/idle-wait.json
@@ -41,11 +41,14 @@
 // newer fix/ branch, `fix` run or branch holding the commit): `watch: … fix`; then nothing on that commit is run again.
 // Parts that never ran, and no part ran red: the same complete check once per commit (`--parts` of the parts that
 // ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached, in a clean worktree at that
-// commit, never beside a running batch check; still red 10 min after: `watch: … fix`. A part stopped by a signal:
+// commit that is on no story/ or fix/ branch (rerunTrees; none: report only), never beside a running batch check;
+// still red 10 min after: `watch: … fix`. A part stopped by a signal:
 // `part-cancelled`, never restarted. Stories at the tip of the branch that holds the record's commit (none: nothing):
 // storyPlan's `build` lines; `close` for an agent whose records pass on its tip, or whose units record waited 10 min
 // in the queue (when its wait is gone and no record of that commit was written since, the same record starts once,
-// in a worktree of `git worktree list`; never for a record the watchman started).
+// in a worktree of `git worktree list`, through that worktree's own broker.mjs with the unit command of its HEAD
+// settings; never for a record the watchman started). These two starts run a worktree's own script and command, which
+// a session there may have changed: unlike the drift's (R56 H1), they are not the watchman's own copies.
 // afterSettle(ctx, opened, prompt): each new `watch:` line appended to <state>/drive/<repo>/<epic>/watch when that
 // folder (the driver's, story 113.9) is there. Then, full passes with watchman.fix not off and a claude program
 // (findClaude: PATH, then <home>/.local/bin), at most one judgement agent (askJudge: judgeArgs, stdin) for this pass's
@@ -224,8 +227,8 @@ const MIN = 60_000
 const label = (one) => `${one.class} '${one.what}'`
 /** The measures of one pass, as findings. look: { queue, leases, free, now, gap (ms since the last measure, at most 15
  * min), idle ({ repo: minutes today }, added to), used(lease) (CPUs or null), silent(lease) (ms with no progress) }.
- * idle-wait: a run waits while the free CPUs cover its minimum (the minutes of the gap are added to its repo's figure;
- * a finding once it waited 5 min); stack-wait: a run waits 5 min for a stack; booked-unused: a run 10 min old uses
+ * idle-wait: a run with no stack to wait for waits while the free CPUs and memory cover its minimum (the minutes of
+ * the gap are added to its repo's figure; a finding once it waited 5 min); stack-wait: a run waits 5 min for a stack; booked-unused: a run 10 min old uses
  * under half of its CPU grant and 2 or more are spare; run-stalled: a run 15 min old with 15 min of no progress. */
 export function measureFindings(look) {
   const { now, free, idle } = look
@@ -234,7 +237,9 @@ export function measureFindings(look) {
     const [waited, need, repo] = [now - (wait.arrival ?? now), Number(wait.cpu?.min ?? 1), typeof wait.repo === 'string' ? wait.repo : 'machine']
     const [minutes, target] = [Math.floor(waited / MIN), { wait: wait.id }]
     idle[repo] ??= 0
-    if (free && free.cpu >= need && waited > 0) {
+    // a wait for memory or a stack is no idle-CPU wait (final review Low 6)
+    const forStack = Array.isArray(wait.needs) && wait.needs.includes('stack')
+    if (free && free.cpu >= need && Number(free.mem) >= Number(wait.mem?.min ?? 1) && !forStack && waited > 0) {
       idle[repo] += Math.min(look.gap, waited) / MIN
       const nums = { waitedMin: waited / MIN, freeCpu: free.cpu, needCpu: need, freeMem: free.mem, needMem: Number(wait.mem?.min ?? 1), todayMin: idle[repo] }
       if (waited >= 5 * MIN) found.push({ rule: 'idle-wait', subject: wait.id, repo: wait.repo, target, nums, action: `${label(wait)} waits ${minutes} min while ${free.cpu} CPUs are free (it needs ${need}); idle-wait today ${Math.round(idle[repo])} min, target 0` })
@@ -304,7 +309,11 @@ export function watchFinding(rule, repo, epic, subject, ids) {
  * [{ name, commit, time }]. */
 export const parseTrees = (text) => String(text).split('\n\n').map((block) => ({ path: /^worktree (\/.*)$/m.exec(block)?.[1],
   head: /^HEAD ([0-9a-f]{40,64})$/m.exec(block)?.[1], branch: /^branch (.+)$/m.exec(block)?.[1] ?? null })).filter((one) => one.path && one.head)
-export const parseRefs = (text) => String(text).split('\n').map((line) => line.split(' ')).filter((p) => p.length === 3).map(([name, commit, time]) => ({ name, commit, time: Number(time) }))
+/** The first story id of each merge subject: any subject, not only git's own "Merge branch" (final review Low 10). */
+export const mergedIds = (subjects) => new Set(String(subjects).split('\n').map((s) => /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?!\w)/.exec(s)?.[0]))
+/** The worktrees a re-run may use: never a builder's or a fixer's, on a story/ or fix/ branch (final review M3). */
+export const rerunTrees = (list) => list.filter((one) => !/^refs\/heads\/(story|fix)\//.test(String(one.branch)))
+export const parseRefs =(text) => String(text).split('\n').map((line) => line.split(' ')).filter((p) => p.length === 3).map(([name, commit, time]) => ({ name, commit, time: Number(time) }))
 
 /** Which of the new findings a judgement agent is asked about: those of JUDGED with numbers, not asked in 7 days, while
  * fewer than `max` agents ran today. kept: judge.json ({ asked: { id: ms }, day, count }). { items, kept (the next
