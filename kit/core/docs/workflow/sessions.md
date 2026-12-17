@@ -295,8 +295,7 @@ reads `<guard>: sessions.mode cannot be read (<why>), so this is refused as in p
 - `npm test` and other checks in the lead, where the settings have no `broker.commands` and no `commands.*` that name
   them.
 - A turn of the worker that ends on a question in plain text.
-- A write of the role file by `tar`, `patch`, `git apply` or a script. It gives nobody a right: a role counts only in
-  its place, and the lead's words only from a log of the main worktree.
+- A write of the role file by `tar`, `patch`, `git apply` or a script.
 
 A repo whose main folder is bare has no main worktree to open the lead in: it uses `single`.
 
