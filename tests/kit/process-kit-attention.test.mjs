@@ -416,6 +416,91 @@ describe.skipIf(process.platform !== 'linux')('112.41 DW-7 stray-server with rea
   })
 })
 
+/**
+ * Story 113.6: the status page's list shows one line a problem, the idle-CPU wait first, then by the minutes a
+ * problem costs, each with its measure and what the watchman did.
+ */
+describe('113.6 the list on the status page', () => {
+  const HEAD = /## Open attention items \((\d+)\)\n([\s\S]*?)(?=\n\n|$)/
+  const page = (w, epic = '112') => readFileSync(join(w.dir, `${epic}-status.md`), 'utf8')
+  const list = (w, epic) => (HEAD.exec(page(w, epic))?.[2] ?? '').split('\n').filter(Boolean)
+  const servers = [1, 2, 3, 4, 5].map((n) => ({ pid: 70 + n, port: 5000 + n, cwd: '/nowhere/wt-112.6/x', ageS: 40 * 60, pgrp: 70 + n }))
+  // two ports of one process are one problem
+  const scanned = [...servers, { ...servers[0], port: 6001 }]
+  const make = (o = {}) => world({ trees: ['/nowhere/wt-112.6'], tmp: '/nowhere-tmp', scanned, free: 16,
+    leases: [lease({ ends: ends(60) })], queue: [wait('a', { what: 'unit run A' })], ...o })
+  const idleFile = (w, text) => {
+    mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(w.state, 'watchman', 'idle-wait.json'), text)
+  }
+
+  it('DW-2/DW-3: many small items and one wait: the idle-CPU wait is the first line', async () => {
+    const w = make()
+    await w.run(NOW + 12 * MIN)
+    const rows = list(w)
+    expect(rows[0]).toMatch(/^idle-CPU wait: 12 min \(target 0\) \| waiting: unit run A \| watcher: reported only$/)
+    expect(rows.filter((r) => r.includes('queue-idle'))).toEqual([])
+  })
+  it('DW-1: then one row a problem, the most minutes first, each with its measure and what the watcher did', async () => {
+    const w = make({ leases: [lease({ ends: ends(60) }), lease({ id: 'l9', what: 'late run', ends: ends(-20) })] })
+    await w.run(NOW + 12 * MIN)
+    const rows = list(w).slice(1)
+    expect(rows[0]).toMatch(/^32 min \| lease-overtime 112\.6b \| late run \(lease l9\) \| 32 minutes past its end \| watcher: reported only \|/)
+    const strays = rows.slice(1)
+    expect(strays).toHaveLength(5) // 6 listeners, 5 processes
+    expect(strays.every((r) => /^0 min \| stray-server .*\| listening 40 min \| watcher: reported only \|/.test(r))).toBe(true)
+    expect(strays.filter((r) => r.includes('also port 6001'))).toHaveLength(1)
+    expect(HEAD.exec(page(w))[1]).toBe(String(rows.length + 1))
+  })
+  it('DW-1: what the watcher already did comes from the fixes in its incidents, failures too', async () => {
+    const w = make({ leases: [lease({ id: 'l9', what: 'late run', ends: ends(-20) })] })
+    mkdirSync(join(w.state, 'incidents'), { recursive: true, mode: 0o700 })
+    const fix = (id, rule, subject, state, action) => JSON.stringify({ id, time: new Date(NOW).toISOString(), level: 'fixed', rule, subject, action, state })
+    writeFileSync(join(w.state, 'incidents', 'app.jsonl'), `${fix('i1', 'give-back', 'for a', 'done', '2 grants changed')}\n${fix('i2', 'rule6-stop', 'l9', 'open', 'failed: stop failed')}\n`, { mode: 0o600 })
+    await w.run(NOW + 12 * MIN)
+    const rows = list(w)
+    expect(rows[0]).toContain('watcher: give-back: 2 grants changed')
+    expect(rows[1]).toContain('watcher: rule6-stop: failed: stop failed')
+  })
+  it('DW-2: the figure the watchman wrote wins; 0 gives no standing line', async () => {
+    const w = make()
+    idleFile(w, '{"app": 47}')
+    await w.run(NOW + 12 * MIN)
+    expect(list(w)[0]).toMatch(/^idle-CPU wait: 47 min \(target 0\)/)
+    idleFile(w, '{"app": 0}')
+    await w.run(NOW + 13 * MIN)
+    expect(page(w)).not.toContain('idle-CPU wait')
+    expect(list(w).filter((r) => r.includes('queue-idle'))).toHaveLength(1) // the open item is still listed
+    idleFile(w, 'not json')
+    await w.run(NOW + 14 * MIN)
+    expect(list(w)[0]).toMatch(/^idle-CPU wait: 14 min/) // counted from the waiting runs again
+  })
+  it('DW-2: a figure above 0 shows even when the repo has no other row', async () => {
+    const w = world()
+    idleFile(w, '{"app": 5}')
+    await w.run()
+    expect(list(w, 'unknown')[0]).toMatch(/^idle-CPU wait: 5 min \(target 0\) \| waiting: none now/)
+  })
+  it('DW-1: a problem fixed closes itself on the next pass', async () => {
+    const w = make()
+    await w.run(NOW + 12 * MIN)
+    w.snap.queue = []
+    w.scanned = []
+    await w.run(NOW + 13 * MIN)
+    expect(page(w)).toContain('## Open attention items (0)')
+    expect(page(w)).not.toContain('idle-CPU wait')
+    expect([...new Map(w.lines().map((l) => [l.id, l])).values()].filter((l) => l.cleared === null)).toEqual([])
+  })
+  it('the page stays under 8 KB: the cheapest rows are left out, never the first line', async () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ pid: 100 + i, port: 7000 + i, cwd: '/nowhere/wt-112.6/x', ageS: 40 * 60, pgrp: 100 + i }))
+    const w = make({ scanned: many, queue: Array.from({ length: 30 }, (_, i) => wait(`w${i}`, { what: `run ${'z'.repeat(70)}` })) })
+    await w.run(NOW + 12 * MIN)
+    expect(Buffer.byteLength(page(w))).toBeLessThan(8 * 1024)
+    expect(list(w)[0]).toMatch(/^idle-CPU wait: 360 min/)
+    expect(page(w)).toMatch(/\d+ cheaper rows not shown/)
+  })
+})
+
 describe('DW-22 the pass and the installed copy', () => {
   it('a pass runs the step from the module beside it', async () => {
     const w = world()
