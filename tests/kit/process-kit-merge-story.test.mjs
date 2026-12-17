@@ -135,8 +135,9 @@ describe('DW-1, DW-2: a conflict, and running again', () => {
 
   it('blocks the next story after a red, then goes on from the readers and merges once', () => {
     const lab = new Lab({ commands: { unitAll: 'test -s "$SAEN_FILES" && grep -q fixed app.js' } })
-    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
-    lab.branch('12.2', { 'other.test.js': '// new\n' })
+    // 1.9.2 DW-4: a red story blocks only a story that shares a file with it
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n', 'docs/shared.md': '# s\n' })
+    lab.branch('12.2', { 'other.test.js': '// new\n', 'docs/shared.md': '# s\n' })
     expect(lab.run('12.1').stdout).toContain('readers: failed (exit 1)')
     const next = lab.run('12.2')
     expect(next.status, next.text).toBe(1)
@@ -159,8 +160,8 @@ describe('review: --accept is the named story\'s, and "not checked" is tried aga
 
   it('H1: another red story stops the merge; its own --accept passes it', () => {
     const lab = new Lab({ commands: { unitAll: 'test -s "$SAEN_FILES" && grep -q fixed app.js' } })
-    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
-    lab.branch('12.2', { 'other.test.js': '// new\n' })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n', 'docs/shared.md': '# s\n' }) // DW-4: a shared file
+    lab.branch('12.2', { 'other.test.js': '// new\n', 'docs/shared.md': '# s\n' })
     lab.run('12.1')
     const other = lab.run('12.2', '--accept', REASON)
     expect(other.status, other.text).toBe(1)
@@ -178,10 +179,11 @@ describe('review: --accept is the named story\'s, and "not checked" is tried aga
       lab.write(`docs/epics/${EPIC}/stories/STORY-${id}-s.md`, `# Story ${id}\n\n**Batch**: 1\n**Screens**: /one\n`)
     }
     lab.commit('more stories')
-    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    // DW-4: 12.4 shares a file with 12.1 and one with 12.3, so their reds can block it
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n', 'docs/one.md': '# 1\n' })
     lab.branch('12.2', { 'other.test.js': '// new\n' })
-    lab.branch('12.3', { 'two.test.js': '// new\n' })
-    lab.branch('12.4', { 'four.test.js': '// new\n' })
+    lab.branch('12.3', { 'two.test.js': '// new\n', 'docs/three.md': '# 3\n' })
+    lab.branch('12.4', { 'four.test.js': '// new\n', 'docs/one.md': '# 1\n', 'docs/three.md': '# 3\n' })
     expect(lab.run('12.1').stdout).toContain('readers: failed (exit 1)')
     expect(lab.run('12.1', '--accept', REASON).stdout).toContain('readers (accepted)')
     const next = lab.run('12.2')
@@ -422,7 +424,8 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait;
       '  const args = process.argv.slice(2)',
       "  appendFileSync(process.env.KIT_ARGS, JSON.stringify(args) + '\\n')",
       "  const real = fileURLToPath(new URL('./merge-check-real.mjs', import.meta.url))",
-      "  process.exitCode = spawnSync(process.execPath, [real, ...args], { stdio: 'inherit' }).status ?? 1",
+      "  if (args.includes('--next')) process.exitCode = 2 // a merge-check.mjs from before 1.9.2: usage",
+      "  else process.exitCode = spawnSync(process.execPath, [real, ...args], { stdio: 'inherit' }).status ?? 1",
       '}', ''].join('\n'))
     const log = join(lab.dir, 'args.jsonl')
     lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
@@ -432,5 +435,9 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait;
     expect(calls[0], r.stdout + r.stderr).toEqual(['clear', '--epic', EPIC, '--keep-accepted', '--next', '12.1'])
     expect(calls[1]).toEqual(['clear', '--epic', EPIC, '--keep-accepted']) // this branch's merge-check: usage, exit 2
     expect(lab.merges()).toBe('1')
+    // after the merge too: the files its merge brought in decide (a fix/ branch the same)
+    const after = calls.slice(calls.findIndex((one) => one[0] === 'readers') + 1)
+    expect(after).toEqual([['clear', '--epic', EPIC, '--keep-accepted', '--next', '12.1'],
+      ['clear', '--epic', EPIC, '--keep-accepted']])
   }, 120_000)
 })

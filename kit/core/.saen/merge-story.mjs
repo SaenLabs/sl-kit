@@ -29,7 +29,8 @@
 //               branch, 1.9.2): a block that names another story stops here. A conflict or a refused commit is
 //               aborted, never resolved: it goes back to a builder.
 //   readers     merge-check.mjs readers
-//   clear       merge-check.mjs clear (--accept goes to it, for the story of --story only). An accepted red
+//   clear       merge-check.mjs clear --next <id>: only a red story that shares a file with this merge blocks (a story/
+//               or fix/ branch, 1.9.2). --accept goes to it, for the story of --story only. An accepted red
 //               summary does not stop a later story; a newer red one does (--keep-accepted, here and at merge)
 //   ledger      run-ledger.mjs finish, only with optIn.runLedger on
 // Each step prints one line. A real fail stops the run; exit 3 of screens, readers or ledger is "not checked" and the
@@ -353,7 +354,12 @@ function steps(ctx, { findMerge, integrationRef }) {
     red = true // --accept is about this: clear decides
   }
   const accept = ctx.accept === undefined ? [] : ['--story', id, '--accept', ctx.accept]
-  step(ctx, 'clear', null, () => script(ctx, 'merge-check', ['clear', '--epic', epic, '--keep-accepted', ...accept]))
+  const after = ['clear', '--epic', epic, '--keep-accepted', ...accept]
+  // 1.9.2: --next judges the files this merge brought in (a fix/ merge too); a merge-check.mjs without it: the plain clear
+  step(ctx, 'clear', null, () => {
+    const ran = script(ctx, 'merge-check', [...after, '--next', id])
+    return ran.code === 2 ? script(ctx, 'merge-check', after) : ran
+  })
   if (red) ctx.notChecked.push('readers (accepted)')
   const ledger = readWorkTreeSettings(top)
   if (!ledger.ok || ledger.settings.optIn.runLedger) {

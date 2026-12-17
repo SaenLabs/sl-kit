@@ -8,7 +8,7 @@
 //   node .saen/merge-check.mjs readers --epic <folder> --story <id>
 //   node .saen/merge-check.mjs clear --epic <folder> [[--story <id>] --accept "<reason>"] [--keep-accepted] [--next <id>]
 //     --story: only that story. --keep-accepted (merge-story.mjs): a red summary that --accept passed stays passed.
-//     --next <id> (1.9.2): a story's merged diff blocks only on a file story/<id>[-...] changed since its merge base (none: all).
+//     --next <id> (1.9.2): a story's merged diff blocks only on a file story/<id>[-...] changed, or <id>'s merge brought in (none: all).
 //   node .saen/merge-check.mjs clean --epic <folder>      removes the epic's kept worktree (after a green batch check)
 // (merge-story.mjs runs readers and clear as steps of one story's merge.) A block --next drops is one line; no branch: exit 1.
 //
@@ -389,15 +389,14 @@ async function clear(system, top, epic, accept, only, keep, next) {
   const files = (base, head) => zList(git('diff', '--name-only', '--no-renames', '-z', base, head, '--'))
   const story = next && (git('for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/story') ?? '').split('\n')
     .find((line) => new RegExp(` refs/heads/story/${next.replace(/\./g, '\\.')}(-[^/]*)?$`).test(line))?.split(' ')[0]
-  const from = story && git('merge-base', ref, story)?.trim(); if (next && !from) throw new Refusal(`no story branch for ${next}; run without --next: node .saen/merge-check.mjs clear --epic ${epic}`)
-  const theirs = next ? new Set(files(from, story)) : null // DW-4 (1.9.2): a block stands only on a shared file
+  const from = story && git('merge-base', ref, story)?.trim(), done = next && (!story || from === story) && findMerge(git, ref, next)
+  if (next && !from && !done) throw new Refusal(`no story branch for ${next}; run without --next: node .saen/merge-check.mjs clear --epic ${epic}`)
+  const theirs = next ? new Set(done ? files(done.base, done.commit) : files(from, story)) : null // DW-4: merged (fix/ too): its merge's files
   const block = (id, reason, merge) => (theirs?.size > 0 && !files(merge.base, merge.commit).some((path) => theirs.has(path))
     ? system.out(`${NAME}: clear: ${id} (${reason}) shares no file with ${next}: it does not block this merge\n`) : bad.push([id, reason, merge.commit]))
   const records = read({ kind: 'merge-readers', epic }, system)
   if (records.length === 0) return system.out(`${NAME}: clear: no merge-readers record yet\n`), 0
-  const first = records[0].commit
-  const owed = readOwed({ epic }, system)
-  const bad = []
+  const first = records[0].commit, owed = readOwed({ epic }, system), bad = []
   for (const { id } of storiesOf(top, epic)) {
     const merge = findMerge(git, ref, id)
     if (merge === null || git('merge-base', '--is-ancestor', first, merge.commit) === null) continue
