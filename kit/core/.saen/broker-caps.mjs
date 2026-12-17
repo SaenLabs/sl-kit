@@ -345,9 +345,12 @@ export function parentOf(pid, system = SYSTEM) {
   })
 }
 /** THE CALLER'S RIGHT (broker.mjs cancel): true when the caller (pid, bootId, start: the process that started this one)
- * is the waiting process's parent, or a parent of it, by pid and start time; never process 1, at most 64 steps up. */
+ * is the waiting process's parent, or a parent of it, by pid and start time; at most 64 steps up. Never process 1, and
+ * never a session manager, a process whose own parent is process 1 (the user's systemd, a tmux server, launchd's
+ * children): it adopts orphans, so any process could make it a caller. A shared parent still passes (one agent session's
+ * process, when it starts `cancel` itself), so this is a guard against mistakes, not a security boundary. */
 export function inChain(waiter, caller, system = SYSTEM) {
-  if (!(caller?.pid > 1)) return false
+  if (!(caller?.pid > 1) || !(parentOf(caller.pid, system) > 1)) return false
   for (let [pid, steps] = [parentOf(waiter.pid, system), 0]; pid !== null && pid > 1 && steps < 64; pid = parentOf(pid, system), steps += 1) {
     if (pid !== caller.pid) continue
     const now = system.identity(pid)

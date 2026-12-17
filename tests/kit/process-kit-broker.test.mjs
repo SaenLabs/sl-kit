@@ -1501,6 +1501,42 @@ describe('113.3 DW-1, DW-4: a run behind a builder or nightly head starts when i
     expect(await Promise.all([head, a, b])).toEqual([0, 0, 0])
   }, LONG)
 
+  it('review M1, M2: a run that passes gets its minimum only, and never takes a name the head needs', async () => {
+    const l = lab({ cpus: 32 }) // 28 usable
+    const holder = writeLease(l.state, { cpu: 12 })
+    const head = runFake(l, '--cpu', '18', '--needs', 'db', '--what', 'HEAD')
+    await until(() => entries(l.state, '.wait').length === 1, 'HEAD waits')
+    const named = runFake(l, '--cpu', '1-1', '--needs', 'db', '--what', 'NAMED')
+    await until(() => entries(l.state, '.wait').length === 2, 'NAMED waits')
+    const wide = runFake(l, '--cpu', '1-16', '--what', 'WIDE')
+    await until(() => l.spawned.length === 1, 'WIDE passes')
+    await sleep(1_000)
+    expect(l.spawned.length).toBe(1) // NAMED would take db from HEAD: it waits
+    expect(leases(l.state).find((one) => one.what === 'WIDE').cpu).toMatchObject({ min: 1, max: 16, grant: 1 })
+    expect(l.spawned[0].env.SAEN_CPUS).toBe('1')
+    expect(await broker.release(holder, l.system)).toBe(true)
+    await until(() => l.spawned.length === 2, 'HEAD (27 free)')
+    expect(l.spawned[1].env.SAEN_CPUS).toBe('18')
+    await sleep(500)
+    expect(l.spawned.length).toBe(2) // NAMED waits for db
+    l.spawned[1].child.end(0)
+    await until(() => l.spawned.length === 3 && l.err.includes("broker: builder 'NAMED' starts with"), 'NAMED once db is free')
+    for (const one of l.spawned) if (one.child.exitCode === null) one.child.end(0)
+    expect(await Promise.all([head, named, wide])).toEqual([0, 0, 0])
+  }, LONG)
+
+  it('review H3: a lease of acquire() alone (as a full check takes) logs its end with booked and used when released', async () => {
+    const l = lab()
+    const lease = await broker.acquire({ class: 'final', what: 'full check', cpu: { min: 2, max: 3 }, mem: { min: 1, max: 2 } }, l.system)
+    await sleep(200)
+    expect(await broker.release(lease.id, l.system)).toBe(true)
+    const ended = events(l.state).filter((one) => one.type === 'end')
+    expect(ended).toEqual([expect.objectContaining({ lease: lease.id, class: 'final', what: 'full check', booked: { cpu: 3, memGb: 2 } })])
+    expect(ended[0].ranS).toBeGreaterThanOrEqual(0)
+    expect(await broker.release(lease.id, l.system)).toBe(false)
+    expect(events(l.state).filter((one) => one.type === 'end')).toHaveLength(1) // once
+  })
+
   it('mayPass: a builder or nightly head younger than 10 min; never a final or release head', async () => {
     const { mayPass } = await import(pathToFileURL(join(SCRIPT, '..', 'broker-status.mjs')).href)
     const now = 1_700_000_000_000
@@ -1549,11 +1585,29 @@ describe('113.3 DW-2, DW-4: broker.mjs cancel ends a waiting run for good, from 
     expect(leases(state)).toEqual([])
   }, LONG)
 
-  it('inChain: the parent or a parent of it, by pid and start time; a reused pid, process 1 or no caller is refused', async () => {
+  it('review H1, real processes: a cancel whose shell exits first (its parent is then the session manager) is refused', async () => {
+    const [state, file] = [newState(), runner113()]
+    const holder = realRun(state, file, ['run', '--cpu', '28', '--what', 'holder', '--', NODE, '-e', SLEEP])
+    await until(() => leaseOf(state, 'holder'), 'the holder')
+    const waiter = realRun(state, file, ['run', '--cpu', '1-1', '--what', 'waiter', '--', NODE, '-e', ''])
+    await until(() => waitIds(state).length === 1, 'the waiter waits')
+    const [id, out] = [waitIds(state)[0], join(temp('kit-broker-113-orphan-'), 'out.txt')]
+    // the shell starts cancel in the background and exits: cancel is adopted by the user's systemd (or process 1)
+    const shell = spawnSync('sh', ['-c', 'exec "$1" "$2" cancel "$3" > "$4" 2>&1 &', 'sh', NODE, file, id, out], { cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: state } })
+    expect(shell.status).toBe(0)
+    await until(() => existsSync(out) && readFileSync(out, 'utf8').endsWith('\n'), 'the orphaned cancel')
+    expect(readFileSync(out, 'utf8')).toMatch(/^broker: cancel refused: the caller \(process \d+\) is not in the parent chain of the waiting run's process \d+\n$/)
+    await sleep(1_000)
+    expect(waiter.exitCode).toBeNull()
+    expect(waitIds(state)).toEqual([id])
+    await endAll([waiter, holder])
+  }, LONG)
+
+  it('inChain: the parent or a parent of it, by pid and start time; a reused pid, process 1, a session manager or no caller is refused', async () => {
     const caps = await import(pathToFileURL(join(SCRIPT, '..', 'broker-caps.mjs')).href)
-    // 500 <- 400 <- 300 <- 1: the waiter is 500
-    const parents = { 500: 400, 400: 300, 300: 1 }
-    const starts = { 400: 's400', 300: 's300', 1: 's1' }
+    // 500 <- 400 <- 300 <- 200 <- 1: the waiter is 500; 200, whose parent is process 1, is a session manager
+    const parents = { 500: 400, 400: 300, 300: 200, 200: 1 }
+    const starts = { 400: 's400', 300: 's300', 200: 's200', 1: 's1' }
     const system = {
       platform: 'linux',
       readFile: (path) => {
@@ -1566,6 +1620,7 @@ describe('113.3 DW-2, DW-4: broker.mjs cancel ends a waiting run for good, from 
     const waiter = { pid: 500 }
     expect(caps.inChain(waiter, { pid: 400, bootId: 'boot', start: 's400' }, system)).toBe(true)
     expect(caps.inChain(waiter, { pid: 300, bootId: 'boot', start: 's300' }, system)).toBe(true)
+    expect(caps.inChain(waiter, { pid: 200, bootId: 'boot', start: 's200' }, system)).toBe(false) // it adopts orphans
     expect(caps.inChain(waiter, { pid: 400, bootId: 'boot', start: 'other' }, system)).toBe(false) // the pid was reused
     expect(caps.inChain(waiter, { pid: 400, bootId: 'other', start: 's400' }, system)).toBe(false)
     expect(caps.inChain(waiter, { pid: 1, bootId: 'boot', start: 's1' }, system)).toBe(false)

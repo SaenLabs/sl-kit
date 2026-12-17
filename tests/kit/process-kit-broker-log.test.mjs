@@ -336,6 +336,18 @@ describe('113.3 DW-3: booked and used in the events; a stack wait is its own kin
     expect(await LOG.takeStack(run, {}, { take: async () => ({ stack: 1 }) }, () => {}, quick.system)).toBe(1)
     expect(existsSync(join(quick.state, 'leases', 'events.jsonl'))).toBe(false)
   })
+
+  it('review L5: a stack that cannot start after a wait began still closes the wait (stack null, with the minutes)', async () => {
+    let now = Date.UTC(2026, 11, 17, 10, 0, 0)
+    const l = lab({ wall: () => now, system: { timer: (ms, done) => ((now += ms), done(), () => {}) } })
+    const answers = [{ wait: 'stack: 1 of 1 busy' }]
+    const stacks = { take: async () => { if (answers.length === 0) throw new Error('the stack could not start'); return answers.shift() } }
+    await expect(LOG.takeStack({ ...lease(B, 4, 1), since: now }, {}, stacks, () => {}, l.system)).rejects.toThrow('the stack could not start')
+    expect(eventsOf(l.state).filter((one) => one.type === 'stack-wait')).toEqual([
+      expect.objectContaining({ lease: B, reason: 'stack: 1 of 1 busy' }),
+      expect.objectContaining({ lease: B, reason: 'stack: 1 of 1 busy', stack: null, waitedS: 5, waitedMin: 0.1 }),
+    ])
+  })
 })
 
 describe('PR review A M3: the repo id is the base name plus a hash of the git common folder\'s real path', () => {

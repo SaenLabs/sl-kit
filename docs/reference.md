@@ -312,22 +312,29 @@ own when every name in `layers` is one this package ships).
   little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
   (`--cpu 4-18`, or `broker.classCpu`) and the second one starts on lent room.
 - Small runs pass a waiting builder (kit 1.9.2): when the head of the queue is a `builder` or `nightly` run that cannot
-  start now (neither on the booked room nor on lent room), a run behind it whose own minimum fits starts at once. Behind
-  a `final` or `release` head nothing starts, and once the head has waited 10 minutes nothing behind it starts, so the
-  head is never starved. A run that passes is never started on lent room.
+  start now (neither on the booked room nor on lent room), a run behind it whose own minimum fits starts at once, with
+  its minimum only, never on lent room, and never when it would take a name (`--needs`, `--quiet`, `--changes`) the
+  head needs. Behind a `final` or `release` head nothing starts, and once the head has waited 10 minutes no new run
+  passes it (runs that passed before keep their room until they end).
 - `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
   `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
-  started the run, or one of that process's parents, may cancel it (checked by process id and start time); from a
-  shell, run `exec node .saen/broker.mjs cancel <id>` so that the shell's parent is the caller. Any other caller gets
-  exit 1 with `broker: cancel refused: ...`; an id that is not waiting gets exit 1 with `broker: no waiting run <id>`.
-  `release <id>` on a waiting run is not a cancel: the run writes its place again at its next look.
+  started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never
+  a session manager (a process whose parent is process 1, such as the user's systemd or a tmux server, which adopts
+  orphans); from a shell, run `exec node .saen/broker.mjs cancel <id>` so that the shell's parent is the caller. Any
+  other caller gets exit 1 with `broker: cancel refused: ...`; an id that is not waiting gets exit 1 with `broker: no
+  waiting run <id>`. A shared parent passes: agents of one session whose session process starts `cancel` can cancel
+  each other's waits, so the rule guards against mistakes; it is not a security boundary (the same user can end the
+  process anyway). A cancelled full check (`full-check.mjs start`) is refused with that line; it never runs outside the
+  broker. `release <id>` on a waiting run is not a cancel: the run writes its place again at its next look.
 - Booked and used in the event log (`<stateDir>/leases/events.jsonl`): a `grant` has `booked` (`{ cpu, memGb }`, its
   grant) and `machine`; the first `wait` of a run has `asked` (its minimum) and `machine`; `machine` is the live
   leases' booking summed (`booked`), the CPUs they use as measured for lending (`usedCpu`, null when none is measured,
   and `unmeasured`, how many are not) and `idleCpu` (the CPUs less the one-minute load at that moment). An `end` has
   `booked`, `usedCpu` (CPUs on average over the run, from its scope's cgroup `cpu.stat`, else its process tree) and
-  `usedPerMin` (CPUs in each minute; the last minute is partial), both left out when nothing could be read. A run that
-  waits for a pool stack logs `stack-wait` when that wait starts and again, with `waitedS` and `waitedMin`, when it ends.
+  `usedPerMin` (CPUs in each minute; the last minute is partial), both left out when nothing could be read. A lease the
+  full check or `parallel-suite.mjs` takes and releases itself gets the same `end` when it is released. A run that
+  waits for a pool stack logs `stack-wait` when that wait starts and again, with `waitedS` and `waitedMin`, when it
+  ends (with `stack` null when none was taken).
 
 ## The quality floor
 
