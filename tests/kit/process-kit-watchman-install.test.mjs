@@ -111,6 +111,9 @@ describe('DW-1: the exports, importing runs nothing, a frozen SYSTEM', () => {
     expect(Object.isFrozen(W.SYSTEM)).toBe(true)
     expect(Object.isFrozen(W.COPIES)).toBe(true)
   })
+  it('113.5: the installed copy holds batch-records.mjs and check-records.mjs, which the timer pass reads for an epic\'s work', () => {
+    for (const file of ['batch-records.mjs', 'check-records.mjs', 'watchman-checks.mjs', 'watchman-rules.mjs']) expect(W.COPIES).toContain(file)
+  })
 
   it('importing it prints nothing and writes nothing', () => {
     const [home, state] = [temp(), temp()]

@@ -193,7 +193,7 @@ const KIT18_DEFAULT_LINES = [
   'sizeLimit.lines: not set',
   'kitFeedback: off',
   'watchman.enabled: off',
-  'watchman.everyMin: 10',
+  'watchman.everyMin: 5',
   'watchman.fix: kit-owned',
   'tokenWeights: none',
 ]
@@ -227,7 +227,7 @@ const KIT18_DEFAULTS = {
   reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] }, // review C M5 (R57)
   sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
   kitFeedback: 'off',
-  watchman: { enabled: false, everyMin: 10, fix: 'kit-owned' },
+  watchman: { enabled: false, everyMin: 5, fix: 'kit-owned' },
   tokenWeights: {},
 }
 /** The 34 lines of 1.7.0, which stay as they were and come first. */
@@ -3260,7 +3260,7 @@ describe('story 106.5, DW-1: with none of the 1.8.0 keys', () => {
         baseline: '.saen/size-baseline.json',
       })
       expect(settings.kitFeedback).toBe('off')
-      expect(settings.watchman).toEqual({ enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 })
+      expect(settings.watchman).toEqual({ enabled: false, everyMin: 5, fix: 'kit-owned', sessionIdleMinutes: 20 })
       expect(settings.tokenWeights).toEqual({})
       expect(without18(settings), 'every 1.7.0 value').toEqual(DEFAULTS_17)
       expect(settings).toEqual(defaultsFor(name))
@@ -3369,7 +3369,7 @@ describe('story 106.5, DW-2: each wrong value is an error that names its key', (
     expect(read(tiers({ rules: [] })).reviewTiers).toEqual({ tierA: [], rules: [] })
     expect(read(size({ lines: 500 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, lines: 500 })
     expect(read(size({ lines: null, warnAt: 0.5 })).sizeLimit).toEqual({ ...KIT18_DEFAULTS.sizeLimit, warnAt: 0.5 })
-    expect(read(watchman({ enabled: true })).watchman).toEqual({ enabled: true, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 })
+    expect(read(watchman({ enabled: true })).watchman).toEqual({ enabled: true, everyMin: 5, fix: 'kit-owned', sessionIdleMinutes: 20 })
     expect(read(feedback('draft-only')).kitFeedback).toBe('draft-only')
     expect(read(weights({ sonnet: WEIGHT })).tokenWeights).toEqual({ sonnet: WEIGHT })
   })
@@ -3583,7 +3583,7 @@ describe('story 106.5, DW-6: the settings contract and the near-miss names', () 
     ['commands.stackUp', 'not set'], ['commands.stackDown', 'not set'], ['commands.stackReset', 'not set'], ['commands.stackDoctor', 'not set'],
     ['reviewTiers.tierA', 'none'], ['reviewTiers.rules', '"docs/WORKFLOW.md", "docs/workflow/**", "docs/process/**", ".saen/**", "CLAUDE.md", ".claude/agents/**"'],
     ['sizeLimit.lines', 'not set'], ['sizeLimit.warnAt', '0.9'], ['sizeLimit.include', '"**/*.{js,mjs,cjs,ts,tsx,jsx,py}"'],
-    ['sizeLimit.baseline', '`.saen/size-baseline.json`'], ['kitFeedback', '`off`'], ['watchman.enabled', '`false`'], ['watchman.everyMin', '10'],
+    ['sizeLimit.baseline', '`.saen/size-baseline.json`'], ['kitFeedback', '`off`'], ['watchman.enabled', '`false`'], ['watchman.everyMin', '5'],
     ['watchman.fix', '`kit-owned`'], ['tokenWeights', '`{}`'],
   ]
   const rows = () =>

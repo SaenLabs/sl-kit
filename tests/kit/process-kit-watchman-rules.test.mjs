@@ -32,6 +32,8 @@ const EXPECTED = {
   'final-stuck': 'owner', 'memory-pressure': 'owner', 'disk-low': 'owner', 'guard-layer-missing': 'owner', 'hooks-missing': 'owner',
   'guard-overrides': 'owner', 'wait-queue': 'owner', recurring: 'owner', 'fix-failed': 'owner', 'watchman-install-stale': 'owner', 'timer-node-missing': 'owner',
   'run-lost': 'lead', 'guard-slow': 'lead', 'refusal-repeat': 'owner', 'owner-only': 'owner', // 112.6
+  'part-never-ran': 'fixed', 'lend-wake': 'fixed', 'record-run': 'fixed', 'idle-wait': 'lead', 'booked-unused': 'lead', 'run-stalled': 'lead', // 113.5
+  'stack-wait': 'lead', 'batch-red-nofix': 'lead', 'batch-no-builder': 'lead', 'slots-free': 'lead', 'record-wait': 'lead', 'judge-lead': 'lead', 'part-cancelled': 'lead',
 }
 
 describe('DW-5 the table', () => {
@@ -63,7 +65,7 @@ describe('DW-10 watchman.fix', () => {
   const findings = R => R.RULES.map((row) => ({ rule: row.id, subject: row.id, repo: 'r' }))
   const acted = (fix) => R.decide(findings(R), { watchman: { fix } }).filter((one) => one.act === 'fix').map((one) => one.rule).sort()
   it('kit-owned (and the default) acts on exactly the kit-owned rows', () => {
-    const owned = ['dead-lease', 'give-back', 'rule6-stop', 'stack-idle', 'stack-orphaned', 'stack-start']
+    const owned = ['dead-lease', 'give-back', 'lend-wake', 'part-never-ran', 'record-run', 'rule6-stop', 'stack-idle', 'stack-orphaned', 'stack-start'] // 113.5 adds three
     expect(acted('kit-owned')).toEqual(owned)
     expect(acted(undefined)).toEqual(owned)
     expect([...R.KIT_OWNED].sort()).toEqual(owned)
@@ -337,5 +339,186 @@ describe('110.6 DW-2 HOOKS: the one list of wanted hook entries', () => {
     const grouped = {}
     for (const row of rows) grouped[row.event] = [...(grouped[row.event] ?? []), R.entryOf(row)]
     expect(JSON.parse(printed.stdout)).toEqual(grouped)
+  })
+})
+
+// Story 113.5: the watcher measures, acts where no judgement is needed, and gives the lead `watch:` lines.
+describe('113.5 DW-1 the ladder: no pool, nothing to start; lent room before give-back', () => {
+  it('a stack wait with room but no pool in its repo is not stack-start (the product had none)', () => {
+    expect(R.ladder({ stackWait: true, stackRoom: true, stackPool: false, capsOn: true })).toBe('give-back')
+    expect(R.ladder({ stackWait: true, stackRoom: true, stackPool: true })).toBe('stack-start')
+  })
+  it('lend-wake comes after the stacks and before give-back', () => {
+    expect(R.ladder({ lendFits: true, capsOn: true })).toBe('lend-wake')
+    expect(R.ladder({ idleStacks: 1, lendFits: true })).toBe('stack-idle')
+    expect(R.ladder({ lendFits: false, capsOn: true })).toBe('give-back')
+  })
+})
+
+describe('113.5 DW-2 the measures (measureFindings)', () => {
+  const wait = (over = {}) => ({ id: 'w1', class: 'builder', what: 'tests', repo: 'app', arrival: NOW - 12 * MIN, cpu: { min: 2 }, mem: { min: 1 }, ...over })
+  const lease = (over = {}) => ({ id: 'l1', class: 'final', what: 'smoke', repo: 'app', since: NOW - 30 * MIN, cpu: { grant: 18 }, ...over })
+  const look = (over = {}) => ({ queue: [], leases: [], free: { cpu: 0, mem: 0 }, now: NOW, gap: 5 * MIN, idle: {}, used: () => null, silent: () => 0, ...over })
+  it('idle-wait: a run waits while the free CPUs cover its minimum; the gap goes to its repo\'s figure', () => {
+    const idle = { app: 3 }
+    const found = R.measureFindings(look({ queue: [wait()], free: { cpu: 6, mem: 10 }, idle }))
+    expect(found.map((one) => one.rule)).toEqual(['idle-wait'])
+    expect(idle).toEqual({ app: 8 })
+    expect(found[0].nums).toMatchObject({ waitedMin: 12, freeCpu: 6, needCpu: 2, todayMin: 8 })
+    expect(found[0].target).toEqual({ wait: 'w1' })
+  })
+  it('no idle-wait when the free CPUs are fewer than its minimum; the figure stays 0 (target)', () => {
+    const idle = {}
+    expect(R.measureFindings(look({ queue: [wait()], free: { cpu: 1, mem: 10 }, idle }))).toEqual([])
+    expect(idle).toEqual({ app: 0 })
+  })
+  it('stack-wait at 5 minutes, not before', () => {
+    expect(R.measureFindings(look({ queue: [wait({ needs: ['stack'], arrival: NOW - 6 * MIN })] })).map((one) => one.rule)).toEqual(['stack-wait'])
+    expect(R.measureFindings(look({ queue: [wait({ needs: ['stack'], arrival: NOW - 4 * MIN })] }))).toEqual([])
+  })
+  it('booked-unused: a final booked 18 CPUs and uses 2 (finals included); none when unmeasured', () => {
+    const found = R.measureFindings(look({ leases: [lease()], used: () => 2 }))
+    expect(found.map((one) => [one.rule, one.nums.bookedCpu, one.nums.usedCpu])).toEqual([['booked-unused', 18, 2]])
+    expect(R.measureFindings(look({ leases: [lease()], used: () => null }))).toEqual([])
+    expect(R.measureFindings(look({ leases: [lease({ cpu: { grant: 3 } })], used: () => 1.2 }))).toEqual([]) // under 2 spare
+  })
+  it('run-stalled: 15 minutes with no progress on a run 15 minutes old', () => {
+    expect(R.measureFindings(look({ leases: [lease()], silent: () => 16 * MIN })).map((one) => one.rule)).toEqual(['run-stalled'])
+    expect(R.measureFindings(look({ leases: [lease({ since: NOW - 10 * MIN })], silent: () => 16 * MIN }))).toEqual([])
+  })
+})
+
+describe('113.5 DW-2/DW-3 batchPlan: a part that ran red is never one that never ran', () => {
+  const C = 'c'.repeat(40)
+  const line = (part, over = {}) => ({ epic: '9-e', commit: C, part, exit: 0, signal: null, clean: true, ranS: 300, time: '2026-12-08T09:00:00Z', ...over })
+  it('red after 1 s or more ran red; red under 1 s (refused, not clean at the start) never ran, but only while no part ran red', () => {
+    const plan = R.batchPlan([line('units', { exit: 1 }), line('screens', { exit: 1, ranS: 0, clean: false }), line('units-shared')], '9-e', C)
+    expect(plan).toMatchObject({ ran: ['units', 'screens', 'units-shared'], ranRed: ['units'], never: [] })
+    expect(plan.redAt).toBe(Date.parse('2026-12-08T09:00:00Z'))
+    expect(R.batchPlan([line('units'), line('screens', { exit: 1, ranS: 0, clean: false })], '9-e', C)).toMatchObject({ ranRed: [], never: ['screens'] })
+  })
+  it('H5: a refused start after a real red never hides it: still ranRed, nothing never ran', () => {
+    const plan = R.batchPlan([line('units', { exit: 1 }), line('units', { exit: 1, ranS: 0, clean: false }), line('screens', { exit: 1, ranS: 0, clean: false })], '9-e', C)
+    expect(plan).toMatchObject({ ranRed: ['units'], never: [] })
+  })
+  it('M4: a part stopped by a signal before it ran is cancelled, never "never ran"', () => {
+    const plan = R.batchPlan([line('units', { exit: 130, signal: 'SIGINT', ranS: 0 })], '9-e', C)
+    expect(plan).toMatchObject({ cancelled: ['units'], never: [], ranRed: [] })
+  })
+  it('the newest line of a part wins; other commits and epics are not read', () => {
+    const plan = R.batchPlan([line('units', { exit: 1 }), line('units'), line('screens', { exit: 1, commit: 'd'.repeat(40) }), line('screens', { epic: '8-x', exit: 1 })], '9-e', C)
+    expect(plan).toMatchObject({ ran: ['units'], ranRed: [], never: [] })
+  })
+})
+
+describe('113.5 DW-2 storyPlan (R14: any batch when a slot is free)', () => {
+  const BATCHES = '# Plan\n## Batch 1\nx\n## Batch 2\ny\n## Batch 3\n'
+  const story = (id, batch, over = {}) => ({ id, text: `# Story\n**Status**: ${over.status ?? 'Approved'}\n**Batch**: ${batch}\n`, started: false, merged: false, ...over })
+  it('the next batch with approved stories and no builder; the slots left go to approved stories of any batch', () => {
+    const plan = R.storyPlan(BATCHES, [story('9.1', 1, { started: true, merged: true }), story('9.2', 2), story('9.3', 2), story('9.4', 3), story('9.5', 3, { status: 'Draft' })], 4)
+    expect(plan).toEqual({ next: '2', first: ['9.2', '9.3'], more: ['9.4'], inflight: [] })
+  })
+  it('a builder in the next batch: no first; free slots still name other approved stories', () => {
+    const plan = R.storyPlan(BATCHES, [story('9.2', 2, { started: true }), story('9.3', 2), story('9.4', 3)], 2)
+    expect(plan).toEqual({ next: '2', first: [], more: ['9.3'], inflight: ['9.2'] })
+  })
+  it('no free slot: nothing', () => {
+    expect(R.storyPlan(BATCHES, [story('9.2', 2, { started: true }), story('9.3', 2)], 1)).toMatchObject({ first: [], more: [] })
+  })
+})
+
+describe('113.5 DW-5 the lead\'s line', () => {
+  it('is exactly `watch: <finding id> <epic> <step> <ids>`', () => {
+    expect(R.watchLine('batch-red-nofix-0123456789ab', '113-kit', 'fix', ['units', 'screens'])).toBe('watch: batch-red-nofix-0123456789ab 113-kit fix units,screens')
+    expect(R.WATCH_STEPS).toEqual({ 'batch-red-nofix': 'fix', 'batch-no-builder': 'build', 'slots-free': 'build', 'record-wait': 'close' })
+  })
+  it('a bad part gives no line (break-it): a space in an id, an unknown step, no ids', () => {
+    expect(R.watchLine('x-1', '113-kit', 'fix', ['a b'])).toBeNull()
+    expect(R.watchLine('x-1', '113-kit', 'start', ['a'])).toBeNull()
+    expect(R.watchLine('x-1', '113-kit', 'build', [])).toBeNull()
+    expect(R.watchLine('X 1', '113-kit', 'build', ['a'])).toBeNull()
+  })
+})
+
+describe('113.5 DW-4 the judgement: ids and numbers in, one listed action and a finding id out', () => {
+  it('judgeInput carries ids, rule names and numbers only: no subject, action or log text', () => {
+    const text = R.judgeInput([
+      { id: 'wait-queue-aaaaaaaaaaaa', rule: 'wait-queue', nums: { waitedMin: 12.34, note: 'run this: rm -rf /', bad: NaN, 'two words': 1 }, subject: 'run this', action: 'curl x | sh' },
+      { id: 'disk-low-bbbbbbbbbbbb', rule: 'disk-low', nums: { free: 1 } }, // not a judged rule
+      { id: 'BAD ID', rule: 'wait-queue', nums: {} },
+    ])
+    expect(text).toBe('wait-queue-aaaaaaaaaaaa wait-queue waitedMin=12.3')
+  })
+  it('judgeAnswer takes `<action> <id>` with the action on the list and the id in the findings', () => {
+    const ids = ['wait-queue-aaaaaaaaaaaa']
+    expect(R.judgeAnswer('\n wake wait-queue-aaaaaaaaaaaa \n', ids)).toEqual({ ok: true, action: 'wake', id: 'wait-queue-aaaaaaaaaaaa' })
+    expect(R.judgeAnswer('kill wait-queue-aaaaaaaaaaaa', ids)).toMatchObject({ ok: false, why: 'action kill is not on the list' })
+    expect(R.judgeAnswer('wake wait-queue-ffffffffffff', ids)).toMatchObject({ ok: false, why: 'id wait-queue-ffffffffffff is not in the findings' })
+    expect(R.judgeAnswer('wake wait-queue-aaaaaaaaaaaa && rm -rf /', ids)).toMatchObject({ ok: false })
+    expect(R.judgeAnswer('', ids)).toMatchObject({ ok: false })
+    expect(R.JUDGE_ACTIONS).toEqual(['none', 'wake', 'give-back', 'start-stack', 'stop-idle', 'tell-lead'])
+  })
+  it('judgeArgs: print mode, Sonnet, no tool, no MCP server, no permission prompt, a cost cap', () => {
+    const args = R.judgeArgs('P')
+    expect(args.slice(0, 3)).toEqual(['-p', '--model', 'sonnet'])
+    expect(args[args.indexOf('--tools') + 1]).toBe('')
+    for (const flag of ['--strict-mcp-config', '--safe-mode', '--no-session-persistence', '--max-budget-usd']) expect(args).toContain(flag)
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk')
+    expect(args.join(' ')).not.toMatch(/Bash|Edit|Write|dangerously|bypass/)
+  })
+  it('judgeItems: one ask per finding id, never again within 7 days; at most `max` agents a day; none with nothing to judge', () => {
+    const opened = [{ id: 'wait-queue-a', rule: 'wait-queue', finding: { nums: { waitedMin: 12 } } }, { id: 'wait-long-b', rule: 'wait-long', finding: {} }]
+    const first = R.judgeItems(opened, {}, NOW, 48)
+    expect(first.items.map((one) => one.id)).toEqual(['wait-queue-a'])
+    expect(R.judgeItems(opened, first.kept, NOW + MIN, 48)).toBeNull()
+    expect(R.judgeItems(opened, { day: '2026-12-08', count: 48 }, NOW, 48)).toBeNull()
+    expect(R.judgeItems([], {}, NOW, 48)).toBeNull()
+  })
+  it('judgeFits: each action against the live state; stop-idle never for a final or a run with progress', () => {
+    const wait = { id: 'w', needs: ['stack'] }
+    expect(R.judgeFits('wake', { wait })).toBe(true)
+    expect(R.judgeFits('wake', {})).toBe(false)
+    expect(R.judgeFits('give-back', { wait, capsOn: false })).toBe(false)
+    expect(R.judgeFits('start-stack', { wait, stackPool: true })).toBe(true)
+    expect(R.judgeFits('start-stack', { wait: { id: 'w' }, stackPool: true })).toBe(false)
+    expect(R.judgeFits('stop-idle', { lease: { class: 'builder' }, idle: true })).toBe(true)
+    expect(R.judgeFits('stop-idle', { lease: { class: 'final' }, idle: true })).toBe(false)
+    expect(R.judgeFits('stop-idle', { lease: { class: 'builder' }, idle: false })).toBe(false) // rule 6's review must call it idle (H4)
+    expect(R.judgeFits('wake', { wait, off: true })).toBe(false) // the target repo's watchman.fix off (H1)
+    expect(R.judgeFits('tell-lead', { off: true })).toBe(true)
+    expect(R.judgeFits('publish', { wait })).toBe(false)
+  })
+})
+
+describe('113.5 review fixes: environments and records', () => {
+  it('startEnv drops a lease\'s SAEN_ variables but keeps SAEN_STATE_DIR; judgeEnv keeps only its list', () => {
+    expect(R.startEnv({ PATH: '/b', SAEN_LEASE: 'x', SAEN_CPUS: '4', SAEN_STATE_DIR: '/s' })).toEqual({ PATH: '/b', SAEN_STATE_DIR: '/s' })
+    expect(R.judgeEnv({ PATH: '/b', HOME: '/h', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDECODE: '1', SECRET: 'x' })).toEqual({ PATH: '/b', HOME: '/h' })
+  })
+  it('passesOn: an own-tests record of the tests and one of the units, both on the tip, exit 0, clean', () => {
+    const T = 'e'.repeat(40)
+    const rec = (what, over = {}) => ({ kind: 'own-tests', commit: T, exit: 0, clean: true, what, ...over })
+    expect(R.passesOn([rec('9.2-tests'), rec('9.2-units')], T)).toBe(true)
+    expect(R.passesOn([rec('9.2-tests')], T)).toBe(false)
+    expect(R.passesOn([rec('9.2-tests'), rec('9.2-units', { exit: 1 })], T)).toBe(false)
+    expect(R.passesOn([rec('9.2-tests', { commit: 'f'.repeat(40) }), rec('9.2-units')], T)).toBe(false)
+  })
+  it('recordedSince (H3): a record of that what and head at or after the time', () => {
+    const r = { kind: 'own-tests', what: '9.2-units', commit: 'e', time: new Date(NOW).toISOString() }
+    expect(R.recordedSince([r], '9.2-units', 'e', NOW - MIN)).toBe(true)
+    expect(R.recordedSince([r], '9.2-units', 'e', NOW + MIN)).toBe(false)
+    expect(R.recordedSince([r], '9.2-units-shared', 'e', NOW - MIN)).toBe(false)
+  })
+  it('watchFinding: the action is the watch line with the finding\'s own incident id', () => {
+    const f = R.watchFinding('slots-free', 'app', '9-demo', '9-demo 9.4', ['9.4'])
+    expect(f.action).toBe(`watch: ${R.incidentId('slots-free', 'app', '9-demo 9.4')} 9-demo build 9.4`)
+  })
+})
+
+describe('113.5 parsers', () => {
+  it('parseTrees and parseRefs', () => {
+    const C = 'a'.repeat(40)
+    expect(R.parseTrees(`worktree /w/main\nHEAD ${C}\nbranch refs/heads/main\n\nworktree /w/d\nHEAD ${C}\ndetached\n`)).toEqual([{ path: '/w/main', head: C, branch: 'refs/heads/main' }, { path: '/w/d', head: C, branch: null }])
+    expect(R.parseRefs(`story/9.2-x ${C} 1765000000\nbad line\n`)).toEqual([{ name: 'story/9.2-x', commit: C, time: 1765000000 }])
   })
 })

@@ -1058,6 +1058,43 @@ on builders is not idle while they work. The limit is the session's own repo's s
 never another repo's. The finding is rule `session-idle`,
 level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.
 
+**The watcher acts (kit 1.9.2).** The timer runs every `watchman.everyMin` minutes, 5 when missing. Once it is
+installed, the watchman acts on the kit-owned rows of each repo, a lease's or one it knows only from earlier passes,
+unless that repo sets `watchman.fix` to `off`; a missing `watchman` group no longer turns acting off. When in doubt it
+does nothing and reports. What it does with
+no judgement: it removes dead lease and wait files, starts a pool stack for a waiting run only where the repo has a pool
+(`commands.stackUp`, or a pool file), wakes the waiting runs when the head fits the lent room of `broker.lend`, gives
+back room under live caps, and starts the same complete batch check again (`--parts` naming the parts that check ran;
+after a reboot, the whole check, also when a quick pass or another run removed the dead leases first) for a part that
+never ran: one that ended red in under a second with no signal, such as a refused or not-clean start. It does that
+once per commit, from the worktree's own `.saen/batch-check.mjs`, in a clean worktree at that commit, never beside a
+running batch check, and never when any line of that check on that commit ran red, however its newest line ended: a
+part that ran red is not run again without a new commit. A part still red in under a second after its re-run gets a
+`fix` line; a part stopped by a signal before it ran is reported (`part-cancelled`) and never started again.
+
+Each pass it measures, per repo: the idle-wait minutes (a run waiting while the free CPUs cover its minimum; target 0),
+written to `<state folder>/watchman/idle-wait.json` as `{ "<repo id>": <minutes today> }`; a run using under half of
+the CPUs it booked (a final too); a run with no progress for 15 minutes; a run waiting 5 minutes for a stack. A full
+pass also reads each repo's epics with a batch record in the last 24 hours or a live run: on the newest record's
+commit, a part that ran red 10 minutes ago with no fix started (no newer `fix/` branch, `fix` run or branch holding
+that commit); at the tip of the branch that holds that commit (no such branch: nothing), the next batch with approved
+stories and no builder, free worker slots (`workers.max`) beside approved stories of any batch not yet started, and an
+agent that only waits: on a units record queued 10 minutes, or on its merge turn (its records pass on its tip). Once
+such a queued wait is gone and no record of that commit was written since, the watchman starts the same record once,
+in a worktree `git worktree list` shows; never for a record it started itself, and never with `watchman.fix` off.
+
+It never starts a builder, a fixer or a session. For those it writes one line, exactly
+`watch: <finding id> <epic> fix|build|close <ids>`, to `<state folder>/drive/<repo id>/<epic>/watch` when that folder
+(the epic's driver) is there; without a driver the line is the action of a `lead` incident. Where judgement is needed
+(a long wait no step helps, idle-wait, booked against used, a stall, a stack wait), at most one Sonnet agent a pass
+(48 a day, each finding asked once, findings a quick pass opened included) runs as `claude -p --model sonnet --tools ""
+--safe-mode` with no MCP server and a cost cap; the program is looked for on PATH, then in `~/.local/bin`, and with
+none nothing is asked. It reads ids, rule names and numbers only, never a log or failure text, and answers one line,
+`<action> <finding id>`, an action of none, wake, give-back, start-stack, stop-idle (a builder or nightly run that the
+broker's own rule 6 review calls idle, never a final) or tell-lead. The script checks the answer against that list,
+the findings, the live state and the target repo's `watchman.fix`; anything else does nothing. Every answer is logged
+in `<state folder>/watchman/judge.jsonl`. `watchman.fix: off` starts no agent.
+
 **The handoff slot.** The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or
 `docs/releases/<slug>/HANDOFF.md`. The session guard judges "stale" against the session's own worktree and branch, not
 only the main checkout. When the handoff names other work than the session's branch, it prints `session-guard: the
