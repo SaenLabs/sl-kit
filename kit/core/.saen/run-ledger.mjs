@@ -122,7 +122,7 @@
 //   portsInUse()           a Set of the ports anything listens on (TCP) or holds as UDP with no peer, or null when
 //                          that cannot be read (broker-ports.mjs)
 // These throw when something is refused or fails, and nothing is ever repaired. A name is one or more parts
-// with / between them, each a letter or a digit and then letters, digits, _ . or -
+// with / between them, each a letter or a digit and then letters, digits, _ . or -, at most 200 characters a part
 //   openState()                     { path, overridden, uid, read(name) }. It makes nothing. `overridden` says
 //                                   whether SAEN_STATE_DIR moved the folder; read gives the file's bytes, or
 //                                   null when it is missing
@@ -159,6 +159,10 @@ import { gitEnv, openRepo, readWorkTreeSettings, SAFE_GIT } from './opt-in.mjs'
 
 const LEDGER = 'run-ledger.jsonl'
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ never matches before a line break
+// One part of a name in the state folder: up to 200 characters, so that a 64-character repo id, an epic folder name of
+// up to 105 (owed.mjs) and the longest ending the kit adds (`.batches.v19.jsonl.1`, `.owed-` ... `.jsonl.1`) all fit;
+// a file name may be 255. The first character rule keeps `.`, `..` and hidden names out; no `/`, no control character.
+const NAME_PART = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/
 const MAX_FILE_BYTES = 64 * 1024 * 1024
 const MAX_LINE_BYTES = 1024 * 1024
 const MAX_TOOL_BYTES = 16 * 1024 * 1024
@@ -693,7 +697,7 @@ function checkFolder(path, uid, create) {
 function pathOf(state, name, create) {
   if (create) checkUmask() // before any folder is made, and so before saveOnce's draft
   const parts = name.split('/')
-  if (!parts.every((part) => ID.test(part))) throw new Error(`${name} is not a name in the state folder`)
+  if (!parts.every((part) => NAME_PART.test(part))) throw new Error(`${name} is not a name in the state folder`)
   let folder = state.path
   for (const part of parts) {
     if (!checkFolder(folder, state.uid, create)) return null
