@@ -2,7 +2,8 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs; it
 // has no command line. It uses Node built-ins and starts only systemctl, systemd-run (through broker.mjs) and docker,
-// each from a list of arguments, never through a shell, each with a 10 s limit. Importing it runs nothing; the system
+// each from a list of arguments, never through a shell, each with a 10 s limit. The one file it writes is use/<lease>.json
+// (USE SAMPLES). Importing it runs nothing; the system
 // argument of each function is for tests.
 //
 // CAPS ON: Linux, broker.caps `auto`, cgroup v2, a user session (XDG_RUNTIME_DIR), a user systemd that answers
@@ -33,10 +34,26 @@
 // and not asked again.
 // THE RESERVE (reserveOf, for broker.mjs and broker-stacks.mjs alike): broker.reserveCpu and reserveMemGb, each at
 // most a quarter of the computer. THE CLASS RANGE (classRange): the CPUs of `broker.mjs run` without --cpu.
+// USE SAMPLES (broker.lend, story 112.43): sampleCpu(lease) adds the CPU-seconds of the lease's own work now (its scope's
+// cpu.stat usage_usec, as broker-idle.mjs reads it, else the user and system time of its process tree; Linux; containers
+// are not read, the load cap below covers them) to `use/<lease>.json` in the state folder (0600, the folder 0700; the last
+// 60 s). cpuUsed(lease): the CPUs used from its newest sample (at most 30 s old) back to the latest one 10 s or more
+// before it; null without two such samples. dropUse(id) removes the file.
+// THE LENT ROOM (lendRoom, broker.lend on): the free room with each running lease counted at what it uses,
+// not at what it booked. CPUs: its use over the last measured window (cpuUsed; null, unmeasured, counts
+// its grant) x 1.25, never below its minimum, never above its grant. Memory: the larger of its minimum and 1.25 x what it
+// uses now (useOf; unread counts its grant). Capped by the machine: never more CPUs than idle by the one-minute load,
+// never more memory than MemAvailable, less the reserve in both; a load or memory that cannot be read lends nothing.
+// short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs counted). TAKE-BACK (takeBack): while
+// short, runs that borrowed (`lent` in their lease) are lowered towards their minimum, newest first, CPUQuota only (a
+// memory limit is never lowered, so never below use); nothing is stopped. settle says `took back <n> CPUs from ...`.
 import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
+import { join } from 'node:path'
 import process from 'node:process'
-import { SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
+import { openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
 const NAME = 'broker'
 const GIB = 1024 ** 3
@@ -279,11 +296,110 @@ export function rebalance(snapshot, system = SYSTEM) {
   // no squeeze can make the room: the free room goes back first to the running runs of a higher class than the head
   return given.length > 0 ? given : raiseBack(capped.filter((one) => rank(one) < rank(head)), snapshot.free, system)
 }
+// ── lending ──────────────────────────────────────────────────────────────────
+const [USE_KEEP_MS, WINDOW_MS, USE_STALE_MS, USER_HZ] = [60_000, 10_000, 30_000, 100]
+const scopeDir = (lease) => {
+  const path = String(lease.scope).replace(/^\/+/, '')
+  return CGROUP_PATH.test(path) && !path.split('/').some((part) => /^\.+$/.test(part)) ? `/sys/fs/cgroup/${path}` : null
+}
+/** The CPU-seconds of a lease's own work now, or null: its scope's usage_usec, else its process tree's times. */
+function cpuSeconds(lease, system) {
+  if (lease.scope !== undefined) {
+    if (scopeDir(lease) === null) return null
+    const found = /^usage_usec (\d+)$/m.exec(system.readFile(`${scopeDir(lease)}/cpu.stat`).toString('latin1'))
+    return found === null ? null : Number(found[1]) / 1e6
+  }
+  const table = new Map()
+  for (const name of system.readDir('/proc').filter((one) => /^[1-9]\d*$/.test(one))) {
+    const stat = attempt(() => system.readFile(`/proc/${name}/stat`).toString('latin1'), '')
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ') // the name may hold anything
+    if (fields.length > 14) table.set(Number(name), fields)
+  }
+  if (!table.has(lease.pid)) return null
+  let total = 0
+  for (const [todo, seen] = [[lease.pid], new Set()]; todo.length > 0; ) {
+    const pid = todo.pop()
+    if (seen.has(pid)) continue
+    seen.add(pid)
+    total += table.get(pid).slice(11, 15).reduce((a, b) => a + Number(b), 0) // utime, stime, cutime, cstime
+    for (const [child, fields] of table) if (Number(fields[1]) === pid) todo.push(child)
+  }
+  return total / USER_HZ
+}
+/** The samples kept for a lease, oldest first; [] when there are none or they may not be believed. */
+function samplesOf(lease, now, system) {
+  const kept = attempt(() => JSON.parse(openState(system).read(`use/${lease.id}.json`)?.toString() ?? 'null'))
+  const list = Array.isArray(kept?.samples) ? kept.samples : []
+  return list.every((one, at) => Number.isFinite(one?.at) && one.at <= now && Number.isFinite(one.cpuS) && one.cpuS >= 0 && (at === 0 || one.at > list[at - 1].at)) ? list : []
+}
+/** Adds a sample of a lease's CPU-seconds; the number, or null when it cannot be read. See the top of this file. */
+export function sampleCpu(lease, system = SYSTEM) {
+  if (system.platform !== 'linux' || !UUID.test(lease?.id ?? '') || !(lease.pid > 1)) return null
+  const cpuS = attempt(() => cpuSeconds(lease, system))
+  if (!Number.isFinite(cpuS) || cpuS < 0) return null
+  const now = system.wall?.() ?? Date.now()
+  const samples = [...samplesOf(lease, now, system).filter((one) => one.at >= now - USE_KEEP_MS && one.at < now), { at: now, cpuS }].slice(-16)
+  attempt(() => {
+    const folder = join(openState(system).path, 'use')
+    attempt(() => mkdirSync(folder, { mode: 0o700 }))
+    const stat = lstatSync(folder)
+    if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) return // not this user's own folder
+    const draft = join(folder, `.${randomUUID()}`)
+    writeFileSync(draft, JSON.stringify({ samples }), { flag: 'wx', mode: 0o600 })
+    renameSync(draft, join(folder, `${lease.id}.json`))
+  })
+  return cpuS
+}
+/** The CPUs a lease used over its last window, or null. See the top of this file. */
+export function cpuUsed(lease, system = SYSTEM) {
+  const now = system.wall?.() ?? Date.now()
+  const samples = UUID.test(lease?.id ?? '') ? samplesOf(lease, now, system) : []
+  const last = samples.at(-1)
+  if (last === undefined || now - last.at > USE_STALE_MS) return null
+  const first = samples.findLast((one) => one.at <= last.at - WINDOW_MS)
+  return first === undefined || last.cpuS < first.cpuS ? null : (last.cpuS - first.cpuS) / ((last.at - first.at) / 1000)
+}
+/** Removes use/<id>.json. */
+export const dropUse = (id, system = SYSTEM) => UUID.test(id ?? '') && attempt(() => unlinkSync(join(openState(system).path, 'use', `${id}.json`)))
+/** What a lease counts for in the lent room: { cpu, mem (GB held beyond what it uses now) }. use: { cpu, mem (bytes) }. */
+function countOf(lease, use) {
+  const cpu = Number.isFinite(use?.cpu) && use.cpu >= 0 ? Math.min(lease.cpu.grant, Math.max(lease.cpu.min, 1.25 * use.cpu)) : lease.cpu.grant
+  const usedGb = Number.isFinite(use?.mem) && use.mem >= 0 ? use.mem / GIB : null
+  return { cpu, mem: usedGb === null ? lease.mem.grant : Math.max(lease.mem.min, 1.25 * usedGb) - usedGb }
+}
+/** The free room with each lease counted at what it uses. See the top of this file. look: { leases, held (CPUs of the
+ * holds), limits ({ cpus, reserveCpu, reserveMemGb }), load (one minute), memory ({ available } bytes, or null) };
+ * used(lease): { cpu (CPUs, or null), mem (bytes, or null) }. Returns { cpu, mem, short: { cpu }, counted }. */
+export function lendRoom({ leases, held = 0, limits, load, memory }, used) {
+  const counted = leases.map((one) => countOf(one, attempt(() => used(one), {})))
+  const cpuRaw = limits.cpus - limits.reserveCpu - held - sum(counted, (one) => one.cpu)
+  const idle = Number.isFinite(load) && load >= 0 ? limits.cpus - load - limits.reserveCpu : -1
+  const mem = Number.isFinite(memory?.available) ? memory.available / GIB - limits.reserveMemGb - sum(counted, (one) => one.mem) : -1
+  return { cpu: Math.max(0, Math.floor(Math.min(cpuRaw, idle) + 1e-9)), mem: Math.max(0, tenth(mem)), short: { cpu: Math.max(0, -cpuRaw) }, counted }
+}
+/** Lowers the borrowers, newest first, while the lent room is short. room: lendRoom's for these leases. The changes
+ * made ({ lease, cpu (below 0), mem: 0, for: null, back: true }); broker.mjs writes the leases. */
+export function takeBack(leases, room, system = SYSTEM) {
+  let short = room.short.cpu
+  const changes = []
+  const borrowers = leases.map((one, at) => ({ one, counted: room.counted[at].cpu })).filter(({ one }) => one.lent === true && typeof one.scope === 'string')
+  for (const { one, counted } of borrowers.sort((a, b) => b.one.since - a.one.since)) {
+    if (!(short > 1e-9)) break
+    const grant = Math.max(one.cpu.min, Math.min(one.cpu.grant, Math.floor(counted - short + 1e-9)))
+    if (grant >= one.cpu.grant) continue
+    const lease = withGrant(one, grant, one.mem.grant)
+    if (!setScope(lease, system)) continue // ended: the next one gives
+    short -= counted - Math.min(counted, grant)
+    changes.push({ lease, cpu: grant - one.cpu.grant, mem: 0, for: null, back: true })
+  }
+  return changes
+}
 /** After the lock: one line per change, and the containers of each changed lease follow its grant. */
 export function settle(changes, system = SYSTEM) {
-  for (const { lease, cpu, mem, for: head } of changes) {
+  for (const { lease, cpu, mem, for: head, back } of changes) {
     const from = `${lease.class} '${lease.what}'`
-    if (head) {
+    if (back) system.err(`${NAME}: took back ${-cpu} CPUs from ${from} (lent room short)\n`)
+    else if (head) {
       if (cpu < 0) system.err(`${NAME}: gave back ${-cpu} CPUs from ${from} for ${head.class} '${head.what}'\n`)
       if (mem < 0) system.err(`${NAME}: gave back ${gb(-mem)} GB from ${from} for ${head.class} '${head.what}'\n`)
     } else system.err(`${NAME}: raised ${from} back to ${lease.cpu.grant} CPUs, ${gb(lease.mem.grant)} GB\n`)

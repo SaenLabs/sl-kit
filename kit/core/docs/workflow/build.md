@@ -16,15 +16,14 @@ main ──► integration branch (the integrationBranch value, filled in)
         final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
 ```
 
-Stories in a batch run in parallel, each on its own worktree and branch. Builds overlap, merges wait: the next batch
-builds while the last is checked, merges on green. Two groups of stories that could run at the same time are one batch,
-not two parallel batches. The coordinator runs at most `workers.max` builders at once (4 when it is not set). It decides
-again before each wave and each new builder: `node .saen/workers.mjs may-start --running <n>` asks the broker whether
-one more builder's minimum fits now and prints why when it does not, leaving out the coordinator's own runs named with
-`--own <id>`, and the coordinator also asks the other leads it knows of. Holds still count: every full check, every held
-turn, every run of `commands.verifyPr` by the local gate and every `workers.mjs hold` takes its share off what the
-broker can grant. When it says no, the next builder starts when a running one ends; builders already running are not
-stopped.
+Builds overlap, merges wait: the next batch builds while the last is checked, merges on green. Two groups of stories
+that could run at the same time are one batch, not two parallel batches. The coordinator runs at most `workers.max`
+builders at once (4 when it is not set). It decides again before each wave and each new builder:
+`node .saen/workers.mjs may-start --running <n>` asks the broker whether one more builder's minimum fits now and prints
+why when it does not, leaving out the coordinator's own runs named with `--own <id>`, and the coordinator also asks the
+other leads it knows of. Holds still count: every full check, every held turn, every run of `commands.verifyPr` by the
+local gate and every `workers.mjs hold` takes its share off what the broker can grant. When it says no, the next builder
+starts when a running one ends; builders already running are not stopped.
 
 Every heavy run (a test suite, a build, a browser run) starts through the broker:
 `node .saen/broker.mjs run --class <class> --what <label> -- <command>`. The full check takes its own `final` lease:
@@ -139,12 +138,7 @@ review and the final review, and for a missing or unreadable token log.
   through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end. A run that is exactly
   `commands.unitAll` or `commands.unitShared` where the branch began passes, logged; never a browser or e2e one.
 - **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
-  It refuses a Claude program, an ancestor of one and a standing service, and reads the process again before the
-  signal. An alert is not permission to stop a process: a watchman `stray-server` item says "look at it", and names
-  the stop command only when the run ledger shows a kit run started that process. Stop only what
-  you started; tell the lead about the rest.
-- **An owner edits a judge file** only while no agent is at work in that folder, or with the commit in the same
-  command: the judge-file watch puts back a change made during an agent's call.
+  An alert is not permission to stop a process: stop only what you started; tell the lead about the rest.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of
@@ -290,9 +284,8 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    part. The target is about 10 minutes (`batchCheck.targetMinutes`: printed, never a limit; no test is dropped). What
    the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
    - Green: every part is green on that commit. The next batch merges only on green. Its last line names the gaps.
-   - Red: fix everything together, then run the same complete check again, never one part alone. Fix stories (file new
-     since the red commit, with `**Fixes batch check**: <first 12 of that>`; one per group of failures sharing no file)
-     are built side by side, on `story/` or `fix/<name>` branches (`merge-story.mjs --branch`), merged first.
+   - Red: fix everything together, then run the same complete check again, never one part alone. Fix stories (new
+     since the red commit, with `**Fixes batch check**: <first 12 of that>`) are built side by side and merged first.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses,
      or one the map cannot place, runs the named screens and `commands.keyChecks`; the rest is written as OWED, and
      the PR's one full run must cover it.
@@ -304,16 +297,12 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    `commands.unitAll`: the 1.8.4 light check (`broker.mjs run --record light-check --epic <epic folder>`).
 4. The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node
    .saen/failure-log.mjs list --epic <epic folder> --open` lists, writes the journal and `STATUS.md`, and checks that
-   each document describing code the batch changed was updated. The batch report names each story built on a red
-   tip and each one reworked after the fix.
+   each document describing code the batch changed was updated. It reports stories built on a red tip and reworked.
 
-Where `checks.batch` is on, a story branch or worktree is never refused for a batch check that runs or is red; the
-merge waits instead. `merge-story.mjs` refuses a story's merge, with one line naming the batch to finish, while a code
-commit of the integration branch that no green batch check covers is not a merge of a story with this story's
-`**Batch**` label (read from the integration branch) or of a fix story (with no `commands.unitAll`: a passing
-`light-check` record). A story cut before the newest green commit has that commit (or the tip) merged in once, in its
-worktree, by its builder or the merger (a conflict goes back to a builder), then its unit and own-tests records made
-on the new tip; nothing is carried over, and later merges of its batch need no new merge-in.
+Where `checks.batch` is on, no story branch or worktree of any batch is refused; merges wait. `merge-story.mjs` refuses
+a merge, with one line naming what to finish, while a story of an earlier batch is unmerged, or a code commit no green
+batch check covers is not a merge of this story's batch or of a fix story. A story cut before the newest green commit
+merges it in once, in its worktree (a conflict goes to a builder), then its unit and own-tests records are made anew.
 
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
 `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not
@@ -323,9 +312,8 @@ wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the ow
 
 ### Clean up (step 6)
 
-Remove the batch's worktrees and story branches. A next-batch story built before the check went green takes the green
-commit in before its merge (step 5), so it merges onto checked work. A fix found later (at a later batch gate or at
-the final gate) recreates the story branch from the current integration tip,
+Remove the batch's worktrees and story branches. A story built early takes the green commit in before its merge (step
+5). A fix found later (at a later batch gate or at the final gate) recreates the story branch from the current tip,
 `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is merged as step 4 says. The lead
 fills free lanes and acts on finished background runs in the same turn.
 

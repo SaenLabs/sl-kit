@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+  writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -278,7 +279,8 @@ describe('DW-4: the scope of the screens', () => {
     expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 0 })
   })
   it('a name with a space is taken; a leading dash or a control character is not', () => {
-    expect(parseAnswer(Buffer.from('a b\n'))).toEqual({ scope: 'names', names: ['a b'] })
+    expect(parseAnswer(Buffer.from('a b\n'))).toEqual({ scope: 'names', names: ['a b'], readersUsed: false })
+    expect(parseAnswer(Buffer.from('a\n readers: USED \n'))).toEqual({ scope: 'names', names: ['a'], readersUsed: true })
     for (const bad of ['--list\n', ' -x\n', 'a\tb\n', 'a\u001b[0m\n', 'a\r\n']) {
       expect(() => parseAnswer(Buffer.from(bad)), JSON.stringify(bad)).toThrow('no check was run')
     }
@@ -600,5 +602,227 @@ describe('story 111.9 DW-10: --parts runs and records only the named parts', () 
   })
   it.each(['', 'unit', 'units,units', 'units,'])('--parts "%s" is bad arguments', (parts) => {
     expect(new Lab().run(['--epic', EPIC, '--parts', parts]).status).toBe(2)
+  })
+})
+
+// ── story 113.2: a red batch check is fixed in one round ─────────────────────
+/** node:test's TAP output with one failing test in each of `files` (a path as the log shows it). */
+const tap = (files) => `${['TAP version 13', ...files.flatMap((file, at) => [`# Subtest: t${at}`, `not ok ${at + 1} - t${at}`,
+  '  ---', `  location: '${file}:3:1'`, "  failureType: 'testCodeFailure'", '  ...']), `1..${files.length}`,
+`# tests ${files.length}`, '# pass 0', `# fail ${files.length}`].join('\n')}\n`
+const RED_LOG = (name) => `cat "$OUT/${name}.log"; exit 1`
+/** A batch that changes src/shared.mjs (read by tests a and b) and src/other.mjs (read by test c). */
+function mapped(commands = {}) {
+  const lab = new Lab({ commands: { unitAll: RED_LOG('units'), checksForChange: null, runChecks: null, ...commands } })
+  lab.write('tests/a.test.mjs', "import '../src/shared.mjs'\n")
+  lab.write('tests/b.test.mjs', "import '../src/shared.mjs'\n")
+  lab.write('tests/c.test.mjs', "import '../src/other.mjs'\n")
+  lab.write('src/shared.mjs', 'export const shared = 1\n')
+  lab.write('src/other.mjs', 'export const other = 1\n')
+  lab.head = lab.commit('sources and tests')
+  return lab
+}
+const runRed = (lab, logs, args = ['--epic', EPIC]) => {
+  for (const [name, text] of Object.entries(logs)) writeFileSync(join(lab.out, `${name}.log`), text)
+  const r = lab.run(args, { SAEN_BROKER: 'off', OUT: lab.out })
+  expect(r.status, r.stdout + r.stderr).toBe(1)
+  const path = /^batch-check: fix plan: .*: (\S+fix-plan\.json)$/m.exec(r.stdout)?.[1]
+  expect(path, r.stdout).toBeDefined()
+  return { r, plan: JSON.parse(readFileSync(path, 'utf8')), path }
+}
+const failLines = (r) => r.stdout.split('\n').filter((line) => line.startsWith('batch-check: fail: '))
+
+describe('story 113.2 DW-1: one list of every failure of every part', () => {
+  it('every failure, past the summary\'s 40 lines, of every red part, before the red lines', () => {
+    const lab = mapped({ unitShared: RED_LOG('shared') })
+    const many = Array.from({ length: 45 }, () => 'tests/a.test.mjs')
+    const { r } = runRed(lab, { units: tap(many), shared: tap(['tests/c.test.mjs']) })
+    const lines = failLines(r)
+    expect(lines).toHaveLength(46)
+    expect(lines.filter((line) => line.startsWith('batch-check: fail: units: tests/a.test.mjs:3 t'))).toHaveLength(45)
+    expect(lines.at(-1)).toBe('batch-check: fail: units-shared: tests/c.test.mjs:3 t0')
+    expect(r.stdout).toContain('batch-check: failures: 46 in 2 red parts, every one:')
+    expect(r.stderr.trimEnd().split('\n').every((line) => line.startsWith('batch-check: red: '))).toBe(true)
+  })
+  it('a bailing part is named, a browser check that stopped early with its check (DW-4)', () => {
+    const vitest = [' FAIL  tests/a.test.mjs > a', ' ❯ tests/a.test.mjs:2:22', '', ' Test Files  1 failed (2)',
+      '      Tests  1 failed (4)', ''].join('\n')
+    const lab = mapped({ unitShared: 'echo shared ran --bail; exit 1', checksForChange: 'echo a',
+      runChecks: 'echo "STOPPED: review-one-drop (at step 3)"; echo 1 failed; exit 1' })
+    const { r, plan } = runRed(lab, { units: vitest })
+    const stopped = r.stdout.split('\n').filter((line) => line.startsWith('batch-check: stopped early: '))
+    expect(stopped).toEqual([
+      'batch-check: stopped early: units: Vitest: 3 of 4 tests did not run; its list may be short',
+      'batch-check: stopped early: units-shared: its command holds --bail; its list may be short',
+      'batch-check: stopped early: screens: review-one-drop (at step 3) stopped at its first failure; its list may be short',
+    ])
+    expect(plan.parts.map((one) => [one.part, one.stoppedEarly.length])).toEqual([['units', 1], ['units-shared', 1], ['screens', 1]])
+  })
+  it('a part that ran to its end is not named', () => {
+    const lab = mapped()
+    const { r, plan } = runRed(lab, { units: tap(['tests/a.test.mjs']) })
+    expect(r.stdout).not.toContain('stopped early')
+    expect(plan.parts[0].stoppedEarly).toEqual([])
+  })
+})
+
+describe('story 113.2 DW-2: fix-plan.json groups the failures into fix stories that share no file', () => {
+  it('three failures in two independent groups give two fix stories (DW-4)', () => {
+    const lab = mapped()
+    const { r, plan, path } = runRed(lab, { units: tap(['tests/a.test.mjs', 'tests/c.test.mjs', 'tests/b.test.mjs']) })
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+    expect(dirname(path)).toBe(dirname(/log: (.+)$/m.exec(r.stderr)[1]))
+    expect(plan).toMatchObject({ v: 1, epic: EPIC, commit: lab.head, base: lab.base, failures: 3, oneGroup: null })
+    expect(plan.stories.map(({ id, tests, reads, files }) => ({ id, tests, reads, files }))).toEqual([
+      { id: 'fix-1', tests: ['tests/a.test.mjs', 'tests/b.test.mjs'], reads: ['src/shared.mjs'],
+        files: ['src/shared.mjs', 'tests/a.test.mjs', 'tests/b.test.mjs'] },
+      { id: 'fix-2', tests: ['tests/c.test.mjs'], reads: ['src/other.mjs'], files: ['src/other.mjs', 'tests/c.test.mjs'] },
+    ])
+    const all = plan.stories.flatMap((story) => story.files)
+    expect(new Set(all).size).toBe(all.length)
+    expect(plan.stories[1].failures).toEqual([{ part: 'units', file: 'tests/c.test.mjs', line: 3, name: 't1' }])
+    expect(r.stdout).toContain('fix plan: 2 fix stories that share no file, so their fixers can run side by side')
+    expect(r.stdout).toContain('batch-check: fix-1: tests/a.test.mjs, tests/b.test.mjs; reads src/shared.mjs')
+  })
+  it('one failing file: its story names the changed file it reads; a log of two formats, one cut short, lists both', () => {
+    const lab = mapped()
+    const cut = ['not ok 1 - c', '  ---', "  location: 'tests/c.test.mjs:9:1'", '  ...', 'Bail out!'].join('\n')
+    const one = runRed(lab, { units: tap(['tests/a.test.mjs']) }).plan
+    expect(one.stories).toMatchObject([{ tests: ['tests/a.test.mjs'], reads: ['src/shared.mjs'] }])
+    const lab2 = mapped()
+    const vitest = ' FAIL  tests/b.test.mjs > b\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n'
+    const { plan } = runRed(lab2, { units: `${vitest}${cut}\n` })
+    expect(plan.oneGroup).toBe(null)
+    expect(plan.stories.map((story) => story.tests)).toEqual([['tests/b.test.mjs'], ['tests/c.test.mjs']])
+  })
+  it('a path the log gives from a package folder is placed when it names one known file', () => {
+    const lab = mapped()
+    const { plan } = runRed(lab, { units: tap(['a.test.mjs', 'c.test.mjs']) })
+    expect(plan.stories.map((story) => story.tests)).toEqual([['tests/a.test.mjs'], ['tests/c.test.mjs']])
+  })
+  it('a failure the map cannot place gives one group (DW-4)', () => {
+    const lab = mapped()
+    const { r, plan } = runRed(lab, { units: tap(['tests/a.test.mjs', 'tests/c.test.mjs', 'tests/gone.test.mjs']) })
+    expect(plan.oneGroup).toBe('the map cannot place tests/gone.test.mjs: it is not one known test file')
+    expect(plan.stories).toHaveLength(1)
+    expect(plan.stories[0].failures).toHaveLength(3)
+    expect(r.stdout).toContain('fix plan: 1 fix story (one group: the map cannot place tests/gone.test.mjs')
+  })
+  it('a red part whose log names no failing test gives one group', () => {
+    const lab = mapped({ unitShared: 'echo it broke; exit 2' })
+    const { plan } = runRed(lab, { units: tap(['tests/a.test.mjs', 'tests/c.test.mjs']) })
+    expect(plan.oneGroup).toBe('the map cannot place a failure of units-shared that names no test file')
+    expect(plan.stories).toHaveLength(1)
+    expect(plan.stories[0].failures.at(-1)).toMatchObject({ part: 'units-shared', file: null })
+  })
+  it('a changed file the map cannot read gives one group', () => {
+    const lab = mapped()
+    const sources = lab.head
+    lab.git('rm', '-q', 'src/other.mjs')
+    lab.write('src/shared.mjs', 'export const shared = 2\n')
+    lab.head = lab.commit('delete other')
+    const { plan } = runRed(lab, { units: tap(['tests/a.test.mjs', 'tests/c.test.mjs']) }, ['--epic', EPIC, '--base', sources])
+    expect(plan.oneGroup).toBe('the change map cannot place src/other.mjs (deleted)')
+    expect(plan.stories).toHaveLength(1)
+  })
+})
+
+describe('story 113.2 DW-3: after the fixes the same complete check runs once', () => {
+  const unitAll = 'if [ -e "$OUT/fixed" ]; then echo units ok; else echo units red; exit 1; fi'
+  const run = (lab, args) => lab.run(['--epic', EPIC, ...args], { SAEN_BROKER: 'off', OUT: lab.out })
+  it('one part alone after a red check is refused with the command; the complete check runs', () => {
+    const lab = new Lab({ commands: { unitAll, unitShared: 'echo shared' } })
+    const red = run(lab, [])
+    expect(red.status).toBe(1)
+    expect(red.stdout).toContain(`after the fixes, run the same complete check once, never one part alone: node .saen/batch-check.mjs --epic ${EPIC}`)
+    const lines = lab.lines().length
+    const same = run(lab, ['--parts', 'units'])
+    expect(same.stderr, 'the same commit: no part alone either').toContain(
+      `refused: the last batch check of this epic, on ${lab.head.slice(0, 12)}, is red`)
+    writeFileSync(join(lab.out, 'fixed'), '')
+    expect(run(lab, ['--parts', 'units']).status, 'a flaky part re-run alone does not turn it green').toBe(1)
+    lab.write('app.js', 'the fix\n')
+    lab.head = lab.commit('the fix')
+    for (const parts of ['units', 'units,units-shared']) {
+      const alone = run(lab, ['--parts', parts])
+      expect(alone.status).toBe(1)
+      expect(alone.stderr).toContain(`refused: the last batch check of this epic, on ${lab.git('rev-parse', 'HEAD~1').slice(0, 12)}, is red`)
+      expect(alone.stderr).toContain(`node .saen/batch-check.mjs --epic ${EPIC}\n`)
+    }
+    expect(lab.lines()).toHaveLength(lines)
+    expect(lab.lines().filter((line) => line.commit === lab.head)).toEqual([])
+    const again = run(lab, [])
+    expect(again.status, again.stdout + again.stderr).toBe(0)
+    expect(batchState(lab.lines(), lab.head, ['units', 'units-shared', 'screens']).green).toBe(true)
+  })
+  it('a red check of some parts asks for the same parts, and green parts are never carried over', () => {
+    const lab = new Lab({ commands: { unitAll, unitShared: 'echo shared' } })
+    const red = run(lab, ['--parts', 'units'])
+    expect(red.stdout).toContain(`run the same complete check once, never one part alone: node .saen/batch-check.mjs --epic ${EPIC} --parts units`)
+    writeFileSync(join(lab.out, 'fixed'), '')
+    lab.write('app.js', 'the fix\n')
+    lab.head = lab.commit('the fix')
+    expect(run(lab, ['--parts', 'units']).status).toBe(0)
+    const state = batchState(lab.lines(), lab.head, ['units', 'units-shared', 'screens'])
+    expect([state.green, state.parts.map((one) => one.state)]).toEqual([false, ['green', 'missing', 'missing']])
+  })
+})
+
+describe('story 113.2: a changed shared helper adds the checks that read it, or FULL when the map cannot tell', () => {
+  const commands = { unitAll: 'echo units ran', runChecks: 'echo ran',
+    checksForChange: 'cat "$SAEN_READERS" > "$OUT/readers"; echo a; echo "READERS: used"' }
+  const run = (lab) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
+  const NOT_USED = 'commands.checksForChange got the readers of the changed files in $SAEN_READERS and did not print READERS: used'
+  it('commands.checksForChange gets the readers of each changed file; it says READERS: used, so its names stand', () => {
+    const lab = mapped(commands)
+    const r = run(lab)
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(lab.ran('readers')).toBe('tests/c.test.mjs\tsrc/other.mjs\ntests/a.test.mjs\tsrc/shared.mjs\n' +
+      'tests/b.test.mjs\tsrc/shared.mjs\n')
+    expect(r.stdout).not.toContain('cannot tell')
+    expect(r.stdout).not.toContain(NOT_USED)
+    expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 1, owed: 0 })
+  })
+  it('readers handed on and no line READERS: used: the answer counts as FULL (R7)', () => {
+    const lab = mapped({ ...commands, checksForChange: 'echo a', runChecks: 'cat "$SAEN_FILES" > "$OUT/ran"; echo ran' })
+    const r = run(lab)
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain(`${FULL}${NOT_USED})`)
+    expect(lab.ran()).toBe('a\n')
+    expect(lab.line('screens')).toMatchObject({ checks: 1, owed: 1 })
+  })
+  it('no readers to hand on: an answer without READERS: used stands', () => {
+    const lab = new Lab()
+    const r = lab.run()
+    expect(r.status).toBe(0)
+    expect(r.stdout).not.toContain(NOT_USED)
+    expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 2, owed: 0 })
+  })
+  it('a helper of the checks (checks.testFiles) gives its readers; one beside the checks that nothing reads is FULL', () => {
+    const lab = new Lab({ commands, settings: { checks: { testFiles: ['e2e/**'] } } })
+    lab.write('e2e/soak.mjs', "import './soak-helper.mjs'\n")
+    lab.write('e2e/soak-helper.mjs', 'export const soak = 1\n')
+    lab.head = lab.commit('a check and its helper')
+    expect(run(lab).status).toBe(0)
+    expect(lab.ran('readers')).toBe('e2e/soak-helper.mjs\te2e/soak-helper.mjs\ne2e/soak.mjs\te2e/soak-helper.mjs\n' +
+      'e2e/soak.mjs\te2e/soak.mjs\n')
+    const bare = new Lab({ commands })
+    bare.write('e2e/memory.spec.mjs', 'export {}\n')
+    bare.write('e2e/memory-soak.mjs', 'export const soak = 1\n')
+    bare.head = bare.commit('a check and a helper it reads at run time')
+    const r = run(bare)
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain(`${FULL}the change map cannot tell which checks read the changed files: e2e/memory-soak.mjs ` +
+      '(it sits beside the checks and no test or check file is known to read it))')
+  })
+  it('a changed file the map cannot place turns an answer of names into FULL', () => {
+    const lab = mapped(commands)
+    expect(run(lab).status).toBe(0)
+    lab.git('rm', '-q', 'src/other.mjs')
+    lab.head = lab.commit('delete other')
+    const r = run(lab)
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain(`${FULL}the change map cannot tell which checks read the changed files: src/other.mjs (deleted))`)
+    expect(lab.line('screens')).toMatchObject({ checks: 1, owed: 1 })
   })
 })

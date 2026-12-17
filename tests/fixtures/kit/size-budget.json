@@ -244,7 +244,8 @@
       { "lines": 371, "bytes": 19809, "reason": "grown in kit 1.7.0 by 104.4: may-start asks the broker" }
     ],
     "core/.saen/affected-tests.mjs": [
-      { "lines": 785, "bytes": 35914, "reason": "added in kit 1.6.0 (102.2); the size at the batch 2 merge" }
+      { "lines": 785, "bytes": 35914, "reason": "added in kit 1.6.0 (102.2); the size at the batch 2 merge" },
+      { "lines": 818, "bytes": 38088, "reason": "113.2: checks.testFiles roots and an answer for each changed file" }
     ],
     "core/docs/workflow/settings.md": [
       { "lines": 37, "bytes": 5131, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

@@ -49,7 +49,9 @@
 //                                 true when settings set commands.stackUp and broker-stacks.mjs is here (M1)
 //   tellWait(wait, me, got, hold, settings, system)  a look of a waiting run: the `wait` and `psi-hold` events and the
 //                                 wait line; returns the wait state for the next look (pass null at first)
-//   givebacks(changes, system)    a `giveback` event for each give-back of broker-caps.mjs rebalance's changes
+//   givebacks(changes, system)    a `giveback` event for each give-back of broker-caps.mjs rebalance's changes, and a
+//                                 `take-back` event ({ reason, cpu: the new grant }) for each of its takeBack's
+//                                 (broker.lend); a `grant` on lent room has `lent: true`
 //   SYSTEM                        run-ledger.mjs's system and what this file needs besides
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -63,7 +65,7 @@ import { waitLine, waitReason } from './broker-status.mjs'
 import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'broker'
-export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why'])
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back'])
 export const EVENTS = 'leases/events.jsonl'
 const MAX_BYTES = 10 * 1024 * 1024
 const LAST = 5 // ended runs that make the expected time
@@ -272,11 +274,12 @@ export function tellWait(wait, me, got, hold, settings, system = SYSTEM) {
   return { reason, at: tell ? now : wait.at, held: Boolean(wait?.held || reason === hold) }
 }
 
-/** Logs each give-back of broker-caps.mjs rebalance's changes. */
+/** Logs each give-back of broker-caps.mjs rebalance's changes, and each take-back of its takeBack's. */
 export function givebacks(changes, system = SYSTEM) {
-  for (const { lease, cpu, mem, for: head } of changes) {
+  for (const { lease, cpu, mem, for: head, back } of changes) {
     const given = `${Math.max(0, -cpu)} CPUs, ${Math.floor(Math.max(0, -mem) * 10 + 1e-9) / 10} GB`
-    if (head && (cpu < 0 || mem < 0)) log({ type: 'giveback', ...tagOf(lease), reason: `${given} for ${head.class} '${head.what}'` }, system)
+    if (back) log({ type: 'take-back', ...tagOf(lease), reason: `${-cpu} CPUs: lent room short`, cpu: lease.cpu.grant }, system)
+    else if (head && (cpu < 0 || mem < 0)) log({ type: 'giveback', ...tagOf(lease), reason: `${given} for ${head.class} '${head.what}'` }, system)
   }
 }
 
