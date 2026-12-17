@@ -5,7 +5,7 @@
  * Each test has its own state folder under the system's temporary folder (never ~/.saen-kit) and a test system.
  * Optional modules are small files written to a temporary folder that the test system names as `here`.
  */
-import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -270,6 +270,71 @@ describe('PR review A M1: a lease records `pool` when its repo sets commands.sta
     expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, pooled)).toMatchObject({ repo: 'r', pool: true })
     expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system, { commands: {} }).pool).toBeUndefined()
     expect(LOG.factsOf('x', { pid: 1, group: 2 }, l.system).pool).toBeUndefined()
+  })
+})
+
+describe('113.3 DW-3: booked and used in the events; a stack wait is its own kind', () => {
+  const lease = (id, cpu, mem, extra = {}) => ({ id, pid: 4242, class: 'final', what: `run ${id.slice(0, 4)}`, cpu: { min: 1, max: cpu, grant: cpu }, mem: { min: 1, max: mem, grant: mem }, since: 0, ...extra })
+  const [A, B] = ['aaaaaaaa-1111-4222-8333-444455556666', 'bbbbbbbb-1111-4222-8333-444455556666']
+
+  it('the new kinds are event types', () => {
+    expect(LOG.TYPES).toEqual(expect.arrayContaining(['cancel', 'stack-wait']))
+  })
+
+  it('machineOf: the live leases booked (summed), the use of those measured, how many are not, and the CPUs idle by load', () => {
+    const system = { cpus: () => 32, loadavg: () => [10.46, 0, 0], cpuUsed: (one) => (one.id === A ? 2.25 : null) }
+    expect(LOG.machineOf([lease(A, 18, 4), lease(B, 4, 2.5)], system)).toEqual({ booked: { cpu: 22, memGb: 6.5 }, usedCpu: 2.3, unmeasured: 1, idleCpu: 21.5 })
+    expect(LOG.machineOf([], system)).toEqual({ booked: { cpu: 0, memGb: 0 }, usedCpu: null, unmeasured: 0, idleCpu: 21.5 })
+    expect(LOG.machineOf([lease(A, 2, 1)], { cpus: () => 4, loadavg: () => [NaN], cpuUsed: () => { throw new Error('x') } })).toEqual({ booked: { cpu: 2, memGb: 1 }, usedCpu: null, unmeasured: 1, idleCpu: null })
+    expect(LOG.bookedOf(lease(A, 18, 4))).toEqual({ cpu: 18, memGb: 4 })
+  })
+
+  it('a grant logs its booking and the machine; the first wait logs what it asks, the machine and the idle CPUs', () => {
+    const l = lab({ system: { cpus: () => 32, loadavg: () => [4, 0, 0], cpuUsed: () => 1.5, cpuSecondsOf: () => null } })
+    const other = lease(B, 18, 4)
+    LOG.granted(lease(A, 4, 2, { lent: true }), [other], 7, l.system)
+    expect(LOG.untrack(A)).toEqual({}) // nothing could be read
+    const me = { ...lease(A, 8, 1), cpu: { min: 8, max: 8 }, mem: { min: 1, max: 1 }, arrival: Date.now() }
+    LOG.tellWait(null, me, { leases: [other], place: 1, free: { cpu: 2, mem: 10 }, blocked: { ok: true }, head: null }, null, {}, l.system)
+    const [grant, wait] = eventsOf(l.state)
+    expect(grant).toMatchObject({ type: 'grant', lease: A, waitedS: 7, lent: true, booked: { cpu: 4, memGb: 2 }, machine: { booked: { cpu: 18, memGb: 4 }, usedCpu: 1.5, unmeasured: 0, idleCpu: 28 } })
+    expect(wait).toMatchObject({ type: 'wait', lease: A, reason: '6 CPUs / 0 GB short', asked: { cpu: 8, memGb: 1 }, machine: { booked: { cpu: 18 }, idleCpu: 28 } })
+  })
+
+  it('USE PER MINUTE: the CPU-seconds read every 5 s give the average and each minute (the last partial)', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      const start = Date.now()
+      // 2 CPUs in the first minute, 0.5 in the second, then 1 for 30 s
+      const cpuAt = (s) => (s <= 60 ? 2 * s : s <= 120 ? 120 + 0.5 * (s - 60) : 150 + (s - 120))
+      const system = { wall: () => Date.now(), cpuSecondsOf: () => cpuAt((Date.now() - start) / 1000) }
+      LOG.track(lease(A, 4, 1, { since: start, scope: 'x/app.slice/saen-a.scope' }), system)
+      vi.advanceTimersByTime(150_000)
+      expect(LOG.untrack(A)).toEqual({ usedCpu: 1.2, usedPerMin: [2, 0.5, 1] })
+      expect(LOG.untrack(A)).toEqual({}) // once
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a run that waits for a stack logs stack-wait when the wait starts and, with the minutes, when it ends; no wait, no event', async () => {
+    let now = Date.UTC(2026, 11, 17, 10, 0, 0)
+    const l = lab({ wall: () => now, system: { timer: (ms, done) => ((now += ms), done(), () => {}) } })
+    const answers = [{ wait: 'stack: 2 of 2 busy' }, { wait: 'stack: 2 of 2 busy' }, { stack: 3 }]
+    const stacks = { take: async () => answers.shift() }
+    const run = { ...lease(A, 4, 1), since: now }
+    let noted = null
+    expect(await LOG.takeStack(run, {}, stacks, (n) => (noted = n), l.system)).toBe(3)
+    expect(noted).toBe(3)
+    const got = eventsOf(l.state).filter((one) => one.type === 'stack-wait')
+    expect(got).toEqual([
+      expect.objectContaining({ lease: A, reason: 'stack: 2 of 2 busy' }),
+      expect.objectContaining({ lease: A, reason: 'stack: 2 of 2 busy', stack: 3, waitedS: 10, waitedMin: 0.2 }),
+    ])
+    expect(got[0].waitedS).toBeUndefined()
+    const quick = lab()
+    expect(await LOG.takeStack(run, {}, { take: async () => ({ stack: 1 }) }, () => {}, quick.system)).toBe(1)
+    expect(existsSync(join(quick.state, 'leases', 'events.jsonl'))).toBe(false)
   })
 })
 
