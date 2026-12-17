@@ -35,7 +35,8 @@
 // tree is not clean, a merge, rebase, am, cherry-pick or revert (or a series of them) is not finished (work-state.mjs:
 // `refused: <line>; finish it, then run again`; the runner checks again before the command), or commands.verifyPr is
 // missing; it then writes nothing; also (exit 3) for --ports N over the ports broker.ports holds in HEAD's settings,
-// before any wait. --ports N (1 to 16): the final lease holds N test ports of broker.ports for the
+// before any wait. --ports N (1 to broker.portBlock, 64 when not set, and at most 64) or --ports block (a whole block
+// of broker.portBlock ports, as broker.mjs run takes it): the final lease holds those test ports of broker.ports for the
 // whole check (broker-ports.mjs); the command gets them in SAEN_PORTS and SAEN_PORT. --port P fills {port}.
 // SKIPPED TESTS (skipped-tests.mjs): the command gets SAEN_REPORT_DIR; a run that exited 0 asks commands.skipList for
 // its skipped tests, and a skip not allowed makes the result `failed` (its record's what `fail`, exit 1). wait and
@@ -707,7 +708,8 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
   const outer = env.SAEN_LEASE === undefined ? null : attemptOr(() => grantOf(env.SAEN_LEASE, system), null)
   const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, names, system) // the names: the outer lease's only
   if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
-  const held = outer === null || ports === undefined ? { ports: [] } : PORTS.insideOf(ports, outer, env.SAEN_LEASE)
+  const own = ports === 'block' && outer !== null ? Math.max(1, PORTS.portsOf(outer).length) : ports // a block inside: the outer lease's
+  const held = outer === null || ports === undefined ? { ports: [] } : PORTS.insideOf(own, outer, env.SAEN_LEASE)
   if (held.refused !== undefined) refuse(held.refused)
   if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 }, ports: held.ports }
   const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
@@ -1065,7 +1067,7 @@ function parse([command, ...args]) {
     '--story': (value) => STORY.test(value),
     '--epic': (value) => EPIC_FOLDER.test(value),
     '--port': (value) => PORT.test(value) && Number(value) <= 65535,
-    '--ports': (value) => PORTS.countOf(value) !== null,
+    '--ports': (value) => value === 'block' || PORTS.countOf(value) !== null,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
     '--list': (value) => value !== '',
@@ -1078,7 +1080,7 @@ function parse([command, ...args]) {
     if (!allowed.includes(name) || value === undefined || !good[name](value)) return null
     const key = name.slice(2)
     if (Object.hasOwn(options, key)) return null
-    options[key] = name === '--port' || name === '--ports' ? Number(value) : value
+    options[key] = name === '--port' || (name === '--ports' && value !== 'block') ? Number(value) : value
   }
   if (command === '_runner' && (!options.run || !options.commit)) return null
   // the names, checked as broker.mjs run checks them; a bad one is bad arguments
@@ -1193,8 +1195,10 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   const head = readHead(system, top)
   if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
   const settings = commitSettings(head.commit, top)
-  const range = PORTS.rangeIn(settings)
-  if (asked.ports > (range?.size ?? 0)) refuse(`--ports ${asked.ports} is more than broker.ports holds (${range?.size ?? 0})`)
+  const [range, block] = [PORTS.rangeIn(settings), settings?.broker?.portBlock ?? PORTS.MOST]
+  const wanted = asked.ports === 'block' ? block : asked.ports // the runner gets `block` as given; acquire() sizes it
+  if (wanted > Math.min(block, PORTS.MOST) && asked.ports !== 'block') refuse(`--ports must be 1 to ${Math.min(block, PORTS.MOST)} (broker.portBlock, at most ${PORTS.MOST}) or block`)
+  if (wanted > (range?.size ?? 0)) refuse(`--ports ${wanted} is more than broker.ports holds (${range?.size ?? 0})`)
   const clean = cleanState(system, top)
   if (clean === 'cannot read') throw new Error('git cannot say whether the work tree is clean')
   if (clean !== 'clean') refuse('the work tree is not clean: commit or remove every change first')

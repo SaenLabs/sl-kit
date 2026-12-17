@@ -30,21 +30,32 @@ give one database to two runs. Example, a repo with stacks t1 to t10 and a scrip
    instead of a fixed block, and record them under the stack's name (`SAEN_STACK_NAME`), since the run that holds
    the stack gets its own ports, not the stack's.
 2. Run each command that needs a database as `node .saen/broker.mjs run --needs stack -- <command>`; it reads its stack
-   from `SAEN_STACK_ID` (3 is t3: the names are one prefix and its numbers from 1, so the number gives the name)
-   instead of a list (`--stacks t1,...`, `t8,t9,t10`). The pool gives a lease that wants N stacks at once (a full run
-   on 8; the lease's `stackCount`) all N or none, so two such runs never hold half each.
+   from `SAEN_STACK_NAME` (t3), or `SAEN_STACK_ID` (3: the names are one prefix and its numbers from 1, so the number
+   gives the name), instead of a list of its own (`--stacks t1,...`, `t8,t9,t10`). A run that needs N stacks at once
+   (a full run on 8) adds `--stacks 8`: the pool gives it all 8 or none, so two such runs never hold half each, and it
+   reads them from `SAEN_STACK_NAMES` (`t1,t2,...`) or `SAEN_STACK_IDS` (`1,2,...`), comma lists in the same order.
+   While it waits, a run that asks for stacks after it waits behind it; n over a whole `broker.stacks.max` ends the
+   run at once, and so does `--stacks` with no pool to take from. Inside a lease, `--stacks n` must be within the
+   stacks the outer run took.
 3. In the same change, remove the script's own lease and release commands (until its live lease files are gone, the
    broker refuses the runs that need a stack, and starts and stops no stack), and any fixed port or fixed address of a
    shared stack in the tests. While a run holds a named stack the broker writes that stack's lease file itself (owner
    `saen-broker`, the run's pid) where its folder is there, so a script of an older branch sees the stack held.
 4. Set `broker.stacks.min` to the stacks to keep running (10 keeps t1 to t10 up; 0 lets idle ones stop).
-5. Ports: run each command that serves something with `--ports <n>` (1 to 64 of `broker.ports`) and read
-   `SAEN_PORTS` (a comma list) or `SAEN_PORT` (the first) instead of a fixed port. For example a dev server on 4321
-   moves to the first port, stand-in servers on 4801 and 4802 to the second and third, and browser shards that counted
-   from a base of 5100 take their ports from the same list (64 at most a run); the old numbers stay only as defaults
-   for a run by hand, outside `broker.ports`.
+5. Ports: run each command that serves something with `--ports block` (a whole block of `broker.portBlock` ports of
+   `broker.ports`, 64 when not set) or `--ports <n>` (at most a block), and read `SAEN_PORTS` (a comma list) or
+   `SAEN_PORT` (the first) instead of a fixed port. For example a dev server on 4321 moves to the first port, stand-in
+   servers on 4801 and 4802 to the second and third, and browser shards that counted from a base of 5100, 20 a shard,
+   take theirs from the same list; every run gets its own block, so two full runs never meet. Make `broker.ports`
+   wide enough for the blocks that run at once (4096 ports hold 64 blocks of 64); the old numbers stay only as
+   defaults for a run by hand, outside `broker.ports`.
+6. A service that is one by design, such as a GPU speech, grammar or model server with limited memory on the card, is
+   named in `broker.shared` (`["speech-gpu", "grammar", "models"]`): a run that needs it says `--needs speech-gpu` as
+   before, but no run waits for it as a lock; the broker counts its users (`broker.mjs status`: `shared: speech-gpu 3
+   users`; the `grant` and `end` events: `shared`).
 A stack starts or stops only while no run is `--quiet docker` (a container start breaks page loads in every browser
-on the machine); a free stack that is up is still handed out, and the sweep starts one more only when none is free.
+on the machine), and a `--quiet docker` run does not start while a stack starts or stops; a free stack that is up is
+still handed out, and the sweep starts one more only when none is free.
 
 **Per-merge units.** A `commands.unitAll` naming `SAEN_FILES` runs at each story merge on the files listed there;
 others wait for the batch check.
@@ -95,7 +106,9 @@ others wait for the batch check.
 | `broker.psi` | optional: `holdAvg10` (above 0 and at most 100; 10 when missing) and `disturbAvg10` (above 0 and at most 100; 25 when missing): the memory pressure percent (Linux `some avg10`) above which a new run waits, and above which a `final` or `release` run is logged as disturbed; a computer with no pressure file is not touched: harmless until set |
 | `broker.commands` | optional: a list of at most 64 `{ "pattern", "needs", "quiet", "changes" }`, only `pattern` required (`[]` when missing): a heavy command, as 1 to 8 words with an optional `*` at the end, that the command guard refuses outside the broker with `command-guard: run it through the broker: node .saen/broker.mjs run <flags> -- <command>`; the other three are the names the run must hold: off until set |
 | `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: formula: `docs/reference.md`; `full-check.mjs` takes the same range: harmless until set |
-| `broker.ports` | optional: `"<from>-<to>"`, whole numbers 1024 to 65535, at most 4096 ports; `"20000-20999"` when missing. `--ports <n>` (1 to 64; 16 before kit 1.9.2) on `broker.mjs run` or `full-check.mjs start` leases the n lowest free ports of it and sets `SAEN_PORTS` (a comma list) and `SAEN_PORT` (the first). Set it only once every worktree has kit 1.8.4: an older kit calls the key unknown. Move fixed test ports out of this range: harmless until set |
+| `broker.ports` | optional: `"<from>-<to>"`, whole numbers 1024 to 65535, at most 4096 ports; `"20000-20999"` when missing. `--ports <n>` (1 to `broker.portBlock`, at most 64; 16 before kit 1.9.2) on `broker.mjs run` or `full-check.mjs start`, or `--ports block` on `broker.mjs run` (a whole block of `broker.portBlock` ports), leases the n lowest free ports of it, the run's own, and sets `SAEN_PORTS` (a comma list) and `SAEN_PORT` (the first). Set it only once every worktree has kit 1.8.4: an older kit calls the key unknown. Move fixed test ports out of this range: harmless until set |
+| `broker.portBlock` | optional (kit 1.9.2): a run's port block, 1 to 4096 (64 when missing): `--ports block` on `broker.mjs run` leases that many ports of `broker.ports` for the run alone, and `--ports <n>` at most that many and never over 64 (a larger block only through `--ports block`). Set it only once every worktree has kit 1.9.2 (an older kit calls the key unknown; `settingsSilenced` may not name it): harmless until set |
+| `broker.shared` | optional (kit 1.9.2): 1 to 32 names (`a-z`, `0-9` and `-`, 1 to 32 characters; not `stack`; none twice) of services that are one by design, such as a GPU model server. A run's `--needs` of one is never a lock: no run waits for it; the lease records it as `uses`, `broker.mjs status` prints `shared: <name> <k> users`, and the `grant` and `end` events carry `shared` (the users when the run was granted, itself counted). The list is read per worktree: a run whose worktree does not list the name needs it alone, so it waits for the users and they for it. Set it only once every worktree has kit 1.9.2 (an older kit calls the key unknown; `settingsSilenced` may not name it): not set when missing |
 | `commands.stackUp` | optional: the repo's own command that starts one stack of the pool, 1 to 4000 characters, with `{stack}` (the stack's number) replaced and `SAEN_STACK_ID` in its environment (`{story}` and `{port}` are errors); run in the worktree of the run that takes the stack: off until set |
 | `commands.stackDown` | optional: the repo's own command that stops stack `{stack}`, run when a stack has sat idle for `broker.stacks.idleStopMin` minutes or its reset fails: off until set |
 | `commands.stackReset` | optional: the repo's own command that returns stack `{stack}` to a clean state when the run that held it ends; a reset that fails stops the stack with `commands.stackDown`: off until set |

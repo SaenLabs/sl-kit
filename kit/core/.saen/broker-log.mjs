@@ -16,6 +16,9 @@
 // run has `asked` ({ cpu, memGb }: its minimum) and `machine`; `machine` is { booked (the live leases' grants, summed),
 // usedCpu (the CPUs they use by broker-caps.mjs cpuUsed, summed over those measured; null when none is), unmeasured
 // (how many are not), idleCpu (the machine's CPUs less the one-minute load, at that moment; null when unread) }.
+// SHARED SERVICES (story 113.7, broker-names.mjs): the `grant` and `end` of a lease that uses a broker.shared name have
+// `shared` ({ <name>: the live leases that use it, this one counted, when it was granted }), so a report can set a
+// run's time beside how many runs shared the service with it.
 // USE PER MINUTE: from its grant, the run's process reads the lease's CPU-seconds every 5 s (broker-caps.mjs
 // cpuSecondsOf: its scope's cgroup cpu.stat, else its process tree); its `end` has `booked` (its grant as granted),
 // `usedCpu` (CPUs on average over the run) and `usedPerMin` (CPUs in each minute, the last one partial), both left
@@ -49,7 +52,8 @@
 //                                 and the file is there; its output dropped, any failure ignored, never waited for
 //   modules(system)               a promise of { found: { psi, idle, stacks }, on(name, fn, ...args) } (call above)
 //   takeStack(lease, settings, stacks, note, system)  broker-stacks.mjs take, again every STACK_MS while it says
-//                                 wait (broker-status.mjs's wait line); note(stack) records it; the stack or null
+//                                 wait (broker-status.mjs's wait line); note(stack, answer) records it (answer: take's,
+//                                 with `stacks` for a lease of stackCount N); the (first) stack or null
 //   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
 //   tagOf(lease)                  { lease, class, what, repo? } for an event
 //   granted(lease, leases, waitedS, system)  logs `grant` (BOOKED AND USED; leases: the others live) and track()s it
@@ -260,7 +264,7 @@ export async function takeStack(lease, settings, stacks, note, system = SYSTEM) 
   try {
     for (let at = 0; ;) {
       const got = await stacks.take(lease, settings, moduleSystem(stacks, system)) // a stack that cannot start throws
-      if (typeof got?.wait !== 'string') return Number.isInteger(got?.stack) ? ((taken = got.stack), await note(got.stack), got.stack) : null
+      if (typeof got?.wait !== 'string') return Number.isInteger(got?.stack) ? ((taken = got.stack), await note(got.stack, got), got.stack) : null
       if (from === null) stackWait(lease, got.wait, (from = system.wall()), undefined, system)
       if (got.wait !== said || system.wall() - at >= TELL_MS) {
         system.err(`${waitLine({ class: lease.class, what: lease.what, since: lease.since, reason: (said = got.wait), place: 1 }, system)}\n`)
@@ -342,7 +346,7 @@ export async function endRun(lease, { stack, settings, on, free }, system = SYST
   const idleMin = stoppedAfter(lease.id, settings.broker?.idle?.stopMin ?? 30, system)
   await free()
   dropRun(lease.id, system)
-  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)), booked: bookedOf(lease), ...use }, system)
+  log({ type: 'end', ...tagOf(lease), ranS: Math.max(0, Math.round((system.wall() - lease.since) / 1000)), booked: bookedOf(lease), ...use, ...(lease.shared ? { shared: lease.shared } : {}) }, system)
   await on('stacks', 'sweep', settings)
   kickWatchman(settings, system)
   return idleMin
@@ -390,8 +394,16 @@ export async function cancelWait(id, h, system = SYSTEM) {
 
 /** Logs a `grant` (its booking and the machine at that moment) and starts reading its use. */
 export function granted(lease, leases, waitedS, system = SYSTEM) {
-  log({ type: 'grant', ...tagOf(lease), waitedS, ...(lease.lent ? { lent: true } : {}), booked: bookedOf(lease), machine: machineOf(leases, system) }, system)
+  const shared = sharedOf(lease, leases)
+  if (shared.shared) lease.shared = shared.shared // kept on the granted lease for its `end`
+  log({ type: 'grant', ...tagOf(lease), waitedS, ...(lease.lent ? { lent: true } : {}), booked: bookedOf(lease), machine: machineOf(leases, system), ...shared }, system)
   track(lease, system)
+}
+/** SHARED SERVICES: { shared: { <name>: users } } of a lease that uses broker.shared names (leases: the others live), or {}. */
+function sharedOf(lease, leases) {
+  const uses = (one) => (Array.isArray(one?.uses) ? one.uses.filter((name) => typeof name === 'string') : [])
+  if (uses(lease).length === 0) return {}
+  return { shared: Object.fromEntries(uses(lease).map((name) => [name, 1 + leases.filter((one) => one.id !== lease.id && uses(one).includes(name)).length])) }
 }
 
 /** What a new lease records besides its grant: repo and worktree (system.repo, none outside a repo), expectedS

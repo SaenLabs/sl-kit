@@ -2488,6 +2488,30 @@ describe('story 110.12: the final lease, its ports and the skip check', () => {
     expect(leasesOf(lab)).toEqual([])
   }, 60_000)
 
+  it('story 113.7 (review 113.7b): start --ports block takes the block before any wait; a block over broker.ports or a count over the block is refused', () => {
+    const small = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { ports: '40000-40003' } }, config: COMPUTER })
+    const block = small.run(['start', '--ports', 'block'])
+    expect(block.status).toBe(3)
+    expect(block.stderr).toContain('--ports 64 is more than broker.ports holds (4)')
+    const over = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { portBlock: 3 } }, config: COMPUTER })
+    const count = over.run(['start', '--ports', '4'])
+    expect(count.status).toBe(3)
+    expect(count.stderr).toContain('--ports must be 1 to 3 (broker.portBlock, at most 64) or block')
+    expect([...leasesOf(small), ...leasesOf(over)]).toEqual([])
+  }, 60_000)
+
+  it('[real] story 113.7 (review 113.7b): start --ports block holds broker.portBlock ports for the whole check', async () => {
+    const lab = shellLab(`printf '%s' "$SAEN_PORTS" > "$KIT_PORTS_FILE"`, { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { portBlock: 3 } }, config: COMPUTER, life: 3000 })
+    const file = join(lab.dir, 'ports.txt')
+    const started = lab.run(['start', '--ports', 'block'], { KIT_PORTS_FILE: file })
+    expect(started.status, started.stderr).toBe(0)
+    await lab.reported(1)
+    const lease = leasesOf(lab).find((one) => one.class === 'final')
+    expect(lease.ports).toHaveLength(3)
+    expect(readFileSync(file, 'utf8')).toBe(lease.ports.join(','))
+    expect(word(lab.run(['wait']))).toBe('passed')
+  }, 60_000)
+
   it('[real] DW-13: two full checks of two worktrees at once get different ports', async () => {
     const settings = { fullCheck: { memoryMaxGb: 1 }, broker: { reserveCpu: 0, reserveMemGb: 0, caps: 'off', classCpu: { final: '1-1', release: 'half-3/4' } } }
     const lab = shellLab('printf "%s" "$SAEN_PORTS" > "$KIT_PORTS_FILE.$$"', { settings, config: COMPUTER, life: 4000 })

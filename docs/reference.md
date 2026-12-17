@@ -288,7 +288,8 @@ own when every name in `layers` is one this package ships).
   `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
   and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
   get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
-  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to 16) on
+  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to `broker.portBlock`, 64 when
+  not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
   missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
   `SAEN_PORT` (the first). Move fixed test ports out of that range. A test port is a number the broker gives, not a
@@ -316,6 +317,11 @@ own when every name in `layers` is one this package ships).
   its minimum only, never on lent room, and never when it would take a name (`--needs`, `--quiet`, `--changes`) the
   head needs. Behind a `final` or `release` head nothing starts, and once the head has waited 10 minutes no new run
   passes it (runs that passed before keep their room until they end).
+- Stacks and shared services (kit 1.9.2): `broker.mjs run --needs stack --stacks <n>` takes n pool stacks at once or
+  none, and the run reads them from `SAEN_STACK_IDS` and `SAEN_STACK_NAMES` (`SAEN_STACK_ID` and `SAEN_STACK_NAME` are
+  the first). A name in `broker.shared` (a service that is one by design, such as a GPU model server) is never a lock:
+  a run's `--needs` of it waits for nothing, and the broker counts its users (`status`, the `grant` and `end` events).
+  A `--quiet docker` run does not start while a pool stack starts or stops.
 - `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
   `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
   started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never
