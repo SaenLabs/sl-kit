@@ -6,7 +6,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 
 ## 1.9.1
 
-A safety fix, and one approvals fix.
+A safety fix, one approvals fix, and lent room in the broker.
 
 - `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`, or an executable
   under a `claude/versions/` folder), an ancestor of a live Claude program, and a port in `standingServices` of this
@@ -20,6 +20,11 @@ A safety fix, and one approvals fix.
   judge file only while no agent is at work in that folder, or with the commit in the same command.
 - Approvals: a new Ready answer after stories are split or renamed passes; the stories are compared with the Ready
   record the README holds now, read at the first commit that held it, never an older record.
+- Broker: booked but unused room is lent to waiting runs of any class (`broker.lend`, on by default). A running lease
+  counts at 1.25 times its measured CPU and memory use, never below its minimum, capped by the idle CPUs and
+  MemAvailable; a borrower's lease and `status` line say `lent`. When a lender's use rises, borrowers are lowered
+  towards their minimum, newest first, within 30 seconds; no process is stopped and memory is never taken back.
+  `off`, or no live caps, keeps the 1.9.0 booking rule.
 
 ## 1.9.0
 

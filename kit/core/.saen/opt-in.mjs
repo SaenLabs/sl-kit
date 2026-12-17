@@ -182,6 +182,10 @@
 //                               is reminded to compact at its next checkpoint
 //   alerts.ownerPush            true or false; true. A refusal only the owner can pass tells the session to send the
 //                               owner a phone push
+// The key of kit 1.9.1 (story 112.43). Optional; broker.mjs reads it at HEAD. An older reader calls it unknown: set it
+// only once every worktree has 1.9.1, and settingsSilenced may not name it:
+//   broker.lend                 on or off; on (absent from the read settings when not set). on: booked but unused room
+//                               is lent to waiting runs (broker.mjs, LENDING); off: the booking rule of 1.9.0
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -387,7 +391,7 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend'],
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
@@ -1185,6 +1189,10 @@ function readBroker18(broker, settings, wrong) {
     if (from >= 1024 && to <= 65535 && from <= to && to - from < 4096) out.ports = broker.ports
     else wrong('broker.ports', `must be "<from>-<to>": whole numbers from 1024 to 65535, from not over to, at most 4096 ports, ${found(broker.ports)}`)
   }
+  if (has(broker, 'lend')) { // kit 1.9.1
+    if (broker.lend === 'on' || broker.lend === 'off') out.lend = broker.lend
+    else wrong('broker.lend', `must be on or off, ${found(broker.lend)}`)
+  }
 }
 
 /** Checks tokenWeights: at most 16 model name parts, each with exactly { in, out, cacheRead, cacheWrite } from 0 to 1000. */
@@ -1352,7 +1360,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)),
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => name !== 'broker.lend'), // 1.9.1: an older reader calls it unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
