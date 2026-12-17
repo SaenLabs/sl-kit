@@ -133,6 +133,7 @@
         ".saen/merge-story.mjs",
         ".saen/batch-report.mjs",
         ".saen/drive.mjs",
+        ".saen/drive-steps.mjs",
         "docs/workflow/drive.md"
       ]
     },

@@ -22,8 +22,9 @@ node .saen/approvals.mjs check <folder> && node .saen/drive.mjs start --epic <fo
 ```
 
 - Exit 0: the user unit runs. Tell the owner in one line: the epic is driving itself, and the commands below.
-- Exit 1: say the refusal line as it is (not approved, a driver runs already, no `claude` on PATH, a worktree that git
-  would not add). Never work around it: no override, no editing of the state folder.
+- Exit 1: say the refusal line as it is (not approved, a driver runs already, an allow rule of the account or the repo
+  that widens every session, no `claude` on PATH, a worktree that git would not add). Never work around it: no
+  override, no editing of the state folder or of any settings; a broad allow rule is the owner's to narrow.
 - On macOS the keeper runs in the terminal that started it: ask the owner to run the same command in a terminal of
   their own, and leave it open.
 - Options the owner may ask for: `--max-usd <n>`, `--max-hours <n>` (defaults $300 and 24 h), `--no-push` (end at "PR
@@ -52,7 +53,8 @@ node .saen/drive.mjs start --epic <folder>
 
 ## The end
 
-The driver ends with one of: `PR open`; `PR ready (not pushed: --no-push)`; `report ready: ...` (the release report's
-rows wait for the owner's answers before the PR); `stopped: <why>` (a cap: two failed tries of a step, a batch red after
+The driver ends with one of: `PR open`; `PR ready (not pushed: --no-push)`; `PR ready: walk pending` (an epic with
+screens: the owner runs the walk, then the gates, the push and the PR); `report ready: ...` (the owner's PR gates
+refused: the release report's rows wait for the owner's answers); `stopped: <why>` (a cap: two failed tries of a step, a batch red after
 three fix rounds, the budget or the hours), with one escalation that says how to resume. Tell the owner which, in one
 line, with the PR link or the escalation.
