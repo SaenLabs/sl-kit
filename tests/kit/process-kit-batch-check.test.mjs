@@ -279,7 +279,8 @@ describe('DW-4: the scope of the screens', () => {
     expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 0 })
   })
   it('a name with a space is taken; a leading dash or a control character is not', () => {
-    expect(parseAnswer(Buffer.from('a b\n'))).toEqual({ scope: 'names', names: ['a b'] })
+    expect(parseAnswer(Buffer.from('a b\n'))).toEqual({ scope: 'names', names: ['a b'], readersUsed: false })
+    expect(parseAnswer(Buffer.from('a\n readers: USED \n'))).toEqual({ scope: 'names', names: ['a'], readersUsed: true })
     for (const bad of ['--list\n', ' -x\n', 'a\tb\n', 'a\u001b[0m\n', 'a\r\n']) {
       expect(() => parseAnswer(Buffer.from(bad)), JSON.stringify(bad)).toThrow('no check was run')
     }
@@ -683,6 +684,17 @@ describe('story 113.2 DW-2: fix-plan.json groups the failures into fix stories t
     expect(r.stdout).toContain('fix plan: 2 fix stories that share no file, so their fixers can run side by side')
     expect(r.stdout).toContain('batch-check: fix-1: tests/a.test.mjs, tests/b.test.mjs; reads src/shared.mjs')
   })
+  it('one failing file: its story names the changed file it reads; a log of two formats, one cut short, lists both', () => {
+    const lab = mapped()
+    const cut = ['not ok 1 - c', '  ---', "  location: 'tests/c.test.mjs:9:1'", '  ...', 'Bail out!'].join('\n')
+    const one = runRed(lab, { units: tap(['tests/a.test.mjs']) }).plan
+    expect(one.stories).toMatchObject([{ tests: ['tests/a.test.mjs'], reads: ['src/shared.mjs'] }])
+    const lab2 = mapped()
+    const vitest = ' FAIL  tests/b.test.mjs > b\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n'
+    const { plan } = runRed(lab2, { units: `${vitest}${cut}\n` })
+    expect(plan.oneGroup).toBe(null)
+    expect(plan.stories.map((story) => story.tests)).toEqual([['tests/b.test.mjs'], ['tests/c.test.mjs']])
+  })
   it('a path the log gives from a package folder is placed when it names one known file', () => {
     const lab = mapped()
     const { plan } = runRed(lab, { units: tap(['a.test.mjs', 'c.test.mjs']) })
@@ -723,16 +735,21 @@ describe('story 113.2 DW-3: after the fixes the same complete check runs once', 
     const red = run(lab, [])
     expect(red.status).toBe(1)
     expect(red.stdout).toContain(`after the fixes, run the same complete check once, never one part alone: node .saen/batch-check.mjs --epic ${EPIC}`)
-    expect(run(lab, ['--parts', 'units']).stderr, 'the same commit: a part may run again').not.toContain('refused')
+    const lines = lab.lines().length
+    const same = run(lab, ['--parts', 'units'])
+    expect(same.stderr, 'the same commit: no part alone either').toContain(
+      `refused: the last batch check of this epic, on ${lab.head.slice(0, 12)}, is red`)
     writeFileSync(join(lab.out, 'fixed'), '')
+    expect(run(lab, ['--parts', 'units']).status, 'a flaky part re-run alone does not turn it green').toBe(1)
     lab.write('app.js', 'the fix\n')
     lab.head = lab.commit('the fix')
     for (const parts of ['units', 'units,units-shared']) {
       const alone = run(lab, ['--parts', parts])
       expect(alone.status).toBe(1)
-      expect(alone.stderr).toContain(`refused: the last batch check of this epic, on ${lab.git('rev-parse', 'HEAD~1').slice(0, 12)}, was red`)
+      expect(alone.stderr).toContain(`refused: the last batch check of this epic, on ${lab.git('rev-parse', 'HEAD~1').slice(0, 12)}, is red`)
       expect(alone.stderr).toContain(`node .saen/batch-check.mjs --epic ${EPIC}\n`)
     }
+    expect(lab.lines()).toHaveLength(lines)
     expect(lab.lines().filter((line) => line.commit === lab.head)).toEqual([])
     const again = run(lab, [])
     expect(again.status, again.stdout + again.stderr).toBe(0)
@@ -752,17 +769,51 @@ describe('story 113.2 DW-3: after the fixes the same complete check runs once', 
 })
 
 describe('story 113.2: a changed shared helper adds the checks that read it, or FULL when the map cannot tell', () => {
-  const commands = { unitAll: 'echo units ran', checksForChange: 'cat "$SAEN_READERS" > "$OUT/readers"; echo a',
-    runChecks: 'echo ran' }
+  const commands = { unitAll: 'echo units ran', runChecks: 'echo ran',
+    checksForChange: 'cat "$SAEN_READERS" > "$OUT/readers"; echo a; echo "READERS: used"' }
   const run = (lab) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
-  it('commands.checksForChange gets the readers of each changed file', () => {
+  const NOT_USED = 'commands.checksForChange got the readers of the changed files in $SAEN_READERS and did not print READERS: used'
+  it('commands.checksForChange gets the readers of each changed file; it says READERS: used, so its names stand', () => {
     const lab = mapped(commands)
     const r = run(lab)
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(lab.ran('readers')).toBe('tests/c.test.mjs\tsrc/other.mjs\ntests/a.test.mjs\tsrc/shared.mjs\n' +
       'tests/b.test.mjs\tsrc/shared.mjs\n')
     expect(r.stdout).not.toContain('cannot tell')
+    expect(r.stdout).not.toContain(NOT_USED)
     expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 1, owed: 0 })
+  })
+  it('readers handed on and no line READERS: used: the answer counts as FULL (R7)', () => {
+    const lab = mapped({ ...commands, checksForChange: 'echo a', runChecks: 'cat "$SAEN_FILES" > "$OUT/ran"; echo ran' })
+    const r = run(lab)
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain(`${FULL}${NOT_USED})`)
+    expect(lab.ran()).toBe('a\n')
+    expect(lab.line('screens')).toMatchObject({ checks: 1, owed: 1 })
+  })
+  it('no readers to hand on: an answer without READERS: used stands', () => {
+    const lab = new Lab()
+    const r = lab.run()
+    expect(r.status).toBe(0)
+    expect(r.stdout).not.toContain(NOT_USED)
+    expect(lab.line('screens')).toMatchObject({ scope: 'names', checks: 2, owed: 0 })
+  })
+  it('a helper of the checks (checks.testFiles) gives its readers; one beside the checks that nothing reads is FULL', () => {
+    const lab = new Lab({ commands, settings: { checks: { testFiles: ['e2e/**'] } } })
+    lab.write('e2e/soak.mjs', "import './soak-helper.mjs'\n")
+    lab.write('e2e/soak-helper.mjs', 'export const soak = 1\n')
+    lab.head = lab.commit('a check and its helper')
+    expect(run(lab).status).toBe(0)
+    expect(lab.ran('readers')).toBe('e2e/soak-helper.mjs\te2e/soak-helper.mjs\ne2e/soak.mjs\te2e/soak-helper.mjs\n' +
+      'e2e/soak.mjs\te2e/soak.mjs\n')
+    const bare = new Lab({ commands })
+    bare.write('e2e/memory.spec.mjs', 'export {}\n')
+    bare.write('e2e/memory-soak.mjs', 'export const soak = 1\n')
+    bare.head = bare.commit('a check and a helper it reads at run time')
+    const r = run(bare)
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain(`${FULL}the change map cannot tell which checks read the changed files: e2e/memory-soak.mjs ` +
+      '(it sits beside the checks and no test or check file is known to read it))')
   })
   it('a changed file the map cannot place turns an answer of names into FULL', () => {
     const lab = mapped(commands)

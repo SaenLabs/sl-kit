@@ -28,7 +28,7 @@
 // commands.runChecks gets the names in the file $SAEN_FILES, one a line. With SHARED or FULL, no map or an old one, or
 // an empty answer (code changed, or only tests and documents), the full chain never runs here: owed.mjs says what runs
 // and records the rest as OWED to the full run at the PR. A name with a leading dash or a control character is refused.
-// SHARED HELPERS: it also gets SAEN_READERS; FULL when the change map cannot tell (batch-report.mjs readersFor).
+// SHARED HELPERS: it gets SAEN_READERS too; FULL when the map cannot tell or no `READERS: used` (batch-report.mjs).
 // NODE AND PLAN (owed.mjs). Before any part starts, a Node outside .nvmrc or engines.node refuses; then one line plans.
 //
 // SKIPPED TESTS. Each part's command gets a SAEN_REPORT_DIR of its own, and a part that passed asks commands.skipList
@@ -178,8 +178,8 @@ async function choose(ctx) {
   const map = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, system)
   if (map.why !== undefined) return plan(map.why)
   const { file, blind } = await readersFor(ctx)
-  const { scope, names } = parseAnswer(await answerOf(ctx, { SAEN_BASE: base, SAEN_MAP_DIR: map.dir, SAEN_READERS: file }))
-  if (scope === 'names' && names.length > 0 && blind !== null) return plan(blind, names)
+  const answer = parseAnswer(await answerOf(ctx, { SAEN_BASE: base, SAEN_MAP_DIR: map.dir, SAEN_READERS: file }))
+  const { scope, names } = answer; if (scope === 'names' && names.length > 0 && blind(answer) !== null) return plan(blind(answer), names)
   if (scope === 'full') return plan('commands.checksForChange says FULL', names)
   const empty = scope === 'names' && names.length === 0
   if (empty) {

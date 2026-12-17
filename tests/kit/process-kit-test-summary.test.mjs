@@ -160,3 +160,25 @@ describe('DW-5: summarize(text)', () => {
     expect(cli('a', 'b').status).toBe(2)
   })
 })
+
+describe('story 113.2: failuresIn, every failure a log names', () => {
+  const vitest = [' FAIL  tests/a.test.mjs > a', ' ❯ tests/a.test.mjs:2:22', '', ' Test Files  1 failed (1)',
+    '      Tests  1 failed (1)'].join('\n')
+  const tap = ['TAP version 13', '# Subtest: b', 'not ok 1 - b', '  ---', "  location: 'tests/b.test.mjs:7:1'",
+    "  failureType: 'testCodeFailure'", '  ...', '1..1', '# tests 1', '# pass 0', '# fail 1'].join('\n')
+  it('a log with two formats (Vitest, then node --test): the failures of both', () => {
+    expect(m.summarize(`${vitest}\n${tap}\n`).failures).toHaveLength(1) // the summary reads one format
+    expect(m.failuresIn(`${vitest}\n${tap}\n`)).toEqual([
+      { file: 'tests/a.test.mjs', line: 2, name: 'a' }, { file: 'tests/b.test.mjs', line: 7, name: 'b' }])
+  })
+  it('a run that stopped before its counts (Bail out!, no count line): its failures still', () => {
+    const cut = ['TAP version 13', 'not ok 1 - b', '  ---', "  location: 'tests/b.test.mjs:7:1'", '  ...', 'Bail out!'].join('\n')
+    expect(m.summarize(cut).failures).toEqual([])
+    expect(m.failuresIn(cut)).toEqual([{ file: 'tests/b.test.mjs', line: 7, name: 'b' }])
+  })
+  it('a log with no failure, or in no known format: none', () => {
+    expect(m.failuresIn('all fine\n')).toEqual([])
+    expect(m.failuresIn(' Test Files  2 passed (2)\n      Tests  4 passed (4)\n')).toEqual([])
+    expect(m.failuresIn(text('vitest.log')).length).toBe(m.summarize(text('vitest.log')).failures.length)
+  })
+})
