@@ -4,6 +4,11 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.1
+
+- Approvals: a new Ready answer after stories are split or renamed passes; the stories are compared with the Ready
+  record the README holds now, read at the first commit that held it, never an older record.
+
 ## 1.9.0
 
 Released 2026-12-16. Tarball `saenlabs-kit-1.9.0.tgz`, sha256
