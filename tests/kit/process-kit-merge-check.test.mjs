@@ -418,6 +418,18 @@ describe('113.4 DW-4: a red story blocks only the next stories that share a file
     expect(shared.text).toContain('12.1: its readers are red')
     expect(lab.clear().status).toBe(1)
   }, 90_000)
+  it('review M4: an empty change set (no own commit, or merged already) keeps every block', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    lab.git('branch', 'story/12.2-s') // no commit of its own
+    for (const next of ['12.2', '12.1']) { // 12.1: the red story itself, after its merge
+      const r = lab.clear('--next', next)
+      expect(r.status, next).toBe(1)
+      expect(r.text, next).toContain('12.1: its readers are red')
+      expect(r.text, next).not.toContain('does not block')
+    }
+  }, 90_000)
   it('a next story with no branch is exit 1, ending with the command to run; --next outside clear is a usage error', () => {
     const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
     lab.merge('12.1', { 'app.js': 'export const a = 2\n' })

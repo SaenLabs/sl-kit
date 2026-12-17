@@ -320,15 +320,28 @@ describe('session guard: the stop hold (DW-5; 113.4 DW-5)', () => {
     put(escaping.repo, 'src/b.ts', 'x\n')
     expect(await stop(escaping)).toMatchObject({ status: 0, stdout: '', stderr: '' })
 
+    // review M6: another epic's handoff is not the work in hand's: the pointer names 01-one's, which is missing
     const elsewhere = guardRepo({ handoff: null })
-    put(elsewhere.repo, 'docs/epics/07-seven/HANDOFF.md', handoffText()) // another epic's: a handoff exists
+    put(elsewhere.repo, 'docs/epics/07-seven/HANDOFF.md', handoffText())
     put(elsewhere.repo, 'src/b.ts', 'x\n')
-    expect(await stop(elsewhere)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(elsewhere)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
 
     const folder = guardRepo({ handoff: null })
     mkdirSync(join(folder.repo, HANDOFF))
     put(folder.repo, 'src/b.ts', 'x\n')
     expect(await stop(folder)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+  })
+
+  it('review M6: a finished epic\'s old handoff does not switch the hold off for a new epic with none', async () => {
+    const t = guardRepo({ handoffAge: 300, pointer: false })
+    put(t.repo, 'docs/epics/01-one/README.md', '# Epic\n\n**Status**: Done\n')
+    age(join(t.repo, 'docs/epics/01-one/README.md'), 300)
+    put(t.repo, 'docs/epics/02-two/STATUS.md', '# Status\n')
+    g(t.repo, 'checkout', '-q', '-b', 'feature/epic-02-two')
+    put(t.repo, 'src/b.ts', 'x\n')
+    expect(await stop(t)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
+    put(t.repo, 'docs/epics/02-two/HANDOFF.md', handoffText()) // the work in hand has one now: no hold
+    expect(await guard(t, { hook_event_name: 'Stop', session_id: 's2', cwd: t.repo, stop_hook_active: false })).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 
   it('never holds when the "already blocked" flag is missing or the payload cannot be read', async () => {
@@ -880,20 +893,21 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     symlinkSync(join(folderLink.repo, 'docs', 'epics', '01-one'), join(folderLink.repo, 'docs', 'releases', 'r1'))
     point(folderLink, 'docs/releases/r1/HANDOFF.md')
     put(folderLink.repo, 'src/b.ts', 'x\n')
+    // 113.4 review M6: a path through a folder link is refused (no hold); a handoff that is itself a link is none: held
     expect(await stop(folderLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
     const fileLink = guardRepo({ handoffAge: 45 })
     mkdirSync(join(fileLink.repo, 'docs', 'releases', 'r2'), { recursive: true })
     symlinkSync(join(fileLink.repo, HANDOFF), join(fileLink.repo, 'docs', 'releases', 'r2', 'HANDOFF.md'))
     point(fileLink, 'docs/releases/r2/HANDOFF.md')
     put(fileLink.repo, 'src/b.ts', 'x\n')
-    expect(await stop(fileLink)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(fileLink)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
   })
 
-  it('break-it: a pointer naming a release handoff that does not exist: the no-handoff line, no hold', async () => {
+  it('break-it: a pointer naming a release handoff that does not exist: the no-handoff line; held (113.4 review M6)', async () => {
     const t = guardRepo({ handoffAge: 45 })
     point(t, RELEASE)
     put(t.repo, 'src/b.ts', 'x\n')
-    expect(await stop(t)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop(t)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF }) // 01-one's handoff is not this work's
     expect((await fivePrompts(t))[4].stdout).toContain(`the handoff ${RELEASE} is missing or not a plain file`)
   })
 
@@ -907,7 +921,7 @@ describe('session guard: the handoff slot (story 108.6)', () => {
     expect(await stopAt(t, t.repo)).toMatchObject({ status: 0, stdout: '', stderr: '' }) // the main checkout: no change
     expect(await stopAt(t, wt)).toMatchObject({ status: 2, stdout: '', stderr: NO_HANDOFF })
     expect((await guard(t, { hook_event_name: 'Stop', session_id: 's1', cwd: wt, stop_hook_active: true })).status).toBe(0)
-    put(wt, RELEASE, handoffText()) // a handoff in the session's own worktree counts: no hold
+    put(wt, HANDOFF, handoffText()) // the work's handoff in the session's own worktree counts: no hold
     expect(await stopAt(t, wt, 's2')).toMatchObject({ status: 0, stdout: '', stderr: '' })
   })
 

@@ -45,9 +45,10 @@
  *                     On every prompt also THE WATCHMAN LINES below. Nothing else.
  *   Stop              holds the stop with exit 2 and the line `session-guard: files changed in the last 30 minutes
  *                     and this work has no handoff; write it before ending this turn: /sl-sync-it` on stderr when
- *                     all of these hold (kit 1.9.2): stop_hook_active is exactly false, the session's handoff is
- *                     not found, no docs/epics/*\/HANDOFF.md or docs/releases/*\/HANDOFF.md is a plain file in the
- *                     repo (or the session's own worktree), docs/epics/ holds an epic folder, and files changed in
+ *                     all of these hold (kit 1.9.2): stop_hook_active is exactly false, the handoff of the work in
+ *                     hand (the pointer's, else the session's epic's; without the slot's choice, any) is missing in
+ *                     the repo and the session's own worktree (another epic's handoff, finished or not, does not
+ *                     count; a pointer to a path it refuses is no hold), docs/epics/ holds an epic folder, and files changed in
  *                     the last MAX_AGE_MINUTES (HEAD's reflog, or a file `git status` lists, is newer; a deleted
  *                     file has no time). When stop_hook_active is true the stop goes through, so it is never held
  *                     twice in a row; with the slot, once per session (markOnce; a mark it cannot keep: no hold).
@@ -496,26 +497,17 @@ async function watchmanLines() {
 /** The session's own worktree (THE HANDOFF SLOT), or null. */
 const sessionHere = (payload) => (SLOT === null ? null : SLOT.sessionOf(ROOT, payload))
 
-/** True when a docs/epics/*\/HANDOFF.md or docs/releases/*\/HANDOFF.md plain file is in the repo or the session's
- * own worktree. */
-function anyHandoff(here) {
-  return [ROOT, here?.own === true ? here.top : null].filter(Boolean).some((top) => ['epics', 'releases'].some((kind) => {
-    try {
-      return readdirSync(join(top, 'docs', kind), { withFileTypes: true }).slice(0, MAX_EPICS)
-        .some((entry) => entry.isDirectory() && plainFile(join(top, 'docs', kind, entry.name, 'HANDOFF.md')) !== null)
-    } catch {
-      return false
-    }
-  }))
-}
-
-/** The handoff hold (THE EVENTS, Stop), or null when it does not hold. */
+/** The handoff hold (THE EVENTS, Stop), or null when it does not hold. The work in hand is the handoff findHandoff
+ * chose (the pointer's, else the session's epic's): only its own file counts, never another epic's, finished or not. */
 function handoffHold(payload) {
   const handoff = findHandoff(payload)
   if (!handoff.problem) return null // a handoff exists: the 5th-prompt reminder says when it is stale
   if (handoff.gone) return { code: 0, err: handoff.gone }
+  // missing: its path; '' when no handoff was found at all (1.8.1 without the slot's choice); null: another problem
+  const missing = /^the handoff (.+) is missing or not a plain file$/.exec(handoff.problem)?.[1] ?? (/^there is no handoff/.test(handoff.problem) ? '' : null)
   const here = sessionHere(payload)
-  if (!hasEpics() || anyHandoff(here) || changedSince(Date.now() - MAX_AGE_MINUTES * 60 * 1000, here) !== true) return null
+  if (missing === null || !hasEpics() || (missing && here?.own === true && plainFile(join(here.top, missing)) !== null)) return null
+  if (changedSince(Date.now() - MAX_AGE_MINUTES * 60 * 1000, here) !== true) return null
   const line = `session-guard: files changed in the last ${MAX_AGE_MINUTES} minutes and this work has no handoff; write it before ending this turn: /sl-sync-it`
   return SLOT === null || SLOT.markOnce(pingMark(payload.session_id), line) ? { code: 2, err: line } : null
 }

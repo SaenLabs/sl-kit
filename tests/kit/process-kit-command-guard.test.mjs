@@ -510,9 +510,9 @@ describe('113.4 DW-2: readers with a variable, $(…) or a glob', () => {
   it('a reader (cat, head, tail, grep, rg, ls, wc, stat, diff, git log/show/diff/status/rev-parse) passes', async () => {
     await expectAll('none', bash(
       'cat pu$(cat f)sh.txt', 'head -3 pu$(ls)sh.txt "$F"', 'tail -n 2 ki$(ls)ll.log', 'grep -n x pu$(cat f)sh.txt',
-      'rg -n x -- pu$(cat f)sh', 'ls -la ki$(cat f)ll*', 'wc -l pu$(cat f)sh* && stat ki$(ls)ll', 'diff a ki$(cat f)ll',
-      'git log --oneline -- pu$(cat f)sh.txt', 'git show HEAD:k`head -1 f`ill.txt', 'git diff --stat -- pu$(ls)sh',
-      'git status --short -- pu$(cat f)sh', 'git rev-parse HEAD:pu$(cat f)sh', 'git -C "$WT" log -1 -- ki$(cat f)ll.md',
+      'rg -n x "pu$(cat f)sh"', 'ls -la ki$(cat f)ll*', 'wc -l pu$(cat f)sh* && stat ki$(ls)ll', 'diff a ki$(cat f)ll',
+      'git log --oneline -- pu$(cat f)sh.txt', 'git show "HEAD:k`head -1 f`ill.txt"', 'git diff --stat -- pu$(ls)sh',
+      'git status --short -- pu$(cat f)sh', 'git rev-parse "HEAD:pu$(cat f)sh"', 'git -C "$WT" log -1 -- ki$(cat f)ll.md',
       'cat $(git rev-parse --show-toplevel)/pu$(ls)sh | grep x', 'git log --oneline -- pu$(git log -1 --format=%h)sh',
       'cat pu$(cat <(ls))sh.txt', 'git --no-pager log -- pu$(cat f)sh',
     ))
@@ -545,6 +545,14 @@ describe('113.4 DW-2: readers with a variable, $(…) or a glob', () => {
       'cat pu$(git log $X)sh',
     ), UNREADABLE_LINE)
     await expectAll('none', bash('git log -- $X pu$(cat f)sh.txt', 'git diff HEAD~1 -- * pu$(cat f)sh'))
+  })
+  it('review M1, M2, L1: an option completed or added by an unknown, a split word, a brace or -e --, a short prefix: refused', async () => {
+    await expectAll('refused', bash(
+      'git log --o$(cat f) -- pu$(cat f)sh', 'git log --$X -- pu$(cat f)sh', 'git log -$X -- pu$(cat f)sh', 'git show HEAD$X -- pu$(cat f)sh',
+      'git show HEAD:k`head -1 f`ill.txt', 'git show "$X" -- pu$(cat f)sh', 'git show "-$X" -- pu$(cat f)sh', 'git -C $D log -- pu$(cat f)sh',
+      'rg n dir$(cat f) pu$(cat f)sh', 'rg -n x -- pu$(cat f)sh', 'rg n . { ls --pre=./x pu$(cat f)sh', 'rg n . } ls --pre=./x pu$(cat f)sh',
+      'rg -e -- --pre=./x pu$(cat f)sh', 'git diff --ext -- pu$(cat f)sh', 'git log -p --textc -- pu$(cat f)sh', 'git diff --ou=x -- pu$(cat f)sh',
+    ), UNREADABLE_LINE)
   })
   it('each hard key hidden in a variable and in $(…) stays refused', async () => {
     await expectAll('refused', bash('N=node; pkill $N', 'pkill $(echo node)', 'killall $(cat names)', 'cat f; N=x; pkill -f $N'),

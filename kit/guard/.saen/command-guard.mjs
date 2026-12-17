@@ -54,8 +54,8 @@
  * lists is the internal refusal. The PR rule is release-report.mjs's. 1.9.2: no branch waits for a batch check here.
  *
  * READERS (1.9.2). Every simple command (in $(…), backticks, <(…) too) a READERS bare name (git: -C <dir> or --no-pager,
- * then a READER_GIT verb); no redirect, assignment, keyword, ${…} operator, brace, >(…), nor in git or rg before `--` a word
- * that may start with `-`, --output, --pre, --hostname-bin, --ext-diff, --textconv: `unreadable` is dropped, the rest runs.
+ * then a READER_GIT verb); no redirect, assignment, keyword, ${…} operator, brace, { or }; in rg and git (before `--`) no
+ * --ou/--pre/--hostname-bin/--ext/--textc prefix, no unknown but one "…" not led by - (after -C: any): `unreadable` dropped.
  *
  * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
@@ -628,17 +628,17 @@ function checkList(list, ctx) {
 }
 
 /** rg can run a program on each file. */
-const runsProgram = (cmd) => cmd.program === 'rg' && cmd.words.some((w) => !isLiteral(w) ? w.value.startsWith('-') : /^--(pre|hostname-bin)/.test(w.value))
+const runsProgram = (cmd) => cmd.program === 'rg' && cmd.words.some((w) => !isLiteral(w) ? !/^"(?:[^"\\]|\\.)*"$/s.test(w.raw) || /^[-\x01\x02]/.test(w.value) : /^--(pre|hostname-bin)/.test(w.value)) // 1.9.2: or split
 
 const [READERS, READER_GIT] = [new Set('cat head tail grep rg ls wc stat diff git'.split(' ')), new Set(['log', 'show', 'diff', 'status', 'rev-parse'])]
 function readsOnly(list) { // READERS at the top of this file
-  return cutCommands(list).every(({ words, redirects, keyword, beforeParen }) => {
+  return !list.tokens.some((t) => t.raw === '{' || t.raw === '}') && cutCommands(list).every(({ words, redirects, keyword, beforeParen }) => {
     if (keyword || beforeParen || redirects.length || (words.length && !READERS.has(words[0].raw))) return false
     let [at, ended] = [1, false]; while (words[0]?.raw === 'git' && /^(-C|--no-pager)$/.test(words[at]?.raw)) at += words[at].raw === '-C' ? 2 : 1
     if (words[0]?.raw === 'git' && !READER_GIT.has(words[at++]?.raw)) return false
-    const options = words[0]?.raw === 'rg' || words[0]?.raw === 'git' // they have options that run a program or write
+    const options = words[0]?.raw === 'rg' || words[0]?.raw === 'git' // options that run a program or write: an unknown there is one "…" word not starting with - (any after -C)
     return words.slice(1).every((w, k) => !w.brace && w.params.every((p) => /^(\w+|[@*#?$!-])$/.test(p)) && w.nested.every((n) => !n.output && readsOnly(n)) &&
-      !(options && k + 1 >= at && !(ended ||= w.raw === '--') && /^(--(ou|pre|hostname-bin|ext-diff|textconv)|[\x01\x02*?[])/.test(w.value)))
+      (!options || (ended ||= words[0].raw === 'git' && k + 1 >= at && w.raw === '--') || (!/^--(ou|pre|hostname-bin|ext|textc)/.test(w.value) && (isLiteral(w) || (/^"(?:[^"\\]|\\.)*"$/s.test(w.raw) && (words[k].raw === '-C' || /^[^-\x01\x02]/.test(w.value)))))))
   })
 }
 const readerText = (command) => { try { return readsOnly(new Reader(command, 0, { work: 0 }).list()) } catch { return false } }

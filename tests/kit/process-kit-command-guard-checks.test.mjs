@@ -212,12 +212,17 @@ describe('113.4 DW-1: the refusal log records the shape of the refused command',
     expect((await hook('N=sekritname; pkill $N')).status).toBe(2)
     expect((await hook('git -C /some/where push origin main')).status).toBe(2)
     expect((await hook(undefined, 'Write', { file_path: `${D}.jsonl`, content: 'sekrit' })).status).toBe(2)
+    // review M3: an option's value is never read as the verb, and a comment's text is never read
+    expect((await hook('tmux -f sekritconf kill-server')).status).toBe(2)
+    expect((await hook('git push origin main # x; sekritword')).status).toBe(2)
     const lines = readFileSync(join(lab.state, 'guard-refusals.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     expect(lines.map((l) => [l.key, l.shape])).toEqual([
       ['records', 'assign ; echo var >> path'],
       ['kill', 'assign ; pkill var'],
       ['main', 'git flag path push word word'],
       ['records', 'Write'],
+      ['tmux', 'tmux flag word word'],
+      ['main', 'git push word word # …'],
     ])
     const text = JSON.stringify(lines.map((l) => l.shape))
     for (const value of ['sekrit', 'secret-value', 'some/where', 'main', 'origin']) expect(text, value).not.toContain(value)
