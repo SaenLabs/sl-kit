@@ -19,7 +19,8 @@
 // SHARED SERVICES (1.9.2, story 113.7): a name of broker.shared (a service that is one by design, such as a GPU model
 // server) is never a lock. A run's `--needs <it>` is kept in the lease's `uses`, not `needs`: no run waits for it, and
 // the broker counts its users (the live leases that use it: statusOf, and broker-log.mjs's `grant` event). Inside a
-// lease, a name the outer lease uses counts as held.
+// lease, a name the outer lease uses counts as held. A run that needs the name alone (its worktree's settings do not
+// share it) waits for its users, and they for it (canTake).
 //
 // FOR THE OTHER KIT SCRIPTS.
 //   parseNames(args)          args { needs, quiet, changes, shared? }, each a comma list, a list or undefined: {} when
@@ -74,7 +75,8 @@ const STEAL = '.lock.steal'
 const LEASE_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
 const WATCH = new URL('./broker-watch.mjs', import.meta.url)
 // what blocks a run's name: [its list, the list of another live lease that blocks it]
-const BLOCKS = [['needs', 'needs'], ['changes', 'quiet'], ['quiet', 'changes']]
+// (a shared name's users and a run that needs it alone, from a worktree whose settings do not share it, meet too)
+const BLOCKS = [['needs', 'needs'], ['changes', 'quiet'], ['quiet', 'changes'], ['needs', 'uses'], ['uses', 'needs']]
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)
 

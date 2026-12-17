@@ -80,7 +80,7 @@
 //                   AbortSignal), scoped and memCap (for `run`: its command starts in the scope; --mem given) }, all but
 //                   class optional. It rejects with `exit` (1, 2, 3) set
 //   release(id)     a promise: true when a lease (or a waiting entry) was removed
-//   grantOf(id)     { cpu, mem, ports? } of a live lease, or null
+//   grantOf(id)     { cpu, mem, ports?, stacks? (the pool stacks it took) } of a live lease, or null
 //   snapshot()      { leases, queue, free, caps }; free is null when the settings cannot be read
 //   reserveOf(settings, cpus, totalGb)  { reserveCpu, reserveMemGb } (or (settings, system))
 import { spawn } from 'node:child_process'
@@ -316,7 +316,7 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
   const lent = mine && !pass && !hold && leases.length > 0 && !fits(free) && lend.on && me.scoped ? LEND.room(leases, held, limits, system) : null
   const borrow = lent !== null && fits(lent)
   if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow)) {
-    const { arrival, memCap, scoped, wantPorts, forMin, ...rest } = me
+    const { arrival, memCap, scoped, wantPorts, forMin, stilled: _held, ...rest } = me
     const [since, room] = [system.wall(), borrow ? lent : free]
     const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(pass ? me[part].min : me[part].max, room[part])) })
     const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}), ...(borrow ? { lent: true } : {}) }
@@ -324,7 +324,10 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
     remove(where.dir, `${me.id}.wait`)
     return { lease, blind: ports?.blind === true, leases }
   }
-  if (!waits.some((one) => one.id === me.id)) writeEntry(where.dir, `${me.id}.wait`, me)
+  // QUIET GRANT (review 113.7b M1): a quiet run held only by a moving stack is marked `stilled`, so no new stack starts
+  const could = stilled(me) && NAMES.canTake(me, { leases }).ok && ports?.ports !== null && (fits(free) || leases.length === 0)
+  const [kept, mark] = [waits.find((one) => one.id === me.id), (me.stilled = could ? (me.stilled ?? system.wall()) : undefined)]
+  if (kept === undefined || kept.stilled !== mark) writeEntry(where.dir, `${me.id}.wait`, me)
   const short = { ...(ports?.ports === null ? { ports: PORTS.shortOf(me.wantPorts, ports.free) } : {}), ...(stilled(me) ? { stack: `stack ${still.name} is ${still.state}; a --quiet ${quiet} run starts after it` } : {}) }
   return { leases, place: queue.indexOf(me) + 1, blocked: NAMES.blockOf(me, { leases, queue, settings: limits.settings, now: system.wall() }), free, head, ...short, changes: CAPS.shift({ leases, queue, free, caps, head }, where, system) }
 }
@@ -357,7 +360,7 @@ export async function acquire(spec, system = SYSTEM) {
   const limits = limitsOf(system)
   const [caps, range, block] = [CAPS.state(limits, system), PORTS.rangeIn(limits.settings), limits.settings.broker?.portBlock ?? PORTS.MOST]
   const ports = spec.ports === 'block' ? block : spec.ports // a run's own port block (broker.portBlock, DW-5c)
-  if (ports !== undefined && !(Number.isInteger(ports) && ports >= 1 && ports <= block)) throw new Refused(2, `--ports must be 1 to ${block} (broker.portBlock) or block`)
+  if (ports !== undefined && !(Number.isInteger(ports) && ports >= 1 && ports <= block)) throw new Refused(2, `--ports must be 1 to ${Math.min(block, PORTS.MOST)} (broker.portBlock, at most ${PORTS.MOST}) or block`)
   if (ports > (range?.size ?? 0)) throw new Refused(2, `--ports ${ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const { pid, bootId, start, group } = self(system)
   const names = named({ ...(spec.names ?? {}), shared: limits.settings.broker?.shared }, (m) => new Refused(2, m)) // SHARED SERVICES
@@ -413,7 +416,8 @@ export function grantOf(id, system = SYSTEM) {
   if (typeof id !== 'string' || !UUID.test(id)) return null
   const value = attempt(() => JSON.parse(openState(system).read(`leases/${id}.json`)?.toString() ?? 'null'))
   const ports = PORTS.portsOf(value)
-  return isEntry(value, id, true) && alive(value, system) ? { cpu: value.cpu.grant, mem: value.mem.grant, ...(ports.length > 0 ? { ports } : {}) } : null
+  const stacks = Array.isArray(value?.stacks) ? value.stacks.filter(Number.isInteger) : Number.isInteger(value?.stack) ? [value.stack] : [] // the pool stacks it took
+  return isEntry(value, id, true) && alive(value, system) ? { cpu: value.cpu.grant, mem: value.mem.grant, ...(ports.length > 0 ? { ports } : {}), ...(stacks.length > 0 ? { stacks } : {}) } : null
 }
 function view(system, limits, caps = CAPS.state(limits, system)) {
   const where = folder(system, false)

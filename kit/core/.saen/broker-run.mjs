@@ -14,7 +14,10 @@
 // lease's stackCount); `--ports block` asks for a whole port block (broker.portBlock). A run that took pool stacks gets
 // SAEN_STACK_ID and SAEN_STACK_NAME (its first stack's number and name), and SAEN_STACK_IDS and SAEN_STACK_NAMES (all of
 // them, comma lists in the same order); the name is broker-ports.mjs nameOf of the settings' broker.stacks.names, the
-// one take hands a stack to (a pool stack is given only to a run whose settings name it so).
+// one take hands a stack to (a pool stack is given only to a run whose settings name it so). Review 113.7b: inside a
+// lease, --stacks n above the stacks the outer lease took exits 2; a --stacks run that takes no pool stack (no
+// commands.stackUp, no usable pool) ends with exit 1 before its command; a --quiet docker run waits, before its
+// command, while a pool stack starts or stops (stillOf).
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -34,6 +37,7 @@ import { openLog, pruneLogs, readLog, summarize } from './test-summary.mjs'
 const NAME = 'broker'
 const DEFAULT_MAX = 4 // CPUs and GB
 const DRAIN_MS = 2000 // for output still coming once the command has ended: a process it left behind may hold the pipe
+const STILL_MS = 1000 // between two looks of a quiet run at the moving stacks (stillOf)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
@@ -159,6 +163,18 @@ export function startedFrom(url) {
   }
 }
 
+/** A quiet run's last look before its command (113.7b M2): it waits while a pool stack starts or stops (broker-stacks.mjs
+ * moving), with one line. Its lease holds no new start back meanwhile (it took its stack, or needs none). */
+async function stillOf(lease, stacks, system) {
+  for (let said = false; ;) {
+    const still = attempt(() => stacks?.moving?.(LOG.moduleSystem(stacks, system)))
+    if (!still) return
+    if (!said) system.err(`${NAME}: ${lease.class} '${lease.what}' waits for stack ${still.name} (${still.state}) before its command (--quiet ${PORTS.poolKeys({}).quietName})\n`)
+    said = true
+    await new Promise((done) => system.timer(STILL_MS, done))
+  }
+}
+
 /** The variables of a run's pool stacks (their numbers, the first one's first): see the top of this file. */
 function stackEnv(stacks, settings) {
   const names = stacks.map((n) => PORTS.nameOf(n, PORTS.poolKeys(settings).names))
@@ -185,6 +201,8 @@ async function go(asked, system, h) {
     const block = asked.ports === 'block' ? Math.max(1, PORTS.portsOf(outer).length) : asked.ports // a block inside: the outer lease's
     const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(block, outer, env.SAEN_LEASE) : null]
     if (held?.refused) throw new Refused(2, held.refused)
+    const outerStacks = outer.stacks?.length ?? 0 // 113.7b M3: --stacks inside a lease only within what it took
+    if (asked.stacks > outerStacks) throw new Refused(2, `inside lease ${env.SAEN_LEASE}, which holds ${outerStacks} pool stacks: pass --stacks to the outer run`)
     system.err(`${NAME}: inside lease ${env.SAEN_LEASE}, running within its grant (${cpus} CPUs, ${gb(mem)} GB)\n`)
     const inner = { ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(mem) }
     return command(asked.command, cpus, held === null ? inner : PORTS.withPorts(inner, held.ports), system)
@@ -207,6 +225,8 @@ async function go(asked, system, h) {
   try {
     const noteStack = (n, got) => note({ stack: n, ...(Array.isArray(got?.stacks) ? { stacks: got.stacks } : {}) }) // N stacks: all of them
     if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, noteStack, system)
+    if (lease.stackCount !== undefined && stack === null) throw new Error(`--stacks ${lease.stackCount}: no pool stack was taken (commands.stackUp not set, or the pool cannot be used), so the run does not start`)
+    if (lease.quiet?.includes(PORTS.poolKeys({}).quietName)) await stillOf(lease, found.stacks, system) // 113.7b M2
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
     const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : stackEnv(facts.stacks ?? [stack], settings)) }
     const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)

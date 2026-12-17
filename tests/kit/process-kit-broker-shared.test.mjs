@@ -271,22 +271,22 @@ describe('113.7 review M3: no --quiet docker run starts while a pool stack start
 /** A pool test world: its own state folder, live pids, memory and a runner that records texts and starts nothing. */
 function world() {
   const state = temp('kit-broker-shared-pool-')
-  const w = { state, calls: [], live: new Set([4242]), wt: temp('kit-broker-shared-wt-') }
+  const w = { state, calls: [], live: new Set([4242]), wt: temp('kit-broker-shared-wt-'), available: 40, now: Date.parse('2026-12-17T08:00:00Z') }
   w.system = {
     pid: 4242, uid: process.getuid(), stateDir: () => state, home: () => state,
     identity: (pid) => (w.live.has(pid) ? { is: 'running', pid, bootId: 'boot', start: `s${pid}` } : { is: 'gone' }),
-    memory: () => ({ total: 64 * GIB, available: 40 * GIB }), wall: () => Date.parse('2026-12-17T08:00:00Z'), sleep,
+    memory: () => ({ total: 64 * GIB, available: w.available * GIB }), wall: () => w.now, sleep,
     env: () => ({ PATH: '/usr/bin' }), err: () => {}, log: () => {}, worktrees: () => [w.wt],
     run: async (text) => (w.calls.push(text), 0),
   }
   w.settings = (more = {}) => ({ commands: STACK_COMMANDS, broker: { reserveMemGb: 0, ...more } })
   let next = 10_000
-  w.lease = (more = {}) => {
+  w.lease = (more = {}, kind = 'json') => {
     const one = { id: randomUUID(), pid: (next += 1), bootId: 'boot', class: 'builder', what: 'e2e', needs: ['stack'], repo: 'acme/site', worktree: w.wt, ...more }
     w.live.add(one.pid)
     one.start = `s${one.pid}`
     mkdirSync(join(state, 'leases'), { recursive: true, mode: 0o700 })
-    writeFileSync(join(state, 'leases', `${one.id}.json`), JSON.stringify(one), { mode: 0o600 })
+    writeFileSync(join(state, 'leases', `${one.id}.${kind}`), JSON.stringify(one), { mode: 0o600 })
     return one
   }
   return w
@@ -328,11 +328,28 @@ describe('113.7 review L1: the stack ports and the lease ports are picked under 
     expect(w.calls).toEqual(['true up 1'])
     expect(existsSync(lock)).toBe(false) // given back
   })
-  it('without stack ports the pool does not take leases/.lock', async () => {
+  it('review 113.7b L1: without stack ports too, every pool write (a start, a give, a sweep) waits for leases/.lock', async () => {
     const w = world()
+    const one = w.lease()
     const lock = holdLeaseLock(w)
-    expect(await stacks.take(w.lease(), w.settings(), w.system)).toEqual({ stack: 1 })
-    expect(existsSync(lock)).toBe(true)
+    const taking = stacks.take(one, w.settings(), w.system)
+    await sleep(300)
+    expect(w.calls).toEqual([])
+    rmSync(lock)
+    expect(await taking).toEqual({ stack: 1 })
+    holdLeaseLock(w)
+    const giving = stacks.give(one, w.system)
+    await sleep(300)
+    expect(w.calls).toEqual(['true up 1'])
+    rmSync(lock)
+    expect(await giving).toEqual({ stack: 1, act: 'free' })
+    holdLeaseLock(w)
+    let swept = false
+    const sweeping = stacks.sweep(w.settings(), w.system).then(() => (swept = true))
+    await sleep(300)
+    expect(swept).toBe(false)
+    rmSync(lock)
+    await sweeping
   })
   it('withLock holds the lock until a promise of work settles', async () => {
     const dir = temp('kit-broker-shared-lock-')
@@ -373,7 +390,7 @@ describe('113.7 DW-5c: every run gets its own port block; the block size is brok
     expect(await done).toBe(0)
     const over = lab({ settings: settingsWith({ portBlock: 20 }) })
     expect(await runFake(over, '--ports', '21')).toBe(2)
-    expect(over.err).toBe('broker: --ports must be 1 to 20 (broker.portBlock) or block\n')
+    expect(over.err).toBe('broker: --ports must be 1 to 20 (broker.portBlock, at most 64) or block\n')
     const wide = lab({ settings: settingsWith({ portBlock: 100 }) })
     const big = runFake(wide, '--ports', 'block')
     await until(() => wide.spawned.length === 1, 'the start')
@@ -440,5 +457,120 @@ describe('113.7: broker.shared and broker.portBlock in the settings', () => {
     }
     for (const name of ['broker.shared', 'broker.portBlock']) expect(JSON.stringify((await silenced(name)).errors), name).toContain('settingsSilenced')
     expect((await silenced('broker.ports')).errors).toEqual([])
+  })
+})
+
+// ── review 113.7b: the fix round ──────────────────────────────────────────────────────────────────────────────────
+const waitOf = (state) => JSON.parse(readFileSync(join(leasesDir(state), entries(state, '.wait')[0]), 'utf8'))
+describe('review 113.7b M1: a quiet run held only by a moving stack holds new stack starts back', () => {
+  it('broker.mjs marks its wait `stilled` only when nothing else holds it; it starts once the stack is up', async () => {
+    const l = lab({ here: realStacks() })
+    writePool(l.state, 'starting')
+    const holder = runFake(l, '--needs', 'db', '--what', 'A')
+    await until(() => l.spawned.length === 1, 'A starts')
+    const quiet = runFake(l, '--quiet', 'docker', '--needs', 'db', '--what', 'Q')
+    await until(() => entries(l.state, '.wait').length === 1, 'Q waits')
+    await sleep(300)
+    expect(waitOf(l.state).stilled).toBeUndefined() // a name holds it too: not marked
+    l.spawned[0].child.end(0)
+    expect(await holder).toBe(0)
+    await until(() => entries(l.state, '.wait').length === 1 && Number.isFinite(waitOf(l.state).stilled), 'Q marked')
+    writePool(l.state, 'free')
+    await until(() => l.spawned.length === 2, 'Q starts')
+    l.spawned[1].child.end(0)
+    expect(await quiet).toBe(0)
+  })
+  it('a marked quiet wait holds take\'s start; one not marked does not', async () => {
+    const w = world()
+    const held = w.lease({ needs: [], quiet: ['docker'], what: 'browser run', stilled: w.now }, 'wait')
+    expect(await stacks.take(w.lease(), w.settings(), w.system)).toEqual({ wait: "stack: a start waits for builder 'browser run' (--quiet docker)" })
+    expect(w.calls).toEqual([])
+    w.live.delete(held.pid)
+    w.lease({ needs: [], quiet: ['docker'], what: 'not marked' }, 'wait')
+    expect(await stacks.take(w.lease(), w.settings(), w.system)).toEqual({ stack: 1 })
+  })
+})
+
+const STUB_STACKS = `const s = () => globalThis.__stacksStub
+export async function take() { s().moving = { name: 't2', state: 'starting', repo: 'r' }; return { stack: 1 } }
+export async function give() { return null }
+export async function sweep() { return [] }
+export function list() { return [] }
+export function moving() { return s().moving }
+export const SYSTEM = Object.freeze({})
+`
+describe('review 113.7b M2: a quiet run that took its stack waits, before its command, while another stack starts', () => {
+  it('one line, no command until the stack is up', async () => {
+    const dir = temp('kit-broker-shared-mod-')
+    writeFileSync(join(dir, 'broker-stacks.mjs'), STUB_STACKS)
+    globalThis.__stacksStub = { moving: null }
+    const l = lab({ here: dir, settings: settingsWith({}, STACK_COMMANDS) })
+    const done = runFake(l, '--needs', 'stack', '--quiet', 'docker', '--what', 'Q')
+    await until(() => l.err.includes("broker: builder 'Q' waits for stack t2 (starting) before its command (--quiet docker)"), 'Q waits')
+    await sleep(300)
+    expect(l.spawned).toEqual([])
+    globalThis.__stacksStub.moving = null
+    await until(() => l.spawned.length === 1, 'Q runs')
+    expect(l.spawned[0].env.SAEN_STACK_ID).toBe('1')
+    expect(l.err.split('\n').filter((line) => line.includes('before its command'))).toHaveLength(1)
+    l.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+})
+
+describe('review 113.7b M3: --stacks is never a partial or empty grant', () => {
+  it('inside a lease, --stacks over the stacks the outer run took exits 2; within them it runs', async () => {
+    const l = lab()
+    const id = writeLease(l.state, { needs: ['stack'], quiet: [], changes: [], stack: 1, stacks: [1, 2] })
+    const over = lab({ state: l.state, env: { SAEN_LEASE: id } })
+    expect(await runFake(over, '--needs', 'stack', '--stacks', '3')).toBe(2)
+    expect(over.err).toContain(`inside lease ${id}, which holds 2 pool stacks: pass --stacks to the outer run`)
+    const within = lab({ state: l.state, env: { SAEN_LEASE: id } })
+    const done = runFake(within, '--needs', 'stack', '--stacks', '2')
+    await until(() => within.spawned.length === 1, 'the inner start')
+    within.spawned[0].child.end(0)
+    expect(await done).toBe(0)
+  })
+  it('with no pool to take from, a --stacks run ends with exit 1 before its command', async () => {
+    for (const l of [lab(), lab({ here: realStacks(), repo: { repo: 'acme/none', worktree: temp('kit-broker-shared-wt-') } })]) {
+      expect(await runFake(l, '--needs', 'stack', '--stacks', '2')).toBe(1)
+      expect(l.err).toContain('--stacks 2: no pool stack was taken')
+      expect(l.spawned).toEqual([])
+    }
+  })
+})
+
+describe('review 113.7b M4, M5: N stacks against the pool\'s limit and against later runs', () => {
+  it('M4: --stacks over a whole broker.stacks.max throws at once, naming both', async () => {
+    const w = world()
+    await expect(stacks.take({ ...w.lease(), stackCount: 5 }, w.settings({ stacks: { max: 4 } }), w.system)).rejects.toThrow('--stacks 5 is more than broker.stacks.max (4): the pool can never give that many')
+    expect(w.calls).toEqual([])
+  })
+  it('M5: a run that comes after one waiting for 3 stacks waits behind it; when that one is gone it takes its turn', async () => {
+    const w = world()
+    w.available = 2 // room for one stack of 1.5 GB, not three
+    const full = { ...w.lease(), stackCount: 3 }
+    expect(await stacks.take(full, w.settings(), w.system)).toEqual({ wait: expect.stringMatching(/^stack: \d+ of \d+ busy/) })
+    w.now += 1000
+    const single = w.lease()
+    expect(await stacks.take(single, w.settings(), w.system)).toEqual({ wait: 'stack: behind a run that waits for 3 stacks together' })
+    expect(w.calls).toEqual([])
+    w.live.delete(full.pid)
+    expect(await stacks.take(single, w.settings(), w.system)).toEqual({ stack: 1 })
+  })
+})
+
+describe('review 113.7b L2 and L4', () => {
+  it('L2: a run that needs a name alone and the users of that shared name wait for each other', () => {
+    const users = { id: 'a', class: 'builder', what: 'U', needs: [], quiet: [], changes: [], uses: ['gpu'], since: 1 }
+    const alone = { id: 'b', class: 'builder', what: 'X', needs: ['gpu'], quiet: [], changes: [], since: 2 }
+    expect(NAMES.canTake(alone, { leases: [users] })).toMatchObject({ ok: false, name: 'gpu', text: "gpu held by builder 'U'" })
+    expect(NAMES.canTake(users, { leases: [alone] })).toMatchObject({ ok: false, name: 'gpu' })
+    expect(NAMES.canTake({ ...users, id: 'c' }, { leases: [users] })).toEqual({ ok: true })
+  })
+  it('L4: with a block over 64, --ports 65 is still usage', async () => {
+    const l = lab({ settings: settingsWith({ portBlock: 100 }) })
+    expect(await runFake(l, '--ports', '65')).toBe(2)
+    expect(l.err).toMatch(/^broker: the arguments are missing/)
   })
 })

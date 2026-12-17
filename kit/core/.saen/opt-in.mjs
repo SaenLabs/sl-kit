@@ -199,7 +199,7 @@
 //                               (a GPU model server). A run's --needs of one is never a lock: the broker counts its
 //                               users (broker-names.mjs SHARED SERVICES)
 //   broker.portBlock            a whole number from 1 to 4096; 64. A run's port block: `--ports block` takes that many,
-//                               and `--ports <n>` at most that many (broker-ports.mjs)
+//                               and `--ports <n>` at most that many, and never over 64 (broker-ports.mjs)
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails

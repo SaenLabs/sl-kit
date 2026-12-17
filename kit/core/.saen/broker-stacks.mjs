@@ -22,7 +22,8 @@
 // are broker-ports.mjs's. An entry keeps its `name`; its commands get `{stack}` and SAEN_STACK_NAME = it, SAEN_STACK_ID
 // = n. A listed name's live old lease: take throws; a stack's own: it is not handed out, started or stopped, and sweep
 // stops and starts none. A named stack needs room as any other but is not measured (it may be up already: its stackUp
-// must succeed then). N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (give frees all). A
+// must succeed then). N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (give frees all); N
+// over a whole broker.stacks.max throws; while it waits (`wants`, id to N) a run that came later waits behind it. A
 // lease take tells to wait is kept in `waits` (id to time) for sweep. QUIET RUNS: while another lease is quiet on
 // limits.quietName and not still taking its stacks (quietRun), take starts no stack (a free one is still given), sweep
 // starts and stops none, and a failed reset leaves the stack `stop failed`; broker.mjs grants no quiet lease while a stack
@@ -134,32 +135,27 @@ function readPool(where, file, repo) {
   return value
 }
 /** Writes a whole pool: a draft, then a rename, so a reader never sees half of it. */
-function writePool(where, file, pool) {
-  const draft = join(where.dir, `.${randomUUID()}`)
-  writeFileSync(draft, JSON.stringify(pool), { flag: 'wx', mode: 0o600 })
-  renameSync(draft, join(where.dir, file))
+function writePool(where, file, pool, draft = join(where.dir, `.${randomUUID()}`)) {
+  writeFileSync(draft, JSON.stringify(pool), { flag: 'wx', mode: 0o600 }), renameSync(draft, join(where.dir, file))
 }
 /** The pool files there are; every pool of them that can be read (none when the folder cannot be used). */
 const poolFiles = (where) => attempt(() => readdirSync(where.dir), []).filter((name) => POOL_FILE.test(name)).sort()
 const pools = (sys, where = attempt(() => folder(sys, false))) => (where ? poolFiles(where).map((file) => attempt(() => readPool(where, file, undefined))).filter(Boolean) : [])
 
 /** True unless the entry's process is surely gone or another process now (as broker.mjs). */
-function alive(entry, system) {
-  const now = attempt(() => system.identity(entry.pid), { is: 'cannot read' })
-  return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
-}
-/** Runs work(pool) (synchronous) holding stacks/.lock; a pool it changed (work returns { pool, ... }) is written. With
- * `ports` (a stack's ports are picked), inside leases/.lock too: broker.mjs picks a lease's under it (review L1). */
-async function locked(where, file, repo, system, work, ports = false) {
-  const [me, held] = [mine(system), (other) => alive(other, system)]
-  const inner = () => withLock(where.dir, me, system, held, () => {
+const alive = (entry, system, now = attempt(() => system.identity(entry.pid), { is: 'cannot read' })) =>
+  now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
+/** Runs work(pool) (synchronous) holding leases/.lock, then stacks/.lock; a pool it changed (work returns { pool, ... })
+ * is written. broker.mjs picks a lease's ports and checks moving under leases/.lock (reviews L1, 113.7b L1). */
+async function locked(where, file, repo, system, work) {
+  const [me, held, leases] = [mine(system), (other) => alive(other, system), join(where.state.path, 'leases')]
+  attempt(() => mkdirSync(leases, { mode: 0o700 }))
+  return withLock(leases, me, system, held, () => withLock(where.dir, me, system, held, () => {
     const pool = readPool(where, file, repo)
     const out = work(pool)
     if (out?.write !== false) writePool(where, file, pool)
     return out
-  })
-  const leases = join(where.state.path, 'leases')
-  return ports ? (attempt(() => mkdirSync(leases, { mode: 0o700 })), withLock(leases, me, system, held, inner)) : inner()
+  }))
 }
 
 // ── leases and waiting runs (broker.mjs's leases folder) ────────────────────
@@ -268,6 +264,7 @@ export async function take(lease, settings, system = SYSTEM) {
   if (!isText(lease?.id) || !isText(lease.repo) || !isText(lease.worktree)) throw new TypeError('a lease with id, repo and worktree is needed')
   const [repo, file, limits] = [lease.repo, fileOf(lease.repo), limitsOf(settings)]
   const want = Number.isSafeInteger(lease.stackCount) && lease.stackCount >= 1 && lease.stackCount <= 64 ? lease.stackCount : 1
+  if (limits.max !== 'auto' && want > limits.max) throw new Error(`--stacks ${want} is more than broker.stacks.max (${limits.max}): the pool can never give that many`) // 113.7b M4
   const old = limits.names && limits.oldLeases ? liveOldLeases(limits.oldLeases, limits.names, sys) : []
   if (old.length > 0) throw new Error(`the repo's own stack leases are live (${old.slice(0, 3).join(', ')}): broker.stacks.names is not adopted until they are gone (settings.md, "Handing a repo's own stack pool to the broker")`)
   let [where, got] = [null, null]
@@ -278,6 +275,11 @@ export async function take(lease, settings, system = SYSTEM) {
       const waits = (pool.waits = isWaits(pool.waits) ? pool.waits : {})
       const held = pool.stacks.filter((stack) => stack.lease === lease.id && stack.state === 'busy')
       if (held.length > 0) return { stacks: held.map((stack) => stack.n), names: held.map(nameIn), start: [] }
+      // N TOGETHER's turn (113.7b M5): a run that came after a live one waiting for N stacks waits behind it
+      const [wants, live] = [(pool.wants = isWaits(pool.wants) ? pool.wants : {}), entries(where, sys)]
+      for (const id of Object.keys(wants)) if (!leaseLive(id, live) || !Number.isFinite(waits[id])) delete wants[id]
+      const behind = Object.keys(wants).find((id) => id !== lease.id && waits[id] < (waits[lease.id] ?? sys.wall()))
+      if (behind) return (waits[lease.id] = waits[lease.id] ?? sys.wall(), { wait: `stack: behind a run that waits for ${wants[behind]} stacks together` })
       const mineToTake = (stack) => nameIn(stack) === nameOf(stack.n, limits.names) && !(limits.oldLeases && liveOldLeases(limits.oldLeases, [nameIn(stack)], sys).length > 0)
       const free = pool.stacks.filter((stack) => stack.state === 'free' && mineToTake(stack)).sort((a, b) => a.n - b.n).slice(0, want)
       const starts = [] // all N or none: the slots to start are pushed one by one, each counted in the next one's room
@@ -285,15 +287,15 @@ export async function take(lease, settings, system = SYSTEM) {
       while (free.length + starts.length < want) {
         const room = quiet ? { reason: `stack: a start waits for ${quiet.class} '${safeText(String(quiet.what)).slice(0, 64)}' (--quiet ${limits.quietName})` } : roomOf(pool, limits, sys, where)
         if (!room.ok) pool.stacks = pool.stacks.filter((stack) => !starts.includes(stack)) // none, never part
-        if (!room.ok) return (waits[lease.id] = waits[lease.id] ?? sys.wall(), { wait: room.reason })
+        if (!room.ok) return (waits[lease.id] = waits[lease.id] ?? sys.wall(), want > 1 && (wants[lease.id] = want), { wait: room.reason })
         starts.push(slotOf(room, { state: 'starting', lease: lease.id, worktree: lease.worktree, since: sys.wall(), by: mine(sys) }))
         pool.stacks.push(starts.at(-1))
       }
       for (const stack of free) Object.assign(stack, { state: 'busy', lease: lease.id, worktree: lease.worktree, freeSince: undefined })
-      delete waits[lease.id]
+      delete waits[lease.id], delete wants[lease.id]
       const all = [...free, ...starts]
       return { stacks: all.map((stack) => stack.n), names: all.map(nameIn), start: starts.map((stack) => stack.n) }
-    }, Boolean(limits.ports))
+    })
   } catch (error) {
     if (!(error instanceof BadPool)) throw error
     attempt(() => sys.err(`broker: the stack pool ${file} cannot be used (${safeText(why(error)).slice(0, 200)}); the run holds stack alone\n`))
@@ -314,11 +316,11 @@ export async function take(lease, settings, system = SYSTEM) {
 }
 const isWaits = (value) => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(Number.isFinite)
 /** A live lease other than `self` quiet on `name` that is not still taking its stacks: its command runs (`pgid`), it
- * took its stack, or it needs none (review M3: granted, about to run). Two quiet runs that each wait for a stack never
- * hold each other off (QUIET RUNS). */
-const quietRun = (where, system, name, self) => entries(where, system).find(({ kind, value }) => kind === 'json' && value.id !== self &&
-  (Number.isSafeInteger(value.pgid) || Number.isInteger(value.stack) || !(Array.isArray(value.needs) && value.needs.includes('stack'))) &&
-  Array.isArray(value.quiet) && value.quiet.includes(name ?? poolKeys({}).quietName))?.value
+ * took its stack, or it needs none (review M3: granted, about to run); or a quiet waiting run broker.mjs marked
+ * `stilled` (held only by a moving stack, 113.7b M1). Two quiet runs that each take a stack never hold each other off. */
+const quietRun = (where, system, name, self) => entries(where, system).find(({ kind, value }) => value.id !== self && (kind === 'json'
+  ? Number.isSafeInteger(value.pgid) || Number.isInteger(value.stack) || !(Array.isArray(value.needs) && value.needs.includes('stack'))
+  : Number.isFinite(value.stilled)) && Array.isArray(value.quiet) && value.quiet.includes(name ?? poolKeys({}).quietName))?.value
 /** The first pool stack (of any repo) starting or stopping while its process lives: { name, state, repo }, or null
  * (broker.mjs's QUIET GRANT, review M3). */
 export function moving(system = SYSTEM) {
@@ -455,7 +457,7 @@ async function sweepPool(where, file, settings, started, system) {
     if (!room.ok) return { write: false }
     pool_.stacks.push(slotOf(room, { state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system) }))
     return { start: room.n, name: room.name }
-  }, Boolean(limits.ports))
+  })
   if (got.start === undefined) return actions
   started.done = true
   const code = await startOne(where, file, repo, got.start, first.worktree, undefined, system, first.id) // R49: its SAEN_LEASE
