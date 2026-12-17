@@ -23,7 +23,8 @@ afterAll(() => {
 })
 
 const start = async (code, { program = process.execPath, cwd } = {}) => {
-  const child = spawn(program, ['-e', `${code};process.stdin.on('end',()=>process.exit(0)).resume()`], { cwd, stdio: ['pipe', 'pipe', 'inherit'] })
+  // detached: a session of its own, so no terminal, wherever the test runs (a terminal no Claude holds is refused, L8)
+  const child = spawn(program, ['-e', `${code};process.stdin.on('end',()=>process.exit(0)).resume()`], { cwd, stdio: ['pipe', 'pipe', 'inherit'], detached: true })
   children.push(child)
   const [line] = await once(child.stdout, 'data')
   return { child, said: String(line).trim() }
@@ -68,6 +69,16 @@ describe('DW-29 stop-server', () => {
       expect(f.err).toHaveLength(1)
       expect(f.killed).toEqual([])
     }
+  })
+  it('security review L8: a listener with a terminal no live Claude program holds is refused; on a Claude terminal it stops', () => {
+    const claude = { pid: 700, parent: 1, group: 700, tty: 34817, start: '1', name: 'claude', exe: '/usr/bin/claude' }
+    const person = pids({ processes: () => new Map([[321, node(321)], [322, { ...node(322), tty: 34816 }], [700, claude]]) })
+    expect(S.main(['5000'], person.system)).toBe(1)
+    expect(person.err).toEqual(["stop-server: port 5000: pid 322 has a terminal no live Claude program holds (a person's server): nothing stopped\n"])
+    expect(person.killed).toEqual([])
+    const agent = pids({ processes: () => new Map([[321, node(321)], [322, { ...node(322), tty: 34817 }], [700, claude]]) })
+    expect(S.main(['5000'], agent.system)).toBe(0)
+    expect(agent.killed).toEqual([321, 322])
   })
   it('never signals any ancestor of this process', () => {
     const f = pids({ parentOf: (pid) => ({ 900: 800, 800: 321 })[pid] ?? 1 })

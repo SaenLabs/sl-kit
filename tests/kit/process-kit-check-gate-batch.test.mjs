@@ -540,3 +540,16 @@ describe('R20: a test that was only made stricter', () => {
     expect(lab.pr().lines).toContain('checks: tests/new.test.mjs passed on the base')
   })
 })
+
+describe('kit 1.9.2 final review M1: a merge with no green unit record names the batch check that clears it', () => {
+  it('the next story is refused with the line that ends with the batch check command', () => {
+    const lab = new Lab()
+    lab.git('checkout', '-q', '-b', 'story/12.2-a', BRANCH)
+    const tip = lab.commit('story 12.2', 'src/12.2.js')
+    lab.git('checkout', '-q', BRANCH)
+    const merge = lab.merge('12.1') // no own-tests record of the units on its story tip
+    const got = mergeGate({ repo: lab.repo, epic: EPIC, story: '12.2', tip, head: lab.head(BRANCH), into: BRANCH }, lab.system)
+    expect(got).toEqual({ ok: false, lines: [`checks: story 12.2 may not merge yet: merge ${s12(merge)} of story 12.1 has ` +
+      `no green unit record on its story tip; finish its batch first: node .saen/batch-check.mjs --epic ${EPIC}`] })
+  })
+})

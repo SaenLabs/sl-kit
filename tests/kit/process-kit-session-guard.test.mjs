@@ -278,6 +278,14 @@ describe('session guard: the stop hold (DW-5; 113.4 DW-5)', () => {
     expect(NO_HANDOFF.trimEnd()).toMatch(/: \/sl-sync-it$/) // DW-6: the line ends with the one command to do next
   })
 
+  it('1.9.2 final review M2: a driver session (SAEN_DRIVE_SESSION set) is never held, so its last line stays its own', async () => {
+    const t = guardRepo({ handoff: null })
+    put(t.repo, 'src/b.ts', 'export const b = 1\n')
+    const driven = { ...t, env: { ...t.env, SAEN_DRIVE_SESSION: 's1' } }
+    expect(await stop(driven)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(await stop({ ...t, env: { ...t.env, SAEN_DRIVE_SESSION: '' } })).toMatchObject({ status: 2, stderr: NO_HANDOFF })
+  })
+
   it('never holds twice in a row: with stop_hook_active true the stop goes through; with the slot, once per session', async () => {
     const t = guardRepo({ handoff: null })
     put(t.repo, 'src/b.ts', 'export const b = 1\n')

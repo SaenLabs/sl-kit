@@ -776,6 +776,11 @@ describe('113.5 the watcher acts', () => {
       const [more] = opened(w, 'slots-free')
       expect(more.action).toBe(`watch: ${more.id} ${EPIC} build 9.4`)
     })
+    it('final review Low 10: a merge with a subject of its own (its first story id) counts as merged too', async () => {
+      const w = acting({ lines: [part('units')], gitTable: storyTable([[/^log --merges/, 'merge(9.1): the first story\n']]) })
+      await w.run('pass')
+      expect(opened(w, 'batch-no-builder').map((l) => l.action.split(' ').slice(-2).join(' '))).toEqual(['build 9.2,9.3'])
+    })
     it('M7: no branch holds the record\'s commit (only story branches): no `build` line (when in doubt, nothing)', async () => {
       const w = acting({ lines: [part('units')], gitTable: [TREE, [/^for-each-ref/, `story/9.9-x ${D} 1765000000\n`], ...storyTable().slice(2)] })
       await w.run('pass')
@@ -810,6 +815,16 @@ describe('113.5 the watcher acts', () => {
       expect(w.rules()).toContainEqual(['part-never-ran', 'fixed', 'done'])
       await w.run('pass')
       expect(w.starts).toHaveLength(1) // once per commit
+    })
+    it('final review M3: a story or fix worktree at that commit is never used; with none other, nothing starts', async () => {
+      const lines = [part('units'), part('screens', { exit: 1, ranS: 0, clean: false })]
+      const story = `worktree /work/s92\nHEAD ${C}\nbranch refs/heads/story/9.2-x\n\nworktree /work/fx\nHEAD ${C}\nbranch refs/heads/fix/units\n`
+      const only = acting({ lines, gitTable: [[/^worktree list/, story]] })
+      await only.run('pass')
+      expect(only.starts).toEqual([])
+      const both = acting({ lines, gitTable: [[/^worktree list/, `${story}\nworktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n`]] })
+      await both.run('pass')
+      expect(both.starts.map((s) => s.cwd)).toEqual([TOP])
     })
     it('a part that ran red beside one that never ran: nothing is run again on that commit (break-it)', async () => {
       const w = acting({ lines: [part('units', { exit: 1 }), part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })

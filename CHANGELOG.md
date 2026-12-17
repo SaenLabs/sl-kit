@@ -16,7 +16,10 @@ Added:
   of any approved story is never refused because a batch check runs or is red, or an earlier batch is unmerged. A
   story merges once the batches before it are merged and green; a story cut before that green commit merges the
   integration branch in first and makes its unit and own-tests records again. `--branch fix/<name>` merges a fix of a
-  red batch check (`**Fixes batch check**:`), before any story of the next batch.
+  red batch check (`**Fixes batch check**:`), before any story of the next batch. A merge already on the integration
+  branch with no green unit record on its story tip holds the next merge until a green batch check covers it; that
+  refusal now names the batch check command. The gate needs git 2.38 or later (`git merge-tree --write-tree`): with
+  an older git every story merge on the branch is refused as no clean merge.
 - A unit record whose command differs from `commands.unitAll` only in which pool stacks it used counts
   (`unit-match.mjs`, one matcher for `builder-return.mjs` and `batch-report.mjs`).
 - Red batch check: one list of every failure of every part, a part that stopped at its first failure named as such,
@@ -34,14 +37,24 @@ Added:
   `--ports block` give a run its own port block (64 by default); `broker.shared` names a service that is one by design
   and counts its users instead of locking it. Recipe: `docs/workflow/recipes/stack-pool.md`.
 - Watchman: once installed it acts by default on the kit-owned rows (`watchman.fix: off` turns that off), every 5
-  minutes. It measures the minutes runs wait while CPUs are idle (target 0), booked against used, stalls, stack waits,
+  minutes. It measures the minutes runs wait while CPUs are idle (target 0; a wait for memory or a stack is not
+  counted, one for a name or behind a `final` or `release` head still is), booked against used, stalls, stack waits,
   red checks with no fix and ready stories with no builder; it re-runs a batch part that never ran, never a part that
-  ran red without a new commit. It never starts a builder, fixer or session: it writes a `watch:` line for the lead or
-  the driver. A judgement, where needed, is one Sonnet call with no tools that sees ids and numbers only.
+  ran red without a new commit, and never in a `story/` or `fix/` worktree. A story counts as merged by the first
+  story id in any merge subject, not only git's own. It never starts a builder, fixer or session: it writes a
+  `watch:` line for the driver, or, with no driver, as a `lead` incident that `node .saen/watchman.mjs status` lists
+  (it is not on the status page). A judgement, where needed, is one Sonnet call with no tools that sees ids and
+  numbers only, capped at $0.50 a call and 48 calls a day: up to $24 a day a machine, on by default
+  (`watchman.fix: off` starts none). Its re-runs and units records run the worktree's own `.saen/batch-check.mjs` and
+  `.saen/broker.mjs`, with the unit command of that worktree's settings, which a session there may have changed; the
+  drift check alone runs only the watchman's own copies.
 - Attention: one open line per problem, ordered by the minutes it costs, the idle-wait figure first when above 0.
 - `drive.mjs` (`docs/workflow/drive.md`): after "Ready to implement" one keeper per epic, a user service, starts one
   fresh headless session per step with a fixed tool list and deny list, no MCP server, a budget and caps, and ends at
-  "PR open", "report ready" or "stopped: <why>". Its sessions never count as the owner.
+  "PR open", "report ready" or "stopped: <why>". Its sessions never count as the owner, and the session guard never
+  holds their Stop, so each keeps its own last line. Its list of sessions (`<state folder>/drive/sessions.jsonl`, one
+  line a session) is never trimmed in this release: past 4 MiB no session log is read for approval words, so every
+  approval check fails closed until the list is smaller.
 - Guards: a read-only command (`cat`, `grep`, `git log` and the like, no redirect) passes with a variable, `$(...)`
   or a glob; the refusal log records each refused command's shape; one red story blocks only the merges of stories
   that share a file with it; the session guard holds no stop for a status ping; changed refusal lines end with the
@@ -56,8 +69,9 @@ Removed:
   replaces it. The rule docs lost its lines.
 - Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the constitution's repeated "how to
   use" step and wordy notes, a repeated step in build.md's clean-up, and the driver page's trial-run steps written out
-  once in prose. The set was 2,022 lines at 1.9.0 and 2,277 with 1.9.2's additions (the driver page is 239 of them);
-  the cuts bring it to 2,259, still longer than at 1.9.0: most remaining sentences, and the line count of
+  once in prose. Counted with `wc -l`: the set was 2,022 lines at 1.9.0 and is 2,259 now. The new driver page
+  (`docs/workflow/drive.md`) is 228 of them; the pages 1.9.0 had are 2,031, nine lines more than at 1.9.0, so the
+  cuts did not make up for this release's additions to them. Most remaining sentences, and the line count of
   `docs/WORKFLOW.md`, are pinned by the rule tests.
 
 Speed figures, stated plainly:
@@ -86,6 +100,12 @@ Adopting:
    `docs/workflow/recipes/stack-pool.md`. Set the new `broker` keys only once every worktree has 1.9.2.
 6. The watchman acts by default once installed; set `watchman.fix` to `off` to keep it to reports. Run
    `node .saen/watchman.mjs install` again after the sync.
+7. Sync the kit, or commit anything that is no story merge on the integration branch, only at a batch boundary,
+   right before the batch check: such a commit holds every later story merge until a green batch check covers it.
+8. A unit record made on other pool stacks counts only once `broker.stacks.names` is committed on every default ref
+   (`origin/HEAD`, `main`, `master`); until then only the exact `commands.unitAll` run counts.
+9. The batch hold goes only where 1.9.2 is synced: a lead session in a checkout still on 1.9.0 keeps the old hold at
+   story branches and worktrees. Sync every checkout and worktree of the repo.
 
 ### From 1.9.1
 
@@ -94,7 +114,8 @@ A safety fix, one approvals fix, and lent room in the broker.
 - `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`, or an executable
   under a `claude/versions/` folder), an ancestor of a live Claude program, and a port in `standingServices` of this
   work tree or of any repo the watchman knows; settings it cannot read refuse. Just before the signal it reads each
-  listener again (pid, start time, port) and signals nothing when one changed.
+  listener again (pid, start time, port) and signals nothing when one changed. 1.9.2 adds the alert's terminal rule:
+  it refuses a listener with a terminal that no live Claude program holds (a person's server).
 - Watchman `stray-server`: never lists those processes and ports, nor a listener with a terminal of its own. An item
   says "look at it" with port, pid, program, folder and age, and names the stop command only when the run ledger
   shows that a kit run started the process. A server whose ancestor is a live broker run is held by that run and not
