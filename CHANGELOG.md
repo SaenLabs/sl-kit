@@ -52,7 +52,8 @@ Added:
   `.saen/broker.mjs`, with the unit command of that worktree's settings, which a session there may have changed; the
   drift check alone runs only the watchman's own copies.
 - Attention: one open line per problem, ordered by the minutes it costs, the idle-wait figure first when above 0.
-- `drive.mjs` (`docs/workflow/drive.md`): after "Ready to implement" one keeper per epic, a user service, starts one
+- `drive.mjs` (`docs/workflow/drive.md`), **tested, not yet run live**: the real unattended run follows in the next
+  patch. After "Ready to implement" one keeper per epic, a user service, starts one
   fresh headless session per step with a fixed tool list and deny list, no MCP server, a budget and caps, and ends at
   "PR open", "report ready" or "stopped: <why>". Its sessions never count as the owner, and the session guard never
   holds their Stop, so each keeps its own last line. Its list of sessions (`<state folder>/drive/sessions.jsonl`, one
