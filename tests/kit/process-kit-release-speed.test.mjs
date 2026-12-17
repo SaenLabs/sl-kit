@@ -347,6 +347,193 @@ describe('story 112.37: the fix time from git merges and batch records', () => {
   })
 })
 
+// ── story 113.8 (kit 1.9.2): the per-batch view and the replay of two batches under the new rules ──────────────────
+// Imported here, not at the top, so that the tests above still run on a kit without the file (the fail-before base).
+const B = await import(join(CORE, '.saen', 'release-batches.mjs')).catch(() => null)
+const { lendRoom } = await import(join(CORE, '.saen', 'broker-caps.mjs'))
+const Z = (hhmm, date = '16') => Date.parse(`2026-12-${date}T${hhmm}:00.000Z`)
+
+describe('story 113.8 DW-1: the per-batch view', () => {
+  const line = (time, exit) => ({ commit: 'c', time: new Date(time).toISOString(), part: 'units', exit, clean: true, signal: null })
+  /** Two made-up batches: 25 is built while 24 is red; their runs, stops and watchman lines. */
+  const made = () => ({
+    window: { since: Z('00:00'), until: Z('23:00') },
+    batchMerges: [
+      { name: 'batch 24', at: Z('02:00'), from: Z('01:00'), stories: [{ id: '7.1', at: Z('01:00') }], parts: ['units'],
+        lines: [line(Z('02:10'), 1), line(Z('03:00'), 0)] },
+      { name: 'batch 25', at: Z('05:00'), from: Z('02:30'), stories: [{ id: '7.3', at: Z('02:30') }, { id: '7.4', at: Z('03:30') }],
+        parts: ['units'], lines: [line(Z('05:20'), 0)] },
+    ],
+    events: [
+      { time: new Date(Z('02:40')).toISOString(), type: 'wait', lease: 'a', what: '7.3-tests', reason: '3 CPUs / 0.0 GB short', asked: { cpu: 4 }, machine: { idleCpu: 2 } },
+      { time: new Date(Z('02:50')).toISOString(), type: 'wait', lease: 'a', what: '7.3-tests', reason: '3 CPUs / 0.0 GB short', machine: { idleCpu: 10 } },
+      { time: new Date(Z('03:00')).toISOString(), type: 'grant', lease: 'a', what: '7.3-tests', waitedS: 1200 },
+      { time: new Date(Z('03:30')).toISOString(), type: 'end', lease: 'a', what: '7.3-tests', ranS: 1800, booked: { cpu: 4 }, usedCpu: 1 },
+      { time: new Date(Z('02:30')).toISOString(), type: 'end', lease: 'b', what: 'batch 24 smoke', ranS: 120, booked: { cpu: 18 } },
+      { time: new Date(Z('01:40')).toISOString(), type: 'stack-wait', lease: 'c', what: '7.1-tests', waitedMin: 2.5 },
+    ],
+    refusals: [{ time: new Date(Z('02:15')).toISOString(), guard: 'command-guard', key: 'checks' },
+      { time: new Date(Z('02:20')).toISOString(), guard: 'command-guard', key: 'checks' }],
+    timings: [{ time: new Date(Z('02:45')).toISOString(), guard: 'command-guard', verdict: 'pass' }],
+    queueIdle: [{ time: new Date(Z('01:30')).toISOString(), reason: 'wait-long' }, { time: new Date(Z('01:35')).toISOString(), reason: 'wait-long' },
+      { time: new Date(Z('04:00')).toISOString(), reason: 'part-never-ran', action: 're-ran a part' }],
+  })
+
+  it('clock, idle-CPU wait, booked and used, each wait and stop, the watchman and the stories built on a red tip', () => {
+    const [b24, b25] = B.batchRows(made())
+    expect(b24).toMatchObject({ name: 'batch 24', clock: 120, idle: { value: 0 }, onRed: [], watchman: ['saw wait-long x2'] })
+    expect(b24.cpu).toEqual({ booked: 36, used: 0, unmeasured: 1 })
+    expect(b24.waits).toEqual(['stack-wait 2.5 min', 'command-guard checks stop 30 min'])
+    expect(b25).toMatchObject({ name: 'batch 25', clock: 170, idle: { value: 10 }, onRed: ['7.3'], watchman: ['did re-ran a part'] })
+    expect(b25.cpu).toEqual({ booked: 120, used: 30, unmeasured: 0 })
+    expect(b25.waits).toEqual(['CPUs 20 min (1 runs)'])
+  })
+  it('a wait with no idle figure, a batch not green yet and one with no Batch line are not measured, never 0', () => {
+    const sources = made()
+    sources.events = sources.events.map(({ machine, ...rest }) => rest)
+    sources.batchMerges[1].lines = [line(Z('05:20'), 1)]
+    sources.batchMerges.push({ name: '7.9', why: 'no **Batch** line in the story file' })
+    const [, b25, none] = B.batchRows(sources)
+    expect(b25).toMatchObject({ clock: null, why: expect.stringContaining('not green yet'), idle: { why: expect.stringContaining('no idle CPU figure') } })
+    const unread = 'no **Batch** line in the story file'
+    expect(none).toMatchObject({ clock: null, why: unread, idle: { why: unread }, cpu: { why: unread }, waits: [] })
+    const text = B.batchText(sources)
+    expect(text).toContain('| batch 25 | not measured (not green yet: no green batch check of every part after its last merge) | not measured (no idle CPU figure in its wait events) | 120 / 30 |')
+    expect(B.batchText({ batchMerges: 'the merges could not be read from git' })).toBe('No batch to show: the merges could not be read from git.')
+  })
+  it('the table the report prints', () => {
+    expect(B.batchText(made()).split('\n')).toEqual([
+      '| Batch | Clock minutes | Idle-CPU wait minutes (target 0) | CPU-minutes booked / used | Waits and stops | Watchman | Built on a red tip |',
+      '|---|---|---|---|---|---|---|',
+      '| batch 24 | 120 | 0 | 36 / 0 (1 runs not measured) | stack-wait 2.5 min; command-guard checks stop 30 min | saw wait-long x2 | none |',
+      '| batch 25 | 170 | 10 | 120 / 30 | CPUs 20 min (1 runs) | did re-ran a part | 7.3 |',
+    ])
+  })
+  it('release-speed keeps its table: the moved readers answer as before, and the report has the view', async () => {
+    expect(S.waitsByName).toBe(B.waitsByName)
+    const speed = part(await report(await repo()), '## Speed')
+    expect(speed).toContain('### Per batch')
+    const why = 'not measured (no **Batch** line in the story file)'
+    expect(speed).toContain(`| 12.2, 12.1 | ${why} | ${why} | ${why} | none | no line | none |`)
+    expect(speed.indexOf('### Per batch')).toBeLessThan(speed.indexOf('### Not tied to an epic'))
+  })
+})
+
+/*
+ * DW-2: the audit's events for two batches (25 and 26a), replayed under the 1.9.2 rules. Only timings and event kinds
+ * are used; the names are made up. Times are UTC. What the records give, and what the replay assumes:
+ * - measured: each batch's first build, last merge, first fix merge and green gate; the previous batch's last merge and
+ *   green; the batch check parts at their longest typical run (units 6.6, units-shared 0.2, screens 8.0 min); the final
+ *   pair of 26a (a list run of 25.7 min, a smoke run of 1.7 min that asked 18 CPUs and waited behind it, 8 CPUs short).
+ * - assumed: the first check after the merge is red after one complete check (14.8 min); the longest fix is the measured
+ *   one from that red to the first fix merge, and the one-pass fix round (113.2) takes that long, every fixer at once,
+ *   and is green on the next complete check; overlap (113.1) starts a batch's builds at the previous batch's last merge,
+ *   they take as long as measured, and their merge waits for the previous green and then the story's unit record on the
+ *   new tip (6.6 min); the named lists run after the batch check; the list run's minimum is 4 CPUs and it uses 2.
+ * After 113.1, 113.2 and 113.3 merge: re-check these rules against the built gate and queue (see the story's record).
+ */
+const AUDIT = {
+  24: { built: Z('01:46'), merged: Z('05:18'), green: Z('08:33') },
+  25: { built: Z('09:01'), merged: Z('11:28'), fixed: Z('12:48'), green: Z('18:35'), finals: null },
+  '26a': { built: Z('18:35'), merged: Z('20:57'), fixed: Z('22:21'), green: Z('01:54', '17'), finals: { list: 25.7, smoke: 1.7, smokeCpu: 18 } },
+}
+const MIN = 60_000
+const CHECK = 6.6 + 0.2 + 8.0
+const RERECORD = 6.6
+const GIB = 1024 ** 3
+
+/** The free CPUs 1.9.1's lending (broker-caps.mjs lendRoom) gives the smoke beside the list run (booked 18 CPUs). */
+const smokeRoom = (listMin, listUse) => lendRoom({
+  leases: [{ cpu: { grant: 18, min: listMin }, mem: { grant: 4, min: 4 } }], held: 0,
+  limits: { cpus: 32, reserveCpu: 4, reserveMemGb: 8 }, load: listUse, memory: { available: 40 * GIB },
+}, () => ({ cpu: listUse, mem: 2 * GIB })).cpu
+
+/** Minutes of the named lists: the smoke beside the list when the lent room holds it, else after it. */
+const finalsMin = (finals, beside) => (finals === null ? 0 : beside ? Math.max(finals.list, finals.smoke) : finals.list + finals.smoke)
+
+/** The timeline under the new rules: [{ label, start, merge, red, fixed, green }]. */
+function replay() {
+  const beside = smokeRoom(4, 2) >= AUDIT['26a'].finals.smokeCpu
+  let prev = { merge: AUDIT[24].merged, green: AUDIT[24].green }
+  return ['25', '26a'].map((label) => {
+    const a = AUDIT[label]
+    const start = Math.min(a.built, prev.merge)
+    const ready = start + (a.merged - a.built)
+    const merge = ready >= prev.green ? ready : prev.green + RERECORD * MIN
+    const red = merge + CHECK * MIN
+    const fixed = red + (a.fixed - (a.merged + CHECK * MIN))
+    const green = fixed + (CHECK + finalsMin(a.finals, beside)) * MIN
+    prev = { merge, green }
+    return { label, start, merge, red, fixed, green }
+  })
+}
+/** The timeline as measured, in the same shape. */
+const measured = () => ['25', '26a'].map((label) => {
+  const a = AUDIT[label]
+  return { label, start: a.built, merge: a.merged, red: a.merged + CHECK * MIN, fixed: a.fixed, green: a.green }
+})
+
+/** A repo of the made-up epic with batch 24 as measured and 25 and 26a as `timeline` says, its batch check records
+ * and, when given, the broker events; read back through release-speed's readers. */
+async function timelineLab(timeline, events = () => []) {
+  const Bx = await import(join(CORE, '.saen', 'batch-records.mjs'))
+  const root = join(temp(), 'repo')
+  const state = temp()
+  mkdirSync(root)
+  git(root, ['init', '-q', '-b', 'main'])
+  const iso = (ms) => new Date(ms).toISOString()
+  const ids = { 24: '7.1', 25: '7.2', '26a': '7.3' }
+  commit(root, Object.fromEntries(Object.entries(ids).map(([batch, id]) => [`docs/epics/7-made-up/stories/STORY-${id}-x.md`, `# Story ${id}\n\n**Batch**: ${batch}\n`])), iso(Z('00:00')))
+  const system = { ...Bx.SYSTEM, cwd: () => root, stateDir: () => state }
+  const head = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', env: ENV }).stdout.trim()
+  const check = (ms, exit) => Bx.appendPart({ v: 1, time: iso(ms), epic: '7-made-up', commit: head(), base: head(), part: 'units', clean: true,
+    exit, signal: null, ranS: 1, command: '0'.repeat(64), checks: null, scope: 'full' }, system)
+  const first = { label: '24', start: AUDIT[24].built, merge: AUDIT[24].merged, red: AUDIT[24].merged + CHECK * MIN, fixed: AUDIT[24].green - CHECK * MIN, green: AUDIT[24].green }
+  for (const step of [first, ...timeline]) {
+    const id = ids[step.label]
+    git(root, ['switch', '-q', '-c', `story/${id}-x`])
+    commit(root, { [`${id}.txt`]: id }, iso(step.start))
+    git(root, ['switch', '-q', 'main'])
+    git(root, ['merge', '-q', '--no-ff', '-m', `merge(${id}): x`, `story/${id}-x`], at(iso(step.merge)))
+    check(step.red, 1)
+    commit(root, { 'fix.txt': step.label }, iso(step.fixed))
+    check(step.green, 0)
+  }
+  write(state, { 'leases/events.jsonl': jsonl(...events(repoOf(root).repo)) })
+  return S.loadSources(root, ['7-made-up'], { since: Z('00:00'), until: Z('12:00', '17'), template: TEMPLATE, system: { home: () => HOME, stateDir: () => state } })
+}
+
+describe('story 113.8 DW-2: batches 25 and 26a replayed under the new queue and gate rules', () => {
+  it('the queue: 1.9.1 lending lets the smoke start beside the list only when the list\'s minimum is low', () => {
+    expect(smokeRoom(18, 2)).toBe(10) // the minimum at the time: 8 CPUs short, as the wait said
+    expect(smokeRoom(4, 2)).toBeGreaterThanOrEqual(18)
+    const most = [...Array(37).keys()].map((n) => n / 2).filter((use) => smokeRoom(4, use) >= 18).at(-1)
+    expect(most).toBe(8)
+    console.log(`113.8 replay, queue: the smoke (18 CPUs) waits beside a list of minimum 18 (room ${smokeRoom(18, 2)}); with a list minimum of 4 it starts at once while the list uses ${most} CPUs or less; the batch clock gains the smoke's own ${AUDIT['26a'].finals.smoke} min, not its 25.6 min wait (the list was the longer run)`)
+  })
+  it('the view reads the measured and the replayed clock times from git and the batch records, and prints them side by side', async () => {
+    const smoke = (repo) => [
+      { time: new Date(Z('01:00', '17') + 37_000).toISOString(), type: 'wait', lease: 's', class: 'final', what: 'batch 26a smoke', reason: '8 CPUs / 0 GB short', repo },
+      { time: new Date(Z('01:26', '17') + 13_000).toISOString(), type: 'grant', lease: 's', class: 'final', what: 'batch 26a smoke', waitedS: 1536, repo },
+    ]
+    const was = B.batchRows(await timelineLab(measured(), smoke))
+    const now = B.batchRows(await timelineLab(replay()))
+    const clock = (rows, name) => rows.find((r) => r.name === name).clock
+    expect(['batch 24', 'batch 25', 'batch 26a'].map((name) => clock(was, name))).toEqual([407, 574, 439])
+    expect(['batch 25', 'batch 26a'].map((name) => clock(now, name))).toEqual([296.4, 266.5])
+    expect(clock(now, 'batch 24')).toBe(407) // the batch before is the same in both
+    expect(was.find((r) => r.name === 'batch 26a')).toMatchObject({ waits: ['CPUs 25.6 min (1 runs)'], idle: { why: expect.stringContaining('no idle CPU figure') } })
+    const gate = (rows, name, step) => Math.round((rows.find((r) => r.name === name).clock * MIN - (step.merge - step.start)) / MIN * 10) / 10
+    const table = [
+      '| Batch | Clock measured (min) | Clock replayed, 1.9.2 rules (min) | Merge to green measured | Merge to green replayed |',
+      '|---|---|---|---|---|',
+      ...['25', '26a'].map((label, i) => `| ${label} | ${clock(was, `batch ${label}`)} | ${clock(now, `batch ${label}`)} | ${gate(was, `batch ${label}`, measured()[i])} | ${gate(now, `batch ${label}`, replay()[i])} |`),
+    ]
+    expect(table.slice(2)).toEqual(['| 25 | 574 | 296.4 | 427 | 94.8 |', '| 26a | 439 | 266.5 | 297 | 124.5 |'])
+    console.log(`113.8 replay, clock times (first build to green gate):\n${table.join('\n')}`)
+  })
+})
+
 describe('DW-11: check-gate pr checks the report\'s mockup list', () => {
   // the gate reads session logs under os.userInfo()'s home, which HOME does not move: the child's is the test's
   const preload = join(HOME, 'home.mjs')
