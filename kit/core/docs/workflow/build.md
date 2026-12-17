@@ -139,6 +139,12 @@ review and the final review, and for a missing or unreadable token log.
   through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end. A run that is exactly
   `commands.unitAll` or `commands.unitShared` where the branch began passes, logged; never a browser or e2e one.
 - **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
+  It refuses a Claude program, an ancestor of one and a standing service, and reads the process again before the
+  signal. An alert is not permission to stop a process: a watchman `stray-server` item says "look at it", and names
+  the stop command only when the run ledger or a broker lease shows a kit run started that process. Stop only what
+  you started; tell the lead about the rest.
+- **An owner edits a judge file** only while no agent is at work in that folder, or with the commit in the same
+  command: the judge-file watch puts back a change made during an agent's call.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of

@@ -418,7 +418,11 @@ What else the command guard refuses, each with one fixed line (one line when pri
 
 - a process stopped by name or pattern (`killall`, `skill`, `pkill` without `-P <pid>`, `kill` with a name): stop it by
   PID (`kill <pid>`), by port (`node .saen/stop-server.mjs <port>`, your own listener only)
-  or by parent (`pkill -P <pid>`);
+  or by parent (`pkill -P <pid>`). An alert is not permission to stop a process: stop only what you started.
+  Since kit 1.9.1 `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`,
+  or an executable under a `claude/versions/` folder), an ancestor of a live Claude program, a port in
+  `standingServices` of this work tree or of any repo the watchman knows, and settings it cannot read; just before
+  the signal it reads each listener again (pid, start time, port) and signals nothing when one changed;
 - a checked program redefined as a function or an alias;
 - text given to a shell that the guard cannot read;
 - an inline program that names a hook, a gate, `git push` or `commit`, or a process-stopping action;
@@ -428,7 +432,7 @@ What else the command guard refuses, each with one fixed line (one line when pri
 
 ```
 command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern
-also matches other sessions.
+also matches other sessions. An alert is not permission to stop a process: stop only what you started.
 command-guard: a program this guard checks must not be redefined as a function or an alias.
 command-guard: the text given to a shell cannot be read. Run the command directly.
 command-guard: an inline program must not name hook, gate, git push or commit, or process-stopping actions.
@@ -496,7 +500,8 @@ a script text that cannot be read is refused; `node --check`, `node --test` and 
 script file written first and run second, a name built at run time (from character codes, base64, a folder listing or
 `process.env`), or a write word it does not list. Past it, the judge-file watch compares the judge files before and
 after each call, puts a changed one back and refuses: it misses a change made and put back inside one call,
-and one made between two calls is taken as the owner's and logged.
+and one made between two calls is taken as the owner's and logged. So an owner edits a judge file only while no
+agent is at work in that folder, or with the commit in the same command.
 
 **The kit lock** (kit 1.9.0). In the integration worktree of an approved epic (the full approvals check), a change
 to the lock or a lock-listed file is judged by its result, not by the command that made it: it is kept only when the

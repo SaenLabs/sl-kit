@@ -1,7 +1,7 @@
 # sl-kit
 
 A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
-inside a plan the owner approved, and records that show each check ran. This README describes kit 1.9.0.
+inside a plan the owner approved, and records that show each check ran. This README describes kit 1.9.1.
 
 [![The sl-kit flow page: a column each for you, the main session, agents, scripts and GitHub][flow-image]][flow]
 
@@ -135,6 +135,12 @@ committed `.claude/settings.json`, and put one `Stage: <stage>` line in each age
 - With `watchman.enabled` set to `true`, the watchman reports a main session that has work in flight and no change for
   `watchman.sessionIdleMinutes` minutes (20 by default) as rule `session-idle`, for the owner. A lead waiting on its
   builders is not idle while they work.
+- A watchman `stray-server` item says "look at it", with port, pid, program, folder and age. An alert is not
+  permission to stop a process. The item names `node .saen/stop-server.mjs <port>` only when the run ledger or a
+  broker lease shows that a kit run started the process, and `stop-server.mjs` refuses a Claude program, an ancestor
+  of one and a standing service of any repo the watchman knows.
+- An owner edits a judge file only while no agent is at work in that folder, or with the commit in the same command:
+  the judge-file watch puts back a change made during an agent's call.
 - `saenlabs-kit check` reads the repo's own instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.claude/CLAUDE.md`, `.github/copilot-instructions.md`) and prints a `drift:` problem line for each line that
   contradicts a kit rule, and one when the committed `.claude/settings.json` does not turn AI attribution off with

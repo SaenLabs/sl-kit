@@ -42,7 +42,7 @@ describe('DW-1: the kill line', () => {
   it('names the kit\'s stop script and kill <pid>, not lsof; a kill by name is still refused', () => {
     const got = guard(repoWith('kill'), 'killall node')
     expect(got.status).toBe(2)
-    expect(got.stderr).toBe('command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern also matches other sessions.\n')
+    expect(got.stderr).toBe('command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern also matches other sessions. An alert is not permission to stop a process: stop only what you started.\n')
   })
 })
 
