@@ -1068,3 +1068,60 @@ describe('110.5: the main lines of one session are read by usage-lines.mjs; the 
     expect(r.stdout).toContain('Release total: **73** tokens reported on 2 lines')
   })
 })
+
+// ── 112.42 (kit 1.9.1): the stories after a new Ready answer ────────────────
+
+describe('112.42 DW-3: "Stories changed after Ready" reads the commit of the Ready record HEAD holds', () => {
+  const EPIC = 'docs/epics/12-demo'
+  const SESSION = 'ccccccc1-0000-4000-8000-000000000001'
+  const story = (id) => `# Story ${id}: x\n\n## Goal\n\nBuild it.\n\n## Screens and flow\n\nNo UI\n\n## Done When\n\n- [ ] **DW-1** one\n`
+  const readyLine = (date, words) => `- **Ready to implement**: ${date}, the owner: "${words}" (session ${SESSION})`
+  const readme = (ready) => ['# Epic 12', '', '## Approvals', '', `- **Plan approved**: 2026-12-08, the owner: "approve the demo plan" (brief 0123abcd) (session ${SESSION})`,
+    '- **UI approved**: not needed: no screens', ready, ''].join('\n')
+  const OLD = readyLine('2026-12-08', 'ready to implement it now')
+  const NEW = readyLine('2026-12-09', 'ready to implement the split stories')
+  const stories = (lab) => section(lab.run(['--version', '1.5.0', '--epic', '12-demo', '--print']).stdout, 'Stories changed after Ready').trim()
+
+  /** A: the Ready record; B: story 12.2 removed, 12.3 and 12.4 added. */
+  function split() {
+    const lab = new Lab({
+      settings: { approvals: { since: '2026-12-01' } },
+      files: {
+        '.saen/process-kit.lock.json': JSON.stringify({ schemaVersion: 1, kitVersion: '1.8.4', layers: ['core'], files: {} }),
+        [`${EPIC}/README.md`]: readme(OLD), [`${EPIC}/stories/STORY-12.1-a.md`]: story('12.1'), [`${EPIC}/stories/STORY-12.2-b.md`]: story('12.2'),
+      },
+    })
+    rmSync(join(lab.repo, EPIC, 'stories', 'STORY-12.2-b.md'))
+    lab.write(`${EPIC}/stories/STORY-12.3-c.md`, story('12.3'))
+    lab.write(`${EPIC}/stories/STORY-12.4-d.md`, story('12.4'))
+    lab.commit('split')
+    return lab
+  }
+
+  it('at C, the Ready line replaced with a newer answer: no story is listed as removed', () => {
+    const lab = split()
+    expect(stories(lab).split('\n')).toEqual([
+      '- story 12.3: added after Ready: needs a new plan answer',
+      '- story 12.4: added after Ready: needs a new plan answer',
+      '- story 12.2: removed after Ready: needs a new plan answer',
+    ])
+    lab.write(`${EPIC}/README.md`, readme(NEW))
+    lab.commit('ready again')
+    expect(stories(lab)).toBe('No story changed after Ready.')
+  })
+
+  it('a story removed after C is listed; the old Ready line put back is read at A again', () => {
+    const lab = split()
+    lab.write(`${EPIC}/README.md`, readme(NEW))
+    lab.commit('ready again')
+    rmSync(join(lab.repo, EPIC, 'stories', 'STORY-12.3-c.md'))
+    lab.commit('a story removed')
+    expect(stories(lab)).toBe('- story 12.3: removed after Ready: needs a new plan answer')
+    lab.write(`${EPIC}/README.md`, readme(OLD))
+    lab.commit('the old line back')
+    expect(stories(lab).split('\n')).toEqual([
+      '- story 12.4: added after Ready: needs a new plan answer',
+      '- story 12.2: removed after Ready: needs a new plan answer',
+    ])
+  })
+})
