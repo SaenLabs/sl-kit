@@ -108,14 +108,16 @@ describe('H1: checks.* come from the default branch, never HEAD or a work tree',
   it('checks.batch false, or no settings file, committed on the integration branch does not turn the batch rule off', () => {
     for (const change of ['off', 'removed']) {
       const lab = new Lab()
-      lab.merge('12.1')
+      const merge = lab.merge('12.1')
       if (change === 'off') lab.write('.saen/process.json', JSON.stringify({ layers: ['core', 'guard'], checks: { batch: false, ready: false, pr: false } }))
       else lab.git('rm', '-q', '.saen/process.json')
       lab.commit(`settings ${change}`)
       expect(GATE.settingsOf(lab.repo, lab.system).checks?.batch, change).toBe(true)
       // kit 1.9.2 (story 113.1): the batch rule holds the merge, not the branch
       const asked = { repo: lab.repo, epic: EPIC, story: '12.3', tip: lab.base, head: lab.head(BRANCH), into: BRANCH }
-      expect(GATE.mergeGate(asked, lab.system), change).toMatchObject({ ok: false })
+      expect(GATE.mergeGate(asked, lab.system), change).toEqual({ ok: false, lines: [`checks: story 12.3 may not merge ` +
+        `yet: merge ${merge.slice(0, 12)} of story 12.1 has no green batch check; finish its batch first: node ` +
+        `.saen/broker.mjs run --record light-check --epic ${EPIC} -- <command>`] })
       expect(guardBatch(worktree(lab), classify, lab.system), change).toBeNull()
     }
   })

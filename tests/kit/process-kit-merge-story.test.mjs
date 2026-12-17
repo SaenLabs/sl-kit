@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -373,6 +373,64 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait;
     expect(landed(lab)).toBe('3')
     expect(lab.git('log', '-1', '--format=%s', MAIN)).toBe("Merge STORY-12.3: branch 'fix/red-units'")
     const plain = lab.run('12.4', '--branch', 'fix/red-units') // a story that fixes nothing
-    expect(plain.stdout).toContain('story: fix/red-units is a fix branch, and the committed file of 12.4 has no one line')
+    expect(plain.stdout).toContain('story: fix/red-units is a fix branch, and the file of 12.4 on the integration branch ' +
+      'has no one line')
   }, 180_000)
+
+  it('review H1: without commands.unitAll the light-check record clears the batch (the 1.8.4 rules)', () => {
+    const lab = new Lab({ layers: ['core', 'guard'], batches: { '12.1': '1', '12.2': '2' }, commands: { unitAll: undefined } })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.run('12.1').stdout).toContain('merge-story: 12.1: merge: ok')
+    lab.branch('12.2', { 'b.js': 'export const b = 1\n' })
+    const M1 = tip(lab, MAIN)
+    let r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain(`checks: story 12.2 may not merge yet: merge ${s12(M1)} of story 12.1 has no green ` +
+      `batch check; finish batch 1 first: node .saen/broker.mjs run --record light-check --epic ${EPIC} -- <command>`)
+    RECORDS.append({ v: 1, time: new Date().toISOString(), kind: 'light-check', story: null, epic: EPIC, commit: M1,
+      clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'light', argv: '0'.repeat(64) }, system(lab))
+    r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain('merge-story: 12.2: batch: ok')
+    expect(landed(lab)).toBe('2')
+  }, 120_000)
+
+  it('review M2: a rewritten story history carries no own-tests record over', () => {
+    const lab = new Lab({ layers: ['core', 'guard'] })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    ran(lab, '12.1', tip(lab, 'story/12.1-s'))
+    lab.git('checkout', '-q', 'story/12.1-s')
+    lab.git('commit', '-q', '--amend', '-m', 'feat(12.1): change, rewritten')
+    lab.git('checkout', '-q', MAIN)
+    ran(lab, null, tip(lab, 'story/12.1-s'), 'light-check') // the units on the new tip
+    const r = lab.run('12.1')
+    expect(r.stdout, r.text).toContain(`own-tests: failed (exit 1)\n    no green own-tests record of 12.1 covering ` +
+      s12(tip(lab, 'story/12.1-s')))
+    ran(lab, '12.1', tip(lab, 'story/12.1-s'))
+    expect(lab.run('12.1').stdout).toContain('merge-story: 12.1: merge: ok')
+  }, 120_000)
+
+  it('113.4: passes --next <id> to merge-check.mjs clear before a story merge; one that does not know it gets the plain clear', () => {
+    const lab = new Lab()
+    const copy = join(lab.dir, 'saen')
+    cpSync(dirname(SCRIPT), copy, { recursive: true })
+    renameSync(join(copy, 'merge-check.mjs'), join(copy, 'merge-check-real.mjs'))
+    writeFileSync(join(copy, 'merge-check.mjs'), [
+      "import { appendFileSync, realpathSync } from 'node:fs'",
+      "import { spawnSync } from 'node:child_process'",
+      "import { fileURLToPath } from 'node:url'",
+      "export * from './merge-check-real.mjs'",
+      'if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {',
+      '  const args = process.argv.slice(2)',
+      "  appendFileSync(process.env.KIT_ARGS, JSON.stringify(args) + '\\n')",
+      "  const real = fileURLToPath(new URL('./merge-check-real.mjs', import.meta.url))",
+      "  process.exitCode = spawnSync(process.execPath, [real, ...args], { stdio: 'inherit' }).status ?? 1",
+      '}', ''].join('\n'))
+    const log = join(lab.dir, 'args.jsonl')
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = spawnSync(process.execPath, [join(copy, 'merge-story.mjs'), '--epic', EPIC, '--story', '12.1'],
+      { cwd: lab.repo, encoding: 'utf8', timeout: 90_000, env: { ...lab.env, KIT_ARGS: log } })
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    expect(calls[0], r.stdout + r.stderr).toEqual(['clear', '--epic', EPIC, '--keep-accepted', '--next', '12.1'])
+    expect(calls[1]).toEqual(['clear', '--epic', EPIC, '--keep-accepted']) // this branch's merge-check: usage, exit 2
+    expect(lab.merges()).toBe('1')
+  }, 120_000)
 })

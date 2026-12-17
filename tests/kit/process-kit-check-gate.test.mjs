@@ -215,8 +215,10 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait 
     lab.git('checkout', '-q', BRANCH)
     return tip
   }
-  const gate = (lab, story, tip, fix = false) => mergeGate({ repo: lab.repo, epic: EPIC, story, tip, head: lab.head(BRANCH),
-    into: BRANCH, fix }, lab.system)
+  const gate = (lab, story, tip) => mergeGate({ repo: lab.repo, epic: EPIC, story, tip, head: lab.head(BRANCH),
+    into: BRANCH }, lab.system)
+  const unmerged = (story, other, batch) => `checks: story ${story} may not merge yet: story ${other} of the earlier ` +
+    `batch ${batch} is not merged; merges keep the batch order`
   const wait = (story, merge, of, batch) => `checks: story ${story} may not merge yet: merge ${s12(merge)} of story ${of} ` +
     `has no green batch check; finish batch ${batch} first: ${RUN}`
   const holdNot = (story, green) => `checks: story ${story} does not hold the green integration commit ${s12(green)}: merge ` +
@@ -231,8 +233,9 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait 
     expect(gate(lab, '12.1', t1)).toEqual({ ok: true, lines: [] })
     const M1 = land(lab, '12.1')
     expect(gate(lab, '12.2', t2)).toEqual({ ok: true, lines: [] }) // its own batch
-    expect(gate(lab, '12.3', t3)).toEqual({ ok: false, lines: [wait('12.3', M1, '12.1', '1')] }) // the check runs
+    expect(gate(lab, '12.3', t3)).toEqual({ ok: false, lines: [unmerged('12.3', '12.2', '1')] }) // R14: batch order
     const M2 = land(lab, '12.2')
+    expect(gate(lab, '12.3', t3)).toEqual({ ok: false, lines: [wait('12.3', M1, '12.1', '1')] }) // the check runs
     lab.record({ exit: 1 }) // red
     expect(gate(lab, '12.3', t3).lines).toEqual([wait('12.3', M1, '12.1', '1')])
     lab.record() // green on M2
@@ -247,29 +250,61 @@ describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait 
     expect(gate(lab, '12.4', n4)).toEqual({ ok: true, lines: [] })
   })
 
-  it('a fix story merges while the check is red, before any next-batch story; a fix branch too', () => {
+  it('a fix story that names the red check merges before any next-batch story; the line alone exempts nothing', () => {
     const lab = new Lab()
-    stories(lab)
-    const t3 = cut(lab, '12.3')
+    stories(lab, { '12.7': `**Fixes batch check**: ${'0'.repeat(12)}` }) // a line of its own, before any check
+    const [t3, t7] = [cut(lab, '12.3'), cut(lab, '12.7')]
     cut(lab, '12.1')
+    cut(lab, '12.2')
     const M1 = land(lab, '12.1')
-    lab.record({ exit: 1 })
-    stories(lab, { '12.5': `**Fixes batch check**: ${s12(M1)}` })
+    land(lab, '12.2')
+    const red = lab.head()
+    expect(gate(lab, '12.7', t7).lines).toEqual([wait('12.7', M1, '12.1', '1')]) // review H2: it names no red check
+    stories(lab, { '12.5': `**Fixes batch check**: ${s12(red)}`, '12.6': `**Fixes batch check**: ${s12(red)}` })
     const t5 = cut(lab, '12.5')
+    expect(gate(lab, '12.5', t5).ok).toBe(false) // the check of that commit is still running: nothing is red yet
+    lab.record({ exit: 1, commit: red }) // the batch check of that commit ended red
     expect(gate(lab, '12.5', t5)).toEqual({ ok: true, lines: [] })
     land(lab, '12.5')
-    expect(gate(lab, '12.3', t3).lines).toEqual([wait('12.3', M1, '12.1', '1')])
-    const t6 = cut(lab, '12.6') // no story file: only as a fix branch (merge-story.mjs checks its line)
-    expect(gate(lab, '12.6', t6).ok).toBe(false)
-    expect(gate(lab, '12.6', t6, true)).toEqual({ ok: true, lines: [] })
+    expect(gate(lab, '12.3', t3).lines).toEqual([wait('12.3', M1, '12.1', '1')]) // the next batch still waits
+    const late = new Lab() // a story whose file was there at the red commit is no fix of it
+    stories(late, { '12.5': '**Batch**: 1' })
+    const lt5 = cut(late, '12.5')
+    cut(late, '12.1')
+    const R = land(late, '12.1')
+    late.record({ exit: 1 })
+    stories(late, { '12.5': `**Fixes batch check**: ${s12(R)}` })
+    expect(gate(late, '12.5', lt5).lines).toEqual([wait('12.5', R, '12.1', '1')])
+  })
+
+  it('review M1: a merge with extra edits, or of more than two heads, is no story merge', () => {
+    const lab = new Lab()
+    stories(lab)
+    const t2 = cut(lab, '12.2')
+    cut(lab, '12.1')
+    lab.git('merge', '-q', '--no-ff', '--no-commit', 'story/12.1-a')
+    lab.write('src/extra.js', 'not in the story\n')
+    lab.git('add', '-A')
+    lab.git('commit', '-q', '-m', 'merge story 12.1')
+    const evil = lab.head()
+    expect(gate(lab, '12.2', t2).lines).toEqual([`checks: story 12.2 may not merge yet: merge ${s12(evil)} of story 12.1 ` +
+      'is not the clean merge of its two parents: merge stories with merge-story.mjs'])
+    const two = new Lab()
+    stories(two)
+    const u2 = cut(two, '12.2')
+    cut(two, '12.1')
+    cut(two, '12.4')
+    two.git('merge', '-q', '--no-ff', '-m', 'merge story 12.1', 'story/12.1-a', 'story/12.4-a')
+    expect(gate(two, '12.2', u2).lines).toEqual([`checks: story 12.2 may not merge yet: merge ${s12(two.head())} of story ` +
+      '12.1 has more than two parents'])
   })
 
   it('a code commit on the integration branch that is no story merge names itself; with checks.batch off nothing is read', () => {
     const lab = new Lab()
     stories(lab)
-    const t3 = cut(lab, '12.3')
+    const t1 = cut(lab, '12.1')
     const C = lab.commit('hand fix', 'src/hand.js')
-    expect(gate(lab, '12.3', t3).lines).toEqual([`checks: story 12.3 may not merge yet: commit ${s12(C)} (hand fix) has no ` +
+    expect(gate(lab, '12.1', t1).lines).toEqual([`checks: story 12.1 may not merge yet: commit ${s12(C)} (hand fix) has no ` +
       `green batch check; finish its batch first: ${RUN}`])
     const off = new Lab({ settings: { layers: ['core'] } })
     stories(off)

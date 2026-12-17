@@ -41,17 +41,14 @@
 //
 // THE MERGE GATE (kit 1.9.2, checks.batch; merge-story.mjs asks it before a story's merge, mergeGate). G is the newest
 // commit of the integration tip's first-parent history (after its merge base with the default ref) where the batch
-// rule holds; none: that merge base. Every commit after G on that history that changes code (more than the batch rule's
-// documents) must be a merge of a story whose `**Batch**:` label, read from the story files committed on the
-// integration tip, is the merging story's own, or of a fix story (its committed file has `**Fixes batch check**: <12
-// hex>`); the story of a merge is the first story id in its subject (merge-check.mjs findMerge reads it so). Else one
-// line, and the merge is refused:
-//   checks: story <id> may not merge yet: merge <sha 12> of story <id> has no green batch check; finish batch <label>
-//   first: node .saen/batch-check.mjs --epic <folder>
-// A fix story is never held by this: fixes merge before any next-batch story. Then, when G is not that merge base, the
-// story tip must hold G's code (the newest code commit at or before G): `checks: story <id> does not hold the green
-// integration commit <sha 12>: merge <integration branch> into the story in its worktree (a conflict goes back to a
-// builder), then record its own tests and units on the new tip`. Every doubt refuses.
+// rule holds; none: that merge base. A fix story (its file on the integration tip names, with `**Fixes batch check**:`,
+// a commit after G whose batch check ran to its end red, and is not in that commit's tree) is never held. Any other
+// story waits, with one `checks: story <id> may not merge yet: ...` line, while a story of an earlier `**Batch**:`
+// label (the story files on the tip) has no merge, and while a code commit after G is not a clean two-parent merge
+// (git merge-tree) of a fix story or of a story of its own label, with a green unit record on that story's tip (the
+// story of a merge: the first story id in its subject, as merge-check.mjs findMerge reads it). Then, when G is not
+// that merge base, the story tip must hold G's code: `checks: story <id> does not hold the green integration commit
+// <sha 12>: merge <integration branch> into the story in its worktree ...`. Every doubt refuses.
 //
 // THE PR RULE (checks.pr; release-report.mjs prGate and check print these lines before their own). For the epic
 // branch at H, with allowPaths docs/epics/<folder>/ and docs/releases/:
@@ -93,6 +90,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
+import { batchState } from './batch-records.mjs'
+import { unitsCheck } from './builder-return.mjs'
 import { mergeProblem, newestRun, storyId } from './chain-links.mjs'
 import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
@@ -258,8 +257,8 @@ function oldBatchLines({ git, top, epic, tip }, system) {
 export const guardBatch = () => null
 
 /** The merge gate (the top of this file) for the story `story` (branch tip `tip`) merged into the integration commit
- * `head` of the branch `into`: { ok, lines }, { ok: true, off: true } when checks.batch is off. fix: a fix branch. */
-export function mergeGate({ repo, epic, story, tip, head, into, fix = false }, system = SYSTEM) {
+ * `head` of the branch `into`: { ok, lines }, { ok: true, off: true } when checks.batch is off. system: this file's. */
+export function mergeGate({ repo, epic, story, tip, head, into }, system = SYSTEM) {
   const opened = openRepo(repo)
   if (!opened.ok) return { ok: false, lines: [`checks: ${safeText(String(opened.error))}`] }
   const [top, git] = [opened.top, gitOf(opened.top, system)]
@@ -275,8 +274,23 @@ export function mergeGate({ repo, epic, story, tip, head, into, fix = false }, s
   const run = rules.now ? `node .saen/batch-check.mjs --epic ${epic}`
     : `node .saen/broker.mjs run --record light-check --epic ${epic} -- <command>`
   const t = rules.now ? rules.t : tools(git, [`docs/epics/${epic}/`])
+  const ended = (r) => r.clean === true && r.signal === null && r.exit > 0 && r.exit < 126 // ran to its end, red
+  const lights = rules.now ? [] : recordsOf({ kind: 'light-check', epic }, top, system).records ?? []
+  const red = (c) => (rules.now ? batchState(rules.facts.lines, c, rules.facts.parts).parts.some((p) => p.state === 'red' &&
+    ended(p.line)) : lights.some((r) => r.commit === c && ended(r)))
+  const own = { ...system, git: (_top, args) => git(...args), readRecords: (filter) => system.records(filter, system, top) }
+  const joined = (c, [first, second, ...more], id) => { // review M1: a clean two-parent merge, its units green
+    if (more.length > 0) return `of story ${id} has more than two parents`
+    const tree = git('merge-tree', '--write-tree', first, second)
+    if (tree.status !== 0 || tree.stdout.split('\n')[0] !== git('rev-parse', `${c}^{tree}`).stdout.trim()) {
+      return `of story ${id} is not the clean merge of its two parents: merge stories with merge-story.mjs`
+    }
+    const units = unitsCheck({ top, tip: second, base: first, story: id, epic }, own)
+    return units.lines.length === 0 ? null : `of story ${id} has no green unit record on its story tip`
+  }
   try {
-    const line = mergeProblem({ git, t, holds, head, base: mergeBase(git, head, main), epic, story, tip, into, fix, run })
+    const line = mergeProblem({ git, t, holds, red, joined, head, base: mergeBase(git, head, main), epic, story, tip, into,
+      run })
     return { ok: line === null, lines: line === null ? [] : [line] }
   } catch (error) {
     if (error instanceof Doubt) return { ok: false, lines: [`checks: ${safeText(error.message)}: the merge waits`] }

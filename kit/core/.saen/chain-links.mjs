@@ -350,35 +350,52 @@ export function batchLabels(git, commit, epic) {
   }
   return found
 }
-/** The ids of the fix stories committed at `commit`: one `**Fixes batch check**: <12 hex>` line each. */
-export const fixIds = (git, commit, epic) => new Set([...namedIn(git, commit, epic, FIXES_BATCH)]
-  .filter(([, named]) => named.length === 1 && named[0] !== null).map(([id]) => id))
+/** The fix stories committed at `commit`: Map id -> the 12 hex its one `**Fixes batch check**:` line names. */
+export const fixIds = (git, commit, epic) => new Map([...namedIn(git, commit, epic, FIXES_BATCH)]
+  .filter(([, named]) => named.length === 1 && named[0] !== null).map(([id, named]) => [id, named[0]]))
+/** A batch label's order: its number, then its letter. */
+const rank = (label) => { const m = /^(\d+)([a-z]?)$/.exec(label); return Number(m[1]) * 27 + (m[2] ? m[2].charCodeAt(0) - 96 : 0) }
 
 /** check-gate.mjs mergeGate's rule (the top of that file): null when `story` (tip `tip`) may merge into `head`, else its
- * one line. holds(c): the batch rule holds at c; base: the merge base with the default ref, or null; t: tools. */
-export function mergeProblem({ git, t, holds, head, base, epic, story, tip, into, fix, run }) {
+ * one line. holds(c): the batch rule holds at c; red(c): a batch check that ran to its end is red at c; joined(c,
+ * parents, id): why the merge c is no clean merge of story id with its units green, or null; base: the merge base with
+ * the default ref, or null; t: tools. */
+export function mergeProblem({ git, t, holds, red, joined, head, base, epic, story, tip, into, run }) {
   const id = storyId(story)
-  const out = ask(git, `the history of ${short(head)}`, 'rev-list', '--first-parent', `--max-count=${MAX_WALK + 1}`, head,
+  const out = ask(git, `the history of ${short(head)}`, 'rev-list', '--first-parent', head,
     ...(base === null ? [] : [`^${base}`]), '--')
   const chain = out.split('\n').filter(Boolean) // newest first
-  if (chain.length > MAX_WALK) throw new Doubt(`the history of ${short(head)} is over ${MAX_WALK} commits`)
-  const at = chain.findIndex(holds)
+  const at = chain.slice(0, MAX_WALK).findIndex(holds)
+  if (at === -1 && chain.length > MAX_WALK) throw new Doubt(`no green commit in the last ${MAX_WALK} of ${short(head)}`)
+  const open = at === -1 ? chain : chain.slice(0, at)
   const parents = (c) => ask(git, short(c), 'log', '-1', '--format=%P', c, '--').trim().split(' ').filter(Boolean)
   const isCode = (c) => parents(c).length === 0 || !t.covers(parents(c)[0], c)
+  const subjectOf = (c) => safeText(ask(git, short(c), 'log', '-1', '--format=%s', c, '--').split('\n')[0]).slice(0, 60)
+  const mergedId = (c) => (parents(c).length > 1 ? storyId(MERGED_ID.exec(subjectOf(c))?.[0] ?? '') : null)
   const labels = batchLabels(git, head, epic)
-  const fixes = fixIds(git, head, epic)
+  const named = fixIds(git, head, epic)
+  // a fix: its line names a red commit after the newest green one, and its file is not in that commit's tree
+  const isFix = (one) => named.has(one) && open.some((c) => short(c) === named.get(one) && red(c) &&
+    !storyFiles(git, c, epic).has(one))
   const mine = labels.get(id) ?? null
-  if (!fix && !fixes.has(id)) {
-    for (const c of (at === -1 ? chain : chain.slice(0, at)).filter(isCode).reverse()) { // oldest first
-      const subject = safeText(ask(git, short(c), 'log', '-1', '--format=%s', c, '--').split('\n')[0]).slice(0, 60)
-      const merged = parents(c).length > 1 ? storyId(MERGED_ID.exec(subject)?.[0] ?? '') : null
-      if (merged !== null && (fixes.has(merged) || (mine !== null && labels.get(merged) === mine))) continue
-      const what = merged === null ? `${parents(c).length > 1 ? 'merge' : 'commit'} ${short(c)} (${subject})`
-        : `merge ${short(c)} of story ${merged}`
-      const label = merged === null ? null : labels.get(merged) ?? null
-      return `checks: story ${id} may not merge yet: ${what} has no green batch check; finish ` +
-        `${label === null ? 'its batch' : `batch ${label}`} first: ${run}`
-    }
+  if (isFix(id)) return null // a fix story is never held
+  const merged = new Set(chain.map(mergedId).filter(Boolean))
+  const earlier = [...labels].filter(([other, label]) => other !== id && label !== null && mine !== null &&
+    rank(label) < rank(mine) && !named.has(other) && !merged.has(other)).sort(([a], [b]) => (a < b ? -1 : 1))
+  if (earlier.length > 0) {
+    return `checks: story ${id} may not merge yet: story ${earlier[0][0]} of the earlier batch ${earlier[0][1]} is not ` +
+      'merged; merges keep the batch order'
+  }
+  for (const c of open.filter(isCode).reverse()) { // oldest first
+    const other = mergedId(c)
+    const wrong = other === null ? null : joined(c, parents(c), other)
+    if (other !== null && wrong !== null) return `checks: story ${id} may not merge yet: merge ${short(c)} ${wrong}`
+    if (other !== null && (isFix(other) || (mine !== null && labels.get(other) === mine))) continue
+    const what = other === null ? `${parents(c).length > 1 ? 'merge' : 'commit'} ${short(c)} (${subjectOf(c)})`
+      : `merge ${short(c)} of story ${other}`
+    const label = other === null ? null : labels.get(other) ?? null
+    return `checks: story ${id} may not merge yet: ${what} has no green batch check; finish ` +
+      `${label === null ? 'its batch' : `batch ${label}`} first: ${run}`
   }
   if (at === -1) return null
   const green = chain.slice(at).find(isCode) // the code of the newest green commit

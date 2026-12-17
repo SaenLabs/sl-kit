@@ -9,9 +9,9 @@
 //   node .saen/merge-story.mjs --epic <folder> --story <id> [--branch fix/<name>] [--reply <file>] [--accept "<reason>"]
 //
 // The story's branch is story/<id>-*. --branch (kit 1.9.2): a fix of a red batch check on a fix/<name> branch; the
-// story's committed file (on the integration branch or that branch) has `**Fixes batch check**: <12 hex>`, no
-// story/<id>-* branch is there, and every step below runs for it with the same records. Its merge's message names
-// STORY-<id> first, so the readers find it.
+// story's file on the integration branch has `**Fixes batch check**: <12 hex>`, no story/<id>-* branch is there, and
+// every step below runs for it with the same records. Its merge's message names STORY-<id> first, so the readers find
+// it. The batch step alone decides whether the line names a red check.
 // Run it on the integration branch. The steps, in this order:
 //   return      builder-return.mjs check of --reply (without --reply: "not checked")
 //   batch       check-gate.mjs mergeGate, with checks.batch on (no line when off): builds overlap, merges wait. A
@@ -25,8 +25,9 @@
 //   screens     screen-collision.mjs none, only for a story whose Screens line says none
 //   rule-units  rule-units.mjs units, only with commands.ruleUnits set
 //   no-save     rule-units.mjs no-save
-//   merge       git merge --no-ff of the story branch. Before it, merge-check.mjs clear: a block that names another
-//               story stops here. A conflict or a refused commit is aborted, never resolved.
+//   merge       git merge --no-ff of the story branch. Before it, merge-check.mjs clear (--next <id> for a story/
+//               branch, 1.9.2): a block that names another story stops here. A conflict or a refused commit is
+//               aborted, never resolved: it goes back to a builder.
 //   readers     merge-check.mjs readers
 //   clear       merge-check.mjs clear (--accept goes to it, for the story of --story only). An accepted red
 //               summary does not stop a later story; a newer red one does (--keep-accepted, here and at merge)
@@ -52,7 +53,7 @@ import { fileURLToPath } from 'node:url'
 import { commandsAt } from './batch-records.mjs'
 import { unitsCheck } from './builder-return.mjs'
 import { fixIds, storyId } from './chain-links.mjs'
-import { mergeGate } from './check-gate.mjs'
+import { mergeGate, SYSTEM as GATE } from './check-gate.mjs'
 import { covers, read as readRecords, SYSTEM as RECORDS } from './check-records.mjs'
 import { gitEnv, openRepo, readDefaultChecks, readWorkTreeSettings } from './opt-in.mjs'
 import { openState, safeText } from './run-ledger.mjs'
@@ -223,8 +224,8 @@ function batchGate(ctx, tip, ref) {
   const { checks, error } = readDefaultChecks(ctx.top)
   if (error !== undefined || checks.batch !== true) return // settings in error: units stops with exit 3
   const head = ctx.git('rev-parse', ref)?.trim() ?? ''
-  const found = mergeGate({ repo: ctx.top, epic: ctx.epic, story: ctx.id, tip, head, fix: ctx.branch !== undefined,
-    into: ref.slice('refs/heads/'.length) }, { ...RECORDS, cwd: () => ctx.top })
+  const found = mergeGate({ repo: ctx.top, epic: ctx.epic, story: ctx.id, tip, head, into: ref.slice('refs/heads/'.length) },
+    { ...GATE, cwd: () => ctx.top }) // review H1: check-gate.mjs's own system, which reads the records
   if (found.off) return
   step(ctx, 'batch', null, () => ({ code: found.ok ? 0 : 1, lines: found.lines }))
 }
@@ -235,18 +236,23 @@ function mergedIn(ctx, tip, ref) {
   return rows.some((row) => row.split(' ').slice(2).some((p) => ctx.git('merge-base', '--is-ancestor', p, ref) !== null))
 }
 
-/** With checks.ready on, after a merge-in: the story's own-tests record covers the new tip; nothing is carried over. */
+/** With checks.ready on, after a merge-in, or a rewritten history (review M2: the story has own-tests records, none on an
+ * ancestor of the tip, as after a rebase): the story's own-tests record covers the new tip; nothing is carried over. */
 function ownTests(ctx, tip, ref) {
   const { checks, error } = readDefaultChecks(ctx.top)
-  if (error !== undefined || checks.ready !== true || !mergedIn(ctx, tip, ref)) return // in error: units has stopped
+  if (error !== undefined || checks.ready !== true) return // in error: units has stopped
   const system = { ...RECORDS, cwd: () => ctx.top }
+  let records
+  try {
+    records = readRecords({ kind: 'own-tests', story: ctx.id }, system)
+  } catch (e) {
+    records = e
+  }
+  const rewritten = Array.isArray(records) && records.length > 0 &&
+    !records.some((r) => ctx.git('merge-base', '--is-ancestor', r.commit, tip) !== null)
+  if (!rewritten && !mergedIn(ctx, tip, ref)) return
   step(ctx, 'own-tests', null, () => {
-    let records
-    try {
-      records = readRecords({ kind: 'own-tests', story: ctx.id }, system)
-    } catch (e) {
-      return { code: 1, lines: [`check records cannot be read: ${e.message}`] }
-    }
+    if (!Array.isArray(records)) return { code: 1, lines: [`check records cannot be read: ${records.message}`] }
     const green = records.some((r) => r.exit === 0 && r.signal === null && r.clean === true &&
       covers(r, tip, [`docs/epics/${ctx.epic}/`], ctx.top, system))
     return { code: green ? 0 : 1, lines: green ? [] : [`no green own-tests record of ${ctx.id} covering ${tip.slice(0, 12)}` +
@@ -257,7 +263,11 @@ function ownTests(ctx, tip, ref) {
 
 /** merge-check.mjs clear, before a merge: a block that names only this story lets its new merge go ahead. */
 function gate(ctx) {
-  const ran = script(ctx, 'merge-check', ['clear', '--epic', ctx.epic, '--keep-accepted'])
+  const plain = ['clear', '--epic', ctx.epic, '--keep-accepted']
+  // 1.9.2: --next keeps only the blocks of red stories that share a file with this one (a story/ branch only); a
+  // merge-check.mjs that does not know it yet says usage (exit 2): then the plain clear
+  let ran = script(ctx, 'merge-check', ctx.branch === undefined ? [...plain, '--next', ctx.id] : plain)
+  if (ran.code === 2 && ctx.branch === undefined) ran = script(ctx, 'merge-check', plain)
   if (ran.code === 0) return
   const blocked = ran.lines.map((line) => /^merge-readers: clear: (\d+\.\d+[a-z]?): /.exec(line)?.[1]).filter(Boolean)
   // --accept is for this story only, at the clear after its merge: another story's block stops here
@@ -289,7 +299,9 @@ function merge(ctx, branch, ref) {
   }
   ctx.out(conflicts.length > 0 ? 'merge: conflict, aborted; nothing is merged' : `merge: failed (exit ${ran.status}), aborted`)
   show(ctx, conflicts.length > 0 ? conflicts : `${ran.stdout}${ran.stderr}`.split('\n').filter(Boolean).slice(-20))
-  if (conflicts.length > 0) show(ctx, [`merge ${branch} by hand, commit, then run this again`])
+  if (conflicts.length > 0) { // review M3: a conflict goes back to a builder, never a hand merge here
+    show(ctx, [`a builder merges ${ref.slice('refs/heads/'.length)} into ${branch} in its worktree, then run this again`])
+  }
   throw new Stop('merge')
 }
 
@@ -360,14 +372,14 @@ function parse(args) {
   return branch && EPIC.test(opts.epic ?? '') && STORY.test(opts.story ?? '') ? opts : null
 }
 
-/** A fix branch (--branch): its story fixes a red batch check, and it has no story branch beside it. */
+/** A fix branch (--branch): its story's file on the integration tip has the fix line (review H2: the batch step checks
+ * that it names a red check), and no story branch is beside it. */
 function fixBranch(ctx, branches, ref) {
   if (branches.length > 0) refuse(ctx, 'story', `${branches[0]} and ${ctx.branch} are both there: give the story one branch`)
   const git = (...args) => ctx.system.git(ctx.top, args)
-  const on = [ref, `refs/heads/${ctx.branch}`].filter((one) => ctx.git('rev-parse', '--verify', '--quiet', one) !== null)
-  if (!on.some((one) => attempt(() => fixIds(git, ctx.git('rev-parse', one).trim(), ctx.epic).has(storyId(ctx.id)), false))) {
-    refuse(ctx, 'story', `${ctx.branch} is a fix branch, and the committed file of ${ctx.id} has no one line ` +
-      '**Fixes batch check**: <first 12 of the red commit>')
+  if (!attempt(() => fixIds(git, ctx.git('rev-parse', ref).trim(), ctx.epic).has(storyId(ctx.id)), false)) {
+    refuse(ctx, 'story', `${ctx.branch} is a fix branch, and the file of ${ctx.id} on the integration branch has no one ` +
+      'line **Fixes batch check**: <first 12 of the red commit>')
   }
 }
 

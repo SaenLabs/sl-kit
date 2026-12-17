@@ -630,7 +630,7 @@ describe('kit 1.9.2 (story 113.1 DW-2): the merge gate reads the labels and the 
     const git = (...args) => lab.system.git(lab.repo, args)
     expect(Object.fromEntries(batchLabels(git, tip, EPIC))).toEqual({ '12.1': '2b', '12.2': '3', '12.3': null, '12.4': null,
       '12.5': null })
-    expect([...fixIds(git, tip, EPIC)]).toEqual(['12.3'])
+    expect([...fixIds(git, tip, EPIC)]).toEqual([['12.3', '0123456789ab']])
     expect(batchLabels(git, lab.base, EPIC).size).toBe(0)
   })
 })

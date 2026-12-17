@@ -135,6 +135,7 @@ describe('DW-2: a story branch with a new test file needs an own-tests record', 
   })
 })
 
+// A pin of what story-ready.mjs already did before 113.1 (not fail-before evidence): READY after a merge-in.
 describe('kit 1.9.2 (story 113.1 DW-2): the integration tip merged into the story carries no record over', () => {
   it('the old tip\'s record no longer counts; one on the new tip is ready; --base keeps its merge-base rule', async () => {
     const made = lab()
