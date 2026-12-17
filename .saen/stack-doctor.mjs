@@ -14,7 +14,8 @@
 //
 // THE HOOK is commands.stackDoctor as HEAD's .saen/process.json has it (a change on disk is not read). It runs once,
 // in the repo's top folder, from the working folder's repo, with the input closed and its output kept for this
-// script: `{stack}` in its text replaced by <n> (digits only), and SAEN_STACK_ID=<n> in its environment. Without
+// script: `{stack}` in its text replaced by <n> (digits only; the pool's own name of stack <n>, letters, digits, _
+// and -, when broker-stacks.mjs's pool has one: story 113.7), and SAEN_STACK_ID=<n> in its environment. Without
 // --stack the environment has no SAEN_STACK_ID (an inherited one is removed), and a hook text that holds `{stack}`
 // is exit 2: `commands.stackDoctor uses {stack}; give --stack <n>`.
 //
@@ -41,6 +42,8 @@ import { constants as osConstants } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { repoOf } from './broker-log.mjs'
+import { list as poolStacks } from './broker-stacks.mjs'
 import { openRepo, readCommitSettings } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
 
@@ -71,6 +74,13 @@ export const SYSTEM = Object.freeze({
   err: (text) => process.stderr.write(text),
   repo: (cwd) => openRepo(cwd),
   settings: (top) => readCommitSettings('HEAD', top),
+  /** The pool's own name of this repo's stack n (broker-stacks.mjs list), or null when the pool has none. */
+  stackName: (top, n) => {
+    try {
+      const repo = repoOf(top).repo
+      return poolStacks().find((one) => one.repo === repo && String(one.stack) === n)?.name ?? null
+    } catch { return null }
+  },
   /** The one place a process starts: an argument list, never a shell (the hook's own `bash -c` is its program). */
   spawn: (program, args, options) => spawn(program, args, options),
   kill: (pid, signal) => process.kill(pid, signal),
@@ -200,7 +210,10 @@ async function doctor(system, asked) {
   const env = { ...system.env() }
   delete env.SAEN_STACK_ID // only the argument sets it
   if (asked.stack !== null) env.SAEN_STACK_ID = asked.stack
-  const text = asked.stack === null ? hook : hook.replaceAll('{stack}', asked.stack)
+  // `{stack}` is the pool's own name of the stack when it has one (t3), as in the stack commands (story 113.7 M4)
+  const named = asked.stack === null ? null : attempt(() => system.stackName?.(repo.top, asked.stack) ?? null)
+  const label = typeof named === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(named) ? named : asked.stack
+  const text = asked.stack === null ? hook : hook.replaceAll('{stack}', label)
   const ran = await runHook(text, repo.top, env, system)
   if (ran.code === 0 && !ran.timedOut && ran.signal === null) {
     system.out(`${NAME}: ok${asked.stack === null ? '' : ` (stack ${asked.stack})`}\n`)
