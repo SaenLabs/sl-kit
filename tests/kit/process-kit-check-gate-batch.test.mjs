@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path'
 
 const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
 const GUARD = join(__dirname, '..', '..', 'kit', 'guard', '.saen')
-const { SYSTEM, batchGate, prChecks, guardBatch, prBaseName, prHead, main } = await import(join(CORE, 'check-gate.mjs'))
+const { SYSTEM, batchGate, prChecks, guardBatch, mergeGate, prBaseName, prHead, main } =
+  await import(join(CORE, 'check-gate.mjs'))
 const { append, PROBED } = await import(join(CORE, 'check-records.mjs'))
 const { appendPart, commandHash } = await import(join(CORE, 'batch-records.mjs'))
 const { classify } = await import(join(GUARD, 'approvals-git.mjs'))
@@ -152,13 +153,15 @@ describe('DW-1: with unitAll on the default branch the batch rule reads the batc
     lab.record()
     expect(lab.batch().lines).toEqual([noBatch(M, 'merge story 12.1'), noUnits(M, NONE)])
   })
-  it('the guard refuses the next story branch until the batch check is green', () => {
+  it('kit 1.9.2 (113.1 DW-1, DW-5): a story branch or worktree is made while the check runs and while it is red', () => {
     const lab = new Lab()
     lab.merge('12.1')
     const gits = [{ cwd: lab.repo, override: undefined,
       args: ['worktree', 'add', `${lab.repo}-n`, '-b', 'story/12.3-x'].map((value) => ({ value, literal: true })) }]
-    expect(guardBatch(gits, classify, lab.system)?.last).toContain(`epic ${EPIC} waits for its batch check`)
-    lab.green()
+    expect(lab.batch().ok).toBe(false) // running: no record yet
+    expect(guardBatch(gits, classify, lab.system)).toBeNull()
+    lab.green({ exit: 1 })
+    expect(lab.batch().ok).toBe(false) // red
     expect(guardBatch(gits, classify, lab.system)).toBeNull()
   })
   it.each([['exit 2', { exit: 2 }, 'exit 2'], ['a signal', { exit: 130, signal: 'SIGINT' }, 'stopped by SIGINT'],
@@ -335,7 +338,7 @@ describe('DW-8 and R17: the fix of a red batch check', () => {
   }
   const NO = 'may not start as the fix of the red batch check: '
   const why = (lab, ...starts) => lab.batch({ starts }).lines.at(-1)
-  it('the story that names the red commit may start, through the guard too; any other is refused', () => {
+  it('the story that names the red commit may start; any other is named; the guard (1.9.2) refuses neither', () => {
     const lab = redLab()
     expect(lab.batch({ starts: ['12.5'] })).toEqual({ ok: true, lines: [] })
     expect(why(lab, '12.6')).toBe(`checks: story 12.6 ${NO}it has no one committed story file`)
@@ -343,7 +346,7 @@ describe('DW-8 and R17: the fix of a red batch check', () => {
     expect(lab.batch({ starts: ['12.5', '12.6'] }).lines).toContain('checks: one story at a time may fix a red batch check')
     const gits = (name) => [{ cwd: lab.repo, args: ['branch', name].map((value) => ({ value, literal: true })) }]
     expect(guardBatch(gits('story/12.5-fix'), classify, lab.system)).toBeNull()
-    expect(guardBatch(gits('story/12.6-x'), classify, lab.system)).not.toBeNull()
+    expect(guardBatch(gits('story/12.6-x'), classify, lab.system)).toBeNull()
   })
   it('no batch check on record: every story is refused, and nothing is said of a fix', () => {
     const lab = new Lab()

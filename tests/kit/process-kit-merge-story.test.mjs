@@ -6,19 +6,22 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = join(REPO, 'kit', 'core', '.saen', 'merge-story.mjs')
+const RECORDS = await import(join(REPO, 'kit', 'core', '.saen', 'check-records.mjs'))
+const BATCHES = await import(join(REPO, 'kit', 'core', '.saen', 'batch-records.mjs'))
 const EPIC = '12-x'
 const MAIN = `feature/epic-${EPIC}`
 const scratch = []
 afterAll(() => scratch.forEach((dir) => rmSync(dir, { recursive: true, force: true })))
 
 class Lab {
-  constructor({ commands = {}, screens = '/one' } = {}) {
+  constructor({ commands = {}, screens = '/one', layers, batches = { '12.1': '1', '12.2': '1' } } = {}) {
     this.dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-merge-story-')))
     scratch.push(this.dir)
     this.repo = join(this.dir, 'repo')
@@ -29,11 +32,12 @@ class Lab {
     this.env = { PATH: process.env.PATH, HOME: join(this.dir, 'home'), LC_ALL: 'C', SAEN_STATE_DIR: this.state,
       SAEN_BROKER: 'off', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'kit', GIT_COMMITTER_NAME: 'kit',
       GIT_AUTHOR_EMAIL: 'kit@example.invalid', GIT_COMMITTER_EMAIL: 'kit@example.invalid' }
-    this.write('.saen/process.json', JSON.stringify({ commands: { unitAll: 'cat "$SAEN_FILES"', ...commands } }))
+    this.write('.saen/process.json', JSON.stringify({ ...(layers ? { layers } : {}),
+      commands: { unitAll: 'cat "$SAEN_FILES"', ...commands } }))
     this.write('app.js', 'export const a = 1\n')
     this.write('app.test.js', "import './app.js'\n")
-    for (const id of ['12.1', '12.2']) {
-      this.write(`docs/epics/${EPIC}/stories/STORY-${id}-s.md`, `# Story ${id}\n\n**Batch**: 1\n**Screens**: ${screens}\n`)
+    for (const [id, batch] of Object.entries(batches)) {
+      this.write(`docs/epics/${EPIC}/stories/STORY-${id}-s.md`, `# Story ${id}\n\n**Batch**: ${batch}\n**Screens**: ${screens}\n`)
     }
     this.git('init', '-q', '-b', 'main')
     this.commit('base')
@@ -290,4 +294,143 @@ describe('DW-6: the merger names the one command', () => {
     }
     expect(Buffer.byteLength(text)).toBeLessThan(3642) // its size at 1.9.0
   })
+})
+
+describe('kit 1.9.2 (story 113.1 DW-2, DW-3, DW-5): builds overlap, merges wait; a fix branch merges', () => {
+  const UNITS = 'cat "$SAEN_FILES"'
+  const s12 = (sha) => sha.slice(0, 12)
+  const system = (lab) => ({ ...RECORDS.SYSTEM, stateDir: () => lab.state, cwd: () => lab.repo })
+  /** The story's own-tests record of the whole unit suite on `commit` (the units and the own-tests steps read it). */
+  const ran = (lab, id, commit, kind = 'own-tests') => RECORDS.append({ v: 1, time: new Date().toISOString(), kind,
+    story: id, epic: EPIC, commit, clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'units',
+    argv: createHash('sha256').update(['bash', '-c', UNITS].join('\0')).digest('hex') }, system(lab))
+  /** The batch check's units line on the integration tip. */
+  const checked = (lab, exit) => BATCHES.appendPart({ v: 1, time: new Date().toISOString(), epic: EPIC,
+    commit: lab.git('rev-parse', MAIN), base: lab.git('rev-parse', 'main'), part: 'units', clean: true, exit, signal: null,
+    ranS: 1, command: BATCHES.commandHash('units', { unitAll: UNITS }), checks: null, scope: 'full' }, system(lab))
+  const tip = (lab, name) => lab.git('rev-parse', name)
+  const landed = (lab) => lab.git('rev-list', '--first-parent', '--merges', '--count', MAIN) // not the merge-ins
+
+  it('a next-batch story built during the check waits for green, takes the green tip in, needs new records, then merges; ' +
+    'a fix branch merges with the same records', () => {
+    const lab = new Lab({ layers: ['core', 'guard'], batches: { '12.1': '1', '12.2': '2', '12.4': '2' } })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.branch('12.2', { 'b.js': 'export const b = 1\n' }) // built beside batch 1, from the unchecked tip
+    ran(lab, '12.1', tip(lab, 'story/12.1-s'))
+    const first = lab.run('12.1')
+    expect(first.status, first.text).toBe(3) // no --reply: return is not checked
+    for (const line of ['batch: ok', 'units: ok', 'merge: ok']) expect(first.stdout).toContain(line)
+    expect(first.stdout).not.toContain('own-tests') // no merge-in: READY's record stands
+    const M1 = tip(lab, MAIN)
+
+    ran(lab, '12.2', tip(lab, 'story/12.2-s'))
+    let r = lab.run('12.2') // the batch check runs: no record yet
+    expect(r.status, r.text).toBe(1)
+    expect(r.stdout).toContain(`batch: failed (exit 1)\n    checks: story 12.2 may not merge yet: merge ${s12(M1)} of story ` +
+      `12.1 has no green batch check; finish batch 1 first: node .saen/batch-check.mjs --epic ${EPIC}\n`)
+    checked(lab, 1) // red
+    expect(lab.run('12.2').stdout).toContain('finish batch 1 first')
+    checked(lab, 0) // green
+    r = lab.run('12.2')
+    expect(r.stdout).toContain(`checks: story 12.2 does not hold the green integration commit ${s12(M1)}: merge ${MAIN} into`)
+    expect(lab.merges()).toBe('1')
+
+    lab.git('checkout', '-q', 'story/12.2-s') // the builder, in the story's worktree
+    lab.git('merge', '-q', '--no-ff', '-m', 'take the green tip', MAIN)
+    lab.git('checkout', '-q', MAIN)
+    r = lab.run('12.2') // the records of the old tip are not carried over
+    expect(r.status, r.text).toBe(1)
+    expect(r.stdout).toContain('batch: ok')
+    expect(r.stdout).toContain(`no green unit record (commands.unitAll) covering ${s12(tip(lab, 'story/12.2-s'))}`)
+    ran(lab, null, tip(lab, 'story/12.2-s'), 'light-check') // the units, on the new tip; its own tests not yet
+    r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain('merge-story: 12.2: units: ok\nmerge-story: 12.2: own-tests: failed (exit 1)\n' +
+      `    no green own-tests record of 12.2 covering ${s12(tip(lab, 'story/12.2-s'))}`)
+    expect(landed(lab)).toBe('1')
+    ran(lab, '12.2', tip(lab, 'story/12.2-s'))
+    r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain('merge: ok')
+    expect(landed(lab)).toBe('2')
+
+    checked(lab, 1) // the batch 2 check is red
+    const red = tip(lab, MAIN)
+    lab.write(`docs/epics/${EPIC}/stories/STORY-12.3-s.md`, `# Story 12.3\n\n**Fixes batch check**: ${s12(red)}\n**Screens**: /one\n`)
+    lab.commit('the fix story')
+    lab.git('checkout', '-q', '-b', 'fix/red-units', MAIN)
+    lab.write('c.js', 'export const c = 1\n')
+    lab.commit('fix: the red units')
+    lab.git('checkout', '-q', MAIN)
+    const fixTip = tip(lab, 'fix/red-units')
+    const reply = join(lab.dir, 'reply-fix')
+    writeFileSync(reply, `STATUS: done\nCOMMIT: ${fixTip}\nFILES: c.js\nCHECKS: none\nOPEN: none\n`)
+    expect(lab.run('12.3', '--branch', 'fix/red-units', '--reply', reply).stdout) // the same records: none yet
+      .toContain(`UNITS: no green unit record (commands.unitAll) covering ${s12(tip(lab, 'fix/red-units'))}`)
+    ran(lab, '12.3', fixTip)
+    const fix = lab.run('12.3', '--branch', 'fix/red-units', '--reply', reply)
+    for (const line of ['return: ok', 'batch: ok', 'units: ok', 'no-save: ok', 'merge: ok']) {
+      expect(fix.stdout, fix.text).toContain(`merge-story: 12.3: ${line}\n`)
+    }
+    expect(landed(lab)).toBe('3')
+    expect(lab.git('log', '-1', '--format=%s', MAIN)).toBe("Merge STORY-12.3: branch 'fix/red-units'")
+    const plain = lab.run('12.4', '--branch', 'fix/red-units') // a story that fixes nothing
+    expect(plain.stdout).toContain('story: fix/red-units is a fix branch, and the file of 12.4 on the integration branch ' +
+      'has no one line')
+  }, 180_000)
+
+  it('review H1: without commands.unitAll the light-check record clears the batch (the 1.8.4 rules)', () => {
+    const lab = new Lab({ layers: ['core', 'guard'], batches: { '12.1': '1', '12.2': '2' }, commands: { unitAll: undefined } })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.run('12.1').stdout).toContain('merge-story: 12.1: merge: ok')
+    lab.branch('12.2', { 'b.js': 'export const b = 1\n' })
+    const M1 = tip(lab, MAIN)
+    let r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain(`checks: story 12.2 may not merge yet: merge ${s12(M1)} of story 12.1 has no green ` +
+      `batch check; finish batch 1 first: node .saen/broker.mjs run --record light-check --epic ${EPIC} -- <command>`)
+    RECORDS.append({ v: 1, time: new Date().toISOString(), kind: 'light-check', story: null, epic: EPIC, commit: M1,
+      clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null, what: 'light', argv: '0'.repeat(64) }, system(lab))
+    r = lab.run('12.2')
+    expect(r.stdout, r.text).toContain('merge-story: 12.2: batch: ok')
+    expect(landed(lab)).toBe('2')
+  }, 120_000)
+
+  it('review M2: a rewritten story history carries no own-tests record over', () => {
+    const lab = new Lab({ layers: ['core', 'guard'] })
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    ran(lab, '12.1', tip(lab, 'story/12.1-s'))
+    lab.git('checkout', '-q', 'story/12.1-s')
+    lab.git('commit', '-q', '--amend', '-m', 'feat(12.1): change, rewritten')
+    lab.git('checkout', '-q', MAIN)
+    ran(lab, null, tip(lab, 'story/12.1-s'), 'light-check') // the units on the new tip
+    const r = lab.run('12.1')
+    expect(r.stdout, r.text).toContain(`own-tests: failed (exit 1)\n    no green own-tests record of 12.1 covering ` +
+      s12(tip(lab, 'story/12.1-s')))
+    ran(lab, '12.1', tip(lab, 'story/12.1-s'))
+    expect(lab.run('12.1').stdout).toContain('merge-story: 12.1: merge: ok')
+  }, 120_000)
+
+  it('113.4: passes --next <id> to merge-check.mjs clear before a story merge; one that does not know it gets the plain clear', () => {
+    const lab = new Lab()
+    const copy = join(lab.dir, 'saen')
+    cpSync(dirname(SCRIPT), copy, { recursive: true })
+    renameSync(join(copy, 'merge-check.mjs'), join(copy, 'merge-check-real.mjs'))
+    writeFileSync(join(copy, 'merge-check.mjs'), [
+      "import { appendFileSync, realpathSync } from 'node:fs'",
+      "import { spawnSync } from 'node:child_process'",
+      "import { fileURLToPath } from 'node:url'",
+      "export * from './merge-check-real.mjs'",
+      'if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {',
+      '  const args = process.argv.slice(2)',
+      "  appendFileSync(process.env.KIT_ARGS, JSON.stringify(args) + '\\n')",
+      "  const real = fileURLToPath(new URL('./merge-check-real.mjs', import.meta.url))",
+      "  process.exitCode = spawnSync(process.execPath, [real, ...args], { stdio: 'inherit' }).status ?? 1",
+      '}', ''].join('\n'))
+    const log = join(lab.dir, 'args.jsonl')
+    lab.branch('12.1', { 'app.js': 'export const a = 2\n' })
+    const r = spawnSync(process.execPath, [join(copy, 'merge-story.mjs'), '--epic', EPIC, '--story', '12.1'],
+      { cwd: lab.repo, encoding: 'utf8', timeout: 90_000, env: { ...lab.env, KIT_ARGS: log } })
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    expect(calls[0], r.stdout + r.stderr).toEqual(['clear', '--epic', EPIC, '--keep-accepted', '--next', '12.1'])
+    expect(calls[1]).toEqual(['clear', '--epic', EPIC, '--keep-accepted']) // this branch's merge-check: usage, exit 2
+    expect(lab.merges()).toBe('1')
+  }, 120_000)
 })

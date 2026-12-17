@@ -113,7 +113,8 @@ describe('112.14: the kit 1.9.0 rules', () => {
   })
 
   it('DW-11: fitting build.md in its cap drops no rule: the batch order, and step 6 starting with its condition', () => {
-    has(F.BUILD, ['Batches run one after another: the next batch starts from the merged result of the one before.',
+    // kit 1.9.2 (story 113.1): the batch order is now that of the merges
+    has(F.BUILD, ['Builds overlap, merges wait: the next batch builds while the last is checked, merges on green.',
       'Two groups of stories that could run at the same time are one batch, not two parallel batches.'])
     expect(raw(F.BUILD).split('\n').filter((l) => l.startsWith('Where `optIn.runLedger` is on: The batch notes'))).toHaveLength(1)
   })

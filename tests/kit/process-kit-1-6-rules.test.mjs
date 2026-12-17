@@ -86,7 +86,8 @@ const W = {
   W6: 'A story that follows the tip (§ 1 rule 6) is merged after the story it follows, once it has re-vendored from the tip that merge made.',
   W7: 'The agent lock refuses moving an integration branch to another commit (`git branch -f`, `git update-ref`, `git checkout -B`, `git switch -C`, or a fetch or push into it), the coordinator\'s own commands too. A history rewrite of an integration branch goes onto a new branch name, or the owner runs it.',
   // Changed by kit 1.8.1 R11 (the check order): one light check per batch merge.
-  W8: 'The next batch branches once parts 1 and 2 pass.',
+  // Changed by kit 1.9.2 (story 113.1): builds overlap, merges wait.
+  W8: 'The next batch merges once parts 1 and 2 pass.',
   // Changed by kit 1.8.1 R11 (the check order): no fix-diff review, no batch-gate run.
   W10: 'A full check (`commands.verifyPr`, `full-check.mjs`, the local gate\'s `verify`, or CI on a pushed branch) never holds the coordinator. Before it starts one, it writes in the handoff\'s "Running now" list what waits on the result: only the steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch, with no re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.',
   W11: 'The fixer also runs every test that `node .saen/affected-tests.mjs --base <the commit before the fix>` lists, and the fix\'s evidence holds that list and its result.',

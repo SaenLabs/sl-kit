@@ -38,7 +38,7 @@ const name = (p) => relative(REPO, p)
 
 /** DW-1: the sentences that make each rule; each stands in one file, and the other files point there. */
 const BATCH_RULE = [
-  'The next batch starts only on green.',
+  'The next batch merges only on green.', // kit 1.9.2 (story 113.1): builds overlap, merges wait
   'fix everything together, then run the same complete check again, never one part alone',
   'Never the full browser run at a batch, and none in the middle of an epic.',
 ]
@@ -133,7 +133,7 @@ describe('kit 1.8.5 docs', () => {
 
   it('DW-1: a rule said in a second file, or a missing pointer, is found', () => {
     const twice = texts({ [F.MERGER]: read(F.MERGER) + '\n' + BATCH_RULE[0] })
-    expect(homeProblems(twice).join(' ')).toContain('The next batch starts only on green')
+    expect(homeProblems(twice).join(' ')).toContain('The next batch merges only on green')
     const gone = texts({ [F.WORKFLOW]: read(F.WORKFLOW).replace('"Batch gate"', '"Gate"') })
     expect(homeProblems(gone).join(' ')).toContain('does not point')
   })
