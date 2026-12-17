@@ -10,7 +10,8 @@
 //                                                             the wait line blockOf's, which names a long holder)
 //   `ports: <n> wanted, <m> free`                             too few ports of broker.ports are free (look.ports)
 //   `memory pressure <p>%`                                    it fits, but broker-psi.mjs holdNew() holds new runs
-//   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue
+//   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue: a final
+//                                                             or release head, or one that waited PASS_MS (mayPass)
 //   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
 // THE WAIT LINE (waitLine): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`; full-check.mjs reads the
 // ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
@@ -19,6 +20,10 @@
 //                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait),
 //                             ports (broker-ports.mjs shortOf, when too few are free) }
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
+//   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
+//                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
+//                             starts such a run only when its own minimum fits the free room and the head's does not
+//                             (nor, with lending on, the head's lent room), and never while no lease is live
 //   statusLines(snapshot, settings, system)  the lines of `broker.mjs status [<lease>]`. snapshot: broker.mjs's view
 //                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
 //                             (broker-stacks.mjs list(), or null), actions (broker-idle.mjs review(), or null),
@@ -39,6 +44,7 @@ import { join } from 'node:path'
 import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
+const PASS_MS = 10 * 60_000
 const READ_MAX = 4096
 const SHOWN_MAX = 200
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -46,6 +52,9 @@ const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const minutes = (ms) => Math.max(0, Math.floor(ms / 60_000))
 const age = (ms) => `${minutes(ms)} min`
+
+/** THE PASS RULE. See the top of this file. */
+export const mayPass = (head, now) => ['builder', 'nightly'].includes(head?.class) && Number.isFinite(head.arrival) && now - head.arrival < PASS_MS
 
 /** Why a waiting run waits. See the top of this file. */
 export function waitReason(look, system) {
