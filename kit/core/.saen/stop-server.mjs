@@ -15,7 +15,8 @@
 //                                       (<state>/watchman/repos.json), settings that cannot be read (this work tree's,
 //                                       a known repo's at every folder of it that exists, or that list), a process list
 //                                       that cannot be read, a Claude program (named `claude`, or an executable under a
-//                                       `claude/versions/` folder), an ancestor of any live Claude program, a container
+//                                       `claude/versions/` folder), an ancestor of any live Claude program, a listener
+//                                       with a terminal no live Claude program holds (a person's server), a container
 //                                       or tunnel program (CARRIERS: stopping it cuts more than one server) or one with
 //                                       no readable name, a listener whose working folder cannot be read or is outside
 //                                       this work tree (naming its pid and program), or no lsof and no ss. Just before
@@ -134,6 +135,8 @@ export function main(args, system = SYSTEM) {
   for (const pid of pids) {
     if (guard.claude.has(pid)) return no(`port ${port}: pid ${pid} is a Claude program: nothing stopped`)
     if (guard.ancestors.has(pid)) return no(`port ${port}: pid ${pid} is an ancestor of a live Claude program: nothing stopped`)
+    const tty = table.get(pid)?.tty
+    if (tty && !guard.ttys.has(tty)) return no(`port ${port}: pid ${pid} has a terminal no live Claude program holds (a person's server): nothing stopped`)
   }
   for (const pid of pids) {
     const name = system.nameOf(pid, system.run)
