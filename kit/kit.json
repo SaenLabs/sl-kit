@@ -131,7 +131,8 @@
         ".saen/gate-list.mjs",
         ".saen/rule-units.mjs",
         ".saen/merge-story.mjs",
-        ".saen/batch-report.mjs"
+        ".saen/batch-report.mjs",
+        ".saen/unit-match.mjs"
       ]
     },
     "checkpoint": {
