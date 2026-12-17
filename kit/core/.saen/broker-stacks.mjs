@@ -25,8 +25,8 @@
 // ports of broker.ports (forStack) from its start until it stops, given to its commands as SAEN_PORTS and SAEN_PORT; too
 // few: take waits, `ports: ...`. N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (all of
 // them busy for it; give frees all). A lease take tells to wait is kept in `waits` (id to time) for sweep, which drops
-// gone ones. QUIET DOCKER: while another live lease is `--quiet docker`, take starts no stack (it waits; a free stack is
-// still given) and sweep starts and stops none.
+// gone ones. QUIET RUNS: while another live lease is quiet on the containers' name (`--quiet <limits.quietName>`), take
+// starts no stack (it waits; a free stack is still given) and sweep starts and stops none.
 //
 // FOR broker.mjs AND THE WATCHMAN. settings: the settings as opt-in.mjs reads them ({ commands, broker }). lease: the
 // lease file ({ id, repo, worktree, ... }). Events go to system.log({ type, repo, lease?, reason }).
@@ -283,9 +283,9 @@ export async function take(lease, settings, system = SYSTEM) {
       if (held.length > 0) return { stacks: held, start: [] }
       const free = pool.stacks.filter((stack) => stack.state === 'free').sort((a, b) => a.n - b.n).slice(0, want)
       const starts = [] // all N or none: the slots to start are pushed one by one, each counted in the next one's room
-      const quiet = free.length < want ? quietRun(where, sys, lease.id) : undefined
+      const quiet = free.length < want ? quietRun(where, sys, limits.quietName, lease.id) : undefined
       while (free.length + starts.length < want) {
-        const room = quiet ? { reason: `stack: a start waits for ${quiet.class} '${safeText(String(quiet.what)).slice(0, 64)}' (--quiet docker)` } : roomOf(pool, limits, sys, where)
+        const room = quiet ? { reason: `stack: a start waits for ${quiet.class} '${safeText(String(quiet.what)).slice(0, 64)}' (--quiet ${limits.quietName})` } : roomOf(pool, limits, sys, where)
         if (!room.ok) pool.stacks = pool.stacks.filter((stack) => !starts.includes(stack)) // none, never part
         if (!room.ok) return (waits[lease.id] = waits[lease.id] ?? sys.wall(), { wait: room.reason })
         starts.push({ n: room.n, state: 'starting', lease: lease.id, worktree: lease.worktree, since: sys.wall(), by: mine(sys), ...(room.ports ? { ports: room.ports } : {}) })
@@ -311,8 +311,8 @@ export async function take(lease, settings, system = SYSTEM) {
   return { stack: got.stacks[0], ...(got.stacks.length > 1 ? { stacks: got.stacks } : {}) }
 }
 const isWaits = (value) => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(Number.isFinite)
-/** A live lease other than `self` that is quiet on docker (DW-5b): no stack starts or stops while one lives. */
-const quietRun = (where, system, self) => entries(where, system).find((entry) => entry.kind === 'json' && entry.value.id !== self && Array.isArray(entry.value.quiet) && entry.value.quiet.includes('docker'))?.value
+/** A live lease other than `self` quiet on `name` (QUIET RUNS): no stack starts or stops while one lives. */
+const quietRun = (where, system, name, self) => entries(where, system).find((entry) => entry.kind === 'json' && entry.value.id !== self && Array.isArray(entry.value.quiet) && entry.value.quiet.includes(name))?.value
 
 /** Stops stack n with stackDown from cwd: true when it is gone. The stack is `stopping` already. */
 async function stopOne(where, file, repo, n, cwd, why_, system) {
@@ -404,7 +404,7 @@ async function sweepPool(where, file, settings, started, system) {
   const plan = await locked(where, file, repo, system, (pool_) => {
     const [steps, live] = [[], entries(where, system)] // read under the pool's lock, as take marks a stack busy (H1)
     if (isWaits(pool_.waits)) pool_.waits = Object.fromEntries(Object.entries(pool_.waits).filter(([id]) => leaseLive(id, live))) // gone: dropped
-    const hush = quietRun(where, system) !== undefined // DW-5b: no stop or start while a run is quiet on docker
+    const hush = quietRun(where, system, limits.quietName) !== undefined // QUIET RUNS: no stop or start while one lives
     const stopping = (stack, reason) => hush || (Object.assign(stack, { state: 'stopping', lease: undefined, by: mine(system) }), steps.push({ stack, stop: reason }))
     for (const stack of pool_.stacks) {
       if (stack.state === 'busy' && !leaseLive(stack.lease, live)) {

@@ -126,9 +126,10 @@ export function liveOldLeases(pattern, names, system) {
     try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' } // signal 0 only asks
   })
 }
-/** broker.stacks' keys of 1.9.2 as broker-stacks.mjs keeps them: { names?, oldLeases?, ports?, portRange? }. */
+/** broker.stacks' keys of 1.9.2 as broker-stacks.mjs keeps them: { quietName, names?, oldLeases?, ports?, portRange? }.
+ * quietName is the broker name a stack's start or stop changes (`--quiet docker` runs keep it still, broker-names.mjs). */
 export function poolKeys(settings) {
-  const [given, out] = [settings?.broker?.stacks ?? {}, {}]
+  const [given, out] = [settings?.broker?.stacks ?? {}, { quietName: 'docker' }]
   if (Array.isArray(given.names) && given.names.every((name) => typeof name === 'string' && NAME.test(name))) out.names = [...new Set(given.names)]
   if (typeof given.oldLeases === 'string' && given.oldLeases.includes('{stack}')) out.oldLeases = given.oldLeases
   if (Number.isSafeInteger(given.ports) && given.ports >= 1 && given.ports <= MOST) Object.assign(out, { ports: given.ports, portRange: settings?.broker?.ports ?? null })
