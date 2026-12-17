@@ -639,3 +639,37 @@ describe('affected-tests: an empty list for a changed code file exits 1 (story 1
     for (const ext of CODE) expect(header, ext).toMatch(new RegExp(`\\b${ext}\\b`))
   })
 })
+
+describe('story 113.2: more roots (checks.testFiles) and one answer for each changed file', () => {
+  it('a check file outside the test-file rule reaches the helper it reads, and each changed file is told apart', async () => {
+    const { dir } = repo({
+      'checks/soak.mjs': "import { soak } from './soak-helper.mjs'\n",
+      'checks/soak-helper.mjs': 'export const soak = 1\n',
+      'checks/unread.mjs': 'export const unread = 1\n',
+      'tests/a.test.mjs': "import '../src/a.mjs'\n",
+      'src/a.mjs': 'export const a = 1\n',
+      'lib/x.py': 'x = 1\n',
+    })
+    const { main } = await import(SCRIPT)
+    const answer = async (system) => {
+      const [said, each] = [[], []]
+      const code = await main(['checks/soak-helper.mjs', 'checks/unread.mjs', 'src/a.mjs', 'lib/x.py'],
+        { cwd: () => dir, out: (t) => said.push(t), err: () => {}, ...system, each: (...args) => each.push(args) })
+      return { code, said: said.join(''), each }
+    }
+    const plain = await answer({})
+    expect(plain.said).not.toContain('checks/soak.mjs')
+    const more = await answer({ testFiles: ['checks/**'] })
+    expect(more.said.split('\n')).toContain('checks/soak.mjs')
+    const roots = ['checks/soak-helper.mjs', 'checks/soak.mjs', 'checks/unread.mjs', 'tests/a.test.mjs']
+    expect(more.each).toEqual([
+      ['checks/soak-helper.mjs', ['checks/soak-helper.mjs', 'checks/soak.mjs'], 'reached'],
+      ['checks/unread.mjs', ['checks/unread.mjs'], 'reached'],
+      ['lib/x.py', roots, 'group', 'its imports are not followed'],
+      ['src/a.mjs', ['tests/a.test.mjs'], 'reached'],
+    ])
+    expect(plain.each.find(([path]) => path === 'lib/x.py')).toEqual(['lib/x.py', ['tests/a.test.mjs'], 'group',
+      'its imports are not followed'])
+    expect(plain.each.find(([path]) => path === 'checks/soak-helper.mjs')).toEqual(['checks/soak-helper.mjs', [], 'none'])
+  })
+})
