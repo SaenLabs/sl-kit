@@ -862,7 +862,10 @@ has a `builder-return.mjs` without the rule, or none and a kit lock before 1.9.0
 
 **The batch** (`checks.batch`; the merge gate, kit 1.9.2). Builds overlap, merges wait: no story branch or worktree of
 any batch is refused while a batch check runs or is red, or while an earlier batch is unmerged; the command guard no
-longer runs a batch check (before 1.9.2 it refused the next story branch until the batch's `light-check` record held).
+longer runs a batch check. Before 1.9.2 it refused the next story branch until the batch's `light-check` record held,
+with `checks: batch merge <sha 12> (<subject, 60 chars>) has no light-check record; run the batch's light check: node
+.saen/broker.mjs run --record light-check --epic <folder> -- <command>`, then the last line `command-guard: epic
+<folder> waits for its batch check`; no 1.9.2 guard prints these.
 The gate is at the merge: `node .saen/merge-story.mjs` asks `check-gate.mjs` `mergeGate`. G is the newest commit of the
 integration branch's first-parent history where the batch rule holds (a passing, clean `light-check` record of the
 epic, or with `commands.unitAll` set the green batch records of `batch-check.mjs`: see "The batch check and the full

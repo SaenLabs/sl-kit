@@ -54,11 +54,11 @@ Removed:
 
 - The batch hold: the command guard no longer runs `checks batch` at a story branch or worktree; the merge gate
   replaces it. The rule docs lost its lines.
-- Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the stage list's lines that repeated
-  "The model follows the risk", the constitution's repeated "how to use" step and wordy notes, a repeated step in
-  build.md's clean-up, and the driver page's trial-run steps written out once in prose. The set was 2,022 lines at
-  1.9.0 and 2,277 with 1.9.2's additions (the driver page is 239 of them); the cuts bring it to 2,252, still longer
-  than at 1.9.0: most remaining sentences are pinned word for word by the rule tests.
+- Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the constitution's repeated "how to
+  use" step and wordy notes, a repeated step in build.md's clean-up, and the driver page's trial-run steps written out
+  once in prose. The set was 2,022 lines at 1.9.0 and 2,277 with 1.9.2's additions (the driver page is 239 of them);
+  the cuts bring it to 2,259, still longer than at 1.9.0: most remaining sentences, and the line count of
+  `docs/WORKFLOW.md`, are pinned by the rule tests.
 
 Speed figures, stated plainly:
 
