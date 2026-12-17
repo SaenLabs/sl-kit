@@ -21,10 +21,20 @@
 // UNIT SUITES (1.9.0): unitsCheck, for this script, story-ready.mjs, a merge script and the batch check. With
 // checks.ready on and no `unitsBeforeReady: false` committed on the default branch: commands.unitAll and unitShared,
 // each when set in the settings at the merge base, need an own-tests or light-check record (of any story) of exactly
-// that command (`bash -c`, `sh -c` or its words), exit 0, clean, that `covers` the tip and does not count zero tests.
+// that command (`bash -c`, `sh -c` or its words) or of it with another stack list (STACK LISTS), exit 0, clean, that
+// `covers` the tip and does not count zero tests.
+// STACK LISTS (1.9.2, story 113.1 DW-4b; unitArgvs, the one matcher every caller of unitsCheck uses, batch-report.mjs
+// too). A record counts when its command equals the setting in every word but one: the setting's one word that lists
+// pool stacks (`t1,t2,t3`, or `<name>=t1,t2,t3`), each a name of broker.stacks.names in the settings of every default
+// ref (poolStacks: the pool; a stack it does not name, an owner's own, never counts). The record's word, the same
+// `<name>=` before it, names the stacks the run used: one or more of the setting's word, each once, in that word's
+// order or the pool's. Nothing else may differ, so a run that selects fewer tests never counts. Only the exact command
+// counts when the setting has no such word, two of them, or one of more than 12 names, or when no default ref names a
+// pool. With the broker's own pool (story 113.7) the command carries no stack list, so it is matched exactly.
 // Not checked, with one line on stderr: neither set, or work cut from a kit without this rule (the merge base's copy of
 // this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
-// the environment, passes.
+// the environment, passes; check-records.mjs refuses to record the exact command below the top folder, not yet a
+// STACK LISTS form of it.
 //
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
 //       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
@@ -114,6 +124,64 @@ function cutBeforeRule(top, from, system) {
   return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 9)
 }
 
+const SHELLS = ['bash', '/bin/bash', 'sh', '/bin/sh']
+const MAX_LISTED = 12
+const LIST_WORD = /^((?:--?)?[A-Za-z_][A-Za-z0-9_-]*=)?([^\s,=]+(?:,[^\s,=]+)*)$/
+const argvCache = new Map()
+const argvOf = (words) => createHash('sha256').update(words.join('\0')).digest('hex')
+
+/** The pool (STACK LISTS): the names in broker.stacks.names of every default ref (as opt-in.mjs readDefaultChecks finds
+ * them: origin's HEAD, main and master, else the local main and master), [] when one has none or cannot be read.
+ * `run(...args)`: git in the top folder `top`, { status, stdout }. */
+export function poolStacks(top, run) {
+  const head = run('symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
+  const named = head.status === 0 && /^refs\/remotes\/origin\/\S+$/.test(head.stdout.trim()) ? [head.stdout.trim()] : []
+  const at = (refs) => [...new Set(refs)].map((ref) => run('rev-parse', '--verify', '-q', `${ref}^{commit}`))
+    .filter((r) => r.status === 0 && COMMIT.test(r.stdout.trim())).map((r) => r.stdout.trim())
+  const remote = at([...named, 'refs/remotes/origin/main', 'refs/remotes/origin/master'])
+  let pool = null
+  for (const commit of new Set(remote.length > 0 ? remote : at(['refs/heads/main', 'refs/heads/master']))) {
+    const read = readCommitSettings(commit, top)
+    const names = read.ok && Array.isArray(read.settings.broker?.stacks?.names) ? read.settings.broker.stacks.names : []
+    pool = (pool ?? names).filter((name) => names.includes(name))
+  }
+  return pool ?? []
+}
+
+/** The other texts of `text` with its one stack list replaced (STACK LISTS); [] when only the exact text counts. */
+function stackVariants(text, pool) {
+  const words = text.split(' ')
+  const lists = words.flatMap((word, at) => {
+    const [, prefix = '', list] = LIST_WORD.exec(word) ?? []
+    const names = list?.split(',') ?? []
+    return names.length > 0 && names.every((name) => pool.includes(name)) && new Set(names).size === names.length
+      ? [{ at, prefix, names }] : []
+  })
+  if (lists.length !== 1 || lists[0].names.length > MAX_LISTED) return []
+  const { at, prefix, names } = lists[0]
+  const out = new Set()
+  for (const order of [names, [...names].sort((a, b) => pool.indexOf(a) - pool.indexOf(b))]) {
+    for (let mask = 1; mask < 2 ** order.length; mask++) {
+      const used = order.filter((_, i) => (mask >> i) & 1)
+      out.add([...words.slice(0, at), `${prefix}${used.join(',')}`, ...words.slice(at + 1)].join(' '))
+    }
+  }
+  out.delete(text)
+  return [...out]
+}
+
+/** THE MATCHER (UNIT SUITES, STACK LISTS): the set of record argv values (sha256 of the words joined by NUL) that run
+ * the command `text`: its words, `bash -c`, `/bin/bash -c`, `sh -c` or `/bin/sh -c` it, each also with its stack list
+ * replaced by the pool stacks a run used. `pool`: the pool stack names (poolStacks). */
+export function unitArgvs(text, pool = []) {
+  const key = JSON.stringify([text, pool])
+  if (!argvCache.has(key)) {
+    const forms = (one) => [one.split(' '), ...SHELLS.map((shell) => [shell, '-c', one])]
+    argvCache.set(key, new Set([text, ...stackVariants(text, pool)].flatMap(forms).map(argvOf)))
+  }
+  return argvCache.get(key)
+}
+
 /** UNIT SUITES (the top of this file): tip `tip` against the branch or commit `base`. Returns { lines (findings), said
  * (why nothing was checked), runs (commands that make the missing records), error (the default branch's settings in
  * error: the caller exits 3) }. `records`: every record, when the caller has read them. */
@@ -133,13 +201,14 @@ export function unitsCheck({ top, tip, base, story = null, epic = null }, system
   if (names.length === 0) return skip('commands.unitAll is not set')
   try { records ??= system.readRecords({}, system) } catch (error) { return out({ lines: [`check records cannot be read: ${esc(error.message)}`] }) }
   const found = out()
+  let pool = []
+  try { pool = poolStacks(top, (...args) => system.git(top, args)) } catch { /* no pool read: the exact command only */ }
   for (const name of names) {
     const text = commands[name]
-    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
-    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
+    const argv = unitArgvs(text, pool)
     // a summary that counts no test passed or failed is a run of nothing
     const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
-      argv.includes(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
+      argv.has(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
       covers(r, tip, epic === null ? [] : [`docs/epics/${epic}/`], top, system))
     if (green) continue
     const as = story === null ? `light-check --epic ${epic ?? '<epic folder>'} --what units` : `own-tests --story ${story} --class builder --what ${story}-units`
