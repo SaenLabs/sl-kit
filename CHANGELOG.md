@@ -13,8 +13,9 @@ A safety fix.
   work tree or of any repo the watchman knows; settings it cannot read refuse. Just before the signal it reads each
   listener again (pid, start time, port) and signals nothing when one changed.
 - Watchman `stray-server`: never lists those processes and ports, nor a listener with a terminal of its own. An item
-  says "look at it" with port, pid, program, folder and age, and names the stop command only when the run ledger or a
-  broker lease shows that a kit run started the process. The next pass closes the items the new rule would not list.
+  says "look at it" with port, pid, program, folder and age, and names the stop command only when the run ledger
+  shows that a kit run started the process. A server whose ancestor is a live broker run is held by that run and not
+  listed. The next pass closes the items the new rule would not list.
 - Docs, the builder agent and the guard's kill line: an alert is not permission to stop a process. An owner edits a
   judge file only while no agent is at work in that folder, or with the commit in the same command.
 

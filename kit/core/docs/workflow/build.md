@@ -141,7 +141,7 @@ review and the final review, and for a missing or unreadable token log.
 - **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
   It refuses a Claude program, an ancestor of one and a standing service, and reads the process again before the
   signal. An alert is not permission to stop a process: a watchman `stray-server` item says "look at it", and names
-  the stop command only when the run ledger or a broker lease shows a kit run started that process. Stop only what
+  the stop command only when the run ledger shows a kit run started that process. Stop only what
   you started; tell the lead about the rest.
 - **An owner edits a judge file** only while no agent is at work in that folder, or with the commit in the same
   command: the judge-file watch puts back a change made during an agent's call.

@@ -136,9 +136,9 @@ committed `.claude/settings.json`, and put one `Stage: <stage>` line in each age
   `watchman.sessionIdleMinutes` minutes (20 by default) as rule `session-idle`, for the owner. A lead waiting on its
   builders is not idle while they work.
 - A watchman `stray-server` item says "look at it", with port, pid, program, folder and age. An alert is not
-  permission to stop a process. The item names `node .saen/stop-server.mjs <port>` only when the run ledger or a
-  broker lease shows that a kit run started the process, and `stop-server.mjs` refuses a Claude program, an ancestor
-  of one and a standing service of any repo the watchman knows.
+  permission to stop a process. The item names `node .saen/stop-server.mjs <port>` only when the run ledger shows
+  that a kit run started the process; a server under a live broker run is not listed. `stop-server.mjs` refuses a
+  Claude program, an ancestor of one and a standing service of any repo the watchman knows.
 - An owner edits a judge file only while no agent is at work in that folder, or with the commit in the same command:
   the judge-file watch puts back a change made during an agent's call.
 - `saenlabs-kit check` reads the repo's own instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
