@@ -293,6 +293,21 @@ own when every name in `layers` is one this package ships).
   missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
   `SAEN_PORT` (the first). Move fixed test ports out of that range. A test port is a number the broker gives, not a
   hold: bind it on 127.0.0.1, fail on `EADDRINUSE`, and never fall back to another port.
+- Lent room (kit 1.9.1, `broker.lend`, `on` when missing): a booking that is not used does not hold a waiting run back.
+  Each lease's own process measures its CPU use every 5 seconds (its scope's `cpu.stat` `usage_usec`, else its process
+  tree's CPU time). When the waiting run at the head of the queue does not fit the booked room, the broker counts each
+  running lease at what it uses: its CPUs over the last window of at least 10 seconds times 1.25, never below its
+  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking), and its
+  memory at the larger of its minimum and 1.25 times what it uses now. That room is capped by the machine: never more
+  CPUs than are idle by the one-minute load, never more memory than MemAvailable, less the reserve in both. A run that
+  `broker.mjs run` starts may start on it; its lease and its `status` line say `lent`, and no lender's limits change.
+  Taking it back: when a lender's use rises so that the counted CPUs pass the room, the borrowers are lowered towards
+  their minimum (CPUQuota, the newest borrower first) at the next measure, within 30 seconds, with the line
+  `broker: took back <n> CPUs from <class> '<what>' (lent room short)` and a `take-back` event; no process is stopped.
+  Memory is never taken back by a limit below use: while lent memory is short, no new run starts on it. With
+  `broker.lend` set to `off`,
+  or with no live caps (macOS, no user systemd, `broker.caps` `off`), the broker books as kit 1.9.0 did, and `status`
+  says `lend: off (<why>)` once. Set the key only once every worktree has kit 1.9.1: an older kit calls it unknown.
 
 ## The quality floor
 
