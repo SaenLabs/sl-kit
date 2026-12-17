@@ -16,15 +16,14 @@ main ──► integration branch (the integrationBranch value, filled in)
         final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
 ```
 
-Stories in a batch run in parallel, each on its own worktree and branch. Batches run one after another: the next batch
-starts from the merged result of the one before. Two groups of stories that could run at the same time are one batch,
-not two parallel batches. The coordinator runs at most `workers.max` builders at once (4 when it is not set). It decides
-again before each wave and each new builder: `node .saen/workers.mjs may-start --running <n>` asks the broker whether
-one more builder's minimum fits now and prints why when it does not, leaving out the coordinator's own runs named with
-`--own <id>`, and the coordinator also asks the other leads it knows of. Holds still count: every full check, every held
-turn, every run of `commands.verifyPr` by the local gate and every `workers.mjs hold` takes its share off what the
-broker can grant. When it says no, the next builder starts when a running one ends; builders already running are not
-stopped.
+Batches run one after another: the next batch starts from the merged result of the one before. Two groups of stories
+that could run at the same time are one batch, not two parallel batches. The coordinator runs at most `workers.max`
+builders at once (4 when it is not set). It decides again before each wave and each new builder:
+`node .saen/workers.mjs may-start --running <n>` asks the broker whether one more builder's minimum fits now and prints
+why when it does not, leaving out the coordinator's own runs named with `--own <id>`, and the coordinator also asks the
+other leads it knows of. Holds still count: every full check, every held turn, every run of `commands.verifyPr` by the
+local gate and every `workers.mjs hold` takes its share off what the broker can grant. When it says no, the next builder
+starts when a running one ends; builders already running are not stopped.
 
 Every heavy run (a test suite, a build, a browser run) starts through the broker:
 `node .saen/broker.mjs run --class <class> --what <label> -- <command>`. The full check takes its own `final` lease:
@@ -139,12 +138,7 @@ review and the final review, and for a missing or unreadable token log.
   through, logged; `--for <minutes>` (1 to 240, 30 when missing) sets the lease's end. A run that is exactly
   `commands.unitAll` or `commands.unitShared` where the branch began passes, logged; never a browser or e2e one.
 - **Stop your own server with `node .saen/stop-server.mjs <port>`:** only your listener there, in your work tree.
-  It refuses a Claude program, an ancestor of one and a standing service, and reads the process again before the
-  signal. An alert is not permission to stop a process: a watchman `stray-server` item says "look at it", and names
-  the stop command only when the run ledger shows a kit run started that process. Stop only what
-  you started; tell the lead about the rest.
-- **An owner edits a judge file** only while no agent is at work in that folder, or with the commit in the same
-  command: the judge-file watch puts back a change made during an agent's call.
+  An alert is not permission to stop a process: stop only what you started; tell the lead about the rest.
 - Write the tests and run your own new or changed test and check files once, through the broker: never the whole
   suite, and never zero runs. Every Done When item has a test the worker writes and commits; the fail-before run
   and the full run come once, at the end (`docs/WORKFLOW.md`, "Check order"). Also run a seconds-long compile check of
