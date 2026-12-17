@@ -19,6 +19,8 @@
 // FOR THE OTHER KIT SCRIPTS:
 //   summarize(text, logPath)  -> { format, counts: { pass, fail, skip } | null, failures: [{ file, line, name }],
 //                             lines }   format: 'node-test', 'tap', 'vitest', 'playwright' or null; lines: at most 40
+//   failuresIn(text)          -> [{ file, line, name }]: every failure in each format the log holds, also with no
+//                             count line (a run that stopped); each once
 //   MAX_LINES                 40
 //   openLog(folder, id)       -> { path, write(chunk), close() }: writeLog's file, filled as a run goes
 //   writeLog(folder, id, text) -> the path of `<folder>/<id>.log`, mode 0600 (the folder 0700, an existing log is never
@@ -186,6 +188,30 @@ export function summarize(text, logPath = 'the log') {
   for (const one of shown) out.push(`FAIL ${one.file === null ? '?' : `${one.file}${one.line === null ? '' : `:${one.line}`}`} ${one.name}`)
   if (shown.length < failures.length) out.push(`and ${failures.length - shown.length} more failures in ${clean(logPath)}`)
   return { format: read.format, counts: read.counts, failures, lines: out }
+}
+
+/** Each format's reader and the signs that a log holds output of it, a run that stopped before its counts too. */
+const SIGNS = [
+  [readVitest, /^\s*(?:Test Files|Tests)\s+\d|^\s*FAIL\s+(?:\[[^\]]*\]\s+)?\S/],
+  [readPlaywright, /^\s+\d+\) .*:\d+:\d+ › /],
+  [readSpec, /^ℹ tests \d+$|^✖ failing tests:|^ *✖ /],
+  [readTap, /^ *not ok \d+/],
+]
+/** Every failure that a log names, in each format it holds (one log may hold the output of two runners), also when the
+ * log has no count line (a run that bailed, crashed or was killed): [{ file, line, name }], each once. */
+export function failuresIn(text) {
+  const lines = String(text).replace(ANSI, '').split(/\r?\n/).map((line) => line.slice(0, MAX_TEXT))
+  const [found, seen] = [[], new Set()]
+  for (const [reader, sign] of SIGNS) {
+    if (!lines.some((line) => sign.test(line))) continue
+    for (const one of reader(lines).failures) {
+      const failure = { file: one.file === null ? null : clean(one.file), line: one.line, name: cap(clean(one.name)) }
+      const key = JSON.stringify(failure)
+      if (!seen.has(key)) found.push(failure)
+      seen.add(key)
+    }
+  }
+  return found
 }
 
 /** The text of a log file: all of it up to 64 MiB, else its first and last halves. null when it cannot be read. */

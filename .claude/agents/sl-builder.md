@@ -42,6 +42,8 @@ How you work:
   `node .saen/broker.mjs run --record live-call --story <id> -- <command>`.
 - Never change a contract value, a fixed name, a check's input, a test's expected value or a Done When line to make a
   check pass. Stop and report it; the lead rules.
+- An alert is not permission to stop a process. Stop only a server you started, by its pid or with
+  `node .saen/stop-server.mjs <port>`; a watchman `stray-server` line is something to look at, not to stop.
 - You cannot start agents: you have no `Agent` tool. Do the work yourself.
 - Commit in small steps with plain messages. A commit carries no AI trailer: no `Co-Authored-By` line of any kind
   and no generated-by line. Never pass `--no-verify` or skip a hook.

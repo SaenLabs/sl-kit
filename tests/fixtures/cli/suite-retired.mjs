@@ -421,7 +421,9 @@ export function registerRetiredSuite() {
     const NEW_IN_140 = [['skills', 'fast-checks']]
     // The same for the skill added in 1.5.0 (story 101.11). The 1.3.0 layout leaves out both lists' skills.
     const NEW_IN_150 = [['skills', 'quality']]
-    const NEW_SINCE_130 = [...NEW_IN_140, ...NEW_IN_150]
+    // The same for the skill added in 1.9.2 (story 113.9).
+    const NEW_IN_192 = [['skills', 'drive']]
+    const NEW_SINCE_130 = [...NEW_IN_140, ...NEW_IN_150, ...NEW_IN_192]
     const oldPath = (name) => `.claude/skills/${OLD_PREFIX}${name}/SKILL.md`
     const newPath = (name) => `.claude/skills/sl-${name}/SKILL.md`
     const toOld = (p) => p.replace(/^\.claude\/skills\/sl-/, `.claude/skills/${OLD_PREFIX}`)
@@ -469,7 +471,7 @@ export function registerRetiredSuite() {
 
     it('kit.json lists the sl- paths and retires the seven old-prefix paths', () => {
       const kit = JSON.parse(readFileSync(join(KIT_NOW, 'kit.json'), 'utf8'))
-      expect(kit.kitVersion).toBe('1.9.0')
+      expect(kit.kitVersion).toBe('1.9.2')
       for (const [layer, name] of RENAMED) {
         expect(kit.layers[layer].files, layer).toContain(newPath(name))
         expect(kit.retired).toContain(oldPath(name))

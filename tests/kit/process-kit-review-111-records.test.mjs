@@ -421,8 +421,9 @@ describe('C7, C10: the documents say what the scripts do', () => {
     expect(REFERENCE).not.toContain('or with room for fewer than')
     expect(REFERENCE).toContain('no check runs it')
   })
-  it('a fix story has a new file, and one runs at a time during a red batch', () => {
-    expect(BUILD).toContain('Meanwhile one fix story at a time may start: its file is new since the red commit')
+  it('a fix story has a new file, and fix stories build side by side during a red batch', () => {
+    // kit 1.9.2 (story 113.1, DW-3 and DW-4): the one-at-a-time hold is gone; fix stories build side by side
+    expect(BUILD).toContain('Fix stories (new since the red commit, with `**Fixes batch check**: <first 12 of that>`) are built side by side and merged first')
     expect(FINISH).toContain('in a story file that is new since that commit')
   })
 })

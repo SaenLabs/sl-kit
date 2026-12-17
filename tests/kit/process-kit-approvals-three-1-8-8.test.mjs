@@ -382,6 +382,76 @@ describe('DW-8: prMockupCheck at the PR head', () => {
   })
 })
 
+// ── kit 1.9.1 (story 112.42): a new Ready answer after the stories were split ──
+
+const READY2 = 'ready to implement the split stories'
+const said = (text, iso) => ({ type: 'user', origin: { kind: 'human' }, timestamp: iso, message: { role: 'user', content: text } })
+const SPLIT = { [`${EPIC}/stories/STORY-12.3-c.md`]: NO_UI.replace('12.2', '12.3'), [`${EPIC}/stories/STORY-12.4-d.md`]: NO_UI.replace('12.2', '12.4') }
+const OLD_README = readme(A.briefHash(BRIEF))
+const NEW_README = OLD_README.replace(`- **Ready to implement**: 2026-12-08, the owner: "${READY}"`, `- **Ready to implement**: 2026-12-09, the owner: "${READY2}"`)
+const AGAIN = [...ALL, said(READY2, '2026-12-09T09:00:00.000Z')]
+const day2 = (l, files, minute, remove) => commitAt(l.root, files, `2026-12-09T09:${String(minute).padStart(2, '0')}:00Z`, remove)
+const WAS_A = /^approvals: Plan approved: the stories changed after Ready \(was 12\.1, 12\.2; now 12\.1, 12\.3, 12\.4\)/
+
+/** A: the lab's first commit holds the Ready record; B: story 12.2 removed, 12.3 and 12.4 added. */
+function split() {
+  const l = lab()
+  l.later(SPLIT, 5, [`${EPIC}/stories/STORY-12.2-b.md`])
+  return l
+}
+/** C: the Ready line replaced with a newer date and a newer owner answer, typed after B. */
+function answeredAgain() {
+  const l = split()
+  day2(l, { [`${EPIC}/README.md`]: NEW_README }, 5)
+  return l
+}
+
+describe('112.42 DW-1, DW-2: a new Ready answer after the stories were split passes', () => {
+  it('Ready at A, a story removed and two added at B, a newer Ready answer recorded at C: approved', () => {
+    expect(answeredAgain().verdict(AGAIN)).toMatchObject(OK)
+  })
+  it('the same history without the new answer still refuses with the 1.9.0 line', () => {
+    const l = split()
+    expect(l.verdict().lines[0]).toMatch(WAS_A)
+  })
+})
+
+describe('112.42 DW-4: a story changed after the newest Ready record still refuses', () => {
+  it('a story removed after C: refused', () => {
+    const l = answeredAgain()
+    day2(l, {}, 10, [`${EPIC}/stories/STORY-12.3-c.md`])
+    expect(l.verdict(AGAIN).lines[0]).toMatch(/^approvals: Plan approved: the stories changed after Ready \(was 12\.1, 12\.3, 12\.4; now 12\.1, 12\.4\)/)
+    expect(R.storySection(l.root, [FOLDER], l.system)).toBe('- story 12.3: removed after Ready: needs a new plan answer')
+  })
+  it('the old Ready line put back after C is read at its first commit, A: refused, and the report lists 12.2 removed', () => {
+    const l = answeredAgain()
+    day2(l, { [`${EPIC}/README.md`]: OLD_README }, 10)
+    expect(l.verdict(AGAIN).lines[0]).toMatch(WAS_A)
+    expect(R.storySection(l.root, [FOLDER], l.system).split('\n')).toContain('- story 12.2: removed after Ready: needs a new plan answer')
+  })
+  it('the same Ready text recorded twice (taken out at B, put back at C) is read at A: the split is listed and refused', () => {
+    const l = lab()
+    l.later({ ...SPLIT, [`${EPIC}/README.md`]: OLD_README.replace(/^- \*\*Ready to implement\*\*.*\n/m, '') }, 5, [`${EPIC}/stories/STORY-12.2-b.md`])
+    l.later({ [`${EPIC}/README.md`]: OLD_README }, 6)
+    expect(l.verdict().lines[0]).toMatch(WAS_A)
+    expect(R.storySection(l.root, [FOLDER], l.system).split('\n')).toEqual([
+      '- story 12.3: added after Ready: needs a new plan answer',
+      '- story 12.4: added after Ready: needs a new plan answer',
+      '- story 12.2: removed after Ready: needs a new plan answer',
+    ])
+  })
+  it('only the session ending of the Ready line changed after a story was removed: still the commit of C, still listed and refused', () => {
+    const l = answeredAgain()
+    day2(l, {}, 10, [`${EPIC}/stories/STORY-12.3-c.md`])
+    day2(l, { [`${EPIC}/README.md`]: NEW_README.replace(`"${READY2}" (session ${S1})`, `"${READY2}" (session ${S2})`) }, 15)
+    expect(R.storySection(l.root, [FOLDER], l.system)).toBe('- story 12.3: removed after Ready: needs a new plan answer')
+    const other = join(l.home, '.claude', 'projects', l.root.replace(/[^A-Za-z0-9]/g, '-'), `${S2}.jsonl`)
+    mkdirSync(dirname(other), { recursive: true })
+    writeFileSync(other, AGAIN.map((x) => `${JSON.stringify(x)}\n`).join(''))
+    expect(l.verdict(AGAIN).lines[0]).toMatch(/^approvals: Plan approved: the stories changed after Ready \(was 12\.1, 12\.3, 12\.4; now 12\.1, 12\.4\)/)
+  })
+})
+
 describe('DW-12: sizes', () => {
   const lines = (name) => readFileSync(join(CORE, name), 'utf8').split('\n').length - 1
   it('approvals.mjs grew by at most 3 lines and is at or under 500', () => {

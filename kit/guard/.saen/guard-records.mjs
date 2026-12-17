@@ -12,9 +12,10 @@
 // pair-guard.mjs's pair check, agent-start-guard.mjs's start check) to `guard-timing.jsonl`, exactly { time, repo,
 // guard, part, ms, limit, verdict } (part: the slowest; verdict: pass, refused, failed, slow, cached or override), and
 // one line per refusal to `guard-refusals.jsonl`, exactly { time, repo, guard, key, ms, line, ownerOnly } (ownerOnly
-// false unless the caller passes true). repo: the work tree's top folder, from its .git with no process. One write per
-// line to a file opened to append, so lines written at once stay whole. Folders 0700, files 0600, this user's; a link,
-// another user's file or a looser mode is not written; a file that would pass 8 MiB moves to `<name>.1` (one kept).
+// false unless the caller passes true) and, from kit 1.9.2, `shape` when given (guard-timing.mjs shapeOf). repo: the
+// work tree's top folder, from its .git with no process. One write per line to a file opened to append, so lines
+// written at once stay whole. Folders 0700, files 0600, this user's; a link, another user's file or a looser mode is
+// not written; a file that would pass 8 MiB moves to `<name>.1` (one kept).
 //
 // THE PARTS. In a check's worker, watchParts() names each step as it starts: `git <verb>` (`mockups` when the git
 // call names an _evidence/mockups path), `session log` (a .jsonl file open), else `records`; before the first, `start`.
@@ -135,10 +136,9 @@ export function appendRecord(name, value, env = process.env) {
 /** C1: one timing line of a per-command guard check. */
 export const timing = ({ repo, guard, part, ms, limit, verdict }, env = process.env) =>
   appendRecord(FILES.timing, { time: nowIso(), repo: String(repo), guard, part: String(part), ms: Math.round(ms), limit, verdict }, env)
-
-/** C1: one line of a refusal; ownerOnly is false unless the caller passes true. */
-export const refusal = ({ repo, guard, key, ms, line, ownerOnly = false }, env = process.env) =>
-  appendRecord(FILES.refusals, { time: nowIso(), repo: String(repo), guard, key: String(key), ms: Math.round(ms), line: String(line ?? '').slice(0, MAX_LINE), ownerOnly: ownerOnly === true }, env)
+/** C1: one line of a refusal; ownerOnly is false unless the caller passes true; shape only when it is a text. */
+export const refusal = ({ repo, guard, key, ms, line, ownerOnly = false, shape }, env = process.env) =>
+  appendRecord(FILES.refusals, { time: nowIso(), repo: String(repo), guard, key: String(key), ms: Math.round(ms), line: String(line ?? '').slice(0, MAX_LINE), ownerOnly: ownerOnly === true, ...(typeof shape === 'string' ? { shape } : {}) }, env)
 
 /** The work tree's top folder of `cwd`, from the nearest .git up (no process); cwd itself when there is none. */
 export function repoOf(cwd) {

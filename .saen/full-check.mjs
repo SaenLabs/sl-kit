@@ -34,9 +34,9 @@
 // (opt-in.mjs readDefaultChecks, as the PR rule reads it), either settings are in error, HEAD is detached, the work
 // tree is not clean, a merge, rebase, am, cherry-pick or revert (or a series of them) is not finished (work-state.mjs:
 // `refused: <line>; finish it, then run again`; the runner checks again before the command), or commands.verifyPr is
-// missing; it then writes nothing; also (exit 3) for --ports N over the ports broker.ports holds in HEAD's settings,
-// before any wait. --ports N (1 to 16): the final lease holds N test ports of broker.ports for the
-// whole check (broker-ports.mjs); the command gets them in SAEN_PORTS and SAEN_PORT. --port P fills {port}.
+// missing, writing nothing; and, before any wait, for --ports over what broker.ports holds in HEAD's settings.
+// --ports N (1 to broker.portBlock, at most 64) or block (a whole block, as broker.mjs run): the final lease holds
+// those ports of broker.ports for the whole check (broker-ports.mjs), in SAEN_PORTS and SAEN_PORT. --port P: {port}.
 // SKIPPED TESTS (skipped-tests.mjs): the command gets SAEN_REPORT_DIR; a run that exited 0 asks commands.skipList for
 // its skipped tests, and a skip not allowed makes the result `failed` (its record's what `fail`, exit 1). wait and
 // status print the `skipped tests: ...` line (and the refused names after the other lines); the skip line names the
@@ -86,25 +86,23 @@
 // value from outside (opt-in.mjs's openRepo, SAFE_GIT and gitEnv). The kit's own token log is not counted
 // (work-state.mjs treeClean).
 //
-// THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves
-// its record, checks this worktree's other runs and the total memory limit, takes a broker.mjs lease of class
-// `final` named by the run id (the CPUs of broker-caps.mjs classRange('final'), as `broker.mjs run` takes them, 2 GB up
-// to a quarter of the memory limit, see finalLease; it waits in the broker's line, saving
-// `queued` with its place when it does; SAEN_BROKER=off means no lease, and a broker that refuses or fails means no lease
-// with its reason saved as `noLease` in `started` and printed by `start`; a
-// SIGTERM while it waits leaves the line and saves `cancelled`; INSIDE A LEASE, SAEN_LEASE naming a live lease of this
-// user, it takes none and runs within that grant, as broker.mjs run does, and `start` says so in one line on stderr; when
-// that lease ends while the check runs (two failed reads of its grant, a second apart (N5); one alone is a read race),
-// the check is stopped as `cancelled`: start it outside `broker.mjs run`),
-// checks again that the work tree is clean and on the same commit, saves `started` (with the lease id, or null;
-// inside a lease, `within` with that lease's id), and only then runs the command with /bin/bash -c in the top folder,
-// in its own group, with the environment `start` was given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and SAEN_PROGRESS_FILE
-// (<state>/progress/<lease>.txt, broker-log.mjs progressFile, as broker.mjs run gives it), and no input. It
-// frees its own lease once the group is stopped. PROGRESS: the runner itself writes one line to that file,
-// `full check <run id>: <state>`, only when the state changes: `queued` (the file of its waiting entry, whose id the
-// lease takes), `running`, then the result; never on a timer, so a hung check's line stops changing. The
-// environment is never saved. The
-// check's output goes to the run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers
+// THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves its
+// record, checks this worktree's other runs and the total memory limit, takes a broker.mjs lease of class `final`
+// named by the run id (the CPUs of broker-caps.mjs classRange('final'), as `broker.mjs run` takes them, 2 GB up to a
+// quarter of the memory limit, see finalLease; it waits in the broker's line, saving `queued` with its place;
+// SAEN_BROKER=off means no lease, and a broker that refuses or fails means no lease with its reason saved as `noLease`
+// in `started` and printed by `start`; a SIGTERM while it waits leaves the line and saves `cancelled`, and a broker
+// cancel (exit 4) is a refusal, never a run outside; INSIDE A LEASE, SAEN_LEASE naming a live lease of this user, it
+// takes none and runs within that grant, as broker.mjs run does, and `start` says so in one line on stderr; when that
+// lease ends while the check runs (two failed reads of its grant, a second apart (N5); one alone is a read race), the
+// check is stopped as `cancelled`: start it outside `broker.mjs run`), checks again that the work tree is clean and
+// on the same commit, saves `started` (with the lease id, or null; inside a lease, `within` with its id), and only
+// then runs the command with /bin/bash -c in the top folder, in its own group, with the environment `start` was
+// given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and SAEN_PROGRESS_FILE (<state>/progress/<lease>.txt, broker-log.mjs
+// progressFile), and no input. It frees its own lease once the group is stopped. PROGRESS: the runner writes one line
+// to that file, `full check <run id>: <state>`, only when the state changes: `queued` (the file of its waiting entry,
+// whose id the lease takes), `running`, then the result; never on a timer, so a hung check's line stops changing.
+// The environment is never saved. The check's output goes to the run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers
 // stops what is left in the group, the runner excepted: SIGTERM, up to 10 seconds, never a standing service, and
 // SIGKILL only over the memory limit (`force`).
 //
@@ -189,7 +187,7 @@ const KINDS = ['needs', 'quiet', 'changes']
 const MEMORY_FS = [0x01021994, 0x858458f6] // statfs types: tmpfs, ramfs
 const GIT_CONFIG = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false', 'core.untrackedCache=false'].flatMap((c) => ['-c', c])
 
-// ── the system ───────────────────────────────────────────────────────────────
+// ── the system ──
 
 const SCRIPT = fileURLToPath(import.meta.url)
 
@@ -266,7 +264,7 @@ export const SYSTEM = Object.freeze({
   },
 })
 
-// ── small helpers ────────────────────────────────────────────────────────────
+// ── small helpers ──
 
 /** What fn returns, or `otherwise` when it throws. */
 const attemptOr = (fn, otherwise) => { try { return fn() } catch { return otherwise } } // prettier-ignore
@@ -284,7 +282,7 @@ const refuse = (why) => {
   throw new Refusal(why)
 }
 
-// ── git: the commit and the clean state ──────────────────────────────────────
+// ── git: the commit and the clean state ──
 
 /** The repo of the working folder (opt-in.mjs chooses it). Throws unless git agrees. */
 function findTop(cwd) {
@@ -354,7 +352,7 @@ function commitSettings(commit, top) {
   return settings
 }
 
-// ── memory ───────────────────────────────────────────────────────────────────
+// ── memory ──
 
 /** The computer's memory in bytes, or null. */
 function computerMemory(system) {
@@ -474,7 +472,7 @@ function measure(runner, limit, system, page) {
   return { ok: true, bytes: pss.reduce((a, b) => a + b, 0), pss: true }
 }
 
-// ── the state folder ─────────────────────────────────────────────────────────
+// ── the state folder ──
 
 const runFolder = (repoId, runId) => `checks/${repoId}/${runId}`
 const worktreeOf = (top) => `w${sha256(top).slice(0, 12)}`
@@ -634,7 +632,7 @@ export function checksGoing(system = SYSTEM) {
   return going
 }
 
-// ── the result ───────────────────────────────────────────────────────────────
+// ── the result ──
 
 /**
  * The result, from what happened. The first that fits, in the order at the top of this file.
@@ -689,7 +687,7 @@ function progressOf(runId) {
   return { write, to: (id, system) => { path = id === null ? null : attemptOr(() => progressFile(id, system), null) }, path: () => path } // prettier-ignore
 }
 
-// ── the runner ───────────────────────────────────────────────────────────────
+// ── the runner ──
 
 /**
  * The runner's `final` lease, named by the run id. With L the memory limit in GB: the CPUs of classRange('final'), as
@@ -707,7 +705,8 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
   const outer = env.SAEN_LEASE === undefined ? null : attemptOr(() => grantOf(env.SAEN_LEASE, system), null)
   const missing = outer === null ? null : await NAMES.outerMissing(env.SAEN_LEASE, names, system) // the names: the outer lease's only
   if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
-  const held = outer === null || ports === undefined ? { ports: [] } : PORTS.insideOf(ports, outer, env.SAEN_LEASE)
+  const own = ports === 'block' && outer !== null ? Math.max(1, PORTS.portsOf(outer).length) : ports // a block inside: the outer lease's
+  const held = outer === null || ports === undefined ? { ports: [] } : PORTS.insideOf(own, outer, env.SAEN_LEASE)
   if (held.refused !== undefined) refuse(held.refused)
   if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 }, ports: held.ports }
   const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
@@ -721,7 +720,7 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
     const why = / waits \d+ min: (.+) \(queue \d+\)\n?$/.exec(line)?.[1]
     if (k !== undefined) onWait(Number(k), why === undefined ? undefined : safeText(why).slice(0, 200))
   }
-  return acquire(spec, { ...system, err }).catch((error) => ({ noLease: safeText(String(error?.message ?? error)).slice(0, 200) }))
+  return acquire(spec, { ...system, err }).catch((error) => { if (error?.exit === 4) throw error; return { noLease: safeText(String(error?.message ?? error)).slice(0, 200) } }) // 4: cancelled (113.3): refused, never run outside
 }
 
 /** The user's cache folder (THE TEMP FOLDER, top of this file), or null when no full path is known. */
@@ -1046,7 +1045,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   })
 }
 
-// ── the commands ─────────────────────────────────────────────────────────────
+// ── the commands ──
 
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
@@ -1065,7 +1064,7 @@ function parse([command, ...args]) {
     '--story': (value) => STORY.test(value),
     '--epic': (value) => EPIC_FOLDER.test(value),
     '--port': (value) => PORT.test(value) && Number(value) <= 65535,
-    '--ports': (value) => PORTS.countOf(value) !== null,
+    '--ports': (value) => value === 'block' || PORTS.countOf(value) !== null,
     '--run': (value) => RUN_ID.test(value),
     '--commit': (value) => COMMIT.test(value),
     '--list': (value) => value !== '',
@@ -1078,7 +1077,7 @@ function parse([command, ...args]) {
     if (!allowed.includes(name) || value === undefined || !good[name](value)) return null
     const key = name.slice(2)
     if (Object.hasOwn(options, key)) return null
-    options[key] = name === '--port' || name === '--ports' ? Number(value) : value
+    options[key] = name === '--port' || (name === '--ports' && value !== 'block') ? Number(value) : value
   }
   if (command === '_runner' && (!options.run || !options.commit)) return null
   // the names, checked as broker.mjs run checks them; a bad one is bad arguments
@@ -1193,8 +1192,10 @@ async function start(asked, { top, state, repoId, out, err, system }) {
   const head = readHead(system, top)
   if (!head.branch) refuse('HEAD is detached: start runs only on a branch')
   const settings = commitSettings(head.commit, top)
-  const range = PORTS.rangeIn(settings)
-  if (asked.ports > (range?.size ?? 0)) refuse(`--ports ${asked.ports} is more than broker.ports holds (${range?.size ?? 0})`)
+  const [range, block] = [PORTS.rangeIn(settings), settings?.broker?.portBlock ?? PORTS.MOST]
+  const wanted = asked.ports === 'block' ? block : asked.ports // the runner gets `block` as given; acquire() sizes it
+  if (wanted > Math.min(block, PORTS.MOST) && asked.ports !== 'block') refuse(`--ports must be 1 to ${Math.min(block, PORTS.MOST)} (broker.portBlock, at most ${PORTS.MOST}) or block`)
+  if (wanted > (range?.size ?? 0)) refuse(`--ports ${wanted} is more than broker.ports holds (${range?.size ?? 0})`)
   const clean = cleanState(system, top)
   if (clean === 'cannot read') throw new Error('git cannot say whether the work tree is clean')
   if (clean !== 'clean') refuse('the work tree is not clean: commit or remove every change first')

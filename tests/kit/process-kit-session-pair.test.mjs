@@ -375,9 +375,8 @@ describe('DW-4 the worker\'s handoff', () => {
   }
   it('stale: the worker\'s Stop is held for it, whatever the age of the other one', () => {
     const t = dated(45, 1)
-    const [code, out, err] = stop(t, t.tree, WORKER)
-    expect([code, out]).toEqual([2, ''])
-    expect(err).toMatch(new RegExp(`^session-guard: Refresh the handoff .*\\(${DIR}/HANDOFF\\.md is 4\\d minutes old`))
+    // kit 1.9.2 (story 113.4, DW-5): a stale handoff no longer holds a Stop; the 5th-prompt reminder still names it
+    expect(stop(t, t.tree, WORKER)).toEqual([0, '', ''])
     expect(fifth(t, t.tree, WORKER)[1]).toMatch(new RegExp(`^session-guard: the handoff ${DIR}/HANDOFF\\.md is 4\\d minutes old`))
   })
   it('a worker whose project root is the main checkout is judged by the epic\'s tree, not the pointer', () => {
@@ -387,9 +386,8 @@ describe('DW-4 the worker\'s handoff', () => {
   })
   it('the lead\'s stays the pointer\'s', () => {
     const t = dated(1, 45)
-    const [code, , err] = stop(t, t.repo, LEAD)
-    expect(code).toBe(2)
-    expect(err).toContain('docs/epics/08-eight/HANDOFF.md is 4')
+    // kit 1.9.2 (story 113.4, DW-5): no Stop hold for a stale handoff, so the 5th-prompt reminder shows which one is judged
+    expect(fifth(t, t.repo, LEAD)[1]).toContain('docs/epics/08-eight/HANDOFF.md is 4')
   })
   describe('109 R9 M5: the lead\'s is read in the epic\'s worktree, else the main checkout', () => {
     const FILLED = '# Handoff\n\n## Where we are\n\n- from the epic tree\n\n## Running now\n\n- none\n'

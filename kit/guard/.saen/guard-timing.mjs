@@ -18,7 +18,58 @@
 // keepRefusal(helper, input, { guard, key, ms, line }) records the refusal line of such a hook call; it never throws.
 // It gives the line to print, for any call: an owner-only line without require-lease.mjs's push ask (command-guard.mjs's
 // own owner-away refusals) gets the ask before the owner-away words, unless alerts.ownerPush is false.
+//
+// THE SHAPE (kit 1.9.2; shapeOf, which keepRefusal gives guard-records.mjs's refusal line) of a refused hook call, so
+// that the refused shapes can be counted: never a value. A tool other than Bash or Monitor is its name. A command is
+// cut into simple commands at | || & && ; and newlines, kept as they are; each is its program (the last part of a
+// path, when it is 1 to 32 letters, digits or . _ + -; else its kind), for SHAPE_VERBS the verb (the first word after
+// it that is not an option, and not -C's or -c's value: 1 to 32 lower-case letters, digits or -), then each other word
+// as its kind: out ($(…) or backticks), var ($), flag (-), glob (* ? [ outside quotes), text (quoted), path (/), word;
+// an assignment before the program is `assign`, a redirect its operator and the kind of its target. A heredoc (`<< …`)
+// or a # that starts a word (`# …`) ends the shape: its text is never read. The verb is read only right after the
+// program or after -C's or -c's value. At most SHAPE_MAX characters.
 import process from 'node:process'
+
+const SHAPE_VERBS = new Set(['git', 'gh', 'npm', 'pnpm', 'yarn', 'bun', 'docker', 'podman', 'tmux', 'systemctl', 'kubectl', 'cargo', 'go'])
+const SHAPE_MAX = 300
+// an operator (a redirect with its fd), else a word: quoted parts, $(…) one level deep, backticks, escapes, other text
+const SHAPE_TOKEN = /\s+|(\|\||&&|[|&;\n]|\d*(?:<<<|<<|>>|&>|[<>]))|(#)|((?:'[^']*'?|"(?:\\.|[^"\\])*"?|\$\((?:[^()]|\([^()]*\))*\)?|`[^`]*`?|\\.?|[^\s|&;<>'"`\\])+)/gy
+const kindOf = (w) => (/\$\(|`/.test(w) ? 'out' : /\$/.test(w.replace(/'[^']*'/g, '')) ? 'var' : /^['"]?-/.test(w) ? 'flag'
+  : /[*?[]/.test(w.replace(/'[^']*'|"[^"]*"/g, '')) ? 'glob' : /['"]/.test(w) ? 'text' : w.includes('/') ? 'path' : 'word')
+
+/** THE SHAPE of a hook input (the top of this file), or null when it names no tool. */
+export function shapeOf(input) {
+  const tool = input?.tool_name
+  if (typeof tool !== 'string' || tool === '') return null
+  const command = input?.tool_input?.command
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof command !== 'string') return tool.slice(0, 64)
+  const parts = []
+  let [at, skip, redirect] = ['program', false, false] // at: what the next word is (program, verb or args)
+  SHAPE_TOKEN.lastIndex = 0
+  for (let m; parts.join(' ').length <= SHAPE_MAX && (m = SHAPE_TOKEN.exec(command)) !== null && m[0] !== '';) {
+    const [, op, hash, word] = m
+    if (hash !== undefined) return [...parts, '# …'].join(' ') // a comment's text is never read
+    if (op !== undefined) {
+      if (/<<$/.test(op)) return [...parts, '<< …'].join(' ') // a heredoc's text is never read
+      ;[at, redirect] = /[<>]/.test(op) ? [at, true] : ['program', false]
+      parts.push(op === '\n' ? ';' : op)
+    } else if (word === undefined) continue
+    else if (redirect) parts.push(kindOf(word)), (redirect = false)
+    else if (at === 'program' && /^[A-Za-z_]\w*\+?=/.test(word)) parts.push('assign')
+    else if (at === 'program') {
+      const name = word.slice(word.lastIndexOf('/') + 1)
+      const program = /^[A-Za-z0-9._+-]{1,32}$/.test(name) ? name : kindOf(word)
+      ;[at, skip] = [SHAPE_VERBS.has(program) ? 'verb' : 'args', false]
+      parts.push(program)
+    } else if (at === 'verb' && !skip && /^[a-z0-9][a-z0-9-]{0,31}$/.test(word)) parts.push(word), (at = 'args')
+    else { // a verb only right after the program or a -C/-c value: after any other option the verb is not read
+      parts.push(kindOf(word))
+      if (at === 'verb') [skip, at] = /^-[Cc]$/.test(word) ? [true, 'verb'] : skip ? [false, 'verb'] : [false, 'args']
+    }
+  }
+  const shape = parts.join(' ')
+  return shape.length > SHAPE_MAX ? `${shape.slice(0, SHAPE_MAX - 2)} …` : shape
+}
 
 /** Only a hook call that names its session is recorded (a hand-run or test payload is not). */
 export const recorded = (input) => typeof input?.session_id === 'string' && input.session_id !== ''
@@ -85,7 +136,7 @@ export async function keepRefusal(helper, input, { guard, key, ms, line }) {
     if (ask && !line.includes(ask)) said = line.replace(lease.OWNER_AWAY, `${ask}\n${lease.OWNER_AWAY}`)
     if (recorded(input)) {
       const R = await recordsOf(helper)
-      R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly })
+      R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly, shape: shapeOf(input) ?? undefined }) // 1.9.2: THE SHAPE
     }
   } catch {
     // a record never changes a decision

@@ -249,6 +249,21 @@ describe('DW-6: a story merged with no unit record is a warning beside the reade
     expect(r.stdout).toContain('warning: 12.1 was merged in this batch with no merge-readers summary')
   })
 
+  it('story 113.1 DW-4b: a record with fewer pool stacks counts; an owner\'s stack or fewer words does not', () => {
+    const lab = new Lab({ commands: { ...only, unitAll: 'echo units t1,t2,t3' },
+      settings: guard({ broker: { stacks: { names: ['t1', 't2', 't3'] } } }) })
+    const ran = (story, text) => append({ v: 1, time: new Date().toISOString(), kind: 'own-tests', story, epic: EPIC,
+      commit: lab.git('rev-parse', `story/${story}-x`), clean: true, files: [], exit: 0, signal: null, ranS: 1, lease: null,
+      what: 'units', argv: createHash('sha256').update(['bash', '-c', text].join('\0')).digest('hex') }, lab.system)
+    for (const id of ['12.1', '12.2', '12.3']) lab.merge(id)
+    ran('12.1', 'echo units t1,t3')
+    ran('12.2', 'echo units t1,t9')
+    ran('12.3', 'echo units')
+    const r = lab.run(['--epic', EPIC, '--base', lab.base])
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(warnings(r).map((line) => line.split(' ')[1])).toEqual(['12.2', '12.3'])
+  })
+
   it('turned off: no unit warning', () => {
     const lab = new Lab({ commands: only, settings: guard({ unitsBeforeReady: false }) })
     lab.merge('12.1')

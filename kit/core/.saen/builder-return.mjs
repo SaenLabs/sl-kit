@@ -6,10 +6,11 @@
 // It uses Node built-ins, reads the check records (check-records.mjs) and starts only git, from a list of arguments
 // and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
 //
-//   node .saen/builder-return.mjs check --epic <folder> --story <id> [--base <branch>] <file | ->
+//   node .saen/builder-return.mjs check --epic <folder> --story <id> [--base <branch>] [--branch fix/<name>] <file | ->
 //       reads the last 5 lines of the reply (a file, or `-` for standard input) and checks, in this order:
 //         STATUS: done | blocked | stopped          any other word, `running` included, is refused
-//         COMMIT: <12 to 40 hex>                    the start of the tip of the branch `story/<id>-*`
+//         COMMIT: <12 to 40 hex>                    the start of the tip of the branch `story/<id>-*` (with --branch,
+//                                                   kit 1.9.2: of that fix branch)
 //         FILES: <path>, <path>, ...                the same set as `git diff --name-only <base>...<COMMIT>`
 //         CHECKS: <record id> <kind> <exit>; ...    or `none`: each a check record of the story with that kind and
 //                                                   exit code (the id is check-records.mjs recordId), run at
@@ -20,10 +21,15 @@
 // UNIT SUITES (1.9.0): unitsCheck, for this script, story-ready.mjs, a merge script and the batch check. With
 // checks.ready on and no `unitsBeforeReady: false` committed on the default branch: commands.unitAll and unitShared,
 // each when set in the settings at the merge base, need an own-tests or light-check record (of any story) of exactly
-// that command (`bash -c`, `sh -c` or its words), exit 0, clean, that `covers` the tip and does not count zero tests.
+// that command (`bash -c`, `sh -c` or its words) or of it with another stack list (STACK LISTS), exit 0, clean, that
+// `covers` the tip and does not count zero tests.
+// STACK LISTS (1.9.2, story 113.1 DW-4b): unit-match.mjs, the one matcher, has the rule: the record's command may
+// differ from the setting only in its one list of pool stacks (broker.stacks.names on every default ref), and names
+// only pool stacks. The refusal line says when a run on other pool stacks also counts.
 // Not checked, with one line on stderr: neither set, or work cut from a kit without this rule (the merge base's copy of
-// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
-// the environment, passes.
+// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run with a filter in
+// the environment passes; check-records.mjs refuses to record the command, in any form the matcher takes, below the
+// top folder.
 //
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
 //       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
@@ -38,16 +44,16 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { createHash } from 'node:crypto'
 import { covers, read, readAll, recordId, SYSTEM as RECORDS } from './check-records.mjs'
 import { readCommitSettings, readDefaultChecks } from './opt-in.mjs'
+import { poolStacks, stackVariants, unitArgvs } from './unit-match.mjs'
 
 const NAME = 'builder-return'
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const MAX_REPLY = 64 * 1024
 const KEYS = ['STATUS', 'COMMIT', 'FILES', 'CHECKS', 'OPEN']
 const WORDS = ['done', 'blocked', 'stopped']
-const USAGE = `usage: node .saen/${NAME}.mjs check --epic <folder> --story <id> [--base <branch>] <file | ->`
+const USAGE = `usage: node .saen/${NAME}.mjs check --epic <folder> --story <id> [--base <branch>] [--branch fix/<name>] <file | ->`
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
@@ -132,20 +138,23 @@ export function unitsCheck({ top, tip, base, story = null, epic = null }, system
   if (names.length === 0) return skip('commands.unitAll is not set')
   try { records ??= system.readRecords({}, system) } catch (error) { return out({ lines: [`check records cannot be read: ${esc(error.message)}`] }) }
   const found = out()
+  let pool = []
+  try { pool = poolStacks(top, (...args) => system.git(top, args)) } catch { /* no pool read: the exact command only */ }
   for (const name of names) {
     const text = commands[name]
-    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
-    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
+    const argv = unitArgvs(text, pool)
     // a summary that counts no test passed or failed is a run of nothing
     const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
-      argv.includes(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
+      argv.has(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
       covers(r, tip, epic === null ? [] : [`docs/epics/${epic}/`], top, system))
     if (green) continue
     const as = story === null ? `light-check --epic ${epic ?? '<epic folder>'} --what units` : `own-tests --story ${story} --class builder --what ${story}-units`
     const run = `node .saen/broker.mjs run --record ${as} -- bash -c '${text.replaceAll("'", "'\\''")}'`
     found.runs.push(run)
+    const others = stackVariants(text, pool).length > 0 ? `a run with its list of stacks made any of the pool stacks ` +
+      `${esc(pool.join(','))} also counts; ` : ''
     found.lines.push(`no green unit record (commands.${name}) covering ${tip.slice(0, 12)} (only unitsBeforeReady: false ` +
-      `committed on the default branch turns this off); run from the top folder: ${esc(run)}`)
+      `committed on the default branch turns this off); ${others}run from the top folder: ${esc(run)}`)
   }
   return found
 }
@@ -162,16 +171,17 @@ function units(tip, { story, epic, from }, system) {
 
 /** The mismatches of a parsed block against git and the records: an array of lines (empty: ok). `notes` gets one line
  * for each accepted check: whether it ran at the returned commit or an earlier one. */
-export function compare(keys, { story, epic, base }, system = SYSTEM, notes = []) {
+export function compare(keys, { story, epic, base, branch }, system = SYSTEM, notes = []) {
   const out = []
   let full = null
   if (!WORDS.includes(keys.STATUS)) out.push(`STATUS: ${esc(keys.STATUS)} is not ${WORDS.join(', ')}`)
   if (['blocked', 'stopped'].includes(keys.STATUS) && keys.OPEN === 'none') out.push(`OPEN: needs a reason when STATUS is ${keys.STATUS}`)
-  const tips = system.git(['for-each-ref', '--format=%(objectname)', `refs/heads/story/${story}-*`])
+  const named = branch ?? `story/${story}-*` // kit 1.9.2: a fix/<name> branch (merge-story.mjs --branch)
+  const tips = system.git(['for-each-ref', '--format=%(objectname)', `refs/heads/${named}`])
   const tip = tips.stdout.trim().split('\n').filter(Boolean)
   if (!/^[0-9a-f]{12,40}$/.test(keys.COMMIT)) out.push(`COMMIT: ${esc(keys.COMMIT)} is not 12 to 40 hex`)
-  else if (tip.length > 1) out.push(`COMMIT: more than one branch matches story/${story}-*`)
-  else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of story/${story}-*`)
+  else if (tip.length > 1) out.push(`COMMIT: more than one branch matches ${named}`)
+  else if (!tip.some((id) => id.startsWith(keys.COMMIT))) out.push(`COMMIT: ${keys.COMMIT} is not the tip of ${esc(named)}`)
   else {
     full = tip.find((id) => id.startsWith(keys.COMMIT))
     const from = base ?? integrationOf(system.git(['show', 'HEAD:.saen/process.json']).stdout, epic)
@@ -218,12 +228,13 @@ export function main(args, system = SYSTEM) {
   const asked = {}
   let from = null
   for (let i = 0; i < rest.length; i++) {
-    if (['--epic', '--story', '--base'].includes(rest[i]) && i + 1 < rest.length) asked[rest[i].slice(2)] = rest[++i]
+    if (['--epic', '--story', '--base', '--branch'].includes(rest[i]) && i + 1 < rest.length) asked[rest[i].slice(2)] = rest[++i]
     else if (from === null && (rest[i] === '-' || !rest[i].startsWith('-'))) from = rest[i]
     else return system.err(`${USAGE}\n`), 2
   }
   if (verb !== 'check' || from === null || !STORY.test(asked.story ?? '') || !FOLDER.test(basename(asked.epic ?? '')) ||
-    (asked.base !== undefined && !BRANCH.test(asked.base))) return system.err(`${USAGE}\n`), 2
+    (asked.base !== undefined && !BRANCH.test(asked.base)) ||
+    (asked.branch !== undefined && !/^fix\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(asked.branch))) return system.err(`${USAGE}\n`), 2
   let text
   try { text = system.input(from).toString('utf8') } catch { return system.err(`${NAME}: cannot read ${esc(from)}\n`), 2 }
   const block = parseBlock(text)
@@ -232,7 +243,8 @@ export function main(args, system = SYSTEM) {
     return 1
   }
   const notes = []
-  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base }, system, notes)
+  const problems = compare(block.keys, { story: asked.story, epic: basename(asked.epic), base: asked.base,
+    branch: asked.branch }, system, notes)
   if (problems.length > 0) return system.out(`${problems.join('\n')}\n`), problems.settingsError ? 3 : 1
   system.out(`${notes.map((n) => `${NAME}: ${n}\n`).join('')}${NAME}: ok\n${block.keys.STATUS === 'done' && block.keys.CHECKS === 'none' ? `${NAME}: no checks recorded\n` : ''}`)
   return 0

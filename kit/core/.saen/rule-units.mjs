@@ -10,7 +10,7 @@
 //   node .saen/rule-units.mjs no-save --epic <epic folder name> --story <id>
 //
 // THE DIFF. The story branch is the one local branch that fits approvals.storyBranch (`story/{story}-*` when not set)
-// for the story id. It is compared with its merge base with the epic's integration branch (the integrationBranch
+// for the story id; with --branch fix/<name> (kit 1.9.2, merge-story.mjs), that branch. It is compared with its merge base with the epic's integration branch (the integrationBranch
 // setting at HEAD, else `feature/epic-<folder>`; local or origin's), else with the default branch. A branch that is not found, found twice, or has no merge base:
 // exit 1 with the reason, never 0. At most the first 2000 changed paths are read; a longer diff names the rest as not
 // read and exits 1.
@@ -47,7 +47,8 @@ import { fileURLToPath } from 'node:url'
 import { gitEnv, matchesPath, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 
 const NAME = 'rule-units'
-const USAGE = 'usage: node .saen/rule-units.mjs units|no-save --epic <epic folder name> --story <id>'
+const USAGE = 'usage: node .saen/rule-units.mjs units|no-save --epic <epic folder name> --story <id> [--branch fix/<name>]'
+const FIX_BRANCH = /^fix\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const MAX_PATHS = 2000
 const MAX_BYTES = 256 * 1024 * 1024
 const GIT_TIMEOUT_MS = 120_000
@@ -136,7 +137,7 @@ function startingCommits(system, top, epic) {
 
 /** The story branch's commit and the commit its changes start from. Throws Stop. */
 function whereIs(system, top, settings, asked, starts) {
-  const pattern = settings.approvals.storyBranch.split('{story}').join(asked.story)
+  const pattern = asked.branch ?? settings.approvals.storyBranch.split('{story}').join(asked.story) // 1.9.2: a fix branch
   const listed = gitText(system, top, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], 'listing the branches')
   const branches = listed.split('\n').filter((name) => name !== '' && matchesPath(pattern, name))
   if (branches.length === 0) throw stop(`no local branch fits ${safe(pattern)}, so the story ${asked.story} has no diff to read`)
@@ -282,11 +283,12 @@ function units(system, asked) {
 export function parseArgs(args) {
   const [name, ...rest] = args
   if (name !== 'units' && name !== 'no-save') return null
-  if (rest.length !== 4) return null
+  if (rest.length !== 4 && rest.length !== 6) return null
   const asked = { name, epic: undefined, story: undefined }
-  for (let i = 0; i < 4; i += 2) {
+  for (let i = 0; i < rest.length; i += 2) {
     if (rest[i] === '--epic' && asked.epic === undefined && FOLDER.test(rest[i + 1])) asked.epic = rest[i + 1]
     else if (rest[i] === '--story' && asked.story === undefined && STORY.test(rest[i + 1])) asked.story = rest[i + 1]
+    else if (rest[i] === '--branch' && asked.branch === undefined && FIX_BRANCH.test(rest[i + 1])) asked.branch = rest[i + 1]
     else return null
   }
   return asked.epic !== undefined && asked.story !== undefined ? asked : null

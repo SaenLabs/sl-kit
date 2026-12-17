@@ -238,9 +238,7 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   `commands.typecheck` (each when it is set, and not twice when two have the same text), so a lint or type error stops
   the push and does not wait for the full check.
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
-  while agents or runs go. The guard holds a stop once, and never twice within 10 minutes, with `session-guard: post a
-  one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no
-  message for 10 minutes.
+  while agents or runs go. The guard holds no stop for it (kit 1.9.2).
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
@@ -288,11 +286,74 @@ own when every name in `layers` is one this package ships).
   `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
   and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
   get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
-  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to 16) on
+  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to
+  `broker.portBlock`, 64 when not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
   missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
   `SAEN_PORT` (the first). Move fixed test ports out of that range. A test port is a number the broker gives, not a
   hold: bind it on 127.0.0.1, fail on `EADDRINUSE`, and never fall back to another port.
+- Lent room (kit 1.9.1, `broker.lend`, `on` when missing): a booking that is not used does not hold a waiting run back.
+  Each lease's own process measures its CPU use every 5 seconds (its scope's `cpu.stat` `usage_usec`, else its process
+  tree's CPU time). When the waiting run at the head of the queue does not fit the booked room, the broker counts each
+  running lease at what it uses: its CPUs over the last window of at least 10 seconds times 1.25, never below its
+  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking), and its
+  memory at the larger of its minimum and 1.25 times what it uses now. That room is capped by the machine: never more
+  CPUs than are idle by the one-minute load, never more memory than MemAvailable, less the reserve in both. A run that
+  `broker.mjs run` starts may start on it; its lease and its `status` line say `lent`, and no lender's limits change.
+  Taking it back: when a lender's use rises so that the counted CPUs pass the room, the borrowers are lowered towards
+  their minimum (CPUQuota, the newest borrower first) at the next measure, within 30 seconds, with the line
+  `broker: took back <n> CPUs from <class> '<what>' (lent room short)` and a `take-back` event; no process is stopped.
+  Memory is never taken back by a limit below use: while lent memory is short, no new run starts on it. With
+  `broker.lend` set to `off`,
+  or with no live caps (macOS, no user systemd, `broker.caps` `off`), the broker books as kit 1.9.0 did, and `status`
+  says `lend: off (<why>)` once. Set the key only once every worktree has kit 1.9.1: an older kit calls it unknown.
+  Lending counts a lease at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18 however
+  little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
+  (`--cpu 4-18`, or `broker.classCpu`) and the second one starts on lent room.
+- Small runs pass a waiting builder (kit 1.9.2): when the head of the queue is a `builder` or `nightly` run that cannot
+  start now (neither on the booked room nor on lent room), a run behind it whose own minimum fits starts at once, with
+  its minimum only, never on lent room, and never when it would take a name (`--needs`, `--quiet`, `--changes`) the
+  head needs. Behind a `final` or `release` head nothing starts, and once the head has waited 10 minutes no new run
+  passes it (runs that passed before keep their room until they end).
+- Stacks and shared services (kit 1.9.2): `broker.mjs run --needs stack --stacks <n>` takes n pool stacks at once or
+  none, and the run reads them from `SAEN_STACK_IDS` and `SAEN_STACK_NAMES` (`SAEN_STACK_ID` and `SAEN_STACK_NAME` are
+  the first). A name in `broker.shared` (a service that is one by design, such as a GPU model server) is never a lock:
+  a run's `--needs` of it waits for nothing, and the broker counts its users (`status`, the `grant` and `end` events).
+  A `--quiet docker` run does not start while a pool stack starts or stops.
+- `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
+  `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
+  started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never
+  a session manager (a process whose parent is process 1, such as the user's systemd or a tmux server, which adopts
+  orphans); from a shell, run `exec node .saen/broker.mjs cancel <id>` so that the shell's parent is the caller. Any
+  other caller gets exit 1 with `broker: cancel refused: ...`; an id that is not waiting gets exit 1 with `broker: no
+  waiting run <id>`. A shared parent passes: agents of one session whose session process starts `cancel` can cancel
+  each other's waits, so the rule guards against mistakes; it is not a security boundary (the same user can end the
+  process anyway). A cancelled full check (`full-check.mjs start`) is refused with that line; it never runs outside the
+  broker. `release <id>` on a waiting run is not a cancel: the run writes its place again at its next look.
+- A run held at its own memory limit (kit 1.9.2): with live caps, a run that stated `--mem` and whose memory use sits at
+  its MemoryHigh (95 % of it or more) while the machine has free memory gets its MemoryHigh raised: to its `--mem`
+  maximum when that is at least 0.1 GB higher and fits, else to 1.25 times its use, within the free memory (MemAvailable
+  less `broker.reserveMemGb` and the unused part of each booking, less the minimum memory of the run waiting at the
+  head of the queue), so never into the reserve and never into what the head needs. It is never raised past the run's
+  `--mem` maximum or its MemoryMax. Only MemoryHigh changes, and the run's memory booking becomes the new value; nothing
+  is lowered or stopped. The broker looks at each look of a waiting run, at each lease end and, with `broker.lend` on,
+  at each 5-second measure of the run itself, says
+  `broker: raised MemoryHigh of <class> '<what>' to <GB> GB (it used <GB> GB at its limit of <GB> GB; <GB> GB free)`
+  and logs a `memory-raise` event (`memGb`: the new booking, `usedGb`). A file it cannot read changes nothing. The
+  memory pressure hold (`broker.psi` `holdAvg10`) no longer holds the queue for one such run while the machine has
+  memory free (MemAvailable above the reserve): the largest own `memory.pressure` (some avg10) of a scope at its limit
+  is taken off the machine's figure, and only what is left is compared with `holdAvg10`. Once the raise lifts the run
+  off its limit its pressure is no longer taken off, so the hold can come back for some tens of seconds, until the
+  machine's 10-second average falls.
+- Booked and used in the event log (`<stateDir>/leases/events.jsonl`): a `grant` has `booked` (`{ cpu, memGb }`, its
+  grant) and `machine`; the first `wait` of a run has `asked` (its minimum) and `machine`; `machine` is the live
+  leases' booking summed (`booked`), the CPUs they use as measured for lending (`usedCpu`, null when none is measured,
+  and `unmeasured`, how many are not) and `idleCpu` (the CPUs less the one-minute load at that moment). An `end` has
+  `booked`, `usedCpu` (CPUs on average over the run, from its scope's cgroup `cpu.stat`, else its process tree) and
+  `usedPerMin` (CPUs in each minute; the last minute is partial), both left out when nothing could be read. A lease the
+  full check or `parallel-suite.mjs` takes and releases itself gets the same `end` when it is released. A run that
+  waits for a pool stack logs `stack-wait` when that wait starts and again, with `waitedS` and `waitedMin`, when it
+  ends (with `stack` null when none was taken).
 
 ## The quality floor
 
@@ -418,7 +479,11 @@ What else the command guard refuses, each with one fixed line (one line when pri
 
 - a process stopped by name or pattern (`killall`, `skill`, `pkill` without `-P <pid>`, `kill` with a name): stop it by
   PID (`kill <pid>`), by port (`node .saen/stop-server.mjs <port>`, your own listener only)
-  or by parent (`pkill -P <pid>`);
+  or by parent (`pkill -P <pid>`). An alert is not permission to stop a process: stop only what you started.
+  Since kit 1.9.1 `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`,
+  or an executable under a `claude/versions/` folder), an ancestor of a live Claude program, a port in
+  `standingServices` of this work tree or of any repo the watchman knows, and settings it cannot read; just before
+  the signal it reads each listener again (pid, start time, port) and signals nothing when one changed;
 - a checked program redefined as a function or an alias;
 - text given to a shell that the guard cannot read;
 - an inline program that names a hook, a gate, `git push` or `commit`, or a process-stopping action;
@@ -428,7 +493,7 @@ What else the command guard refuses, each with one fixed line (one line when pri
 
 ```
 command-guard: stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern
-also matches other sessions.
+also matches other sessions. An alert is not permission to stop a process: stop only what you started.
 command-guard: a program this guard checks must not be redefined as a function or an alias.
 command-guard: the text given to a shell cannot be read. Run the command directly.
 command-guard: an inline program must not name hook, gate, git push or commit, or process-stopping actions.
@@ -496,7 +561,8 @@ a script text that cannot be read is refused; `node --check`, `node --test` and 
 script file written first and run second, a name built at run time (from character codes, base64, a folder listing or
 `process.env`), or a write word it does not list. Past it, the judge-file watch compares the judge files before and
 after each call, puts a changed one back and refuses: it misses a change made and put back inside one call,
-and one made between two calls is taken as the owner's and logged.
+and one made between two calls is taken as the owner's and logged. So an owner edits a judge file only while no
+agent is at work in that folder, or with the commit in the same command.
 
 **The kit lock** (kit 1.9.0). In the integration worktree of an approved epic (the full approvals check), a change
 to the lock or a lock-listed file is judged by its result, not by the command that made it: it is kept only when the
@@ -794,14 +860,21 @@ folder as `bash -c '<command>'`; the finding prints the full `broker.mjs run --r
 set, or work cut from a kit without this rule, one line says the units were not checked. That is work whose merge base
 has a `builder-return.mjs` without the rule, or none and a kit lock before 1.9.0, so work cut on 1.8.x is exempt.
 
-**The batch** (`checks.batch`). At the next story branch or worktree of an epic, every merge commit on the integration
-branch's first-parent history since the default branch must be an ancestor of, or equal to, a passing, clean
-`light-check` record of the epic. Otherwise the command guard refuses with `checks: batch merge <sha 12> (<subject, 60
-chars>) has no light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic
-<folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
-SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
-With `commands.unitAll` set, the rule reads the green batch records of `batch-check.mjs` instead (see "The batch
-check and the full run").
+**The batch** (`checks.batch`; the merge gate, kit 1.9.2). Builds overlap, merges wait: no story branch or worktree of
+any batch is refused while a batch check runs or is red, or while an earlier batch is unmerged; the command guard no
+longer runs a batch check. Before 1.9.2 it refused the next story branch until the batch's `light-check` record held,
+with `checks: batch merge <sha 12> (<subject, 60 chars>) has no light-check record; run the batch's light check: node
+.saen/broker.mjs run --record light-check --epic <folder> -- <command>`, then the last line `command-guard: epic
+<folder> waits for its batch check`; no 1.9.2 guard prints these.
+The gate is at the merge: `node .saen/merge-story.mjs` asks `check-gate.mjs` `mergeGate`. G is the newest commit of the
+integration branch's first-parent history where the batch rule holds (a passing, clean `light-check` record of the
+epic, or with `commands.unitAll` set the green batch records of `batch-check.mjs`: see "The batch check and the full
+run"). A fix story (its file names, with `**Fixes batch check**:`, a red batch check after G) is never held. Any other
+story waits, with `checks: story <id> may not merge yet: ...`, while a story of an earlier `**Batch**:` label has no
+merge, or a code commit after G is not a merge of a fix story or of a story of its own batch with a green unit record.
+A story cut before G merges the integration branch in first, in its worktree (`checks: story <id> does not hold the
+green integration commit <sha 12>: merge <integration branch> into the story in its worktree ...`); its unit and
+own-tests records are then made on the new tip. Every doubt refuses.
 
 **The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added or changed since the
 merge base, a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit
@@ -815,8 +888,8 @@ fail-before run of <path>: ...`, `checks: <path> passed on the base`, `checks: t
 proven (...)`, `checks: no full run covering <sha 12> (node
 .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>` and `checks: cut file not cleared: <path>`;
 `gh pr create` on the epic branch is refused with them, and `release-report.mjs check` prints them before its own lines.
-`SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
-cannot be logged is refused.
+`SAEN_GUARD_OVERRIDE=<reason>` passes the PR rule and is logged, as for the approvals gate; one that cannot be logged
+is refused. The merge gate takes no override (kit 1.9.2).
 
 **Fixes after a full run.** What a red full run needs, what a fix after a green one needs and when a new full run is
 asked for is the PR rule: `docs/workflow/finish-and-release.md`, "The PR's checks". Its records: where the repo sets
@@ -920,6 +993,7 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
 | `SAEN_FILES` | `runChecks`, `unitAll` (at a story merge) | a file of check names (or, for `unitAll`, unit test files), one a line; for `runChecks` the one line `FULL` means every browser check. A `unitAll` whose text does not name `SAEN_FILES` is not run at a story merge: it waits for the batch check |
 | `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
+| `SAEN_READERS` | `checksForChange` (kit 1.9.2) | a file of `<test file><TAB><changed file>` lines: the test and check files that read each changed file, so a changed shared helper adds every check that reads it. Optional to use; a command that used it prints the line `READERS: used`. When the file is not empty and the answer has no such line, the kit counts the answer as `FULL` |
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
 | `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
@@ -927,7 +1001,9 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
 
 `commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
-read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`. A red full run whose `verifyPr` wrote no `complete` cannot
+read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`, and prints `STOPPED: <check name>` for a check that
+stopped at its first failing step (kit 1.9.2): a red batch check names that check, as its failure list may be short;
+a runner should go on past a failure where it can. A red full run whose `verifyPr` wrote no `complete` cannot
 start a chain of re-runs (the PR rule says what that costs). A clean, green full run counts as the `screens` part of
 its commit.
 
@@ -991,6 +1067,46 @@ run-ledger entry names (by its story), and the leases' progress files are all ol
 on builders is not idle while they work. The limit is the session's own repo's setting, read from HEAD of its folder;
 never another repo's. The finding is rule `session-idle`,
 level `owner`, subject the session id, action `idle <m> min on <branch>: <in flight>`.
+
+**The watcher acts (kit 1.9.2).** The timer runs every `watchman.everyMin` minutes, 5 when missing. Once it is
+installed, the watchman acts on the kit-owned rows of each repo, a lease's or one it knows only from earlier passes,
+unless that repo sets `watchman.fix` to `off`; a missing `watchman` group no longer turns acting off. When in doubt it
+does nothing and reports. What it does with
+no judgement: it removes dead lease and wait files, starts a pool stack for a waiting run only where the repo has a pool
+(`commands.stackUp`, or a pool file), wakes the waiting runs when the head fits the lent room of `broker.lend`, gives
+back room under live caps, and starts the same complete batch check again (`--parts` naming the parts that check ran;
+after a reboot, the whole check, also when a quick pass or another run removed the dead leases first) for a part that
+never ran: one that ended red in under a second with no signal, such as a refused or not-clean start. It does that
+once per commit, from the worktree's own `.saen/batch-check.mjs`, in a clean worktree at that commit whose branch is no
+`story/` or `fix/` branch (with none, a report only), never beside a
+running batch check, and never when any line of that check on that commit ran red, however its newest line ended: a
+part that ran red is not run again without a new commit. A part still red in under a second after its re-run gets a
+`fix` line; a part stopped by a signal before it ran is reported (`part-cancelled`) and never started again.
+
+Each pass it measures, per repo: the idle-wait minutes (a run with no stack to wait for, waiting while the free CPUs
+and memory cover its minimum; target 0; a wait for a name, or behind a `final` or `release` head, still counts),
+written to `<state folder>/watchman/idle-wait.json` as `{ "<repo id>": <minutes today> }`; a run using under half of
+the CPUs it booked (a final too); a run with no progress for 15 minutes; a run waiting 5 minutes for a stack. A full
+pass also reads each repo's epics with a batch record in the last 24 hours or a live run: on the newest record's
+commit, a part that ran red 10 minutes ago with no fix started (no newer `fix/` branch, `fix` run or branch holding
+that commit); at the tip of the branch that holds that commit (no such branch: nothing), the next batch with approved
+stories and no builder, free worker slots (`workers.max`) beside approved stories of any batch not yet started, and an
+agent that only waits: on a units record queued 10 minutes, or on its merge turn (its records pass on its tip). Once
+such a queued wait is gone and no record of that commit was written since, the watchman starts the same record once,
+in a worktree `git worktree list` shows; never for a record it started itself, and never with `watchman.fix` off.
+
+It never starts a builder, a fixer or a session. For those it writes one line, exactly
+`watch: <finding id> <epic> fix|build|close <ids>`, to `<state folder>/drive/<repo id>/<epic>/watch` when that folder
+(the epic's driver) is there; without a driver the line is the action of a `lead` incident, which
+`node .saen/watchman.mjs status` lists: it is not on the status page. Where judgement is needed
+(a long wait no step helps, idle-wait, booked against used, a stall, a stack wait), at most one Sonnet agent a pass
+(48 a day, each finding asked once, findings a quick pass opened included) runs as `claude -p --model sonnet --tools ""
+--safe-mode` with no MCP server and a cost cap; the program is looked for on PATH, then in `~/.local/bin`, and with
+none nothing is asked. It reads ids, rule names and numbers only, never a log or failure text, and answers one line,
+`<action> <finding id>`, an action of none, wake, give-back, start-stack, stop-idle (a builder or nightly run that the
+broker's own rule 6 review calls idle, never a final) or tell-lead. The script checks the answer against that list,
+the findings, the live state and the target repo's `watchman.fix`; anything else does nothing. Every answer is logged
+in `<state folder>/watchman/judge.jsonl`. `watchman.fix: off` starts no agent.
 
 **The handoff slot.** The `Handoff:` line of `docs/epics/SESSION-ACTIVE.md` may name `docs/epics/<epic>/HANDOFF.md` or
 `docs/releases/<slug>/HANDOFF.md`. The session guard judges "stale" against the session's own worktree and branch, not

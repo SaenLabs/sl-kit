@@ -164,7 +164,9 @@ describe('the printed command, end to end', () => {
   it('passes the broker\'s builder rule, and its record satisfies the check', () => {
     const unitAll = "node --test 'tests/*.test.mjs'"
     const made = lab({ unitAll, onMain: { 'tests/old.test.mjs': "import { it } from 'node:test'\nit('ok', () => {})\n" } })
-    const env = { ...ENV, HOME: temp('kit-units-home-') }
+    // its own broker queue and records: the broker takes the home folder from the user record, not $HOME, so without
+    // SAEN_STATE_DIR this run waits behind the machine's real leases
+    const env = { ...ENV, SAEN_STATE_DIR: temp('kit-units-home-') }
     const sh = (command) => spawnSync('bash', ['-c', command], { cwd: made.repo, env, encoding: 'utf8', timeout: 100_000 })
     const gate = () => sh(`node ${join(SCRIPTS, 'story-ready.mjs')} --story ${STORY} --base main`)
     const first = gate()

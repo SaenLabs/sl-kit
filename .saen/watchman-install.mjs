@@ -75,14 +75,14 @@ export const COPIES = Object.freeze([
   'broker-stacks.mjs',
   'broker-status.mjs',
   'broker-watch.mjs',
-  'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs',
+  'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
   'opt-in.mjs',
   'run-ledger.mjs',
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'work-state.mjs',
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs',
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -277,7 +277,7 @@ function platformRefusal(system) {
 export function install(settings, system = SYSTEM) {
   const refused = platformRefusal(system)
   if (refused !== null) return refused
-  const { enabled, everyMin = 10 } = settings?.watchman ?? {}
+  const { enabled, everyMin = 5 } = settings?.watchman ?? {}
   if (enabled !== true) return system.err(`${NAME}: watchman.enabled is off in this repo; nothing installed`), 1
   if (!Number.isInteger(everyMin) || everyMin < 1 || everyMin > MAX_EVERY) {
     return system.err(`${NAME}: watchman.everyMin must be a whole number from 1 to ${MAX_EVERY}; nothing installed`), 3

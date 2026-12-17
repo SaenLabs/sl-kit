@@ -27,7 +27,10 @@
 //                        is set and the request holds a hard rule, else the result
 //   ownerBar(helper, verdict, input, env)  a promise: null to go on, { pass: true } when the owner's quote passes the
 //                        refusals (logged with ownerOnly, session and offset), else { text, before }: the refusal's
-//                        last line with the owner-away words, and the lines before it
+//                        last line with the owner-away words, and the lines before it. Kit 1.9.2: in a session a
+//                        driver started (SAEN_DRIVE_SESSION in the hook's environment, or the hook's session listed by
+//                        sessions.mjs driverOf, or a list that cannot be read) no quote is looked for: refused
+//                        (docs/workflow/drive.md); approvals-transcript.mjs never reads such a log either
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -212,6 +215,15 @@ export async function hardened(helper, request, gate, result, env = process.env.
 /** The approvals refusals of an epic are owner-only; a check given up (`approvals slow check`) is not. */
 export const ownerOnlyPattern = (pattern) => pattern.startsWith('approvals ') && !pattern.startsWith('approvals slow check')
 
+/** True when the hook's session is one a driver started, or the driver's list cannot be read (kit 1.9.2). */
+async function driven(helper, input, env = process.env) {
+  if (typeof env.SAEN_DRIVE_SESSION === 'string' && env.SAEN_DRIVE_SESSION !== '') return true
+  const path = typeof input?.transcript_path === 'string' ? input.transcript_path : ''
+  const id = typeof input?.session_id === 'string' ? input.session_id : (/([^/]+)\.jsonl$/.exec(path)?.[1] ?? null)
+  const S = await helper.kitModule('./sessions.mjs')
+  return Boolean(S?.driverOf?.(id))
+}
+
 /** The owner's quote for an owner-only refusal (see the top of this file). */
 export async function ownerBar(helper, verdict, input, env = process.env.SAEN_GUARD_OVERRIDE) {
   const refusals = verdict.refusals ?? []
@@ -220,6 +232,7 @@ export async function ownerBar(helper, verdict, input, env = process.env.SAEN_GU
   const reasons = refusals.map((r) => reasonOf(lease, r.override === undefined ? env : r.override))
   if (reasons.some((reason) => reason === null)) return null // the ordinary refusal: settle
   const refuse = (r) => ({ text: lease.ownerAway(r.lines.at(-1).replace(/^command-guard: /, '')), before: [...lease.unlogged, ...r.lines.slice(0, -1)] })
+  if (await driven(helper, input)) return refuse(refusals.find((r) => ownerOnlyPattern(r.pattern))) // never the owner
   const R = await helper.kitModule('./guard-records.mjs')
   const offsets = []
   for (const [n, r] of refusals.entries()) {

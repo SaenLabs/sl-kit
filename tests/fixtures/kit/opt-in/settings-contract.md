@@ -91,7 +91,7 @@ exceptions and the baselines with no switch, so a bad value in this file makes t
 | `sizeLimit.baseline` | one path with no `*`: the file that lists the files already over the limit | `.saen/size-baseline.json` |
 | `kitFeedback` | `off`, `draft-only` or `form` (`ask` is an error: it is gone) | `off` |
 | `watchman.enabled` | `true` or `false` | `false` |
-| `watchman.everyMin` | a whole number from 1 to 1440: the minutes between two passes of the watchman | `10` |
+| `watchman.everyMin` | a whole number from 1 to 1440: the minutes between two passes of the watchman | `5` |
 | `watchman.fix` | `kit-owned` (what the kit started), `off` (report only) or `all` | `kit-owned` |
 | `tokenWeights` | an object of at most 16 entries: a model name part (1 to 32 of `a-z`, `0-9`, `.` and `-`) and exactly `{ "in", "out", "cacheRead", "cacheWrite" }`, each a number from 0 to 1000 | `{}` (weights not set) |
 | `checks` | an object with only `ready`, `batch` and `pr`, each `true` or `false`: the READY, batch-merge and PR gates that ask for check records (`.saen/check-records.mjs`) | each `true` when the top-level `layers` holds `guard`, else `false`; `show` adds "(default: guard layer)" |

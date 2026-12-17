@@ -394,6 +394,90 @@ describe('H1: --accept with --story passes that story only', () => {
   }, 90_000)
 })
 
+// Story 113.4 DW-4 (kit 1.9.2): `clear --next <id>` keeps a block only for a story whose merged diff shares a file with
+// the next story's branch.
+describe('113.4 DW-4: a red story blocks only the next stories that share a file with it', () => {
+  /** A story branch from the integration tip with the files changed, not merged. */
+  const branch = (lab, id, files) => {
+    lab.git('checkout', '-q', '-b', `story/${id}-s`)
+    for (const [path, text] of Object.entries(files)) lab.write(path, text)
+    lab.commit(`feat(${id}): change`)
+    lab.git('checkout', '-q', `feature/epic-${EPIC}`)
+  }
+  it('no shared file: clear passes with one line; a shared file: the block stands; no --next: as before', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    branch(lab, '12.2', { 'other.js': 'export const b = 1\n', 'docs/notes.md': '# n\n' })
+    branch(lab, '12.3', { 'app.js': 'export const a = 4\n' })
+    const apart = lab.clear('--next', '12.2')
+    expect(apart.status, apart.text).toBe(0)
+    expect(apart.stdout).toContain('merge-readers: clear: 12.1 (its readers are red) shares no file with 12.2: it does not block this merge')
+    const shared = lab.clear('--next', '12.3')
+    expect(shared.status).toBe(1)
+    expect(shared.text).toContain('12.1: its readers are red')
+    expect(lab.clear().status).toBe(1)
+  }, 90_000)
+  it('review M4: an empty change set (no own commit, or merged already) keeps every block', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    lab.git('branch', 'story/12.2-s') // no commit of its own
+    for (const next of ['12.2', '12.1']) { // 12.1: the red story itself, after its merge
+      const r = lab.clear('--next', next)
+      expect(r.status, next).toBe(1)
+      expect(r.text, next).toContain('12.1: its readers are red')
+      expect(r.text, next).not.toContain('does not block')
+    }
+  }, 90_000)
+  it('after its merge (a story/ or a fix/ branch): the files the merge brought in decide; its own red still blocks', () => {
+    const stories = [['12.1', '1', '/one'], ['12.2', '1', '/two'], ['12.3', '1', '/one'], ['12.4', '1', '/two'],
+      ['12.5', '1', '/two']]
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' }, stories })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    expect(lab.readers('12.1').status).toBe(1)
+    lab.merge('12.2', { 'docs/notes.md': '# n\n' })
+    expect(lab.readers('12.2').status).toBe(0)
+    const apart = lab.clear('--next', '12.2')
+    expect(apart.status, apart.text).toBe(0)
+    expect(apart.stdout).toContain('merge-readers: clear: 12.1 (its readers are red) shares no file with 12.2: it does not block this merge')
+    expect(lab.clear().status).toBe(1)
+    lab.merge('12.3', { 'app.js': 'export const a = 3\n' })
+    expect(lab.readers('12.3').status).toBe(1)
+    const shared = lab.clear('--next', '12.3')
+    expect(shared.status).toBe(1)
+    expect(shared.text).toContain('12.1: its readers are red')
+    expect(shared.text).toContain('12.3: its readers are red')
+    lab.merge('12.4', { 'other.js': 'export const b = 1\n' })
+    expect(lab.readers('12.4').status).toBe(1)
+    const own = lab.clear('--next', '12.4')
+    expect(own.status).toBe(1)
+    expect(own.text).toContain('12.4: its readers are red')
+    expect(own.text).not.toContain('12.1: its readers are red')
+    expect(own.text).not.toContain('12.3: its readers are red')
+    expect(lab.clear('--next', '12.5').status).toBe(1) // no branch and no merge yet: refused
+    lab.git('checkout', '-q', '-b', 'fix/docs')
+    lab.write('docs/fix.md', '# f\n')
+    lab.commit('fix: the docs')
+    lab.git('checkout', '-q', `feature/epic-${EPIC}`)
+    lab.git('merge', '-q', '--no-ff', '-m', "Merge STORY-12.5: branch 'fix/docs'", 'fix/docs')
+    expect(lab.readers('12.5').status).toBe(0)
+    const fix = lab.clear('--next', '12.5')
+    expect(fix.status, fix.text).toBe(0)
+    expect(fix.stdout).toContain('12.4 (its readers are red) shares no file with 12.5: it does not block this merge')
+  }, 120_000)
+  it('a next story with no branch is exit 1, ending with the command to run; --next outside clear is a usage error', () => {
+    const lab = new Lab({ commands: { runChecks: 'echo red; exit 1' } })
+    lab.merge('12.1', { 'app.js': 'export const a = 2\n' })
+    lab.readers('12.1')
+    const gone = lab.clear('--next', '12.9')
+    expect(gone.status).toBe(1)
+    expect(gone.stderr.trim()).toMatch(/run without --next: node \.saen\/merge-check\.mjs clear --epic 12-x$/)
+    expect(lab.run(['readers', '--epic', EPIC, '--story', '12.1', '--next', '12.2']).status).toBe(2)
+    expect(lab.clear('--next', 'x').status).toBe(2)
+  }, 90_000)
+})
+
 describe('DW-7: only Markdown runs no browser check', () => {
   it('says why and passes', () => {
     const lab = new Lab()

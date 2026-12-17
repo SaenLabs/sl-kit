@@ -18,7 +18,7 @@ const { SYSTEM, batchGate, prChecks } = await import(join(CORE, 'check-gate.mjs'
 const { append, PROBED } = await import(join(CORE, 'check-records.mjs'))
 const { appendPart, commandHash } = await import(join(CORE, 'batch-records.mjs'))
 const { appendRerun, commandHashes } = await import(join(CORE, 'rerun-records.mjs'))
-const { appendLink, readLinks } = await import(join(CORE, 'chain-links.mjs'))
+const { appendLink, batchLabels, fixIds, readLinks } = await import(join(CORE, 'chain-links.mjs'))
 const { saveList } = await import(join(CORE, 'full-check-results.mjs'))
 const { saveMap } = await import(join(CORE, 'change-map.mjs'))
 
@@ -613,5 +613,24 @@ describe('kit 1.8.5 A8: a full run that passed is the screens check of its commi
     const again = lab()
     again.record({ kind: 'full-run', what: 'fail', exit: 1, time: '2026-12-10T05:00:00.000Z' })
     expect(again.batch().ok).toBe(false)
+  })
+})
+
+describe('kit 1.9.2 (story 113.1 DW-2): the merge gate reads the labels and the fix stories committed on the tip', () => {
+  it('batchLabels gives the first Batch label of each story (none, or two files: null); fixIds the one-line fixes', () => {
+    const lab = new Lab()
+    const stories = `docs/epics/${EPIC}/stories`
+    lab.write(`${stories}/STORY-12.1-a.md`, '# 12.1\n\n**Status**: Approved\n**Batch**: 2b\n')
+    lab.write(`${stories}/STORY-12.2-a.md`, '# 12.2\n\n**Batches**: 3, 4\n')
+    lab.write(`${stories}/STORY-12.3-a.md`, '# 12.3\n\n**Fixes batch check**: 0123456789ab\n')
+    lab.write(`${stories}/STORY-12.4-a.md`, '# 12.4\n\n**Batch**: 1\n')
+    lab.write(`${stories}/STORY-12.4-b.md`, '# 12.4 again\n\n**Batch**: 1\n')
+    lab.write(`${stories}/STORY-12.5-a.md`, '# 12.5\n\n**Fixes batch check**: not a commit\n')
+    const tip = lab.commit('stories')
+    const git = (...args) => lab.system.git(lab.repo, args)
+    expect(Object.fromEntries(batchLabels(git, tip, EPIC))).toEqual({ '12.1': '2b', '12.2': '3', '12.3': null, '12.4': null,
+      '12.5': null })
+    expect([...fixIds(git, tip, EPIC)]).toEqual([['12.3', '0123456789ab']])
+    expect(batchLabels(git, lab.base, EPIC).size).toBe(0)
   })
 })

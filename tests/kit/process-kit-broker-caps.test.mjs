@@ -661,7 +661,8 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'leastCpus', 'machineCpus', 'readMemory', 'rebalance', 'reserveOf', 'scopeOf', 'settle', 'startArgs', 'useOf'])
+    // 112.43 adds the lending exports: cpuUsed, dropUse, lendRoom, sampleCpu, takeBack
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'apply', 'capsAvailable', 'classRange', 'containers', 'cpuSecondsOf', 'cpuUsed', 'dropUse', 'inChain', 'leastCpus', 'lendRoom', 'machineCpus', 'parentOf', 'readMemory', 'rebalance', 'reserveOf', 'sampleCpu', 'scopeOf', 'settle', 'squeeze', 'squeezed', 'startArgs', 'takeBack', 'useOf'])
   })
 })
 

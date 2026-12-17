@@ -29,7 +29,9 @@ afterAll(() => {
 
 class Lab {
   constructor(settings = { layers: ['core', 'guard'] }) {
-    this.root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-guard-review-a-')))
+    // under /tmp, never tmpdir(): the guard reads a command that names `saen` as one that may touch the records, so a
+    // TMPDIR with that word in its path would change what a case tests
+    this.root = realpathSync(mkdtempSync('/tmp/kit-guard-review-a-'))
     scratch.push(this.root)
     this.repo = join(this.root, 'repo')
     this.home = join(this.root, 'home')
@@ -156,12 +158,13 @@ describe('M1: the records folder is guarded like the logs folder', () => {
 })
 
 describe('H1: a branch\'s own settings do not turn the gates off', () => {
-  it('checks off committed on the integration branch: the worktree is still refused', async () => {
+  // kit 1.9.2 (stories 113.1 DW-1 and 113.4 DW-3): no worktree waits for a batch check, so this one passes either way;
+  // the batch rule is merge-story.mjs's merge gate now
+  it('checks off committed on the integration branch: the worktree passes, as it does with them on', async () => {
     const lab = new Lab()
     lab.write('.saen/process.json', JSON.stringify({ layers: ['core'] }))
     lab.commit('checks off on the branch')
-    const { status, stderr } = await lab.guard(worktree(lab))
-    expect([status, stderr.includes('has no light-check record')]).toEqual([2, true])
+    expect(await lab.guard(worktree(lab))).toEqual(PASS)
   }, 60_000)
   it('with every checks.* off, a write into the records is still refused', async () => {
     const lab = new Lab({})
@@ -172,13 +175,17 @@ describe('H1: a branch\'s own settings do not turn the gates off', () => {
 })
 
 describe('M8: a missing check-gate.mjs that the kit lock lists fails closed', () => {
-  it('the worktree and a write into the records get the internal refusal; with no lock listing it, they pass', async () => {
+  // kit 1.9.2 (story 113.4 DW-3): the batch call left the guard, so a worktree command no longer loads check-gate.mjs,
+  // there or missing; a write into the records still needs it
+  it('a write into the records gets the internal refusal; a worktree passes; with no lock listing it, they pass', async () => {
     const lab = new Lab()
     rmSync(join(lab.repo, '.saen', 'check-gate.mjs'))
     expect(await lab.guard(worktree(lab))).toEqual(PASS)
     const lock = { schemaVersion: 1, kitVersion: '1.8.2', layers: ['core', 'guard'], files: { '.saen/check-gate.mjs': `sha256-${'0'.repeat(64)}` } }
     lab.write('.saen/process-kit.lock.json', JSON.stringify(lock))
-    expect(await lab.guard(worktree(lab))).toEqual(INTERNAL)
+    expect(await lab.guard(worktree(lab))).toEqual(PASS)
     expect(await lab.guard(`echo x >> ${lab.store}/r.jsonl`)).toEqual(INTERNAL)
+    const input = { file_path: `${lab.store}/r.jsonl`, content: 'x' }
+    expect(await lab.guard({ tool_name: 'Write', tool_input: input })).toEqual(INTERNAL)
   }, 60_000)
 })

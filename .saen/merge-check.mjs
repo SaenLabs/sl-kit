@@ -6,10 +6,11 @@
 // scripts beside it. It starts git, broker.mjs and /bin/bash with the repo's own commands. Importing it runs nothing.
 //
 //   node .saen/merge-check.mjs readers --epic <folder> --story <id>
-//   node .saen/merge-check.mjs clear --epic <folder> [[--story <id>] --accept "<reason>"] [--keep-accepted]
+//   node .saen/merge-check.mjs clear --epic <folder> [[--story <id>] --accept "<reason>"] [--keep-accepted] [--next <id>]
 //     --story: only that story. --keep-accepted (merge-story.mjs): a red summary that --accept passed stays passed.
+//     --next <id> (1.9.2): a story's merged diff blocks only on a file story/<id>[-...] changed, or <id>'s merge brought in (none: all).
 //   node .saen/merge-check.mjs clean --epic <folder>      removes the epic's kept worktree (after a green batch check)
-// (merge-story.mjs runs readers and clear as steps of one story's merge.)
+// (merge-story.mjs runs readers and clear as steps of one story's merge.) A block --next drops is one line; no branch: exit 1.
 //
 // readers finds the merge commit of story/<id>[-...] on the integration branch (a merge with that branch as second
 // parent, or a fast-forward), checks it out in the epic's detached worktree under the state folder and runs, in
@@ -40,8 +41,7 @@
 // Exit codes: readers: 0 every set passed; 1 red, refused or not merged; 2 bad arguments; 3 not checked (owed).
 //             clear: 0 clear; 1 a story blocks; 2 bad arguments.
 //             clean: 0, also when the worktree is in use and so is kept; 2 bad arguments.
-// The kept worktree's own functions are in merge-story.mjs.
-// Exports: SYSTEM, selectReaders, findMerge, integrationRef, main.
+// The kept worktree's own functions are in merge-story.mjs. Exports: SYSTEM, selectReaders, findMerge, integrationRef, main.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync,
@@ -68,7 +68,7 @@ import { treeClean } from './work-state.mjs'
 const NAME = 'merge-readers'
 const SUMMARY = 'merge-readers summary'
 const ACCEPTED = 'merge-readers accept' // its `reason` key holds --accept's reason
-const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [[--story <id>] --accept "<reason>"] [--keep-accepted] | clean --epic <folder>'
+const USAGE = 'usage: node .saen/merge-check.mjs readers --epic <folder> --story <id> | clear --epic <folder> [[--story <id>] --accept "<reason>"] [--keep-accepted] [--next <id>] | clean --epic <folder>'
 const EPIC = /^(\d{1,4})-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/
 const STORY = /^\d{1,4}\.\d{1,3}[a-z]?$/
 const IDS = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\w])/
@@ -383,14 +383,20 @@ async function withTree(ctx, work) {
 }
 
 // ── clear ────────────────────────────────────────────────────────────────────
-async function clear(system, top, epic, accept, only, keep) {
+async function clear(system, top, epic, accept, only, keep, next) {
   const git = run(system, top)
   const ref = integrationRef(git, epic)
+  const files = (base, head) => zList(git('diff', '--name-only', '--no-renames', '-z', base, head, '--'))
+  const story = next && (git('for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/story') ?? '').split('\n')
+    .find((line) => new RegExp(` refs/heads/story/${next.replace(/\./g, '\\.')}(-[^/]*)?$`).test(line))?.split(' ')[0]
+  const from = story && git('merge-base', ref, story)?.trim(), done = next && (!story || from === story) && findMerge(git, ref, next)
+  if (next && !from && !done) throw new Refusal(`no story branch for ${next}; run without --next: node .saen/merge-check.mjs clear --epic ${epic}`)
+  const theirs = next ? new Set(done ? files(done.base, done.commit) : files(from, story)) : null // DW-4: merged (fix/ too): its merge's files
+  const block = (id, reason, merge) => (theirs?.size > 0 && !files(merge.base, merge.commit).some((path) => theirs.has(path))
+    ? system.out(`${NAME}: clear: ${id} (${reason}) shares no file with ${next}: it does not block this merge\n`) : bad.push([id, reason, merge.commit]))
   const records = read({ kind: 'merge-readers', epic }, system)
   if (records.length === 0) return system.out(`${NAME}: clear: no merge-readers record yet\n`), 0
-  const first = records[0].commit
-  const owed = readOwed({ epic }, system)
-  const bad = []
+  const first = records[0].commit, owed = readOwed({ epic }, system), bad = []
   for (const { id } of storiesOf(top, epic)) {
     const merge = findMerge(git, ref, id)
     if (merge === null || git('merge-base', '--is-ancestor', first, merge.commit) === null) continue
@@ -400,16 +406,16 @@ async function clear(system, top, epic, accept, only, keep) {
     const last = records.findLast((one) => one.story === id && one.what === SUMMARY && since(one))
     if (last === undefined) {
       if (underWay(top, epic, id, system)) system.out(`running: ${id}\n`)
-      else bad.push([id, 'no merge-readers record for its merge: run merge-check.mjs readers', merge.commit])
+      else block(id, 'no merge-readers record for its merge: run merge-check.mjs readers', merge)
     } else if (last.result === 'not-checked') {
       const covered = last.files.every((file) => owed.some((one) => one.commit === merge.commit &&
         (one.checks.includes(file.path) || one.checks.includes(OWED_ALL))))
-      if (!covered) bad.push([id, 'not checked, and no OWED line covers it', merge.commit])
+      if (!covered) block(id, 'not checked, and no OWED line covers it', merge)
     } else if (last.exit !== 0) {
       // an accept written after this summary; a newer red summary comes after the accept, so it blocks again
       const passed = keep && records.slice(records.indexOf(last) + 1)
         .some((one) => one.story === id && one.what === ACCEPTED && one.commit === merge.commit)
-      if (!passed) bad.push([id, 'its readers are red', merge.commit])
+      if (!passed) block(id, 'its readers are red', merge)
     }
   }
   const at = bad.findIndex(([id]) => only === undefined || id === only)
@@ -439,11 +445,11 @@ function parse([command, ...given]) {
   if (keep && command !== 'clear') return null
   const opts = {}
   for (let at = 0; at < rest.length; at += 2) {
-    const key = ['--epic', '--story', '--accept'].includes(rest[at]) ? rest[at].slice(2) : null
+    const key = ['--epic', '--story', '--accept', '--next'].includes(rest[at]) ? rest[at].slice(2) : null
     if (key === null || rest[at + 1] === undefined || Object.hasOwn(opts, key)) return null
     opts[key] = rest[at + 1]
   }
-  if (!EPIC.test(opts.epic ?? '')) return null
+  if (!EPIC.test(opts.epic ?? '') || (opts.next !== undefined && (command !== 'clear' || !STORY.test(opts.next)))) return null
   if (command === 'readers') return STORY.test(opts.story ?? '') && opts.accept === undefined ? { command, ...opts } : null
   if (command === 'clean') return opts.story === undefined && opts.accept === undefined ? { command, ...opts } : null
   const good = opts.accept === undefined || ACCEPT.test(opts.accept)
@@ -463,7 +469,7 @@ export async function main(args, given = SYSTEM) {
       const removed = removeTree(top, asked.epic, system)
       return system.out(`${NAME}: clean: ${removed ? 'the kept worktree is gone' : 'a run is using it: kept'}\n`), 0
     }
-    if (asked.command === 'clear') return await clear(system, top, asked.epic, asked.accept, asked.story, asked.keep)
+    if (asked.command === 'clear') return await clear(system, top, asked.epic, asked.accept, asked.story, asked.keep, asked.next)
     if (treeClean(top, system) !== true || headState(top, system) === null) {
       throw new Refusal('the work tree is not clean; finish it, then run again')
     }

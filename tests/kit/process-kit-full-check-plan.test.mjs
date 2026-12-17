@@ -179,6 +179,14 @@ describe('DW-4 and DW-5: the preflight', () => {
     expect(plan.status, plan.out).toBe(0)
   })
 
+  it('story 113.7 review M4: {stack} is the pool stack\'s own name, SAEN_STACK_ID its number', async () => {
+    const lab = new Lab({ commands: { stackDoctor: 'test {stack} = t1 && test "$SAEN_STACK_ID" = 1' } })
+    const repo = fullCheck.SYSTEM.repo(lab.top).repo
+    const plan = await lab.call(['plan'], { extra: { poolStacks: () => [{ stack: 1, name: 't1', repo, state: 'free' }] } })
+    expect(plan.out).toContain('stack 1 doctor: ok')
+    expect(plan.status, plan.out).toBe(0)
+  })
+
   it('knows a check name by the files tracked at HEAD, never by the map\'s content', async () => {
     const lab = new Lab()
     lab.write('e2e/held.spec.js', 'x\n')

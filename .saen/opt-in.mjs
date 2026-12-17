@@ -84,7 +84,13 @@
 //   broker.stacks               an object { min, max, idleStopMin, lean }; { 0, "auto", 20, true }. min is a whole
 //                               number from 0 to 64: the pool stacks the broker keeps running. max is "auto" or a whole
 //                               number from 1 to 64, not under min. idleStopMin is a whole number from 1 to 1440: the
-//                               minutes an idle pool stack runs before it stops. lean is true or false
+//                               minutes an idle pool stack runs before it stops. lean is true or false. From 1.9.2
+//                               (story 113.7), set only when given: names, 1 to 64 names of the repo's own stacks
+//                               (a letter, then up to 31 letters, digits, _ or -; one prefix and its numbers from 1 in
+//                               order, t1, t2, ...; not more than a whole max), ports, a whole number from 1 to 64: the
+//                               ports of broker.ports each pool stack holds,
+//                               and oldLeases, a path (/ or ~/, up to 400 characters) with {stack}: the repo's own
+//                               lease file of each named stack; the pool adopts no name while one is live
 //   broker.idle                 { reportMin, stopMin }; { 15, 30 }. Whole numbers from 1 to 1440, stopMin above
 //                               reportMin
 //   broker.maxWall              an object whose keys are only release, final, builder and nightly, each a whole number
@@ -111,7 +117,7 @@
 //                               (2 or more names, none empty, none holding /) stands for each of its names, 64 forms at
 //                               most, and { } are allowed nowhere else; baseline one path with no *
 //   kitFeedback                 off, draft-only or form (ask is an error); off
-//   watchman                    { enabled, everyMin, fix }; { false, 10, "kit-owned" }. enabled is true or false,
+//   watchman                    { enabled, everyMin, fix }; { false, 5, "kit-owned" }. enabled is true or false,
 //                               everyMin a whole number from 1 to 1440, fix is kit-owned, off or all
 //   tokenWeights                an object of at most 16 entries; {}. Each key is a model name part (1 to 32 of a-z,
 //                               0-9, . and -), each value exactly { in, out, cacheRead, cacheWrite }, numbers from
@@ -182,6 +188,21 @@
 //                               is reminded to compact at its next checkpoint
 //   alerts.ownerPush            true or false; true. A refusal only the owner can pass tells the session to send the
 //                               owner a phone push
+// The key of kit 1.9.1 (story 112.43). Optional; broker.mjs reads it at HEAD. An older reader calls it unknown: set it
+// only once every worktree has 1.9.1, and settingsSilenced may not name it:
+//   broker.lend                 on or off; on (absent from the read settings when not set). on: booked but unused room
+//                               is lent to waiting runs (broker.mjs, LENDING); off: the booking rule of 1.9.0
+// The keys of kit 1.9.2 (story 113.7). Optional and absent from the read settings when not set; broker.mjs reads them at
+// HEAD. An older reader calls them unknown: set them only once every worktree has 1.9.2, and settingsSilenced may not
+// name them:
+//   broker.shared               1 to 32 names ([a-z0-9-]{1,32}, not stack, no repeats): services that are one by design
+//                               (a GPU model server). A run's --needs of one is never a lock: the broker counts its
+//                               users (broker-names.mjs SHARED SERVICES)
+//   broker.portBlock            a whole number from 1 to 4096; 64. A run's port block: `--ports block` takes that many,
+//                               and `--ports <n>` at most that many, and never over 64 (broker-ports.mjs)
+//   drive.maxUsd, drive.maxHours  whole numbers from 1 to 100000 and from 1 to 720; 300 and 24. The owner's ceilings of
+//                               an epic driver's budget and hours, which drive.mjs reads from the default refs'
+//                               committed copies only (the lowest of them), never from a branch
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -296,7 +317,8 @@
 //                         and, from 1.8.0, stacks, idle, maxWall, psi, commands and classCpu: each as the contract
 //                         states it; { stacks, idle, psi, classCpu } are objects with every key, maxWall an object
 //                         (only the classes that are set), commands a list of the entries as the file has them;
-//                         from 1.8.4, ports: the text when it is set, else absent (the broker's default holds)
+//                         from 1.8.4, ports: the text when it is set, else absent (the broker's default holds);
+//                         from 1.9.2, shared (a list) and portBlock (a whole number) when set, else absent
 //                 story: { companions },                         a list of patterns, [] when none
 //                 commands also has { stackUp, stackDown, stackReset, stackDoctor }: texts, null when not set
 //                 reviewTiers: { tierA, rules },                 two lists of patterns
@@ -316,6 +338,7 @@
 //                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
 //                 broker also has { stackHoldMinutes }:          a whole number
 //                 checks also has { batchWorkers }; guard: { warnAt }; context: { remindAt }; alerts: { ownerPush }
+//                 drive: { maxUsd, maxHours }                    whole numbers, each only when set; absent when neither is
 //                 settingsSilenced,                              an object, {} when none: setting -> reason
 //               }. These texts are as the file has them: escape them before you print them
 //   openRepo(cwd)                      which repo it is, once git agrees (steps 1 to 4 above): see FOR A SCRIPT
@@ -387,7 +410,7 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'shared', 'portBlock'],
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
@@ -400,6 +423,7 @@ const GROUPS = {
   guard: ['warnAt'],
   context: ['remindAt'],
   alerts: ['ownerPush'],
+  drive: ['maxUsd', 'maxHours'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
@@ -412,7 +436,7 @@ const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace
  * an `s` at the end, so it is added by hand.
  */
 const SHARED_WORDS = new Set(
-  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks', 'mode', 'only'].map(plainName),
+  ['rules', 'lines', 'include', 'enabled', 'fix', 'ready', 'batch', 'pr', 'allow', 'checks', 'mode', 'only', 'shared'].map(plainName),
 )
 const IRREGULAR_PLURALS = ['watchmen']
 const ALL_NAMES = new Set([
@@ -445,6 +469,9 @@ const STACK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ ne
 
 // The limits of kit 1.8.0 (story 106.5). Ranges the contract leaves open are chosen from the 1.7.0 ones (ruling R31).
 const MAX_STACKS = 64
+const MAX_STACK_PORTS = 64 // broker.stacks.ports, as broker-ports.mjs MOST
+const STACK_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/ // broker.stacks.names, as broker-stacks.mjs reads them
+const [MAX_SHARED, MAX_PORT_BLOCK] = [32, 4096] // broker.shared and broker.portBlock (kit 1.9.2)
 const MAX_MINUTES = 1440 // a day
 const MAX_WALL_MINUTES = 10080 // a week
 const MAX_PERCENT = 100
@@ -516,7 +543,7 @@ function defaults() {
     reviewTiers: { tierA: [], rules: ['docs/WORKFLOW.md', 'docs/workflow/**', 'docs/process/**', '.saen/**', 'CLAUDE.md', '.claude/agents/**'] },
     sizeLimit: { lines: null, warnAt: 0.9, include: ['**/*.{js,mjs,cjs,ts,tsx,jsx,py}'], baseline: '.saen/size-baseline.json' },
     kitFeedback: 'off',
-    watchman: { enabled: false, everyMin: 10, fix: 'kit-owned', sessionIdleMinutes: 20 },
+    watchman: { enabled: false, everyMin: 5, fix: 'kit-owned', sessionIdleMinutes: 20 },
     tokenWeights: {},
     approvals: { since: null, storyBranch: STORY_BRANCH },
     checks: { ready: false, batch: false, pr: false, testFiles: [], batchWorkers: 6 },
@@ -1113,11 +1140,35 @@ function patternList(value, at, [min, max], problemOf, wrong) {
   return good
 }
 
+/** broker.stacks.names and broker.stacks.ports (kit 1.9.2), each put in `into` only when set and good. */
+function readStackPool(stacks, into, wrong) {
+  if (has(stacks, 'names')) {
+    const names = stacks.names
+    const bad = !Array.isArray(names) || names.length < 1 || names.length > MAX_STACKS
+    const badName = bad ? -1 : names.findIndex((name) => typeof name !== 'string' || !STACK_NAME.test(name))
+    if (bad) wrong('broker.stacks.names', `must be a list of 1 to ${MAX_STACKS} stack names, ${sizeOf(names)}`)
+    else if (badName >= 0) wrong(`broker.stacks.names[${badName}]`, `must be a letter then up to 31 letters, digits, _ or -, ${found(names[badName])}`)
+    else if (!names.every((name, i) => name === `${names[0].replace(/1$/, '')}${i + 1}`) || !names[0].endsWith('1')) {
+      wrong('broker.stacks.names', `must be one prefix and its numbers from 1 in order, so SAEN_STACK_ID n is the n-th (t1, t2, ...), ${found(names.join(','))}`)
+    }
+    else if (into.max !== 'auto' && names.length > into.max) wrong('broker.stacks.names', `must not name more stacks than max (${into.max}), found ${names.length}`)
+    else into.names = [...names]
+  }
+  readWhole(stacks, 'broker.stacks', ['ports'], [1, MAX_STACK_PORTS], into, wrong)
+  if (has(stacks, 'oldLeases')) {
+    const path = stacks.oldLeases
+    const good = isText(path) && path.length <= 400 && path.includes('{stack}') && /^(\/|~\/)/.test(path) && !/[\u0000-\u001f]/.test(path) &&
+      !path.split('/').includes('..')
+    if (good) into.oldLeases = path
+    else wrong('broker.stacks.oldLeases', `must be a path of up to 400 characters that starts with / or ~/, holds {stack} and no .. part, ${found(path)}`)
+  }
+}
+
 /** Checks the broker keys of 1.8.0 (the others are read with the 1.7.0 ones), and puts each good value in `settings`. */
 function readBroker18(broker, settings, wrong) {
   const out = settings.broker
 
-  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean'], wrong)
+  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean', 'names', 'ports', 'oldLeases'], wrong)
   readWhole(stacks, 'broker.stacks', ['min'], [0, MAX_STACKS], out.stacks, wrong)
   readWhole(stacks, 'broker.stacks', ['idleStopMin'], [1, MAX_MINUTES], out.stacks, wrong)
   readFlag(stacks, 'broker.stacks', 'lean', out.stacks, wrong)
@@ -1128,6 +1179,7 @@ function readBroker18(broker, settings, wrong) {
     else if (value < out.stacks.min) wrong('broker.stacks.max', `must not be under min (${out.stacks.min}), ${found(value)}`)
     else out.stacks.max = value
   }
+  readStackPool(stacks, out.stacks, wrong) // kit 1.9.2 (story 113.7): kept out of the defaults, so a repo without them reads as before
 
   const idle = subObject(broker, 'idle', 'broker.idle', ['reportMin', 'stopMin'], wrong)
   readWhole(idle, 'broker.idle', ['reportMin', 'stopMin'], [1, MAX_MINUTES], out.idle, wrong)
@@ -1184,6 +1236,20 @@ function readBroker18(broker, settings, wrong) {
     const [from, to] = match === null ? [0, 0] : [Number(match[1]), Number(match[2])]
     if (from >= 1024 && to <= 65535 && from <= to && to - from < 4096) out.ports = broker.ports
     else wrong('broker.ports', `must be "<from>-<to>": whole numbers from 1024 to 65535, from not over to, at most 4096 ports, ${found(broker.ports)}`)
+  }
+  if (has(broker, 'lend')) { // kit 1.9.1
+    if (broker.lend === 'on' || broker.lend === 'off') out.lend = broker.lend
+    else wrong('broker.lend', `must be on or off, ${found(broker.lend)}`)
+  }
+  if (has(broker, 'shared')) { // kit 1.9.2: services that are one by design, never a lock
+    const names = broker.shared
+    const good = Array.isArray(names) && names.length >= 1 && names.length <= MAX_SHARED && names.every((name) => typeof name === 'string' && RUN_NAME.test(name) && name !== 'stack') && new Set(names).size === names.length
+    if (good) out.shared = [...names]
+    else wrong('broker.shared', `must be a list of 1 to ${MAX_SHARED} names (a-z, 0-9 and -, 1 to 32), not stack, none twice, ${found(names)}`)
+  }
+  if (has(broker, 'portBlock')) { // kit 1.9.2: a run's port block
+    if (isIntIn(broker.portBlock, 1, MAX_PORT_BLOCK)) out.portBlock = broker.portBlock
+    else wrong('broker.portBlock', `must be a whole number from 1 to ${MAX_PORT_BLOCK}, ${found(broker.portBlock)}`)
   }
 }
 
@@ -1352,7 +1418,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)),
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours'].includes(name)), // 1.9.1, 1.9.2: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1436,6 +1502,9 @@ function readKeys188(file, groups, settings, wrong) {
   }
   readWhole(groups.context, 'context', ['remindAt'], [1000, MAX_REMIND_AT], settings.context, wrong)
   readFlag(groups.alerts, 'alerts', 'ownerPush', settings.alerts, wrong)
+  if (Object.keys(groups.drive).length > 0) settings.drive = {} // kit 1.9.2: absent when not set
+  readWhole(groups.drive, 'drive', ['maxUsd'], [1, 100000], settings.drive, wrong)
+  readWhole(groups.drive, 'drive', ['maxHours'], [1, 720], settings.drive, wrong)
 }
 
 /** `show` lines of the 1.8.5 and 1.8.8 keys that are not the default. */
@@ -1905,6 +1974,9 @@ function show(settings, listed = false) {
     `broker.stacks.max: ${broker.stacks.max}`,
     `broker.stacks.idleStopMin: ${broker.stacks.idleStopMin}`,
     `broker.stacks.lean: ${flag(broker.stacks.lean)}`,
+    ...(broker.stacks.names ? [`broker.stacks.names: ${list(broker.stacks.names)}`] : []),
+    ...(broker.stacks.ports ? [`broker.stacks.ports: ${broker.stacks.ports}`] : []),
+    ...(broker.stacks.oldLeases ? [`broker.stacks.oldLeases: ${safeText(broker.stacks.oldLeases)}`] : []),
     `broker.idle.reportMin: ${broker.idle.reportMin}`,
     `broker.idle.stopMin: ${broker.idle.stopMin}`,
     `broker.maxWall: ${object(broker.maxWall)}`,

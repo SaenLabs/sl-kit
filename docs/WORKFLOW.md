@@ -79,14 +79,14 @@ The model names in the kit are tiers. Use the closest model you have:
 - **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
   the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times
   in the story evidence. Each batch merge gets one batch check: all unit tests and the browser tests of the changed
-  screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). At the end, one
-  fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), and
-  one full run, from a clean build, on the final commit, with the reviews and the walk on the frozen code beside it
-  (§ 3; none per story or per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's
-  checks", also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the
-  live-session gate runs once per epic, only for guard or hook changes. Each step's record is checked by a script
-  (`docs/workflow/build.md`, steps 4 and 5). What still guards quality: `docs/workflow/finish-and-release.md`,
-  "Final gate".
+  screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). Builds overlap,
+  merges wait; after a red check the fixes are built and the same check runs again. At the end, one fail-before run of
+  the test files the epic added or changed against the base commit (only the tests checked out), and one full run, from
+  a clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
+  per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
+  pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once
+  per epic, only for guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4
+  and 5). What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
   replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
   security review where triggered; no loosened check; a selector that selects nothing fails.
@@ -224,19 +224,18 @@ release report names and skips a line whose `model` has any other character, suc
    own check block runs exactly as that skill says; this rule never replaces it. The check itself, and when it runs,
    do not change.
 8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what
-   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds
-   a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next)
-   before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line
-   answers it.
+   runs and what is next. From kit 1.9.2 the session guard holds no stop for it: it holds a stop only when files
+   changed in the last 30 minutes and the work has no handoff at all, and its 5th-prompt reminder names a stale
+   handoff.
 
 ## Sessions
 
 - **The owner opens one main session**, on the coordinator's model ("The model follows the risk"), in the repo, for
   the coordinator. The coordinator session starts inside the repo, so the repo's hooks apply. That session starts
   every worker and reviewer itself, as parallel subagents in their own worktrees. No extra sessions are needed.
-- **At each batch boundary** the coordinator writes `STATUS.md` and its Next Session Notes, so a fresh session could
-  resume from them, and goes on in the same session. When the session has grown long, it tells the owner, who opens
-  the next session: only the owner opens sessions. The coordinator never stops and waits idle for the owner.
+- **At each batch boundary** the coordinator writes `STATUS.md` and its Next Session Notes and goes on, never idle;
+  the owner opens the next session when one grows long. **The owner's last word before the PR is "Ready to implement"**:
+  `node .saen/drive.mjs start` then drives the epic to the PR (`docs/workflow/drive.md`), the other opener of sessions.
 - **Clear points.** The coordinator has four: after the owner approves the plan, after each batch merge, after the
   release run's fixes are checked, and after a release report. At each one it first writes the epic's `HANDOFF.md`
   with `/sl-sync-it`, where the repo takes the checkpoint layer; without it, the coordinator writes `HANDOFF.md` by

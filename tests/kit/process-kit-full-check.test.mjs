@@ -1905,6 +1905,27 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     expect(b.reports()).toEqual([])
   }, 90_000)
 
+  it('[real] 113.3 review H2: a queued full check whose wait is cancelled (broker.mjs cancel) is refused with that line; it never runs outside the broker', async () => {
+    const [a, b] = roomForOne([4000, 300])
+    expect(a.run(['start']).status).toBe(0)
+    const second = b.run(['start'])
+    expect(second.stdout).toMatch(/^queued: /m)
+    const files = () => a.runs().find((one) => one.id === runIdOf(second)).files // one state folder for both labs
+    const waits = () => readdirSync(join(a.state, 'leases')).filter((name) => name.endsWith('.wait'))
+    expect(waits()).toHaveLength(1)
+    // the mark broker.mjs cancel writes, put in this test's own state folder (the runner was started detached, so no
+    // process of this test is in its parent chain)
+    writeFileSync(join(a.state, 'leases', waits()[0].replace(/\.wait$/, '.cancel')), JSON.stringify({ by: nodeProcess.pid, at: Date.now() }), { mode: 0o600 })
+    const end = Date.now() + 30_000
+    while (files().result === undefined && Date.now() < end) await new Promise((done) => setTimeout(done, 100))
+    expect(files().result).toMatchObject({ state: 'refused' })
+    expect(files().result.why).toMatch(/was cancelled while it waited \(broker\.mjs cancel\); it did not start/)
+    expect(files().started).toBeUndefined()
+    expect(waits()).toEqual([])
+    expect(word(a.run(['wait']))).toBe('passed')
+    expect(b.reports()).toEqual([])
+  }, 90_000)
+
   it('[real] F5 and 110.12 DW-12: 32 CPUs, 59 GB, no memoryMaxGb: the final lease asks 14-21 CPUs (classRange) and 2-7.3 GB with no scope; it starts beside a builder and a builder starts beside it', async () => {
     const settings = { broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
     const files = { '/proc/meminfo': `MemTotal:       ${59 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
@@ -2465,6 +2486,30 @@ describe('story 110.12: the final lease, its ports and the skip check', () => {
     expect(started.status).toBe(3)
     expect(started.stderr).toContain('--ports 8 is more than broker.ports holds (4)')
     expect(leasesOf(lab)).toEqual([])
+  }, 60_000)
+
+  it('story 113.7 (review 113.7b): start --ports block takes the block before any wait; a block over broker.ports or a count over the block is refused', () => {
+    const small = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { ports: '40000-40003' } }, config: COMPUTER })
+    const block = small.run(['start', '--ports', 'block'])
+    expect(block.status).toBe(3)
+    expect(block.stderr).toContain('--ports 64 is more than broker.ports holds (4)')
+    const over = shellLab('true', { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { portBlock: 3 } }, config: COMPUTER })
+    const count = over.run(['start', '--ports', '4'])
+    expect(count.status).toBe(3)
+    expect(count.stderr).toContain('--ports must be 1 to 3 (broker.portBlock, at most 64) or block')
+    expect([...leasesOf(small), ...leasesOf(over)]).toEqual([])
+  }, 60_000)
+
+  it('[real] story 113.7 (review 113.7b): start --ports block holds broker.portBlock ports for the whole check', async () => {
+    const lab = shellLab(`printf '%s' "$SAEN_PORTS" > "$KIT_PORTS_FILE"`, { settings: { fullCheck: { memoryMaxGb: 1 }, broker: { portBlock: 3 } }, config: COMPUTER, life: 3000 })
+    const file = join(lab.dir, 'ports.txt')
+    const started = lab.run(['start', '--ports', 'block'], { KIT_PORTS_FILE: file })
+    expect(started.status, started.stderr).toBe(0)
+    await lab.reported(1)
+    const lease = leasesOf(lab).find((one) => one.class === 'final')
+    expect(lease.ports).toHaveLength(3)
+    expect(readFileSync(file, 'utf8')).toBe(lease.ports.join(','))
+    expect(word(lab.run(['wait']))).toBe('passed')
   }, 60_000)
 
   it('[real] DW-13: two full checks of two worktrees at once get different ports', async () => {

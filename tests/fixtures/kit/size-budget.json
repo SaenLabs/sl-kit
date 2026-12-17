@@ -76,7 +76,8 @@
       { "lines": 1544, "bytes": 86001, "reason": "kit 1.8.0 batch 1 (Epic 106)" },
       { "lines": 1709, "bytes": 95859, "reason": "kit 1.8.2 batch 1 (Epic 108)" },
       { "lines": 1797, "bytes": 100631, "reason": "kit 1.8.3: sessions.mode (109.1) on the final 1.8.2" },
-      { "lines": 1920, "bytes": 108776, "reason": "111 batch 1 merge" }
+      { "lines": 1920, "bytes": 108776, "reason": "111 batch 1 merge" },
+      { "lines": 2071, "bytes": 119720, "reason": "kit 1.9.1 (112.43: broker.lend) and kit 1.9.2 batch 1 (113.7: broker.stacks.names, oldLeases and ports, broker.portBlock, broker.shared)" }
     ],
     "core/.saen/run-ledger.mjs": [
       { "lines": 1391, "bytes": 70474, "reason": "the size at kit 1.4.0 (4b1a12f)" },
@@ -237,14 +238,16 @@
       { "lines": 520, "bytes": 25248, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
       { "lines": 707, "bytes": 35256, "reason": "grown in kit 1.7.0 by 104.12: the status ping on Stop" },
       { "lines": 838, "bytes": 41397, "reason": "kit 1.8.0 batch 3 (Epic 106)" },
-      { "lines": 872, "bytes": 43964, "reason": "kit 1.8.2 R17: the stale-handoff hold once per session per handoff state" }
+      { "lines": 872, "bytes": 43964, "reason": "kit 1.8.2 R17: the stale-handoff hold once per session per handoff state" },
+      { "lines": 737, "bytes": 37316, "reason": "kit 1.9.2 (113.4 DW-5): the status ping and the stale-handoff Stop holds removed; the record lowered" }
     ],
     "core/.saen/workers.mjs": [
       { "lines": 352, "bytes": 17069, "reason": "added in kit 1.6.0 (102.4); the size at the batch 2 merge" },
       { "lines": 371, "bytes": 19809, "reason": "grown in kit 1.7.0 by 104.4: may-start asks the broker" }
     ],
     "core/.saen/affected-tests.mjs": [
-      { "lines": 785, "bytes": 35914, "reason": "added in kit 1.6.0 (102.2); the size at the batch 2 merge" }
+      { "lines": 785, "bytes": 35914, "reason": "added in kit 1.6.0 (102.2); the size at the batch 2 merge" },
+      { "lines": 818, "bytes": 38088, "reason": "113.2: checks.testFiles roots and an answer for each changed file" }
     ],
     "core/docs/workflow/settings.md": [
       { "lines": 37, "bytes": 5131, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
@@ -255,7 +258,8 @@
       { "lines": 71, "bytes": 18506, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
       { "lines": 74, "bytes": 21258, "reason": "110 batch 2 merge" },
       { "lines": 83, "bytes": 23318, "reason": "111.12: the 1.8.5 check rules" },
-      { "lines": 106, "bytes": 25682, "reason": "112.14: the 1.9.0 settings, a size row per R106" }
+      { "lines": 106, "bytes": 25682, "reason": "112.14: the 1.9.0 settings, a size row per R106" },
+      { "lines": 117, "bytes": 30099, "reason": "kit 1.9.2 batch 1 (113.7: the stack pool rows; its handover note moved to recipes/stack-pool.md)" }
     ],
     "core/docs/workflow/plan.md": [
       { "lines": 117, "bytes": 9170, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// turn.mjs: takes turns at something that only one command may use at a time, such as a shared local test
-// database: each command waits for its turn in the order it asked, runs, and gives the turn up.
+// turn.mjs: takes turns at something that only one command may use at a time and that cannot have a copy per run:
+// each command waits for its turn in the order it asked, runs, and gives the turn up. A test database is not such a
+// thing: each run takes its own (broker-stacks.mjs's pool with `--needs stack`, or test-db.mjs); a turn on one is for a
+// repo that has not moved yet.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins. It starts git, the command it is given (from a list of arguments, never through a
@@ -22,7 +24,7 @@
 // through stdin or with -e.
 //
 // THE NAME is 1 to 64 ASCII letters, digits, `.`, `_` and `-`, and not `.` or `..`. One name is one turn: use the
-// same name everywhere the same thing is shared (for example `test-db`).
+// same name everywhere the same thing is shared (for example `full-run`).
 //
 // THE GAP. A ticket that is first starts only when `--gap` seconds (a whole number from 0 to 3600; 30 when not
 // given) have passed since the last hold of this turn ended. The time is in the file `released`. Each run uses

@@ -16,10 +16,16 @@
 // The queue stays class, then arrival; a run that a name blocks is passed over, so a run that does not name it starts
 // as before, and once the name is free the first run in the queue that names it takes it. Inside a lease (SAEN_LEASE)
 // a run's names must be held by that lease; otherwise it exits 2 (the outer run passes them).
+// SHARED SERVICES (1.9.2, story 113.7): a name of broker.shared (a service that is one by design, such as a GPU model
+// server) is never a lock. A run's `--needs <it>` is kept in the lease's `uses`, not `needs`: no run waits for it, and
+// the broker counts its users (the live leases that use it: statusOf, and broker-log.mjs's `grant` event). Inside a
+// lease, a name the outer lease uses counts as held. A run that needs the name alone (its worktree's settings do not
+// share it) waits for its users, and they for it (canTake).
 //
 // FOR THE OTHER KIT SCRIPTS.
-//   parseNames(args)          args { needs, quiet, changes }, each a comma list, a list or undefined: {} when none,
-//                             else { needs, quiet, changes }. Throws an Error whose message may be printed
+//   parseNames(args)          args { needs, quiet, changes, shared? }, each a comma list, a list or undefined: {} when
+//                             none, else { needs, quiet, changes, uses? }: the needs that shared (broker.shared) names
+//                             move to uses (SHARED SERVICES). Throws an Error whose message may be printed
 //   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
 //                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
 //                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
@@ -38,13 +44,16 @@
 //   outerMissing(id, names, system)  a promise of the first name the lease `id` does not hold (`--needs stack`), or null
 //   watchQuiet(lease, system) when the lease is quiet on docker and ./broker-watch.mjs is there, its watchDocker(lease,
 //                             system); a promise of { stop() } in any case. A watch that cannot start says so once
-//   statusOf(leases, system)  a promise of the status lines: `names: <n>`, a line per held name, then those of
+//   statusOf(leases, system)  a promise of the status lines: `names: <n>`, a line per held name (a shared one's kind
+//                             is `uses`), `shared: <name> <k> users` per shared name in use, then those of
 //                             broker-watch.mjs's statusLines when it is there
 //   withLock(dir, me, system, alive, work)  broker.mjs's lock: runs work() (synchronous) holding <dir>/.lock (O_EXCL,
 //                             O_NOFOLLOW, 0600, naming me { pid, bootId, start }) and returns what it returns. A lock
 //                             whose holder is gone (alive(holder) false) is taken over at once; one that cannot be
 //                             read once it is older than LOCK_STALE_MS (10 s); one of a live holder once older than
 //                             LIVE_STALE_MS (60 s), with one line (a stopped holder never blocks every run for good).
+//                             work may also return a promise: the lock is then held until it settles (broker-stacks.mjs
+//                             takes stacks/.lock inside leases/.lock, so one lock covers both port picks, review L1).
 //                             One robber at a time takes a stale lock over, holding <dir>/.lock.steal (O_EXCL; one
 //                             older than LOCK_STALE_MS is a killed robber's and is taken over); it reads the lock
 //                             again and moves it aside only when its text is the one it judged stale. When the lock's
@@ -66,7 +75,8 @@ const STEAL = '.lock.steal'
 const LEASE_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
 const WATCH = new URL('./broker-watch.mjs', import.meta.url)
 // what blocks a run's name: [its list, the list of another live lease that blocks it]
-const BLOCKS = [['needs', 'needs'], ['changes', 'quiet'], ['quiet', 'changes']]
+// (a shared name's users and a run that needs it alone, from a worktree whose settings do not share it, meet too)
+const BLOCKS = [['needs', 'needs'], ['changes', 'quiet'], ['quiet', 'changes'], ['needs', 'uses'], ['uses', 'needs']]
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 200)
 
@@ -98,6 +108,11 @@ export function parseNames(args) {
   if (KINDS.reduce((total, kind) => total + lists[kind].length, 0) > MAX_NAMES) throw new Error(`at most ${MAX_NAMES} names a run`)
   const both = lists.quiet.find((name) => lists.changes.includes(name))
   if (both !== undefined) throw new Error(`'${both}' cannot be both --quiet and --changes`)
+  // SHARED SERVICES: a needed name of broker.shared is used, never held (no run waits for it)
+  const shared = new Set(Array.isArray(args.shared) ? args.shared.filter((name) => typeof name === 'string' && NAME.test(name) && name !== 'stack') : []) // the pool's
+  const uses = lists.needs.filter((name) => shared.has(name))
+  lists.needs = lists.needs.filter((name) => !shared.has(name))
+  if (uses.length > 0) return { ...lists, uses }
   return KINDS.some((kind) => lists[kind].length > 0) ? lists : {}
 }
 
@@ -176,7 +191,8 @@ export async function waitQuiet(name, system = SYSTEM) {
 /** The first name a lease inside which a run starts does not hold, or null. See the top of this file. */
 export async function outerMissing(id, names, system = SYSTEM) {
   const outer = liveLeases(await ledgerOf(system)).find((lease) => lease.id === id)
-  for (const kind of KINDS) for (const name of names?.[kind] ?? []) if (!listOf(outer, kind).includes(name)) return `--${kind} ${name}`
+  const held = (kind, name) => listOf(outer, kind).includes(name) || (kind === 'needs' && listOf(outer, 'uses').includes(name)) // SHARED SERVICES
+  for (const kind of KINDS) for (const name of names?.[kind] ?? []) if (!held(kind, name)) return `--${kind} ${name}`
   return null
 }
 
@@ -207,9 +223,12 @@ export async function watchQuiet(lease, system = SYSTEM) {
 
 /** The status lines of the names. See the top of this file. */
 export async function statusOf(leases, system = SYSTEM) {
-  const held = leases.flatMap((lease) => KINDS.flatMap((kind) => listOf(lease, kind).map((name) => ({ name, kind, lease }))))
-  held.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)))
+  const shown = [...KINDS, 'uses'] // a shared name's users (SHARED SERVICES)
+  const held = leases.flatMap((lease) => shown.flatMap((kind) => listOf(lease, kind).map((name) => ({ name, kind, lease }))))
+  held.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : shown.indexOf(a.kind) - shown.indexOf(b.kind)))
   const lines = [`names: ${held.length}`, ...held.map(({ name, kind, lease }) => `  ${name}  ${kind}  ${lease.class}  '${lease.what}'  ${lease.id}`)]
+  const users = held.filter((one) => one.kind === 'uses').map((one) => one.name)
+  for (const name of [...new Set(users)]) lines.push(`shared: ${name} ${users.filter((one) => one === name).length} users`)
   const watch = leases.some((lease) => listOf(lease, 'quiet').includes('docker')) ? await watchModule(system) : null
   const more = typeof watch?.statusLines === 'function' ? attempt(() => watch.statusLines(leases, system), []) : []
   return [...lines, ...(Array.isArray(more) ? more.map(String) : [])]
@@ -234,7 +253,7 @@ export async function withLock(dir, me, system, alive, work) {
     }
     closeSync(fd)
     try {
-      return work()
+      return await work() // a promise of work holds the lock until it settles
     } finally {
       // when it was taken over as stale, it is gone or another's by now: left alone
       attempt(() => JSON.parse(readFileSync(path, 'utf8')).token === token && unlinkSync(path))

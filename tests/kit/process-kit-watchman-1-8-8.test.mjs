@@ -67,7 +67,8 @@ describe('DW-1 run-lost', () => {
     expect(lost.map((l) => l.level)).toEqual(['lead'])
     expect(lost[0].action).toContain("builder 'batch units'")
     expect(lost[0].action).toContain('epic 112-kit-1.8.8')
-    expect(lost[0].action).toContain('node .saen/batch-check.mjs --epic 112-kit-1.8.8 --parts units')
+    expect(lost[0].action).toContain('node .saen/batch-check.mjs --epic 112-kit-1.8.8')
+    expect(lost[0].action).not.toContain('--parts')
   })
   it('the epic is the docs/epics folder of the worktree for its number, not the worktree folder name', async () => {
     const w = world()
@@ -76,7 +77,7 @@ describe('DW-1 run-lost', () => {
     leaseFile(w, `${L1}.json`, lease(L1, { what: 'batch units', worktree: tree }))
     await w.run('pass')
     const [lost] = w.incidents().filter((l) => l.rule === 'run-lost')
-    expect(lost.action).toContain('node .saen/batch-check.mjs --epic 112-kit-x --parts units')
+    expect(lost.action).toContain('node .saen/batch-check.mjs --epic 112-kit-x')
   })
   it('a full, a release and a nightly run name their own command', async () => {
     const w = world()
@@ -111,7 +112,8 @@ describe('DW-1 run-lost', () => {
     }
     const lost = run(NOW - 10 * MIN)
     expect(lost.map((f) => f.subject)).toEqual(['saen-batch-abc123/units.status'])
-    expect(lost[0].action).toContain('--parts units')
+    expect(lost[0].action).toContain('node .saen/batch-check.mjs --epic <epic folder>')
+    expect(lost[0].action).not.toContain('--parts')
     expect(run(NOW - 120 * MIN)).toEqual([])
     expect(run(null)).toEqual([])
   })

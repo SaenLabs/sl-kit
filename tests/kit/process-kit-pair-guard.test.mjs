@@ -569,3 +569,32 @@ describe('110.3 DW-9: the fail-before command is a heavy run', () => {
       'node --check .saen/fail-before.mjs', 'grep run .saen/fail-before.mjs'], PASS)
   }, 60_000)
 })
+
+describe('113.9 DW-6: the driver in pair mode', () => {
+  const [DRIVER, BUILDER, OTHER] = [5, 6, 7].map(id)
+  /** A pair repo whose worker is the driver DRIVER, with BUILDER listed as one of its sessions (sessions.mjs DRIVEN). */
+  function driven(listed = [[BUILDER, DRIVER, '12-demo']]) {
+    const repo = lab({ roles: `${L}\nWorker: ${DRIVER} | Since: ${TIME} | Epic: 12-demo\n` })
+    mkdirSync(join(repo.base, 'state', 'drive'), { recursive: true, mode: 0o700 })
+    const lines = listed.map(([session, driver, epic]) => JSON.stringify({ session, driver, epic, time: TIME }))
+    writeFileSync(join(repo.base, 'state', 'drive', 'sessions.jsonl'), `${lines.join('\n')}\n`, { mode: 0o600 })
+    return repo
+  }
+  it('the session rule names drive.mjs start as the one opener: start, status, stop and next pass, any other form is refused', async () => {
+    const forms = ['start', 'status', 'stop', 'next'].map((verb) => `node .saen/drive.mjs ${verb} --epic 12-demo`)
+    await all(bash, pair, forms, PASS)
+    await all(bash, pair, forms.slice(0, 1), PASS, { session: NONE })
+    await all(bash, pair, ['node .saen/drive.mjs keep --epic 12-demo', 'node .saen/drive.mjs', 'node .saen/drive.mjs run --epic 12-demo',
+      `node ${pair.root}/.saen/drive.mjs keep --epic 12-demo`, "tmux new -d 'node .saen/drive.mjs keep --epic 12-demo'"], [2, OPENED])
+    await all(bash, pair, ['node .saen/drive.mjs keep --epic 12-demo'], [2, OPENED], { session: WORKER })
+  }, 60_000)
+  it('a session the worker\'s driver started is the worker, in its own story worktree too', async () => {
+    const repo = driven()
+    await all(bash, repo, [MAKE, 'npm test'], PASS, { session: BUILDER, top: repo.story })
+    await all(bash, repo, [MAKE], PASS, { session: BUILDER, top: repo.root })
+  }, 60_000)
+  it('break-it: a session not listed, or listed for another driver or epic, has no role', async () => {
+    const repo = driven([[BUILDER, OTHER, '12-demo'], [NONE, DRIVER, '13-other']])
+    for (const session of [BUILDER, NONE, FORMER]) await all(bash, repo, [MAKE], [2, tree(NO_ROLE)], { session, top: repo.story })
+  }, 60_000)
+})

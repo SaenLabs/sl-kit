@@ -7,7 +7,8 @@
 // command with SAEN_TEST_DB=<key> in the environment; the repo's test setup reads that to pick its database.
 // `run-ledger.mjs finish --story <key>` drops the database. With the hook not set, the command runs as it would
 // without this wrapper, on the repo's shared database; so it does with the hook set and optIn.runLedger off (db-up
-// and finish keep their record in the run ledger), saying so. When the hook holds {port}, the port comes from SAEN_PORT
+// and finish keep their record in the run ledger), saying so; in a run that holds a pool stack (SAEN_STACK_ID set)
+// that line names the run's own pool stack instead. When the hook holds {port}, the port comes from SAEN_PORT
 // (broker.mjs run --ports 1). It takes no broker lease and holds no broker name. Exit: the command's, 1 when db-up
 // failed, 2 for a wrong call or a missing port. Importing it runs nothing; Node built-ins only.
 import { spawnSync } from 'node:child_process'
@@ -75,7 +76,8 @@ export function main(args, system = SYSTEM) {
   const { hook, ledger: on } = hookOf(top)
   if (hook === null || !on) {
     const why = hook === null ? 'commands.storyDbUp is not set' : 'optIn.runLedger is off (db-up needs the run ledger)'
-    system.out(`test-db: ${why}, so this runs on the repo's shared test database`)
+    const stack = /^[1-9]\d{0,3}$/.test(env.SAEN_STACK_ID ?? '') ? env.SAEN_STACK_ID : null // a pool stack the run holds
+    system.out(`test-db: ${why}, so this runs on ${stack ? `pool stack ${stack} (SAEN_STACK_ID), the run's own` : "the repo's shared test database"}`)
     return finish(system.spawn(file, rest, { cwd, env }))
   }
   const key = keyOf(asked.story, system.branch(cwd), basename(top))

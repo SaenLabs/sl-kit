@@ -5,12 +5,14 @@
 // the system argument of each function is for tests.
 //
 // WHY A RUN WAITS (waitReason), the first that holds:
-//   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack)
+//   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack), or
+//   `stack <name> is starting; a --quiet docker run starts after it`  broker.mjs's QUIET GRANT (look.stack too)
 //   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text; in
 //                                                             the wait line blockOf's, which names a long holder)
 //   `ports: <n> wanted, <m> free`                             too few ports of broker.ports are free (look.ports)
 //   `memory pressure <p>%`                                    it fits, but broker-psi.mjs holdNew() holds new runs
-//   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue
+//   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue: a final
+//                                                             or release head, or one that waited PASS_MS (mayPass)
 //   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
 // THE WAIT LINE (waitLine): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`; full-check.mjs reads the
 // ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
@@ -19,11 +21,20 @@
 //                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait),
 //                             ports (broker-ports.mjs shortOf, when too few are free) }
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
+//   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
+//                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
+//                             starts such a run only when its own minimum fits the free room and the head's does not
+//                             (nor, with lending on, the head's lent room), and never while no lease is live
 //   statusLines(snapshot, settings, system)  the lines of `broker.mjs status [<lease>]`. snapshot: broker.mjs's view
 //                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
 //                             (broker-stacks.mjs list(), or null), actions (broker-idle.mjs review(), or null),
 //                             watchman (open incidents, or null), only (a lease id, or undefined) }
-//                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds)
+//                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
+//                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
+//                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
+//                             borrowed ends its line with `  lent`. A lease's line has `  stack <n>`, or `  stacks
+//                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
+//                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`)
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
@@ -36,6 +47,7 @@ import { join } from 'node:path'
 import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
+const PASS_MS = 10 * 60_000
 const READ_MAX = 4096
 const SHOWN_MAX = 200
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -43,6 +55,9 @@ const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const minutes = (ms) => Math.max(0, Math.floor(ms / 60_000))
 const age = (ms) => `${minutes(ms)} min`
+
+/** THE PASS RULE. See the top of this file. */
+export const mayPass = (head, now) => ['builder', 'nightly'].includes(head?.class) && Number.isFinite(head.arrival) && now - head.arrival < PASS_MS
 
 /** Why a waiting run waits. See the top of this file. */
 export function waitReason(look, system) {
@@ -102,9 +117,10 @@ const endsOf = (lease) =>
 
 function leaseLines(one, system) {
   const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`
-  const stack = Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
+  const many = Array.isArray(one.stacks) && one.stacks.length > 1 && one.stacks.every(Number.isInteger) // --stacks <n> (113.7)
+  const stack = many ? `  stacks ${one.stacks.join(',')}` : Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
   const ports = Array.isArray(one.ports) && one.ports.length > 0 && one.ports.every(Number.isSafeInteger) ? `  ports ${one.ports.join(',')}` : '' // a 1.8.3 lease has none
-  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}`]
+  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}${one.lent === true ? '  lent' : ''}`]
   const progress = progressOf(one.id, system)
   if (progress !== null) lines.push(`    progress: ${progress.line} (${Math.floor(progress.ageS / 60)} min ago)`)
   return lines
@@ -115,6 +131,9 @@ export function statusLines(snapshot, settings, system) {
   const { leases, queue, free, caps, head = null, limits = null, hold = null } = snapshot
   if (snapshot.only !== undefined) return leases.filter((one) => one.id === snapshot.only).flatMap((one) => leaseLines(one, system)).map(safeText)
   const lines = [`caps: ${caps.on ? 'on' : 'off'} (${caps.reason})`]
+  const lend = snapshot.lend
+  if (lend?.on === true && lend.room) lines.push(`lend: on (counted by use: ${lend.room.cpu} CPUs and ${gb(lend.room.mem)} GB free)`)
+  else if (lend?.on === false) lines.push(`lend: off (${lend.reason})`)
   if (free !== null && limits !== null) {
     const load = system.loadavg()[0] / limits.cpus
     const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`
@@ -150,7 +169,8 @@ export async function statusOf(look, limits, on, only, system) {
   const settings = limits?.settings ?? {}
   const repo = attempt(() => system.repo(system.cwd()).repo)
   const watchman = typeof repo === 'string' && system.exists(join(system.here(), 'watchman.mjs')) ? openIncidents(repo, system) : null
-  const [hold, pool] = [await on('psi', 'holdNew', settings), await on('stacks', 'list')]
+  const scopes = (look.leases ?? []).map((one) => one.scope).filter((one) => typeof one === 'string') // one at its own limit holds nothing (113.3)
+  const [hold, pool] = [await on('psi', 'holdNew', settings, scopes), await on('stacks', 'list')]
   const actions = await on('idle', 'review', { leases: look.leases, queue: look.queue, free: look.free, caps: look.caps, readOnly: true }, settings) // H2
   const names = await namesStatus(look.leases, system)
   return statusLines({ ...look, limits, hold: typeof hold === 'string' ? hold : null, names, pool, actions, watchman, only }, settings, system)
