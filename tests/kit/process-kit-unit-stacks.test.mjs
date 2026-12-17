@@ -167,8 +167,10 @@ describe('DW-4b attacks: nothing that selects fewer tests, no stack outside the 
     made.git('update-ref', 'refs/remotes/origin/master', 'main')
     expect(pool()).toEqual(names(2))
     made.git('switch', '-q', 'story/12.1-a')
-    expect(counts(made, shell('node run.mjs leased t2,t1 --keep-going'))).toBe(true)
+    // the setting's list holds t3, which the pool no longer has: only the exact command counts
+    expect(counts(made, shell('node run.mjs leased t2,t1 --keep-going'))).toBe(false)
     expect(counts(made, shell('node run.mjs leased t3 --keep-going'))).toBe(false)
+    expect(counts(made, shell(LEASED))).toBe(true)
   })
 })
 
