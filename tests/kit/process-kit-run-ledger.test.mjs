@@ -2376,7 +2376,7 @@ describe('safe files', () => {
     expect(Math.max(...names.map((name) => Math.max(...name.split('/').map((part) => part.length))))).toBe(183)
     const w = world()
     const state = api.openState(w)
-    for (const name of names) {
+    for (const name of new Set(names)) { // two of the epics share a repo id, and so its names without an epic
       expect(state.read(name), name).toBe(null)
       expect(api.saveOnce(state, name, 'x'), name).toBe(true)
       expect(state.read(name)?.toString(), name).toBe('x')
