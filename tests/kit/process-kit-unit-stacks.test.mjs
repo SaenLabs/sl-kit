@@ -1,10 +1,12 @@
 /**
  * process-kit-unit-stacks.test.mjs — story 113.1 DW-4b: a green unit record counts when its command is
  * commands.unitAll in every word but its stack list, and that list names only pool stacks (broker.stacks.names on the
- * default branch). builder-return.mjs `unitsCheck`, `unitArgvs` and `poolStacks`, with real git repos.
+ * default branch). builder-return.mjs `unitsCheck`, and unit-match.mjs `unitArgvs` and `poolStacks`, with real git
+ * repos. Both are imported as namespaces (unit-match.mjs may be missing), so the file loads on a kit before the story:
+ * the fail-before proof is the cases that count a record through unitsCheck.
  *
- * The attacks: a run that selects fewer tests (any other word changed, dropped or added), an owner's stack, a stack the
- * setting does not list, a list with a name twice or none, a pool the default branch does not hold.
+ * The attacks: a run that selects fewer tests (any other word changed, dropped or added), an owner's stack, a list
+ * with a name twice or none, a pool the default branch does not hold.
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -12,7 +14,12 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { poolStacks, unitArgvs, unitsCheck } from '../../kit/core/.saen/builder-return.mjs'
+import * as returns from '../../kit/core/.saen/builder-return.mjs'
+
+const matcher = await import('../../kit/core/.saen/unit-match.mjs').catch(() => ({}))
+const unitsCheck = (...args) => returns.unitsCheck(...args)
+const poolStacks = (...args) => matcher.poolStacks(...args)
+const unitArgvs = (...args) => matcher.unitArgvs(...args)
 
 const ENV = { PATH: process.env.PATH ?? '', LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const FOLDER = '12-units'
@@ -87,11 +94,32 @@ describe('DW-4b: a unit record that differs only in its pool stacks counts', () 
     expect(counts(made, shell('t2 node --test tests/'))).toBe(false)
   })
 
-  it('the refusal line still names the setting\'s own command', () => {
+  it('pool stacks the setting does not list count too, in the pool\'s order; a one-stack setting gets them', () => {
+    const made = lab({ unitAll: 'node run.mjs leased t1,t2,t3 --keep-going', pool: names(10) })
+    expect(counts(made, shell('node run.mjs leased t2,t3,t4 --keep-going'))).toBe(true)
+    expect(counts(made, shell('node run.mjs leased t4 --keep-going'))).toBe(true)
+    expect(counts(made, shell(`node run.mjs leased ${names(10).join(',')} --keep-going`))).toBe(true)
+    expect(counts(made, shell('node run.mjs leased t4,t2 --keep-going'))).toBe(false)
+    expect(counts(made, shell('node run.mjs leased t4,t11 --keep-going'))).toBe(false)
+    const one = lab({ unitAll: 'node run.mjs leased t1 --keep-going', pool: names(4) })
+    expect(counts(one, shell('node run.mjs leased t3,t4 --keep-going'))).toBe(true)
+  })
+
+  it('counts through the system a merge script passes (none: check-records.mjs\'s own)', () => {
+    const made = lab({ unitAll: 'node run.mjs leased t1,t2,t3 --keep-going', pool: names(4) })
+    const judged = (argv) => unitsCheck({ top: made.repo, tip: made.tip, base: 'main', story: '12.1', epic: FOLDER },
+      undefined, [{ kind: 'own-tests', exit: 0, clean: true, commit: made.tip, argv, summary: { pass: 3, fail: 0, skip: 0 } }]).lines
+    expect(judged(shell('node run.mjs leased t4,t3 --keep-going'))).toHaveLength(1)
+    expect(judged(shell('node run.mjs leased t3,t4 --keep-going'))).toEqual([])
+  })
+
+  it('the refusal line names the setting\'s own command, and says other pool stacks count', () => {
     const lines = lab().judge(shell('node run.mjs leased t9 --keep-going'))
     expect(lines).toHaveLength(1)
     expect(lines[0]).toContain('no green unit record (commands.unitAll) covering')
+    expect(lines[0]).toContain('; a run with its list of stacks made any of the pool stacks t1,t2,t3 also counts; run from the top folder: ')
     expect(lines[0]).toContain(`bash -c '${LEASED}'`)
+    expect(lab({ pool: null }).judge(shell('x'))[0]).not.toContain('pool stacks')
   })
 })
 
@@ -113,8 +141,8 @@ describe('DW-4b attacks: nothing that selects fewer tests, no stack outside the 
     }
   })
 
-  it('a pool stack the setting does not list does not count', () => {
-    const made = lab({ unitAll: 'node run.mjs leased t1,t2 --keep-going', pool: names(4) })
+  it('a pool of more than 12 stacks: only parts of the setting\'s own list count', () => {
+    const made = lab({ unitAll: 'node run.mjs leased t1,t2 --keep-going', pool: names(13) })
     expect(counts(made, shell('node run.mjs leased t2 --keep-going'))).toBe(true)
     expect(counts(made, shell('node run.mjs leased t4 --keep-going'))).toBe(false)
     expect(counts(made, shell('node run.mjs leased t2,t4 --keep-going'))).toBe(false)

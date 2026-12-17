@@ -24,7 +24,7 @@ const NOTES = `docs/epics/${EPIC}`
 /** Shell that writes `path` and commits it. */
 const commit = (path) => `mkdir -p "$(dirname '${path}')" && echo x >> '${path}' && git add -A && ${GIT} commit -q -m c`
 
-function lab(commands = {}) {
+function lab(commands = {}, more = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-notes-')))
   scratch.push(dir)
   const repo = join(dir, 'repo')
@@ -40,7 +40,7 @@ function lab(commands = {}) {
     if (r.status !== 0) throw new Error(`${text}: ${r.stderr}`)
     return r.stdout.trim()
   }
-  writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ commands }))
+  writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ ...more, commands }))
   writeFileSync(join(repo, NOTES, 'README.md'), '# epic\n')
   writeFileSync(join(repo, 'src', 'a.js'), 'a\n')
   sh(`git init -q -b main && git add -A && ${GIT} commit -q -m base && git checkout -q -b feature/epic-${EPIC}`)
@@ -107,6 +107,17 @@ describe('R120: the unit suite is recorded only from the top folder', () => {
     expect(r.stderr).toBe(`broker: refused: the unit suite counts only from the top folder; run it from ${l.repo}\n`)
     expect(r.stdout).toBe('')
     expect(read({}, l.system)).toEqual([])
+  })
+
+  it('story 113.1 DW-4b: a run on other pool stacks, which counts as the unit suite, is refused below it too', () => {
+    const l = lab({ unitAll: 'echo units t1,t2' }, { broker: { stacks: { names: ['t1', 't2', 't3'] } } })
+    for (const words of [['bash', '-c', 'echo units t3'], ['echo', 'units', 't2,t3']]) {
+      const r = record(l, join(l.repo, 'src'), words)
+      expect(r.status, r.stderr).toBe(1)
+      expect(r.stderr).toBe(`broker: refused: the unit suite counts only from the top folder; run it from ${l.repo}\n`)
+    }
+    expect(record(l, join(l.repo, 'src'), ['bash', '-c', 'echo units t9']).status).toBe(0) // an owner's stack: not the suite
+    expect(read({}, l.system)).toHaveLength(1)
   })
 
   it('recorded from the top folder, also through a link; another command is recorded from below', () => {
