@@ -112,8 +112,8 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 **What this does not cover.** A builder runs the code it writes, through the broker; that code can do anything this
 user can, so the lists stop a mistake and a stray instruction, not a determined attacker. Run the driver on a repo whose
 code you would run yourself. Credentials in files (the `gh` and `npm` config, SSH keys) stay readable by such code. The
-account's own allow rules still apply (deny rules win). The walk of an epic with screens needs a browser tool, which no
-session has: it goes to the report as a row for the owner.
+account's own allow rules still apply (deny rules win). The driver runs no walk: a walk needs a browser tool, which no
+session has, so an epic with screens has its walk done by hand before the PR.
 
 ## Judgement
 
