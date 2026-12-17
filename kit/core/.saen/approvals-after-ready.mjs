@@ -17,7 +17,8 @@
 // that commit cannot be told. R107: a story added with a `**Fixes batch check**` line or naming a ruling of the epic's
 // BATCHES.md passes, and so does a reworded Done When line (no fewer lines) whose section names a new ruling; an epic
 // whose Ready answer is older than the 1.9.0 lock on a default ref is spared. The PR report lists each change
-// (storySection, under `## Stories changed after Ready`).
+// (storySection, under `## Stories changed after Ready`). The Ready record is the one HEAD's README holds, read at the
+// first commit that held it (1.9.1), never an older one: stories split before a new Ready answer are not "removed".
 // THE MOCKUPS (keptFor). A mockup rewritten in place never refused. After the Ready record, a mockup that 1.8.7 would
 // refuse as added after the UI answer passes when it is the same file moved to a new path (a changed one, one row in
 // changedSince) from a path first committed before the answer, in a story that had screens then. A new mockup, a
@@ -175,10 +176,24 @@ export function storyChanges(was, now, rulings) {
   return rows
 }
 
-/** The first commit of `head`'s history whose README holds a dated Ready record, or null (none, or git failed). */
+/** The dated Ready lines of a README, each without its ` (session <uuid>)` ending (as uiTimeOf reads a record). */
+const readyLines = (text) => linesOf(text ?? '').filter((l) => /^- \*\*Ready to implement\*\*: [0-9]{4}/.test(l)).map((l) => l.replace(/ \(session [^)]*\)$/, ''))
+
+/**
+ * The first commit of `head`'s history whose README holds a Ready line that `head`'s README holds (kit 1.9.1): the
+ * record of the answer being judged, never an older Ready record, so stories split or renamed before a new Ready
+ * answer do not count as removed. An old line put back, the same text recorded twice, or a line whose session ending
+ * changed, is found at its first commit. Null when `head` holds no Ready line, no commit is found, or git failed.
+ */
 function readyCommit(top, head, folder) {
-  const r = git(top, ['log', '--reverse', '--format=%H', '-G', '^- \\*\\*Ready to implement\\*\\*: [0-9]{4}', head, '--', `docs/epics/${folder}/README.md`])
-  return r.ok ? (/^[0-9a-f]{40,64}$/m.exec(r.out)?.[0] ?? null) : null
+  const path = `docs/epics/${folder}/README.md`
+  const r = git(top, ['log', '--reverse', '--format=%H', '-G', '^- \\*\\*Ready to implement\\*\\*: [0-9]{4}', head, '--', path])
+  const commits = r.ok ? (r.out.match(/^[0-9a-f]{40,64}$/gm) ?? []) : []
+  const texts = commits.length === 0 ? null : textsAt(top, [head, ...commits], path)
+  if (texts === null) return null
+  const want = new Set(readyLines(texts[0]))
+  const at = texts.slice(1).findIndex((text) => readyLines(text).some((line) => want.has(line)))
+  return at === -1 ? null : commits[at]
 }
 
 /** The refusal of the first change that does not pass, or null. */
@@ -194,7 +209,8 @@ function changeRefusal(rows, was, now) {
 
 /**
  * Sets `states.plan` when, after the Ready record, a story change needs a new yes (THE STORIES, storyChanges). The
- * approved stories are those at the commit before the Ready answer and at the first commit that holds the Ready record.
+ * approved stories are those at the commit before the Ready answer and at the first commit that holds the Ready record
+ * HEAD holds (readyCommit).
  * An epic whose Ready answer is older than the 1.9.0 lock on a default ref (approvals-mockups.mjs kitStart) is spared.
  * `ctx`: mockupState's { found, top, scope, stories, states }; the stories are the gate's own (the work tree). Does
  * nothing when the words were not read.
@@ -367,7 +383,7 @@ export function prMockupCheck({ repo, folder, head, report, approvalTime, system
 export const STORIES_HEADING = '## Stories changed after Ready'
 const KINDS = { added: 'added after Ready', removed: 'removed after Ready', heading: 'its "## Done When" heading is gone or doubled', changed: 'Done When line changed or removed' }
 
-/** The story lines of epic `folder` at `commit` (M5, R107): every change since the first commit that holds the Ready record. */
+/** The story lines of epic `folder` at `commit` (M5, R107): every change since the first commit that holds the Ready record `commit` holds (readyCommit). */
 function storyLines(top, commit, folder, given) {
   if (untracked(top, folder, given)) return [NOT_TRACKED]
   const recorded = readyCommit(top, commit, folder)
