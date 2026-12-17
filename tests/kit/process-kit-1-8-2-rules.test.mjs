@@ -102,8 +102,9 @@ const PINS = [
   ['B5', F.BUILD, 'merge', 'Where `checks.ready` is on (the default with the `guard` layer; `docs/workflow/settings.md`), run it as `node .saen/story-ready.mjs --story <story file> --base <integration branch>`.'],
   ['B6', F.BUILD, 'merge', 'a named live service with no `live-call` record, or a Done When requirement whose text differs from its copy on the integration branch'],
   ['B7', F.BUILD, 'batch', 'On the merged tip, with a clean tree and the generated files regenerated and committed, run `node .saen/batch-check.mjs --epic <epic folder>`.'],
-  ['B8', F.BUILD, 'batch', 'the command guard refuses the next story branch or worktree while a merge commit of the integration branch has no green batch record on it or after it (with no `commands.unitAll`: no passing `light-check` record)'],
-  ['B9', F.BUILD, 'batch', 'then prints `command-guard: epic <folder> waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused; `node .saen/check-gate.mjs batch --epic <folder>` prints the same lines.'],
+  // Changed by kit 1.9.2 (story 113.1): the batch rule holds the merge, not the branch.
+  ['B8', F.BUILD, 'batch', 'a story branch or worktree is never refused for a batch check that runs or is red; the merge waits instead.'],
+  ['B9', F.BUILD, 'batch', '`merge-story.mjs` refuses a story\'s merge, with one line naming the batch to finish, while a code commit of the integration branch that no green batch check covers is not a merge of a story with this story\'s `**Batch**` label (read from the integration branch) or of a fix story (with no `commands.unitAll`: a passing `light-check` record).'],
   ['B10', F.BUILD, 'start', 'Every agent prompt carries one line `Stage: <stage>` (the words are in `docs/reference.md`, "Usage and the token hook");'],
   ['B11', F.BUILD, 'step8', 'no change for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`.'],
   ['A1', F.BUILDER, 'whole', '`node .saen/broker.mjs run --record own-tests --story <id> --class builder --what <story>-tests -- <command>`, with each test file you added or changed named in the command.'],

@@ -113,7 +113,10 @@ describe('H1: checks.* come from the default branch, never HEAD or a work tree',
       else lab.git('rm', '-q', '.saen/process.json')
       lab.commit(`settings ${change}`)
       expect(GATE.settingsOf(lab.repo, lab.system).checks?.batch, change).toBe(true)
-      expect(guardBatch(worktree(lab), classify, lab.system), change).not.toBeNull()
+      // kit 1.9.2 (story 113.1): the batch rule holds the merge, not the branch
+      const asked = { repo: lab.repo, epic: EPIC, story: '12.3', tip: lab.base, head: lab.head(BRANCH), into: BRANCH }
+      expect(GATE.mergeGate(asked, lab.system), change).toMatchObject({ ok: false })
+      expect(guardBatch(worktree(lab), classify, lab.system), change).toBeNull()
     }
   })
   it('settings turned on on a branch only do not count; settings in error there are not the default branch\'s', () => {

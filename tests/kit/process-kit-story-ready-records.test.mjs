@@ -135,6 +135,20 @@ describe('DW-2: a story branch with a new test file needs an own-tests record', 
   })
 })
 
+describe('kit 1.9.2 (story 113.1 DW-2): the integration tip merged into the story carries no record over', () => {
+  it('the old tip\'s record no longer counts; one on the new tip is ready; --base keeps its merge-base rule', async () => {
+    const made = lab()
+    made.record()
+    made.git('switch', '-q', 'main')
+    made.commit({ 'src/other.mjs': 'export const o = 1\n' }, 'another story merged')
+    made.git('switch', '-q', 'story/12.1')
+    made.git('merge', '-q', '--no-ff', '-m', 'take the integration tip', 'main')
+    expect(await made.run()).toMatchObject({ code: 1, lines: [NO_RECORD(made)] })
+    made.record()
+    expect(await made.run()).toMatchObject({ code: 0, lines: ['story-ready: ready (2 items)'] })
+  })
+})
+
 // ── R18: checks.ready comes from the default branch, never the story branch ─
 
 describe('R18: a story branch cannot turn READY\'s records check off', () => {
