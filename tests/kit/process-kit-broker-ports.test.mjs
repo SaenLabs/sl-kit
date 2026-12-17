@@ -620,7 +620,7 @@ describe('113.7: broker.stacks.names, ports and oldLeases in the settings', () =
     expect((await settingsOf({})).settings.broker.stacks).toEqual({ min: 0, max: 'auto', idleStopMin: 20, lean: true })
   })
   it('names each bad value', async () => {
-    const text = JSON.stringify((await settingsOf({ names: ['t1', 't1'], ports: 17, oldLeases: 'relative/{stack}' })).errors)
+    const text = JSON.stringify((await settingsOf({ names: ['t1', 't1'], ports: 65, oldLeases: 'relative/{stack}' })).errors)
     for (const key of ['broker.stacks.names', 'broker.stacks.ports', 'broker.stacks.oldLeases']) expect(text).toContain(key)
     expect(JSON.stringify((await settingsOf({ names: ['9a'], max: 4 })).errors)).toContain('broker.stacks.names[0]')
     // review H3 and M2: one prefix and its numbers from 1, so SAEN_STACK_ID n is the n-th name in every worktree

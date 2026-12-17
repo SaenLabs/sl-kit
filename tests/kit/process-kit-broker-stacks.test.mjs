@@ -646,6 +646,7 @@ describe('113.7 DW-2: named stacks join the one pool', () => {
     expect(w.calls).toEqual([])
     writeFileSync(join(dir, 't2', 'lease'), 'not a pid')
     await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/own stack leases are live/)
+    rmSync(join(dir, 't2', 'lease'))
     mkdirSync(join(dir, 't2', 'lease')) // a folder where the file goes cannot be read: live (review H2)
     await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/own stack leases are live/)
     rmSync(join(dir, 't2', 'lease'), { recursive: true })
