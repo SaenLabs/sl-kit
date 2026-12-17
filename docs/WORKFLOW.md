@@ -224,10 +224,7 @@ release report names and skips a line whose `model` has any other character, suc
    own check block runs exactly as that skill says; this rule never replaces it. The check itself, and when it runs,
    do not change.
 8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what
-   runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds
-   a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next)
-   before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line
-   answers it.
+   runs and what is next. The session guard holds no stop for it (kit 1.9.2).
 
 ## Sessions
 

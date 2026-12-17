@@ -21,41 +21,7 @@ Without `commands.storyDbUp`, or with `optIn.runLedger` off (db-up keeps its rec
 runs on the shared database and says so.
 
 **Handing a repo's own stack pool to the broker (kit 1.9.2).** The broker is the one allocator of test stacks: a repo
-that hands out its own (file leases, fixed stack lists) moves them into the pool in one change, so two allocators never
-give one database to two runs. Example, a repo with stacks t1 to t10 and a script that leases them through pid files:
-1. Set `broker.stacks.names` to `["t1", "t2", ..., "t10"]`, `broker.stacks.oldLeases` to the script's lease file
-   (`~/.cache/<its folder>/{stack}/lease`), and `commands.stackUp`, `commands.stackDown` and `commands.stackReset` to
-   the script's start, stop and reset of `{stack}` (start must succeed on a stack that is up). For the stacks past
-   t10 (t11, t12, ...), set `broker.stacks.ports` and have the script read `SAEN_PORTS` for the new stack's ports
-   instead of a fixed block, and record them under the stack's name (`SAEN_STACK_NAME`), since the run that holds
-   the stack gets its own ports, not the stack's.
-2. Run each command that needs a database as `node .saen/broker.mjs run --needs stack -- <command>`; it reads its stack
-   from `SAEN_STACK_NAME` (t3), or `SAEN_STACK_ID` (3: the names are one prefix and its numbers from 1, so the number
-   gives the name), instead of a list of its own (`--stacks t1,...`, `t8,t9,t10`). A run that needs N stacks at once
-   (a full run on 8) adds `--stacks 8`: the pool gives it all 8 or none, so two such runs never hold half each, and it
-   reads them from `SAEN_STACK_NAMES` (`t1,t2,...`) or `SAEN_STACK_IDS` (`1,2,...`), comma lists in the same order.
-   While it waits, a run that asks for stacks after it waits behind it; n over a whole `broker.stacks.max` ends the
-   run at once, and so does `--stacks` with no pool to take from. Inside a lease, `--stacks n` must be within the
-   stacks the outer run took.
-3. In the same change, remove the script's own lease and release commands (until its live lease files are gone, the
-   broker refuses the runs that need a stack, and starts and stops no stack), and any fixed port or fixed address of a
-   shared stack in the tests. While a run holds a named stack the broker writes that stack's lease file itself (owner
-   `saen-broker`, the run's pid) where its folder is there, so a script of an older branch sees the stack held.
-4. Set `broker.stacks.min` to the stacks to keep running (10 keeps t1 to t10 up; 0 lets idle ones stop).
-5. Ports: run each command that serves something with `--ports block` (a whole block of `broker.portBlock` ports of
-   `broker.ports`, 64 when not set) or `--ports <n>` (at most a block), and read `SAEN_PORTS` (a comma list) or
-   `SAEN_PORT` (the first) instead of a fixed port. For example a dev server on 4321 moves to the first port, stand-in
-   servers on 4801 and 4802 to the second and third, and browser shards that counted from a base of 5100, 20 a shard,
-   take theirs from the same list; every run gets its own block, so two full runs never meet. Make `broker.ports`
-   wide enough for the blocks that run at once (4096 ports hold 64 blocks of 64); the old numbers stay only as
-   defaults for a run by hand, outside `broker.ports`.
-6. A service that is one by design, such as a GPU speech, grammar or model server with limited memory on the card, is
-   named in `broker.shared` (`["speech-gpu", "grammar", "models"]`): a run that needs it says `--needs speech-gpu` as
-   before, but no run waits for it as a lock; the broker counts its users (`broker.mjs status`: `shared: speech-gpu 3
-   users`; the `grant` and `end` events: `shared`).
-A stack starts or stops only while no run is `--quiet docker` (a container start breaks page loads in every browser
-on the machine), and a `--quiet docker` run does not start while a stack starts or stops; a free stack that is up is
-still handed out, and the sweep starts one more only when none is free.
+that hands out its own moves them into the pool in one change, as `docs/workflow/recipes/stack-pool.md` shows.
 
 **Per-merge units.** A `commands.unitAll` naming `SAEN_FILES` runs at each story merge on the files listed there;
 others wait for the batch check.
@@ -108,7 +74,7 @@ others wait for the batch check.
 | `broker.classCpu` | optional: `final` and `release`, each `"half-3/4"` (half to three quarters of the CPUs beside the reserve; the default) or a `--cpu` value, `<min>` or `<min>-<max>`: the CPUs a run of that class gets when it asks for none: formula: `docs/reference.md`; `full-check.mjs` takes the same range: harmless until set |
 | `broker.ports` | optional: `"<from>-<to>"`, whole numbers 1024 to 65535, at most 4096 ports; `"20000-20999"` when missing. `--ports <n>` (1 to `broker.portBlock`, at most 64; 16 before kit 1.9.2) on `broker.mjs run` or `full-check.mjs start`, or `--ports block` on `broker.mjs run` (a whole block of `broker.portBlock` ports), leases the n lowest free ports of it, the run's own, and sets `SAEN_PORTS` (a comma list) and `SAEN_PORT` (the first). Set it only once every worktree has kit 1.8.4: an older kit calls the key unknown. Move fixed test ports out of this range: harmless until set |
 | `broker.portBlock` | optional (kit 1.9.2): a run's port block, 1 to 4096 (64 when missing): `--ports block` on `broker.mjs run` leases that many ports of `broker.ports` for the run alone, and `--ports <n>` at most that many and never over 64 (a larger block only through `--ports block`). Set it only once every worktree has kit 1.9.2 (an older kit calls the key unknown; `settingsSilenced` may not name it): harmless until set |
-| `broker.shared` | optional (kit 1.9.2): 1 to 32 names (`a-z`, `0-9` and `-`, 1 to 32 characters; not `stack`; none twice) of services that are one by design, such as a GPU model server. A run's `--needs` of one is never a lock: no run waits for it; the lease records it as `uses`, `broker.mjs status` prints `shared: <name> <k> users`, and the `grant` and `end` events carry `shared` (the users when the run was granted, itself counted). The list is read per worktree: a run whose worktree does not list the name needs it alone, so it waits for the users and they for it. Set it only once every worktree has kit 1.9.2 (an older kit calls the key unknown; `settingsSilenced` may not name it): not set when missing |
+| `broker.shared` | optional (kit 1.9.2): 1 to 32 names (`a-z`, `0-9` and `-`, 1 to 32 characters; not `stack`; none twice) of services that are one by design, such as a GPU model server. A run that needs one (the broker's needs flag) never holds it as a lock: no run waits for it; the lease records it as `uses`, `broker.mjs status` prints `shared: <name> <k> users`, and the `grant` and `end` events carry `shared` (the users when the run was granted, itself counted). The list is read per worktree: a run whose worktree does not list the name needs it alone, so it waits for the users and they for it. Set it only once every worktree has kit 1.9.2 (an older kit calls the key unknown; `settingsSilenced` may not name it): not set when missing |
 | `commands.stackUp` | optional: the repo's own command that starts one stack of the pool, 1 to 4000 characters, with `{stack}` (the stack's number) replaced and `SAEN_STACK_ID` in its environment (`{story}` and `{port}` are errors); run in the worktree of the run that takes the stack: off until set |
 | `commands.stackDown` | optional: the repo's own command that stops stack `{stack}`, run when a stack has sat idle for `broker.stacks.idleStopMin` minutes or its reset fails: off until set |
 | `commands.stackReset` | optional: the repo's own command that returns stack `{stack}` to a clean state when the run that held it ends; a reset that fails stops the stack with `commands.stackDown`: off until set |
@@ -121,7 +87,7 @@ others wait for the batch check.
 | `commands.docCurrency` | optional: the repo's own doc-currency command; `sl-verify-story` runs it from the repo root with `SAEN_BASE` set to the story's base commit (extra layer), and `sl-sync-it` names it as the check that reads the same doc map as its arch-docs phase; unset: the check is skipped (`arch-doc currency: skipped`), off until set |
 | `commands.skipList` | optional: prints one `<check><TAB><test name>` line for each test the run skipped, reading the reports the run wrote to `$SAEN_REPORT_DIR`, and exits non-zero when it cannot read the run. A run of `own-tests`, `light-check`, `cut-rerun`, the full run or a re-run that skipped a test fails unless `docs/epics/<folder>/skips-allowed.json` allows it (`docs/workflow/finish-and-release.md`, "Skipped tests"); not set: `skipped tests: not checked (commands.skipList is not set)`: off until set |
 | `commands.unitAll` | optional: every unit test that needs no shared stack; not set when missing, and then the repo keeps the 1.8.4 rules (`docs/workflow/build.md`, "Batch gate"). It reads `$SAEN_CPUS`: the batch check runs it from a file, so `{cpus}` is not filled in. With `broker.stacks.names` set, one word of it (and of `commands.unitShared`) that lists pool stacks (`t1,t2` or `<name>=t1,t2`) is a stack list: a unit record of the same command with other pool stacks in that word counts (`unit-match.mjs`), so that word must only choose stacks, never tests |
-| `commands.unitShared` | optional: the few unit tests that need a stack; the batch check runs them with `--needs stack`, so with a stack pool (`commands.stackUp`) each run gets a stack of its own (`SAEN_STACK_ID`); not set when missing. Reads `$SAEN_CPUS` |
+| `commands.unitShared` | optional: the few unit tests that need a stack; the batch check runs them as needing a stack (the broker's needs flag), so with a stack pool (`commands.stackUp`) each run gets a stack of its own (`SAEN_STACK_ID`); not set when missing. Reads `$SAEN_CPUS` |
 | `commands.keyChecks` | optional: the key journeys a batch runs when `checksForChange` prints `SHARED`; not set when missing (every browser check runs then). Reads `$SAEN_CPUS` |
 | `approvals.since` | optional: a real date, `"YYYY-MM-DD"`: the day the approvals gate turns on; it exempts no epic: only the kit lock's `approvalsExempt` does (a field of `.saen/process-kit.lock.json`, not of `.saen/process.json`: the epic folders git tracked at the repo's first sync at kit 1.8.1; an exempt epic stays exempt for all its stories). In a repo whose sync tool writes no list, the date turns the gate on with no epic exempt, the ones in flight too: sync once with `saenlabs-kit sync`, or write `approvalsExempt` into the kit lock, before setting it. In a repo whose kit lock holds `approvalsExempt` the date does not change the gate (`show` prints `approvals: on (the kit lock's list)`): the date matters only in a repo with no exemption list. Not set: the gate is on when the kit lock holds `approvalsExempt`, and with neither the gate is off; `node .saen/opt-in.mjs show` then prints `approvals: on when the kit lock holds approvalsExempt, off when it has none (approvals.since not set); story branches <pattern>`. Read from the default branch's committed `.saen/process.json` and kit lock, never the work tree (`node .saen/approvals.mjs`): off until a date is set or the lock holds the list. With the `approvals` group in error (not an object, an unknown key or a bad value) the gate is not off: it refuses every build, and `show` says every switch is off |
 | `approvals.storyBranch` | optional: a branch pattern that holds `{story}` exactly once (a story id, `<epic>.<n>`) and at most 3 `*`; `story/{story}-*` when missing: the branches and worktrees the gate treats as a story's; a branch whose name holds a story id with a `STORY-<id>-*` file is a story's too, under the rules of `docs/reference.md`, "Story ids and branch names", except `fix/`, `hotfix/`, `review/` and `release/` ones and the other names it lists; read from the default branch's committed `.saen/process.json` only: harmless until set |

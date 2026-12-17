@@ -238,9 +238,7 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   `commands.typecheck` (each when it is set, and not twice when two have the same text), so a lint or type error stops
   the push and does not wait for the full check.
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
-  while agents or runs go. The guard holds a stop once, and never twice within 10 minutes, with `session-guard: post a
-  one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no
-  message for 10 minutes.
+  while agents or runs go. The guard holds no stop for it (kit 1.9.2).
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
@@ -288,8 +286,8 @@ own when every name in `layers` is one this package ships).
   `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
   and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
   get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
-  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to `broker.portBlock`, 64 when
-  not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
+  starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to
+  `broker.portBlock`, 64 when not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
   missing; set it only once every worktree has kit 1.8.4), and the run sees them as `SAEN_PORTS` (a comma list) and
   `SAEN_PORT` (the first). Move fixed test ports out of that range. A test port is a number the broker gives, not a

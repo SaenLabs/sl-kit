@@ -82,7 +82,7 @@ export const COPIES = Object.freeze([
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'work-state.mjs',
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs',
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'

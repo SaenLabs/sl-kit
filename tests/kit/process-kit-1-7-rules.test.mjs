@@ -153,10 +153,10 @@ const W = {
   C2: '- **A companion file may change without stopping.** It is a file that always comes along with a change: `tests/fixtures/**`, `**/__snapshots__/**`, `**/size-budget.json`, `**/*.lock.json`, `**/kit-hashes.json`, `package-lock.json`, `pnpm-lock.yaml`, an added `files` entry in `kit/kit.json`, and the patterns of the repo\'s `story.companions` setting. Report each one you changed, with the reason. After you commit, `node .saen/story-scope.mjs --story <story file> --base <integration branch>` prints each as `companion:` and any other file outside the list as `outside:`.',
   C3: '2. `node .saen/story-scope.mjs --story <story file> --base <integration branch>`, run in the story\'s worktree, prints `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each changed path and exits 0 when nothing is outside the story\'s `## Files`; exit 1 means a file outside the list (the story file itself and generated files excepted), and the coordinator rules on each: the story goes back to the worker, or the ruling is recorded in the story; exit 2 means the check could not run;',
   C4: 'Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not the same text as a command that already ran, and the first that fails stops the push, so a lint or type error does not wait for the full check.',
-  C5: '8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what runs and what is next. Where the repo takes the `guard` layer and the owner has turned the session guard on, it holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.',
+  C5: '8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what runs and what is next. The session guard holds no stop for it (kit 1.9.2).',
   C6: '- A builder may change a companion file without stopping: a test fixture, a snapshot, a `size-budget.json` row, a lock file or a manifest entry for a new file (the patterns are in `docs/workflow/build.md`, worker rules), and each is reported. Add your own with `story.companions` in `.saen/process.json`, 1 to 64 path patterns. At READY the coordinator runs `node .saen/story-scope.mjs --story <story file> --base <integration branch>`: it prints `listed: <path>`, `companion: <path> (<why>)` or `outside: <path>` for each path the story\'s branch changed, and exits 1 when one is outside the story\'s `## Files`.',
   C7: '- A push of a branch that fits `localGate.lightBranches` runs `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck` (each when it is set, and not twice when two have the same text), so a lint or type error stops the push and does not wait for the full check.',
-  C8: '- With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes while agents or runs go. The guard holds a stop once, and never twice within 10 minutes, with `session-guard: post a one-line status (what runs, what is next) before waiting again`, when work still runs at the end of a turn that held no message for 10 minutes.',
+  C8: '- With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes while agents or runs go. The guard holds no stop for it (kit 1.9.2).',
   C9: '| `CONST-STORY-FIRST` | always | the story file exists, and every changed path is in its `## Files`, is the story file itself or is a companion file (`docs/workflow/build.md`, worker rules) |',
   C10: '**Diff**: N files, +X / -Y; every path within `## Files` or a companion file: yes / no (<path>)',
   C11: 'On a branch that fits `localGate.lightBranches`, the hook runs `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`.',
@@ -247,11 +247,12 @@ const LAST_ROW = 'tokenWeights'
 
 const CLASSES = ['release', 'final', 'builder', 'nightly']
 // Changed by kit 1.8.2 (story 108.10; 108.1 added the flags): --record, --story and --epic.
-const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes', '--record', '--story', '--epic']
-const SUBCOMMANDS = ['run', 'status', 'release']
+// 1.9.2 adds --stacks (story 113.7, DW-2) and the cancel subcommand (story 113.3, DW-2)
+const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes', '--record', '--story', '--epic', '--stacks']
+const SUBCOMMANDS = ['run', 'status', 'release', 'cancel']
 // 1.8.0 (Epic 106, settings story 106.5) adds stacks, idle, maxWall, psi, commands and classCpu to the contract
-// 1.9.1 (story 112.43) adds lend
-const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend']
+// 1.9.1 (story 112.43) adds lend; 1.9.2 (story 113.7, DW-5c and DW-5d) adds portBlock and shared
+const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'portBlock', 'shared']
 const ENV_NAMES = ['SAEN_BROKER', 'SAEN_CPUS', 'SAEN_MEM_GB', 'SAEN_LEASE', 'SAEN_SERIAL']
 const MESSAGES = [
   "broker: <class> '<what>' waits <m> min: <reason> (queue <k>)",
@@ -374,7 +375,7 @@ function rowProblems(settings) {
 function contractProblems(texts) {
   const problems = []
   const all = [...texts.values()].map(joined).join('\n')
-  for (const m of all.matchAll(/broker\.mjs ([a-z]+)/g)) if (!SUBCOMMANDS.includes(m[1])) problems.push(`"broker.mjs ${m[1]}" is not run, status or release`)
+  for (const m of all.matchAll(/broker\.mjs ([a-z]+)/g)) if (!SUBCOMMANDS.includes(m[1])) problems.push(`"broker.mjs ${m[1]}" is not run, status, release or cancel`)
   for (const m of all.matchAll(/broker\.mjs run([^`]*)`/g)) {
     for (const flag of m[1].match(/--[a-z]+/g) || []) if (!FLAGS.includes(flag)) problems.push(`"broker.mjs run" names the flag ${flag}, which is not in the contract`)
     for (const c of m[1].matchAll(/--class (\S+)/g)) {
@@ -443,8 +444,9 @@ function scopeProblems(texts) {
   if (rows.includes('whose push runs only')) problems.push('settings.md: the localGate row still says the light push runs only commands.verifyCommit')
   // the guard message is the contract's wherever its prefix stands, and the ping is every 10 minutes
   for (const m of all.matchAll(/session-guard: post a[^`]*/g)) if (m[0] !== GUARD_MESSAGE) problems.push(`the guard message is worded "${m[0]}", not "${GUARD_MESSAGE}"`)
+  // kit 1.9.2 (story 113.4, DW-5): the guard no longer holds a stop for a status ping, so no text gives its message
   for (const id of ['C5', 'C8']) {
-    if (count(W[id], `\`${GUARD_MESSAGE}\``) !== 1) problems.push(`${id}: does not give the guard message once, word for word`)
+    if (count(W[id], GUARD_MESSAGE) !== 0) problems.push(`${id}: still gives the guard message`)
     if (!W[id].includes('10 minutes')) problems.push(`${id}: does not say 10 minutes`)
   }
   if (!W.C5.includes('at least every 10 minutes') || !W.C8.includes('at least every 10 minutes')) problems.push('C5 and C8: do not say "at least every 10 minutes"')
@@ -620,9 +622,9 @@ describe('companion files, lint at each push and status pings (story 104.10)', (
     expect(read(STORY_SCOPE)).toContain("const MANIFEST = 'kit/kit.json'")
   })
 
-  it('the guard says the message and asks every 10 minutes', () => {
-    expect(read(SESSION_GUARD)).toContain(GUARD_MESSAGE)
-    expect(read(SESSION_GUARD)).toMatch(/PING_MINUTES\s*=\s*10\b/)
+  it('the guard no longer holds a stop for a status ping (kit 1.9.2, story 113.4 DW-5)', () => {
+    expect(read(SESSION_GUARD)).not.toContain(GUARD_MESSAGE)
+    expect(read(SESSION_GUARD)).not.toMatch(/PING_MINUTES/)
   })
 
   it('a worker may change a companion file and must report it; a source file outside the list still stops it (C1, C2)', () => {

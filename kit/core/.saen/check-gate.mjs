@@ -25,31 +25,26 @@
 // light-check record, a red full run with a complete list may start the chain, and another epic's documents as they are
 // on the default branch void nothing. With a red batch check on record, the one story that names it may start.
 //
-// THE BATCH RULE (checks.batch; `check-gate.mjs batch`, the PR rule's part (3), and the merge gate below). Kit 1.9.2:
-// it no longer holds a story branch or worktree; builds overlap, merges wait (guardBatch never refuses). For
-// epic E with integration tip I (the local branch integrationBranch names for E's folder, else each one that fits it
-// with E's number; none: nothing to judge; check-chain.mjs: a passing re-run is a light check too): every commit on
-// I's first-parent history after the merge-base of I and
-// the default ref (origin/HEAD's target, origin/main, origin/master, main, master: the first that resolves; none: the
-// whole history) that changes a path outside docs/epics/<E>/ against its first parent (a merge of any style, a
-// fast-forward's or a squash's commits: review A M5) must be an ancestor of, or equal to, the commit of a
-// `light-check` record of E with exit 0 and clean, whose commit is on that history. Else, oldest first, one line each
-// (at most 20, then a count; `batch commit` for one that is not a merge):
-//   checks: batch merge <sha 12> (<subject, 60 chars>) has no light-check record; run the batch's light check: node
-//   .saen/broker.mjs run --record light-check --epic <folder> -- <command>
-// A store no check has written yet holds no record: the lines, never a pass.
-//
-// THE MERGE GATE (kit 1.9.2, checks.batch; merge-story.mjs asks it before a story's merge, mergeGate). G is the newest
-// commit of the integration tip's first-parent history (after its merge base with the default ref) where the batch
-// rule holds; none: that merge base. A fix story (its file on the integration tip names, with `**Fixes batch check**:`,
-// a commit after G whose batch check ran to its end red, and is not in that commit's tree) is never held. Any other
-// story waits, with one `checks: story <id> may not merge yet: ...` line, while a story of an earlier `**Batch**:`
-// label (the story files on the tip) has no merge, and while a code commit after G is not a clean two-parent merge
-// (git merge-tree) of a fix story or of a story of its own label, with a green unit record on that story's tip (the
-// story of a merge: the first story id in its subject, as merge-check.mjs findMerge reads it). Then, when G is not
-// that merge base, the story tip must hold G's code: `checks: story <id> does not hold the green integration commit
-// <sha 12>: merge <integration branch> into the story in its worktree ...`. Every doubt refuses.
-//
+// THE BATCH RULE (checks.batch; `check-gate.mjs batch`, the PR rule's part (3) and the merge gate; from kit 1.9.2 it
+// holds no story branch or worktree: guardBatch never refuses). For epic E with integration tip I (the local branch
+// integrationBranch names for E's folder, else each one that fits it with E's number; none: nothing to judge;
+// check-chain.mjs: a passing re-run is a light check too): every commit on I's first-parent history after the
+// merge-base of I and the default ref (origin/HEAD's target, origin/main, origin/master, main, master: the first that
+// resolves; none: the whole history) that changes a path outside docs/epics/<E>/ against its first parent (a merge of
+// any style, a fast-forward's or a squash's commits: review A M5) must be an ancestor of, or equal to, the commit of a
+// clean `light-check` record of E with exit 0 on that history. Else, oldest first, one line each (at most 20, then a
+// count; `batch commit` for one that is not a merge): `checks: batch merge <sha 12> (<subject, 60 chars>) has no
+// light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic <folder> --
+// <command>`. A store no check has written yet holds no record: the lines, never a pass.
+// THE MERGE GATE (kit 1.9.2, checks.batch; mergeGate, asked by merge-story.mjs). G: the newest commit of the tip's
+// first-parent history (after its merge base with the default ref) where the batch rule holds, else that merge base. A
+// fix story (its file on the tip names, with `**Fixes batch check**:`, a commit after G whose batch check ran to its
+// end red, and is not in that commit's tree) is never held. Any other story waits (`checks: story <id> may not merge
+// yet: ...`) while a story of an earlier `**Batch**:` label (the story files on the tip) has no merge, or a code commit
+// after G is not a clean two-parent merge (git merge-tree) of a fix story or of a story of its own label with a green
+// unit record on its tip (the first story id in the merge's subject, as merge-check.mjs findMerge reads it). When G is
+// not that merge base, the story tip must hold G's code (`checks: story <id> does not hold the green integration
+// commit <sha 12>: merge <integration branch> into the story in its worktree ...`). Every doubt refuses.
 // THE PR RULE (checks.pr; release-report.mjs prGate and check print these lines before their own). For the epic
 // branch at H, with allowPaths docs/epics/<folder>/ and docs/releases/:
 //   (1) with test files (check-records.mjs isTestFile, with checks.testFiles) added or changed in <base>..H, <base>
@@ -71,7 +66,6 @@
 //   (4) under the 1.8.5 rules, kit 1.8.8: every check a batch check owed is covered by a full run, and nothing owed was
 //       dropped (owed.mjs owedLines), its lines between (2) and (3).
 // A store that cannot be read: `checks: check records cannot be read: <why>`.
-//
 // THE RECORDS FOLDER GUARD, whatever the settings say (review A H1: no tool has a reason to write there). A Bash
 // write into `<state folder>/check-records/` (logs-guard.mjs scanFolders, as the logs are guarded: a path by its
 // value with `~`, `..`, links and an earlier `cd` followed; a glob or a value that can't be known when the text names
@@ -79,9 +73,8 @@
 // operand there; the hook's cwd in the state folder; review A M1), or a Write, Edit, MultiEdit or NotebookEdit whose
 // target, its links followed (a link to a file not there yet too), is in it, is refused by the command guard with
 // one fixed line. Records are a guard against mistakes, not a security boundary (check-records.mjs).
-//
-// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, mergeGate, recordsWrite, recordsFolder, and pr-base.mjs's
-// prHead and prBaseName.
+// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, mergeGate, recordsWrite, recordsFolder, and
+// pr-base.mjs's prHead and prBaseName.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
@@ -104,8 +97,7 @@ import { stricterPaths } from './stricter-tests.mjs'
 
 export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
-const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> ' +
-  '[--head <branch>] [--base <branch>]'
+const USAGE = 'usage: node .saen/check-gate.mjs batch --epic <folder> | pr --epic <folder> [--head <branch>] [--base <branch>]'
 const BRANCH_NAME = /^(?!.*\.\.)(?!-)[A-Za-z0-9._/-]{1,200}$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
@@ -252,8 +244,7 @@ function oldBatchLines({ git, top, epic, tip }, system) {
     [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`])
 }
 
-/** Kit 1.9.2: a story branch or worktree is never held for the batch check (builds overlap, merges wait; mergeGate).
- * Kept for a command guard of kit 1.9.1 that still asks: always null, nothing refused. */
+/** Kit 1.9.2: no story branch or worktree waits for the batch check (mergeGate); kept for a 1.9.1 guard: null. */
 export const guardBatch = () => null
 
 /** The merge gate (the top of this file) for the story `story` (branch tip `tip`) merged into the integration commit

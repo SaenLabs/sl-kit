@@ -12,9 +12,10 @@
 // pair-guard.mjs's pair check, agent-start-guard.mjs's start check) to `guard-timing.jsonl`, exactly { time, repo,
 // guard, part, ms, limit, verdict } (part: the slowest; verdict: pass, refused, failed, slow, cached or override), and
 // one line per refusal to `guard-refusals.jsonl`, exactly { time, repo, guard, key, ms, line, ownerOnly } (ownerOnly
-// false unless the caller passes true), and `shape` (kit 1.9.2) when the caller gives one (THE SHAPE below). repo: the work tree's top folder, from its .git with no process. One write per
-// line to a file opened to append, so lines written at once stay whole. Folders 0700, files 0600, this user's; a link,
-// another user's file or a looser mode is not written; a file that would pass 8 MiB moves to `<name>.1` (one kept).
+// false unless the caller passes true) and, from kit 1.9.2, `shape` when given (guard-timing.mjs shapeOf). repo: the
+// work tree's top folder, from its .git with no process. One write per line to a file opened to append, so lines
+// written at once stay whole. Folders 0700, files 0600, this user's; a link, another user's file or a looser mode is
+// not written; a file that would pass 8 MiB moves to `<name>.1` (one kept).
 //
 // THE PARTS. In a check's worker, watchParts() names each step as it starts: `git <verb>` (`mockups` when the git
 // call names an _evidence/mockups path), `session log` (a .jsonl file open), else `records`; before the first, `start`.
@@ -135,60 +136,9 @@ export function appendRecord(name, value, env = process.env) {
 /** C1: one timing line of a per-command guard check. */
 export const timing = ({ repo, guard, part, ms, limit, verdict }, env = process.env) =>
   appendRecord(FILES.timing, { time: nowIso(), repo: String(repo), guard, part: String(part), ms: Math.round(ms), limit, verdict }, env)
-
 /** C1: one line of a refusal; ownerOnly is false unless the caller passes true; shape only when it is a text. */
 export const refusal = ({ repo, guard, key, ms, line, ownerOnly = false, shape }, env = process.env) =>
   appendRecord(FILES.refusals, { time: nowIso(), repo: String(repo), guard, key: String(key), ms: Math.round(ms), line: String(line ?? '').slice(0, MAX_LINE), ownerOnly: ownerOnly === true, ...(typeof shape === 'string' ? { shape } : {}) }, env)
-
-// ── the shape ────────────────────────────────────────────────────────────────
-// THE SHAPE (kit 1.9.2) of a refused hook call, so that the refused shapes can be counted: never a value. A tool other
-// than Bash or Monitor is its name. A command is cut into simple commands at | || & && ; and newlines, kept as they are;
-// each is its program (the last part of a path, when it is 1 to 32 letters, digits or . _ + -; else its kind), for
-// SHAPE_VERBS the verb (the first word after it that is not an option, and not -C's or -c's value: 1 to 32 lower-case
-// letters, digits or -), then each other word as its kind: out ($(…) or backticks), var ($), flag (-), glob (* ? [ outside
-// quotes), text (quoted), path (/), word; an assignment before the program is `assign`, a redirect its operator and the
-// kind of its target. A heredoc (`<< …`) or a # that starts a word (`# …`) ends the shape: its text is never read. The
-// verb is read only right after the program or after -C's or -c's value. At most SHAPE_MAX characters.
-const SHAPE_VERBS = new Set(['git', 'gh', 'npm', 'pnpm', 'yarn', 'bun', 'docker', 'podman', 'tmux', 'systemctl', 'kubectl', 'cargo', 'go'])
-const SHAPE_MAX = 300
-// an operator (a redirect with its fd), else a word: quoted parts, $(…) one level deep, backticks, escapes, other text
-const SHAPE_TOKEN = /\s+|(\|\||&&|[|&;\n]|\d*(?:<<<|<<|>>|&>|[<>]))|(#)|((?:'[^']*'?|"(?:\\.|[^"\\])*"?|\$\((?:[^()]|\([^()]*\))*\)?|`[^`]*`?|\\.?|[^\s|&;<>'"`\\])+)/gy
-const kindOf = (w) => (/\$\(|`/.test(w) ? 'out' : /\$/.test(w.replace(/'[^']*'/g, '')) ? 'var' : /^['"]?-/.test(w) ? 'flag'
-  : /[*?[]/.test(w.replace(/'[^']*'|"[^"]*"/g, '')) ? 'glob' : /['"]/.test(w) ? 'text' : w.includes('/') ? 'path' : 'word')
-
-/** THE SHAPE of a hook input (above), or null when it names no tool. */
-export function shapeOf(input) {
-  const tool = input?.tool_name
-  if (typeof tool !== 'string' || tool === '') return null
-  const command = input?.tool_input?.command
-  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof command !== 'string') return tool.slice(0, 64)
-  const parts = []
-  let [at, skip, redirect] = ['program', false, false] // at: what the next word is (program, verb or args)
-  SHAPE_TOKEN.lastIndex = 0
-  for (let m; parts.join(' ').length <= SHAPE_MAX && (m = SHAPE_TOKEN.exec(command)) !== null && m[0] !== '';) {
-    const [, op, hash, word] = m
-    if (hash !== undefined) return [...parts, '# …'].join(' ') // a comment's text is never read
-    if (op !== undefined) {
-      if (/<<$/.test(op)) return [...parts, '<< …'].join(' ') // a heredoc's text is never read
-      ;[at, redirect] = /[<>]/.test(op) ? [at, true] : ['program', false]
-      parts.push(op === '\n' ? ';' : op)
-    } else if (word === undefined) continue
-    else if (redirect) parts.push(kindOf(word)), (redirect = false)
-    else if (at === 'program' && /^[A-Za-z_]\w*\+?=/.test(word)) parts.push('assign')
-    else if (at === 'program') {
-      const name = word.slice(word.lastIndexOf('/') + 1)
-      const program = /^[A-Za-z0-9._+-]{1,32}$/.test(name) ? name : kindOf(word)
-      ;[at, skip] = [SHAPE_VERBS.has(program) ? 'verb' : 'args', false]
-      parts.push(program)
-    } else if (at === 'verb' && !skip && /^[a-z0-9][a-z0-9-]{0,31}$/.test(word)) parts.push(word), (at = 'args')
-    else { // a verb only right after the program or a -C/-c value: after any other option the verb is not read
-      parts.push(kindOf(word))
-      if (at === 'verb') [skip, at] = /^-[Cc]$/.test(word) ? [true, 'verb'] : skip ? [false, 'verb'] : [false, 'args']
-    }
-  }
-  const shape = parts.join(' ')
-  return shape.length > SHAPE_MAX ? `${shape.slice(0, SHAPE_MAX - 2)} …` : shape
-}
 
 /** The work tree's top folder of `cwd`, from the nearest .git up (no process); cwd itself when there is none. */
 export function repoOf(cwd) {
