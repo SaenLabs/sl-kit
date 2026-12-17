@@ -20,7 +20,9 @@
 // R107): approvals-after-ready.mjs storySection, under `## Stories changed after Ready`. THE OWNER-ONLY OVERRIDES
 // (R111): each guard-overrides.jsonl line of this repo in the window with `ownerOnly: true` (its time, pattern and the
 // owner's words quoted), under `## Owner-only overrides`. A heading the template lacks is added at the end.
-// THE PER-BATCH VIEW (kit 1.9.2, story 113.8): release-batches.mjs, under `### Per batch` in the speed section.
+// THE PER-BATCH VIEW (kit 1.9.2, story 113.8): release-batches.mjs, under `### Per batch` in the speed section; with
+// `asked.replay` (the text of release-report.mjs --replay's file), its THE REPLAY under `### Replayed under the 1.9.2 rules (modelled)`.
+// THE WATCHMAN'S FIXES: the `<state>/incidents/<repo>.jsonl` lines in the window (`incidents`).
 // Exports: MEASURES, OWNER_HEADING, speedTable, waitsByName, loadSources, speedParts, withSpeed, briefSection, prMockups.
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
@@ -33,7 +35,7 @@ import { commandsAt, partsOf, readBatches } from './batch-records.mjs'
 import { repoOf } from './broker-log.mjs'
 import { read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { gitEnv, SAFE_GIT } from './opt-in.mjs'
-import { batchText, gateOf, stopsOf, waitsByName } from './release-batches.mjs'
+import { batchText, gateOf, replayText, stopsOf, waitsByName } from './release-batches.mjs'
 
 export { waitsByName }
 
@@ -343,6 +345,7 @@ export function loadSources(top, epics, { since, until, template, system }, note
     template, window, merged, fullRuns: fullRunRecords, batchMerges: fixes, events, queueIdle: attention, watched,
     refusals: guard('guard-refusals.jsonl'), timings: guard('guard-timing.jsonl'), tokens, untied,
     owners: lines(['guard-overrides.jsonl'], (l) => l.ownerOnly === true && l.repo === repo && inside(l.time)) ?? [],
+    incidents: lines([`incidents/${repo}.jsonl`], (l) => inside(l.time)) ?? [],
     ids: [...new Set([...merged, ...tokens.map((l) => l.story).filter(Boolean)])],
   }
 }
@@ -424,7 +427,8 @@ export function speedParts(top, asked, system, template, notes) {
     `### Listed stories (${[...listed].map(clean).join(', ')})\n\n${tableText(only(sources, (id) => listed.has(id)), notes)}`,
     `### The rest\n\n${tableText(only(sources, (id) => !listed.has(id)), [])}`,
   ]
-  const speed = [head, ...tables, '### Per batch', batchText(sources), '### Not tied to an epic', untiedText(sources.untied)].join('\n\n')
+  const replay = asked.replay === undefined ? [] : ['### Replayed under the 1.9.2 rules (modelled)', replayText(attempt(() => JSON.parse(asked.replay)))]
+  const speed = [head, ...tables, '### Per batch', batchText(sources), ...replay, '### Not tied to an epic', untiedText(sources.untied)].join('\n\n')
   return { brief: briefSection(top, asked.epics, system.approvals), stories: storySection(top, asked.epics, system.approvals), owners: ownerText(sources.owners), speed }
 }
 
