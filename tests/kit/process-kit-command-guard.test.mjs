@@ -503,6 +503,70 @@ describe('gaps', () => {
   })
 })
 
+// Story 113.4 DW-2 (kit 1.9.2): a command that only reads may hold a variable, $(…) or a glob. Each command below
+// holds a trigger word only beside a $(…) that splits it, the 1.9.1 `unreadable` refusal.
+const UNREADABLE_LINE = 'this command holds something the guard cannot read with certainty'
+describe('113.4 DW-2: readers with a variable, $(…) or a glob', () => {
+  it('a reader (cat, head, tail, grep, rg, ls, wc, stat, diff, git log/show/diff/status/rev-parse) passes', async () => {
+    await expectAll('none', bash(
+      'cat pu$(cat f)sh.txt', 'head -3 pu$(ls)sh.txt "$F"', 'tail -n 2 ki$(ls)ll.log', 'grep -n x pu$(cat f)sh.txt',
+      'rg -n x -- pu$(cat f)sh', 'ls -la ki$(cat f)ll*', 'wc -l pu$(cat f)sh* && stat ki$(ls)ll', 'diff a ki$(cat f)ll',
+      'git log --oneline -- pu$(cat f)sh.txt', 'git show HEAD:k`head -1 f`ill.txt', 'git diff --stat -- pu$(ls)sh',
+      'git status --short -- pu$(cat f)sh', 'git rev-parse HEAD:pu$(cat f)sh', 'git -C "$WT" log -1 -- ki$(cat f)ll.md',
+      'cat $(git rev-parse --show-toplevel)/pu$(ls)sh | grep x', 'git log --oneline -- pu$(git log -1 --format=%h)sh',
+      'cat pu$(cat <(ls))sh.txt', 'git --no-pager log -- pu$(cat f)sh',
+    ))
+  })
+  it('the text inside $(…) is judged as a command: a writer, a redirect or a program off the list there is refused', async () => {
+    await expectAll('refused', bash(
+      'cat pu$(cat f > g)sh.txt', 'cat pu$(sed -n 1p f)sh.txt', 'cat pu$(cat f | tee g)sh.txt', 'cat pu$(X=1 cat f)sh.txt',
+      'cat pu$(git log --output=x)sh.txt', 'cat pu$(rg --pre ./x y)sh.txt',
+    ), UNREADABLE_LINE)
+  })
+  it('no redirect, assignment, keyword, brace, >(…) or ${…} operator: each stays refused', async () => {
+    await expectAll('refused', bash(
+      'cat pu$(cat f)sh.txt > out', 'cat pu$(cat f)sh.txt 2>/dev/null', 'X=1 cat pu$(cat f)sh.txt', 'cat {push,b}.txt',
+      'if true; then cat pu$(cat f)sh; fi', 'cat pu$(cat f)sh >(cat)', '/bin/cat pu$(cat f)sh',
+    ), UNREADABLE_LINE)
+  })
+  it('rg --pre, git diff --output, git -c, --ext-diff and --textconv: each refused, outside and inside $(…)', async () => {
+    await expectAll('refused', bash(
+      'rg --pre ./x n pu$(cat f)sh', 'rg --pre=./x n pu$(cat f)sh', 'rg --hostname-bin ./x n pu$(cat f)sh',
+      'git diff --output=x -- pu$(cat f)sh.txt', 'git diff --output x -- pu$(cat f)sh.txt', 'git show --outp=x -- pu$(cat f)sh',
+      'git -c a.b=c log -- pu$(cat f)sh.txt', 'git -c diff.external=./x diff -- pu$(cat f)sh',
+      'git diff --ext-diff -- pu$(cat f)sh.txt', 'git log -p --ext-diff -- pu$(cat f)sh',
+      'git log --textconv -- pu$(cat f)sh.txt', 'git show --textconv HEAD -- pu$(cat f)sh',
+      'cat pu$(git diff --output=x)sh', 'cat pu$(git -c a.b=c log)sh', 'cat pu$(git diff --ext-diff)sh', 'cat pu$(git log --textconv)sh',
+    ), UNREADABLE_LINE)
+  })
+  it('in git, a word before `--` that may start with `-` (a variable, $(…) or a glob first) is refused', async () => {
+    await expectAll('refused', bash(
+      'git log $X -- pu$(cat f)sh.txt', 'git diff "$O" -- pu$(cat f)sh', 'git show $(cat f) -- pu$(cat f)sh', 'git diff * -- pu$(cat f)sh',
+      'cat pu$(git log $X)sh',
+    ), UNREADABLE_LINE)
+    await expectAll('none', bash('git log -- $X pu$(cat f)sh.txt', 'git diff HEAD~1 -- * pu$(cat f)sh'))
+  })
+  it('each hard key hidden in a variable and in $(…) stays refused', async () => {
+    await expectAll('refused', bash('N=node; pkill $N', 'pkill $(echo node)', 'killall $(cat names)', 'cat f; N=x; pkill -f $N'),
+      'stop processes by PID or port')
+    await expectAll('refused', bash('T=kill-server; tmux $T', 'tmux $(echo kill-server)', 'tmux ls \\; $T # kill'),
+      'the default tmux server holds every session')
+    await expectAll('refused', bash('B=main; git push origin $B', 'git push origin "$(cat b)"'), 'a push must name its remote')
+    await expectAll('refused', bash('git push origin $(echo main)')) // 1.9.2: an unquoted $(…) could be --no-verify: hooks first
+    await expectAll('refused', bash('F=--no-verify; git commit $F -m x', 'git commit $(echo --no-verify) -m x',
+      'N=-n; git commit $N -m x', 'F=--no-v; git merge $F x # commit', 'git merge $(echo --no-verify) x', 'git rebase $(cat f) x # commit'),
+    'git hooks stay on')
+    await expectAll('refused', bash('S=SKIP_LINT=1; export $S', 'export $(echo SKIP_X=1)', 'env $(echo SKIP_X=1) ls'),
+      'quality gates stay on')
+  })
+  it('a reader around a hard key keeps the hard key\'s own refusal', async () => {
+    await expectAll('refused', bash('cat pu$(pkill node)sh'), UNREADABLE_LINE)
+    await expectAll('refused', bash('cat $(git push origin main)', 'ls $(git push origin main)'), 'pushing to main')
+    await expectAll('refused', bash('grep x $(B=main; git push origin $B)'), 'a push must name its remote')
+    await expectAll('refused', bash('git log --no-verify -- pu$(cat f)sh'), 'git hooks stay on')
+  })
+})
+
 describe('gaps: the story read line by line', () => {
   it('a wrapper option that takes a value is never read as the program', () =>
     expectAll('refused', bash(...[

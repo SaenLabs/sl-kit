@@ -49,10 +49,13 @@
  * after 8 s, it has its own line, which an override passes too (1.8.6: settleSlow). Without it nothing of this applies.
  * 1.8.8: the timing, the stored verdict and the records are guard-timing.mjs's (see its top), loaded through it.
  *
- * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the batch rule at gate
- * point (a) (checks.batch on the default branch of the repo the git acts on; an override is logged as above), the
- * records folder guard (a write into <state folder>/check-records/, whatever the settings), and (review A M8) a missing
- * check-gate.mjs the kit lock lists is the internal refusal. The PR rule is release-report.mjs's.
+ * THE CHECK GATES (kit 1.8.2), check-gate.mjs beside this file, loaded by approvals-guard.mjs: the records folder guard (a
+ * write into <state folder>/check-records/, whatever the settings), and (review A M8) a missing check-gate.mjs the kit lock
+ * lists is the internal refusal. The PR rule is release-report.mjs's. 1.9.2: no branch waits for a batch check here.
+ *
+ * READERS (1.9.2). Every simple command (in $(…), backticks, <(…) too) a READERS bare name (git: -C <dir> or --no-pager,
+ * then a READER_GIT verb); no redirect, assignment, keyword, ${…} operator, brace, >(…), nor in git or rg before `--` a word
+ * that may start with `-`, --output, --pre, --hostname-bin, --ext-diff, --textconv: `unreadable` is dropped, the rest runs.
  *
  * THE PAIR RULES (kit 1.8.3), pair-guard.mjs beside this file, loaded by approvals-guard.mjs: in pair mode, who makes
  * story branches and commits, heavy runs, sessions and role claims, and who writes SESSION-ACTIVE.md. They come first.
@@ -627,6 +630,18 @@ function checkList(list, ctx) {
 /** rg can run a program on each file. */
 const runsProgram = (cmd) => cmd.program === 'rg' && cmd.words.some((w) => !isLiteral(w) ? w.value.startsWith('-') : /^--(pre|hostname-bin)/.test(w.value))
 
+const [READERS, READER_GIT] = [new Set('cat head tail grep rg ls wc stat diff git'.split(' ')), new Set(['log', 'show', 'diff', 'status', 'rev-parse'])]
+function readsOnly(list) { // READERS at the top of this file
+  return cutCommands(list).every(({ words, redirects, keyword, beforeParen }) => {
+    if (keyword || beforeParen || redirects.length || (words.length && !READERS.has(words[0].raw))) return false
+    let [at, ended] = [1, false]; while (words[0]?.raw === 'git' && /^(-C|--no-pager)$/.test(words[at]?.raw)) at += words[at].raw === '-C' ? 2 : 1
+    if (words[0]?.raw === 'git' && !READER_GIT.has(words[at++]?.raw)) return false
+    const options = words[0]?.raw === 'rg' || words[0]?.raw === 'git' // they have options that run a program or write
+    return words.slice(1).every((w, k) => !w.brace && w.params.every((p) => /^(\w+|[@*#?$!-])$/.test(p)) && w.nested.every((n) => !n.output && readsOnly(n)) &&
+      !(options && k + 1 >= at && !(ended ||= w.raw === '--') && /^(--(ou|pre|hostname-bin|ext-diff|textconv)|[\x01\x02*?[])/.test(w.value)))
+  })
+}
+const readerText = (command) => { try { return readsOnly(new Reader(command, 0, { work: 0 }).list()) } catch { return false } }
 function checkCommand(cmd, previous, ctx) {
   const { words, redirects, program, textProgram, at, shown } = cmd
   if (!words.length && !redirects.length) return
@@ -789,6 +804,7 @@ function joinMakesTrigger(joined, apart) {
 /** A word that isn't exempt: no hook or gate word, and a quoted one that holds a trigger is read as commands. */
 function checkOther(word, ctx) {
   if (ASSIGNMENT.test(word.value)) noteSettingsName(/^\w+/.exec(word.value)[0], ctx.budget)
+  if (/^\w+\+?=(-[A-Za-z]*n|--no-v)/.test(word.value)) ctx.budget.flag = true // 1.9.2: N=-n; git commit $N
   const reason = settingIn(word.value)
   if (reason) refuse(reason)
   // An empty $(…) or backticks can join a guarded word or program: pu$(true)sh, g`:`it.
@@ -948,7 +964,8 @@ function checkTmux(words, i, ctx) { // TMUX at the top; -S wins over -L, as in t
     const n = v.slice(1).search(/[cfLST]/) + 1 // the first option with a value: the rest of the word, or the next one
     if (n > 0) socket[v[n]] = v.slice(n + 1) || (words[++j]?.value ?? '')
   }
-  if (TMUX_DEFAULT.test(socket.S ?? socket.L ?? '') && words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, '')))) refuse('tmux')
+  const unknown = words.slice(j).some((w, k) => !isLiteral(w) && (k === 0 || words[j + k - 1].value.endsWith(';'))) // 1.9.2: a command word
+  if (TMUX_DEFAULT.test(socket.S ?? socket.L ?? '') && (unknown || words.slice(j).some((w) => TMUX_KILL.test(w.value.replaceAll(OUT, ''))))) refuse('tmux')
 }
 /** 'port' when xargs reads its PIDs straight from the exact lsof command, else 'other'. */
 function xargsFrom(cmd, index, previous) {
@@ -1004,8 +1021,8 @@ function checkGit(words, i, ctx, fromXargs) {
     if (fromXargs || commitFlags(words, verbAt + 1).noVerify) refuse('hooks') // xargs can add -n
     return
   }
-  // A shortened --no-verify, down to --no-v.
-  if (args.some((w) => w.value.length >= '--no-v'.length && '--no-verify'.startsWith(w.value))) refuse('hooks')
+  // A shortened --no-verify, down to --no-v; 1.9.2: or the output of $(…), which could be one.
+  if (args.some((w) => (w.value.length >= '--no-v'.length && '--no-verify'.startsWith(w.value)) || (!w.quoted && w.value.startsWith(OUT)))) refuse('hooks')
   if (verb === 'push') fromXargs ? refuse('push') : checkPush(args)
   else if (verb === 'am' && amSkipsHooks(args)) refuse('hooks')
   else if (verb === 'send-pack' || verb === 'http-push') refuse('push')
@@ -1579,36 +1596,16 @@ const STARTED = Date.now()
 const notes = [] // lines printed when the call passes
 let guardName = 'command-guard' // the guard a refusal is recorded for (the pair rules: pair-guard)
 
-// ── the check gates (kit 1.8.2, 108.5) ──────────────────────────────────────
-const BATCH_WORD = /(?:^|[^a-z0-9_-])(worktree|branch|switch|checkout)(?:$|[^a-z0-9_-])/
-/** The records folder guard and the batch rule, from check-gate.mjs beside this file. See the top of this file. */
+// ── the check gates (kit 1.8.2, 108.5): the records folder guard, from check-gate.mjs beside this file (see the top) ──
 async function checkGates(command, input) {
   const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd()
-  const path = String(input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? '')
-  const texts = command === undefined ? [path] : [plain(command), plain(withoutSubstitutions(command))]
-  const batch = command !== undefined && texts.some((t) => t.includes('git') && BATCH_WORD.test(t))
-  const wrote = command !== undefined || WRITE_TOOLS.has(input.tool_name)
+  const texts = command === undefined ? [] : [plain(command), plain(withoutSubstitutions(command))]
   const state = process.env.SAEN_STATE_DIR || `${process.env.HOME}/.saen-kit` // M1: the hook's cwd in the state folder
-  const records = command === undefined ? wrote : texts.some((t) => /check-rec|jsonl|saen/i.test(t) || t.includes(state)) || cwd.startsWith(state)
-  const approvals = batch || records ? await approvalsHelper() : null // its kitModule loads the files beside it
+  const records = command === undefined ? WRITE_TOOLS.has(input.tool_name) : texts.some((t) => /check-rec|jsonl|saen/i.test(t) || t.includes(state)) || cwd.startsWith(state)
+  const approvals = records ? await approvalsHelper() : null // its kitModule loads the files beside it
   const gate = (await approvals?.kitModule('./check-gate.mjs')) ?? null
   if (gate === null) return approvals?.kitListed(cwd, ['.saen/check-gate.mjs']) ? refuse('internal') : undefined // M8
-  if (records && gate.recordsWrite({ command, input, cwd, logs: await logsHelper(approvals) })) refuse('records')
-  const git = batch ? await approvals.kitModule('./approvals-git.mjs') : null
-  if (git === null) return
-  const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, strictCd: true }
-  try {
-    brokerList(new Reader(command, 0, scan.budget).list(), null, { ...scan, holds: (text) => /git/i.test(text) })
-  } catch (error) {
-    if (error instanceof Refusal) return // a text the scan cannot read: the approvals gate's
-    throw error
-  }
-  const argsOf = (words) => words.slice(1).map((w) => ({ value: w.value, literal: isLiteral(w) }))
-  const gits = scan.found.map(({ words, cwd: at, override }) => ({ cwd: at, override, args: argsOf(words) }))
-  const found = gate.guardBatch(gits, git.classify)
-  if (found === null) return
-  const H = await brokerHelper()
-  if (!(await H?.allLogged(found.pattern, found.overrides.map((o) => o ?? undefined)))) throw new Refusal('checks', found.last, [...found.lines, ...(H?.unlogged ?? [])].join('\n'))
+  if (gate.recordsWrite({ command, input, cwd, logs: await logsHelper(approvals) })) refuse('records')
 }
 
 /** The pair rules (kit 1.8.3), from pair-guard.mjs. See the top of this file. */
@@ -1639,11 +1636,14 @@ function checkPayload(bytes) {
   const { command } = args
   if (typeof command !== 'string' || !command.trim() || Buffer.byteLength(command) > MAX_COMMAND) refuse('payload')
   if (/[^\P{Cc}\t\n]/u.test(command)) refuse('payload')
-  const budget = { work: 0, settingsName: false, git: false }
-  checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' })
-  if (budget.settingsName && budget.git) refuse('hooks')
+  const budget = { work: 0, settingsName: false, git: false, flag: false }
+  reader = readerText(command); softly(() => checkText(command, { depth: 0, budget, shown: true, message: false, xargs: '' }))
+  if ((budget.settingsName || budget.flag) && budget.git) refuse('hooks')
   return command
 }
+let reader = false // READERS: the command only reads, so softly() drops an `unreadable` refusal and the next check runs
+const drop = (error) => { if (!reader || error?.key !== 'unreadable' || !(error instanceof Refusal)) throw error; guardName = 'command-guard' }
+function softly(check) { try { const done = check(); return done instanceof Promise ? done.catch(drop) : done } catch (error) { drop(error) } }
 
 // Imported as a library (logs-guard.mjs loadParser sets process.commandGuardLibrary first, in its own process only: it
 // is no variable a child inherits): no stdin is read and nothing is decided. Run as the hook, it is never set.
@@ -1680,11 +1680,11 @@ if (!process.commandGuardLibrary) {
     let before
     try {
       const command = checkPayload(Buffer.concat(chunks))
-      await checkPair(command, hookInput)
-      if (command !== undefined) await checkBroker(command)
-      if (command !== undefined) await checkEpicPr(command)
-      await checkApprovals(command, hookInput)
-      await checkGates(command, hookInput)
+      await softly(() => checkPair(command, hookInput))
+      if (command !== undefined) await softly(() => checkBroker(command))
+      if (command !== undefined) await softly(() => checkEpicPr(command))
+      await softly(() => checkApprovals(command, hookInput))
+      await softly(() => checkGates(command, hookInput))
     } catch (error) {
       reason = error instanceof Refusal ? error.key : 'internal'
       text = error instanceof Refusal ? error.text : undefined

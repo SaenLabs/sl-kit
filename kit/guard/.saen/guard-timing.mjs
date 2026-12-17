@@ -85,7 +85,7 @@ export async function keepRefusal(helper, input, { guard, key, ms, line }) {
     if (ask && !line.includes(ask)) said = line.replace(lease.OWNER_AWAY, `${ask}\n${lease.OWNER_AWAY}`)
     if (recorded(input)) {
       const R = await recordsOf(helper)
-      R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly })
+      R?.refusal({ repo: R.repoOf(input.cwd), guard, key, ms, line, ownerOnly, shape: R.shapeOf?.(input) ?? undefined }) // 1.9.2: THE SHAPE
     }
   } catch {
     // a record never changes a decision
