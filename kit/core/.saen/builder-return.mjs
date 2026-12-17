@@ -21,10 +21,15 @@
 // UNIT SUITES (1.9.0): unitsCheck, for this script, story-ready.mjs, a merge script and the batch check. With
 // checks.ready on and no `unitsBeforeReady: false` committed on the default branch: commands.unitAll and unitShared,
 // each when set in the settings at the merge base, need an own-tests or light-check record (of any story) of exactly
-// that command (`bash -c`, `sh -c` or its words), exit 0, clean, that `covers` the tip and does not count zero tests.
+// that command (`bash -c`, `sh -c` or its words) or of it with another stack list (STACK LISTS), exit 0, clean, that
+// `covers` the tip and does not count zero tests.
+// STACK LISTS (1.9.2, story 113.1 DW-4b): unit-match.mjs, the one matcher, has the rule: the record's command may
+// differ from the setting only in its one list of pool stacks (broker.stacks.names on every default ref), and names
+// only pool stacks. The refusal line says when a run on other pool stacks also counts.
 // Not checked, with one line on stderr: neither set, or work cut from a kit without this rule (the merge base's copy of
-// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run in a subfolder, or with a filter in
-// the environment, passes.
+// this file has no such rule; or it has no copy and its kit lock names a version before 1.9.0). GAP: a record holds no folder and no environment, so the command run with a filter in
+// the environment passes; check-records.mjs refuses to record the command, in any form the matcher takes, below the
+// top folder.
 //
 //       <base> defaults to the epic's integration branch: the committed integrationBranch setting at HEAD, filled
 //       with the folder's {NN} and {slug}, else `feature/epic-<folder name>`.
@@ -39,9 +44,9 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { createHash } from 'node:crypto'
 import { covers, read, readAll, recordId, SYSTEM as RECORDS } from './check-records.mjs'
 import { readCommitSettings, readDefaultChecks } from './opt-in.mjs'
+import { poolStacks, stackVariants, unitArgvs } from './unit-match.mjs'
 
 const NAME = 'builder-return'
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
@@ -133,20 +138,23 @@ export function unitsCheck({ top, tip, base, story = null, epic = null }, system
   if (names.length === 0) return skip('commands.unitAll is not set')
   try { records ??= system.readRecords({}, system) } catch (error) { return out({ lines: [`check records cannot be read: ${esc(error.message)}`] }) }
   const found = out()
+  let pool = []
+  try { pool = poolStacks(top, (...args) => system.git(top, args)) } catch { /* no pool read: the exact command only */ }
   for (const name of names) {
     const text = commands[name]
-    const forms = [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
-    const argv = forms.map((words) => createHash('sha256').update(words.join('\0')).digest('hex'))
+    const argv = unitArgvs(text, pool)
     // a summary that counts no test passed or failed is a run of nothing
     const green = records.some((r) => ['own-tests', 'light-check'].includes(r.kind) && r.exit === 0 && r.clean === true &&
-      argv.includes(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
+      argv.has(r.argv) && !(r.summary?.pass === 0 && r.summary.fail === 0) &&
       covers(r, tip, epic === null ? [] : [`docs/epics/${epic}/`], top, system))
     if (green) continue
     const as = story === null ? `light-check --epic ${epic ?? '<epic folder>'} --what units` : `own-tests --story ${story} --class builder --what ${story}-units`
     const run = `node .saen/broker.mjs run --record ${as} -- bash -c '${text.replaceAll("'", "'\\''")}'`
     found.runs.push(run)
+    const others = stackVariants(text, pool).length > 0 ? `a run with its list of stacks made any of the pool stacks ` +
+      `${esc(pool.join(','))} also counts; ` : ''
     found.lines.push(`no green unit record (commands.${name}) covering ${tip.slice(0, 12)} (only unitsBeforeReady: false ` +
-      `committed on the default branch turns this off); run from the top folder: ${esc(run)}`)
+      `committed on the default branch turns this off); ${others}run from the top folder: ${esc(run)}`)
   }
   return found
 }

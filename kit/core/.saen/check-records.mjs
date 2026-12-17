@@ -88,6 +88,7 @@ import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from
 import { gitEnv, isCommitName, matchesPath, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
+import { poolStacks, unitArgvs } from './unit-match.mjs'
 import { treeClean, workState } from './work-state.mjs'
 
 const NAME = 'check-records'
@@ -400,12 +401,11 @@ function untrackedAllowed(asked, top, system) {
     .filter((file) => isTestFile(file.path, patterns))
   return tests.length === 1 ? [tests[0].path] : []
 }
-/** The top folder, when `argv` is commands.unitAll or unitShared (as unitsCheck matches it) started below it. */
-function unitBelowTop(argv, cwd, top) {
+function unitBelowTop(argv, cwd, top) { // top, when argv is a unit command in a form unit-match.mjs counts, run below it
   const read = attempt(() => realpathSync(cwd) !== realpathSync(top)) ? readCommitSettings('HEAD', top) : null
   const texts = read?.ok ? [read.settings.commands.unitAll, read.settings.commands.unitShared].filter(Boolean) : []
-  const forms = (text) => [text.split(' '), ...['bash', '/bin/bash', 'sh', '/bin/sh'].map((shell) => [shell, '-c', text])]
-  return texts.flatMap(forms).some((words) => words.join('\0') === argv.join('\0')) ? top : null
+  return texts.some((text) => unitArgvs(text, attempt(() => poolStacks(top, (...args) => SYSTEM.git(top, args)), []))
+    .has(sha256(argv.join('\0')))) ? top : null
 }
 /** The refusal for unfinished work, begin, run(system with `ended`), the skip check, finish; the exit code. */
 export async function recorded(asked, given, run) {
