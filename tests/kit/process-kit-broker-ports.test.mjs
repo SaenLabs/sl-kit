@@ -490,7 +490,8 @@ describe('DW-10: the size and shape of the scripts', () => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(PORTS_SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {
       cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: temp('kit-broker-ports-state-') }, encoding: 'utf8',
     })
-    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,MOST,choose,countOf,insideOf,portsOf,rangeIn,rangeOf,shortOf,withPorts')
+    // story 113.7 adds the pool stacks' ports and names: NAME, forStack, liveOldLeases, nameOf, poolKeys, stackPorts, stackPortsFor
+    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,MOST,NAME,choose,countOf,forStack,insideOf,liveOldLeases,nameOf,poolKeys,portsOf,rangeIn,rangeOf,shortOf,stackPorts,stackPortsFor,withPorts')
     expect(r.stderr).toBe('')
   })
 
@@ -512,5 +513,80 @@ describe('fix pass A (security review L11): a lease file\'s ports are read only 
     expect(portsOf({ ports: [20000, 80, 0, -1, 70000, 1024, 65535, 1.5] })).toEqual([20000, 1024, 65535])
     expect(portsOf({ ports: 'x' })).toEqual([])
     expect(portsOf({})).toEqual([])
+  })
+})
+
+// ── story 113.7 ───────────────────────────────────────────────────────────────────────────────────────────────────
+const T = (k) => Array.from({ length: k }, (_, i) => `t${i + 1}`)
+describe('113.7 DW-2: the names and own lease files of pool stacks', () => {
+  it('nameOf: the list, then its prefix and the next numbers, else the number', async () => {
+    const { nameOf } = await import(pathToFileURL(PORTS_SCRIPT).href)
+    expect([nameOf(2, T(8)), nameOf(9, T(8)), nameOf(11, T(10)), nameOf(3, ['t3', 't5']), nameOf(3, ['db-a', 'db-b']), nameOf(5, [])]).toEqual(['t2', 't9', 't11', 't6', '3', '5'])
+  })
+  it('liveOldLeases: a file naming a running pid, or none that can be read, is live; a gone pid or no file is not', async () => {
+    const { liveOldLeases } = await import(pathToFileURL(PORTS_SCRIPT).href)
+    const dir = temp('kit-broker-ports-old-')
+    for (const name of T(4)) mkdirSync(join(dir, name))
+    writeFileSync(join(dir, 't1', 'lease'), JSON.stringify({ owner: 'x', pid: process.pid, at: 'now' }))
+    writeFileSync(join(dir, 't2', 'lease'), JSON.stringify({ pid: spawnSync('true').pid }))
+    writeFileSync(join(dir, 't3', 'lease'), 'garbled')
+    expect(liveOldLeases(join(dir, '{stack}', 'lease'), T(4), { home: () => dir })).toEqual([join(dir, 't1', 'lease'), join(dir, 't3', 'lease')])
+    expect(liveOldLeases('~/{stack}/lease', T(4), { home: () => dir })).toEqual([join(dir, 't1', 'lease'), join(dir, 't3', 'lease')])
+  })
+  it('stackPorts: the ports every pool file of the state folder holds; choose leaves them out', async () => {
+    const P = await import(pathToFileURL(PORTS_SCRIPT).href)
+    const state = temp('kit-broker-ports-pool-')
+    mkdirSync(join(state, 'stacks'), { mode: 0o700 })
+    writeFileSync(join(state, 'stacks', 'acme-site-0123456789abcdef.json'), JSON.stringify({ stacks: [{ n: 1, ports: [20998, 20999] }, { n: 2 }] }), { mode: 0o600 })
+    const system = { ...LEDGER.SYSTEM, stateDir: () => state }
+    expect([...P.stackPorts(system)]).toEqual([20998, 20999])
+    expect(P.forStack(2, P.rangeOf('20990-20999'), [...P.stackPorts(system)], system).ports).toEqual([20996, 20997])
+    expect(P.choose(9, P.rangeOf('20990-20999'), [], system)).toMatchObject({ ports: null })
+  })
+})
+
+describe('113.7 DW-3: no fixed port, container name or shared database in turn.mjs and test-db.mjs', () => {
+  const FIXED = [/localhost:\d/, /127\.0\.0\.1:\d/, /--name\s/, /container_name/, /\bport\w*\s*[=:]\s*\d{3,5}\b/i, /\b(?:5432|543\d\d|3000|8080|4321)\b/]
+  for (const name of ['turn.mjs', 'test-db.mjs', 'broker-stacks.mjs', 'broker-ports.mjs']) {
+    it(`${name} names no fixed port or container name`, () => {
+      const text = readFileSync(join(SAEN, name), 'utf8')
+      for (const pattern of FIXED) expect(text, `${name}: ${pattern}`).not.toMatch(pattern)
+    })
+  }
+  it('turn.mjs no longer offers a turn on a shared test database as the way', () => {
+    const head = readFileSync(join(SAEN, 'turn.mjs'), 'utf8').split('\n').slice(0, 30).join('\n')
+    expect(head).toMatch(/A test database is not such a\s+\/\/ thing: each run takes its own/)
+    expect(head).not.toContain('for example `test-db`')
+  })
+  it('test-db.mjs under a pool stack says the run is on its own stack, not the shared database', async () => {
+    const db = await import(pathToFileURL(join(SAEN, 'test-db.mjs')).href)
+    const top = temp('kit-broker-ports-testdb-')
+    const lines = []
+    const system = { cwd: () => top, env: () => ({ SAEN_STACK_ID: '4' }), top: () => top, branch: () => 'story/1.1-x', spawn: () => ({ status: 0 }), out: (l) => lines.push(l), err: () => {} }
+    expect(db.main(['run', '--', 'true'], system)).toBe(0)
+    expect(lines).toEqual(["test-db: commands.storyDbUp is not set, so this runs on pool stack 4 (SAEN_STACK_ID), the run's own"])
+  })
+})
+
+describe('113.7: broker.stacks.names, ports and oldLeases in the settings', () => {
+  const settingsOf = async (stacksPart) => {
+    const dir = temp('kit-broker-ports-optin-')
+    spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, env: { ...BASE_ENV, HOME: dir } })
+    mkdirSync(join(dir, '.saen'))
+    const file = { ...JSON.parse(readFileSync(join(REPO, 'tests', 'fixtures', 'kit', 'opt-in', 'repo-d.json'), 'utf8')), broker: { stacks: stacksPart } }
+    writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify(file))
+    return (await import(pathToFileURL(join(SAEN, 'opt-in.mjs')).href)).readWorkTreeSettings(dir)
+  }
+  it('reads good values, and leaves them out when not set', async () => {
+    const good = await settingsOf({ names: T(10), ports: 6, oldLeases: '~/.cache/stacks/{stack}/lease' })
+    expect(good.errors).toEqual([])
+    expect(good.settings.broker.stacks).toEqual({ min: 0, max: 'auto', idleStopMin: 20, lean: true, names: T(10), ports: 6, oldLeases: '~/.cache/stacks/{stack}/lease' })
+    expect((await settingsOf({})).settings.broker.stacks).toEqual({ min: 0, max: 'auto', idleStopMin: 20, lean: true })
+  })
+  it('names each bad value', async () => {
+    const text = JSON.stringify((await settingsOf({ names: ['t1', 't1'], ports: 17, oldLeases: 'relative/{stack}' })).errors)
+    for (const key of ['broker.stacks.names', 'broker.stacks.ports', 'broker.stacks.oldLeases']) expect(text).toContain(key)
+    expect(JSON.stringify((await settingsOf({ names: ['9a'], max: 4 })).errors)).toContain('broker.stacks.names[0]')
+    expect(JSON.stringify((await settingsOf({ names: T(5), max: 4 })).errors)).toContain('must not name more stacks than max (4)')
   })
 })

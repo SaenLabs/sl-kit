@@ -84,7 +84,12 @@
 //   broker.stacks               an object { min, max, idleStopMin, lean }; { 0, "auto", 20, true }. min is a whole
 //                               number from 0 to 64: the pool stacks the broker keeps running. max is "auto" or a whole
 //                               number from 1 to 64, not under min. idleStopMin is a whole number from 1 to 1440: the
-//                               minutes an idle pool stack runs before it stops. lean is true or false
+//                               minutes an idle pool stack runs before it stops. lean is true or false. From 1.9.2
+//                               (story 113.7), set only when given: names, 1 to 64 names of the repo's own stacks
+//                               (a letter, then up to 31 letters, digits, _ or -; each once; not more than a whole max),
+//                               ports, a whole number from 1 to 16: the ports of broker.ports each pool stack holds,
+//                               and oldLeases, a path (/ or ~/, up to 400 characters) with {stack}: the repo's own
+//                               lease file of each named stack; the pool adopts no name while one is live
 //   broker.idle                 { reportMin, stopMin }; { 15, 30 }. Whole numbers from 1 to 1440, stopMin above
 //                               reportMin
 //   broker.maxWall              an object whose keys are only release, final, builder and nightly, each a whole number
@@ -445,6 +450,8 @@ const STACK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ ne
 
 // The limits of kit 1.8.0 (story 106.5). Ranges the contract leaves open are chosen from the 1.7.0 ones (ruling R31).
 const MAX_STACKS = 64
+const MAX_STACK_PORTS = 16 // broker.stacks.ports, as broker-ports.mjs MOST
+const STACK_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/ // broker.stacks.names, as broker-stacks.mjs reads them
 const MAX_MINUTES = 1440 // a day
 const MAX_WALL_MINUTES = 10080 // a week
 const MAX_PERCENT = 100
@@ -1113,11 +1120,32 @@ function patternList(value, at, [min, max], problemOf, wrong) {
   return good
 }
 
+/** broker.stacks.names and broker.stacks.ports (kit 1.9.2), each put in `into` only when set and good. */
+function readStackPool(stacks, into, wrong) {
+  if (has(stacks, 'names')) {
+    const names = stacks.names
+    const bad = !Array.isArray(names) || names.length < 1 || names.length > MAX_STACKS
+    const badName = bad ? -1 : names.findIndex((name) => typeof name !== 'string' || !STACK_NAME.test(name))
+    if (bad) wrong('broker.stacks.names', `must be a list of 1 to ${MAX_STACKS} stack names, ${sizeOf(names)}`)
+    else if (badName >= 0) wrong(`broker.stacks.names[${badName}]`, `must be a letter then up to 31 letters, digits, _ or -, ${found(names[badName])}`)
+    else if (new Set(names).size !== names.length) wrong('broker.stacks.names', 'must not name a stack twice')
+    else if (into.max !== 'auto' && names.length > into.max) wrong('broker.stacks.names', `must not name more stacks than max (${into.max}), found ${names.length}`)
+    else into.names = [...names]
+  }
+  readWhole(stacks, 'broker.stacks', ['ports'], [1, MAX_STACK_PORTS], into, wrong)
+  if (has(stacks, 'oldLeases')) {
+    const path = stacks.oldLeases
+    const good = isText(path) && path.length <= 400 && path.includes('{stack}') && /^(\/|~\/)/.test(path) && !/[\u0000-\u001f]/.test(path)
+    if (good) into.oldLeases = path
+    else wrong('broker.stacks.oldLeases', `must be a path of up to 400 characters that starts with / or ~/ and holds {stack}, ${found(path)}`)
+  }
+}
+
 /** Checks the broker keys of 1.8.0 (the others are read with the 1.7.0 ones), and puts each good value in `settings`. */
 function readBroker18(broker, settings, wrong) {
   const out = settings.broker
 
-  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean'], wrong)
+  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean', 'names', 'ports', 'oldLeases'], wrong)
   readWhole(stacks, 'broker.stacks', ['min'], [0, MAX_STACKS], out.stacks, wrong)
   readWhole(stacks, 'broker.stacks', ['idleStopMin'], [1, MAX_MINUTES], out.stacks, wrong)
   readFlag(stacks, 'broker.stacks', 'lean', out.stacks, wrong)
@@ -1128,6 +1156,7 @@ function readBroker18(broker, settings, wrong) {
     else if (value < out.stacks.min) wrong('broker.stacks.max', `must not be under min (${out.stacks.min}), ${found(value)}`)
     else out.stacks.max = value
   }
+  readStackPool(stacks, out.stacks, wrong) // kit 1.9.2 (story 113.7): kept out of the defaults, so a repo without them reads as before
 
   const idle = subObject(broker, 'idle', 'broker.idle', ['reportMin', 'stopMin'], wrong)
   readWhole(idle, 'broker.idle', ['reportMin', 'stopMin'], [1, MAX_MINUTES], out.idle, wrong)
@@ -1905,6 +1934,9 @@ function show(settings, listed = false) {
     `broker.stacks.max: ${broker.stacks.max}`,
     `broker.stacks.idleStopMin: ${broker.stacks.idleStopMin}`,
     `broker.stacks.lean: ${flag(broker.stacks.lean)}`,
+    ...(broker.stacks.names ? [`broker.stacks.names: ${list(broker.stacks.names)}`] : []),
+    ...(broker.stacks.ports ? [`broker.stacks.ports: ${broker.stacks.ports}`] : []),
+    ...(broker.stacks.oldLeases ? [`broker.stacks.oldLeases: ${safeText(broker.stacks.oldLeases)}`] : []),
     `broker.idle.reportMin: ${broker.idle.reportMin}`,
     `broker.idle.stopMin: ${broker.idle.stopMin}`,
     `broker.maxWall: ${object(broker.maxWall)}`,
