@@ -150,9 +150,14 @@ export function useOf(lease, system) {
 export const SYSTEM = Object.freeze({
   ...LEDGER_SYSTEM,
   env: () => process.env,
+  ppid: () => process.ppid,
   memory: () => readMemory(LEDGER_SYSTEM),
   /** The bytes a lease uses now, or null. A method: it reads through the system it is called on. */
   memoryUse(lease) { return useOf(lease, this) },
+  /** For broker-log.mjs (story 113.3), which does not import this file: cpuUsed, cpuSecondsOf and inChain through it. */
+  cpuUsed(lease) { return cpuUsed(lease, this) },
+  cpuSecondsOf(lease) { return cpuSecondsOf(lease, this) },
+  inChain(waiter, caller) { return inChain(waiter, caller, this) },
   /** A program with a list of arguments, no shell: { status, text }, or { why } when it is missing, late or cannot start. */
   exec: (program, args, env) => {
     const ran = spawnSync(program, args, { env, stdio: ['ignore', 'pipe', 'ignore'], timeout: TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: 'utf8', shell: false })
@@ -325,6 +330,33 @@ function cpuSeconds(lease, system) {
     for (const [child, fields] of table) if (Number(fields[1]) === pid) todo.push(child)
   }
   return total / USER_HZ
+}
+/** The CPU-seconds of a lease's own work now (its scope's cpu.stat, else its process tree), or null. */
+export const cpuSecondsOf = (lease, system = SYSTEM) => {
+  const found = attempt(() => cpuSeconds(lease, system))
+  return Number.isFinite(found) && found >= 0 ? found : null
+}
+/** The parent of a process (Linux: its stat file; macOS: ps), or null when it cannot be read. */
+export function parentOf(pid, system = SYSTEM) {
+  return attempt(() => {
+    const text = system.platform === 'darwin' ? system.tool('/bin/ps', ['-o', 'ppid=', '-p', String(pid)]).text : system.readFile(`/proc/${pid}/stat`).toString('latin1')
+    const parent = Number(system.platform === 'darwin' ? text.trim() : text.slice(text.lastIndexOf(')') + 2).split(' ')[1])
+    return Number.isSafeInteger(parent) && parent >= 0 ? parent : null
+  })
+}
+/** THE CALLER'S RIGHT (broker.mjs cancel): true when the caller (pid, bootId, start: the process that started this one)
+ * is the waiting process's parent, or a parent of it, by pid and start time; at most 64 steps up. Never process 1, and
+ * never a session manager, a process whose own parent is process 1 (the user's systemd, a tmux server, launchd's
+ * children): it adopts orphans, so any process could make it a caller. A shared parent still passes (one agent session's
+ * process, when it starts `cancel` itself), so this is a guard against mistakes, not a security boundary. */
+export function inChain(waiter, caller, system = SYSTEM) {
+  if (!(caller?.pid > 1) || !(parentOf(caller.pid, system) > 1)) return false
+  for (let [pid, steps] = [parentOf(waiter.pid, system), 0]; pid !== null && pid > 1 && steps < 64; pid = parentOf(pid, system), steps += 1) {
+    if (pid !== caller.pid) continue
+    const now = system.identity(pid)
+    return now.is === 'running' && now.bootId === caller.bootId && now.start === caller.start
+  }
+  return false
 }
 /** The samples kept for a lease, oldest first; [] when there are none or they may not be believed. */
 function samplesOf(lease, now, system) {

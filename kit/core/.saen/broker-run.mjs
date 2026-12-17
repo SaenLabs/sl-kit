@@ -8,10 +8,15 @@
 // A `--record` run's output (1.9.0) goes to `<state folder>/check-records/logs/<repo>-<time>-<random>.log` instead of the
 // terminal, and test-summary.mjs's summary of it is printed; the record gets `log` and `summary`. The exit code, the
 // signals and the process group are the same. When no log can be made the output goes through as before.
+// broker.mjs's argument parser (parse) and its started-from check (startedFrom) moved here too, unchanged, in story
+// 113.3 (broker.mjs is held to 470 lines).
 import { randomBytes } from 'node:crypto'
-import { existsSync, unlinkSync } from 'node:fs'
+import { existsSync, realpathSync, unlinkSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { constants as osConstants } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import * as BUILDER from './broker-builder.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
@@ -91,6 +96,60 @@ async function captured(asked, system, h) {
 }
 
 export const run = (asked, system, h) => (asked.record ? captured(asked, system, h) : go(asked, system, h))
+
+const CPU_ARG = /^(\d{1,4})(?:-(\d{1,4}))?$/
+const MEM_ARG = /^(\d{1,5}(?:\.\d)?)(?:-(\d{1,5}(?:\.\d)?))?G$/
+/** broker.mjs's command and its options; throws a Refused(2) when they are badly shaped. h: { Refused, UUID, WHAT,
+ * CLASSES, BAD_CLASS } of broker.mjs. */
+export function parse([name, ...rest], h) {
+  const bad = (message = 'the arguments are missing, unknown or badly shaped') => new h.Refused(2, message)
+  if ((name === 'status' && rest.length === 0) || (['status', 'release', 'cancel'].includes(name) && rest.length === 1 && h.UUID.test(rest[0]))) return { name, id: rest[0] }
+  if (name !== 'run') throw bad()
+  const asked = { name, class: 'builder', cpu: undefined, mem: undefined, what: undefined }
+  const range = (match) => {
+    if (match === null || !(Number(match[1]) > 0) || Number(match[2] ?? match[1]) < Number(match[1])) throw bad()
+    return { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
+  }
+  let [seen, at] = [new Set(), 0]
+  for (; rest[at] !== '--'; at += 2) {
+    const [option, value] = [rest[at], rest[at + 1]]
+    if (value === undefined || seen.has(option)) throw bad()
+    seen.add(option)
+    if (option === '--class' && h.CLASSES.includes(value)) [asked.class, asked.classGiven] = [value, true]
+    else if (option === '--class') throw bad(h.BAD_CLASS)
+    else if (option === '--cpu') asked.cpu = range(CPU_ARG.exec(value))
+    else if (option === '--mem') asked.mem = range(MEM_ARG.exec(value))
+    else if (option === '--what' && h.WHAT.test(value)) asked.what = value
+    else if (option === '--ports' && PORTS.countOf(value) !== null) asked.ports = PORTS.countOf(value)
+    else if (['--needs', '--quiet', '--changes'].includes(option)) (asked.names ??= {})[option.slice(2)] = value
+    else if (['--record', '--story', '--epic', '--why', '--for'].includes(option)) asked[option.slice(2)] = value
+    else throw bad()
+  }
+  const problem = RECORDS.askProblem(asked) ?? BUILDER.askProblem(asked)
+  if (problem !== null) throw bad(problem)
+  try { asked.names = NAMES.parseNames(asked.names ?? {}) } catch (error) { throw bad(error.message) }
+  asked.command = rest.slice(at + 1)
+  if (asked.command.length === 0 || asked.command[0] === '') throw bad()
+  asked.what ??= basename(asked.command[0]).replace(/[^A-Za-z0-9 ._-]/g, '_').slice(0, 64) || 'a run'
+  return asked
+}
+
+/** How node started the script at `url`: 'file', 'text' (stdin, -e), 'search' (`node <folder>`, `node x`), or null when
+ * imported. As workers.mjs. */
+export function startedFrom(url) {
+  try {
+    const own = fileURLToPath(url)
+    if (/^\[eval\d+\]$/.test(basename(own))) return 'text'
+    const [, arg] = process.argv
+    if (process.execArgv.some((option) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(option))) return null
+    const script = realpathSync(own)
+    if (existsSync(arg) && realpathSync(arg) === script) return 'file'
+    if (!isAbsolute(arg)) return null
+    return realpathSync(createRequire(own).resolve(arg)) === script ? 'search' : null
+  } catch {
+    return null
+  }
+}
 
 async function go(asked, system, h) {
   const { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND } = h
