@@ -165,7 +165,8 @@ export async function statusOf(look, limits, on, only, system) {
   const settings = limits?.settings ?? {}
   const repo = attempt(() => system.repo(system.cwd()).repo)
   const watchman = typeof repo === 'string' && system.exists(join(system.here(), 'watchman.mjs')) ? openIncidents(repo, system) : null
-  const [hold, pool] = [await on('psi', 'holdNew', settings), await on('stacks', 'list')]
+  const scopes = (look.leases ?? []).map((one) => one.scope).filter((one) => typeof one === 'string') // one at its own limit holds nothing (113.3)
+  const [hold, pool] = [await on('psi', 'holdNew', settings, scopes), await on('stacks', 'list')]
   const actions = await on('idle', 'review', { leases: look.leases, queue: look.queue, free: look.free, caps: look.caps, readOnly: true }, settings) // H2
   const names = await namesStatus(look.leases, system)
   return statusLines({ ...look, limits, hold: typeof hold === 'string' ? hold : null, names, pool, actions, watchman, only }, settings, system)

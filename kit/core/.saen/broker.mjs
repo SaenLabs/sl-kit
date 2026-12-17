@@ -58,7 +58,8 @@
 // opt-in.mjs): broker.reserveCpu (4), broker.reserveMemGb (8), broker.caps (auto), broker.classCpu, broker.ports, workers.maxLoad.
 // LIVE CAPS (broker-caps.mjs, called from CAPS only): with them on, a lease of `run` records its systemd `scope` and
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
-// leaves rebalance the grants of the runs in scopes for the head (give-back and raise-back).
+// leaves rebalance the grants of the runs in scopes for the head (give-back and raise-back); a memory squeeze (broker-caps.mjs
+// squeeze) is undone there and at each use sample of a lease's own run. holdNew gets the leases' scopes (one at its limit).
 // LENDING (broker.lend `on`, the default, and live caps on; else as 1.9.0, `broker.mjs status` says why): each lease's
 // own process samples its use every LEND_MS (broker-caps.mjs sampleCpu). A head that `run` starts and whose minimum does
 // not fit the free room above may start on broker-caps.mjs lendRoom (every lease counted at what it uses); its lease is
@@ -84,7 +85,7 @@ import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import * as BUILDER from './broker-builder.mjs'
-import { capsAvailable, classRange, cpuUsed, dropUse, lendRoom, machineCpus, rebalance, reserveOf as capped, sampleCpu, scopeOf, settle, startArgs, SYSTEM as CAPS_SYSTEM, takeBack } from './broker-caps.mjs'
+import { capsAvailable, classRange, cpuUsed, dropUse, lendRoom, machineCpus, rebalance, reserveOf as capped, sampleCpu, scopeOf, settle, squeeze, squeezed, startArgs, SYSTEM as CAPS_SYSTEM, takeBack } from './broker-caps.mjs'
 import * as FULL from './broker-full-only.mjs'
 import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
@@ -149,6 +150,7 @@ const CAPS = Object.freeze({
   command: (lease, command) => (lease.scope === undefined ? command : [...startArgs(lease), ...command]),
   shift: (view, where, system) => rebalance(view, system).map((change) => (writeEntry(where.dir, `${change.lease.id}.json`, change.lease), change)),
   settle: (changes, system) => (LOG.givebacks(changes, system), settle(changes, system)),
+  squeeze: (view, where, system) => squeeze(view, system).map((change) => (writeEntry(where.dir, `${change.lease.id}.json`, change.lease), change)), // 113.3
 })
 // ── lending (LENDING above) ──────────────────────────────────────────────────
 const LEND_MS = 5_000
@@ -166,6 +168,7 @@ function sampler(lease, limits, where, system) {
     try {
       if (!existsSync(join(where.dir, `${lease.id}.json`))) return stop()
       sampleCpu(lease, system)
+      if (squeezed(lease, system) !== null) CAPS.settle(await locked(where, lease, system, () => CAPS.squeeze(view(system, limits, { on: true }), where, system)), system)
       if (!readEntries(where, system).leases.some((one) => one.lent === true)) return
       const back = (leases) => takeBack(leases, LEND.room(leases, heldCpus(where, system), limits, system), system)
       const changes = await locked(where, lease, system, () => back(readEntries(where, system).leases).map((change) => (writeEntry(where.dir, `${change.lease.id}.json`, change.lease), change)))
@@ -358,7 +361,7 @@ export async function acquire(spec, system = SYSTEM) {
   try {
     for (let wait = null; ;) {
       wake.clear()
-      const hold = await on('psi', 'holdNew', limits.settings)
+      const hold = await on('psi', 'holdNew', limits.settings, readEntries(where, system).leases.map((one) => one.scope).filter((one) => typeof one === 'string'))
       const got = await locked(where, me, system, () => step(me, limits, caps, where, system, typeof hold === 'string' ? hold : null, lend))
       if (got.blind) BLIND.add(got.lease) // the start line says so
       if (got.lease && lend.on) sampler(got.lease, limits, where, system)

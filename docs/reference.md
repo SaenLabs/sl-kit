@@ -326,6 +326,21 @@ own when every name in `layers` is one this package ships).
   each other's waits, so the rule guards against mistakes; it is not a security boundary (the same user can end the
   process anyway). A cancelled full check (`full-check.mjs start`) is refused with that line; it never runs outside the
   broker. `release <id>` on a waiting run is not a cancel: the run writes its place again at its next look.
+- A run held at its own memory limit (kit 1.9.2): with live caps, a run that stated `--mem` and whose memory use sits at
+  its MemoryHigh (95 % of it or more) while the machine has free memory gets its MemoryHigh raised: to its `--mem`
+  maximum when that is at least 0.1 GB higher and fits, else to 1.25 times its use, within the free memory (MemAvailable
+  less `broker.reserveMemGb` and the unused part of each booking, less the minimum memory of the run waiting at the
+  head of the queue), so never into the reserve and never into what the head needs. It is never raised past the run's
+  `--mem` maximum or its MemoryMax. Only MemoryHigh changes, and the run's memory booking becomes the new value; nothing
+  is lowered or stopped. The broker looks at each look of a waiting run, at each lease end and, with `broker.lend` on,
+  at each 5-second measure of the run itself, says
+  `broker: raised MemoryHigh of <class> '<what>' to <GB> GB (it used <GB> GB at its limit of <GB> GB; <GB> GB free)`
+  and logs a `memory-raise` event (`memGb`: the new booking, `usedGb`). A file it cannot read changes nothing. The
+  memory pressure hold (`broker.psi` `holdAvg10`) no longer holds the queue for one such run while the machine has
+  memory free (MemAvailable above the reserve): the largest own `memory.pressure` (some avg10) of a scope at its limit
+  is taken off the machine's figure, and only what is left is compared with `holdAvg10`. Once the raise lifts the run
+  off its limit its pressure is no longer taken off, so the hold can come back for some tens of seconds, until the
+  machine's 10-second average falls.
 - Booked and used in the event log (`<stateDir>/leases/events.jsonl`): a `grant` has `booked` (`{ cpu, memGb }`, its
   grant) and `machine`; the first `wait` of a run has `asked` (its minimum) and `machine`; `machine` is the live
   leases' booking summed (`booked`), the CPUs they use as measured for lending (`usedCpu`, null when none is measured,
