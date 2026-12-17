@@ -71,7 +71,8 @@ Added:
   `docs/releases/` may change. Merges are read by first parent. Only the batch check's own fix plan is used.
   `broker.stacks.oldLeases` refuses `..`.
 - A driver's budget or hours stop takes only the owner's answer: `escalate.mjs` refuses a lead's answer and a
-  `withdraw` of that entry, which stays open, and `drive.mjs start` names the owner's command and the drive's state file.
+  `withdraw` of that entry, which stays open, and `drive.mjs start` names the owner's command and the drive's state
+  file.
 - Watchman `stray-server`: a server inside a live lease's scope (its control group, on Linux) is leased and is not
   listed.
 - Guards: a read-only command (`cat`, `grep`, `git log` and the like, no redirect) passes with a variable, `$(...)`
