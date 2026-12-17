@@ -455,3 +455,15 @@ describe('DW-6: size', () => {
     expect(dirname(SCRIPT)).toBeTruthy()
   })
 })
+
+describe('story 113.7 review M4: {stack} is the pool\'s own name of the stack, as in the stack commands', () => {
+  it('a named pool stack: {stack} is t3 and SAEN_STACK_ID 3; a name that is not one stays the number', async () => {
+    const asked = []
+    const s = await drive(['--stack', '3'], { hook: 'check {stack}', stackName: (top, n) => (asked.push([top, n]), 't3') }, (x) => x.exit(0))
+    expect([s.code, s.spawns[0].args, s.spawns[0].options.env.SAEN_STACK_ID, asked]).toEqual([0, ['-c', 'check t3'], '3', [['/work/repo', '3']]])
+    const bad = await drive(['--stack', '3'], { hook: 'check {stack}', stackName: () => 't3; touch x' }, (x) => x.exit(0))
+    expect(bad.spawns[0].args).toEqual(['-c', 'check 3'])
+    const none = await drive(['--stack', '3'], { hook: 'check {stack}', stackName: () => null }, (x) => x.exit(0))
+    expect(none.spawns[0].args).toEqual(['-c', 'check 3'])
+  })
+})

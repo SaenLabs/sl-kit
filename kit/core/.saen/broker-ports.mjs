@@ -17,11 +17,16 @@
 // ports of the same range (its `ports` in the pool file) from when it starts until it stops. choose leaves them out
 // too, and a stack takes the HIGHEST free ports (forStack) while a lease takes the lowest, so the two locks (leases/.lock
 // and stacks/.lock) meet only when the range is nearly full; even then a port that listens is left out by both.
-// STACK NAMES (for broker-stacks.mjs, kept here beside the stacks' ports). Stack n of a pool with broker.stacks.names is
-// the n-th name; past them, when every name is one prefix and digits (t1 .. t10), the prefix and the next numbers (t11,
-// ...), else n. broker.stacks.oldLeases, a path with `{stack}` (absolute or `~/`), names the repo's own lease file of
-// each named stack: one that is there and names a running process (JSON `pid`, or the file a bare pid; one whose pid
-// cannot be read counts as live) is live, and while any is, the pool does not adopt the names. It only reads them.
+// STACK NAMES (for broker-stacks.mjs, kept here beside the stacks' ports). broker.stacks.names is one prefix and its
+// numbers from 1 in order (t1 .. t10; opt-in.mjs refuses any other list), so stack n is the prefix and n (t11 past the
+// list) and SAEN_STACK_ID n names the same stack in every worktree; without names, stack n is `n`. A pool entry keeps
+// the name it was started with (nameIn); a stack whose name is not the taker's name for it is never handed to the taker.
+// OLD LEASES: broker.stacks.oldLeases, a path with `{stack}` (absolute or `~/`), is the repo's own lease file of a stack.
+// One is live when it is there and names a running process (JSON `pid`, or the file a bare pid) or cannot be read for
+// any reason but that it is missing; a file the broker wrote (owner `saen-broker`) is never live to the broker. While a
+// listed name's is live, take refuses; a stack whose own name's is live is neither handed out, started nor stopped.
+// markOld writes the broker's own lease file (exclusive create, only where the folder is there) while a lease holds
+// the stack, so the repo's script sees it held; clearOld unlinks it, only when it is that lease's.
 //
 //   rangeOf(value)                  { from, to, size } of a broker.ports value, or null when it is not one
 //   rangeIn(settings)               the range of the settings (DEFAULT_RANGE when not set), or null
@@ -36,19 +41,22 @@
 //                                   a list of ports already taken (the leases' and the pool stacks')
 //   nameOf(n, names)                the name of pool stack n (STACK NAMES)
 //   liveOldLeases(pattern, names, system)  the paths of the repo's own lease files that are live (STACK NAMES)
+//   nameIn(stack)                   a pool entry's own name (`name`, or its number for an entry of 1.9.1)
+//   oldPath(pattern, name, system)  the path of a stack's old lease file, or null
+//   markOld(pattern, name, lease, system) / clearOld(pattern, name, lease, system)  the broker's own lease file
 //   NAME                            the shape of a stack name
 //   poolKeys(settings)              broker.stacks.names, oldLeases, ports (and broker.ports) as the pool keeps them
 //   stackPortsFor(limits, owners, system)  forStack for one more pool stack, every held port left out
 //   shortOf(n, free)                the wait reason
 //   insideOf(n, outer, id)          { ports } (the outer lease's first n) or { refused (the exit 2 text) }
 //   withPorts(env, ports)           the environment with SAEN_PORTS and SAEN_PORT for these ports, or neither
-import { readdirSync, readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { openState, portsInUse } from './run-ledger.mjs'
 
 export const DEFAULT_RANGE = '20000-20999'
-export const MOST = 16
+export const MOST = 64 // a run's port block (1.9.2, story 113.7: was 16)
 export const BLIND = 'the listening ports cannot be read, so only the ports of other leases are left out'
 const LOWEST = 1024
 const HIGHEST = 65535
@@ -112,19 +120,48 @@ export function nameOf(n, names = []) {
   if (list.length === 0 || parts.some((part) => part === null || part[1] !== prefix)) return String(n)
   return `${prefix}${Math.max(...parts.map((part) => Number(part[2]))) + n - list.length}`
 }
-/** The repo's own lease files that still name a running process. See STACK NAMES at the top of this file. */
-export function liveOldLeases(pattern, names, system) {
+/** A pool entry's own name. See STACK NAMES. */
+export const nameIn = (stack) => (typeof stack?.name === 'string' && NAME.test(stack.name) ? stack.name : String(stack?.n))
+/** The path of a stack's old lease file, or null. See OLD LEASES. */
+export function oldPath(pattern, name, system) {
+  if (typeof pattern !== 'string' || !pattern.includes('{stack}')) return null
   let home = ''
   try { home = system.home?.() ?? process.env.HOME ?? '' } catch { home = process.env.HOME ?? '' }
-  return names.map((name) => pattern.replaceAll('{stack}', name).replace(/^~(?=\/)/, home)).filter((path) => {
-    if (!isAbsolute(path)) return false
-    let text = null
-    try { text = readFileSync(path, 'utf8') } catch { return false } // no file: no lease
-    let pid = Number(text.trim())
-    try { pid = Number(JSON.parse(text)?.pid ?? pid) } catch { /* a bare pid */ }
+  const path = pattern.replaceAll('{stack}', name).replace(/^~(?=\/)/, home)
+  return isAbsolute(path) ? path : null
+}
+/** The bytes of a file as text; null when it is missing; undefined when it cannot be read for another reason. */
+function readOld(path) {
+  try { return readFileSync(path, 'utf8') } catch (error) { return error?.code === 'ENOENT' ? null : undefined }
+}
+/** The repo's own lease files that are live. See OLD LEASES. */
+export function liveOldLeases(pattern, names, system) {
+  return names.map((name) => oldPath(pattern, name, system)).filter((path) => {
+    if (path === null) return false
+    const text = readOld(path)
+    if (text === null) return false // missing: no lease
+    if (text === undefined) return true // a folder there, no access, a loop: counted live
+    let [pid, owner] = [Number(text.trim()), null]
+    try { ({ pid = pid, owner = null } = JSON.parse(text) ?? {}) } catch { /* a bare pid */ }
+    if (owner === 'saen-broker') return false // the broker's own (markOld)
     if (!Number.isSafeInteger(pid) || pid < 2) return true // a pid that cannot be read: counted live
     try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' } // signal 0 only asks
   })
+}
+/** Writes the broker's own lease file for a lease that holds the stack. See OLD LEASES. */
+export function markOld(pattern, name, lease, system) {
+  const path = oldPath(pattern, name, system)
+  if (path === null || !existsSync(dirname(path))) return
+  const text = JSON.stringify({ owner: 'saen-broker', lease: lease.id, pid: lease.pid, at: new Date().toISOString() })
+  try { writeFileSync(path, `${text}\n`, { flag: 'wx', mode: 0o644 }) } catch { /* there already: the next take checks it */ }
+}
+/** Unlinks the broker's own lease file of that lease. See OLD LEASES. */
+export function clearOld(pattern, name, lease, system) {
+  const path = oldPath(pattern, name, system)
+  const text = path === null ? null : readOld(path)
+  let value = null
+  try { value = JSON.parse(text) } catch { value = null }
+  if (value?.owner === 'saen-broker' && value.lease === lease.id) try { unlinkSync(path) } catch { /* gone already */ }
 }
 /** broker.stacks' keys of 1.9.2 as broker-stacks.mjs keeps them: { quietName, names?, oldLeases?, ports?, portRange? }.
  * quietName is the broker name a stack's start or stop changes (`--quiet docker` runs keep it still, broker-names.mjs). */

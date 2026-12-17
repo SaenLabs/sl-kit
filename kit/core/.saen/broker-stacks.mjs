@@ -18,15 +18,14 @@
 // 1.5 GB before the first. ROOM FOR ONE MORE: fewer stacks than broker.stacks.max (a whole number; "auto": no count
 // limit), and free memory (MemAvailable less broker.reserveMemGb as broker.mjs caps it: at most a quarter of the memory,
 // broker-caps.mjs reserveOf; less the size of each stack still starting) at least the size.
-// ONE ALLOCATOR (1.9.2, story 113.7). broker.stacks.names adopts the repo's own stacks (names: broker-ports.mjs nameOf);
-// not while a lease file of broker.stacks.oldLeases is live (liveOldLeases): take throws. A named stack starts with no
-// room check and is not measured (it may be up already: its stackUp must succeed then); it counts against max and stops
-// when idle above min. SAEN_STACK_ID is the number; `{stack}` the name. broker.stacks.ports: each stack holds that many
-// ports of broker.ports (forStack) from its start until it stops, given to its commands as SAEN_PORTS and SAEN_PORT; too
-// few: take waits, `ports: ...`. N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (all of
-// them busy for it; give frees all). A lease take tells to wait is kept in `waits` (id to time) for sweep, which drops
-// gone ones. QUIET RUNS: while another live lease is quiet on the containers' name (`--quiet <limits.quietName>`), take
-// starts no stack (it waits; a free stack is still given) and sweep starts and stops none.
+// ONE ALLOCATOR (1.9.2, story 113.7). broker.stacks.names adopts the repo's own stacks; names, OLD LEASES and stack ports
+// are broker-ports.mjs's. An entry keeps its `name`; its commands get `{stack}` and SAEN_STACK_NAME = it, SAEN_STACK_ID
+// = n. A listed name's live old lease: take throws; a stack's own: it is not handed out, started or stopped, and sweep
+// stops and starts none. A named stack needs room as any other but is not measured (it may be up already: its stackUp
+// must succeed then). N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (give frees all). A
+// lease take tells to wait is kept in `waits` (id to time) for sweep. QUIET RUNS: while another lease whose command runs
+// (`pgid`) is quiet on limits.quietName, take starts no stack (a free one is still given), sweep starts and stops none,
+// and a failed reset leaves the stack `stop failed` for a later sweep.
 //
 // FOR broker.mjs AND THE WATCHMAN. settings: the settings as opt-in.mjs reads them ({ commands, broker }). lease: the
 // lease file ({ id, repo, worktree, ... }). Events go to system.log({ type, repo, lease?, reason }).
@@ -52,7 +51,7 @@
 //                       logged. At most one start a sweep. A pool's commands and broker.stacks are those of its repo's
 //                       last take; settings fills what a pool lacks. A stackDown that fails leaves the stack `stop
 //                       failed`: tried once at each later sweep, never in a loop
-//   list(system)        [{stack, name? (with broker.stacks.names), repo, state, lease?, ports?, idleMin}], for `status`
+//   list(system)        [{stack, name? (its own, when not its number), repo, state, lease?, ports?, idleMin}], for `status`
 //   startOf(repo, n, system)  { for, by } of the repo's stack n while a sweep starts it for a waiting run (`for` its
 //                       lease id, `by` the sweeping process), else null: require-lease.mjs's proof for R49 (M6)
 import { spawn, spawnSync } from 'node:child_process'
@@ -62,7 +61,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { reserveOf, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import { withLock } from './broker-names.mjs'
-import { liveOldLeases, nameOf, poolKeys, portsOf, shortOf, stackPortsFor, withPorts } from './broker-ports.mjs'
+import { clearOld, liveOldLeases, markOld, nameIn, nameOf, poolKeys, portsOf, shortOf, stackPortsFor, withPorts } from './broker-ports.mjs'
 import { identity, openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
 const [GIB, FIRST_SIZE_GB, LEAST_SIZE_GB, SIZES_KEPT] = [1024 ** 3, 1.5, 0.1, 3]
@@ -208,33 +207,37 @@ const reserveGb = (limits, system) => {
   return Number.isFinite(total) && total > 0 ? reserveOf(set, 1, total).reserveMemGb : set.broker.reserveMemGb ?? 8
 }
 export { nameOf }
-const adopted = (n, limits) => n <= (limits.names?.length ?? 0)
-/** { ok, n, size, reason, ports? }: whether one more stack fits now (under the lock). A named stack needs no room. */
+const adopted = (n, limits) => n <= (limits?.names?.length ?? 0)
+/** { ok, n, name, size, reason, ports? }: whether one more stack fits now (under the lock); a named one as any other. */
 function roomOf(pool, limits, system, where) {
   const size = sizeOf(pool)
-  const starting = pool.stacks.filter((stack) => stack.state === 'starting' && !adopted(stack.n, limits)).length
+  const starting = pool.stacks.filter((stack) => stack.state === 'starting').length
   const free = Math.max(0, tenth(availableGb(system) - reserveGb(limits, system) - starting * size))
   const busy = pool.stacks.filter((stack) => ['busy', 'starting', 'resetting'].includes(stack.state)).length
   const counted = limits.max === 'auto' || pool.stacks.length < limits.max
-  let n = 1
-  while (pool.stacks.some((stack) => stack.n === n)) n += 1
+  let n = 1 // a number and a name no entry has (an entry keeps the name it was started with)
+  while (pool.stacks.some((stack) => stack.n === n || nameIn(stack) === nameOf(n, limits.names))) n += 1
+  const name = nameOf(n, limits.names)
+  if (limits.oldLeases && liveOldLeases(limits.oldLeases, [name], system).length > 0) return { ok: false, n, name, size, reason: `stack: ${name} is held by the repo's own lease file` }
   const reason = `stack: ${busy} of ${busy} busy; one more needs ${gb(size)} GB, ${gb(free)} GB free`
-  const ok = counted && (adopted(n, limits) || free >= size)
-  if (!ok || !limits.ports) return { ok, n, size, reason }
+  const ok = counted && free >= size
+  if (!ok || !limits.ports) return { ok, n, name, size, reason }
   const got = attempt(() => stackPortsFor(limits, [...pool.stacks, ...(where ? entries(where, system).map((entry) => entry.value) : [])], system), { ports: null, free: 0 })
-  return got.ports === null ? { ok: false, n, size, reason: shortOf(limits.ports, got.free) } : { ok, n, size, reason, ports: got.ports }
+  return got.ports === null ? { ok: false, n, name, size, reason: shortOf(limits.ports, got.free) } : { ok, n, name, size, reason, ports: got.ports }
 }
+/** A new pool entry for room (roomOf): its number, its own name and its ports. */
+const slotOf = (room, more) => ({ n: room.n, name: room.name, ...more, ...(room.ports ? { ports: room.ports } : {}) })
 const isDir = (path) => isText(path) && isAbsolute(path) && attempt(() => statSync(path).isDirectory(), false)
 /** Runs one of the repo's commands for stack n: its exit code (127 when it is not set or has no folder to run in). */
 async function command(name, pool, n, cwd, extra, system) {
   const text = pool.commands[name]
   if (!isText(text) || !isDir(cwd)) return 127
-  const ports = portsOf(pool.stacks.find((stack) => stack.n === n))
-  const env = withPorts({ ...attempt(() => system.env(), {}) }, ports) // the stack's own ports, or none
-  for (const key of ['SAEN_STACK_ID', 'SAEN_STACK_LEAN', 'SAEN_LEASE']) delete env[key] // only what extra gives
-  Object.assign(env, extra, { SAEN_STACK_ID: String(n) })
+  const stack = pool.stacks.find((one) => one.n === n)
+  const env = withPorts({ ...attempt(() => system.env(), {}) }, portsOf(stack)) // the stack's own ports, or none
+  for (const key of ['SAEN_STACK_ID', 'SAEN_STACK_NAME', 'SAEN_STACK_LEAN', 'SAEN_LEASE']) delete env[key] // only what extra gives
+  const label = stack ? nameIn(stack) : nameOf(n, pool.limits?.names) // the name it was started with
+  Object.assign(env, extra, { SAEN_STACK_ID: String(n), SAEN_STACK_NAME: label })
   const limitMs = name === 'stackUp' ? system.startLimitMs : START_LIMIT_MS
-  const label = nameOf(n, pool.limits?.names)
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(label)) return 127 // never a shell word other than a name
   try {
     const code = await system.run(text.replaceAll('{stack}', label), { cwd, env, limitMs })
@@ -279,21 +282,23 @@ export async function take(lease, settings, system = SYSTEM) {
     got = await locked(where, file, repo, sys, (pool) => {
       Object.assign(pool, { commands, limits })
       const waits = (pool.waits = isWaits(pool.waits) ? pool.waits : {})
-      const held = pool.stacks.filter((stack) => stack.lease === lease.id && stack.state === 'busy').map((stack) => stack.n)
-      if (held.length > 0) return { stacks: held, start: [] }
-      const free = pool.stacks.filter((stack) => stack.state === 'free').sort((a, b) => a.n - b.n).slice(0, want)
+      const held = pool.stacks.filter((stack) => stack.lease === lease.id && stack.state === 'busy')
+      if (held.length > 0) return { stacks: held.map((stack) => stack.n), names: held.map(nameIn), start: [] }
+      const mineToTake = (stack) => nameIn(stack) === nameOf(stack.n, limits.names) && !(limits.oldLeases && liveOldLeases(limits.oldLeases, [nameIn(stack)], sys).length > 0)
+      const free = pool.stacks.filter((stack) => stack.state === 'free' && mineToTake(stack)).sort((a, b) => a.n - b.n).slice(0, want)
       const starts = [] // all N or none: the slots to start are pushed one by one, each counted in the next one's room
       const quiet = free.length < want ? quietRun(where, sys, limits.quietName, lease.id) : undefined
       while (free.length + starts.length < want) {
         const room = quiet ? { reason: `stack: a start waits for ${quiet.class} '${safeText(String(quiet.what)).slice(0, 64)}' (--quiet ${limits.quietName})` } : roomOf(pool, limits, sys, where)
         if (!room.ok) pool.stacks = pool.stacks.filter((stack) => !starts.includes(stack)) // none, never part
         if (!room.ok) return (waits[lease.id] = waits[lease.id] ?? sys.wall(), { wait: room.reason })
-        starts.push({ n: room.n, state: 'starting', lease: lease.id, worktree: lease.worktree, since: sys.wall(), by: mine(sys), ...(room.ports ? { ports: room.ports } : {}) })
+        starts.push(slotOf(room, { state: 'starting', lease: lease.id, worktree: lease.worktree, since: sys.wall(), by: mine(sys) }))
         pool.stacks.push(starts.at(-1))
       }
       for (const stack of free) Object.assign(stack, { state: 'busy', lease: lease.id, worktree: lease.worktree, freeSince: undefined })
       delete waits[lease.id]
-      return { stacks: [...free, ...starts].map((stack) => stack.n), start: starts.map((stack) => stack.n) }
+      const all = [...free, ...starts]
+      return { stacks: all.map((stack) => stack.n), names: all.map(nameIn), start: starts.map((stack) => stack.n) }
     })
   } catch (error) {
     if (!(error instanceof BadPool)) throw error
@@ -301,30 +306,35 @@ export async function take(lease, settings, system = SYSTEM) {
     return { stack: null }
   }
   if (got.wait !== undefined) return { wait: got.wait }
+  const nameAt = (n) => got.names[got.stacks.indexOf(n)]
+  for (const name of got.names) markOld(limits.oldLeases, name, lease, sys) // the repo's own script sees it held
   const codes = await Promise.all(got.start.map((n) => startOne(where, file, repo, n, lease.worktree, lease.id, sys)))
   const failed = got.start.findIndex((_, i) => codes[i] !== 0)
   if (failed >= 0) {
+    clearOld(limits.oldLeases, nameAt(got.start[failed]), lease, sys)
     if (got.stacks.length > 1) await give(lease, sys) // none, never part: what it took goes back
-    throw new Error(`stack ${nameOf(got.start[failed], limits.names)} could not start: commands.stackUp exit ${codes[failed]}`)
+    throw new Error(`stack ${nameAt(got.start[failed])} could not start: commands.stackUp exit ${codes[failed]}`)
   }
-  for (const n of got.start) log(sys, { type: 'stack-start', repo, lease: lease.id, reason: `stack ${nameOf(n, limits.names)}` })
+  for (const n of got.start) log(sys, { type: 'stack-start', repo, lease: lease.id, reason: `stack ${nameAt(n)}` })
   return { stack: got.stacks[0], ...(got.stacks.length > 1 ? { stacks: got.stacks } : {}) }
 }
 const isWaits = (value) => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(Number.isFinite)
-/** A live lease other than `self` quiet on `name` (QUIET RUNS): no stack starts or stops while one lives. */
-const quietRun = (where, system, name, self) => entries(where, system).find((entry) => entry.kind === 'json' && entry.value.id !== self && Array.isArray(entry.value.quiet) && entry.value.quiet.includes(name))?.value
+/** A live lease other than `self` quiet on `name` whose command runs (its `pgid`: one still taking its stacks is not),
+ * so two quiet runs that each wait for a stack never hold each other off (QUIET RUNS). */
+const quietRun = (where, system, name, self) => entries(where, system).find((entry) => entry.kind === 'json' && entry.value.id !== self &&
+  Number.isSafeInteger(entry.value.pgid) && Array.isArray(entry.value.quiet) && entry.value.quiet.includes(name ?? poolKeys({}).quietName))?.value
 
 /** Stops stack n with stackDown from cwd: true when it is gone. The stack is `stopping` already. */
 async function stopOne(where, file, repo, n, cwd, why_, system) {
   const pool = readPool(where, file, repo)
-  const code = await command('stackDown', pool, n, cwd, {}, system)
+  const [code, label] = [await command('stackDown', pool, n, cwd, {}, system), nameIn(pool.stacks.find((stack) => stack.n === n) ?? { n })]
   await locked(where, file, repo, system, (now) => {
     const at = now.stacks.findIndex((stack) => stack.n === n)
     if (at < 0) return
     if (code === 0) now.stacks.splice(at, 1)
     else Object.assign(now.stacks[at], { state: 'stop failed', lease: undefined, by: undefined, failedAt: system.wall() })
   })
-  if (code === 0) log(system, { type: 'stack-stop', repo, reason: `stack ${n}: ${why_}` })
+  if (code === 0) log(system, { type: 'stack-stop', repo, reason: `stack ${label}: ${why_}` })
   return code === 0 ? why_ : `${why_}; stop failed (commands.stackDown exit ${code})`
 }
 
@@ -335,9 +345,10 @@ async function resetOne(where, file, repo, n, cwd, otherCwd, system) {
   const out = await locked(where, file, repo, system, (now) => {
     const stack = now.stacks.find((one) => one.n === n)
     if (stack === undefined) return { act: null, write: false }
+    const hold = code !== 0 && quietRun(where, system, now.limits?.quietName) !== undefined // QUIET RUNS: a later sweep stops it
     if (code === 0) Object.assign(stack, { state: 'free', lease: undefined, by: undefined, freeSince: system.wall() })
-    else Object.assign(stack, { state: 'stopping', lease: undefined, by: mine(system) })
-    return { act: code === 0 ? 'free' : 'stop' }
+    else Object.assign(stack, { state: hold ? 'stop failed' : 'stopping', lease: undefined, by: hold ? undefined : mine(system) })
+    return { act: code === 0 ? 'free' : hold ? 'stop failed' : 'stop' }
   })
   if (out.act !== 'stop') return { act: out.act, why: null }
   const said = await stopOne(where, file, repo, n, isDir(cwd) ? cwd : otherCwd, `commands.stackReset exit ${code}`, system)
@@ -356,9 +367,10 @@ export async function give(lease, system = SYSTEM) {
       const held = pool.stacks.filter((one) => one.lease === lease.id && one.state === 'busy')
       if (held.length === 0) return { write: false }
       for (const stack of held) Object.assign(stack, { state: 'resetting', by: mine(sys) })
-      return { held: held.map((stack) => ({ n: stack.n, cwd: isDir(lease.worktree) ? lease.worktree : stack.worktree })) }
+      return { old: pool.limits?.oldLeases, held: held.map((stack) => ({ n: stack.n, name: nameIn(stack), cwd: isDir(lease.worktree) ? lease.worktree : stack.worktree })) }
     })
     if (got.held === undefined) return null
+    for (const one of got.held) clearOld(got.old, one.name, lease, sys)
     const done = await Promise.all(got.held.map((one) => resetOne(where, file, repo, one.n, one.cwd, one.cwd, sys)))
     return { stack: got.held[0].n, act: done[0].act, ...(got.held.length > 1 ? { stacks: got.held.map((one, i) => ({ stack: one.n, act: done[i].act })) } : {}) }
   } catch (error) {
@@ -381,13 +393,9 @@ function listedOf(pool, waiting, system) {
 
 /** One pool's sweep: its actions; `started` says whether this sweep has started a stack already. */
 async function sweepPool(where, file, settings, started, system) {
-  let pool
-  try {
-    pool = readPool(where, file, undefined)
-  } catch (error) {
-    attempt(() => system.err(`broker: the stack pool ${file} cannot be used (${safeText(why(error)).slice(0, 200)})\n`))
-    return []
-  }
+  const said = (error) => (attempt(() => system.err(`broker: the stack pool ${file} cannot be used (${safeText(why(error)).slice(0, 200)})\n`)), null)
+  const pool = (() => { try { return readPool(where, file, undefined) } catch (error) { return said(error) } })()
+  if (pool === null) return []
   const repo = pool.repo
   pool.commands = Object.keys(pool.commands).length > 0 ? pool.commands : commandsOf(settings)
   const limits = { ...limitsOf(settings), ...pool.limits }
@@ -404,13 +412,15 @@ async function sweepPool(where, file, settings, started, system) {
   const plan = await locked(where, file, repo, system, (pool_) => {
     const [steps, live] = [[], entries(where, system)] // read under the pool's lock, as take marks a stack busy (H1)
     if (isWaits(pool_.waits)) pool_.waits = Object.fromEntries(Object.entries(pool_.waits).filter(([id]) => leaseLive(id, live))) // gone: dropped
-    const hush = quietRun(where, system, limits.quietName) !== undefined // QUIET RUNS: no stop or start while one lives
+    const names = [...new Set([...(limits.names ?? []), ...pool_.stacks.map(nameIn)])] // QUIET RUNS and OLD LEASES: no stop or start
+    const hush = quietRun(where, system, limits.quietName) !== undefined || (limits.oldLeases && liveOldLeases(limits.oldLeases, names, system).length > 0)
     const stopping = (stack, reason) => hush || (Object.assign(stack, { state: 'stopping', lease: undefined, by: mine(system) }), steps.push({ stack, stop: reason }))
     for (const stack of pool_.stacks) {
       if (stack.state === 'busy' && !leaseLive(stack.lease, live)) {
         if (gone(stack)) { if (hush) continue; stopping(stack, 'worktree removed') }
         else {
           steps.push({ stack, reset: `lease ${stack.lease} ended` })
+          clearOld(limits.oldLeases, nameIn(stack), { id: stack.lease }, system)
           Object.assign(stack, { state: 'resetting', by: mine(system) })
         }
       } else if ((MOVING.includes(stack.state) && !alive(stack.by ?? {}, system)) || stack.state === 'stop failed') {
@@ -439,14 +449,14 @@ async function sweepPool(where, file, settings, started, system) {
     if (pool_.stacks.some((stack) => stack.state === 'free' || stack.state === 'starting')) return { write: false }
     const room = roomOf(pool_, { ...limits, ...pool_.limits }, system, where)
     if (!room.ok) return { write: false }
-    pool_.stacks.push({ n: room.n, state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system), ...(room.ports ? { ports: room.ports } : {}) })
-    return { start: room.n }
+    pool_.stacks.push(slotOf(room, { state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system) }))
+    return { start: room.n, name: room.name }
   })
   if (got.start === undefined) return actions
   started.done = true
   const code = await startOne(where, file, repo, got.start, first.worktree, undefined, system, first.id) // R49: its SAEN_LEASE
   const reason = `${first.class} '${safeText(String(first.what)).slice(0, 64)}' waits for a stack`
-  if (code === 0) log(system, { type: 'stack-start', repo, lease: first.id, reason: `stack ${got.start}` })
+  if (code === 0) log(system, { type: 'stack-start', repo, lease: first.id, reason: `stack ${got.name}` })
   actions.push({ stack: got.start, repo, act: 'start', why: code === 0 ? reason : `${reason}; commands.stackUp exit ${code}` })
   return actions
 }
@@ -454,16 +464,10 @@ async function sweepPool(where, file, settings, started, system) {
 /** The pool's upkeep. See the top of this file. */
 export async function sweep(settings, system = SYSTEM) {
   const sys = { ...SYSTEM, ...system }
-  let where
-  try {
-    where = folder(sys, false)
-  } catch (error) {
-    attempt(() => sys.err(`broker: ${safeText(why(error)).slice(0, 200)}\n`))
-    return []
-  }
+  let where = null
+  try { where = folder(sys, false) } catch (error) { attempt(() => sys.err(`broker: ${safeText(why(error)).slice(0, 200)}\n`)) }
   if (where === null) return []
-  const started = { done: false }
-  const actions = []
+  const [started, actions] = [{ done: false }, []]
   for (const file of poolFiles(where)) actions.push(...(await sweepPool(where, file, settings, started, sys)))
   return actions
 }
@@ -478,7 +482,7 @@ export function list(system = SYSTEM) {
     const pool = attempt(() => readPool(where, file, undefined))
     if (pool === null) return []
     return [...pool.stacks].sort((a, b) => a.n - b.n).map((stack) => ({
-      stack: stack.n, ...(Array.isArray(pool.limits?.names) ? { name: nameOf(stack.n, pool.limits.names) } : {}), repo: pool.repo, state: stack.state, ...(isText(stack.lease) ? { lease: stack.lease } : {}),
+      stack: stack.n, ...(nameIn(stack) !== String(stack.n) ? { name: nameIn(stack) } : {}), repo: pool.repo, state: stack.state, ...(isText(stack.lease) ? { lease: stack.lease } : {}),
       ...(portsOf(stack).length > 0 ? { ports: portsOf(stack) } : {}),
       idleMin: stack.state === 'free' ? Math.max(0, Math.floor((now - (stack.freeSince ?? now)) / 60_000)) : 0,
     }))

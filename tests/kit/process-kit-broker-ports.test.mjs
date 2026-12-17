@@ -14,7 +14,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -185,7 +185,7 @@ describe('DW-4: run --ports <n>', () => {
 
   it.each([
     ['0', ['--ports', '0']],
-    ['17', ['--ports', '17']],
+    ['65', ['--ports', '65']], // story 113.7, the coordinator's ruling: a port block of up to 64 (was 16)
     ['a word', ['--ports', 'two']],
     ['a negative number', ['--ports', '-1']],
     ['a decimal', ['--ports', '1.5']],
@@ -200,9 +200,9 @@ describe('DW-4: run --ports <n>', () => {
     expect(existsSync(leasesDir(l.state))).toBe(false)
   })
 
-  it('acquire refuses a ports count outside 1 to 16 with exit 2', async () => {
+  it('acquire refuses a ports count outside 1 to 64 with exit 2', async () => {
     const l = lab()
-    for (const ports of [0, 17, 1.5, '2']) {
+    for (const ports of [0, 65, 1.5, '2']) {
       await expect(broker.acquire({ class: 'builder', what: 'x', ports }, l.system)).rejects.toHaveProperty('exit', 2)
     }
   })
@@ -490,8 +490,8 @@ describe('DW-10: the size and shape of the scripts', () => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(PORTS_SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {
       cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: temp('kit-broker-ports-state-') }, encoding: 'utf8',
     })
-    // story 113.7 adds the pool stacks' ports and names: NAME, forStack, liveOldLeases, nameOf, poolKeys, stackPorts, stackPortsFor
-    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,MOST,NAME,choose,countOf,forStack,insideOf,liveOldLeases,nameOf,poolKeys,portsOf,rangeIn,rangeOf,shortOf,stackPorts,stackPortsFor,withPorts')
+    // story 113.7 adds the pool stacks' ports, names and old lease files
+    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,MOST,NAME,choose,clearOld,countOf,forStack,insideOf,liveOldLeases,markOld,nameIn,nameOf,oldPath,poolKeys,portsOf,rangeIn,rangeOf,shortOf,stackPorts,stackPortsFor,withPorts')
     expect(r.stderr).toBe('')
   })
 
@@ -501,7 +501,7 @@ describe('DW-10: the size and shape of the scripts', () => {
     expect(P.rangeIn({})).toEqual({ from: 20000, to: 20999, size: 1000 })
     expect(P.rangeOf('1024-5119')).toEqual({ from: 1024, to: 5119, size: 4096 })
     for (const bad of ['1024-5120', '1023-2000', '65000-65536', '3000-2000', 3000, null, '']) expect(P.rangeOf(bad), String(bad)).toBeNull()
-    expect(['1', '16', '0', '17', 'x', '01'].map(P.countOf)).toEqual([1, 16, null, null, null, 1])
+    expect(['1', '64', '0', '65', 'x', '01'].map(P.countOf)).toEqual([1, 64, null, null, null, 1]) // 113.7: up to 64
     expect(P.withPorts({ A: '1', SAEN_PORTS: '9', SAEN_PORT: '9' }, [])).toEqual({ A: '1' })
     expect(P.withPorts({ A: '1' }, [20003, 20004])).toEqual({ A: '1', SAEN_PORTS: '20003,20004', SAEN_PORT: '20003' })
   })
@@ -533,6 +533,31 @@ describe('113.7 DW-2: the names and own lease files of pool stacks', () => {
     expect(liveOldLeases(join(dir, '{stack}', 'lease'), T(4), { home: () => dir })).toEqual([join(dir, 't1', 'lease'), join(dir, 't3', 'lease')])
     expect(liveOldLeases('~/{stack}/lease', T(4), { home: () => dir })).toEqual([join(dir, 't1', 'lease'), join(dir, 't3', 'lease')])
   })
+  it('review H2: a lease path that cannot be read for any reason but a missing file is live; the broker\'s own file is not', async () => {
+    const { liveOldLeases, markOld, clearOld } = await import(pathToFileURL(PORTS_SCRIPT).href)
+    const dir = temp('kit-broker-ports-old-')
+    for (const name of T(4)) mkdirSync(join(dir, name))
+    mkdirSync(join(dir, 't1', 'lease')) // a folder at the path
+    mkdirSync(join(dir, 't2', 'locked'), { mode: 0o000 }) // no access to the folder
+    const pattern = join(dir, '{stack}', 'lease')
+    const looks = liveOldLeases(join(dir, '{stack}', 'locked', 'lease'), ['t2'], {})
+    chmodSync(join(dir, 't2', 'locked'), 0o700) // so the scratch folder can be removed
+    expect(liveOldLeases(pattern, ['t1'], {})).toEqual([join(dir, 't1', 'lease')])
+    if (process.getuid() !== 0) expect(looks).toEqual([join(dir, 't2', 'locked', 'lease')])
+    const lease = { id: 'L1', pid: process.pid }
+    markOld(pattern, 't3', lease, {})
+    expect(JSON.parse(readFileSync(join(dir, 't3', 'lease'), 'utf8'))).toMatchObject({ owner: 'saen-broker', lease: 'L1', pid: process.pid })
+    expect(liveOldLeases(pattern, ['t3'], {})).toEqual([])
+    markOld(pattern, 't9', lease, {}) // no folder: nothing written
+    expect(existsSync(join(dir, 't9'))).toBe(false)
+    clearOld(pattern, 't3', { id: 'other' }, {})
+    expect(existsSync(join(dir, 't3', 'lease'))).toBe(true)
+    clearOld(pattern, 't3', lease, {})
+    expect(existsSync(join(dir, 't3', 'lease'))).toBe(false)
+    writeFileSync(join(dir, 't4', 'lease'), JSON.stringify({ owner: 'a script', pid: process.pid }))
+    clearOld(pattern, 't4', lease, {})
+    expect(existsSync(join(dir, 't4', 'lease'))).toBe(true)
+  })
   it('stackPorts: the ports every pool file of the state folder holds; choose leaves them out', async () => {
     const P = await import(pathToFileURL(PORTS_SCRIPT).href)
     const state = temp('kit-broker-ports-pool-')
@@ -546,13 +571,24 @@ describe('113.7 DW-2: the names and own lease files of pool stacks', () => {
 })
 
 describe('113.7 DW-3: no fixed port, container name or shared database in turn.mjs and test-db.mjs', () => {
-  const FIXED = [/localhost:\d/, /127\.0\.0\.1:\d/, /--name\s/, /container_name/, /\bport\w*\s*[=:]\s*\d{3,5}\b/i, /\b(?:5432|543\d\d|3000|8080|4321)\b/]
+  const FIXED = [/localhost:\d/, /127\.0\.0\.1:\d/, /--name\s/, /container_name/, /\bport\w*\s*[=:]\s*\d{3,5}\b/i]
+  const NUMBERS = /\b(?:5432|543\d\d|3000|8080|4321)\b/ // a well-known service port, also as a bare number
   for (const name of ['turn.mjs', 'test-db.mjs', 'broker-stacks.mjs', 'broker-ports.mjs']) {
     it(`${name} names no fixed port or container name`, () => {
       const text = readFileSync(join(SAEN, name), 'utf8')
-      for (const pattern of FIXED) expect(text, `${name}: ${pattern}`).not.toMatch(pattern)
+      for (const pattern of [...FIXED, NUMBERS]) expect(text, `${name}: ${pattern}`).not.toMatch(pattern)
     })
   }
+  it('review L3: no script of any kit layer and no epic template holds a fixed address, port setting or container name', () => {
+    const kit = join(REPO, 'kit')
+    const files = readdirSync(kit).flatMap((layer) => {
+      const saen = join(kit, layer, '.saen')
+      return existsSync(saen) ? readdirSync(saen).filter((name) => name.endsWith('.mjs')).map((name) => join(saen, name)) : []
+    })
+    const templates = readdirSync(join(kit, 'core', 'docs', 'epics')).map((name) => join(kit, 'core', 'docs', 'epics', name))
+    expect(files.length).toBeGreaterThan(50)
+    for (const file of [...files, ...templates]) for (const pattern of FIXED) expect(readFileSync(file, 'utf8'), `${file}: ${pattern}`).not.toMatch(pattern)
+  })
   it('turn.mjs no longer offers a turn on a shared test database as the way', () => {
     const head = readFileSync(join(SAEN, 'turn.mjs'), 'utf8').split('\n').slice(0, 30).join('\n')
     expect(head).toMatch(/A test database is not such a\s+\/\/ thing: each run takes its own/)
@@ -587,6 +623,11 @@ describe('113.7: broker.stacks.names, ports and oldLeases in the settings', () =
     const text = JSON.stringify((await settingsOf({ names: ['t1', 't1'], ports: 17, oldLeases: 'relative/{stack}' })).errors)
     for (const key of ['broker.stacks.names', 'broker.stacks.ports', 'broker.stacks.oldLeases']) expect(text).toContain(key)
     expect(JSON.stringify((await settingsOf({ names: ['9a'], max: 4 })).errors)).toContain('broker.stacks.names[0]')
+    // review H3 and M2: one prefix and its numbers from 1, so SAEN_STACK_ID n is the n-th name in every worktree
+    for (const names of [['t2', 't1'], ['t8', 't9', 't10'], ['db-a', 'db-b']]) {
+      expect(JSON.stringify((await settingsOf({ names })).errors), names.join(',')).toContain('must be one prefix and its numbers from 1 in order')
+    }
+    expect((await settingsOf({ names: ['db1', 'db2'] })).errors).toEqual([])
     expect(JSON.stringify((await settingsOf({ names: T(5), max: 4 })).errors)).toContain('must not name more stacks than max (4)')
   })
 })

@@ -562,14 +562,36 @@ function named(options = {}, fail = null) {
 const busyOf = (w, one) => pool(w).stacks.filter((stack) => stack.lease === one.id && stack.state === 'busy').map((stack) => stack.n).sort((a, b) => a - b)
 
 describe('113.7 DW-2: named stacks join the one pool', () => {
-  it('eight named stacks start with no memory check; {stack} is the name, SAEN_STACK_ID the number; not measured', async () => {
-    const w = named({ available: 0, drop: 0 })
+  it('eight named stacks start while memory allows (review M5); {stack} and SAEN_STACK_NAME the name, SAEN_STACK_ID the number; not measured', async () => {
+    const w = named({ available: 12.5, drop: 0 })
     const settings = w.settings({ names: T(8) })
     for (let k = 1; k <= 8; k += 1) expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: k })
     expect(texts(w)).toEqual(T(8).map((name) => `scripts/stack.sh up ${name}`))
     expect(w.calls.map((call) => call.env.SAEN_STACK_ID)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+    expect(w.calls.map((call) => call.env.SAEN_STACK_NAME)).toEqual(T(8))
+    expect(pool(w).stacks.map((stack) => stack.name)).toEqual(T(8))
     expect(pool(w).sizes).toEqual([])
-    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ wait: expect.stringMatching(WAIT) })
+    w.available = 1
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ wait: 'stack: 8 of 8 busy; one more needs 1.5 GB, 1 GB free' })
+  })
+  it('a named stack that has to start needs room too, and every starting stack is counted (review M5)', async () => {
+    const w = named({ available: 2, drop: 0 })
+    expect(await stacks.take({ ...lease(w), stackCount: 2 }, w.settings({ names: T(2) }), w.system)).toEqual({ wait: expect.stringMatching(WAIT) })
+    expect(w.calls).toEqual([])
+  })
+  it('a stack keeps its own name: a run whose settings name it otherwise never gets it, and its commands use the stored name (review H3)', async () => {
+    const w = named({ available: 100 })
+    const old = lease(w)
+    await stacks.take(old, w.settings(), w.system) // a branch without names: stack 1 is `1`
+    await stacks.give(old, w.system)
+    const a = lease(w)
+    expect(await stacks.take(a, w.settings({ names: T(3) }), w.system)).toEqual({ stack: 2 }) // not the free `1`
+    expect(pool(w).stacks.map((stack) => [stack.n, stack.name, stack.state])).toEqual([[1, '1', 'free'], [2, 't2', 'busy']])
+    const b = lease(w)
+    expect(await stacks.take(b, w.settings(), w.system)).toEqual({ stack: 1 }) // the unnamed branch takes its own `1`
+    await stacks.give(a, w.system) // after a take with other settings, the reset still names t2
+    await stacks.give(b, w.system)
+    expect(texts(w)).toEqual(['scripts/stack.sh up 1', 'scripts/stack.sh reset 1', 'scripts/stack.sh up t2', 'scripts/stack.sh reset t2', 'scripts/stack.sh reset 1'])
   })
   it('past the names it starts t9, t10, ... while memory allows, each measured, then waits', async () => {
     const w = named({ available: 3.2, drop: 0 })
@@ -584,10 +606,11 @@ describe('113.7 DW-2: named stacks join the one pool', () => {
     expect(stacks.list(w.system).map((one) => one.name)).toEqual([...T(10)])
   })
   it('a lease that wants 8 gets all 8 together; a second one gets none until they come back', async () => {
-    const w = named({ available: 0, drop: 0 })
+    const w = named({ available: 12.5, drop: 0 })
     const settings = w.settings({ names: T(8) })
     const [a, b] = [{ ...lease(w), stackCount: 8 }, { ...lease(w), stackCount: 8 }]
     expect(await stacks.take(a, settings, w.system)).toEqual({ stack: 1, stacks: [1, 2, 3, 4, 5, 6, 7, 8] })
+    w.available = 0
     expect(await stacks.take(b, settings, w.system)).toEqual({ wait: expect.stringMatching(WAIT) })
     expect(busyOf(w, b)).toEqual([])
     expect(pool(w).stacks).toHaveLength(8)
@@ -595,25 +618,26 @@ describe('113.7 DW-2: named stacks join the one pool', () => {
     expect(await stacks.take(b, settings, w.system)).toEqual({ stack: 1, stacks: [1, 2, 3, 4, 5, 6, 7, 8] })
   })
   it('none, never part: 3 free and room for 1 more, a lease that wants 5 takes nothing', async () => {
-    const w = named({ available: 2, drop: 0 })
+    const w = named({ available: 6.5, drop: 0 })
     const settings = w.settings({ names: T(3) })
     const first = { ...lease(w), stackCount: 3 }
     await stacks.take(first, settings, w.system)
     await stacks.give(first, w.system)
+    w.available = 2
     const five = { ...lease(w), stackCount: 5 }
     expect(await stacks.take(five, settings, w.system)).toEqual({ wait: expect.stringMatching(WAIT) })
     expect(pool(w).stacks.map((stack) => stack.state)).toEqual(['free', 'free', 'free'])
     expect(busyOf(w, five)).toEqual([])
   })
   it('one of N that cannot start: the take fails and the lease keeps none of them', async () => {
-    const w = named({ available: 0, drop: 0 }, 't2')
+    const w = named({ available: 100, drop: 0 }, 't2')
     const three = { ...lease(w), stackCount: 3 }
     await expect(stacks.take(three, w.settings({ names: T(3) }), w.system)).rejects.toThrow('stack t2 could not start: commands.stackUp exit 1')
     expect(busyOf(w, three)).toEqual([])
     expect(pool(w).stacks.every((stack) => stack.n !== 2 && stack.state === 'free')).toBe(true)
   })
   it('the changeover: a live own lease file of a named stack refuses the take; gone or missing, it adopts', async () => {
-    const w = named({ available: 0, drop: 0 })
+    const w = named({ available: 100, drop: 0 })
     const dir = temp('kit-stacks-old-')
     const settings = w.settings({ names: T(3), oldLeases: join(dir, '{stack}', 'lease') })
     mkdirSync(join(dir, 't2'))
@@ -622,9 +646,27 @@ describe('113.7 DW-2: named stacks join the one pool', () => {
     expect(w.calls).toEqual([])
     writeFileSync(join(dir, 't2', 'lease'), 'not a pid')
     await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/own stack leases are live/)
-    const ended = spawnSync('true').pid
-    writeFileSync(join(dir, 't2', 'lease'), JSON.stringify({ pid: ended }))
+    mkdirSync(join(dir, 't2', 'lease')) // a folder where the file goes cannot be read: live (review H2)
+    await expect(stacks.take(lease(w), settings, w.system)).rejects.toThrow(/own stack leases are live/)
+    rmSync(join(dir, 't2', 'lease'), { recursive: true })
+    writeFileSync(join(dir, 't2', 'lease'), JSON.stringify({ pid: spawnSync('true').pid })) // its process ended
+    mkdirSync(join(dir, 't1'))
+    const a = lease(w)
+    expect(await stacks.take(a, settings, w.system)).toEqual({ stack: 1 })
+    // review M1: while it holds t1 the broker's own lease file is there, and it is not live to the broker itself
+    expect(JSON.parse(readFileSync(join(dir, 't1', 'lease'), 'utf8'))).toMatchObject({ owner: 'saen-broker', lease: a.id, pid: a.pid })
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 2 })
+    await stacks.give(a, w.system)
+    expect(existsSync(join(dir, 't1', 'lease'))).toBe(false)
+    // a stack past the names whose own file is live is not started
     expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 1 })
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ stack: 3 })
+    mkdirSync(join(dir, 't4'))
+    writeFileSync(join(dir, 't4', 'lease'), String(process.pid))
+    expect(await stacks.take(lease(w), settings, w.system)).toEqual({ wait: "stack: t4 is held by the repo's own lease file" })
+    w.now += 60 * 60_000
+    lease(w, { kind: 'wait' })
+    expect(await stacks.sweep(w.settings({ names: T(3), oldLeases: join(dir, '{stack}', 'lease'), idleStopMin: 1 }), w.system)).toEqual([])
   })
   it('broker.stacks.ports: each stack holds the highest free ports, its commands get them, a lease never does', async () => {
     const w = named()
@@ -645,9 +687,9 @@ describe('113.7 DW-2: named stacks join the one pool', () => {
 
 describe('113.7 DW-4: a run take() told to wait is one the sweep starts a stack for', () => {
   it('kept in the pool while it waits, a stack started for it once memory allows, dropped when it is gone', async () => {
-    const w = named({ available: 0 })
+    const w = named({ available: 1.5 })
     const settings = w.settings({ names: T(1) })
-    await stacks.take(lease(w), settings, w.system) // t1: named, no room needed
+    await stacks.take(lease(w), settings, w.system) // t1 starts, and its 1.5 GB is gone
     const waiter = lease(w)
     expect(await stacks.take(waiter, settings, w.system)).toEqual({ wait: expect.stringMatching(WAIT) })
     expect(pool(w).waits).toEqual({ [waiter.id]: w.now })
@@ -666,11 +708,28 @@ describe('113.7 DW-4: a run take() told to wait is one the sweep starts a stack 
 })
 
 describe('113.7 DW-5b: no stack starts or stops while a run is quiet on docker', () => {
-  const quietLease = (w) => {
-    const one = lease(w, { needs: [] })
-    writeFileSync(join(w.state, 'leases', `${one.id}.json`), JSON.stringify({ ...one, quiet: ['docker'], what: 'browser run' }), { mode: 0o600 })
+  /** A lease quiet on docker; `running`: its command has started (it has a pgid). */
+  const quietLease = (w, running = true, needs = []) => {
+    const one = lease(w, { needs })
+    writeFileSync(join(w.state, 'leases', `${one.id}.json`), JSON.stringify({ ...one, quiet: ['docker'], what: 'browser run', ...(running ? { pgid: one.pid } : {}) }), { mode: 0o600 })
     return one
   }
+  it('two quiet runs that each still take their stack do not hold each other off (review H1)', async () => {
+    const w = named({ available: 100 })
+    const [a, b] = [quietLease(w, false, ['stack']), quietLease(w, false, ['stack'])]
+    expect(await stacks.take(a, w.settings(), w.system)).toEqual({ stack: 1 })
+    expect(await stacks.take(b, w.settings(), w.system)).toEqual({ stack: 2 })
+  })
+  it('a reset that fails while a run is quiet leaves the stack `stop failed`, not stopped (review M3)', async () => {
+    const w = named({ available: 100, codes: { reset: 3 } })
+    const one = lease(w)
+    await stacks.take(one, w.settings(), w.system)
+    const quiet = quietLease(w)
+    expect(await stacks.give(one, w.system)).toEqual({ stack: 1, act: 'stop failed' })
+    expect(texts(w).filter((text) => text.includes(' down '))).toEqual([])
+    end(w, quiet)
+    expect(await stacks.sweep(w.settings(), w.system)).toEqual([expect.objectContaining({ stack: 1, act: 'stop', why: 'stop failed before' })])
+  })
   it('take waits instead of starting one, but still gives a free stack that is up', async () => {
     const w = named({ available: 100 })
     const settings = w.settings({ idleStopMin: 1 })
@@ -702,7 +761,7 @@ describe('113.7 DW-5b: no stack starts or stops while a run is quiet on docker',
 
 // DW-5: real processes. Twelve node processes each take a stack from one pool with the real lock, real bash stack
 // commands (a fake that sleeps and leaves a marker file; no container is started) and a memory figure that falls by
-// 1.5 GB for each stack past the eight named ones that is up. Each holds its stack, prints when it got and gave it.
+// 1.5 GB for each stack that is up (named ones too, review M5). Each holds its stack, prints when it got and gave it.
 const DRIVER = `
 import { appendFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -726,8 +785,8 @@ console.log(JSON.stringify({ id: lease.id, to: Date.now() }))
 await stacks.give(lease, system)
 `
 const FAKE = `#!/bin/bash
-# a fake stack command: up takes a moment and leaves a marker for a stack past the named ones; reset does nothing
-sleep 0.4; case "$1" in up) case "$2" in t[1-8]) ;; *) : > "$MARKERS/extra-$2" ;; esac ;; esac; exit 0
+# a fake stack command: up takes a moment and leaves a marker (1.5 GB of memory) for the stack; reset does nothing
+sleep 0.4; case "$1" in up) : > "$MARKERS/extra-$2" ;; esac; exit 0
 `
 async function twelveRuns(baseGb) {
   const [state, worktree, markers, bin] = [temp('kit-stacks-real-state-'), temp('kit-stacks-real-wt-'), temp('kit-stacks-real-marks-'), temp('kit-stacks-real-bin-')]
@@ -763,14 +822,14 @@ function overlapOf(held) {
 
 describe('113.7 DW-5: 8 named stacks and 12 runs, real processes', () => {
   it('memory for 4 more: 8 named start at once, t9 to t12 start, all 12 hold a stack together, none shared', async () => {
-    const { held, events } = await twelveRuns(6.5)
+    const { held, events } = await twelveRuns(18.5) // 12 x 1.5 GB fit, a 13th would not
     expect(new Set(held.map((one) => one.stack))).toEqual(new Set(Array.from({ length: 12 }, (_, i) => i + 1)))
     expect(overlapOf(held)).toEqual({ most: 12, shared: false })
     expect(held.filter((one) => one.waited)).toEqual([])
     expect(events.filter((event) => event.type === 'stack-start').map((event) => event.reason).sort()).toEqual(T(12).map((name) => `stack ${name}`).sort())
   }, 60_000)
   it('memory for 2 more: 10 hold at once, 2 wait for memory and then take a stack that comes back; none shared', async () => {
-    const { held, events } = await twelveRuns(3.5)
+    const { held, events } = await twelveRuns(15.5) // 10 x 1.5 GB fit
     expect(new Set(held.map((one) => one.stack)).size).toBe(10)
     expect(overlapOf(held)).toEqual({ most: 10, shared: false })
     expect(held.filter((one) => one.waited)).toHaveLength(2)

@@ -86,8 +86,9 @@
 //                               number from 1 to 64, not under min. idleStopMin is a whole number from 1 to 1440: the
 //                               minutes an idle pool stack runs before it stops. lean is true or false. From 1.9.2
 //                               (story 113.7), set only when given: names, 1 to 64 names of the repo's own stacks
-//                               (a letter, then up to 31 letters, digits, _ or -; each once; not more than a whole max),
-//                               ports, a whole number from 1 to 16: the ports of broker.ports each pool stack holds,
+//                               (a letter, then up to 31 letters, digits, _ or -; one prefix and its numbers from 1 in
+//                               order, t1, t2, ...; not more than a whole max), ports, a whole number from 1 to 64: the
+//                               ports of broker.ports each pool stack holds,
 //                               and oldLeases, a path (/ or ~/, up to 400 characters) with {stack}: the repo's own
 //                               lease file of each named stack; the pool adopts no name while one is live
 //   broker.idle                 { reportMin, stopMin }; { 15, 30 }. Whole numbers from 1 to 1440, stopMin above
@@ -450,7 +451,7 @@ const STACK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/ // without the m flag, $ ne
 
 // The limits of kit 1.8.0 (story 106.5). Ranges the contract leaves open are chosen from the 1.7.0 ones (ruling R31).
 const MAX_STACKS = 64
-const MAX_STACK_PORTS = 16 // broker.stacks.ports, as broker-ports.mjs MOST
+const MAX_STACK_PORTS = 64 // broker.stacks.ports, as broker-ports.mjs MOST
 const STACK_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/ // broker.stacks.names, as broker-stacks.mjs reads them
 const MAX_MINUTES = 1440 // a day
 const MAX_WALL_MINUTES = 10080 // a week
@@ -1128,7 +1129,9 @@ function readStackPool(stacks, into, wrong) {
     const badName = bad ? -1 : names.findIndex((name) => typeof name !== 'string' || !STACK_NAME.test(name))
     if (bad) wrong('broker.stacks.names', `must be a list of 1 to ${MAX_STACKS} stack names, ${sizeOf(names)}`)
     else if (badName >= 0) wrong(`broker.stacks.names[${badName}]`, `must be a letter then up to 31 letters, digits, _ or -, ${found(names[badName])}`)
-    else if (new Set(names).size !== names.length) wrong('broker.stacks.names', 'must not name a stack twice')
+    else if (!names.every((name, i) => name === `${names[0].replace(/1$/, '')}${i + 1}`) || !names[0].endsWith('1')) {
+      wrong('broker.stacks.names', `must be one prefix and its numbers from 1 in order, so SAEN_STACK_ID n is the n-th (t1, t2, ...), ${found(names.join(','))}`)
+    }
     else if (into.max !== 'auto' && names.length > into.max) wrong('broker.stacks.names', `must not name more stacks than max (${into.max}), found ${names.length}`)
     else into.names = [...names]
   }
