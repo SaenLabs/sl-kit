@@ -90,6 +90,8 @@
 //     it cannot be read, then the findings part (KIT 1.8.5 below).
 //
 // THE SPEED TABLE AND THE BRIEF CHANGES (kit 1.9.0, release-speed.mjs): its `--since`, `--until` and `--split`.
+// --replay <file> (kit 1.9.2): a timeline (release-batches.mjs THE REPLAY; a regular file of at most 64 KiB, from the
+// working folder) replayed beside the measured times, marked modelled; a file that cannot be read is an unread item.
 //
 // THE CHANGED MOCKUPS (kit 1.9.0). The template's heading `## Mockups changed after approval` gets, from git at HEAD, one
 // line for each mockup of each epic that differs from the commit before the owner's UI answer (approvals-after-ready.mjs
@@ -183,7 +185,7 @@ const NAME = 'release-report'
 const USAGE = [
   'usage: node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...',
   '                                     [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]',
-  '                                     [--since <time>] [--until <time>] [--split <story,story>]',
+  '                                     [--since <time>] [--until <time>] [--split <story,story>] [--replay <file>]',
   '       node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]...',
 ].join('\n')
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/
@@ -414,6 +416,7 @@ function parse(argv) {
       if (asked[flag.slice(2)] !== undefined || !Number.isFinite(at)) bad()
       asked[flag.slice(2)] = at
     } else if (flag === '--split' && asked.split === undefined && value.split(',').every((id) => STORY.test(id))) asked.split = value.split(',')
+    else if (flag === '--replay' && asked.replay === undefined && value !== '' && !value.includes('\0')) asked.replay = value
     else if (flag === '--epic') asked.epics.push(value)
     else if (flag === '--session') asked.sessions.push(value)
     else if (flag === '--ci-branch') asked.branches.push(value)
@@ -1906,7 +1909,9 @@ export async function main(argv, system = SYSTEM) {
     const known = registerEntries(top, head, unread)
     const verifyPr = verifyPrOf(top, head)
     const exceptions = exceptionsPart(settings, today, verifyPr, verifyPrScripts(top, head, verifyPr), workflowTexts(top, head, unread))
-    const speed = speedParts(top, asked, system, template, unread) // kit 1.9.0: the speed table and the brief changes
+    const replay = asked.replay === undefined ? {} : readRegular(resolve(system.cwd(), asked.replay), 64 * 1024) // kit 1.9.2
+    if (replay.why) unread.push(`the replay file ${escapeText(asked.replay)} ${replay.why}`)
+    const speed = speedParts(top, { ...asked, replay: replay.bytes?.toString('utf8') }, system, template, unread) // kit 1.9.0: the speed table and the brief changes
     const values = {
       version: asked.version,
       date: today,

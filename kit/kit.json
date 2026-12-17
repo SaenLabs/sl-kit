@@ -34,6 +34,7 @@
         ".saen/nightly.mjs",
         ".saen/release-report.mjs",
         ".saen/release-speed.mjs",
+        ".saen/release-batches.mjs",
         ".saen/workers.mjs",
         ".saen/affected-tests.mjs",
         "docs/workflow/settings.md",
