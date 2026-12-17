@@ -4,6 +4,20 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.1
+
+A safety fix.
+
+- `stop-server.mjs` refuses, with one line and nothing signalled, a Claude program (named `claude`, or an executable
+  under a `claude/versions/` folder), an ancestor of a live Claude program, and a port in `standingServices` of this
+  work tree or of any repo the watchman knows; settings it cannot read refuse. Just before the signal it reads each
+  listener again (pid, start time, port) and signals nothing when one changed.
+- Watchman `stray-server`: never lists those processes and ports, nor a listener with a terminal of its own. An item
+  says "look at it" with port, pid, program, folder and age, and names the stop command only when the run ledger or a
+  broker lease shows that a kit run started the process. The next pass closes the items the new rule would not list.
+- Docs, the builder agent and the guard's kill line: an alert is not permission to stop a process. An owner edits a
+  judge file only while no agent is at work in that folder, or with the commit in the same command.
+
 ## 1.9.0
 
 Released 2026-12-16. Tarball `saenlabs-kit-1.9.0.tgz`, sha256
