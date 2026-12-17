@@ -4,7 +4,90 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
-## 1.9.1
+## 1.9.2
+
+1.9.1 was never published: this release holds its changes too (the part "From 1.9.1" below). 1.9.2 is about speed
+with every check still run: the next batch builds while the last is checked, a red batch check is fixed in one round,
+small runs no longer wait behind a large one, and after "Ready to implement" a script can drive the epic to the PR.
+
+Added:
+
+- Merge gate (`merge-story.mjs`, `check-gate.mjs` mergeGate): builds overlap, merges wait. A story branch or worktree
+  of any approved story is never refused because a batch check runs or is red, or an earlier batch is unmerged. A
+  story merges once the batches before it are merged and green; a story cut before that green commit merges the
+  integration branch in first and makes its unit and own-tests records again. `--branch fix/<name>` merges a fix of a
+  red batch check (`**Fixes batch check**:`), before any story of the next batch.
+- A unit record whose command differs from `commands.unitAll` only in which pool stacks it used counts
+  (`unit-match.mjs`, one matcher for `builder-return.mjs` and `batch-report.mjs`).
+- Red batch check: one list of every failure of every part, a part that stopped at its first failure named as such,
+  and `fix-plan.json`: failures grouped so that fix stories share no file and their fixers run side by side. After the
+  fixes the same complete check runs once; no part is re-run alone.
+- `commands.checksForChange` gets the readers of the changed files in `SAEN_READERS`; `commands.runChecks` may print
+  `STOPPED: <check name>` (`docs/reference.md`, the commands' environment).
+- Broker: a run whose minimum fits starts beside a waiting `builder` or `nightly` head (never beside a `final` or
+  `release` head, nor once the head has waited 10 minutes); `broker.mjs cancel <id>` ends a waiting run for good, only
+  from its parent chain; grant, wait and end events log CPU and memory booked and CPU used, and the idle CPUs at a
+  wait; a stack wait is its own event; a run held at its own memory limit while the machine has memory free gets the
+  limit raised, and its own pressure no longer holds the queue.
+- Broker stack pool, the one allocator of test stacks: `--needs stack --stacks <n>` gets n stacks together or none;
+  `broker.stacks.names`, `oldLeases` and `ports` adopt a repo's own named stacks; `broker.portBlock` and
+  `--ports block` give a run its own port block (64 by default); `broker.shared` names a service that is one by design
+  and counts its users instead of locking it. Recipe: `docs/workflow/recipes/stack-pool.md`.
+- Watchman: once installed it acts by default on the kit-owned rows (`watchman.fix: off` turns that off), every 5
+  minutes. It measures the minutes runs wait while CPUs are idle (target 0), booked against used, stalls, stack waits,
+  red checks with no fix and ready stories with no builder; it re-runs a batch part that never ran, never a part that
+  ran red without a new commit. It never starts a builder, fixer or session: it writes a `watch:` line for the lead or
+  the driver. A judgement, where needed, is one Sonnet call with no tools that sees ids and numbers only.
+- Attention: one open line per problem, ordered by the minutes it costs, the idle-wait figure first when above 0.
+- `drive.mjs` (`docs/workflow/drive.md`): after "Ready to implement" one keeper per epic, a user service, starts one
+  fresh headless session per step with a fixed tool list and deny list, no MCP server, a budget and caps, and ends at
+  "PR open", "report ready" or "stopped: <why>". Its sessions never count as the owner.
+- Guards: a read-only command (`cat`, `grep`, `git log` and the like, no redirect) passes with a variable, `$(...)`
+  or a glob; the refusal log records each refused command's shape; one red story blocks only the merges of stories
+  that share a file with it; the session guard holds no stop for a status ping; changed refusal lines end with the
+  command to run next.
+- State names up to 200 characters, so a long epic folder name never blocks a batch check.
+- Release report: a per-batch speed view (clock time, idle-CPU wait, CPU booked against used, waits and stops with
+  their causes, what the watchman did, stories built on a red tip) and `release-report.mjs --replay <file>`.
+
+Removed:
+
+- The batch hold: the command guard no longer runs `checks batch` at a story branch or worktree; the merge gate
+  replaces it. The rule docs lost its lines.
+- Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the constitution's repeated "how to
+  use" step and wordy notes, a repeated step in build.md's clean-up, and the driver page's trial-run steps written out
+  once in prose. The set was 2,022 lines at 1.9.0 and 2,277 with 1.9.2's additions (the driver page is 239 of them);
+  the cuts bring it to 2,259, still longer than at 1.9.0: most remaining sentences, and the line count of
+  `docs/WORKFLOW.md`, are pinned by the rule tests.
+
+Speed figures, stated plainly:
+
+- The faster clock times for the two replayed batches are MODELLED from their logs under the 1.9.2 rules, not measured
+  live; the release report prints them as a range under "MODELLED, NOT MEASURED". The live comparison is the next
+  batch a repo runs on 1.9.2.
+- The browser failure the stack-pool story aimed at (page loads aborted while a stack starts or stops) was never
+  reproduced, so no browser setup is proven. The kit side stands: stacks stay up through a batch, and none starts or
+  stops while a `--quiet docker` run goes.
+
+Adopting:
+
+1. The merge gate replaces the batch hold: build the next batch while the last is checked; merge with
+   `node .saen/merge-story.mjs`, which says what to finish first. A guard override for the batch is no longer asked
+   for.
+2. `commands.runChecks` may print `STOPPED: <check name>` for a check that stopped at its first failing step; better,
+   let it go on past a failure. A `commands.checksForChange` that uses the optional `SAEN_READERS` must print the line
+   `READERS: used`; without it, a non-empty readers file makes the kit treat the answer as `FULL`.
+3. For small runs beside a final run, give the `final` class a low minimum (`broker.classCpu`, for example
+   `"4-18"`); a lease counts at no less than its minimum, so a high one keeps others waiting.
+4. `drive.mjs start` refuses while the account's or the repo's Claude settings allow a whole tool (`Bash`, `Bash(*)`,
+   `Edit`, `Write`) or a program that runs others (`Bash(node:*)`, `Bash(npx:*)`, a shell and the like): narrow
+   those rules first.
+5. A repo that hands out its own test stacks moves them into the broker's pool in one change:
+   `docs/workflow/recipes/stack-pool.md`. Set the new `broker` keys only once every worktree has 1.9.2.
+6. The watchman acts by default once installed; set `watchman.fix` to `off` to keep it to reports. Run
+   `node .saen/watchman.mjs install` again after the sync.
+
+### From 1.9.1
 
 A safety fix, one approvals fix, and lent room in the broker.
 

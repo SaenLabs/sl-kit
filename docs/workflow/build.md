@@ -236,10 +236,9 @@ ticked at the final gate. A lead that commits in a builder's worktree names the 
 the builder staged is not swept in. At READY, also run `node .saen/token-collect.mjs --epic <epic folder>`.
 
 Where `checks.ready` is on (the default with the `guard` layer; `docs/workflow/settings.md`), run it as `node
-.saen/story-ready.mjs --story <story file> --base <integration branch>`. It then also refuses a story with no passing,
-clean `own-tests` record that covers its tip and holds each new or changed test file, a named live service with no
-`live-call` record, or a Done When requirement whose text differs from its copy on the integration branch
-(`docs/reference.md`, "Check records and the gates", lists its lines).
+.saen/story-ready.mjs --story <story file> --base <integration branch>`. It then also refuses a story without the
+`own-tests` record of the worker rules, a named live service with no `live-call` record, or a Done When requirement
+whose text differs from its copy on the integration branch (`docs/reference.md`, "Check records and the gates").
 
 Where `optIn.frozenTests` is on, the READY check also runs
 `node .saen/frozen-tests.mjs check <story file> --base <integration branch>` for the story. It counts from the merge
@@ -312,10 +311,9 @@ wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the ow
 
 ### Clean up (step 6)
 
-Remove the batch's worktrees and story branches. A story built early takes the green commit in before its merge (step
-5). A fix found later (at a later batch gate or at the final gate) recreates the story branch from the current tip,
-`git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is merged as step 4 says. The lead
-fills free lanes and acts on finished background runs in the same turn.
+Remove the batch's worktrees and story branches. A fix found later (at a later batch gate or at the final gate)
+recreates the story branch from the current tip (step 1) and is merged as step 4 says. The lead fills free lanes and
+acts on finished background runs in the same turn.
 
 Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node
 .saen/run-ledger.mjs report`.
@@ -347,4 +345,6 @@ the session guard prints `watchman: <n> open; newest <id>: rule <rule>, <level>,
 .saen/watchman.mjs status`. The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`;
 an incident open 30 minutes and not acknowledged goes to the owner. `node .saen/watchman.mjs hooks --print` prints the
 hook entries a repo's `.claude/settings.json` needs. It also reports a main session with work in flight and no change
-for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`.
+for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`. Kit 1.9.2: it acts
+by default (`watchman.fix: off` stops it), every 5 minutes, measures the minutes runs wait on idle CPUs (target 0), and
+never starts a session: it writes a `watch:` line for the lead or the driver (`docs/reference.md`, "The watcher acts").

@@ -11,18 +11,14 @@
 > file that `.saen/process.json` names as `productConstitution`, when set; that file may add an invariant or be
 > stricter, never restate or weaken one here.
 >
-> This file changes rarely: only after an incident reveals a missing invariant or a decision commits a new principle.
-> Features, bug fixes and refactors do not change it. If a rule feels like a convention or a gotcha rather than a
-> never-violate invariant, it does not belong here.
+> It changes only when an incident reveals a missing invariant or a decision commits a new principle, never for a
+> feature, a bug fix or a refactor. A convention or a gotcha does not belong here.
 
 ## Stable IDs: how to check this file without diffing prose
 
-Every invariant below has its stable ID as its heading, and again on the line after the heading in the form
-`**ID**: \`CONST-<NAME>\``. Cite invariants by ID, never by a section number: numbers shift the moment an invariant is
-inserted or retired, while an ID survives renumbering, rewording and reordering.
-
-The ID is also the machine-checkable handle. To assert that the file still carries the full set without comparing
-prose, grep for the IDs:
+Each invariant's stable ID is its heading, and again the line after it as `**ID**: \`CONST-<NAME>\``. Cite invariants
+by ID, never by a section number: an ID survives renumbering, rewording and reordering. To check that the file still
+carries the full set without comparing prose, grep for the IDs:
 
 ```bash
 grep -c '^\*\*ID\*\*: `CONST-' docs/process/CONSTITUTION-CORE.md          # -> the number of invariants present
@@ -182,10 +178,7 @@ Committed `.env` files leak secrets.
 
 ## How to use this file
 
-1. **At every implementation start**: `/clear` from planning (a worker starts fresh by construction), read this file
-   first, then the story file and one or two architecture docs.
-2. **At every Done When item**: ask "does any constitution item apply?" If yes, its verification step is part of the
-   Done When evidence.
-3. **At every PR**: walk the diff, the story's Done When and this file.
-4. **At every post-mortem**: ask "would a constitution item have prevented this?" If yes, propose adding or refining
-   one (rare). If no, the fix is in code or in an architecture-doc convention.
+1. **At every Done When item**: if a constitution item applies, its verification step is part of the evidence.
+2. **At every PR**: walk the diff, the story's Done When and this file.
+3. **At every post-mortem**: if a constitution item would have prevented it, propose adding or refining one (rare);
+   else the fix is in code or in an architecture-doc convention.

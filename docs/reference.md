@@ -860,14 +860,21 @@ folder as `bash -c '<command>'`; the finding prints the full `broker.mjs run --r
 set, or work cut from a kit without this rule, one line says the units were not checked. That is work whose merge base
 has a `builder-return.mjs` without the rule, or none and a kit lock before 1.9.0, so work cut on 1.8.x is exempt.
 
-**The batch** (`checks.batch`). At the next story branch or worktree of an epic, every merge commit on the integration
-branch's first-parent history since the default branch must be an ancestor of, or equal to, a passing, clean
-`light-check` record of the epic. Otherwise the command guard refuses with `checks: batch merge <sha 12> (<subject, 60
-chars>) has no light-check record; run the batch's light check: node .saen/broker.mjs run --record light-check --epic
-<folder> -- <command>`, then the last line `command-guard: epic <folder> waits for its batch check. Override:
-SAEN_GUARD_OVERRIDE=<reason>, logged.` The merge itself is never refused: the check runs after the merges.
-With `commands.unitAll` set, the rule reads the green batch records of `batch-check.mjs` instead (see "The batch
-check and the full run").
+**The batch** (`checks.batch`; the merge gate, kit 1.9.2). Builds overlap, merges wait: no story branch or worktree of
+any batch is refused while a batch check runs or is red, or while an earlier batch is unmerged; the command guard no
+longer runs a batch check. Before 1.9.2 it refused the next story branch until the batch's `light-check` record held,
+with `checks: batch merge <sha 12> (<subject, 60 chars>) has no light-check record; run the batch's light check: node
+.saen/broker.mjs run --record light-check --epic <folder> -- <command>`, then the last line `command-guard: epic
+<folder> waits for its batch check`; no 1.9.2 guard prints these.
+The gate is at the merge: `node .saen/merge-story.mjs` asks `check-gate.mjs` `mergeGate`. G is the newest commit of the
+integration branch's first-parent history where the batch rule holds (a passing, clean `light-check` record of the
+epic, or with `commands.unitAll` set the green batch records of `batch-check.mjs`: see "The batch check and the full
+run"). A fix story (its file names, with `**Fixes batch check**:`, a red batch check after G) is never held. Any other
+story waits, with `checks: story <id> may not merge yet: ...`, while a story of an earlier `**Batch**:` label has no
+merge, or a code commit after G is not a merge of a fix story or of a story of its own batch with a green unit record.
+A story cut before G merges the integration branch in first, in its worktree (`checks: story <id> does not hold the
+green integration commit <sha 12>: merge <integration branch> into the story in its worktree ...`); its unit and
+own-tests records are then made on the new tip. Every doubt refuses.
 
 **The PR** (`checks.pr`). For the epic branch at head H the PR needs: for every test file added or changed since the
 merge base, a `fail-before` record of the epic on that base whose only test file is that path, with its hash at H, exit
@@ -881,8 +888,8 @@ fail-before run of <path>: ...`, `checks: <path> passed on the base`, `checks: t
 proven (...)`, `checks: no full run covering <sha 12> (node
 .saen/full-check.mjs start)`, `checks: the full run on <sha 12> is <result>` and `checks: cut file not cleared: <path>`;
 `gh pr create` on the epic branch is refused with them, and `release-report.mjs check` prints them before its own lines.
-`SAEN_GUARD_OVERRIDE=<reason>` passes the batch rule and the PR rule and is logged, as for the approvals gate; one that
-cannot be logged is refused.
+`SAEN_GUARD_OVERRIDE=<reason>` passes the PR rule and is logged, as for the approvals gate; one that cannot be logged
+is refused. The merge gate takes no override (kit 1.9.2).
 
 **Fixes after a full run.** What a red full run needs, what a fix after a green one needs and when a new full run is
 asked for is the PR rule: `docs/workflow/finish-and-release.md`, "The PR's checks". Its records: where the repo sets
@@ -986,6 +993,7 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_CPUS` | `unitAll`, `unitShared`, `runChecks`, `keyChecks` | the CPUs granted; the batch check runs them from files, so `{cpus}` is not filled in |
 | `SAEN_FILES` | `runChecks`, `unitAll` (at a story merge) | a file of check names (or, for `unitAll`, unit test files), one a line; for `runChecks` the one line `FULL` means every browser check. A `unitAll` whose text does not name `SAEN_FILES` is not run at a story merge: it waits for the batch check |
 | `SAEN_BASE`, `SAEN_MAP_DIR` | `checksForChange` | the commit the change starts from; the newest fitting saved map |
+| `SAEN_READERS` | `checksForChange` (kit 1.9.2) | a file of `<test file><TAB><changed file>` lines: the test and check files that read each changed file, so a changed shared helper adds every check that reads it. Optional to use; a command that used it prints the line `READERS: used`. When the file is not empty and the answer has no such line, the kit counts the answer as `FULL` |
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
 | `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
@@ -993,7 +1001,9 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
 
 `commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
-read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`. A red full run whose `verifyPr` wrote no `complete` cannot
+read. `commands.runChecks` supports `FULL` in `$SAEN_FILES`, and prints `STOPPED: <check name>` for a check that
+stopped at its first failing step (kit 1.9.2): a red batch check names that check, as its failure list may be short;
+a runner should go on past a failure where it can. A red full run whose `verifyPr` wrote no `complete` cannot
 start a chain of re-runs (the PR rule says what that costs). A clean, green full run counts as the `screens` part of
 its commit.
 

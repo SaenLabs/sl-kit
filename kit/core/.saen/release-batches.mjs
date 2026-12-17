@@ -265,7 +265,7 @@ export function replayText(input) {
     return `- Batch ${clean(b.label)} finals (kit code): with the list booked the smoke waits "${clean(q.was)}"; 1.9.1's lending gives it ${q.lentCpu} CPUs of the ${b.finals.smoke.min} it needs (list minimum ${b.finals.list.min}, using ${b.finals.list.usedCpu}: assumed, a setting and a use not measured), so it runs ${q.beside ? 'beside' : 'after'} the list: ${round(q.minutes)} min.`
   })
   return [
-    'MODELLED, NOT MEASURED: the measured timeline replayed under the 1.9.2 rules. Two figures per batch, a range: the best case (one fix round) and a conservative one (the measured time from the first fix merge to green kept).',
+    'MODELLED, NOT MEASURED: the timeline measured from the logs, replayed under the 1.9.2 rules; no batch has run live under them, so these are not measured speed figures. Two figures per batch, a range: the best case (one fix round) and a conservative one (the measured time from the first fix merge to green kept).',
     '',
     '| Batch | Measured: clock / merge to green (min) | Modelled best case: clock / merge to green / green sooner by (min) | Modelled conservative: clock / merge to green / green sooner by (min) |',
     '|---|---|---|---|',
