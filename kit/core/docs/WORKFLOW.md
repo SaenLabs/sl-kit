@@ -224,7 +224,9 @@ release report names and skips a line whose `model` has any other character, suc
    own check block runs exactly as that skill says; this rule never replaces it. The check itself, and when it runs,
    do not change.
 8. **Post a status while you wait.** While agents or runs go, write the owner one line at least every 10 minutes: what
-   runs and what is next. The session guard holds no stop for it (kit 1.9.2).
+   runs and what is next. From kit 1.9.2 the session guard holds no stop for it: it holds a stop only when files
+   changed in the last 30 minutes and the work has no handoff at all, and its 5th-prompt reminder names a stale
+   handoff.
 
 ## Sessions
 

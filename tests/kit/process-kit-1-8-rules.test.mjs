@@ -160,7 +160,8 @@ const PINS = [
   // Changed by kit 1.8.1 R11: the risk section's copy of the background line gave way to the check order's key line.
   ['W35', F.WORKFLOW, 'risk', '- **Check order:** builders write and commit their tests, run their own new or changed test and check files once'],
   ['W36', F.WORKFLOW, 'habits', '`full-check.mjs wait`: no re-verification agents, no agent or timer loop that spends tokens; the watchdog and the watchman, both scripts, are allowed; idle local stacks are stopped.'],
-  ['W37', F.WORKFLOW, 'habits', 'when work still runs at the end of a turn that held no message for 10 minutes; the status line answers it.'],
+  // Changed by kit 1.9.2 (story 113.4, DW-5): the guard holds no stop for a status ping
+  ['W37', F.WORKFLOW, 'habits', 'From kit 1.9.2 the session guard holds no stop for it: it holds a stop only when files changed in the last 30 minutes and the work has no handoff at all, and its 5th-prompt reminder names a stale handoff.'],
   ['W38', F.WORKFLOW, 'risk', 'no loosened check; a selector that selects nothing fails.'],
   ['W39', F.WORKFLOW, 'habits', '3. Do not poll: arm the watchdog (`docs/workflow/build.md`, step 2) in the turn an agent or a long run starts.'],
   // RULES: AB3
@@ -269,7 +270,7 @@ const CONTRACT = [
   'node .saen/broker.mjs release <id>',
   '`git commit -- <file>`',
   '`toHaveURL`',
-  'at the end of a turn that held no message for 10 minutes',
+  'the session guard holds no stop for it', // kit 1.9.2 (story 113.4, DW-5): was the status ping's hold
   'node .saen/story-ready.mjs open-questions --epic <folder>',
   'node .saen/release-report.mjs check --version <v> --epic <folder>',
 ]
