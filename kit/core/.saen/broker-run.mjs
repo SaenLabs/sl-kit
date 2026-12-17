@@ -10,6 +10,11 @@
 // signals and the process group are the same. When no log can be made the output goes through as before.
 // broker.mjs's argument parser (parse) and its started-from check (startedFrom) moved here too, unchanged, in story
 // 113.3 (broker.mjs is held to 470 lines).
+// 1.9.2 (story 113.7): `--stacks <n>` (1 to 64, with `--needs stack`) asks the pool for n stacks, all or none (the
+// lease's stackCount); `--ports block` asks for a whole port block (broker.portBlock). A run that took pool stacks gets
+// SAEN_STACK_ID and SAEN_STACK_NAME (its first stack's number and name), and SAEN_STACK_IDS and SAEN_STACK_NAMES (all of
+// them, comma lists in the same order); the name is broker-ports.mjs nameOf of the settings' broker.stacks.names, the
+// one take hands a stack to (a pool stack is given only to a run whose settings name it so).
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -97,6 +102,7 @@ async function captured(asked, system, h) {
 
 export const run = (asked, system, h) => (asked.record ? captured(asked, system, h) : go(asked, system, h))
 
+const [STACKS_ARG, MOST_STACKS] = [/^\d{1,2}$/, 64] // --stacks, as broker-stacks.mjs take's stackCount
 const CPU_ARG = /^(\d{1,4})(?:-(\d{1,4}))?$/
 const MEM_ARG = /^(\d{1,5}(?:\.\d)?)(?:-(\d{1,5}(?:\.\d)?))?G$/
 /** broker.mjs's command and its options; throws a Refused(2) when they are badly shaped. h: { Refused, UUID, WHAT,
@@ -120,7 +126,8 @@ export function parse([name, ...rest], h) {
     else if (option === '--cpu') asked.cpu = range(CPU_ARG.exec(value))
     else if (option === '--mem') asked.mem = range(MEM_ARG.exec(value))
     else if (option === '--what' && h.WHAT.test(value)) asked.what = value
-    else if (option === '--ports' && PORTS.countOf(value) !== null) asked.ports = PORTS.countOf(value)
+    else if (option === '--ports' && (value === 'block' || PORTS.countOf(value) !== null)) asked.ports = value === 'block' ? value : PORTS.countOf(value)
+    else if (option === '--stacks' && STACKS_ARG.test(value) && Number(value) >= 1 && Number(value) <= MOST_STACKS) asked.stacks = Number(value)
     else if (['--needs', '--quiet', '--changes'].includes(option)) (asked.names ??= {})[option.slice(2)] = value
     else if (['--record', '--story', '--epic', '--why', '--for'].includes(option)) asked[option.slice(2)] = value
     else throw bad()
@@ -128,6 +135,7 @@ export function parse([name, ...rest], h) {
   const problem = RECORDS.askProblem(asked) ?? BUILDER.askProblem(asked)
   if (problem !== null) throw bad(problem)
   try { asked.names = NAMES.parseNames(asked.names ?? {}) } catch (error) { throw bad(error.message) }
+  if (asked.stacks !== undefined && !asked.names.needs?.includes('stack')) throw bad('--stacks <n> needs --needs stack')
   asked.command = rest.slice(at + 1)
   if (asked.command.length === 0 || asked.command[0] === '') throw bad()
   asked.what ??= basename(asked.command[0]).replace(/[^A-Za-z0-9 ._-]/g, '_').slice(0, 64) || 'a run'
@@ -151,11 +159,17 @@ export function startedFrom(url) {
   }
 }
 
+/** The variables of a run's pool stacks (their numbers, the first one's first): see the top of this file. */
+function stackEnv(stacks, settings) {
+  const names = stacks.map((n) => PORTS.nameOf(n, PORTS.poolKeys(settings).names))
+  return { SAEN_STACK_ID: String(stacks[0]), SAEN_STACK_NAME: names[0], SAEN_STACK_IDS: stacks.join(','), SAEN_STACK_NAMES: names.join(',') }
+}
+
 async function go(asked, system, h) {
   const { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND } = h
   const env = system.env()
   if (env.SAEN_BROKER === 'off') {
-    const dropped = [...Object.entries(asked.names ?? {}).flatMap(([kind, list]) => list.map((name) => `--${kind} ${name}`)), ...(asked.ports ? [`--ports ${asked.ports}`] : [])]
+    const dropped = [...Object.entries(asked.names ?? {}).flatMap(([kind, list]) => list.map((name) => `--${kind} ${name}`)), ...(asked.ports ? [`--ports ${asked.ports}`] : []), ...(asked.stacks ? [`--stacks ${asked.stacks}`] : [])]
     system.err(`${NAME}: off (SAEN_BROKER=off), running directly${dropped.length > 0 ? `; not held: ${dropped.join(', ')}` : ''}\n`)
     const cpus = maxOf(asked.cpu)
     return command(asked.command, cpus, PORTS.withPorts({ ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(maxOf(asked.mem)) }, []), system)
@@ -168,7 +182,8 @@ async function go(asked, system, h) {
   const size = outer === null ? BUILDER.check(asked, system, () => folder(system, true).state) : null // a builder's own checks (112.26)
   if (size !== null) throw new Refused(2, size)
   if (outer !== null) { // inside a live lease: no second lease, the command runs within its grant (R12), and its ports
-    const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(asked.ports, outer, env.SAEN_LEASE) : null]
+    const block = asked.ports === 'block' ? Math.max(1, PORTS.portsOf(outer).length) : asked.ports // a block inside: the outer lease's
+    const [cpus, mem, held] = [Math.min(maxOf(asked.cpu), outer.cpu), tenth(Math.min(maxOf(asked.mem), outer.mem)), asked.ports ? PORTS.insideOf(block, outer, env.SAEN_LEASE) : null]
     if (held?.refused) throw new Refused(2, held.refused)
     system.err(`${NAME}: inside lease ${env.SAEN_LEASE}, running within its grant (${cpus} CPUs, ${gb(mem)} GB)\n`)
     const inner = { ...env, SAEN_CPUS: String(cpus), SAEN_MEM_GB: gb(mem) }
@@ -178,7 +193,7 @@ async function go(asked, system, h) {
   const { settings } = limitsOf(system)
   let [stop, signal] = [new AbortController(), null]
   const off = system.onSignals((name) => ((signal ??= name), stop.abort()))
-  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined, for: asked.for ?? (asked.classGiven && asked.class === 'builder' ? BUILDER.FOR_DEFAULT : undefined) }
+  const spec = { class: asked.class, cpu: asked.cpu, mem: asked.mem, what: asked.what, names: asked.names, ports: asked.ports, stacks: asked.stacks, abort: stop.signal, scoped: true, memCap: asked.mem !== undefined, for: asked.for ?? (asked.classGiven && asked.class === 'builder' ? BUILDER.FOR_DEFAULT : undefined) }
   const lease = await acquire(spec, system).then((granted) => (off(), granted), (error) => (off(), { error }))
   if (!lease.error && signal !== null) await release(lease.id, system).catch(() => {}) // stopped as it was granted
   if (lease.error || signal !== null) return signal === null ? report(lease.error, system) : signalCode(signal)
@@ -190,9 +205,10 @@ async function go(asked, system, h) {
   // facts at once, the lease file under the lock: the reap at the run's end reads facts, even while the lock is held
   const note = (more) => (Object.assign(facts, more), locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
   try {
-    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, (n) => note({ stack: n }), system)
+    const noteStack = (n, got) => note({ stack: n, ...(Array.isArray(got?.stacks) ? { stacks: got.stacks } : {}) }) // N stacks: all of them
+    if (lease.needs?.includes('stack') && found.stacks !== null) stack = await LOG.takeStack(lease, settings, found.stacks, noteStack, system)
     if (['final', 'release'].includes(lease.class)) pressure = await on('psi', 'watchPressure', lease, settings)
-    const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : { SAEN_STACK_ID: String(stack) }) }
+    const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : stackEnv(facts.stacks ?? [stack], settings)) }
     const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)
     own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
     code = await command(CAPS.command(lease, asked.command), cpu.grant, leaseEnv, system, (group) => note(group)) // the reap's group (M2)

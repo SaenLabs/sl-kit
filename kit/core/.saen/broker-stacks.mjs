@@ -23,9 +23,10 @@
 // = n. A listed name's live old lease: take throws; a stack's own: it is not handed out, started or stopped, and sweep
 // stops and starts none. A named stack needs room as any other but is not measured (it may be up already: its stackUp
 // must succeed then). N TOGETHER: a lease with `stackCount` N gets N stacks in one take or none (give frees all). A
-// lease take tells to wait is kept in `waits` (id to time) for sweep. QUIET RUNS: while another lease whose command runs
-// (`pgid`) is quiet on limits.quietName, take starts no stack (a free one is still given), sweep starts and stops none,
-// and a failed reset leaves the stack `stop failed` for a later sweep.
+// lease take tells to wait is kept in `waits` (id to time) for sweep. QUIET RUNS: while another lease is quiet on
+// limits.quietName and not still taking its stacks (quietRun), take starts no stack (a free one is still given), sweep
+// starts and stops none, and a failed reset leaves the stack `stop failed`; broker.mjs grants no quiet lease while a stack
+// starts or stops (moving). With broker.stacks.ports the pool's lock is taken inside leases/.lock (review L1).
 //
 // FOR broker.mjs AND THE WATCHMAN. settings: the settings as opt-in.mjs reads them ({ commands, broker }). lease: the
 // lease file ({ id, repo, worktree, ... }). Events go to system.log({ type, repo, lease?, reason }).
@@ -54,6 +55,7 @@
 //   list(system)        [{stack, name? (its own, when not its number), repo, state, lease?, ports?, idleMin}], for `status`
 //   startOf(repo, n, system)  { for, by } of the repo's stack n while a sweep starts it for a waiting run (`for` its
 //                       lease id, `by` the sweeping process), else null: require-lease.mjs's proof for R49 (M6)
+//   moving(system)      { name, state, repo } of a stack starting or stopping (its process alive), else null
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -74,9 +76,8 @@ const ENTRY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.
 const POOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}-[0-9a-f]{16}\.json$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const why = (error) => (error instanceof Error ? error.message : String(error))
-const tenth = (n) => Math.round(n * 10) / 10
+const [tenth, isText] = [(n) => Math.round(n * 10) / 10, (value) => typeof value === 'string' && value.length > 0]
 const gb = (n) => String(tenth(n))
-const isText = (value) => typeof value === 'string' && value.length > 0
 
 /** What this file needs beside broker-caps.mjs's system (memory, env, identity, state folder). Tests pass their own. */
 export const SYSTEM = Object.freeze({
@@ -86,11 +87,8 @@ export const SYSTEM = Object.freeze({
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
   log: () => {}, // broker.mjs passes broker-log.mjs's
   startLimitMs: START_LIMIT_MS,
-  /**
-   * Runs a repo's command text with /bin/bash -c in its own process group, input closed, output to stderr: a promise
-   * of its exit code (128 + a signal that ended it; 127 when it cannot start). Past limitMs the group gets SIGTERM,
-   * then SIGKILL after KILL_AFTER_MS.
-   */
+  /** Runs a repo's command text with /bin/bash -c in its own process group, input closed, output to stderr: a promise of its exit code
+   * (128 + a signal that ended it; 127 when it cannot start). Past limitMs the group gets SIGTERM, then SIGKILL after KILL_AFTER_MS. */
   run: (text, { cwd, env, limitMs }) => new Promise((done) => {
     let child
     try { child = spawn('/bin/bash', ['-c', text], { cwd, env, detached: true, shell: false, stdio: ['ignore', 2, 2] }) } catch { return done(127) }
@@ -108,14 +106,11 @@ export const SYSTEM = Object.freeze({
 })
 const osSignal = (name) => ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 })[name] ?? 0
 
-/** A pool file that cannot be used: its message is printed. */
-class BadPool extends Error {}
+class BadPool extends Error {} // a pool file that cannot be used: its message is printed
 
 // ── the pool files ───────────────────────────────────────────────────────────
-const fileOf = (repo) => {
-  const name = repo.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 32) || 'repo'
-  return `${name}-${createHash('sha256').update(repo).digest('hex').slice(0, 16)}.json`
-}
+const fileOf = (repo, name = repo.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 32) || 'repo') =>
+  `${name}-${createHash('sha256').update(repo).digest('hex').slice(0, 16)}.json`
 /** The stacks folder, made 0700 when missing; throws unless it is this user's own. */
 function folder(system, make) {
   let state
@@ -127,8 +122,7 @@ function folder(system, make) {
   if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new BadPool(`${dir} must be this user's own folder (mode 0700)`)
   return { state, dir }
 }
-const shaped = (stack) =>
-  Number.isSafeInteger(stack?.n) && stack.n > 0 && STATES.includes(stack.state) && typeof stack.worktree === 'string' && Number.isFinite(stack.since)
+const shaped = (stack) => Number.isSafeInteger(stack?.n) && stack.n > 0 && STATES.includes(stack.state) && typeof stack.worktree === 'string' && Number.isFinite(stack.since)
 /** A repo's pool: a new one when it has no file; throws BadPool when its file cannot be used. */
 function readPool(where, file, repo) {
   let [bytes, value] = [null, null]
@@ -145,23 +139,27 @@ function writePool(where, file, pool) {
   writeFileSync(draft, JSON.stringify(pool), { flag: 'wx', mode: 0o600 })
   renameSync(draft, join(where.dir, file))
 }
-/** The pool files there are. */
+/** The pool files there are; every pool of them that can be read (none when the folder cannot be used). */
 const poolFiles = (where) => attempt(() => readdirSync(where.dir), []).filter((name) => POOL_FILE.test(name)).sort()
+const pools = (sys, where = attempt(() => folder(sys, false))) => (where ? poolFiles(where).map((file) => attempt(() => readPool(where, file, undefined))).filter(Boolean) : [])
 
 /** True unless the entry's process is surely gone or another process now (as broker.mjs). */
 function alive(entry, system) {
   const now = attempt(() => system.identity(entry.pid), { is: 'cannot read' })
   return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
 }
-/** Runs work(pool) (synchronous) holding stacks/.lock; a pool it changed (work returns { pool, ... }) is written. */
-async function locked(where, file, repo, system, work) {
-  const me = system.identity(system.pid)
-  return withLock(where.dir, { pid: system.pid, bootId: me.bootId, start: me.start }, system, (other) => alive(other, system), () => {
+/** Runs work(pool) (synchronous) holding stacks/.lock; a pool it changed (work returns { pool, ... }) is written. With
+ * `ports` (a stack's ports are picked), inside leases/.lock too: broker.mjs picks a lease's under it (review L1). */
+async function locked(where, file, repo, system, work, ports = false) {
+  const [me, held] = [mine(system), (other) => alive(other, system)]
+  const inner = () => withLock(where.dir, me, system, held, () => {
     const pool = readPool(where, file, repo)
     const out = work(pool)
     if (out?.write !== false) writePool(where, file, pool)
     return out
   })
+  const leases = join(where.state.path, 'leases')
+  return ports ? (attempt(() => mkdirSync(leases, { mode: 0o700 })), withLock(leases, me, system, held, inner)) : inner()
 }
 
 // ── leases and waiting runs (broker.mjs's leases folder) ────────────────────
@@ -239,12 +237,8 @@ async function command(name, pool, n, cwd, extra, system) {
   Object.assign(env, extra, { SAEN_STACK_ID: String(n), SAEN_STACK_NAME: label })
   const limitMs = name === 'stackUp' ? system.startLimitMs : START_LIMIT_MS
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(label)) return 127 // never a shell word other than a name
-  try {
-    const code = await system.run(text.replaceAll('{stack}', label), { cwd, env, limitMs })
-    return Number.isSafeInteger(code) ? code : 127
-  } catch {
-    return 127
-  }
+  const code = await Promise.resolve().then(() => system.run(text.replaceAll('{stack}', label), { cwd, env, limitMs })).catch(() => 127)
+  return Number.isSafeInteger(code) ? code : 127
 }
 const upEnv = (pool, lease) => ({ ...(isText(lease) ? { SAEN_LEASE: lease } : {}), ...(pool.limits.lean === false ? {} : { SAEN_STACK_LEAN: '1' }) })
 
@@ -299,7 +293,7 @@ export async function take(lease, settings, system = SYSTEM) {
       delete waits[lease.id]
       const all = [...free, ...starts]
       return { stacks: all.map((stack) => stack.n), names: all.map(nameIn), start: starts.map((stack) => stack.n) }
-    })
+    }, Boolean(limits.ports))
   } catch (error) {
     if (!(error instanceof BadPool)) throw error
     attempt(() => sys.err(`broker: the stack pool ${file} cannot be used (${safeText(why(error)).slice(0, 200)}); the run holds stack alone\n`))
@@ -319,10 +313,20 @@ export async function take(lease, settings, system = SYSTEM) {
   return { stack: got.stacks[0], ...(got.stacks.length > 1 ? { stacks: got.stacks } : {}) }
 }
 const isWaits = (value) => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(Number.isFinite)
-/** A live lease other than `self` quiet on `name` whose command runs (its `pgid`: one still taking its stacks is not),
- * so two quiet runs that each wait for a stack never hold each other off (QUIET RUNS). */
-const quietRun = (where, system, name, self) => entries(where, system).find((entry) => entry.kind === 'json' && entry.value.id !== self &&
-  Number.isSafeInteger(entry.value.pgid) && Array.isArray(entry.value.quiet) && entry.value.quiet.includes(name ?? poolKeys({}).quietName))?.value
+/** A live lease other than `self` quiet on `name` that is not still taking its stacks: its command runs (`pgid`), it
+ * took its stack, or it needs none (review M3: granted, about to run). Two quiet runs that each wait for a stack never
+ * hold each other off (QUIET RUNS). */
+const quietRun = (where, system, name, self) => entries(where, system).find(({ kind, value }) => kind === 'json' && value.id !== self &&
+  (Number.isSafeInteger(value.pgid) || Number.isInteger(value.stack) || !(Array.isArray(value.needs) && value.needs.includes('stack'))) &&
+  Array.isArray(value.quiet) && value.quiet.includes(name ?? poolKeys({}).quietName))?.value
+/** The first pool stack (of any repo) starting or stopping while its process lives: { name, state, repo }, or null
+ * (broker.mjs's QUIET GRANT, review M3). */
+export function moving(system = SYSTEM) {
+  const sys = { ...SYSTEM, ...system }
+  const all = pools(sys).flatMap((pool) => pool.stacks.map((stack) => ({ stack, repo: pool.repo })))
+  const found = all.find(({ stack }) => ['starting', 'stopping'].includes(stack.state) && stack.by && alive(stack.by, sys))
+  return found ? { name: nameIn(found.stack), state: found.stack.state, repo: found.repo } : null
+}
 
 /** Stops stack n with stackDown from cwd: true when it is gone. The stack is `stopping` already. */
 async function stopOne(where, file, repo, n, cwd, why_, system) {
@@ -451,7 +455,7 @@ async function sweepPool(where, file, settings, started, system) {
     if (!room.ok) return { write: false }
     pool_.stacks.push(slotOf(room, { state: 'starting', for: first.id, worktree: first.worktree, since: system.wall(), by: mine(system) }))
     return { start: room.n, name: room.name }
-  })
+  }, Boolean(limits.ports))
   if (got.start === undefined) return actions
   started.done = true
   const code = await startOne(where, file, repo, got.start, first.worktree, undefined, system, first.id) // R49: its SAEN_LEASE
@@ -475,18 +479,12 @@ export async function sweep(settings, system = SYSTEM) {
 /** The pool stacks, for `status`. See the top of this file. */
 export function list(system = SYSTEM) {
   const sys = { ...SYSTEM, ...system }
-  const where = attempt(() => folder(sys, false))
-  if (where === null) return []
   const now = sys.wall()
-  return poolFiles(where).flatMap((file) => {
-    const pool = attempt(() => readPool(where, file, undefined))
-    if (pool === null) return []
-    return [...pool.stacks].sort((a, b) => a.n - b.n).map((stack) => ({
-      stack: stack.n, ...(nameIn(stack) !== String(stack.n) ? { name: nameIn(stack) } : {}), repo: pool.repo, state: stack.state, ...(isText(stack.lease) ? { lease: stack.lease } : {}),
-      ...(portsOf(stack).length > 0 ? { ports: portsOf(stack) } : {}),
-      idleMin: stack.state === 'free' ? Math.max(0, Math.floor((now - (stack.freeSince ?? now)) / 60_000)) : 0,
-    }))
-  })
+  return pools(sys).flatMap((pool) => [...pool.stacks].sort((a, b) => a.n - b.n).map((stack) => ({
+    stack: stack.n, ...(nameIn(stack) !== String(stack.n) ? { name: nameIn(stack) } : {}), repo: pool.repo, state: stack.state, ...(isText(stack.lease) ? { lease: stack.lease } : {}),
+    ...(portsOf(stack).length > 0 ? { ports: portsOf(stack) } : {}),
+    idleMin: stack.state === 'free' ? Math.max(0, Math.floor((now - (stack.freeSince ?? now)) / 60_000)) : 0,
+  })))
 }
 
 /** The start record of a stack a sweep starts for a waiting run. See the top of this file. */

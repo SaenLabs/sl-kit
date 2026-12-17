@@ -5,7 +5,8 @@
 // the system argument of each function is for tests.
 //
 // WHY A RUN WAITS (waitReason), the first that holds:
-//   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack)
+//   `stack: <k> of <k> busy; one more needs <g> GB, <f> GB free`  broker-stacks.mjs's take() said wait (look.stack), or
+//   `stack <name> is starting; a --quiet docker run starts after it`  broker.mjs's QUIET GRANT (look.stack too)
 //   `<name> held by <class> '<what>'`                         a name blocks it (broker-names.mjs canTake's text; in
 //                                                             the wait line blockOf's, which names a long holder)
 //   `ports: <n> wanted, <m> free`                             too few ports of broker.ports are free (look.ports)
@@ -31,7 +32,9 @@
 //                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
 //                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
 //                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
-//                             borrowed ends its line with `  lent`
+//                             borrowed ends its line with `  lent`. A lease's line has `  stack <n>`, or `  stacks
+//                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
+//                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`)
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
@@ -114,7 +117,8 @@ const endsOf = (lease) =>
 
 function leaseLines(one, system) {
   const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`
-  const stack = Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
+  const many = Array.isArray(one.stacks) && one.stacks.length > 1 && one.stacks.every(Number.isInteger) // --stacks <n> (113.7)
+  const stack = many ? `  stacks ${one.stacks.join(',')}` : Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
   const ports = Array.isArray(one.ports) && one.ports.length > 0 && one.ports.every(Number.isSafeInteger) ? `  ports ${one.ports.join(',')}` : '' // a 1.8.3 lease has none
   const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}${one.lent === true ? '  lent' : ''}`]
   const progress = progressOf(one.id, system)
