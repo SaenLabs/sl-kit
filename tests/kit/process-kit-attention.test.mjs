@@ -245,6 +245,18 @@ describe('DW-23 stray-server', () => {
     const temp = (at) => ({ ok: true, settings: { standingServices: at === '/nowhere/app' ? [{ port: 5000 }] : [] } })
     expect((await stray({ scanned: [server({ cwd: '/nowhere-tmp/app-run' })], settingsAt: temp })).found).toEqual([])
   })
+  it('a server in a live lease\'s scope, or under it, is leased; the same server is listed once the lease ends (R29)', async () => {
+    const scope = 'user.slice/app.slice/saen-l1.scope'
+    const listed = async (cgroup, leases) => {
+      const w = world({ trees: ['/nowhere/wt'], tmp: '/nowhere-tmp', scanned: [server()], leases })
+      w.system.cgroupOf = () => { if (cgroup === null) throw new Error('unreadable'); return `0::/${cgroup}\n` }
+      await w.run()
+      return w.lines().filter((l) => l.reason === 'stray-server').length
+    }
+    expect([await listed(scope, [lease({ scope })]), await listed(`${scope}/child`, [lease({ scope })])]).toEqual([0, 0])
+    expect(await listed(scope, [])).toBe(1)
+    expect([await listed(`${scope}x`, [lease({ scope })]), await listed(null, [lease({ scope })]), await listed(scope, [lease()])]).toEqual([1, 1, 1])
+  })
   it('a server in a story worktree goes to the story and its epic file, by folder name or by story branch', async () => {
     for (const [o, cwd] of [[{ trees: ['/nowhere/wt-12.1'] }, '/nowhere/wt-12.1/web'], [{ trees: ['/nowhere/wt'], branch: 'story/12.1-a' }, '/nowhere/wt/x']]) {
       const { w, found } = await stray({ scanned: [server({ cwd })], ...o })

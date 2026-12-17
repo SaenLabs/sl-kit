@@ -249,6 +249,30 @@ describe('answer and withdraw (DW-3)', () => {
     },
   )
 
+  const driven = (stage, question) => [...entry(1, { question }).map((line) => (line === '- Stage: batch-1' ? `- Stage: ${stage}` : line))]
+
+  it('a driver cap entry takes only the owner: --lead and withdraw are refused and it stays open', () => {
+    for (const cap of ['the budget of $20 is spent', 'the limit of 6 h is reached']) {
+      const top = epicTop()
+      writeEscalations(top, fileText(driven('drive', `The driver ended: stopped: ${cap}`)))
+      const before = read(top)
+      const line = `escalate: E1 is a driver cap: only the owner answers it: node .saen/escalate.mjs answer --epic ${FOLDER} --id E1 --owner "<words>"\n`
+      expect(run(top, on('answer', ['--id', 'E1', '--lead', 'go on']))).toEqual({ code: 1, out: '', err: line })
+      expect(run(top, on('withdraw', ['--id', 'E1']))).toEqual({ code: 1, out: '', err: line })
+      expect(read(top)).toBe(before)
+      expect(run(top, on('answer', ['--id', 'E1', '--owner', 'raise it'])).code).toBe(0)
+    }
+  })
+
+  it('every other entry still takes the lead: another drive stop, or the same words from another stage', () => {
+    for (const [stage, question] of [['drive', 'The driver ended: stopped: the full run is red'], ['batch-1', 'The driver ended: stopped: the budget of $20 is spent']]) {
+      const top = epicTop()
+      writeEscalations(top, fileText(driven(stage, question)))
+      expect(run(top, on('answer', ['--id', 'E1', '--lead', 'ok'])).code).toBe(0)
+      expect(read(top)).toContain('- Answer: 2026-12-10, the lead: ok')
+    }
+  })
+
   it('review B L1: an entry that is there but unreadable is named with its line, for answer and withdraw', () => {
     const top = epicTop()
     writeEscalations(top, fileText(entry(1, { answer: 'use a' }), entry(2)))

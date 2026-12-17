@@ -402,7 +402,7 @@ async function start(ctx, o) {
   const ok = kit(ctx, ctx.top, 'approvals.mjs', 'check', ctx.epic)
   if (ok.code !== 0) throw fail(`epic ${ctx.epic} is not approved (approvals.mjs check exit ${ok.code}); the driver starts after "Ready to implement"`)
   const [ceiling, runners] = [ceilings(ctx), runnersOf(ctx.settings.commands)] // M2: the owner's ceilings, from the default refs only
-  const refused = startRefusal({ o, ceiling, old, runners, guard: existsSync(join(ctx.top, '.saen', 'command-guard.mjs')),
+  const refused = startRefusal({ o, ceiling, old, runners, file: ctx.file('state.json'), guard: existsSync(join(ctx.top, '.saen', 'command-guard.mjs')),
     answered: answeredBy(attempt(() => readFileSync(join(ctx.tree, 'docs', 'epics', ctx.epic, 'ESCALATIONS.md'), 'utf8'), ''), old?.escalation),
     hooks: ceiling.error ? null : kit(ctx, ctx.top, 'hooks.mjs', 'check') })
   if (refused) throw fail(safeText(refused[0]), refused[1])

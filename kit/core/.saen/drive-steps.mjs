@@ -182,12 +182,18 @@ export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(O
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
  * of a drive before; answered: the owner answered old.escalation; guard: .saen/command-guard.mjs is there; hooks:
  * hooks.mjs check's { code, text }; runners: runnersOf. M2: the owner's ceilings, and no resume after a cap stop
- * before the owner's answer; L2: the guard layer and its hooks on; M1: a test runner a session may use. */
-export function startRefusal({ o, ceiling, old, answered, guard, hooks, runners }) {
+ * before the owner's answer (the line names the command and `file`, the drive's state); L2: the guard layer and its
+ * hooks on; M1: a test runner a session may use. */
+export function startRefusal({ o, ceiling, old, answered, guard, hooks, runners, file }) {
   if (ceiling.error) return [`the default branch's settings are in error: ${ceiling.error}`, 3]
   const over = [['maxUsd', '--max-usd'], ['maxHours', '--max-hours']].find(([key]) => o[key] > ceiling.drive[key])
   if (over) return [`${over[1]} ${o[over[0]]} is over the owner's ceiling drive.${over[0]} ${ceiling.drive[over[0]]} (the default branch's settings)`, 1]
-  if (old?.capStop && !answered) return [`the driver stopped at a cap (${old.end}); it resumes after the owner answers ${old.escalation ?? 'its escalation'} in ESCALATIONS.md`, 1]
+  if (old?.capStop && !answered) {
+    const how = old.escalation
+      ? `it resumes after the owner answers: node .saen/escalate.mjs answer --epic ${old.epic} --id ${old.escalation} --owner "<words>"`
+      : 'no escalation was written, so the owner removes the state file'
+    return [`the driver stopped at a cap (${old.end}); ${how} (drive state: ${file})`, 1]
+  }
   if (!guard) return ['the driver needs the guard layer: only its command guard refuses a session\'s hook skip such as git commit --no-verify', 1]
   if (hooks?.code !== 0) return [`the kit's hooks are not all on (${String(hooks?.text ?? '').trim().split('\n')[0]}); the owner runs node .saen/hooks.mjs add`, 1]
   if (runners.length === 0) return ['no test runner a session may use: commands.unitAll, verifyChanged, verifyCommit and typecheck name none (docs/workflow/drive.md)', 1]
