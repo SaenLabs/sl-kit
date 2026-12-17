@@ -21,15 +21,18 @@
 //   stray-server    a listening TCP server over 30 minutes old, in a worktree of the repo (or in the temporary folder,
 //                   in a path that holds the repo id), on no standingServices port of THAT repo (read at HEAD of the
 //                   worktree, or of a known folder of the repo for the temporary folder; not read: not reported), held
-//                   by no live lease. Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
+//                   by no live lease (its pid, group or port, or, since 1.9.1, an ancestor that is the lease's process or
+//                   its command's leader, with its start time). Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
 //                   a `claude/versions/` folder), an ancestor of a live Claude program, a port in standingServices of
 //                   ANY known repo (or of the pass's settings), and a listener with a terminal of its own (one that no
 //                   live Claude program holds). When the process list cannot be read, nothing is checked; when a known
 //                   repo's settings cannot be read (at HEAD of each of its folders that exists), none is listed. Its
 //                   story is the worktree's (watchman-status.mjs storyOf), so its item goes to the story's epic file.
 //                   The item says "look at it", with port, pid, program, folder and age. It names
-//                   `node .saen/stop-server.mjs <port>` (from the worktree) only when the run ledger or a broker lease
-//                   shows that a kit run started the process: the pid or an ancestor, with its start time, this boot.
+//                   `node .saen/stop-server.mjs <port>` (from the worktree) only when the run ledger shows that a kit
+//                   run started the process: the pid or an ancestor, with its start time, this boot. The broker's
+//                   event log records no process of a run, and a process under a live lease is not listed, so a
+//                   broker run gives no stop command.
 //                   An alert is not permission to stop a process.
 // Incident ids are made from the repo's file name (as the store's folder), so an item opens and closes one incident.
 //
@@ -173,19 +176,26 @@ export function standingOf(folders, read, exists = existsSync) {
   return { ports, unread }
 }
 
-/** Who started a process, by the run ledger or a broker lease (the pid or an ancestor, with its start, this boot). */
-function startedBy(ctx, table) {
+/**
+ * Who started a process: a function of a pid that gives the record whose process is the pid or an ancestor of it, with
+ * its start time, this boot, or null. `ledger`: the run ledger's entries (a kit run started it). Otherwise: the live
+ * broker leases' own process and their command's leader (a run that still holds it).
+ */
+function startedBy(ctx, table, ledger) {
   const boot = ctx.me?.bootId ?? attempt(() => identity(process.pid).bootId)
   const marks = []
-  const ledger = attempt(() => openState(ctx.system).read('run-ledger.jsonl')?.toString() ?? '', '')
-  for (const line of ledger.split('\n')) {
-    const one = attempt(() => JSON.parse(line))
-    if (Number.isSafeInteger(one?.pid) && typeof one.start === 'string' && one.bootId === boot) marks.push({ pid: one.pid, start: one.start, from: 'the run ledger' })
-  }
-  for (const lease of ctx.snap.leases ?? []) {
-    if (lease?.bootId !== boot) continue
-    if (Number.isSafeInteger(lease.pgid) && typeof lease.pgidStart === 'string') marks.push({ pid: lease.pgid, start: lease.pgidStart, from: `broker lease ${lease.id}` })
-    if (Number.isSafeInteger(lease.pid) && typeof lease.start === 'string') marks.push({ pid: lease.pid, start: lease.start, from: `broker lease ${lease.id}` })
+  if (ledger) {
+    const text = attempt(() => openState(ctx.system).read('run-ledger.jsonl')?.toString() ?? '', '')
+    for (const line of text.split('\n')) {
+      const one = attempt(() => JSON.parse(line))
+      if (Number.isSafeInteger(one?.pid) && typeof one.start === 'string' && one.bootId === boot) marks.push({ pid: one.pid, start: one.start, from: 'the run ledger' })
+    }
+  } else {
+    for (const lease of ctx.snap.leases ?? []) {
+      if (lease?.bootId !== boot) continue
+      if (Number.isSafeInteger(lease.pgid) && typeof lease.pgidStart === 'string') marks.push({ pid: lease.pgid, start: lease.pgidStart, from: `broker lease ${lease.id}` })
+      if (Number.isSafeInteger(lease.pid) && typeof lease.start === 'string') marks.push({ pid: lease.pid, start: lease.start, from: `broker lease ${lease.id}` })
+    }
   }
   return (pid) => {
     for (let at = pid, steps = 0; Number.isInteger(at) && at > 1 && steps < 4096; at = table.get(at)?.parent, steps += 1) {
@@ -238,7 +248,7 @@ function strays(ctx, known, scanned, item) {
   for (const service of ctx.settings?.standingServices ?? []) if (Number.isInteger(service?.port)) all.ports.add(service.port)
   if (all.unread.length > 0) return (system.out(`watchman: stray servers: the settings of ${all.unread.length} known repo(s) cannot be read, so none is listed\n`), true)
   const guard = guarded(table)
-  const started = startedBy(ctx, table)
+  const [started, live] = [startedBy(ctx, table, true), startedBy(ctx, table, false)]
   const given = system.tmpdir?.() ?? tmpdir()
   const temp = attempt(() => realpathSync(given), given)
   const trees = new Map()
@@ -264,7 +274,7 @@ function strays(ctx, known, scanned, item) {
       const tree = treesOf(repo, paths).find((path) => within(one.cwd, path))
       if (tree === undefined && !(within(one.cwd, temp) && one.cwd.slice(temp.length).includes(repo))) continue
       const kept = standing(repo, tree)
-      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port))
+      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port)) || live(one.pid) !== null
       if (kept !== null && !leased && !kept.some((service) => service.port === one.port)) {
         const story = tree === undefined ? null : storyAt(ctx, tree)
         const [minutes, program, from] = [Math.floor(one.ageS / 60), safeText(String(proc.name)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 64), started(one.pid)]

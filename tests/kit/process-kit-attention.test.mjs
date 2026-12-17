@@ -395,13 +395,18 @@ describe.skipIf(process.platform !== 'linux')('112.41 DW-7 stray-server with rea
       expect(at(one)[0].recommend).toMatch(new RegExp(`^look at it: port ${one.port}, pid \\d+, program (node|claude), folder ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, \\d+ minutes old\\. An alert is not permission to stop a process\\.$`))
     }
   })
-  it('one started by a broker run (its lease\'s leader, with its start) or recorded in the run ledger: the stop command', async () => {
+  it('one started by a broker run: not listed while its lease lives (its leader, with its start); after, no stop command', async () => {
     const leader = R.identity(real.broker.child.pid)
-    const lease = { id: 'lb', class: 'builder', what: 'dev', repo: 'app', worktree: repo, since: NOW, cpu: { grant: 1 }, pid: real.broker.child.pid, bootId: leader.bootId, start: leader.start, pgid: real.broker.child.pid, pgidStart: leader.start }
-    const own = R.identity(real.ledger.child.pid)
-    const { w, at } = await pass({ leases: [lease] })
+    const lease = { id: 'lb', class: 'builder', what: 'dev', repo: 'app', worktree: repo, since: NOW, cpu: { grant: 1 }, pid: process.pid, bootId: leader.bootId, start: 'other', pgid: real.broker.child.pid, pgidStart: leader.start }
+    expect((await pass({ leases: [lease] })).at(real.broker)).toEqual([]) // held by the live run, in a group of its own
+    expect((await pass({ leases: [{ ...lease, pgidStart: `${leader.start}9` }] })).at(real.broker)).toHaveLength(1) // another process by that pid
+    const { at } = await pass() // the run has ended: the broker's log records no process of it
     expect(at(real.broker)).toHaveLength(1)
-    expect(at(real.broker)[0].recommend).toContain(`broker lease lb shows a kit run started it, so it may be stopped from ${repo} with: node .saen/stop-server.mjs ${real.broker.port}`)
+    expect(at(real.broker)[0].recommend).not.toContain('stop-server')
+  })
+  it('one recorded in the run ledger (pid and start, this boot): the stop command', async () => {
+    const own = R.identity(real.ledger.child.pid)
+    const { w, at } = await pass()
     expect(at(real.ledger)[0].recommend).not.toContain('stop-server')
     writeFileSync(join(w.state, 'run-ledger.jsonl'), `${JSON.stringify({ id: 'e1', repo: '/r', story: 's', kind: 'server', pid: own.pid, group: own.group, bootId: own.bootId, start: own.start, program: 'node', ports: [], stack: null })}\n`, { mode: 0o600 })
     w.scanned = () => A.listeners({ platform: 'linux' }).filter((one) => one.port === real.ledger.port).map((one) => ({ ...one, ageS: one.ageS + 3600 }))
