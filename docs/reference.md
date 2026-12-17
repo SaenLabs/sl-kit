@@ -1077,12 +1077,14 @@ no judgement: it removes dead lease and wait files, starts a pool stack for a wa
 back room under live caps, and starts the same complete batch check again (`--parts` naming the parts that check ran;
 after a reboot, the whole check, also when a quick pass or another run removed the dead leases first) for a part that
 never ran: one that ended red in under a second with no signal, such as a refused or not-clean start. It does that
-once per commit, from the worktree's own `.saen/batch-check.mjs`, in a clean worktree at that commit, never beside a
+once per commit, from the worktree's own `.saen/batch-check.mjs`, in a clean worktree at that commit whose branch is no
+`story/` or `fix/` branch (with none, a report only), never beside a
 running batch check, and never when any line of that check on that commit ran red, however its newest line ended: a
 part that ran red is not run again without a new commit. A part still red in under a second after its re-run gets a
 `fix` line; a part stopped by a signal before it ran is reported (`part-cancelled`) and never started again.
 
-Each pass it measures, per repo: the idle-wait minutes (a run waiting while the free CPUs cover its minimum; target 0),
+Each pass it measures, per repo: the idle-wait minutes (a run with no stack to wait for, waiting while the free CPUs
+and memory cover its minimum; target 0; a wait for a name, or behind a `final` or `release` head, still counts),
 written to `<state folder>/watchman/idle-wait.json` as `{ "<repo id>": <minutes today> }`; a run using under half of
 the CPUs it booked (a final too); a run with no progress for 15 minutes; a run waiting 5 minutes for a stack. A full
 pass also reads each repo's epics with a batch record in the last 24 hours or a live run: on the newest record's
@@ -1095,7 +1097,8 @@ in a worktree `git worktree list` shows; never for a record it started itself, a
 
 It never starts a builder, a fixer or a session. For those it writes one line, exactly
 `watch: <finding id> <epic> fix|build|close <ids>`, to `<state folder>/drive/<repo id>/<epic>/watch` when that folder
-(the epic's driver) is there; without a driver the line is the action of a `lead` incident. Where judgement is needed
+(the epic's driver) is there; without a driver the line is the action of a `lead` incident, which
+`node .saen/watchman.mjs status` lists: it is not on the status page. Where judgement is needed
 (a long wait no step helps, idle-wait, booked against used, a stall, a stack wait), at most one Sonnet agent a pass
 (48 a day, each finding asked once, findings a quick pass opened included) runs as `claude -p --model sonnet --tools ""
 --safe-mode` with no MCP server and a cost cap; the program is looked for on PATH, then in `~/.local/bin`, and with
