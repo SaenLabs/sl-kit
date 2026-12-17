@@ -55,6 +55,21 @@ Added:
   holds their Stop, so each keeps its own last line. Its list of sessions (`<state folder>/drive/sessions.jsonl`, one
   line a session) is never trimmed in this release: past 4 MiB no session log is read for approval words, so every
   approval check fails closed until the list is smaller.
+- The driver merges its own fixes through `merge-story.mjs`: before a fixer's merge the keeper commits the fix story on
+  the integration branch, with `**Batch**` and `**Fixes batch check**` naming the red commit, and records the units on
+  the fix tip. The final fix is the story branch `story/<NN>.<n>-final`, merged as a story. After a merge refusal's
+  fix, READY runs again.
+- A red first unit check at the final gate is followed by the complete batch check. A refused batch check is a failed
+  try, never red. The judgement's `cancel` runs `broker.mjs cancel`. `commands.worktreeSetup` runs, with a port per
+  story, and a failed setup fails the step. On a branch the local gate does not treat as light, the push runs
+  `local-gate.mjs verify` first and `post-status` after.
+- Driver limits: a session's test runner is never an interpreter or package manager on its own. `drive.maxUsd` and
+  `drive.maxHours` on the default branch are the owner's ceilings, and a resume after a budget or hours stop waits for
+  the owner's answer. Workflow, kit, Claude and judge files are pushed by the owner, and `judge-check.mjs changed` joins
+  the gate. Sessions cannot edit `.github/` unless the story names it. Tokens reach only the push and PR steps. `start`
+  needs the guard layer's command guard and every hook entry. After the full run, only the epic's folder and
+  `docs/releases/` may change. Merges are read by first parent. Only the batch check's own fix plan is used.
+  `broker.stacks.oldLeases` refuses `..`.
 - Guards: a read-only command (`cat`, `grep`, `git log` and the like, no redirect) passes with a variable, `$(...)`
   or a glob; the refusal log records each refused command's shape; one red story blocks only the merges of stories
   that share a file with it; the session guard holds no stop for a status ping; changed refusal lines end with the
@@ -69,8 +84,8 @@ Removed:
   replaces it. The rule docs lost its lines.
 - Rule docs (`docs/WORKFLOW.md`, `docs/workflow/*.md`, `docs/process/*.md`): the constitution's repeated "how to
   use" step and wordy notes, a repeated step in build.md's clean-up, and the driver page's trial-run steps written out
-  once in prose. Counted with `wc -l`: the set was 2,022 lines at 1.9.0 and is 2,259 now. The new driver page
-  (`docs/workflow/drive.md`) is 228 of them; the pages 1.9.0 had are 2,031, nine lines more than at 1.9.0, so the
+  once in prose. Counted with `wc -l`: the set was 2,022 lines at 1.9.0 and is 2,299 now. The new driver page
+  (`docs/workflow/drive.md`) is 267 of them; the pages 1.9.0 had are 2,032, ten lines more than at 1.9.0, so the
   cuts did not make up for this release's additions to them. Most remaining sentences, and the line count of
   `docs/WORKFLOW.md`, are pinned by the rule tests.
 
@@ -106,6 +121,8 @@ Adopting:
    (`origin/HEAD`, `main`, `master`); until then only the exact `commands.unitAll` run counts.
 9. The batch hold goes only where 1.9.2 is synced: a lead session in a checkout still on 1.9.0 keeps the old hold at
    story branches and worktrees. Sync every checkout and worktree of the repo.
+10. Set `drive.maxUsd` and `drive.maxHours` only once every worktree has 1.9.2: an older kit calls the `drive` group
+    unknown.
 
 ### From 1.9.1
 
