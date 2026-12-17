@@ -77,7 +77,7 @@ const OWNER_AWAY = 'Only the owner can pass this. Tell the owner in your next me
   force: 'force pushes are not allowed on any branch. The owner can run one in their own terminal.',
   push: 'a push must name its remote and its literal destination branches, with ordinary options only.',
   verb: 'the git verb must be a literal word.',
-  kill: 'stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern also matches other sessions.',
+  kill: 'stop processes by PID or port: kill <pid>, node .saen/stop-server.mjs <port> or pkill -P <pid>. A name or pattern also matches other sessions. An alert is not permission to stop a process: stop only what you started.',
   tmux: 'the default tmux server holds every session on this computer. End only your own: tmux -L <your socket> kill-server.',
   redefine: 'a program this guard checks must not be redefined as a function or an alias.',
   shell: 'the text given to a shell cannot be read. Run the command directly.',
