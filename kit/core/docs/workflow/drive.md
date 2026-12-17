@@ -79,7 +79,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 - **Refused in every session** (`--disallowedTools`; a deny rule wins over any allow rule, also over the account's):
   `git push`, `npm`/`pnpm`/`yarn publish`, any `gh`, `kill`, `pkill`, `killall`, `systemctl`, `launchctl`, `sudo`,
   `claude`, `curl`, `wget`, `node .saen/drive.mjs`; Edit and Write of `.claude/`, `~/.claude/`, `.saen/`, `.git/`,
-  `~/.saen-kit/` and `~/.config/`; reading `.env` files; WebFetch, WebSearch, AskUserQuestion, Agent and Task.
+  `~/.saen-kit/` and `~/.config/`; reading `.env` files; WebFetch, WebSearch, the question box, Agent and Task.
 - **No prompt.** A tool outside the lists is refused, never asked about (`--permission-prompts none`); no MCP server
   loads (`--strict-mcp-config` with an empty list, so no account connector). The kit's hooks load as usual.
 - **Environment.** The parent session's variables (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` and the
@@ -100,7 +100,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 | No kill, no unit, no settings edit from a session | DENY (`kill`, `systemctl`, `.claude/`, `~/.claude/`) | the start line holds them |
 | No push of the default branch | the push step refuses `main` and `master`; no session may push | prompt-free, in code |
 | No connectors, no web | `--strict-mcp-config`, empty list; DENY WebFetch, WebSearch | the start line; one real `claude -p` |
-| No question that waits | `--permission-prompts none`; DENY AskUserQuestion | one real `claude -p`: a tool off the list is refused |
+| No question that waits | `--permission-prompts none`; DENY the question box | one real `claude -p`: a tool off the list is refused |
 | No tokens in a session | DROP removes them from the environment | `childEnv` test |
 | A session never counts as the owner | `sessions.mjs` DRIVEN, read by `approvals-transcript.mjs` and `override-first.mjs` | an approval sentence in a driver log approves nothing |
 | No log text reaches a judgement | `judgeInput` builds from checked ids and numbers only | a hostile line in a log, a fix plan and an output |

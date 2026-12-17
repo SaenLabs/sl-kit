@@ -247,4 +247,4 @@ release report names and skips a line whose `model` has any other character, suc
   The coordinator says exactly which command to run. In `pair` mode the owner opens both (`docs/workflow/sessions.md`).
 - If the owner has opened other sessions, the coordinator hands work to them in the same roles (`ListAgents`,
   `SendMessage`) instead of waiting for them.
-- Planning can happen elsewhere. Building happens in the coordinator session (`pair` mode: the worker) or the driver's.
+- Planning can happen elsewhere. Building always happens in the coordinator session (in `pair` mode, the worker).

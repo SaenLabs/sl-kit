@@ -140,6 +140,9 @@ describe('DW-1: start, the one driver, status and stop', () => {
     const st = fake(l)
     expect(await D.main(['status', '--epic', EPIC], st.system)).toBe(0)
     expect(st.calls.out[0]).toBe(`drive: epic ${EPIC}: stopped: by drive.mjs stop`)
+    const rerun = fake(l) // the unit, started again after the end (Restart=on-failure, a reboot): one line, exit 0, nothing run
+    expect(await D.main(['keep', '--epic', EPIC], rerun.system)).toBe(0)
+    expect([rerun.calls.out, rerun.calls.launch.length]).toEqual([['drive: ended: stopped: by drive.mjs stop'], 0])
   })
   it('in pair mode the driver claims the worker role with its own id, and gives it back at the end', async () => {
     const l = lab({ settings: { sessions: { mode: 'pair' } } })

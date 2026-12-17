@@ -368,7 +368,7 @@ async function tick(ctx, state, running) {
   const f = factsOf(ctx, state, running)
   const [n, ready] = [next(f), next({ ...f, slots: 99 }).start.length]
   if (n.stop || n.done) { state.end = n.stop ? `stopped: ${n.stop}` : state.noPush ? 'PR ready (not pushed: --no-push)' : 'PR open'; return false }
-  for (const id of n.start) try { begin(ctx, state, id, running) } catch (error) { // a failed try
+  for (const id of n.start) try { begin(ctx, state, id, running) } catch (error) {
     log(ctx, { type: 'step-end', step: id, state: Object.assign(state.steps[id], { state: 'fail', tries: (state.steps[id].tries ?? 0) + 1 }).state, why: safeText(error.message) })
   }
   const idle = Math.max(0, Math.floor(cpus().length - loadavg()[0]))
@@ -381,10 +381,10 @@ async function tick(ctx, state, running) {
 }
 async function keep(ctx) {
   const state = load(ctx)
-  if (!state?.approved || state.end) throw fail(state?.end ? `the drive has ended: ${state.end}` : 'no driver state: run node .saen/drive.mjs start first')
-  for (const [id, step] of Object.entries(state.steps)) if (step.state === 'run') { ctx.system.stop(step.pid); delete state.steps[id] } // a restart runs them again
-  state.keeper = { pid: process.pid, since: ctx.system.now() }
-  save(ctx, state)
+  if (!state?.approved) throw fail('no driver state: run node .saen/drive.mjs start first')
+  if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0 // a unit started again stops here
+  for (const [id, step] of Object.entries(state.steps)) if (step.state === 'run') { ctx.system.stop(step.pid); delete state.steps[id] }
+  save(ctx, Object.assign(state, { keeper: { pid: process.pid, since: ctx.system.now() } }))
   const running = new Map()
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { halt(ctx, state, 'stopped: by drive.mjs stop'); process.exit(0) })
   while (await tick(ctx, state, running)) await ctx.system.sleep(CAPS.tickS * 1000)

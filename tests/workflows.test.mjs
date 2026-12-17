@@ -1309,9 +1309,9 @@ describe('the 1.6.0 notes in docs/reference.md (moved from the README in 105.2) 
 
   it('DW-15: the five stage files the reference names are the five the kit ships', () => {
     // 1.8.0: the `recipes/` folder (story 106.8) is not a stage file; any other folder or file still counts.
-    // 1.8.3: nor is `sessions.md` (story 109.7), the page for the lead and the worker.
+    // 1.8.3: nor is `sessions.md` (story 109.7), the page for the lead and the worker; 1.9.2: nor `drive.md` (113.9), the driver's.
     const shipped = readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'), { withFileTypes: true })
-      .filter((e) => e.name !== 'sessions.md' && (e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
+      .filter((e) => !['sessions.md', 'drive.md'].includes(e.name) && (e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
     expect(shipped).toEqual([...stageFiles].sort());
     for (const file of stageFiles) expect(readme, file).toContain(`\`${file}\``);
   });

@@ -20,8 +20,8 @@ const DOCS = join(KIT, 'core', 'docs')
 const WORKFLOW = join(DOCS, 'WORKFLOW.md')
 const STAGE_DIR = join(DOCS, 'workflow')
 const STAGES = ['settings.md', 'plan.md', 'build.md', 'finish-and-release.md', 'bug-path.md']
-/** 1.8.3 (story 109.7): the pair's page, a file of `docs/workflow/` that is no stage file and has no index text. */
-const EXTRA_PAGES = new Set(['sessions.md'])
+/** 1.8.3 (story 109.7): the pair's page, a file of `docs/workflow/` that is no stage file and has no index text; 1.9.2 (113.9): the driver's. */
+const EXTRA_PAGES = new Set(['sessions.md', 'drive.md'])
 const README = join(REPO, 'README.md')
 const REFERENCE_DOC = join(REPO, 'docs', 'reference.md')
 /** The story's start commit: the WORKFLOW.md the stage files were cut from. */

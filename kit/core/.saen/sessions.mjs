@@ -53,7 +53,9 @@
 // Exports: SYSTEM, main(args, system), DRIVEN, driverOf(id, system), drivenHere(id, env). Importing runs nothing.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
+import {
+  closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -384,7 +386,8 @@ export function driverOf(id, system = SYSTEM) {
 
 /** True when this process runs inside the driver's session `id` (or any, with id null). */
 export const drivenHere = (id = null, env = process.env) =>
-  typeof env.SAEN_DRIVE_SESSION === 'string' && env.SAEN_DRIVE_SESSION !== '' && (id === null || env.SAEN_DRIVE_SESSION === id)
+  typeof env.SAEN_DRIVE_SESSION === 'string' && env.SAEN_DRIVE_SESSION !== '' &&
+  (id === null || env.SAEN_DRIVE_SESSION === id)
 
 /** Runs the command; returns the exit code. */
 export function main(args, system = SYSTEM) {
