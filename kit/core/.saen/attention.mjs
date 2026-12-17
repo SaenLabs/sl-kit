@@ -14,7 +14,7 @@
 //
 // THE LIST on that page (kit 1.9.2): first, when above 0, the repo's idle-CPU wait minutes, the queue-idle items in
 // it: <state folder>/watchman/idle-wait.json `{ "<repo id>": <minutes> }`, or, with no number there, the minutes its
-// waiting runs waited with CPUs idle. Then one line a problem (one process's stray servers are one), most minutes
+// waiting runs waited with CPUs idle; every epic page of the repo shows it. Then one line a problem (one process's stray servers are one), most minutes
 // first, with its measure and the incident file's fixes. Past the page's size the cheapest lines are left out.
 //
 // THE REASONS
@@ -362,7 +362,7 @@ export async function attention(ctx, known) {
       const minutes = idle ? Math.floor((now - since) / MIN) : 0
       next.queue[wait.id] = idle ? since + minutes * MIN : now // time the CPUs were not free is never counted
       const name = Array.isArray(wait.needs) ? wait.needs[0] : undefined
-      const waited = next.waited[wait.id] = (memory.waited?.[wait.id] ?? 0) + minutes
+      const before = memory.waited?.[wait.id]; const waited = next.waited[wait.id] = (Number.isFinite(before) && before > 0 ? Math.floor(before) : 0) + minutes
       item(wait.repo, epic(wait), storyOf(wait.worktree), 'queue-idle', wait.id, {
         what: `${wait.what} (run ${wait.id})`, why: `queued while ${IDLE_CPUS} or more CPUs were free beside the reserve`, recommend: 'raise the shard count or start the run now' },
       { idle, minutes, since: new Date(since).toISOString(), ...(typeof name === 'string' ? { name } : {}), cost: waited, measure: `${waited} min waiting with CPUs idle` })
@@ -425,7 +425,7 @@ export async function attention(ctx, known) {
 const cell = (text, max = 100) => safeText(String(text ?? '').replace(/\s+/g, ' ').slice(0, max)).replace(/\|/g, '/')
 
 /** What the watchman did about these subjects: the `fixed` lines (the newest of each id) of the incident file. */
-const didFor = (fixes, subjects) => fixes.filter((one) => subjects.some((s) => one.subject === s || one.subject === `for ${s}`))
+const didFor = (fixes, subjects) => fixes.filter((one) => subjects.some((s) => s !== undefined && (one.subject === s || one.subject === `for ${s}`)))
   .map((one) => `${one.rule}: ${one.action}`).join('; ') || 'reported only'
 
 /** The lines of one page's list, in order (the top of this file). */
@@ -436,20 +436,20 @@ function listOf(ctx, page, sources) {
   const newest = new Map(incidents.split('\n').flatMap((line) => { const one = attempt(() => JSON.parse(line)); return one?.id ? [[one.id, one]] : [] }))
   const fixes = [...newest.values()].filter((one) => one.level === 'fixed')
   const waits = ctx.snap.queue.filter((one) => safeName(one.repo) === repo)
-  const written = sources.written[repo]
-  const figure = written >= 0 ? Math.floor(written) : waits.reduce((sum, one) => sum + (sources.waited[one.id] ?? 0), 0)
+  const written = Object.entries(sources.written).find(([key]) => safeName(key) === repo)?.[1]
+  const figure = Number.isFinite(written) && written >= 0 ? Math.floor(written) : waits.reduce((sum, one) => sum + (sources.waited[one.id] ?? 0), 0)
   const rows = new Map() // problem -> row
   for (const one of page.items) {
     if (one.reason === 'queue-idle' && figure > 0) continue
     const extra = extras.get(`${repo}\0${one.id}`)
-    const cost = extra?.cost ?? Math.max(0, Math.floor((ctx.now - Date.parse(one.time)) / MIN))
-    const key = extra?.group ?? one.id
-    if (rows.has(key)) rows.get(key).also.push(extra.also)
+    const cost = Math.max(0, Math.floor(extra?.cost ?? (ctx.now - Date.parse(one.time)) / MIN)) || 0 // NaN: 0
+    const key = extra?.group ? `group:${extra.group}` : one.id
+    if (rows.has(key)) rows.get(key).also.push(extra?.also ?? one.what)
     else rows.set(key, { ...one, cost, also: [], measure: extra?.measure ?? `open ${cost} min, not checked now`, did: didFor(fixes, [extra?.subject]) })
   }
   const first = figure > 0 ? [`idle-CPU wait: ${figure} min (target 0) | waiting: ${cell(waits.map((one) => one.what).join(', ') || 'none now')} | watcher: ${cell(didFor(fixes, waits.map((one) => one.id)), 160)}`] : []
   return [...first, ...[...rows.values()].sort((a, b) => b.cost - a.cost || String(a.time).localeCompare(String(b.time)))
-    .map((r) => `${r.cost} min | ${cell(r.reason)} ${cell(r.story ?? '-')} | ${cell(r.what)}${r.also.length ? ` also ${cell(r.also.join(', '))}` : ''} | ${cell(r.measure)} | watcher: ${cell(r.did)} | ${cell(r.recommend, 80)}`)]
+    .map((r) => `${r.cost} min | ${cell(r.reason)} ${cell(r.story ?? '-')} | ${cell(r.what)}${r.also.length ? ` also ${cell(r.also.join(', '))}` : ''} | ${cell(r.measure)} | watcher: ${cell(r.did)} | ${r.reason === 'stray-server' ? `${cell(String(r.recommend).split('. An alert is not')[0], 80)}. An alert is not permission to stop a process.` : cell(r.recommend, 80)}`)]
 }
 
 /** The page: the title, the list, then watchman-status.mjs's other sections; under 8 KB. */
@@ -486,7 +486,7 @@ function writeStatus(ctx, known, sources) {
       if (name.endsWith('.jsonl')) one.items.push(...[...new Map((readStore(join(base, repo, name)).lines ?? []).map((l) => [l.id, l])).values()].filter((l) => l.cleared === null))
     }
   }
-  const written = attempt(() => JSON.parse(readFileSync(join(state, 'watchman', 'idle-wait.json'), 'utf8'))) ?? {}
+  const written = attempt(() => JSON.parse(openState(ctx.system).read('watchman/idle-wait.json')?.toString())) ?? {} // never through a link
   for (const repo of known.keys()) if (written[repo] > 0 && ![...pages.values()].some((one) => safeName(one.repo) === safeName(repo))) page(repo, 'unknown')
   for (const one of pages.values()) {
     attempt(() => {

@@ -431,7 +431,7 @@ describe('113.6 the list on the status page', () => {
     leases: [lease({ ends: ends(60) })], queue: [wait('a', { what: 'unit run A' })], ...o })
   const idleFile = (w, text) => {
     mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
-    writeFileSync(join(w.state, 'watchman', 'idle-wait.json'), text)
+    writeFileSync(join(w.state, 'watchman', 'idle-wait.json'), text, { mode: 0o600 })
   }
 
   it('DW-2/DW-3: many small items and one wait: the idle-CPU wait is the first line', async () => {
@@ -481,15 +481,62 @@ describe('113.6 the list on the status page', () => {
     await w.run()
     expect(list(w, 'unknown')[0]).toMatch(/^idle-CPU wait: 5 min \(target 0\) \| waiting: none now/)
   })
-  it('DW-1: a problem fixed closes itself on the next pass', async () => {
+  it('DW-1: a problem fixed closes itself on the next pass, and the others stay', async () => {
     const w = make()
     await w.run(NOW + 12 * MIN)
+    expect(list(w)[0]).toMatch(/^idle-CPU wait: 12 min/)
     w.snap.queue = []
-    w.scanned = []
+    w.scanned = [servers[1]]
     await w.run(NOW + 13 * MIN)
-    expect(page(w)).toContain('## Open attention items (0)')
     expect(page(w)).not.toContain('idle-CPU wait')
+    expect(list(w)).toHaveLength(1)
+    expect(list(w)[0]).toContain('port 5002')
+    w.scanned = []
+    await w.run(NOW + 14 * MIN)
+    expect(page(w)).toContain('## Open attention items (0)')
     expect([...new Map(w.lines().map((l) => [l.id, l])).values()].filter((l) => l.cleared === null)).toEqual([])
+  })
+  it('a stray row keeps the sentence that an alert is no permission to stop it', async () => {
+    const w = make({ scanned: [servers[0]] })
+    await w.run(NOW + 12 * MIN)
+    expect(list(w)[1]).toMatch(/\| look at it: [^|]*\. An alert is not permission to stop a process\.$/)
+  })
+  it('a waited count that is not a number starts again from 0', async () => {
+    for (const bad of ['\n# x', -1000, '0x12']) {
+      const w = make({ scanned: [] })
+      idleFile(w, '{}')
+      writeFileSync(join(w.state, 'watchman', 'attention.json'), JSON.stringify({ waited: { a: bad } }))
+      await w.run(NOW + 12 * MIN)
+      expect(list(w)).toEqual([expect.stringMatching(/^idle-CPU wait: 12 min /)])
+      expect(JSON.parse(readFileSync(join(w.state, 'watchman', 'attention.json'), 'utf8')).waited).toEqual({ a: 12 })
+    }
+  })
+  it('a forged store line: no NaN, the page is still written, a fix with no subject is credited to no row', async () => {
+    const w = make({ scanned, queue: [] })
+    mkdirSync(w.dir, { recursive: true, mode: 0o700 })
+    mkdirSync(join(w.state, 'incidents'), { recursive: true, mode: 0o700 })
+    writeFileSync(join(w.state, 'incidents', 'app.jsonl'), `${JSON.stringify({ id: 'i', level: 'fixed', rule: 'sweep', action: 'other', state: 'done' })}\n`, { mode: 0o600 })
+    writeFileSync(join(w.dir, '112.jsonl'), `${JSON.stringify({ time: 'junk', id: 'pid 71', epic: '112', story: null, reason: 'agent-idle', what: 'forged', recommend: 'r', cleared: null })}\n`, { mode: 0o600 })
+    await w.run(NOW)
+    const [forged] = list(w).filter((r) => r.includes('forged'))
+    expect(forged).toMatch(/^0 min \| .*\| watcher: reported only \|/)
+    expect(list(w)).toHaveLength(6)
+    expect(page(w)).not.toContain('NaN')
+  })
+  it('a written figure that is no finite number is not used, and a link is not followed', async () => {
+    for (const bad of ['{"app": 1e400}', '{"app": true}', '{"app": "9"}']) {
+      const w = make({ scanned: [] })
+      idleFile(w, bad)
+      await w.run(NOW + 12 * MIN)
+      expect(list(w)[0]).toMatch(/^idle-CPU wait: 12 min /)
+    }
+    const w = make({ scanned: [] })
+    const target = join(temp('kit-att-t-'), 'x')
+    writeFileSync(target, '{"app": 99}', { mode: 0o600 })
+    mkdirSync(join(w.state, 'watchman'), { recursive: true, mode: 0o700 })
+    symlinkSync(target, join(w.state, 'watchman', 'idle-wait.json'))
+    await w.run(NOW + 12 * MIN)
+    expect(list(w)[0]).toMatch(/^idle-CPU wait: 12 min /)
   })
   it('the page stays under 8 KB: the cheapest rows are left out, never the first line', async () => {
     const many = Array.from({ length: 80 }, (_, i) => ({ pid: 100 + i, port: 7000 + i, cwd: '/nowhere/wt-112.6/x', ageS: 40 * 60, pgrp: 100 + i }))
