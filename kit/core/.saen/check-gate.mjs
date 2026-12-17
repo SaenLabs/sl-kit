@@ -25,7 +25,8 @@
 // light-check record, a red full run with a complete list may start the chain, and another epic's documents as they are
 // on the default branch void nothing. With a red batch check on record, the one story that names it may start.
 //
-// THE BATCH RULE (checks.batch; the command guard at gate point (a) of 1.8.1: a story branch or worktree made). For
+// THE BATCH RULE (checks.batch; `check-gate.mjs batch`, the PR rule's part (3), and the merge gate below). Kit 1.9.2:
+// it no longer holds a story branch or worktree; builds overlap, merges wait (guardBatch never refuses). For
 // epic E with integration tip I (the local branch integrationBranch names for E's folder, else each one that fits it
 // with E's number; none: nothing to judge; check-chain.mjs: a passing re-run is a light check too): every commit on
 // I's first-parent history after the merge-base of I and
@@ -36,8 +37,21 @@
 // (at most 20, then a count; `batch commit` for one that is not a merge):
 //   checks: batch merge <sha 12> (<subject, 60 chars>) has no light-check record; run the batch's light check: node
 //   .saen/broker.mjs run --record light-check --epic <folder> -- <command>
-// and the guard's last line `command-guard: epic <folder> waits for its batch check. Override:
-// SAEN_GUARD_OVERRIDE=<reason>, logged.` A store no check has written yet holds no record: the lines, never a pass.
+// A store no check has written yet holds no record: the lines, never a pass.
+//
+// THE MERGE GATE (kit 1.9.2, checks.batch; merge-story.mjs asks it before a story's merge, mergeGate). G is the newest
+// commit of the integration tip's first-parent history (after its merge base with the default ref) where the batch
+// rule holds; none: that merge base. Every commit after G on that history that changes code (more than the batch rule's
+// documents) must be a merge of a story whose `**Batch**:` label, read from the story files committed on the
+// integration tip, is the merging story's own, or of a fix story (its committed file has `**Fixes batch check**: <12
+// hex>`); the story of a merge is the first story id in its subject (merge-check.mjs findMerge reads it so). Else one
+// line, and the merge is refused:
+//   checks: story <id> may not merge yet: merge <sha 12> of story <id> has no green batch check; finish batch <label>
+//   first: node .saen/batch-check.mjs --epic <folder>
+// A fix story is never held by this: fixes merge before any next-batch story. Then, when G is not that merge base, the
+// story tip must hold G's code (the newest code commit at or before G): `checks: story <id> does not hold the green
+// integration commit <sha 12>: merge <integration branch> into the story in its worktree (a conflict goes back to a
+// builder), then record its own tests and units on the new tip`. Every doubt refuses.
 //
 // THE PR RULE (checks.pr; release-report.mjs prGate and check print these lines before their own). For the epic
 // branch at H, with allowPaths docs/epics/<folder>/ and docs/releases/:
@@ -69,17 +83,17 @@
 // target, its links followed (a link to a file not there yet too), is in it, is refused by the command guard with
 // one fixed line. Records are a guard against mistakes, not a security boundary (check-records.mjs).
 //
-// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, recordsWrite, recordsFolder, and pr-base.mjs's
+// Exports: SYSTEM, main, settingsOf, batchGate, prChecks, guardBatch, mergeGate, recordsWrite, recordsFolder, and pr-base.mjs's
 // prHead and prBaseName.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { readSettings, storyOf } from './approvals.mjs'
-import { newestRun, storyId } from './chain-links.mjs'
+import { mergeProblem, newestRun, storyId } from './chain-links.mjs'
 import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
@@ -88,7 +102,6 @@ import { owedLines } from './owed.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
-const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 export { prBaseName, prHead } from './pr-base.mjs'
 const NAME = 'check-gate'
@@ -240,52 +253,34 @@ function oldBatchLines({ git, top, epic, tip }, system) {
     [`checks: git cannot read the history of ${short(tip)}: run the batch's light check`])
 }
 
-/** The epic folder of epic number `n` in the work tree of `top`: the one docs/epics/<n>-*, else null. */
-function folderOf(top, n) {
-  const names = attempt(() => readdirSync(join(top, 'docs', 'epics'), { withFileTypes: true }), []) ?? []
-  const found = names.filter((d) => d.isDirectory() && EPIC.test(d.name) && Number(/^(\d+)-/.exec(d.name)[1]) === n)
-  return found.length === 1 ? found[0].name : null
-}
+/** Kit 1.9.2: a story branch or worktree is never held for the batch check (builds overlap, merges wait; mergeGate).
+ * Kept for a command guard of kit 1.9.1 that still asks: always null, nothing refused. */
+export const guardBatch = () => null
 
-/**
- * The command guard's batch rule: gits [{ cwd, override, args: [{ value, literal }] }] (approvals-guard.mjs's
- * request), classify (approvals-git.mjs). null when nothing is refused, else { lines, last, pattern, overrides }.
- * A git whose folder cannot be read (cwd null) is left to the approvals gate.
- */
-export function guardBatch(gits, classify, system = SYSTEM) {
-  const refused = []
-  for (const g of gits) {
-    const point = g.cwd === null ? null : classify(g.args, false)
-    if (!point?.create) continue
-    const dir = (point.dirs ?? []).reduce((at, d) => resolve(at, d), g.cwd)
-    const opened = existsSync(dir) ? openRepo(dir) : { ok: false }
-    if (!opened.ok) continue
-    const settings = settingsOf(opened.top, system)
-    if (settings.error) {
-      refused.push({ folder: '?', lines: [settingsLine(settings.error)], override: g.override })
-      continue
-    }
-    if (!settings.checks.batch) continue
-    const s = attempt(() => readSettings(opened.top))
-    if (s === null || s.error) continue
-    const { names, paths } = point.create
-    const stories = [...names, ...paths.map((p) => resolve(dir, p))].map((one) => storyOf(one, opened.top, s))
-    for (const epic of new Set(stories.filter(Boolean).map((one) => one.epic))) {
-      const folder = folderOf(opened.top, epic)
-      const starts = [...new Set(stories.filter((one) => one?.epic === epic).map((one) => one.story))]
-      const first = (lease?.overrideReason(g.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : g.override) ?? null) !== null // 1.9.0: override first
-      const gate = folder === null ? { ok: true } : first ? { ok: false, lines: [] } : batchGate({ repo: opened.top, epic: folder, starts }, system)
-      if (!gate.ok) refused.push({ folder, lines: gate.lines, override: g.override, first })
-    }
-  }
-  if (refused.length === 0) return null
-  const folders = [...new Set(refused.map((one) => one.folder))].join(', ')
-  const bad = lease?.rangeLine(...refused.map((one) => (one.override === undefined ? process.env.SAEN_GUARD_OVERRIDE : one.override)))
-  return {
-    lines: [...refused.flatMap((one) => one.lines), ...(bad ? [bad] : [])],
-    last: `epic ${folders} waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>, logged.`,
-    pattern: `checks batch ${folders}${refused.some((one) => one.first) ? ' (unchecked)' : ''}`, // require-lease.mjs allLogged: checked: false
-    overrides: refused.map((one) => one.override),
+/** The merge gate (the top of this file) for the story `story` (branch tip `tip`) merged into the integration commit
+ * `head` of the branch `into`: { ok, lines }, { ok: true, off: true } when checks.batch is off. fix: a fix branch. */
+export function mergeGate({ repo, epic, story, tip, head, into, fix = false }, system = SYSTEM) {
+  const opened = openRepo(repo)
+  if (!opened.ok) return { ok: false, lines: [`checks: ${safeText(String(opened.error))}`] }
+  const [top, git] = [opened.top, gitOf(opened.top, system)]
+  const settings = settingsOf(top, system, git)
+  if (settings.error) return { ok: false, lines: [settingsLine(settings.error)] }
+  if (!settings.checks.batch) return { ok: true, off: true, lines: [] }
+  const rules = newRules({ git, top, epic, tip: head }, system)
+  if (rules.line) return { ok: false, lines: [rules.line] }
+  const main = rules.now ? rules.main : defaultCommit(git)
+  const holds = (c) => (rules.now
+    ? newTipLines({ git, top, epic, tip: c, base: mergeBase(git, c, main), rules }, system)
+    : oldBatchLines({ git, top, epic, tip: c }, system)).length === 0
+  const run = rules.now ? `node .saen/batch-check.mjs --epic ${epic}`
+    : `node .saen/broker.mjs run --record light-check --epic ${epic} -- <command>`
+  const t = rules.now ? rules.t : tools(git, [`docs/epics/${epic}/`])
+  try {
+    const line = mergeProblem({ git, t, holds, head, base: mergeBase(git, head, main), epic, story, tip, into, fix, run })
+    return { ok: line === null, lines: line === null ? [] : [line] }
+  } catch (error) {
+    if (error instanceof Doubt) return { ok: false, lines: [`checks: ${safeText(error.message)}: the merge waits`] }
+    throw error
   }
 }
 

@@ -16,8 +16,8 @@ main ──► integration branch (the integrationBranch value, filled in)
         final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
 ```
 
-Stories in a batch run in parallel, each on its own worktree and branch. Batches run one after another: the next batch
-starts from the merged result of the one before. Two groups of stories that could run at the same time are one batch,
+Stories in a batch run in parallel, each on its own worktree and branch. Builds overlap, merges wait: the next batch
+builds while the last is checked, merges on green. Two groups of stories that could run at the same time are one batch,
 not two parallel batches. The coordinator runs at most `workers.max` builders at once (4 when it is not set). It decides
 again before each wave and each new builder: `node .saen/workers.mjs may-start --running <n>` asks the broker whether
 one more builder's minimum fits now and prints why when it does not, leaving out the coordinator's own runs named with
@@ -289,9 +289,10 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    changed screens (`commands.checksForChange`, then `commands.runChecks`) run side by side, with one record for each
    part. The target is about 10 minutes (`batchCheck.targetMinutes`: printed, never a limit; no test is dropped). What
    the repo's commands must do: `docs/reference.md`, "The batch check and the full run".
-   - Green: every part is green on that commit. The next batch starts only on green. Its last line names the gaps.
-   - Red: fix everything together, then run the same complete check again, never one part alone. Meanwhile one fix
-     story at a time may start: its file is new since the red commit, with `**Fixes batch check**: <first 12 of that>`.
+   - Green: every part is green on that commit. The next batch merges only on green. Its last line names the gaps.
+   - Red: fix everything together, then run the same complete check again, never one part alone. Fix stories (file new
+     since the red commit, with `**Fixes batch check**: <first 12 of that>`; one per group of failures sharing no file)
+     are built side by side, on `story/` or `fix/<name>` branches (`merge-story.mjs --branch`), merged first.
    - Never the full browser run at a batch, and none in the middle of an epic. A change to something every screen uses,
      or one the map cannot place, runs the named screens and `commands.keyChecks`; the rest is written as OWED, and
      the PR's one full run must cover it.
@@ -299,16 +300,20 @@ Each batch merge gets one batch check, run by the coordinator or the merger, nev
    load: the same command at the previous release tag, three runs, their median beside the failure; "flaky" without
    that comparison is not accepted (`docs/workflow/finish-and-release.md`, "What still guards quality", item 7).
 3. Never the full suite at a batch merge. No reviewer, no security review, no walk and no verification agent run at a
-   batch merge (`docs/WORKFLOW.md`, "Check order"). The next batch branches once parts 1 and 2 pass. Without
+   batch merge (`docs/WORKFLOW.md`, "Check order"). The next batch merges once parts 1 and 2 pass. Without
    `commands.unitAll`: the 1.8.4 light check (`broker.mjs run --record light-check --epic <epic folder>`).
 4. The coordinator runs `node .saen/token-collect.mjs --epic <epic folder>`, explains each failure that `node
    .saen/failure-log.mjs list --epic <epic folder> --open` lists, writes the journal and `STATUS.md`, and checks that
-   each document describing code the batch changed was updated.
+   each document describing code the batch changed was updated. The batch report names each story built on a red
+   tip and each one reworked after the fix.
 
-Where `checks.batch` is on, the command guard refuses the next story branch or worktree while a merge commit of the
-integration branch has no green batch record on it or after it (with no `commands.unitAll`: no passing `light-check`
-record), then prints `command-guard: epic <folder> waits for its batch check. Override: SAEN_GUARD_OVERRIDE=<reason>,
-logged.` The merge itself is never refused; `node .saen/check-gate.mjs batch --epic <folder>` prints the same lines.
+Where `checks.batch` is on, a story branch or worktree is never refused for a batch check that runs or is red; the
+merge waits instead. `merge-story.mjs` refuses a story's merge, with one line naming the batch to finish, while a code
+commit of the integration branch that no green batch check covers is not a merge of a story with this story's
+`**Batch**` label (read from the integration branch) or of a fix story (with no `commands.unitAll`: a passing
+`light-check` record). A story cut before the newest green commit has that commit (or the tip) merged in once, in its
+worktree, by its builder or the merger (a conflict goes back to a builder), then its unit and own-tests records made
+on the new tip; nothing is carried over, and later merges of its batch need no new merge-in.
 
 Where `optIn.localGate` is on, a push of a branch that fits `localGate.lightBranches` is a light push: it runs
 `commands.verifyCommit`, then `commands.lint`, then `commands.typecheck`, on the work tree, each when it is set and not
@@ -318,10 +323,11 @@ wait for the full check. `/sl-epic-review` `plan` and `batch` run only at the ow
 
 ### Clean up (step 6)
 
-Remove the batch's worktrees and story branches. The next batch branches from the new integration tip, so it always
-builds on checked work. A fix found later (at a later batch gate or at the final gate) recreates the story branch from
-the current integration tip, `git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is
-merged as step 4 says. The lead fills free lanes and acts on finished background runs in the same turn.
+Remove the batch's worktrees and story branches. A next-batch story built before the check went green takes the green
+commit in before its merge (step 5), so it merges onto checked work. A fix found later (at a later batch gate or at
+the final gate) recreates the story branch from the current integration tip,
+`git worktree add <worktreeRoot>/XX.N -b story/XX.N-slug <integration branch>`, and is merged as step 4 says. The lead
+fills free lanes and acts on finished background runs in the same turn.
 
 Where `optIn.runLedger` is on: The batch notes in `STATUS.md` and the PR report include the output of `node
 .saen/run-ledger.mjs report`.
