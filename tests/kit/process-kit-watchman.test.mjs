@@ -641,6 +641,7 @@ describe('113.5 the watcher acts', () => {
   const D = 'd'.repeat(40)
   const EPIC = '9-demo'
   const TOP = '/work/app'
+  const W2 = '44444444-4444-4444-8444-444444444444'
   const iso = (ms) => new Date(ms).toISOString()
   const part = (name, over = {}) => ({ v: 1, epic: EPIC, commit: C, base: D, part: name, exit: 0, signal: null, clean: true, ranS: 300, time: iso(NOW - 20 * MIN), ...over })
   /** A world whose git answers from a table of [pattern of the joined arguments, text]; `status` is clean unless told. */
@@ -761,7 +762,8 @@ describe('113.5 the watcher acts', () => {
     const STORIES = {
       '9.1': '**Status**: Approved\n**Batch**: 1\n', '9.2': '**Status**: Approved\n**Batch**: 2\n', '9.3': '**Status**: Approved\n**Batch**: 2\n', '9.4': '**Status**: Approved\n**Batch**: 3\n',
     }
-    const storyTable = (extra = []) => [TREE, ...extra,
+    const INT = `feature/epic-9 ${C} 1765000000\n` // the integration branch that holds the record's commit (M7)
+    const storyTable = (extra = []) => [TREE, ...extra, [/^for-each-ref/, INT],
       [/^ls-tree --name-only/, Object.keys(STORIES).map((id) => `docs/epics/${EPIC}/stories/STORY-${id}-x.md`).join('\n')],
       [/^cat-file -p .*BATCHES\.md$/, '## Batch 1\n## Batch 2\n## Batch 3\n'],
       ...Object.entries(STORIES).map(([id, text]) => [new RegExp(`^cat-file -p .*STORY-${id.replace('.', '\\.')}-x\\.md$`), text]),
@@ -774,11 +776,16 @@ describe('113.5 the watcher acts', () => {
       const [more] = opened(w, 'slots-free')
       expect(more.action).toBe(`watch: ${more.id} ${EPIC} build 9.4`)
     })
+    it('M7: no branch holds the record\'s commit (only story branches): no `build` line (when in doubt, nothing)', async () => {
+      const w = acting({ lines: [part('units')], gitTable: [TREE, [/^for-each-ref/, `story/9.9-x ${D} 1765000000\n`], ...storyTable().slice(2)] })
+      await w.run('pass')
+      expect([...opened(w, 'batch-no-builder'), ...opened(w, 'slots-free')]).toEqual([])
+    })
     it('an agent waiting on its merge turn (its records pass on its tip, nothing of it runs): a `close` line', async () => {
       const T = 'e'.repeat(40)
       const records = { read: () => [{ kind: 'own-tests', commit: T, exit: 0, clean: true, what: '9.2-tests' }, { kind: 'own-tests', commit: T, exit: 0, clean: true, what: '9.2-units' }] }
       const tree = [/^worktree list/, `worktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n\nworktree /work/w92\nHEAD ${T}\nbranch refs/heads/story/9.2-x\n`]
-      const w = acting({ lines: [part('units')], mods: { 'check-records.mjs': records }, gitTable: [tree, [/^for-each-ref/, `story/9.2-x ${T} 1765000000\n`], ...storyTable().slice(1)] })
+      const w = acting({ lines: [part('units')], mods: { 'check-records.mjs': records }, gitTable: [tree, [/^for-each-ref/, `story/9.2-x ${T} 1765000001\n${INT}`], ...storyTable().slice(2)] })
       await w.run('pass')
       const close = opened(w, 'record-wait')
       expect(close.map((l) => l.action)).toEqual([`watch: ${close[0].id} ${EPIC} close 9.2`])
@@ -826,16 +833,76 @@ describe('113.5 the watcher acts', () => {
       mkdirSync(join(tree, 'docs', 'epics', EPIC), { recursive: true })
       mkdirSync(join(tree, '.saen'))
       writeFileSync(join(tree, '.saen', 'broker.mjs'), '')
-      const w = acting({ queue: [{ ...lease(W1, { worktree: tree, what: '9.2-units' }), arrival: NOW - 12 * MIN }], gitTable: [[/^rev-parse HEAD$/, `${C}\n`], TREE], settings: { commands: { unitAll: 'npm test' } } })
+      const recs = []
+      const trees = [/^worktree list/, `worktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n\nworktree ${tree}\nHEAD ${C}\nbranch refs/heads/story/9.2-x\n`]
+      const recordWorld = () => acting({ queue: [{ ...lease(W1, { worktree: tree, what: '9.2-units' }), arrival: NOW - 12 * MIN }], gitTable: [[/^rev-parse HEAD$/, `${C}\n`], trees], settings: { commands: { unitAll: 'npm test' } }, mods: { 'check-records.mjs': { read: () => recs } } })
+      const w = recordWorld()
       await w.run('pass')
       const [close] = opened(w, 'record-wait')
       expect(close.action).toBe(`watch: ${close.id} ${EPIC} close 9.2`)
       expect(w.starts).toEqual([])
-      w.snap.queue.length = 0 // the lead closed the agent: its wait is gone
+      w.snap.queue.length = 0 // the lead closed the agent: its wait is gone, and no record of that commit was written
       await w.run('pass')
       expect(w.starts.map((s) => [s.script, s.args, s.cwd])).toEqual([[join(tree, '.saen', 'broker.mjs'), ['run', '--record', 'own-tests', '--story', '9.2', '--class', 'builder', '--what', '9.2-units', '--', 'bash', '-c', 'npm test'], tree]])
       await w.run('pass')
       expect(w.starts).toHaveLength(1) // one try
+      w.snap.queue.push({ ...lease(W2, { worktree: tree, what: '9.2-units' }), arrival: NOW - 12 * MIN }) // the record it started waits in turn
+      await w.run('pass')
+      expect(opened(w, 'record-wait').map((l) => l.subject)).not.toContain(`record ${W2}`) // never a close line for its own (H3)
+      w.snap.queue.length = 0
+      await w.run('pass')
+      expect(w.starts).toHaveLength(1)
+    })
+    it('H3: a remembered wait that got its lease and ended normally (its record is there): nothing is run again', async () => {
+      const tree = join(temp('kit-watchman-tree-'), '9.2')
+      mkdirSync(join(tree, 'docs', 'epics', EPIC), { recursive: true })
+      mkdirSync(join(tree, '.saen'))
+      writeFileSync(join(tree, '.saen', 'broker.mjs'), '')
+      const recs = []
+      const trees = [/^worktree list/, `worktree ${TOP}\nHEAD ${C}\nbranch refs/heads/feature/epic-9\n\nworktree ${tree}\nHEAD ${C}\nbranch refs/heads/story/9.2-x\n`]
+      const w = acting({ queue: [{ ...lease(W1, { worktree: tree, what: '9.2-units' }), arrival: NOW - 12 * MIN }], gitTable: [[/^rev-parse HEAD$/, `${C}\n`], trees], settings: { commands: { unitAll: 'npm test' } }, mods: { 'check-records.mjs': { read: () => recs } } })
+      await w.run('pass')
+      w.snap.queue.length = 0
+      recs.push({ kind: 'own-tests', what: '9.2-units', commit: C, exit: 1, clean: true, time: iso(NOW + MIN) })
+      w.now = NOW + 2 * MIN
+      await w.run('pass')
+      expect(w.starts).toEqual([])
+    })
+    it('H1: a repo known only from repos.json with watchman.fix off is never acted on, though the installing repo acts', async () => {
+      const w = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE], repoSettings: { [TOP]: { watchman: { fix: 'off' } } } })
+      await w.run('pass')
+      expect(w.starts).toEqual([])
+      expect(w.rules()).toContainEqual(['part-never-ran', 'lead', 'open'])
+    })
+    it('H2 and M5: after a reboot, three lost parts of one check start ONE complete check, also when a quick pass removed the dead leases first', async () => {
+      const tree = join(temp('kit-watchman-tree-'), '9-int')
+      mkdirSync(join(tree, 'docs', 'epics', EPIC), { recursive: true })
+      mkdirSync(join(tree, '.saen'))
+      writeFileSync(join(tree, '.saen', 'batch-check.mjs'), '')
+      const w = acting({ gitTable: [[/^rev-parse HEAD$/, `${C}\n`], TREE] })
+      const dead = [L1, L2, W2].map((id, at) => lease(id, { pid: 31337 + at, bootId: 'old-boot', what: `batch ${['units', 'units-shared', 'screens'][at]}`, worktree: tree }))
+      for (const one of dead) leaseFile(w, `${one.id}.json`, one)
+      await w.run('pass', '--quick') // removes them; no epic work in a quick pass
+      expect(readdirSync(join(w.state, 'leases'))).toEqual([])
+      expect(w.starts).toEqual([])
+      await w.run('pass')
+      expect(w.starts.map((s) => [s.args, s.cwd])).toEqual([[['--epic', EPIC], tree]])
+      await w.run('pass')
+      expect(w.starts).toHaveLength(1)
+    })
+    it('M3: a part still red in under a second after its re-run gives a `fix` line, never a second re-run', async () => {
+      const w = acting({ lines: [part('units'), part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })
+      writeFileSync(join(w.state, 'watchman', 'reruns.json'), JSON.stringify({ [`app ${EPIC} ${C.slice(0, 12)}`]: NOW - 20 * MIN }))
+      await w.run('pass')
+      expect(w.starts).toEqual([])
+      const [line] = opened(w, 'batch-red-nofix')
+      expect(line.action).toBe(`watch: ${line.id} ${EPIC} fix screens`)
+    })
+    it('M4: a part stopped by a signal before it ran is reported, never started again', async () => {
+      const w = acting({ lines: [part('units', { exit: 130, signal: 'SIGINT', ranS: 0 })], gitTable: [TREE] })
+      await w.run('pass')
+      expect(w.starts).toEqual([])
+      expect(opened(w, 'part-cancelled')).toHaveLength(1)
     })
     it('the dry run starts nothing', async () => {
       const w = acting({ lines: [part('screens', { exit: 1, ranS: 0, clean: false })], gitTable: [TREE] })
@@ -903,6 +970,49 @@ describe('113.5 the watcher acts', () => {
       const w = waiting({ judge: () => { throw new Error('no network') } })
       await w.run('pass')
       expect(readFileSync(join(w.state, 'watchman', 'judge.jsonl'), 'utf8')).toContain('"ok":false')
+    })
+    it('M1: no claude program found: nothing is asked and nothing counts as asked', async () => {
+      const w = waiting({ judge: answer((id) => `wake ${id}`), system: { judgeProgram: () => null } })
+      await w.run('pass')
+      expect(w.asked).toEqual([])
+      expect(existsSync(join(w.state, 'watchman', 'judge.json'))).toBe(false)
+      expect(w.text()).toContain('watchman: judge: no claude program found; nothing asked')
+    })
+    it('M6: a finding a quick pass opened is judged by the next full pass, once', async () => {
+      const w = waiting({ judge: answer((id) => `none ${id}`) })
+      await w.run('pass', '--quick')
+      expect(w.asked).toEqual([])
+      await w.run('pass')
+      await w.run('pass')
+      expect(w.asked).toHaveLength(1)
+    })
+    const stalled = (review) => {
+      const w = acting({ leases: [lease(L1, { since: NOW - 30 * MIN })], review, judge: answer((id) => `stop-idle ${id}`) })
+      mkdirSync(join(w.state, 'progress'), { recursive: true })
+      writeFileSync(join(w.state, 'progress', `${L1}.txt`), 'step 1')
+      utimesSync(join(w.state, 'progress', `${L1}.txt`), new Date(NOW - 20 * MIN), new Date(NOW - 20 * MIN))
+      return w
+    }
+    it('H4: stop-idle stops a stalled builder only when rule 6\'s own review calls it idle', async () => {
+      const w = stalled([{ lease: L1, act: 'report', why: 'idle 20 min' }])
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([['stop', L1]])
+    })
+    it('H4: a run with old progress that rule 6 does not call idle (it works) is never stopped', async () => {
+      const w = stalled([])
+      await w.run('pass')
+      expect(opened(w, 'run-stalled')).toHaveLength(1)
+      expect(w.asked).toHaveLength(1)
+      expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([])
+      expect(w.text()).toContain('nothing done')
+    })
+    it('H1: a judged action against a repo with watchman.fix off does nothing', async () => {
+      const B = '/work/b'
+      const w = acting({ queue: [{ ...lease(W1, { repo: 'b', worktree: B }), arrival: NOW - 15 * MIN }], repoSettings: { [B]: { watchman: { fix: 'off' } } }, judge: answer((id) => `wake ${id}`) })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(w.asked).toHaveLength(1)
+      expect(w.unlinks.filter((p) => p.includes('.watchman-wake-'))).toEqual([])
     })
   })
 

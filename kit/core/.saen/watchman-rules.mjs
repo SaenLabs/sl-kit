@@ -29,6 +29,28 @@
 //   JUDGED, JUDGE_ACTIONS       the rules a judgement agent is asked about, and the actions it may answer
 //   judgeInput(items)           the agent's input: ids, rule names and numbers only, never a subject or log text
 //   judgeAnswer(text, ids)      { ok, action, id } of `<action> <finding id>`, checked against JUDGE_ACTIONS and ids
+//   judgeArgs, judgeItems, judgeFits, measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees,
+//   parseRefs                   the pure parts of THE WATCHER ACTS (each documented where it is)
+//
+// THE WATCHER ACTS (kit 1.9.2, story 113.5; watchman-checks.mjs runs it, and when in doubt it does nothing and reports).
+// measures(ctx), each pass: measureFindings; the idle-wait minutes of the day to <state>/watchman/idle-wait.json
+// ({ "<repo id>": minutes }, 0600); dead batch leases a pass found to watchman/lost.json for the next full pass.
+// lendFits/wake: the head fits the lent room of broker.lend; one file made and removed in leases/.
+// epicWork(ctx, known), full passes: each repo's epics with a batch record in 24 h (or a live run), its own
+// watchman.fix deciding. On the record's commit: a part with any line that ran red, 10 min old, no fix started (no
+// newer fix/ branch, `fix` run or branch holding the commit): `watch: … fix`; then nothing on that commit is run again.
+// Parts that never ran, and no part ran red: the same complete check once per commit (`--parts` of the parts that
+// ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached, in a clean worktree at that
+// commit, never beside a running batch check; still red 10 min after: `watch: … fix`. A part stopped by a signal:
+// `part-cancelled`, never restarted. Stories at the tip of the branch that holds the record's commit (none: nothing):
+// storyPlan's `build` lines; `close` for an agent whose records pass on its tip, or whose units record waited 10 min
+// in the queue (when its wait is gone and no record of that commit was written since, the same record starts once,
+// in a worktree of `git worktree list`; never for a record the watchman started).
+// afterSettle(ctx, opened, prompt): each new `watch:` line appended to <state>/drive/<repo>/<epic>/watch when that
+// folder (the driver's, story 113.9) is there. Then, full passes with watchman.fix not off and a claude program
+// (findClaude: PATH, then <home>/.local/bin), at most one judgement agent (askJudge: judgeArgs, stdin) for this pass's
+// JUDGED findings, 48 a day; its answer runs only when judgeFits (stop-idle: broker-idle.mjs review() calls the run
+// idle); every answer is logged in watchman/judge.jsonl. startDetached: system.start, detached, no shell.
 //   queueText(ahead)            `queue ~<m> min`, or `queue at least ~<m> min` when the time of one run is unknown;
 //                               ahead: [{ leftS }] (a number, or null when unknown)
 //   incidentId(rule, repo, subject)  `<rule>-<12 hex>`: the same rule, repo and subject give the same id
@@ -116,6 +138,7 @@ export const RULES = Object.freeze([
   row('slots-free', 'lead', 'free worker slots (workers.max) and approved stories not yet started, of any batch', 'a `watch: ... build` line for the lead'),
   row('record-wait', 'lead', 'an agent only waits on a units record (queued 10 minutes) or on its merge turn (its records pass)', 'a `watch: ... close` line naming the agent; the watchman runs the record'),
   row('judge-lead', 'lead', 'the judgement agent answered tell-lead for a finding', 'report the finding id'),
+  row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 /** The rules whose finding becomes a `watch:` line for the epic's lead, and its step. */
@@ -192,9 +215,9 @@ export function judgeAnswer(text, ids) {
   return { ok: true, action: got[1], id: got[2] }
 }
 
-/** The judgement agent's command line: print mode, Sonnet, no tool at all, no MCP server, no permission prompt, no
- * session kept, a cost cap; the prompt is watchman.mjs's. */
-export const judgeArgs = (prompt) => ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', '--permission-mode', 'dontAsk',
+/** The judgement agent's command line: print mode, Sonnet, no tool at all, no MCP server, safe mode (no user hooks,
+ * CLAUDE.md, plugins or memory), no permission prompt, no session kept, a cost cap; the prompt is watchman.mjs's. */
+export const judgeArgs = (prompt) => ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', '--safe-mode', '--permission-mode', 'dontAsk',
   '--no-session-persistence', '--output-format', 'text', '--max-budget-usd', '0.5', '--system-prompt', String(prompt)]
 
 const MIN = 60_000
@@ -226,13 +249,19 @@ export function measureFindings(look) {
   return found
 }
 
-/** The newest batch check of an epic on a commit (batch-records.mjs lines): { ran (parts), ranRed (parts that ran red:
- * a run of 1 s or more), redAt (ms), never (parts red in under 1 s: refused, not clean at the start) }. */
+/** The batch checks of an epic on a commit (batch-records.mjs lines): { ran (parts), ranRed (parts whose newest line
+ * is not green and with ANY line on that commit that ran red, a run of 1 s or more: a later refused start never hides
+ * it), redAt (ms), cancelled (newest line ended by a signal in under 1 s: stopped by someone, never started again),
+ * never (newest line red in under 1 s with no signal: refused, not clean at the start; none once a part ran red) }. */
 export function batchPlan(lines, epic, commit) {
-  const parts = [...new Map(lines.filter((line) => line.epic === epic && line.commit === commit).map((line) => [line.part, line])).values()]
+  const all = lines.filter((line) => line.epic === epic && line.commit === commit)
+  const parts = [...new Map(all.map((line) => [line.part, line])).values()]
   const red = (l) => l.exit !== 0 || l.signal !== null || l.clean !== true
-  const ranRed = parts.filter((l) => red(l) && l.ranS >= 1)
-  return { ran: parts.map((l) => l.part), ranRed: ranRed.map((l) => l.part), redAt: Math.max(0, ...ranRed.map((l) => Date.parse(l.time))), never: parts.filter((l) => red(l) && l.ranS < 1).map((l) => l.part) }
+  const ranRed = all.filter((l) => red(l) && l.ranS >= 1 && red(parts.find((p) => p.part === l.part)))
+  const short = parts.filter((l) => red(l) && l.ranS < 1)
+  const redParts = [...new Set(ranRed.map((l) => l.part))]
+  return { ran: parts.map((l) => l.part), ranRed: redParts, redAt: Math.max(0, ...ranRed.map((l) => Date.parse(l.time))),
+    cancelled: short.filter((l) => l.signal !== null).map((l) => l.part), never: redParts.length > 0 ? [] : short.filter((l) => l.signal === null).map((l) => l.part) }
 }
 
 /** The builders an epic's lead should start. batches: BATCHES.md's text (its `Batch <label>` headings give the order);
@@ -251,6 +280,24 @@ export function storyPlan(batches, stories, max) {
   const first = inflight.some((s) => s.batch === next) ? [] : todo.filter((s) => s.batch === next).slice(0, free).map((s) => s.id)
   free -= first.length
   return { next, first, more: todo.filter((s) => !first.includes(s.id)).slice(0, free).map((s) => s.id), inflight: inflight.map((s) => s.id) }
+}
+
+/** The environment of a detached start (the process's without the SAEN_ variables of a lease the pass may run in,
+ * SAEN_STATE_DIR kept), and of the judgement agent (only the variables it needs: no parent session's). */
+export const startEnv = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('SAEN_') || key === 'SAEN_STATE_DIR'))
+export const judgeEnv = (env) => Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'ANTHROPIC_API_KEY']
+  .filter((key) => typeof env[key] === 'string').map((key) => [key, env[key]]))
+/** Check records (check-records.mjs) of a story: whether its records pass on `head` (an own-tests record of its tests
+ * and one of its units, each exit 0 and clean: it waits for its merge turn), and whether a record of `what` on `head`
+ * was written at `since` or later. */
+export const passesOn = (records, head) => ['tests', 'units'].every((kind) => records.some((r) => r.kind === 'own-tests' && r.commit === head && r.exit === 0 &&
+  r.clean === true && (kind === 'units' ? /-units$/.test(String(r.what)) : !/-units(-shared)?$/.test(String(r.what)))))
+export const recordedSince = (records, what, head, since) => records.some((r) => r.kind === 'own-tests' && r.what === what && r.commit === head && Date.parse(r.time) >= since)
+/** A units record's `--what` (`<story>-units` or `<story>-units-shared`). */
+export const RECORD_WHAT = /^(\d{1,4}\.\d{1,3}[a-z]?)-(units|units-shared)$/
+/** A finding for an epic's lead: its action is the `watch:` line itself (the attention line when no driver runs). */
+export function watchFinding(rule, repo, epic, subject, ids) {
+  return { rule, subject, repo, watch: { epic, ids }, action: watchLine(incidentId(rule, repo, clip(subject)), epic, WATCH_STEPS[rule], ids) ?? `${rule} ${ids}` }
 }
 
 /** `git worktree list --porcelain` as [{ path, head, branch }]; `for-each-ref` lines `<name> <commit> <unix time>` as
@@ -273,14 +320,16 @@ export function judgeItems(opened, kept, now, max) {
 }
 
 /** Whether an answered action fits the live state: live { wait (in the queue now), lease (running now), capsOn,
- * stackPool, silentMin }. none and tell-lead always fit; stop-idle only a builder or nightly run with 15 min of no
- * progress, never a final or release run. */
+ * stackPool, idle (broker-idle.mjs review() of the lease, with its repo's settings, calls it idle now), off (the
+ * target repo's watchman.fix is off) }. none and tell-lead always fit; with off nothing else does; stop-idle only a
+ * builder or nightly run that rule 6's own review calls idle, never a final or release run. */
 export function judgeFits(action, live) {
   if (action === 'none' || action === 'tell-lead') return true
+  if (live.off === true) return false
   if (action === 'wake') return Boolean(live.wait)
   if (action === 'give-back') return Boolean(live.wait) && live.capsOn === true
   if (action === 'start-stack') return Boolean(live.wait?.needs?.includes?.('stack')) && live.stackPool === true
-  return action === 'stop-idle' && ['builder', 'nightly'].includes(live.lease?.class) && live.silentMin >= 15
+  return action === 'stop-idle' && ['builder', 'nightly'].includes(live.lease?.class) && live.idle === true
 }
 
 /** The queue estimate of a waiting run from the runs ahead of it. See the top of this file. */

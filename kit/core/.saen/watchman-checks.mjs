@@ -31,24 +31,14 @@
 //   runLost(ctx)          a `<part>.status` of a batch check with a `start` line and no `end` line, older than this
 //                         boot, whose runner is gone: one `run-lost` finding (the dead leases of runs are in watchman.mjs).
 //   browsers(system)      Linux: the browser processes, each { pid, name, ageS, uid, lease }; other systems: none.
-// KIT 1.9.2 (113.5). measures(ctx): each pass, watchman-rules.mjs measureFindings; the idle-wait minutes of the day go to
-// <state>/watchman/idle-wait.json ({ "<repo id>": minutes }, 0600). lendFits/wake: the head's lent room; a touch of leases/.
-// epicWork(ctx, known): full passes, each repo's epics with a batch record in 24 h or a live run, read at the newest
-// record's commit with read-only git: a part that ran red 10 min ago with no fix started (no fix/ branch, `fix` run or
-// newer branch holding the commit) gives `watch: … fix`; parts that never ran start the same complete check once per
-// commit (`--parts` of the parts that ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached,
-// in a clean worktree at that commit; storyPlan's `build` lines; `close` for an agent whose units record waited 10 min
-// in the queue (after it is gone the same record starts, once) or whose records pass on its tip.
-// afterSettle(ctx, opened, prompt): each new `watch:` line appended to <state>/drive/<repo>/<epic>/watch when that
-// folder (the driver's, story 113.9) is there; then, full passes with watchman.fix not off, at most one judgement
-// agent (askJudge: judgeArgs, stdin, no tools) for the new JUDGED findings, 48 a day; its answer runs only when
-// judgeFits; every answer is logged in watchman/judge.jsonl. startDetached: the starter of system.start.
+// KIT 1.9.2 (113.5): measures, lendFits, wake, epicWork, afterSettle, startDetached, findClaude, askJudge: what each
+// does is THE WATCHER ACTS at the top of watchman-rules.mjs, beside the pure parts they use.
 import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, constants, writeSync } from 'node:fs'
-import { loadavg, tmpdir } from 'node:os'
+import { loadavg, tmpdir, userInfo } from 'node:os'
 import { basename, isAbsolute, join, normalize } from 'node:path'
-import { batchPlan, behind, clip, commandRefs, HOOK_EVENTS, incidentId, judgeAnswer, judgeArgs, judgeFits, judgeInput, judgeItems, measureFindings,
-  newest, parseRefs, parseTrees, storyPlan, watchLine, WATCH_STEPS } from './watchman-rules.mjs'
+import { batchPlan, behind, clip, commandRefs, HOOK_EVENTS, judgeAnswer, judgeArgs, judgeFits, judgeInput, judgeItems, measureFindings,
+  judgeEnv, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, startEnv, storyPlan, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
 
 const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
@@ -234,7 +224,7 @@ export function runLost(ctx) {
         const text = attempt(() => readFileSync(path, 'utf8'), '')
         if (!stat?.isFile() || stat.uid !== system.uid || stat.mtimeMs >= boot || !/^start \d+ \d+$/m.test(text) || /^end \d+ \d+$/m.test(text)) continue
         const part = name.slice(0, -7)
-        found.push({ rule: 'run-lost', subject: `${folder}/${name}`, action: `batch ${part} was killed by a reboot; start it again: node .saen/batch-check.mjs --epic <epic folder> --parts ${part}` })
+        found.push({ rule: 'run-lost', subject: `${folder}/${name}`, action: `batch ${part} was killed by a reboot; start it again: node .saen/batch-check.mjs --epic <epic folder>` })
       }
     }
   }
@@ -296,8 +286,6 @@ export async function drift(ctx, known) {
 
 // ── kit 1.9.2 (story 113.5): the measures, the epic's work, the lead's lines, the judgement ──────────────────────────
 const [MIN, GIB, GAP_MAX, JUDGE_DAY_MAX, APPEND] = [60_000, 1024 ** 3, 15 * 60_000, 48, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW]
-const RECORD_WHAT = /^(\d{1,4}\.\d{1,3}[a-z]?)-(units|units-shared)$/
-const KEEP_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'ANTHROPIC_API_KEY']
 const label = (one) => `${one.class} '${one.what}'`
 const git = (ctx, top, args) => attempt(() => ctx.system.git(top, args)) ?? { ok: false, text: '' }
 const clean = (ctx, top) => { const got = git(ctx, top, ['status', '--porcelain']); return got.ok && got.text.trim() === '' }
@@ -309,19 +297,18 @@ const usedOf = (ctx, lease) => (typeof ctx.mods.caps?.cpuUsed === 'function' ? a
 export const epicOfTree = (tree, n = /^(\d{1,4})[-.]/.exec(basename(String(tree ?? '')))?.[1]) => (n && isAbsolute(String(tree))
   ? attempt(() => readdirSync(join(tree, 'docs', 'epics')), []).find((one) => one.startsWith(`${n}-`) && /^[A-Za-z0-9._-]+$/.test(one)) ?? null : null)
 
-/** `node <script> <args>` in cwd, detached, its output appended to `log`, no shell, without the SAEN_ variables of a
- * lease the pass may run in (SAEN_STATE_DIR kept): { ok, pid } or { ok: false, why }. */
+/** `node <script> <args>` in cwd, detached, output to `log`, no shell, env startEnv: { ok, pid } or { ok: false, why }. */
 export function startDetached(script, args, cwd, log, fd = attempt(() => openSync(log, APPEND, 0o600))) {
   if (fd === null) return { ok: false, why: 'its log cannot be opened' }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SAEN_') || key === 'SAEN_STATE_DIR'))
-  try { const child = spawn(process.execPath, [script, ...args], { cwd, detached: true, shell: false, env, stdio: ['ignore', fd, fd] }); child.unref(); return { ok: true, pid: child.pid } } catch (error) { return { ok: false, why: String(error?.message ?? error) } } finally { closeSync(fd) }
+  try { const child = spawn(process.execPath, [script, ...args], { cwd, detached: true, shell: false, env: startEnv(process.env), stdio: ['ignore', fd, fd] }); child.on('error', () => {}); child.unref(); return { ok: true, pid: child.pid } } catch (error) { return { ok: false, why: String(error?.message ?? error) } } finally { closeSync(fd) }
 }
-/** Asks `claude` (on PATH) once, the input on stdin, in `dir`, with only KEEP_ENV: { ok, text } or { ok: false, why }. */
-export function askJudge({ prompt, input, dir }) {
-  const claude = (process.env.PATH ?? '').split(':').filter((one) => isAbsolute(one)).map((one) => join(one, 'claude')).find((path) => attempt(() => (accessSync(path, constants.X_OK), true), false))
-  if (claude === undefined) return { ok: false, why: 'claude is not on PATH' }
-  const env = Object.fromEntries(KEEP_ENV.filter((key) => typeof process.env[key] === 'string').map((key) => [key, process.env[key]]))
-  const ran = spawnSync(claude, judgeArgs(prompt), { cwd: dir, env, input, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024, shell: false, stdio: ['pipe', 'pipe', 'ignore'] })
+/** The `claude` program: on PATH, else in <home>/.local/bin (the timer's PATH is short); null when there is none. */
+export const findClaude = (home = attempt(() => userInfo().homedir, '/')) => [...(process.env.PATH ?? '').split(':'), join(home, '.local', 'bin')]
+  .filter((one) => isAbsolute(one)).map((one) => join(one, 'claude')).find((path) => attempt(() => (accessSync(path, constants.X_OK), true), false)) ?? null
+/** Asks `claude` once, input on stdin, in `dir`, env judgeEnv: { ok, text } or { ok: false, why }. */
+export function askJudge({ prompt, input, dir }, claude = findClaude()) {
+  if (claude === null) return { ok: false, why: 'no claude program' }
+  const ran = spawnSync(claude, judgeArgs(prompt), { cwd: dir, env: judgeEnv(process.env), input, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024, shell: false, stdio: ['pipe', 'pipe', 'ignore'] })
   return ran.error || ran.status !== 0 ? { ok: false, why: ran.error?.code ?? `exit ${ran.status}` } : { ok: true, text: ran.stdout }
 }
 
@@ -335,7 +322,8 @@ export function measures(ctx) {
   ctx.find(['idle-wait', 'booked-unused', 'run-stalled', 'stack-wait'], measureFindings({ queue: snap.queue, leases: snap.leases, free: snap.free, now, gap, idle, used: (one) => used.get(one.id), silent: (one) => silentMs(ctx, one, used.get(one.id)) }))
   ctx.idleWait = Object.fromEntries(Object.entries(idle).map(([repo, minutes]) => [repo, Math.round(minutes * 10) / 10]))
   const dir = ctx.flags.dryRun ? null : attempt(() => ctx.io.ownDir('watchman', true))
-  if (dir !== null) for (const [name, value] of [['measures.json', { at: now, day, idle }], ['idle-wait.json', ctx.idleWait]]) attempt(() => ctx.io.writeOwn(dir, name, JSON.stringify(value)))
+  const lost = [...(ctx.io.readJson(join(ctx.state, 'watchman', 'lost.json'), []) ?? []), ...(ctx.lost ?? []).map(({ repo, worktree, what }) => ({ repo, worktree, what }))] // kept for the next full pass (M5)
+  if (dir !== null) for (const [name, value] of [['measures.json', { at: now, day, idle }], ['idle-wait.json', ctx.idleWait], ['lost.json', lost.slice(-50)]]) attempt(() => ctx.io.writeOwn(dir, name, JSON.stringify(value)))
 }
 
 /** See the top of this file. */
@@ -354,62 +342,57 @@ export function wake(ctx, path = join(ctx.state, 'leases', `.watchman-wake-${pro
 }
 const REFS = ['for-each-ref', '--sort=-committerdate', '--count=200', '--format=%(refname:short) %(objectname) %(committerdate:unix)', 'refs/heads']
 const ancestor = (ctx, top, a, b) => git(ctx, top, ['merge-base', '--is-ancestor', a, b]).ok
-/** A finding for the epic's lead: its action is the `watch:` line itself (the attention line when no driver runs). */
-function watched(w, rule, subject, ids, text) {
-  const id = incidentId(rule, w.repo, clip(subject))
-  return { rule, subject, repo: w.repo, watch: { epic: w.epic, ids }, action: watchLine(id, w.epic, WATCH_STEPS[rule], ids) ?? text }
-}
-/** The newest batch check of the epic: a part that ran red with no fix started, or parts that never ran. */
+const HEX = /^[0-9a-f]{40,64}$/
+const keep = (ctx, name, value) => !ctx.flags.dryRun && attempt(() => ctx.io.writeOwn(ctx.io.ownDir('watchman', true), name, JSON.stringify(value)))
 function batchCheck(ctx, w) {
-  const { ran, ranRed, redAt, never } = batchPlan(w.lines, w.epic, w.commit)
-  const short = w.commit.slice(0, 12)
+  const { ran, ranRed, redAt, never, cancelled } = batchPlan(w.lines, w.epic, w.commit)
+  const [short, at] = [w.commit.slice(0, 12), (rule, subject, ids) => w.found.push(watchFinding(rule, w.repo, w.epic, subject, ids))]
+  for (const part of cancelled) w.found.push({ rule: 'part-cancelled', subject: `${w.epic} ${short} ${part}`, repo: w.repo, action: `${part} was stopped by a signal before it ran on ${short}; not started again` })
   if (ranRed.length > 0) { // a part that ran red is never run again on this commit
     const started = w.live.some((one) => /^fix/i.test(String(one.what))) || w.branches.slice(0, 20).some((b) => b.time * 1000 > redAt &&
       (b.name.startsWith('fix/') || (b.commit !== w.commit && ancestor(ctx, w.top, w.commit, b.commit))))
-    if (ctx.now - redAt >= 10 * MIN && !started) w.found.push(watched(w, 'batch-red-nofix', `${w.epic} ${short}`, ranRed, 'red, no fix'))
-  } else if (never.length > 0) w.rerun(`${w.epic} ${short}`, w.commit, ['--parts', ran.join(',')], `${never.join(', ')} never ran on ${short}`)
+    if (ctx.now - redAt >= 10 * MIN && !started) at('batch-red-nofix', `${w.epic} ${short}`, ranRed)
+  } else if (never.length > 0) w.rerun(`${w.epic} ${short}`, w.commit, ['--parts', ran.join(',')], `${never.join(', ')} never ran on ${short}`, null, never)
 }
-/** The epic's stories at the commit: the next batch with no builder, free worker slots, agents waiting on a merge turn. */
 function storyWork(ctx, w) {
-  const read = (path) => { const got = git(ctx, w.top, ['cat-file', '-p', `${w.commit}:${path}`]); return got.ok ? got.text : '' }
-  const folder = `docs/epics/${w.epic}`
-  const merges = git(ctx, w.top, ['log', '--merges', '--format=%s', '-n', '1000', w.commit]).text
-  const stories = git(ctx, w.top, ['ls-tree', '--name-only', w.commit, `${folder}/stories/`]).text.split('\n').flatMap((path) => {
+  const tip = w.recorded ? w.branches.slice(0, 30).find((b) => !/^(story|fix)\//.test(b.name) && (b.commit === w.commit || ancestor(ctx, w.top, w.commit, b.commit)))?.commit : undefined
+  if (tip === undefined) return
+  const read = (path) => { const got = git(ctx, w.top, ['cat-file', '-p', `${tip}:${path}`]); return got.ok ? got.text : '' }
+  const [folder, merges] = [`docs/epics/${w.epic}`, git(ctx, w.top, ['log', '--merges', '--format=%s', '-n', '1000', tip]).text]
+  const stories = git(ctx, w.top, ['ls-tree', '--name-only', tip, `${folder}/stories/`]).text.split('\n').flatMap((path) => {
     const id = /\/STORY-(\d{1,4}\.\d{1,3}[a-z]?)-[^/]*\.md$/.exec(path)?.[1]
     const branch = w.branches.find((b) => b.name === `story/${id}` || b.name.startsWith(`story/${id}-`))
-    const merged = merges.includes(`'story/${id}'`) || merges.includes(`'story/${id}-`) || (branch !== undefined && ancestor(ctx, w.top, branch.commit, w.commit))
+    const merged = merges.includes(`'story/${id}'`) || merges.includes(`'story/${id}-`) || (branch !== undefined && ancestor(ctx, w.top, branch.commit, tip))
     return id === undefined ? [] : [{ id, text: read(path), started: branch !== undefined, merged, branch }]
   })
   const plan = storyPlan(read(`${folder}/BATCHES.md`), stories, w.settings.workers?.max ?? 4)
-  if (plan.first.length > 0) w.found.push(watched(w, 'batch-no-builder', `${w.epic} batch ${plan.next}`, plan.first, 'no builder'))
-  if (plan.more.length > 0) w.found.push(watched(w, 'slots-free', `${w.epic} ${plan.more.join(',')}`, plan.more, 'slots free'))
+  if (plan.first.length > 0) w.found.push(watchFinding('batch-no-builder', w.repo, w.epic, `${w.epic} batch ${plan.next}`, plan.first))
+  if (plan.more.length > 0) w.found.push(watchFinding('slots-free', w.repo, w.epic, `${w.epic} ${plan.more.join(',')}`, plan.more))
   for (const s of stories.filter((one) => plan.inflight.includes(one.id))) { // records pass on its tip, nothing of it runs: a merge turn
     const tree = w.list.find((one) => one.branch === `refs/heads/${s.branch.name}`)
-    if (!tree || w.live.some((one) => one.worktree === tree.path) || !clean(ctx, tree.path) || typeof w.checks?.read !== 'function') continue
-    const mine = attempt(() => w.checks.read({ story: s.id }, { ...ctx.sys(w.checks), cwd: () => w.top }), []) ?? []
-    const ok = (test) => mine.some((r) => r.kind === 'own-tests' && r.commit === tree.head && r.exit === 0 && r.clean === true && test(String(r.what)))
-    if (ok((what) => !/-units(-shared)?$/.test(what)) && ok((what) => /-units$/.test(what))) w.found.push(watched(w, 'record-wait', `merge ${s.id}`, [s.id], 'merge turn'))
+    if (!tree || w.live.some((one) => one.worktree === tree.path) || !clean(ctx, tree.path)) continue
+    if (passesOn(w.records(s.id), tree.head)) w.found.push(watchFinding('record-wait', w.repo, w.epic, `merge ${s.id}`, [s.id]))
   }
 }
-/** A units record a builder waits for in the queue: the lead closes the agent, then the watchman runs the record. */
 function recordWaits(ctx, w, memory) {
-  for (const wait of ctx.snap.queue.filter((one) => one.repo === w.repo && one.class === 'builder' && RECORD_WHAT.test(String(one.what)))) {
-    const epic = epicOfTree(wait.worktree)
-    const head = git(ctx, wait.worktree, ['rev-parse', 'HEAD']).text.trim()
-    if (epic === null || ctx.now - wait.arrival < 10 * MIN || !/^[0-9a-f]{40,64}$/.test(head) || !clean(ctx, wait.worktree)) continue
-    memory[wait.id] ??= { repo: w.repo, worktree: wait.worktree, what: wait.what, head, time: ctx.now }
-    w.found.push(watched({ ...w, epic }, 'record-wait', `record ${wait.id}`, [RECORD_WHAT.exec(wait.what)[1]], 'record wait'))
+  const [waits, ran] = [memory.waits ??= {}, memory.ran ??= []]
+  for (const wait of w.settings.watchman?.fix === 'off' ? [] : ctx.snap.queue.filter((one) => one.repo === w.repo && one.class === 'builder' && RECORD_WHAT.test(String(one.what)))) {
+    const [epic, head] = [epicOfTree(wait.worktree), git(ctx, wait.worktree, ['rev-parse', 'HEAD']).text.trim()]
+    if (epic === null || ctx.now - wait.arrival < 10 * MIN || !HEX.test(head) || ran.includes(`${wait.worktree} ${wait.what} ${head}`) || !clean(ctx, wait.worktree)) continue
+    waits[wait.id] ??= { repo: w.repo, worktree: wait.worktree, what: wait.what, head, time: ctx.now }
+    w.found.push(watchFinding('record-wait', w.repo, epic, `record ${wait.id}`, [RECORD_WHAT.exec(wait.what)[1]]))
   }
-  const here = new Set([...ctx.snap.queue, ...ctx.snap.leases].map((one) => one.id))
-  for (const [id, one] of Object.entries(memory).filter(([, one]) => one.repo === w.repo)) {
-    if (here.has(id) || ctx.now - one.time > DAY_MS) { if (!here.has(id)) delete memory[id]; continue }
-    delete memory[id] // one try
-    if ([...ctx.snap.queue, ...ctx.snap.leases].some((l) => l.worktree === one.worktree && l.what === one.what)) continue
+  const here = [...ctx.snap.queue, ...ctx.snap.leases]
+  for (const [id, one] of Object.entries(waits).filter(([, one]) => one.repo === w.repo)) {
+    if (here.some((l) => l.id === id)) continue
+    delete waits[id] // one try
     const [story, part] = RECORD_WHAT.exec(one.what).slice(1)
+    if (ctx.now - one.time > DAY_MS || typeof w.checks?.read !== 'function' || recordedSince(w.records(story), one.what, one.head, one.time) || !w.list.some((t) => t.path === one.worktree) || here.some((l) => l.worktree === one.worktree && l.what === one.what)) continue
     const fix = () => {
       if (git(ctx, one.worktree, ['rev-parse', 'HEAD']).text.trim() !== one.head || !clean(ctx, one.worktree)) return { ok: false, action: 'the worktree moved or is not clean' }
       const command = attempt(() => ctx.system.settings(one.worktree))?.settings?.commands?.[part === 'units' ? 'unitAll' : 'unitShared']
-      if (typeof command !== 'string' || command === '') return { ok: false, action: `commands.${part === 'units' ? 'unitAll' : 'unitShared'} is not set` }
+      if (typeof command !== 'string' || command === '') return { ok: false, action: 'its unit command is not set' }
+      ran.push(`${one.worktree} ${one.what} ${one.head}`), keep(ctx, 'records.json', { waits, ran: ran.slice(-200) })
       return started(ctx, join(one.worktree, '.saen', 'broker.mjs'), ['run', '--record', 'own-tests', '--story', story, '--class', 'builder', '--what', one.what, '--', 'bash', '-c', command], one.worktree, `record-${one.what}`)
     }
     w.found.push({ rule: 'record-run', subject: `${one.what} ${one.head.slice(0, 12)}`, repo: w.repo, action: 'start the units record', fix })
@@ -423,38 +406,43 @@ function started(ctx, script, args, cwd, name) {
 /** Full passes: each known repo's epics with work in the last 24 h (batch records) or a live run. See the top of this file. */
 export function epicWork(ctx, known) {
   const { system, snap, now, mods: { batches } } = ctx
-  const [found, reruns, memory] = [[], ...['reruns.json', 'records.json'].map((name) => ctx.io.readJson(join(ctx.state, 'watchman', name), {}) ?? {})]
+  const [found, reruns, memory, lostAll] = [[], ...['reruns.json', 'records.json'].map((name) => ctx.io.readJson(join(ctx.state, 'watchman', name), {}) ?? {}), ctx.io.readJson(join(ctx.state, 'watchman', 'lost.json'), []) ?? []]
   for (const [repo, paths] of known) {
-    const [top, live, lost] = [[...paths].find((path) => system.exists(path)), [...snap.leases, ...snap.queue].filter((one) => one.repo === repo), (ctx.lost ?? []).filter((one) => one.repo === repo && /^batch [a-z]/.test(String(one.what)))]
+    const [top, live, lost] = [[...paths].find((path) => system.exists(path)), [...snap.leases, ...snap.queue].filter((one) => one.repo === repo), [lostAll].flat().filter((one) => one?.repo === repo && /^batch [a-z]/.test(String(one.what)))]
     const lines = top === undefined || typeof batches?.readBatches !== 'function' ? [] : attempt(() => batches.readBatches({}, { ...ctx.sys(batches), cwd: () => top }), []) ?? []
     const epics = new Map(lines.filter((line) => now - Date.parse(line.time) < DAY_MS).map((line) => [line.epic, line.commit]))
+    const recorded = new Set(epics.keys())
     for (const one of live.filter((l) => epicOfTree(l.worktree) !== null && !epics.has(epicOfTree(l.worktree)))) {
       const head = git(ctx, one.worktree, ['rev-parse', 'HEAD']).text.trim()
-      if (/^[0-9a-f]{40,64}$/.test(head)) epics.set(epicOfTree(one.worktree), head)
+      if (HEX.test(head)) epics.set(epicOfTree(one.worktree), head)
     }
-    if (top === undefined || (epics.size + lost.length === 0 && !Object.values(memory).some((one) => one.repo === repo))) continue // no epic work here
-    const w = { repo, top, settings: attempt(() => system.settings(top))?.settings ?? {}, lines, live, found, list: parseTrees(git(ctx, top, ['worktree', 'list', '--porcelain']).text), branches: parseRefs(git(ctx, top, REFS).text), checks: ctx.mods.records }
-    w.rerun = (subject, commit, args, text, tree = null) => {
+    if (top === undefined || (epics.size + lost.length === 0 && !Object.values(memory.waits ?? {}).some((one) => one.repo === repo))) continue // no epic work here
+    if (!ctx.worktrees.has(repo)) ctx.worktrees.set(repo, top) // its own watchman.fix decides (H1)
+    const checks = ctx.mods.records
+    const w = { repo, top, settings: attempt(() => system.settings(top))?.settings ?? {}, lines, live, found, list: parseTrees(git(ctx, top, ['worktree', 'list', '--porcelain']).text), branches: parseRefs(git(ctx, top, REFS).text), checks,
+      records: (story) => (typeof checks?.read === 'function' ? attempt(() => checks.read({ story }, { ...ctx.sys(checks), cwd: () => top }), []) ?? [] : []) }
+    w.rerun = (subject, commit, args, text, tree, never = []) => {
       const key = `${repo} ${subject}`
-      if (reruns[key] !== undefined || live.some((one) => /^batch /.test(String(one.what)))) return
+      if (reruns[key] !== undefined && never.length > 0 && now - reruns[key] >= 10 * MIN) found.push(watchFinding('batch-red-nofix', repo, subject.split(' ')[0], subject, never)) // red again after its re-run (M3)
+      if (reruns[key] !== undefined || found.some((f) => f.rule === 'part-never-ran' && f.subject === subject && f.repo === repo) || live.some((one) => /^batch /.test(String(one.what)))) return
       const fix = () => {
-        const at = (tree ? [{ path: tree, head: commit }] : w.list).find((one) => one.head === commit && clean(ctx, one.path))
-        if (at === undefined) return { ok: false, action: `no clean worktree at ${commit.slice(0, 12)}` }
+        const at = reruns[key] === undefined ? (tree ? [{ path: tree, head: commit }] : w.list).find((one) => one.head === commit && clean(ctx, one.path)) : undefined
+        if (at === undefined) return { ok: false, action: `no clean worktree at ${commit.slice(0, 12)}, or started already` }
         reruns[key] = now
-        attempt(() => ctx.io.writeOwn(ctx.io.ownDir('watchman', true), 'reruns.json', JSON.stringify(Object.fromEntries(Object.entries(reruns).filter(([, t]) => now - t < 7 * DAY_MS)))))
+        keep(ctx, 'reruns.json', Object.fromEntries(Object.entries(reruns).filter(([, t]) => now - t < 7 * DAY_MS)))
         return started(ctx, join(at.path, '.saen', 'batch-check.mjs'), ['--epic', subject.split(' ')[0], ...args], at.path, `rerun-${subject}`)
       }
       found.push({ rule: 'part-never-ran', subject, repo, action: text, fix })
     }
-    for (const one of lost) { // a reboot: the complete check
+    for (const one of lost) { // a reboot: the complete check, once per worktree commit (H2)
       const [epic, head] = [epicOfTree(one.worktree), git(ctx, one.worktree, ['rev-parse', 'HEAD']).text.trim()]
-      if (epic !== null && /^[0-9a-f]{40,64}$/.test(head) && !lines.some((l) => l.epic === epic && l.commit === head && l.exit !== 0 && l.ranS >= 1)) w.rerun(`${epic} ${head.slice(0, 12)}`, head, [], `${one.what} was killed by a reboot`, one.worktree)
+      if (epic !== null && HEX.test(head) && !lines.some((l) => l.epic === epic && l.commit === head && l.exit !== 0 && l.ranS >= 1)) w.rerun(`${epic} ${head.slice(0, 12)}`, head, [], `${one.what} was killed by a reboot`, one.worktree)
     }
-    for (const [epic, commit] of epics) for (const step of [batchCheck, storyWork]) attempt(() => step(ctx, { ...w, epic, commit }))
+    for (const [epic, commit] of epics) for (const step of [batchCheck, storyWork]) attempt(() => step(ctx, { ...w, epic, commit, recorded: recorded.has(epic) }))
     attempt(() => recordWaits(ctx, w, memory))
   }
-  ctx.find(['part-never-ran', 'batch-red-nofix', 'batch-no-builder', 'slots-free', 'record-wait', 'record-run'], found)
-  if (!ctx.flags.dryRun) attempt(() => ctx.io.writeOwn(ctx.io.ownDir('watchman', true), 'records.json', JSON.stringify(memory)))
+  ctx.find(['part-never-ran', 'part-cancelled', 'batch-red-nofix', 'batch-no-builder', 'slots-free', 'record-wait', 'record-run'], found)
+  keep(ctx, 'records.json', memory), keep(ctx, 'lost.json', [])
 }
 
 /** See the top of this file. opened: [{ id, rule, repo, finding }], the incidents this pass opened. */
@@ -467,8 +455,9 @@ export async function afterSettle(ctx, opened, prompt) {
   const { system, flags, now } = ctx
   if (flags.dryRun || flags.quick || typeof system.judge !== 'function' || ctx.settings.watchman?.fix === 'off') return null
   const [dir, room] = [ctx.io.ownDir('watchman', true), join(ctx.state, 'watchman', 'judge')]
-  const asking = judgeItems(opened, ctx.io.readJson(join(dir, 'judge.json'), {}), now, JUDGE_DAY_MAX)
+  const asking = judgeItems(ctx.current ?? opened, ctx.io.readJson(join(dir, 'judge.json'), {}), now, JUDGE_DAY_MAX) // this pass's findings, open before or now (M6)
   if (asking === null) return null // nothing to judge: no agent
+  if (typeof system.judgeProgram === 'function' && system.judgeProgram() === null) return (system.out('watchman: judge: no claude program found; nothing asked\n'), null) // M1
   const { items } = asking
   ctx.io.writeOwn(dir, 'judge.json', JSON.stringify(asking.kept)) // before the agent: never asked twice
   attempt(() => mkdirSync(room, { mode: 0o700 }))
@@ -486,7 +475,9 @@ async function act(ctx, { action, id }, item, fresh = null) {
   fresh = (await ctx.call('broker', 'snapshot')) ?? ctx.snap
   const [target, by] = [item.finding.target ?? {}, (list, key) => list.find((one) => one.id === key)]
   const [wait, lease] = [by(fresh.queue, target.wait), by(fresh.leases, target.lease)]
-  const live = { wait, lease, capsOn: fresh.caps?.on === true, stackPool: typeof ctx.repoSettings(wait?.repo).commands?.stackUp === 'string', silentMin: lease ? silentMs(ctx, lease, usedOf(ctx, lease)) / MIN : 0 }
+  const repo = (one) => ctx.repoSettings(one?.repo ?? item.repo) // each target's own repo decides (H1)
+  const idle = lease ? ((await ctx.call('idle', 'review', { ...fresh, leases: [lease] }, repo(lease))) ?? []).some((one) => (one?.lease?.id ?? one?.lease) === lease.id && ['report', 'stop'].includes(one.act)) : false
+  const live = { wait, lease, idle, off: [item, wait, lease].some((one) => one && repo(one).watchman?.fix === 'off'), capsOn: fresh.caps?.on === true, stackPool: typeof repo(wait).commands?.stackUp === 'string' }
   if (!judgeFits(action, live)) return { ok: false, action: `${action} does not fit the live state of ${id}` }
   const run = { none: () => ({ ok: true, action: 'nothing, as answered' }), 'tell-lead': () => ctx.acts.lead(item.repo, id), wake: () => wake(ctx), 'give-back': () => ctx.acts.giveBack(wait),
     'start-stack': () => ctx.sweepOnce().then((all) => ({ ok: true, action: `sweep: ${all.length} actions` })),

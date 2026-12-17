@@ -277,7 +277,7 @@ function platformRefusal(system) {
 export function install(settings, system = SYSTEM) {
   const refused = platformRefusal(system)
   if (refused !== null) return refused
-  const { enabled, everyMin = 10 } = settings?.watchman ?? {}
+  const { enabled, everyMin = 5 } = settings?.watchman ?? {}
   if (enabled !== true) return system.err(`${NAME}: watchman.enabled is off in this repo; nothing installed`), 1
   if (!Number.isInteger(everyMin) || everyMin < 1 || everyMin > MAX_EVERY) {
     return system.err(`${NAME}: watchman.everyMin must be a whole number from 1 to ${MAX_EVERY}; nothing installed`), 3

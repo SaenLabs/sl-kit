@@ -59,7 +59,7 @@ import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
 import { clip, decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
-import { afterSettle, askJudge, browsers, drift, epicWork, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
+import { afterSettle, askJudge, browsers, drift, epicWork, findClaude, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
 const [WAIT_LONG_MS, SILENT_MS, DAY_MS, DISK_FLOOR] = [10 * MIN, 15 * MIN, 24 * 60 * MIN, 10 * GIB]
@@ -110,7 +110,7 @@ export const SYSTEM = Object.freeze({
   memory: () => readMemory(LEDGER_SYSTEM),
   disk: (path) => { const s = statfsSync(path); return { free: s.bavail * s.bsize, total: s.blocks * s.bsize } },
   processes: function () { return browsers(this) },
-  start: startDetached, judge: askJudge, // the detached start of a check or record (113.5 DW-3); the judgement agent (DW-4)
+  start: startDetached, judge: askJudge, judgeProgram: findClaude, // a detached check or record (113.5 DW-3); the judgement agent (DW-4)
   /** When this boot began (ms), from /proc/uptime; null where there is none. */
   bootMs: () => { const up = Number(attempt(() => readFileSync('/proc/uptime', 'latin1').split(' ')[0], NaN)); return Number.isFinite(up) ? Date.now() - up * 1000 : null },
   /** The last `max` bytes of a regular file, never through a link; null otherwise. */
@@ -242,7 +242,7 @@ function rerun(lease) {
   const folder = name && isAbsolute(String(lease.worktree)) ? attempt(() => readdirSync(join(lease.worktree, 'docs', 'epics')), []).find((one) => one.startsWith(`${name[1]}-`) && /^[A-Za-z0-9._-]+$/.test(one)) : undefined
   const epic = folder ?? name?.[0] ?? 'unknown'
   const part = /^batch ([a-z][a-z0-9-]*)$/.exec(String(lease.what))?.[1]
-  if (part !== undefined) return { epic, command: `node .saen/batch-check.mjs --epic ${epic} --parts ${part}` }
+  if (part !== undefined) return { epic, command: `node .saen/batch-check.mjs --epic ${epic}` } // the complete check (R21)
   if (lease.class === 'final' || lease.class === 'release') return { epic, command: 'node .saen/full-check.mjs' }
   return lease.class === 'nightly' ? { epic, command: 'node .saen/nightly.mjs run' } : null
 }
@@ -416,6 +416,7 @@ async function settle(ctx, known) {
   if (flags.dryRun) return void outcomes.forEach(would)
   const repos = new Set([...incidentRepos(system), ...outcomes.map((one) => fileId(one.repo))])
   const [state, byId] = [openState(system), new Map(ctx.findings.map((one) => [incidentId(one.rule, fileId(one.repo), clip(one.subject)), one]))]
+  ctx.current = [...byId].map(([id, one]) => ({ id, rule: one.rule, repo: fileId(one.repo), finding: one })) // what the judge may be asked about
   for (const repo of repos) {
     const mine = outcomes.filter((one) => fileId(one.repo) === repo).map((one) => ({ ...one, repo }))
     for (const line of update(incidentLines(system, repo), mine, ctx.checked, ctx.now)) {
