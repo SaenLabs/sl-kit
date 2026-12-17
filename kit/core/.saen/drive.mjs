@@ -44,7 +44,7 @@ const AGENTS = { build: [EDITS, BUILD, 'build', 20], fix: [EDITS, BUILD, 'fix', 
 const FIXED = { fixer: 'opus', finalfix: 'opus', failbefore: 'sonnet', security: 'fable', final: 'fable', retro: 'opus', judge: 'opus' }
 /** The model of a kind from the story's Model line; Fable only for the final and security review. */
 export const modelOf = (kind, story) => FIXED[kind] ?? (kind === 'review' ? (story === 'opus' ? 'sonnet' : 'opus') : story)
-const INT = new Set(['merge', 'check', 'mergefix', 'units', 'full', 'retro', 'push', 'pr']) // one at a time, in the integration tree
+const INT = new Set(['merge', 'check', 'mergefix', 'units', 'full', 'retro', 'push', 'pr']) // one at a time
 export const ACTIONS = Object.freeze(['more-room', 'fewer', 'another-db', 'cancel <lease id>', 'reorder <story id>', 'fixer <batch>.<round>.<fix id>', 'stop-ask'])
 const DROP = /^(CLAUDECODE|CLAUDE_CODE_(SESSION_ID|ENTRYPOINT|SSE_PORT)|CLAUDE_(PROJECT_DIR|ENV_FILE|AGENT_SDK_VERSION)|SAEN_(?!STATE_DIR$).*|NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/
 const [kindOf, restOf] = [(id) => id.split(':')[0], (id) => id.slice(id.indexOf(':') + 1)]
@@ -80,7 +80,7 @@ function contextOf(epic, system) {
   if (!settings.ok) throw fail(`settings in error: ${settings.errors[0]}`, 3)
   const state = openState({ ...LEDGER, stateDir: () => system.env().SAEN_STATE_DIR })
   const dir = join(state.path, 'drive', `${repo}-${epic}`)
-  return { epic, repo, top: worktree, settings: settings.settings, system, state, dir, tree: epicTree(worktree, epic), file: (name) => join(dir, name) }
+  return { epic, repo, top: worktree, settings: settings.settings, raw: attempt(() => JSON.parse(readFileSync(join(worktree, '.saen', 'process.json'), 'utf8')), {}), system, state, dir, tree: epicTree(worktree, epic), file: (name) => join(dir, name) }
 }
 const load = (ctx) => attempt(() => JSON.parse(readFileSync(ctx.file('state.json'), 'utf8')))
 const save = (ctx, state) => [mkdirSync(join(ctx.dir, 'steps'), { recursive: true, mode: 0o700 }),
@@ -111,7 +111,7 @@ export function next(f) {
   const round = (b) => ids.filter((id) => id.startsWith(`check:${b}.`)).length
   const all = (b) => f.stories.filter((s) => s.batch === b).every((s) => merged.has(s.id))
   const green = (b) => all(b) && ok(`check:${b}.${round(b)}`)
-  for (const b of batches) { // batch checks in order; a red one: its fixers, their merges, the same check
+  for (const b of batches) { // a red check: its fixers, their merges, the same check
     if (!all(b)) break
     if (green(b)) continue
     const [r, last] = [round(b), `check:${b}.${round(b)}`]
@@ -126,8 +126,8 @@ export function next(f) {
   for (const s of [...f.stories].sort((a, b) => (b.id === f.first) - (a.id === f.first))) { // any batch builds now; merges keep the batch order
     if (merged.has(s.id) || ids.some((k) => k.startsWith(`fix:${s.id}.`) && !ok(k))) continue // its fix comes first
     const step = ['build', 'review', 'ready'].map((k) => `${k}:${s.id}`).find((k) => !ok(k))
-    if (step) want(step)
-    else if (batches.filter((b) => b < s.batch).every(green)) want(`merge:${s.id}`)
+    if (ok(`merge:${s.id}`)) return { start: [], stop: `merge:${s.id} ended 0, but no merge of it is on the branch` }
+    if (step || batches.filter((b) => b < s.batch).every(green)) want(step ?? `merge:${s.id}`)
   }
   if (f.stories.length > 0 && batches.every(green)) { // the final gate, then the PR
     const fix = st('units:1') === 'red' || st('full:1') === 'red' || (S.security?.findings ?? 0) + (S.final?.findings ?? 0) > 0
@@ -173,7 +173,7 @@ function promptOf(ctx, state, id, step) {
     }[kind]}`
 }
 
-// -- the judgement: ids and numbers in, one listed action out
+// -- the judgement
 /** The judgement's prompt, from validated ids and numbers only: never a log, an output or a failure text. */
 export function judgeInput(f, live) {
   const only = (list, re) => list.map(String).filter((x) => re.test(x))
@@ -279,7 +279,7 @@ function finish(ctx, state, id, code) {
     step.usd = Number(result?.total_cost_usd) || 0
     step.tokens = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((n, k) => n + (Number(u[k]) || 0), 0)
     state.usd = (state.usd ?? 0) + step.usd
-    if (/usage limit|limit reached|rate limit/i.test(`${result?.is_error ? said : ''}${result ? '' : text.slice(-2000)}`)) { // wait, then the same step; no try counted
+    if (/usage limit|limit reached|rate limit/i.test(`${result?.is_error ? said : ''}${result ? '' : text.slice(-2000)}`)) { // no try counted
       const reset = Number(/\|(\d{10})\b/.exec(said)?.[1]) * 1000
       state.pausedUntil = reset > now ? reset : now + 30 * MIN
       delete state.steps[id]
@@ -289,7 +289,7 @@ function finish(ctx, state, id, code) {
     if (found) step.findings = Number(found[1]) + Number(found[2])
     step.state = code === 0 && (found || /^STATUS: done\s*$/m.test(said)) ? 'ok' : 'fail'
     if (kind === 'review' && step.findings > 0) repair(state, rest, outFile(ctx, id, 'reply'))
-  } else if ((kind === 'ready' || kind === 'merge') && code !== 0) { // the story's model repairs it
+  } else if ((kind === 'ready' || kind === 'merge') && code !== 0) {
     copyFileSync(outFile(ctx, id), outFile(ctx, `${id}.${now}`))
     if (repair(state, rest, outFile(ctx, `${id}.${now}`))) return delete state.steps[id], log(ctx, { type: 'step-end', step: id, code, then: 'fix' })
     step.state = 'fail'
@@ -348,12 +348,12 @@ async function judge(ctx, state, f, live) {
 }
 async function tick(ctx, state, running) {
   const now = ctx.system.now()
-  for (const id of running.keys()) { // silent CAPS.stallMin minutes: stopped, leases released, a fail (retried once)
-    const step = state.steps[id]
-    step.quietMin = (now - (attempt(() => lstatSync(outFile(ctx, id)).mtimeMs) ?? step.started)) / MIN
+  for (const id of running.keys()) { // no output for CAPS.stallMin minutes: stop, release, retry once
+    const [step, size] = [state.steps[id], attempt(() => lstatSync(outFile(ctx, id)).size) ?? 0]
+    if (size !== step.size) Object.assign(step, { size, seen: now })
+    step.quietMin = (now - (step.seen ?? step.started)) / MIN
     if (step.quietMin < CAPS.stallMin) continue
-    ctx.system.stop(step.pid)
-    release(ctx, [step.cwd])
+    ctx.system.stop(step.pid), release(ctx, [step.cwd])
     log(ctx, { type: 'stall', step: id, minutes: Math.round(step.quietMin) })
   }
   if (state.usd >= state.maxUsd) state.end ??= `stopped: the budget of $${state.maxUsd} is spent`
@@ -366,13 +366,13 @@ async function tick(ctx, state, running) {
   }
   if (state.end || now < (state.pausedUntil ?? 0)) return !state.end
   const f = factsOf(ctx, state, running)
-  const n = next(f)
+  const [n, ready] = [next(f), next({ ...f, slots: 99 }).start.length]
   if (n.stop || n.done) { state.end = n.stop ? `stopped: ${n.stop}` : state.noPush ? 'PR ready (not pushed: --no-push)' : 'PR open'; return false }
-  for (const id of n.start) try { begin(ctx, state, id, running) } catch (error) { // a step that cannot start is a failed try
+  for (const id of n.start) try { begin(ctx, state, id, running) } catch (error) { // a failed try
     log(ctx, { type: 'step-end', step: id, state: Object.assign(state.steps[id], { state: 'fail', tries: (state.steps[id].tries ?? 0) + 1 }).state, why: safeText(error.message) })
   }
   const idle = Math.max(0, Math.floor(cpus().length - loadavg()[0]))
-  log(ctx, { type: 'tick', ready: next({ ...f, slots: 99 }).start.length, idle, started: n.start.length, running: running.size })
+  log(ctx, { type: 'tick', ready, idle, started: n.start.length, running: running.size })
   const waits = leasesOf(ctx, '.wait').map((l) => `${l.id} ${Math.round((now - (Date.parse(l.arrival) || now)) / MIN)}`)
   const stalled = n.start.length === 0 && (running.size === 0 || Object.values(state.steps).some((s) => s.state === 'run' && s.quietMin >= CAPS.waitMin))
   if (stalled && now - (state.judgedAt ?? 0) > 3 * CAPS.waitMin * MIN) await judge(ctx, state, f, { waits, idle, cap: state.cap })
@@ -415,9 +415,9 @@ async function start(ctx, o) {
   const ok = kit(ctx, ctx.top, 'approvals.mjs', 'check', ctx.epic)
   if (ok.code !== 0) throw fail(`epic ${ctx.epic} is not approved (approvals.mjs check exit ${ok.code}); the driver starts after "Ready to implement"`)
   const [claude, main, nn] = [system.which('claude'), git(ctx, ['worktree', 'list', '--porcelain']).text.split('\n')[0].slice(9), ctx.epic.split('-')[0]]
-  const root = resolve(main, ctx.settings.worktreeRoot ?? '..')
-  if (!claude || [root, ctx.state.path, claude].some((p) => /[\u0000-\u001f\u007f]/.test(p))) throw fail('no claude on PATH, or a path with a control character') // eslint-disable-line no-control-regex
-  let branch = (ctx.settings.integrationBranch || 'feature/epic-{NN}-{slug}').replace('{NN}', nn).replace('{slug}', ctx.epic.slice(nn.length + 1))
+  const root = resolve(main, ctx.raw.worktreeRoot ?? '..')
+  if (!claude || [root, ctx.state.path, claude].some((p) => /[\u0000-\u001f\u007f]/.test(p))) throw fail('no claude on PATH, or a path with a control character')
+  let branch = (ctx.raw.integrationBranch || 'feature/epic-{NN}-{slug}').replace('{NN}', nn).replace('{slug}', ctx.epic.slice(nn.length + 1))
   if (resolve(ctx.tree) === resolve(main)) { // Prepare (build.md step 1): the integration worktree
     ctx.tree = join(root, `${nn}-int`)
     const has = git(ctx, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).code === 0
@@ -463,7 +463,7 @@ function status(ctx, state) {
   const open = kit(ctx, ctx.tree, 'escalate.mjs', 'list', '--epic', ctx.epic, '--open').text.trim()
   const [steps, count] = [Object.entries(state.steps), (s) => Object.values(state.steps).filter((x) => x.state === s).length]
   for (const line of [...(open ? open.split('\n').map((l) => `open: ${l}`) : []), `drive: epic ${ctx.epic}: ${state.end ?? `running (keeper pid ${state.keeper?.pid ?? '?'})`}`,
-    `cost: $${(state.usd ?? 0).toFixed(2)} of $${state.maxUsd}; tokens ${steps.reduce((n, [, s]) => n + (s.tokens ?? 0), 0)}; since ${new Date(state.startedAt).toISOString()}`,
+    `cost: $${(state.usd ?? 0).toFixed(2)} of $${state.maxUsd}; tokens ${steps.reduce((n, [, s]) => n + (s.tokens ?? 0), 0)}`,
     ...steps.filter(([, s]) => s.state === 'run').map(([id, s]) => `run: ${id} ${Math.round((ctx.system.now() - s.started) / MIN)} min (${s.model ?? 'script'})`),
     `steps: ${count('ok')} done, ${count('fail')} failed; idle while work was ready: ${idleMinutes(lines(ctx.file('log.jsonl')))} min`]) ctx.system.out(line)
   return 0
