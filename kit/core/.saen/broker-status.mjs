@@ -23,7 +23,10 @@
 //                             ({ leases, queue, free, caps, head }) and { limits, hold, names (lines), pool
 //                             (broker-stacks.mjs list(), or null), actions (broker-idle.mjs review(), or null),
 //                             watchman (open incidents, or null), only (a lease id, or undefined) }
-//                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds)
+//                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
+//                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
+//                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
+//                             borrowed ends its line with `  lent`
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
@@ -104,7 +107,7 @@ function leaseLines(one, system) {
   const range = (part, unit) => `${unit === 'GB' ? gb(part.grant) : part.grant} ${unit} (${part.min}-${part.max})`
   const stack = Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
   const ports = Array.isArray(one.ports) && one.ports.length > 0 && one.ports.every(Number.isSafeInteger) ? `  ports ${one.ports.join(',')}` : '' // a 1.8.3 lease has none
-  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}`]
+  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}${one.lent === true ? '  lent' : ''}`]
   const progress = progressOf(one.id, system)
   if (progress !== null) lines.push(`    progress: ${progress.line} (${Math.floor(progress.ageS / 60)} min ago)`)
   return lines
@@ -115,6 +118,9 @@ export function statusLines(snapshot, settings, system) {
   const { leases, queue, free, caps, head = null, limits = null, hold = null } = snapshot
   if (snapshot.only !== undefined) return leases.filter((one) => one.id === snapshot.only).flatMap((one) => leaseLines(one, system)).map(safeText)
   const lines = [`caps: ${caps.on ? 'on' : 'off'} (${caps.reason})`]
+  const lend = snapshot.lend
+  if (lend?.on === true && lend.room) lines.push(`lend: on (counted by use: ${lend.room.cpu} CPUs and ${gb(lend.room.mem)} GB free)`)
+  else if (lend?.on === false) lines.push(`lend: off (${lend.reason})`)
   if (free !== null && limits !== null) {
     const load = system.loadavg()[0] / limits.cpus
     const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`
