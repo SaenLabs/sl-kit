@@ -379,7 +379,9 @@ export function driverOf(id, system = SYSTEM) {
       if (one?.session === id && typeof one.driver === 'string') return { driver: one.driver, epic: one.epic ?? null }
     }
     return null
-  } catch {
+  } catch (error) {
+    // A state "folder" that is not a folder holds no list, so no driver ever wrote one there: the same as no file.
+    if (error?.code === 'ENOTDIR') return null
     return { why: `${DRIVEN} cannot be read` }
   }
 }
