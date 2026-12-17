@@ -309,33 +309,37 @@ export function rebalance(snapshot, system = SYSTEM) {
 // A run whose memory sits at its MemoryHigh is throttled and reclaimed by the kernel even while the machine has memory
 // free, and its stalls show as the machine's memory pressure (broker-psi.mjs). squeezed(lease): the scope's memory.high
 // (a number, not `max`) and memory.current, read from its control group, with current at or above AT_HIGH x high;
-// null when not, or when either cannot be read. squeeze(snapshot) (snapshot as rebalance's, caps on, free.mem above 0):
-// each such run of a stated memory range (memCap), release first, then final, builder, nightly, the earliest first,
-// gets MemoryHigh (`systemctl --user set-property --runtime saen-<id>.scope MemoryHigh=<GB>G`, only that) raised to its
-// memory maximum when that is 0.1 GB or more above it and what it adds fits the free room, else to 1.25 x its use within
-// the free room; never by less than 0.1 GB. The free room is broker.mjs's FREE MEMORY: MemAvailable less the reserve and the unused part of each grant,
-// so a raise never reaches the reserve; what a run is counted at there is the larger of its grant and its use, and
-// only the part above that is taken. Its lease's memory grant becomes the new MemoryHigh. Nothing is lowered and
+// null when not, or when either or its memory.max cannot be read. squeeze(snapshot) (snapshot as rebalance's, caps on,
+// free.mem above 0): each such run of a stated memory range (memCap), release first, then final, builder, nightly, the
+// earliest first, gets MemoryHigh (`systemctl --user set-property --runtime saen-<id>.scope MemoryHigh=<GB>G`, only
+// that) raised to its memory maximum when that is 0.1 GB or more above it and what it adds fits the free room, else to
+// 1.25 x its use within the free room; never past its memory maximum or its MemoryMax, and never by less than 0.1 GB.
+// The free room is broker.mjs's FREE MEMORY (MemAvailable less the reserve and the unused part of each grant) less the
+// minimum memory of the waiting head (snapshot.head, else queue[0]), so a raise never reaches the reserve and never
+// takes what the head needs; what a run is counted at there is the larger of its grant and its use, and only the part
+// above that is taken. Its lease's memory grant becomes the new MemoryHigh. Nothing is lowered and
 // nothing is stopped. settle says `raised MemoryHigh of <class> '<what>' to <GB> GB (it used <GB> GB at its limit of
 // <GB> GB; <GB> GB free)`. Run by rebalance, and by broker.mjs's sampler of the run's own lease.
 const AT_HIGH = 0.95
 export function squeezed(lease, system = SYSTEM) {
   const dir = typeof lease?.scope === 'string' ? scopeDir(lease) : null
   if (dir === null) return null
-  const read = (file) => attempt(() => /^(\d{1,20})\n?$/.exec(system.readFile(`${dir}/${file}`).toString('latin1'))?.[1] ?? null)
-  const [high, current] = [Number(read('memory.high') ?? Number.NaN), Number(read('memory.current') ?? Number.NaN)]
-  return high > 0 && current >= AT_HIGH * high ? { highGb: high / GIB, useGb: current / GIB } : null
+  const read = (file) => attempt(() => /^(\d{1,20}|max)\n?$/.exec(system.readFile(`${dir}/${file}`).toString('latin1'))?.[1] ?? null)
+  const [high, current, hard] = ['memory.high', 'memory.current', 'memory.max'].map((file) => read(file)).map((text) => (text === 'max' ? Infinity : Number(text ?? Number.NaN)))
+  if (!(hard > 0)) return null // its MemoryMax cannot be read: nothing is raised
+  return high > 0 && Number.isFinite(high) && current >= AT_HIGH * high ? { highGb: high / GIB, useGb: current / GIB, maxGb: hard / GIB } : null
 }
 export function squeeze(snapshot, system = SYSTEM) {
   if (snapshot?.caps?.on !== true || !(snapshot.free?.mem > 0)) return []
-  let room = snapshot.free.mem
+  const head = 'head' in snapshot ? snapshot.head : snapshot.queue?.[0]
+  let room = tenth(snapshot.free.mem - (Number.isFinite(head?.mem?.min) ? head.mem.min : 0) + 1e-9) // the head's memory stays the head's
   const changes = []
   for (const one of snapshot.leases.filter((l) => l.memCap === true && typeof l.scope === 'string').sort((a, b) => rank(a) - rank(b) || a.since - b.since)) {
     const at = room > 0 ? squeezed(one, system) : null
     if (at === null || systemdLate.has(system)) continue
     const counted = Math.max(one.mem.grant, at.useGb) // what the free room already counts the run at
     const toMax = one.mem.max - counted <= room && one.mem.max - at.highGb >= 0.1 - 1e-9 // its maximum fits and raises it
-    const to = tenth(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room))
+    const to = tenth(Math.min(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room), one.mem.max, at.maxGb)) // never past its --mem maximum or its MemoryMax
     if (!(to - at.highGb >= 0.1 - 1e-9)) continue
     const ran = system.exec('systemctl', ['--user', 'set-property', '--runtime', `${unit(one)}.scope`, `MemoryHigh=${gb(to)}G`], toolEnv(system))
     if (ran.why) (systemdLate.add(system), system.err(`${NAME}: systemctl did not answer (${ran.why}); live caps are not changed again by this run\n`))

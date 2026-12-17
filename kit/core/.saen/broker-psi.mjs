@@ -1,8 +1,8 @@
 // broker-psi.mjs: memory pressure (Linux PSI) for broker.mjs.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs; it
-// has no command line. It uses Node built-ins, reads /proc/pressure/memory and three memory files of each lease's control
-// group, and starts nothing. Importing it runs nothing; the
+// has no command line. It uses Node built-ins, reads /proc/pressure/memory, /proc/meminfo and three memory files of each
+// lease's control group, and starts nothing. Importing it runs nothing; the
 // system argument of each function is for tests (a system without some of the members below gets them from SYSTEM).
 //
 // THE FILE: `/proc/pressure/memory` (Linux 4.20 and later) says how much of the last 10 s some task waited for memory:
@@ -23,8 +23,11 @@
 //                                          explain the pressure: a scope whose memory.current is at or above 95 % of
 //                                          its memory.high (a number, not `max`) stalls on its own limit, and its own
 //                                          `memory.pressure` some avg10 is pressure of that scope alone. The largest
-//                                          such one is taken off the machine's avg10, and only what is left holds. A
-//                                          scope file that cannot be read explains nothing (the hold stands)
+//                                          such one is taken off the machine's avg10, and only what is left holds. Only
+//                                          while the machine has memory free (/proc/meminfo MemAvailable above the
+//                                          reserve, as broker-caps.mjs reserveOf); else, or when meminfo or a scope file
+//                                          cannot be read, the hold stands. Once a raise lifts the scope off its limit
+//                                          it explains nothing, so the hold can come back until avg10 decays
 //   watchPressure(lease, settings, system) for a `final` or `release` lease, when there is PSI: looks every EVERY_MS
 //                                          and calls system.log({ type: 'disturbed', lease, class, what, repo,
 //                                          reason: 'memory pressure <p>%' }) once each time avg10 rises from below
@@ -32,6 +35,7 @@
 //                                          cannot parse changes nothing). Other classes, or no PSI: nothing.
 //                                          { stop() }, safe to repeat. A log that fails never fails the run
 //   SYSTEM                                 readPressure() (the file's text, or null when there is none),
+//                                          readMeminfo() (/proc/meminfo's text, or null),
 //                                          readScope(path, name) (memory.high, memory.current or memory.pressure of a
 //                                          control group under /sys/fs/cgroup: its text, or null when there is none) and
 //                                          every(ms, fn) (a repeating unref'd timer; returns the function that ends it)
@@ -45,6 +49,7 @@ const WATCHED = Object.freeze(['final', 'release'])
 const SOME = /^some avg10=(\d{1,3}(?:\.\d{1,4})?)(?: |$)/m
 const NO_PSI = new Set(['ENOENT', 'ENOTDIR', 'ENOTSUP', 'EOPNOTSUPP'])
 const MAX_SCOPES = 64
+const GIB = 1024 ** 3
 const AT_LIMIT = 0.95 // a scope's memory.current at or above this share of its memory.high sits at its limit
 const SCOPE_FILES = Object.freeze(['memory.high', 'memory.current', 'memory.pressure'])
 const CGROUP_PATH = /^[\w@.:-]+(?:\/[\w@.:-]+)*$/
@@ -80,6 +85,8 @@ const cgroupOf = (scope) => {
 export const SYSTEM = Object.freeze({
   /** The file's text (at most MAX_BYTES + 1 bytes of it), or null when this computer has no PSI. */
   readPressure: () => readText(FILE),
+  /** /proc/meminfo's text, or null when there is none. */
+  readMeminfo: () => readText('/proc/meminfo'),
   /** One memory file of a control group: its text, or null when it is not there. */
   readScope: (scope, name) => {
     const path = cgroupOf(scope)
@@ -127,6 +134,17 @@ function ownPressure(scope, system) {
   return typeof text === 'string' && text.length <= MAX_BYTES ? percent(Number(SOME.exec(text)?.[1] ?? Number.NaN)) : null
 }
 
+/** Whether the machine has memory free beyond the reserve (MemAvailable above broker.reserveMemGb, 8 when missing, at
+ * most a quarter of MemTotal: broker-caps.mjs reserveOf's rule); false when /proc/meminfo cannot be read. */
+function memoryFree(settings, system) {
+  const text = attempt(() => member(system, 'readMeminfo')())
+  if (typeof text !== 'string' || text.length > MAX_BYTES) return false
+  const kb = (key) => Number(new RegExp(`^${key}:\\s+(\\d{1,15}) kB$`, 'm').exec(text)?.[1] ?? Number.NaN) * 1024
+  const [total, available, set] = [kb('MemTotal'), kb('MemAvailable'), settings?.broker?.reserveMemGb]
+  const reserve = Math.min(Number.isFinite(set) && set >= 0 ? set : 8, Math.floor((total / GIB / 4) * 10 + 1e-9) / 10)
+  return total > 0 && available >= 0 && available / GIB - reserve > 0
+}
+
 /** Whether a new lease waits for memory pressure. See the top of this file. rest: [scopes,] system. */
 export function holdNew(settings, ...rest) {
   const system = rest.find((one) => !Array.isArray(one)) ?? SYSTEM
@@ -135,6 +153,7 @@ export function holdNew(settings, ...rest) {
   if (now === null || !now.ok) return null
   const { holdAvg10 } = thresholds(settings)
   if (now.avg10 < holdAvg10) return null
+  if (scopes.length === 0 || !memoryFree(settings, system)) return reasonOf(now.avg10) // the machine itself is short: the hold stands
   const own = Math.max(0, ...scopes.map((scope) => ownPressure(scope, system) ?? 0))
   return now.avg10 - own >= holdAvg10 ? reasonOf(now.avg10) : null
 }
