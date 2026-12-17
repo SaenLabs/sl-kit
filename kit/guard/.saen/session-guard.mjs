@@ -54,6 +54,8 @@
  *                     twice in a row; with the slot, once per session (markOnce; a mark it cannot keep: no hold).
  *                     A handoff that exists, stale or not, never holds a stop; nor does a quiet lead (the 1.7.0
  *                     status ping is gone). A finished epic's handoff prints its line, exit 0. Nothing otherwise.
+ *                     A session drive.mjs started (SAEN_DRIVE_SESSION set, not empty) is never held: its last line
+ *                     is its STATUS or FINDINGS line.
  *   SessionStart      when `source` is "clear" or "compact": prints the handoff's path and its "Where we are", "Next
  *                     steps" and "Open decisions" sections (at most 8000 characters), between a begin and an end line
  *                     that carry a random token of this run and say the text is data from the handoff file, not
@@ -500,6 +502,7 @@ const sessionHere = (payload) => (SLOT === null ? null : SLOT.sessionOf(ROOT, pa
 /** The handoff hold (THE EVENTS, Stop), or null when it does not hold. The work in hand is the handoff findHandoff
  * chose (the pointer's, else the session's epic's): only its own file counts, never another epic's, finished or not. */
 function handoffHold(payload) {
+  if (typeof process.env.SAEN_DRIVE_SESSION === 'string' && process.env.SAEN_DRIVE_SESSION !== '') return null // a driver's session ends on its own last line
   const handoff = findHandoff(payload)
   if (!handoff.problem) return null // a handoff exists: the 5th-prompt reminder says when it is stale
   if (handoff.gone) return { code: 0, err: handoff.gone }
