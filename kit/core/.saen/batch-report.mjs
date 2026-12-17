@@ -3,10 +3,11 @@
 // need, what was not checked. It keeps the logs of a green run.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. It uses Node built-ins and the
-// kit's scripts beside it. It starts only git, through the system's function, from a list of arguments. Importing it
-// runs nothing; it has no command line.
+// kit's scripts beside it. It starts only git, through the system's function (and affected-tests.mjs's own), from a
+// list of arguments. Importing it runs nothing; it has no command line.
 //
-// Everything here is a report: nothing in this file changes a part's result, the exit code or a record.
+// Everything here is a report: nothing in this file changes a part's result, the exit code or a record. It writes
+// fix-plan.json, which only says what to fix.
 //
 // LOGS. A green run's part logs are copied to `<state folder>/batch-logs/<repo>-<epic>/<time>-<random>/` (folders
 // 0700, files 0600) and the temp folder is removed; the newest 5 runs of an epic stay. When they cannot be copied the
@@ -19,21 +20,59 @@
 // UNITS. Each of those merged stories with no green unit record of its story tip (the merge's second parent), as
 // builder-return.mjs unitsCheck judges it, with its setting and exemptions: one warning. It never refuses.
 //
-// Exports: KEEP, lessOf, report, readLog (test-summary.mjs's).
+// THE FAILURES OF A RED RUN (failuresEnd). After the report, one list of every failure of every red part: each test that
+// test-summary.mjs finds in the part's log, all of them, not the first 40, and for a red part whose log names none, the
+// part with why it is red. A part whose command stopped at its first failure is named, because its list may be short:
+// its log shows `Bail out!` (TAP), `Testing stopped early after` or `<n> did not run` (Playwright),
+// ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL (pnpm), a Vitest `Tests` row whose counts add up to less than its total, or a
+// line `STOPPED: <check name>` that the repo's command prints for a check that stopped at its first failing step (it
+// is named with that check); or its command holds --bail, --test-bail or --max-failures.
+// THE FIX PLAN, `fix-plan.json` in the run's folder (mode 0600): the failures grouped by failing test file; two groups
+// are joined when their tests read one common changed source file, as the change map has it (readersOf); one fix story
+// for each group. Its files are its test files and the changed source files they read, so two groups share no file
+// and their fixers can run side by side. Everything is one group when the map cannot place a failure: a failure with
+// no file, a file that is not one known test file, a red part whose log names no failure, or a map that failed.
+// The plan and the last line name the same complete check, run once after the fixes (batch-check.mjs refuses one
+// part alone then).
+// THE CHANGE MAP (readersOf). For each changed source file of base..head (not a document, not a test file by the kit's
+// rule, at most 200), the test files that read it: affected-tests.mjs's answer for that one file, called in this
+// process. A deleted file, one that affected-tests.mjs cannot place (`cannot place`: its group's tests are its
+// readers) or a call that fails is named in `unplaced`; more than 200 changed source files, or a diff that cannot be
+// read, is `why`. batch-check.mjs hands the readers to commands.checksForChange and turns the screens to FULL when
+// the map cannot tell (see its header).
+//
+// THE SAME CHECK (sameCheck). When the newest batch check of the epic on an earlier commit of HEAD's history is red and
+// HEAD has no batch line yet, a run whose --parts leaves out a part that red check ran is refused, with the command.
+//
+// Exports: KEEP, MAX_MAPPED, lessOf, report, readLog (test-summary.mjs's), readersOf, stoppedEarly, failuresEnd,
+// sameCheck.
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import process from 'node:process'
+import { main as affectedTests } from './affected-tests.mjs'
+import { batchState, readBatches } from './batch-records.mjs'
 import { unitsCheck } from './builder-return.mjs'
-import { read } from './check-records.mjs'
+import { isDocument } from './change-map.mjs'
+import { isTestFile, read } from './check-records.mjs'
 // merge-check.mjs imports batch-check.mjs, which imports this file: a cycle, safe while nothing is used at load time.
 // It must stay a static import: import() would wait for batch-check.mjs, which waits for this.
+// affected-tests.mjs runs git itself (spawnSync, a list of arguments, no shell) when readersOf calls it.
 import { findMerge } from './merge-check.mjs'
+import { parseChecks } from './rerun-records.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { skippedInLog } from './skipped-tests.mjs'
 import { readLog, summarize } from './test-summary.mjs'
 
 export { readLog }
 export const KEEP = 5
+export const MAX_MAPPED = 200
+const FIX_PLAN = 'fix-plan.json'
+const AFFECTED = /^affected-tests: \d+ tests for \d+ changed files/
+const UNPLACED = /^affected-tests: cannot place .* \((.*)\): its group /
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f]/ // a path with a bidi character: affected-tests.mjs refuses it
+const BOM = new RegExp(`^${String.fromCharCode(0xfeff)}`)
 const MAX_SKIPPED = 40
 const RUN_NAME = /^\d{8}T\d{9}Z-/
 const STORY_FILE = /^STORY-(\d{1,4}\.\d{1,3}[a-z]?)(?:-.*)?\.md$/
@@ -167,4 +206,203 @@ export function report(ctx, results) {
   } catch (error) {
     say(`warning: the merged stories could not be checked for a unit record: ${why(error)}`)
   }
+}
+
+// ── the change map, the failures and the fix plan ────────────────────────────
+/** The answer of commands.checksForChange: { scope: names | shared | full, names (also beside FULL) }; throws.
+ * batch-check.mjs exports it. */
+export function parseAnswer(bytes) {
+  const word = (line) => line.replace(BOM, '').trim().toUpperCase()
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split('\n') // throws for bad bytes
+  const scope = text.some((line) => word(line) === 'FULL') ? 'full' : text.some((line) => word(line) === 'SHARED') ? 'shared' : 'names'
+  const all = parseChecks(Buffer.from(text.filter((line) => !['FULL', 'SHARED'].includes(word(line))).join('\n')))
+  return { scope, names: [...new Set(all)].sort() } // rerun.mjs: every line checked
+}
+
+/** The change map of the batch, read once a run: readersOf for ctx { top, system, base, head }. */
+const mapOf = (ctx) => (ctx.mapped ??= readersOf(ctx, ctx.system))
+
+/**
+ * For commands.checksForChange: writes `readers.txt` in the run's folder, lines `<test file>\t<changed file>`, and
+ * returns { file, blind }: blind is null, or the reason an answer of names counts as FULL (the map cannot tell).
+ */
+export async function readersFor(ctx) {
+  const mapped = await mapOf(ctx)
+  const file = join(ctx.folder, 'readers.txt')
+  const lines = mapped.sources.flatMap(({ path, readers }) => readers.map((test) => `${test}\t${path}\n`))
+  writeFileSync(file, lines.join(''), { flag: 'wx', mode: 0o600 })
+  const first = mapped.unplaced[0]
+  const blind = mapped.why ?? (first === undefined ? null : `${first.path} (${first.why})`)
+  return { file, blind: blind === null ? null : `the change map cannot tell which checks read the changed files: ${blind}` }
+}
+/**
+ * After a red batch check, the same complete check (see the top of this file): null, or why the run is refused, with
+ * the command to run. Refused when `asked` (the --parts list; undefined: every part) leaves out a part that the newest
+ * batch check of the epic on a commit of HEAD's history ran, that commit's parts are not all green, and HEAD has no
+ * batch line yet. all: the parts the settings at HEAD set. Throws when the batch records cannot be read.
+ */
+export function sameCheck({ top, epic, head, all, asked }, system) {
+  const lines = readBatches({ epic }, system)
+  if (asked === undefined || lines.some((line) => line.commit === head)) return null
+  const before = lines.findLast((line) => system.git(top, ['merge-base', '--is-ancestor', line.commit, head]).status === 0)
+  if (before === undefined) return null
+  const ran = all.filter((part) => lines.some((line) => line.commit === before.commit && line.part === part))
+  const left = ran.filter((part) => !asked.includes(part))
+  if (left.length === 0 || batchState(lines, before.commit, ran).green) return null
+  const parts = ran.length === all.length ? '' : ` --parts ${ran.join(',')}`
+  return `the last batch check of this epic, on ${before.commit.slice(0, 12)}, was red: after the fixes the same ` +
+    `complete check runs once, never a part alone (left out: ${left.join(', ')}): node .saen/batch-check.mjs ` +
+    `--epic ${epic}${parts}`
+}
+
+/**
+ * The change map of base..head (see the top of this file): { sources: [{ path, readers }], unplaced: [{ path, why,
+ * readers (true when the group's tests stand in) }], why (null, or why there is no map at all) }.
+ */
+export async function readersOf({ top, base, head }, system) {
+  const none = (reason) => ({ sources: [], unplaced: [], why: reason })
+  const diff = system.git(top, ['diff', '--name-only', '--no-renames', '-z', base, head, '--'])
+  if (diff.status !== 0) return none('the changed files cannot be read')
+  const changed = diff.stdout.split('\0').filter((path) => path !== '' && !isDocument(path) && !isTestFile(path)).sort()
+  if (changed.length > MAX_MAPPED) return none(`more than ${MAX_MAPPED} changed source files`)
+  const [sources, unplaced] = [[], []]
+  for (const path of changed) {
+    if (HIDDEN.test(path)) { unplaced.push({ path: safeText(path), why: 'its name holds a control character', readers: false }); continue }
+    if (!existsSync(join(top, path))) { unplaced.push({ path, why: 'deleted', readers: false }); continue }
+    await new Promise((done) => setImmediate(done)) // a signal or a wait line is not held up by the map
+    let [out, err] = ['', '']
+    const code = await affectedTests([`./${path}`], { cwd: () => top, out: (text) => (out += text), err: (text) => (err += text) })
+    const lines = out.split('\n').filter(Boolean)
+    if (code === 2 || !lines.some((line) => AFFECTED.test(line))) {
+      unplaced.push({ path, why: `affected-tests.mjs could not read it (exit ${code})`, readers: false })
+      continue
+    }
+    const group = err.split('\n').map((line) => UNPLACED.exec(line)).find(Boolean)
+    if (group) unplaced.push({ path, why: group[1], readers: true })
+    sources.push({ path, readers: lines.filter((line) => !AFFECTED.test(line)) })
+  }
+  return { sources, unplaced, why: null }
+}
+
+/** The signs in a red part's log (and its commands) that it stopped at its first failure: one text each. */
+export function stoppedEarly(text, commands = []) {
+  // eslint-disable-next-line no-control-regex
+  const lines = String(text ?? '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/\r?\n/)
+  const found = []
+  for (const line of lines) {
+    const named = /^\s*STOPPED:\s*(\S.*?)\s*$/i.exec(line)
+    if (named) found.push(`${safeText(named[1]).slice(0, 200)} stopped at its first failure`)
+    if (/^\s*Bail out!/.test(line)) found.push('TAP: Bail out!')
+    const early = /Testing stopped early after \d+ maximum allowed failures?/.exec(line)
+    if (early) found.push(`Playwright: ${early[0]}`)
+    const unrun = /^\s+(\d+) did not run\b/.exec(line)
+    if (unrun) found.push(`Playwright: ${unrun[1]} did not run`)
+    if (line.includes('ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL')) found.push('pnpm stopped at the first failing package')
+    const row = /^\s*Tests\s+(.*)\((\d+)\)\s*$/.exec(line)
+    const counted = row ? [...row[1].matchAll(/(\d+) [a-z]+/g)].reduce((sum, one) => sum + Number(one[1]), 0) : 0
+    if (row && counted < Number(row[2])) found.push(`Vitest: ${Number(row[2]) - counted} of ${row[2]} tests did not run`)
+  }
+  for (const command of commands) {
+    const flag = /(?:^|\s)(--(?:bail|test-bail|max-failures))(?![\w-])/.exec(command ?? '')
+    if (flag) found.push(`its command holds ${flag[1]}`)
+  }
+  return [...new Set(found)]
+}
+
+/** The repo path of a file a log names, or null when it is not exactly one file that git knows. */
+function placeFile(file, top, known) {
+  if (file === null) return null
+  const own = relative(top, isAbsolute(file) ? file : resolve(process.cwd(), file))
+  if (!own.startsWith('..') && !isAbsolute(own) && known.has(own)) return own
+  if (known.has(file)) return file
+  const ends = [...known].filter((path) => path.endsWith(`/${file}`))
+  return ends.length === 1 ? ends[0] : null
+}
+
+/** The fix stories: groups of failing test files joined by a changed source file that tests of both read. */
+function groupsOf(failures, mapped) {
+  const files = [...new Set(failures.map((one) => one.file))].sort()
+  const parent = new Map(files.map((file) => [file, file]))
+  const root = (file) => (parent.get(file) === file ? file : root(parent.get(file)))
+  for (const { readers } of mapped?.sources ?? []) {
+    const hit = readers.filter((reader) => parent.has(reader))
+    for (const reader of hit.slice(1)) parent.set(root(reader), root(hit[0]))
+  }
+  const groups = new Map()
+  for (const file of files) groups.set(root(file), [...(groups.get(root(file)) ?? []), file])
+  return [...groups.values()].map((tests) => {
+    const reads = (mapped?.sources ?? []).filter(({ readers }) => readers.some((reader) => tests.includes(reader)))
+      .map(({ path }) => path)
+    return { tests, reads, failures: failures.filter((one) => tests.includes(one.file)) }
+  })
+}
+
+/**
+ * Ends a red run (see the top of this file): says one list of every failure of every red part, names a part that
+ * stopped at its first failure, writes fix-plan.json in the run's folder and says how to run the same check again.
+ * ctx: { top, system, say, epic, head, base, folder, logs, commands, parts (the --parts list, or undefined) }.
+ * results: { part, ok, why }. ran: the parts this run ran. Returns the plan.
+ */
+export async function failuresEnd(ctx, results, ran) {
+  const { top, system, say, folder, logs } = ctx
+  const texts = { units: ['unitAll'], 'units-shared': ['unitShared'], screens: ['runChecks', 'keyChecks'] }
+  const how = { commandsOf: (part) => (texts[part] ?? []).map((key) => ctx.commands?.[key]),
+    rerun: `node .saen/batch-check.mjs --epic ${ctx.epic}${ctx.parts ? ` --parts ${ran.join(',')}` : ''}` }
+  const [failures, parts] = [[], []]
+  for (const one of results.filter((result) => !result.ok)) {
+    const text = readLog(logs[one.part].path) ?? ''
+    const listed = summarize(text, logs[one.part].path).failures
+      .map(({ file, line, name }) => ({ part: one.part, file, line, name }))
+    if (listed.length === 0) {
+      listed.push({ part: one.part, file: null, line: null, name: `its log names no failing test (${one.why})` })
+    }
+    failures.push(...listed)
+    parts.push({ part: one.part, why: one.why, log: logs[one.part].path, failures: listed.length,
+      stoppedEarly: stoppedEarly(text, how.commandsOf(one.part)) })
+  }
+  const listing = system.git(top, ['ls-files', '-z'])
+  const known = new Set(listing.status === 0 ? listing.stdout.split('\0').filter(Boolean) : [])
+  const placed = failures.map((one) => {
+    const path = placeFile(one.file, top, known)
+    return { ...one, file: path ?? one.file, known: path !== null && isTestFile(path) }
+  })
+  const lost = placed.find((one) => !one.known)
+  let [oneGroup, mapped] = [null, null]
+  if (lost !== undefined) {
+    oneGroup = lost.file === null ? `the map cannot place a failure of ${lost.part} that names no test file`
+      : `the map cannot place ${lost.file}: it is not one known test file`
+  } else if (new Set(placed.map((one) => one.file)).size > 1) {
+    mapped = await mapOf(ctx)
+    const gone = mapped.unplaced.find((one) => !one.readers)
+    if (mapped.why !== null) oneGroup = `the change map cannot be read: ${mapped.why}`
+    else if (gone !== undefined) oneGroup = `the change map cannot place ${gone.path} (${gone.why})`
+  }
+  const clean = placed.map(({ known: _known, ...one }) => one)
+  const groups = oneGroup === null ? groupsOf(clean, mapped)
+    : [{ tests: [...new Set(clean.map((one) => one.file).filter((file) => file !== null))].sort(), reads: [], failures: clean }]
+  const stories = groups.map((group, at) => ({ id: `fix-${at + 1}`, tests: group.tests, reads: group.reads,
+    files: [...new Set([...group.tests, ...group.reads])].sort(), failures: group.failures }))
+  const plan = { v: 1, epic: ctx.epic, commit: ctx.head, base: ctx.base, time: new Date(system.wall()).toISOString(),
+    rerun: how.rerun, failures: clean.length, parts, oneGroup, stories }
+  say(`failures: ${clean.length} in ${parts.length} red part${parts.length === 1 ? '' : 's'}, every one:`)
+  for (const one of clean) {
+    say(`fail: ${one.part}: ${one.file ?? '?'}${one.line === null ? '' : `:${one.line}`} ${one.name}`)
+  }
+  for (const part of parts) {
+    for (const sign of part.stoppedEarly) say(`stopped early: ${part.part}: ${sign}; its list may be short`)
+  }
+  const path = join(folder, FIX_PLAN)
+  try {
+    writeFileSync(path, `${JSON.stringify(plan, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+    const many = stories.length === 1 ? '1 fix story' : `${stories.length} fix stories that share no file, so their ` +
+      'fixers can run side by side'
+    say(`fix plan: ${many}${oneGroup === null ? '' : ` (one group: ${oneGroup})`}: ${path}`)
+  } catch (error) {
+    say(`fix plan: not written (${why(error)})`)
+  }
+  for (const story of stories) {
+    say(`${story.id}: ${story.tests.join(', ') || 'no test file'}${story.reads.length > 0 ? `; reads ${story.reads.join(', ')}` : ''}`)
+  }
+  say(`after the fixes, run the same complete check once, never one part alone: ${how.rerun}`)
+  return plan
 }
