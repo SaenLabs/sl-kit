@@ -20,7 +20,7 @@ node .saen/drive.mjs next --epic <folder>
   session (`Bash`, `Bash(*)`, `Edit`, `Write`, or `Bash(<program>:*)` for a shell, `env`, `node`, `npx`, `npm`, `git`
   and the like): narrow it first. It also refuses `--max-usd` or `--max-hours` over the owner's ceiling (below); a
   resume after a budget or hours stop until the owner has answered that stop's escalation (`node .saen/escalate.mjs
-  answer --epic <folder> --id E<n> --owner "<words>"`; the lead's answer does not count); a repo without the guard layer's
+  answer --epic <folder> --id E<n> --owner "<words>"`; the lead's answer is refused); a repo without the guard layer's
   command guard (`.saen/command-guard.mjs`: only it refuses a session's hook skip, `git commit --no-verify` with the
   flag anywhere), or whose hook entries `node .saen/hooks.mjs check` finds missing; and a repo whose commands give no
   runner a session may use (A session, below). It prints `drive: test runners: <runner> | ...`. It makes the epic's

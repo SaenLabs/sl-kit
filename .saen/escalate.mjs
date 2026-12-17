@@ -26,6 +26,7 @@
 //   - Question: <one line, 1 to 500 characters>
 //   - Option 1: <text, at most 200 characters> (Recommended)     1 to 6 options, the mark on at most one
 //   - Answer: <empty, until it is answered> | <YYYY-MM-DD>, the owner: "<words>" | <YYYY-MM-DD>, the lead: <text>
+// A driver's budget or hours stop (stage drive) takes only the owner's answer: --lead and withdraw are exit 1.
 // No text holds a line break, a control or a direction character. The file is never read or written through a link;
 // each write holds ESCALATIONS.md.lock, writes a temporary file, renames it and reads the result again.
 //
@@ -65,6 +66,7 @@ const ENTRY_ID = /^E([1-9]\d{0,5})$/
 const HEAD = /^## E([1-9]\d{0,5}): (open|answered|withdrawn)$/
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 const DONE = /^\d{4}-\d{2}-\d{2}, the (?:owner: ".+"|lead: .+)$/
+const CAP = /^The driver ended: stopped: the (?:budget of|limit of \d+ h)/
 // control characters, and the Unicode marks that reorder the text around them or break a line
 const HIDDEN = new RegExp(
   '[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]',
@@ -325,12 +327,11 @@ function addInput(got, options) {
     recommended = Number(asked)
   }
   const given = got['--blocks']
-  const ids = given === undefined || given === 'none' ? [] : given.split(',').map((id) => id.trim())
-  if (!ids.every((id) => STORY.test(id)) || new Set(ids).size > MAX.blocks) {
+  const ids = [...new Set(given === undefined || given === 'none' ? [] : given.split(',').map((id) => id.trim()))]
+  if (!ids.every((id) => STORY.test(id)) || ids.length > MAX.blocks) {
     throw bad('--blocks is story ids such as 109.3 or 109.4a, comma separated, or none')
   }
-  const blocks = [...new Set(ids)]
-  return { session: got['--session'], stage: got['--stage'], question, options: list, recommended, blocks }
+  return { session: got['--session'], stage: got['--stage'], question, options: list, recommended, blocks: ids }
 }
 
 function answerInput(got) {
@@ -359,12 +360,8 @@ function parseArgs(args) {
   const epic = got['--epic']
   if (epic === undefined) throw bad('--epic is needed')
   if (!FOLDER.test(epic) || epic.includes('..')) throw bad('--epic is a folder name under docs/epics, as 109-kit-1.8.3')
-  const make = {
-    add: () => addInput(got, options),
-    answer: () => answerInput(got),
-    withdraw: () => ({ n: entryId(got) }),
-    list: () => ({ open: got['--open'] === true }),
-  }
+  const make = { add: () => addInput(got, options), answer: () => answerInput(got),
+    withdraw: () => ({ n: entryId(got) }), list: () => ({ open: got['--open'] === true }) }
   return { name: args[0], epic, input: make[args[0]]() }
 }
 
@@ -426,6 +423,10 @@ function close(input, where, system, status, said) {
     const at = items.find((e) => e.bad && e.named === n)?.line
     if (entry === undefined) throw stop(`E${n} is ${at ? `unreadable, line ${at} of` : 'not in'} ${where.rel}/${FILE}`)
     if (entry.status !== 'open') throw stop(`E${n} is ${entry.status}`)
+    if (entry.stage === 'drive' && CAP.test(entry.question) && !said?.startsWith('the owner: ')) {
+      const command = `node .saen/escalate.mjs answer --epic ${basename(where.rel)} --id E${n} --owner "<words>"`
+      throw stop(`E${n} is a driver cap: only the owner answers it: ${command}`)
+    }
     lines[entry.at] = `## E${n}: ${status}`
     if (said !== null) lines[entry.at + entry.answerAt] = `- Answer: ${day}, ${said}`
     return { n, text: render(lines, was) }
@@ -451,10 +452,9 @@ function list(input, where) {
 }
 
 const RUN = {
-  add,
+  add, list,
   answer: (input, where, system) => close(input, where, system, 'answered', input.said),
   withdraw: (input, where, system) => close(input, where, system, 'withdrawn', null),
-  list,
 }
 
 /** Runs the command `args` names and returns the exit code (see the top of the file). */
