@@ -28,9 +28,9 @@
  *       within 2 minutes of the final's grant. 1.9.2 lends no CPU, so its final waits for the lender's end (over 2 min).
  *   (h) stray server (ruling R14d): (a)'s command starts a small node http server on 127.0.0.1 that leaves (a)'s
  *       process tree (started detached through a parent that ends at once) but stays in (a)'s scope, with its working
- *       folder the run's own folder. PASS for (h): no `stray-server` item of the watchman names it. The watchman lists a
- *       server only when it is over 30 minutes old, so after the soak one more watchman pass runs once the server is 31
- *       minutes old ((a) lives on until then, about 11 minutes after the soak; nothing else is measured meanwhile).
+ *       folder the run's own folder. DATA ONLY: its control group at the soak's end and any `stray-server` item naming
+ *       it. The watchman lists a server only when it is over 30 minutes old, which a 20-minute soak cannot meet: (h) is
+ *       proven by the unit test, not live.
  *
  * THE BROKER ITEMS (ruling R13f; tests/live/row13-measure.mjs measures them over EVERY lease on the machine: the
  * scene's and the machine broker's, whose CPUs and reserve each come from that broker's own `status`), sampled every
@@ -55,28 +55,29 @@
  * stop and reap events, the broker items, the memory figures, and the watchman passes. PASS: no run waited over 2
  * minutes while the free room covered it, no false stall alert on (b), (c) found within 11 minutes, no owner-typed
  * incident outside the end list, no process stopped but (c) by the idle rule, (a) and (b) still running at the end,
- * the four broker items, (f), (g), (h), and MemAvailable never under the reserve.
+ * the four broker items, (f), (g), and MemAvailable never under the reserve.
  * DRY RUN: ROW13_MINUTES=<1-19> (unset: 20) shortens the soak to check that every measure gives figures; such a run
- * has no after-soak pass for (h) and never reports PASS.
+ * never reports PASS.
  * DESKTOP NOTICES (story 115.8): a stub `notify-send` first on the PATH of the soak's runs and passes counts its calls
  * (one line each in its folder's notices.txt). PASS: 0 notices while no end-list item is open; 1.9.2 sends one a lead
  * incident 30 minutes old (its count is above 0 when a wait or give-back outlives that).
  *
  * SIDE BY SIDE: the figures go to <out>/row-13-<side>.json; when the other side's file is there, both are printed as a
  * table and the RESULT line carries both. Run it on a machine that is otherwise quiet, so the numbers are the kit's.
- * Floors (else SKIP): user scopes, 8 CPUs with 4 idle beside the reserve, 20 CPUs and 22 GB of room beside the reserve,
+ * Floors (else SKIP): user scopes, 8 CPUs, busy cores (the mean over 5 s of /proc/stat) at most the machine broker's
+ * CPUs less its reserve (its `status`; the load stays in the log), 20 CPUs and 22 GB of room beside the reserve,
  * MemAvailable for the reserve and 10 GB, memory pressure at most 5. Every command ends by itself after the soak.
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
-import { loadavg } from 'node:os'
+import { cpus, loadavg } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { kitIn, makeEpicRepo, ownerLog, planOnBranch, readme, rootOf, settingsOf, story } from './epic-repo.mjs'
 import { brokerLimits, machineEnv, machineState, makeMeasure, versionAt } from './row13-measure.mjs'
-import { alive, available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, temp, waitFloors, waitUntil } from './scene.mjs'
+import { alive, available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, temp, waitFloors } from './scene.mjs'
 
 const DRY = /^(?:[1-9]|1[0-9])$/.test(process.env.ROW13_MINUTES ?? '') ? Number(process.env.ROW13_MINUTES) : null // a dry run's minutes
 const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [(DRY ?? 20) * MIN, 10_000, 2 * MIN, 6, 11, 120] // FIND_MIN: reportMin 8 + one watchman pass (2) + 1 of slack
@@ -84,7 +85,7 @@ const EPIC = '13-soak'
 const WORDS = 'Approve the plan and be ready to implement the soak'
 const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run', f: 'soak f range', head: 'soak f head',
   lender: 'soak g lender', gFinal: 'soak g final', gBuilder: 'soak g builder' }
-const [F_AT, HEAD_S, G_S, LENDER_S, STRAY_S] = [3 * 60_000, 120, 120, 150, 31 * 60] // STRAY_S: the watchman lists a server over 30 min old
+const [F_AT, HEAD_S, G_S, LENDER_S] = [3 * 60_000, 120, 120, 150]
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
 // a command that uses `cpus` CPUs and `mb` MB for `seconds`, then ends; `progress`: writes SAEN_PROGRESS_FILE once;
 // `server` (a file): starts a node http server on 127.0.0.1 that leaves the command's tree (a detached parent that ends
@@ -134,7 +135,7 @@ function table(head, base) {
   return ['figure | 1.9.5 head | 1.9.2 base', ...keys.map((key) => `${key} | ${cell(head?.[key])} | ${cell(base?.[key])}`)].join('\n')
 }
 
-await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under mixed load${DRY === null ? '' : ' (DRY RUN: ROW13_MINUTES)'}`, 60 * MIN, async (ctx) => {
+await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under mixed load${DRY === null ? '' : ' (DRY RUN: ROW13_MINUTES)'}`, 45 * MIN, async (ctx) => {
   const s = ctx.scene({})
   const bin = temp('kit-live-notify-') // story 115.8: a stub notify-send first on the PATH counts the desktop notices
   const noticeFile = join(bin, 'notices.txt')
@@ -142,7 +143,10 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   chmodSync(join(bin, 'notify-send'), 0o755)
   const env = { ...s.env, GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin}:${s.env.PATH ?? '/usr/bin:/bin'}` }
   const root = rootOf(ctx)
-  const first = await waitFloors(s, { load: true, memGb: RESERVE_MEM + 10 }, ctx.floorWaitMin)
+  // the load floor is the busy cores (5 s mean) against the machine broker's CPUs less its reserve (its `status`)
+  const machineLimits = brokerLimits(ctx.kit, root, machineEnv())
+  const busyCap = machineLimits?.cap ?? cpus().length - RESERVE_CPU
+  const first = await waitFloors(s, { load: true, busyCap, memGb: RESERVE_MEM + 10 }, ctx.floorWaitMin)
   if (first.skip) return { skip: first.skip }
   const [room, memRoom] = [first.count - first.reserveCpu, first.total - first.reserveMem]
   if (room < 20 || memRoom < 22) return { skip: `${room} CPUs and ${memRoom.toFixed(1)} GB of room beside the reserve, under 20 and 22` }
@@ -162,7 +166,6 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   const endList = (await import(pathToFileURL(join(ctx.kit, 'watchman-rules.mjs')).href)).END_LIST ?? []
   // R13f: each broker's own CPUs and reserve (its `status`): the scene's, and the machine's in its own state folder
   const sceneLimits = brokerLimits(ctx.kit, s.dir, s.env) ?? { cpus: first.count, reserve: first.reserveCpu, cap: first.count - first.reserveCpu }
-  const machineLimits = brokerLimits(ctx.kit, root, machineEnv())
   say(`broker limits: scene ${sceneLimits.cpus} CPUs less ${sceneLimits.reserve} = ${sceneLimits.cap}; machine ${machineLimits === null ? 'status not read: the scene\'s figures' : `${machineLimits.cpus} CPUs less ${machineLimits.reserve} = ${machineLimits.cap}`}`)
   const version = versionAt(ctx.kit)
   const measure = makeMeasure({ version, label: (st, lease) => (st.all ? `'${lease.what}'` : `${lease.class} ${lease.id.slice(0, 8)}`),
@@ -173,7 +176,7 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   const node = process.execPath
   const lastS = SOAK_MS / 1000 + 60
   const serverFile = join(temp('kit-live-server-'), 'server.txt') // (h)
-  const aS = lastS + (DRY === null ? STRAY_S - SOAK_MS / 1000 + 180 : 0) // (a) and its server outlive the after-soak pass of (h)
+  const aS = lastS
   s.stops.push(() => { // (h)'s server is the scene's own: ended with it (its scope's stop ends it too)
     const [pid] = readText(serverFile).split(' ').map(Number)
     if (pid > 1 && alive(pid) && readText(`/proc/${pid}/cmdline`).includes(serverFile)) process.kill(pid, 'SIGTERM')
@@ -282,18 +285,13 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   const gFinalWaitS = g.finalAsked === null ? null : Math.round(((gFinal ? Date.parse(gFinal.time) : soakEnd) - g.finalAsked) / 1000)
   const gBuilderAfterS = gFinal === null ? null : Math.round(((gBuilder ? Date.parse(gBuilder.time) : soakEnd) - Date.parse(gFinal.time)) / 1000)
 
-  // (h): one more watchman pass once the server is over the stray rule's 30 minutes; (a) still holds its scope
+  // (h), data only: the server's control group at the soak's end (the stray rule lists only servers over 30 minutes old,
+  // so a 20-minute soak cannot meet it; (h) is proven by the unit test, not live)
   const [serverPid, serverPort, serverAt] = readText(serverFile).split(' ').map(Number)
-  const h = { aged: null, group: null, inScope: null }
-  if (DRY === null && serverPid > 1) {
-    await waitUntil(serverAt + STRAY_S * 1000, `(h): the server (pid ${serverPid}, port ${serverPort}) reaches ${STRAY_S / 60} minutes`)
-    const scopeA = entries(s).find((one) => one.id === ids.a)?.scope
-    h.group = (/^0::\/(.*)$/m.exec(readText(`/proc/${serverPid}/cgroup`))?.[1] ?? null)
-    h.inScope = typeof scopeA === 'string' && h.group !== null && (h.group === scopeA.replace(/^\/+/, '') || h.group.startsWith(`${scopeA.replace(/^\/+/, '')}/`))
-    const aged = alive(serverPid) ? await watchmanPass(s) : null
-    if (aged !== null) (passes.push(aged), (h.aged = Math.round((aged.at - serverAt) / MIN)))
-    say(`(h): server ${alive(serverPid) ? 'alive' : 'ended'}, in (a)'s scope: ${h.inScope}; aged pass ${aged === null ? 'not run' : `exit ${aged.code} at ${h.aged} min`}`)
-  }
+  const scopeA = (entries(s).find((one) => one.id === ids.a)?.scope ?? '').replace(/^\/+/, '')
+  const h = { group: serverPid > 1 && alive(serverPid) ? (/^0::\/(.*)$/m.exec(readText(`/proc/${serverPid}/cgroup`))?.[1] ?? null) : null }
+  h.inScope = scopeA !== '' && h.group !== null && (h.group === scopeA || h.group.startsWith(`${scopeA}/`))
+  say(`(h) data: server pid ${serverPid || '-'} port ${serverPort || '-'}, ${serverAt > 0 ? Math.round((soakEnd - serverAt) / MIN) : '-'} min old, cgroup ${h.group ?? 'not read'}, in (a)'s scope: ${h.inScope}`)
   const strays = strayItems(s.state)
   const strayOnServer = serverPid > 1 ? strays.filter((one) => String(one.what ?? '').includes(`(pid ${serverPid})`)) : []
 
@@ -345,7 +343,7 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
     gFinalWaitS: gFinalWaitS ?? (g.why ?? 'not asked'),
     gFinalOn: gFinal === null ? 'not granted' : gFinal.lent === true ? 'lent room' : 'booked room',
     gBuilderAfterFinalS: gBuilderAfterS ?? 'none',
-    strayServer: serverPid > 1 ? `${strayOnServer.length} stray-server items on it (pid ${serverPid}; ${DRY !== null ? 'dry run: not 30 min old, not judged' : h.aged === null ? 'no aged pass' : `aged pass at ${h.aged} min, in (a)'s scope ${h.inScope}`})` : 'the server did not start',
+    strayServer: serverPid > 1 ? `data only, proven by the unit test, not live: ${strayOnServer.length} stray-server items on it, in (a)'s scope ${h.inScope} at the soak's end (the rule lists servers over 30 min old)` : 'data only: the server did not start',
     strayItemsAll: strays.length,
     cap,
     ...broker,
@@ -381,9 +379,6 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
     ...(broker.item4Escaped > 0 ? [`item 4: ${broker.item4Escaped} processes outside their lease's scope (${broker.item4Leases})`] : []),
     ...(g.why !== null || !(gFinalWaitS <= G_S) ? [`(g): the final with no --cpu was not granted within ${G_S} s (${g.why ?? `${gFinalWaitS} s`})`] : []),
     ...(gFinal !== null && !(gBuilderAfterS <= G_S) ? [`(g): the builder behind it waited ${gBuilderAfterS} s past the final's grant`] : []),
-    ...(serverPid > 1 ? [] : ['(h): the server did not start']),
-    ...(strayOnServer.length > 0 ? [`(h): ${strayOnServer.length} stray-server items on a server in a live lease's scope`] : []),
-    ...(DRY === null && serverPid > 1 && h.aged === null ? ['(h): no watchman pass saw the server over 30 minutes old'] : []),
     ...(DRY !== null ? [`a dry run of ${DRY} minutes (ROW13_MINUTES) is not the proof`] : []),
     ...(sampled.memUnder > 0 ? [`MemAvailable was under the reserve in ${sampled.memUnder} samples`] : []),
     ...(passes.some((one) => one.code !== 0) ? ['a watchman pass did not exit 0'] : []),

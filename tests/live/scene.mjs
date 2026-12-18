@@ -134,8 +134,23 @@ export async function waitUntil(at, what) {
 
 export const active = (unit, env) => /^ActiveState=(active|activating|deactivating)$/m.test(spawnSync('systemctl', ['--user', 'show', '-p', 'ActiveState', unit], { env, encoding: 'utf8', timeout: 10_000 }).stdout ?? '')
 
+/** The cores busy on average over `ms` (two samples of /proc/stat's `cpu` line: user, nice, system, irq, softirq and
+ * steal are busy), or null when it cannot be read. */
+export async function busyMean(ms = 5000) {
+  const tick = () => {
+    const text = readText('/proc/stat')
+    const f = /^cpu +(\d+(?: +\d+){7,})/m.exec(text)?.[1].split(/ +/).map(Number)
+    return f === undefined ? null : { busy: f[0] + f[1] + f[2] + f[5] + f[6] + f[7], total: f[0] + f[1] + f[2] + f[3] + f[4] + f[5] + f[6] + f[7], cpus: (text.match(/^cpu\d+ /gm) ?? []).length }
+  }
+  const before = tick()
+  await sleep(ms)
+  const after = tick()
+  return before === null || after === null || after.total <= before.total ? null : Number((((after.busy - before.busy) / (after.total - before.total)) * after.cpus).toFixed(2))
+}
+
 /** The floors: { skip: <reason> } below one, else the figures. need: { memGb (MemAvailable at least), load (true: at
- * least 4 CPUs idle beside the reserve, and 8 CPUs) }. */
+ * least 4 CPUs idle beside the reserve, and 8 CPUs), busyCap (with load: instead of the load, the busy cores averaged
+ * over 5 s (busyMean) at most busyCap; the load stays in the log) }. */
 export async function floors(s, need = {}) {
   const caps = await import(pathToFileURL(join(s.kit, 'broker-caps.mjs')).href)
   const scopes = caps.capsAvailable({ caps: 'auto' }, { ...caps.SYSTEM, env: () => s.env })
@@ -147,7 +162,11 @@ export async function floors(s, need = {}) {
   say(`MemAvailable ${free.toFixed(1)} GB (floor ${(need.memGb ?? 0).toFixed(1)}), load ${load.toFixed(2)} on ${count} CPUs, memory pressure ${psi}`)
   if (need.load && count < 8) return { skip: `${count} CPUs, under 8` }
   if (free < (need.memGb ?? 0)) return { skip: `MemAvailable ${free.toFixed(1)} GB is under ${need.memGb.toFixed(1)} GB` }
-  if (need.load && load > count - reserveCpu - 4) return { skip: `load ${load.toFixed(2)} leaves under 4 of ${count} CPUs idle beside the reserve` }
+  if (need.load && Number.isFinite(need.busyCap)) {
+    const busy = await busyMean(5000)
+    say(`busy cores ${busy ?? '?'} (mean over 5 s; floor at most ${need.busyCap}), load ${load.toFixed(2)} (data only)`)
+    if (busy === null || busy > need.busyCap) return { skip: `busy cores ${busy ?? 'not read'} over ${need.busyCap} (the CPUs less the reserve)` }
+  } else if (need.load && load > count - reserveCpu - 4) return { skip: `load ${load.toFixed(2)} leaves under 4 of ${count} CPUs idle beside the reserve` }
   if (psi > 5) return { skip: `memory pressure ${psi} is over 5` }
   return { total, count, reserveMem, reserveCpu }
 }
