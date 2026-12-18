@@ -13,19 +13,27 @@ Changed:
 
 - Lent room (`broker.lend`): a running lease holds back of its memory only the larger of 1 GB and 15% of its grant,
   never more than the unused part, at its highest reading of the last 60 seconds; its minimum plays no part, so a fixed
-  booking lends. All lent memory together is at most `broker.reserveMemGb`.
-- On lent room, CPUs that fit the booked room are judged by it, a run with others waiting behind it is granted its
-  minimum, and the broker's own give-back does nothing for a run that fits the lent room. `status` shows the lent
-  memory beside the booked free figure.
-- Full check: with `fullCheck.memoryMaxGb` not set, inside an outer lease asked with `--mem` the memory limit is at
-  least the grant less the larger of 1 GB and 10%. `start` prints the limit and its source, and a stop over the limit
-  says the booking behind it and the free memory.
+  booking lends.
+- The lent memory cap: the memory grants of the leases that borrowed memory together are at most
+  `broker.reserveMemGb`. It holds grants, not use: borrowers can use up to `broker.reserveMemGb`, so a repo that wants
+  more headroom raises `broker.reserveMemGb`. A run that borrows only CPUs does not count towards it.
+- On lent room, CPUs or memory whose minimum fits the booked room are judged by the booked figure alone, so a large
+  run whose memory fits still borrows idle CPUs. A run with others waiting behind it is granted its minimum, and the
+  broker's own give-back does nothing for a run that fits the lent room. `status` shows the lent memory beside the
+  booked free figure.
+- Full check: with `fullCheck.memoryMaxGb` not set, inside an outer lease that asked for memory (a memory minimum over
+  1 GB or maximum over 4 GB, or `--mem` with live caps on) the limit is at least the grant less the larger of 1 GB
+  and 10%, never above three quarters of the computer's memory and at least 1 GB under any `memory.max` over the run.
+  `start` prints the limit and its source, and a stop over the limit says the booking behind it and the free memory.
 
 Fixed:
 
 - Watchman: a run that used 0.5 CPU or more, or moved its memory by 100 MB or more, is not reported as stalled until
-  60 minutes without progress. A give-back is tried only when a lower class can be lowered, and one with nothing to
-  give back no longer fails or opens `fix-failed`.
+  60 minutes without progress. A give-back is tried only when the lower classes together can cover what the waiting
+  run lacks; otherwise the wait is reported as `wait-queue`. One with nothing to give back no longer fails or opens
+  `fix-failed`.
+
+The fix is complete only when every worktree on the computer and the installed watchman timer run kit 1.9.3.
 
 ## 1.9.2
 

@@ -47,9 +47,9 @@
 // 1.25, never below its minimum, never above its grant. Memory: it holds back max(0, min(grant - used, margin)), margin
 // the larger of 1 GB and 15% of its grant (its minimum plays no part: a fixed booking lends; unread holds its grant).
 // Capped by the machine: never more CPUs than idle by the one-minute load, never more memory than MemAvailable, less the
-// reserve in both; a load or memory that cannot be read lends nothing. The memory grants of the live `lent` leases
-// together never pass reserveMemGb (so the room is at most what they leave; rebalance and squeeze raise a lent lease's
-// memory only within it, snapshot.lentCapGb). short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs
+// reserve in both; a load or memory that cannot be read lends nothing. The memory grants of the live leases that
+// borrowed memory (`lent`, `lentMem` not false) together never pass reserveMemGb (the room is at most what they leave;
+// rebalance and squeeze raise such a lease's memory only within it, snapshot.lentCapGb). short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs
 // counted). TAKE-BACK (takeBack): while short, runs that borrowed (`lent`) are lowered towards their minimum, newest
 // first, CPUQuota only (memory is never lowered); nothing is stopped. settle says `took back <n> CPUs from ...`.
 // MEMORY SQUEEZE (squeezed, squeeze; story 113.3): see that section below.
@@ -266,8 +266,9 @@ function giveBack(head, capped, free, system) {
   }
   return changes
 }
-/** What the memory grants of the live `lent` leases may still grow by (THE LENT ROOM); 0 when no limit is given. */
-const lentLeft = (capGb, leases) => (Number.isFinite(capGb) ? Math.max(0, capGb - sum(leases.filter((one) => one.lent === true), (one) => one.mem.grant)) : 0)
+/** What the memory grants of the leases that borrowed memory may still grow by (THE LENT ROOM); 0 with no limit given. */
+const lentMem = (one) => one.lent === true && one.lentMem !== false // a borrower whose memory fit the booked room: false
+const lentLeft = (capGb, leases) => (Number.isFinite(capGb) ? Math.max(0, capGb - sum(leases.filter(lentMem), (one) => one.mem.grant)) : 0)
 /** Raises runs below their maximum within the free room: higher classes first, then the earliest. */
 function raiseBack(capped, free, system, lent) {
   const room = { cpu: free.cpu, mem: free.mem, lent }
@@ -276,12 +277,12 @@ function raiseBack(capped, free, system, lent) {
     const use = useGbOf(one, system)
     const unused = (grant) => Math.max(0, grant - use)
     const cpu = Math.max(0, Math.min(one.cpu.max - one.cpu.grant, room.cpu))
-    const mem = tenth(Math.max(0, Math.min(one.mem.max - one.mem.grant, Math.max(0, use - one.mem.grant) + room.mem, one.lent === true ? room.lent : Infinity)))
+    const mem = tenth(Math.max(0, Math.min(one.mem.max - one.mem.grant, Math.max(0, use - one.mem.grant) + room.mem, lentMem(one) ? room.lent : Infinity)))
     if (cpu === 0 && mem === 0) continue
     const lease = withGrant(one, one.cpu.grant + cpu, one.mem.grant + mem)
     if (!setScope(lease, system, use)) continue
     room.cpu -= cpu
-    room.lent -= one.lent === true ? mem : 0
+    room.lent -= lentMem(one) ? mem : 0
     room.mem -= unused(lease.mem.grant) - unused(one.mem.grant)
     changes.push({ lease, cpu, mem, for: null })
   }
@@ -339,13 +340,13 @@ export function squeeze(snapshot, system = SYSTEM) {
     if (at === null || systemdLate.has(system)) continue
     const counted = Math.max(one.mem.grant, at.useGb) // what the free room already counts the run at
     const toMax = one.mem.max - counted <= room && one.mem.max - at.highGb >= 0.1 - 1e-9 // its maximum fits and raises it
-    const to = tenth(Math.min(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room), one.mem.max, at.maxGb, one.lent === true ? one.mem.grant + lent : Infinity)) // never past its --mem maximum or its MemoryMax
+    const to = tenth(Math.min(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room), one.mem.max, at.maxGb, lentMem(one) ? one.mem.grant + lent : Infinity)) // never past its --mem maximum or its MemoryMax
     if (!(to - at.highGb >= 0.1 - 1e-9)) continue
     const ran = system.exec('systemctl', ['--user', 'set-property', '--runtime', `${unit(one)}.scope`, `MemoryHigh=${gb(to)}G`], toolEnv(system))
     if (ran.why) (systemdLate.add(system), system.err(`${NAME}: systemctl did not answer (${ran.why}); live caps are not changed again by this run\n`))
     if (ran.status !== 0) continue // ended, or not answering
     const tookGb = Math.max(0, to - counted)
-    ;[room, lent] = [tenth(room - tookGb + 1e-9), one.lent === true ? lent - (to - one.mem.grant) : lent]
+    ;[room, lent] = [tenth(room - tookGb + 1e-9), lentMem(one) ? lent - (to - one.mem.grant) : lent]
     changes.push({ lease: { ...one, mem: { ...one.mem, grant: to } }, cpu: 0, mem: tenth(to - one.mem.grant), for: null, squeeze: { highGb: tenth(at.highGb), useGb: tenth(at.useGb), freeGb: tenth(snapshot.free.mem), tookGb } })
   }
   return changes

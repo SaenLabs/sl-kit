@@ -2618,9 +2618,10 @@ describe('story 114.3: the memory limit follows the outer lease', () => {
     expect(api.leaseLimit(base(64 * G, 15 * G), entry(12), 64 * G, 15 * G)).toEqual({ bytes: Math.floor(10.8 * G), lowered: false, from: 'lease grant (12 GB of lease L)' })
     // the larger of 1 GB and 10%: 5 GB less 1 GB
     expect(api.leaseLimit(base(64 * G, 6 * G), entry(5), 64 * G, 6 * G).bytes).toBe(4 * G)
-    // never above three quarters of the computer, nor above the cgroup's memory.max
+    // never above three quarters of the computer, and always at least 1 GB under the cgroup's memory.max (L4)
     expect(api.leaseLimit(base(12 * G, Infinity), entry(12), 12 * G, Infinity).bytes).toBe(9 * G)
-    expect(api.leaseLimit(base(64 * G, 10 * G), entry(12), 64 * G, 10 * G).bytes).toBe(10 * G)
+    expect(api.leaseLimit(base(64 * G, 10 * G), entry(12), 64 * G, 10 * G).bytes).toBe(9 * G) // dfa6d69: 10 GB, the whole memory.max
+    expect(api.leaseLimit(base(64 * G, 11.5 * G), entry(12), 64 * G, 11.5 * G).bytes).toBe(10.5 * G)
     // a small grant: the 1.9.2 figure, unchanged
     const big = base(64 * G, Infinity)
     expect(api.leaseLimit(big, entry(4), 64 * G, Infinity)).toBe(big)
@@ -2640,19 +2641,21 @@ describe('story 114.3: the memory limit follows the outer lease', () => {
     expect(readFileSync(join(SCRIPT, '..', 'nightly.mjs'), 'utf8')).toMatch(/import \{[^}]*\bmemoryLimit\b[^}]*\} from '\.\/full-check\.mjs'/)
   })
 
-  it.skipIf(!LINUX)('[real] DW-1, DW-3, DW-5: inside a --mem 2-2G lease the limit is 1 GB from the grant, start says so, the check is not refused by it, and the total counts it', async () => {
-    const a = labWith({ life: 8000 }, { broker: ROOM }, { files })
-    const outer = await outerLease(a, ['--mem', '2-2G']) // a minimum alone would range up to 4 GB
-    expect(outer.lease.mem).toMatchObject({ min: 2, max: 2, grant: 2 })
+  it.skipIf(!LINUX)('[real] DW-1, DW-3, DW-5: inside a --mem 3-3G lease the limit is 2 GB from the grant, start says so, the check is not refused by it, and the total counts it', async () => {
+    // a cgroup of 3 GB (half 1.50 GB, three quarters 2.25 GB): the grant less 1 GB stays 1 GB under its memory.max (L4)
+    const roomy = { ...files, '/sys/fs/cgroup/kit-test/memory.max': `${3 * G}\n` }
+    const a = labWith({ life: 8000 }, { broker: ROOM }, { files: roomy })
+    const outer = await outerLease(a, ['--mem', '3-3G']) // a minimum alone would range up to 4 GB
+    expect(outer.lease.mem).toMatchObject({ min: 3, max: 3, grant: 3 })
     try {
       const started = a.run(['start'], { SAEN_LEASE: outer.lease.id })
       expect(started.status, started.stderr).toBe(0)
-      expect(limitLines(started)).toEqual(['memory limit: 1.00 GB', `memory limit from: lease grant (2 GB of lease ${outer.lease.id})`])
-      expect(a.one().files.record).toMatchObject({ memoryLimit: G, memoryFrom: `lease grant (2 GB of lease ${outer.lease.id})` })
-      expect(a.one().files.started).toMatchObject({ within: outer.lease.id, memGb: 1 })
+      expect(limitLines(started)).toEqual(['memory limit: 2.00 GB', `memory limit from: lease grant (3 GB of lease ${outer.lease.id})`])
+      expect(a.one().files.record).toMatchObject({ memoryLimit: 2 * G, memoryFrom: `lease grant (3 GB of lease ${outer.lease.id})` })
+      expect(a.one().files.started).toMatchObject({ within: outer.lease.id, memGb: 2 })
       await a.reported(1)
-      // another repo's check of 200 MB: with the 1.9.2 figure (0.60 GB) both fit 0.90 GB; with the record's 1 GB not
-      const b = labWith({ life: 100 }, { fullCheck: { memoryMaxGb: 200 } }, { files, gib: MIB })
+      // another repo's check of 300 MB: with the 1.9.2 figure (1.50 GB) both fit 2.25 GB; with the record's 2 GB not
+      const b = labWith({ life: 100 }, { fullCheck: { memoryMaxGb: 300 } }, { files: roomy, gib: MIB })
       b.state = a.state
       const refused = b.run(['start'])
       expect(refused.status, refused.stderr).toBe(3)

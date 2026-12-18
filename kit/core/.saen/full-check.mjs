@@ -399,10 +399,10 @@ export function memoryLimit(gb, computer, cgroup, gib = GIB) {
   return gb * gib > most ? { bytes: most, lowered: true } : { bytes: gb * gib, lowered: false }
 }
 
-/** 114.3: `base` raised to an outer lease's (`entry`) --mem grant less max(1 GB, 10%), at most 3/4 of computer, cgroup. */
+/** 114.3: `base` raised to an outer lease's --mem grant less max(1 GB, 10%), at most 3/4 of computer, cgroup - 1 GB. */
 export function leaseLimit(base, entry, computer, cgroup) {
   const [g, mem] = [(entry?.mem?.grant ?? 0) * GIB, entry?.mem ?? {}]
-  const up = Math.floor(Math.min(g - Math.max(GIB, g / 10), (computer * 3) / 4, cgroup))
+  const up = Math.floor(Math.min(g - Math.max(GIB, g / 10), (computer * 3) / 4, cgroup - GIB))
   const asked = entry?.memCap === true || mem.min > 1 || mem.max > 4 // else the 1-4 GB default
   return asked && up > base.bytes ? { bytes: up, lowered: false, from: `lease grant (${mem.grant} GB of lease ${entry.id})` } : base
 }

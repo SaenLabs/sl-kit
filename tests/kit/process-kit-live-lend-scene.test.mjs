@@ -4,7 +4,9 @@
  *
  * One `final` run books a fixed amount of memory as large as the computer holds beside the reserve, so no booked
  * memory is left, and sleeps holding a little of it. Once its lease is 60 s old, three builders of 1 CPU and 1 GB are
- * queued: all three must start within 2 minutes on lent memory (`lent` in their lease). Then a watchman pass runs.
+ * queued (the floors read again first): all three must start within 2 minutes on lent memory (`lent` in their lease).
+ * Then one quick watchman pass of that folder runs; it shows only that this pass opens no final-stuck, fix-failed or
+ * wait-queue for these leases, not how the watchman judges a long run (114.2's unit tests cover that).
  *
  * The state folder is a new one under the temporary folder (SAEN_STATE_DIR), never ~/.saen-kit, and no SAEN_* value of
  * this process reaches the programs. Every process and scope the scene starts is ended, also when it fails. It skips,
@@ -27,7 +29,9 @@ const GIB = 1024 ** 3
 const [RESERVE_CPU, RESERVE_MEM] = [4, 8] // the settings below; the broker takes at most a quarter of the computer
 const [OLD_MS, START_MS, TEST_MS] = [61_000, 120_000, 360_000]
 const BUILDERS = ['scene builder 1', 'scene builder 2', 'scene builder 3']
-const HOLD = 'const b = Buffer.alloc(200 * 1024 * 1024, 1); setInterval(() => b[0], 1000)' // the lender's little memory
+// the lender's little memory; it and the builders end by themselves after about 400 s, so a killed test leaves nothing
+const HOLD = 'const b = Buffer.alloc(200 * 1024 * 1024, 1); setInterval(() => b[0], 1000); setTimeout(() => process.exit(0), 400_000)'
+const BUILDER_SLEEP = '400'
 
 const scratch = []
 function temp(prefix) {
@@ -139,7 +143,7 @@ afterAll(async () => {
 }, 120_000)
 
 describe('114.4: the incident on a real broker: a large booking that sits unused does not stop small builders', () => {
-  it('three 1 CPU, 1 GB builders start on lent memory within 2 minutes; the watchman opens no false incident', async (context) => {
+  it('three 1 CPU, 1 GB builders start on lent memory within 2 minutes; one quick watchman pass of that folder opens no final-stuck, fix-failed or wait-queue', async (context) => {
     const s = scene()
     const figures = await floors(s.env)
     if (figures.skip) {
@@ -157,9 +161,14 @@ describe('114.4: the incident on a real broker: a large booking that sits unused
       await sleep(Math.max(0, lender.since + OLD_MS - Date.now()))
       expect(active(`saen-${lender.id}.scope`, s.env)).toBe(true)
 
+      const again = await floors(s.env) // the floors again, now that the lender holds its booking
+      if (again.skip) {
+        say(`skipped: ${again.skip} (just before queuing the builders)`)
+        return context.skip()
+      }
       say(`queuing 3 builders; MemAvailable ${available().toFixed(1)} GB, load ${loadavg()[0].toFixed(2)}`)
       const queued = Date.now()
-      for (const what of BUILDERS) start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], ['sleep', '600'])
+      for (const what of BUILDERS) start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], ['sleep', BUILDER_SLEEP])
       const started = () => entries(s).filter((one) => BUILDERS.includes(one.what) && !one.waiting)
       const builders = await until(() => (started().length === BUILDERS.length ? started() : null), 'all three builders to start', START_MS, s)
       say(`all 3 builders started after ${((Date.now() - queued) / 1000).toFixed(1)} s`)

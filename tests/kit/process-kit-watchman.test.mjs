@@ -1118,7 +1118,7 @@ describe('114.2 a busy run is not stalled; a give-back with nothing to lower is 
       })
     }
     it('a lower class above its minimum: give-back is taken; a rebalance that changes nothing is done, never failed, twice', async () => {
-      const w = waiting([capped(L1, 'nightly', 3)], { rebalance: [] })
+      const w = waiting([capped(L1, 'nightly', 3)], { rebalance: [], free: { cpu: 0, mem: 5 } }) // only CPUs lacking: the nightly covers them
       mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
       await w.run('pass')
       w.now = NOW + MIN
@@ -1127,6 +1127,17 @@ describe('114.2 a busy run is not stalled; a give-back with nothing to lower is 
       const back = w.incidents().filter((l) => l.rule === 'give-back')
       expect(back.map((l) => [l.level, l.state, l.action])).toEqual([['fixed', 'done', 'nothing to give back'], ['fixed', 'done', 'nothing to give back']])
       expect(steps(w)).not.toContain('fix-failed')
+    })
+    it('M2: a lower class above its minimum that cannot cover what the head lacks: no give-back, wait-queue opened, no fix-failed', async () => {
+      const w = waiting([capped(L1, 'nightly', 3)], { rebalance: [] }) // the head lacks 1 GB; the nightly holds only its minimum memory
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      w.now = NOW + MIN
+      await w.run('pass')
+      expect(steps(w)).not.toContain('give-back')
+      expect(steps(w)).not.toContain('fix-failed')
+      expect(w.calls.filter((c) => c[0] === 'rebalance')).toEqual([])
+      expect(opened(w, 'wait-queue').map((l) => l.subject)).toEqual([W1]) // dfa6d69: give-back changed nothing, no wait-queue
     })
   })
   describe('DW-5 lend-wake uses the room the broker computes: lendRoom with broker-caps.mjs used()', () => {
