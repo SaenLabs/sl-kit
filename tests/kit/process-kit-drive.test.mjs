@@ -291,6 +291,8 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     for (const o of scripts) expect([o.env.SAEN_GUARD_OVERRIDE, o.env.CLAUDE_CODE_SESSION_ID, o.env.GH_TOKEN, o.env.SAEN_STATE_DIR]).toEqual([undefined, undefined, undefined, l.state]) // L1
     const tree = join(l.base, 'wt', '1-int')
     expect(scripts.find((o) => o.id.startsWith('batch-check')).cwd).toBe(tree)
+    const readies = scripts.filter((x) => x.id.startsWith('story-ready'))
+    expect(readies.length > 0 && readies.every((o) => o.args.slice(-2).join(' ') === '--base feature/epic-1-trial')).toBe(true) // checks.ready (1.9.5)
     const evidence = join(tree, 'docs', 'epics', EPIC, '_evidence')
     expect(readJsonLines(join(evidence, 'drive-log.jsonl')).some((e) => e.type === 'step-end' && e.usd === 0.25)).toBe(true)
     // the token lines model-check.mjs reads: every stage on its tier, nothing fails

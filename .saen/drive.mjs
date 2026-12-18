@@ -150,7 +150,7 @@ function commandsOf(ctx, state, id, s) {
   const runner = runnersOf(c)[0]
   const local = ctx.settings.optIn?.localGate && !isLight(state.branch, ctx.settings.localGate?.lightBranches) // L9: the push gate wants the pass record
   if (kind === 'failbefore' && !runner) throw fail('no test runner in the repo\'s commands for the fail-before run')
-  return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file)],
+  return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch)],
     merge: [node('merge-story.mjs', '--epic', e, '--story', rest, '--reply', outFile(ctx, reply, 'reply'))],
     mergefix: [...(c.unitAll ? [[...record(fix?.fixId, c.unitAll), fix?.cwd]] : []), // H1: the units record of the fix tip, in its worktree
       node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(rest === 'final' ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],

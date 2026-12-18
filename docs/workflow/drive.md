@@ -56,7 +56,7 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    (builds overlap, merges wait). Then one review by the other model (`sonnet` for an `opus` story, else `opus`); when
    it finds a High or a Medium, one fix session of the story's model; then the READY check, run by the keeper: the
    story's units record (`broker.mjs run --record own-tests --what <id>-units -- /bin/bash -c '<commands.unitAll>'`,
-   when set) and `story-ready.mjs`.
+   when set) and `story-ready.mjs --story <story file> --base <integration branch>`.
 2. Merges (`merge-story.mjs`) run one at a time in the integration worktree, in batch order: a story merges when every
    story of the batches before it is merged and their batch check is green. A READY or merge refusal goes back to a fix
    session of the story's model with the refusal's output (it merges the integration branch in when the merge gate
