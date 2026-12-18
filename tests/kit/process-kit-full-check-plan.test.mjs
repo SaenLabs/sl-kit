@@ -32,7 +32,7 @@ const DRIVER = `
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 const { main, SYSTEM } = await import(${JSON.stringify(SCRIPT)})
-const system = { ...SYSTEM, cpus: () => 32, loadavg: () => [0, 0, 0],
+const system = { ...SYSTEM, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null,
   memory: () => ({ total: 64 * 1024 ** 3, available: 64 * 1024 ** 3 }),
   startRunner: (args, cwd) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '_runner', ...args],
@@ -82,7 +82,7 @@ class Lab {
   async call(args, { cpus = 32, extra = {} } = {}) {
     let [out, err, started] = ['', '', 0]
     const system = { ...fullCheck.SYSTEM, cwd: () => this.top, stateDir: () => this.state, env: () => ({ PATH: process.env.PATH }),
-      cpus: () => cpus, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * GIB, available: 64 * GIB }),
+      cpus: () => cpus, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * GIB, available: 64 * GIB }),
       out: (text) => (out += text), err: (text) => (err += text), startRunner: () => void (started += 1), ...extra }
     const status = await fullCheck.main(args, system)
     return { status, out, err, started }

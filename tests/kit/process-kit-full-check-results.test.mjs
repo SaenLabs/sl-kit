@@ -252,7 +252,7 @@ class Lab {
   /** broker.mjs's system for this lab's state folder, on the computer the driver shows. */
   view() {
     return { ...broker.SYSTEM, cwd: () => this.top, stateDir: () => this.state, env: () => ({}),
-      cpus: () => COMPUTER.cpus, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * GIB, available: 64 * GIB }), err: () => {} }
+      cpus: () => COMPUTER.cpus, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * GIB, available: 64 * GIB }), err: () => {} }
   }
   leases() {
     const dir = join(this.state, 'leases')

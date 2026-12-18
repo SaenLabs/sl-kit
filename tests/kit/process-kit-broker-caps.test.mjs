@@ -433,6 +433,7 @@ function brokerLab(f, settings = SETTINGS) {
     stateDir: () => l.state,
     cpus: () => 10,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     settings: () => ({ ok: true, errors: [], settings }),
     out: (text) => (l.out += text),
@@ -727,7 +728,7 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
       for (const [cls, want] of [['release', release], ['final', final]]) {
         const state = newState()
         const system = {
-          ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
+          ...broker.SYSTEM, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0], busyCores: () => null,
           memory: () => ({ total: 256 * GIB, available: 200 * GIB }), memoryUse: () => 0,
           settings: () => ({ ok: true, errors: [], settings: { commands, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } }),
           here: () => state, repo: () => ({}), err: () => {},

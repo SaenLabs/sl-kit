@@ -28,12 +28,12 @@
 //   fitsIn(room, one), lendsTo(head, free, lent, queue)  its minimum fits a room; the head fits only the lent room
 //                             (broker.mjs); never for a `small` head with a run queued behind it
 //   freeOf(others, held, limits, system)  { cpu, mem, short }: broker.mjs's FREE CPU and FREE MEMORY (moved here, 1.9.5)
-//                             MEASURED USE (R13e): when the one-minute load per CPU passes workers.maxLoad, the use the
-//                             grants, holds and reserve leave unexplained is the busy cores (system.busyCores()), not
-//                             the load, which also counts runnable waiters and tasks in uninterruptible sleep (a load
-//                             of 45 on 32 CPUs with 26 busy); the load stays the figure only where busy cores cannot
-//                             be read (macOS, a failed read). The load stays the trigger: it is never below the busy
-//                             cores of its minute, so a low load leaves nothing unexplained either way. Measured: free
+//                             MEASURED USE (R13e): the use the grants and holds leave unexplained is the busy cores
+//                             (system.busyCores()), whatever the one-minute load (a burst that fills the cores for 10 to
+//                             20 s while the load is still low counts), not the load, which also counts runnable waiters
+//                             and tasks in uninterruptible sleep (a load of 45 on 32 CPUs with 26 busy). Only where busy
+//                             cores cannot be read (macOS, a failed read, no sample to pair under the lock) is the load
+//                             the figure, and then only when the load per CPU passes workers.maxLoad. Measured: free
 //                             = CPUs - reserve - grants - holds - max(0, busy - leases' use - holds), each lease's use
 //                             (system.cpuUse, broker-caps.mjs used) at most its grant and its grant when unread, so free
 //                             <= CPUs - reserve - busy always. The load path keeps 1.9.2's figure (the reserve explains
@@ -43,9 +43,10 @@
 //                             the oldest one kept 5 to 30 s old in `use/machine.json` of the state folder (0600), so
 //                             the figure is the MEAN over that window and one short burst does not empty the room;
 //                             each read adds to it (one a second at most), so a waiting run's looks pair with no sleep.
-//                             With none 5 s old: `wait` false (freeOf under the lock) gives null, the load path for
-//                             that look; `wait` true (the default; `status`) pairs with the newest kept 1 s old or
-//                             samples twice PAIR_MS apart (a short sleep, once)
+//                             With none 5 s old: `wait` false (freeOf under the lock) pairs with the newest kept PAIR_MS
+//                             old, or gives null (the load path for that look); `wait` true (the default; `status`, and
+//                             broker.mjs's acquire once before its first look, outside the lock) pairs with the newest
+//                             kept 1 s old or samples twice PAIR_MS apart (a short sleep, once) and keeps both samples
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -108,15 +109,13 @@ export function freeOf(others, held, limits, system, wait = false) {
   const cpuGranted = sum(others, (lease) => lease.cpu.grant)
   let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
   const load = system.loadavg()[0]
-  if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) {
-    const busy = attempt(() => system.busyCores?.(wait) ?? null) // MEASURED USE; the load where it cannot be read
-    if (Number.isFinite(busy) && busy >= 0) {
-      // free <= CPUs - reserve - busy: the busy cores less what the leases use (each at most its grant; its grant when
-      // unread) and the holds are taken whole, the reserve explaining none of them (1.9.5 fix round, R13e-cap)
-      const use = sum(others, (lease) => { const u = attempt(() => system.cpuUse?.(lease)); return Number.isFinite(u) && u >= 0 ? Math.min(u, lease.cpu.grant) : lease.cpu.grant })
-      cpu -= Math.max(0, Math.ceil(busy - use - held))
-    } else cpu -= Math.min(Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu)), Math.floor((limits.cpus - limits.reserveCpu) / 2)) // the load: capped
-  }
+  const busy = attempt(() => system.busyCores?.(wait) ?? null) // MEASURED USE, whatever the load; the load where unread
+  if (Number.isFinite(busy) && busy >= 0) {
+    // free <= CPUs - reserve - busy: the busy cores less what the leases use (each at most its grant; its grant when
+    // unread) and the holds are taken whole, the reserve explaining none of them (1.9.5 fix round, R13e-cap)
+    const use = sum(others, (lease) => { const u = attempt(() => system.cpuUse?.(lease)); return Number.isFinite(u) && u >= 0 ? Math.min(u, lease.cpu.grant) : lease.cpu.grant })
+    cpu -= Math.max(0, Math.ceil(busy - use - held))
+  } else if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) cpu -= Math.min(Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu)), Math.floor((limits.cpus - limits.reserveCpu) / 2)) // the load: capped
   const unused = (lease, used = system.memoryUse(lease)) => (Number.isFinite(used) ? Math.max(0, lease.mem.grant - used / GIB) : lease.mem.grant)
   const memory = system.memory()
   const mem = memory === null ? 0 : memory.available / GIB - limits.reserveMemGb - sum(others, unused)
@@ -160,10 +159,14 @@ export function busyCores(system, wait = true) {
     let now = read()
     if (!(now.total > 0)) return null
     const kept = keptTicks(system, now.at)
-    let base = kept.find((one) => one.at <= now.at - MEAN_MIN_MS) ?? (wait ? kept.findLast((one) => one.at <= now.at - BUSY_MIN_MS) : null)
-    if (base === undefined) [base, now] = [now, ((system.pause ?? pause)(PAIR_MS), read())]
-    if (!(kept.at(-1)?.at > now.at - BUSY_MIN_MS)) attempt(() => keepTicks(system, [...kept, { at: now.at, busy: now.busy, total: now.total }]))
-    if (base === null) return null // no pair 5 s apart and no wait: the load path for this look (under the lease lock)
+    // no wait (under the lease lock): the newest kept PAIR_MS old, so the pair broker.mjs's acquire took before the lock
+    // (both of its samples are kept) measures its first look; with none, null and the load path for this look
+    let base = kept.find((one) => one.at <= now.at - MEAN_MIN_MS) ?? kept.findLast((one) => one.at <= now.at - (wait ? BUSY_MIN_MS : PAIR_MS)) ?? (wait ? undefined : null)
+    let fresh = [now]
+    if (base === undefined) [base, now] = [now, ((system.pause ?? pause)(PAIR_MS), read())], fresh = [base, now]
+    const add = fresh.filter((one) => !(kept.at(-1)?.at > one.at - BUSY_MIN_MS)).map((one) => ({ at: one.at, busy: one.busy, total: one.total }))
+    if (add.length > 0) attempt(() => keepTicks(system, [...kept, ...add]))
+    if (base === null) return null
     const [busy, total] = [now.busy - base.busy, now.total - base.total]
     return total > 0 && busy >= 0 && busy <= total ? (busy / total) * now.cpus : null
   })

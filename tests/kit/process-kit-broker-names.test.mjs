@@ -86,6 +86,7 @@ function lab({ state = newState(), cpus = 40, env = {}, system = {} } = {}) {
     stateDir: () => state,
     cpus: () => cpus,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings: SETTINGS }),
@@ -467,7 +468,7 @@ describe('break-it', () => {
     writeFileSync(
       runner,
       `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, loadWatch: () => null, cpus: () => 40, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(SETTINGS)} }) })\n`,
+        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, loadWatch: () => null, cpus: () => 40, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(SETTINGS)} }) })\n`,
     )
     const child = spawn(process.execPath, [runner, 'run', '--class', 'final', '--quiet', 'docker', '--what', 'Q', '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], {
       cwd: HOME,

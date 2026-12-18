@@ -1931,7 +1931,7 @@ describe('the broker lease (story 104.4 DW-3)', () => {
     const files = { '/proc/meminfo': `MemTotal:       ${59 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' }
     const lab = labWith({ life: 8000 }, settings, { cpus: 32, loadavg: [0, 0, 0], memory: { totalGb: 59, availableGb: 24 }, files })
     const broker = await import(/* @vite-ignore */ pathToFileURL(join(SCRIPT, '..', 'broker.mjs')).href)
-    const view = { ...broker.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, cpus: () => 32, loadavg: () => [0, 0, 0], memory: () => ({ total: 59 * GIB, available: 24 * GIB }), memoryUse: () => 0, err: () => {} }
+    const view = { ...broker.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 59 * GIB, available: 24 * GIB }), memoryUse: () => 0, err: () => {} }
     view.settings = () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } } })
     const builder = (abort) => broker.acquire({ class: 'builder', what: 'builder', abort }, view)
     const first = await builder()
@@ -2000,7 +2000,7 @@ describe('names, N5 and progress (story 106.7)', () => {
   const brokerOf = async (lab) => {
     const broker = await import(/* @vite-ignore */ pathToFileURL(join(SCRIPT, '..', 'broker.mjs')).href)
     const lines = []
-    const view = { ...broker.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, cpus: () => 32, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0, err: (text) => lines.push(text) }
+    const view = { ...broker.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0, err: (text) => lines.push(text) }
     view.settings = () => ({ ok: true, errors: [], settings: { workers: { max: 4, maxLoad: 0.5 }, broker: ROOM } })
     /** A builder lease with these names; `ms`: give up waiting after that long (a rejection). */
     const builder = (what, names, ms) => broker.acquire({ class: 'builder', what, names, ...(ms ? { abort: AbortSignal.timeout(ms) } : {}) }, view)

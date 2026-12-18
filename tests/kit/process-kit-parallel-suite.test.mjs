@@ -59,7 +59,7 @@ function git(dir, ...args) {
 const RUNNER = `
 import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}
 const [load, cpus] = process.argv.slice(2).map(Number)
-process.exitCode = await main(process.argv.slice(4), { ...SYSTEM, loadavg: () => [load, load, load], cpus: () => cpus })
+process.exitCode = await main(process.argv.slice(4), { ...SYSTEM, loadavg: () => [load, load, load], busyCores: () => null, cpus: () => cpus })
 `
 
 /** As RUNNER, with grantOf reading the test's grant file: { id, cpu, mem } gives that grant for that lease id,
@@ -73,7 +73,7 @@ const grantOf = (id) => {
   if (value.throws) throw new Error(value.throws)
   return value.id === id ? { cpu: value.cpu, mem: value.mem } : null
 }
-process.exitCode = await main([], { ...SYSTEM, loadavg: () => [Number(load), Number(load), Number(load)], cpus: () => Number(cpus), grantOf })
+process.exitCode = await main([], { ...SYSTEM, loadavg: () => [Number(load), Number(load), Number(load)], busyCores: () => null, cpus: () => Number(cpus), grantOf })
 `
 
 /**
@@ -580,7 +580,7 @@ const snapshot = () => {
   if (plan().snapshotThrows) throw new Error('a bug')
   return { leases: [], queue: [], free: { cpu: 8, mem: 8 }, caps: {} }
 }
-process.exitCode = await main([], { ...SYSTEM, loadavg: () => [0, 0, 0], cpus: () => 16, acquire, release, snapshot })
+process.exitCode = await main([], { ...SYSTEM, loadavg: () => [0, 0, 0], busyCores: () => null, cpus: () => 16, acquire, release, snapshot })
 `
 
 /** Starts the script through BROKER_RUNNER with the broker on; ended gives { status, stdout, stderr }. */

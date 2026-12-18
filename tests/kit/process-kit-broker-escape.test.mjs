@@ -198,6 +198,7 @@ function brokerLab(env, scopes = true) {
     stateDir: () => l.state,
     cpus: () => 10,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     settings: () => ({ ok: true, errors: [], settings: scopes ? SETTINGS : { ...SETTINGS, broker: { ...SETTINGS.broker, caps: 'off' } } }),
     out: () => {},

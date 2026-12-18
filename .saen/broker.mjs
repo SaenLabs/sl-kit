@@ -50,9 +50,9 @@
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
 // FREE CPU (broker-status.mjs freeOf): the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
-// live holds of holds.jsonl (each its `cpu`, or 1); with the one-minute load per CPU over workers.maxLoad, also less
-// the use that these leave unexplained: the measured busy cores (broker-status.mjs busyCores, Linux; their mean over at
-// least 5 s) less the leases' use, so free never passes CPUs - reserve - busy; else the load, capped (R13e). FREE MEMORY: MemAvailable
+// live holds of holds.jsonl (each its `cpu`, or 1); also less the use these leave unexplained, whatever the load: the
+// measured busy cores (broker-status.mjs busyCores, Linux; acquire pairs a sample before its first look) less the leases'
+// use, so free never passes CPUs - reserve - busy; unread, with the load per CPU over workers.maxLoad, the load, capped (R13e). FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
 // name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
@@ -363,7 +363,7 @@ export async function acquire(spec, system = SYSTEM) {
   const fewest = spec.cpu === undefined && ['final', 'release'].includes(spec.class) && String(limits.settings.broker?.classCpu?.[spec.class] ?? 'half-3/4') === 'half-3/4' // SMALL LEAST
   const names = named({ ...(spec.names ?? {}), broker: limits.settings.broker }, (m) => new Refused(2, m)) // SHARED SERVICES
   const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...(ports ? { wantPorts: ports } : {}), ...names, ...(Number.isInteger(spec.stacks) ? { stackCount: spec.stacks } : {}), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}), ...(BUILDER.forOf(spec) ? { forMin: BUILDER.forOf(spec) } : {}), ...(fewest ? { small: true } : {}) }
-  const [where, small] = [folder(system, true), FULL.roomNote(spec, limits)]
+  const [where, small] = [folder(system, true), FULL.roomNote(spec, limits), attempt(() => system.busyCores?.(true))] // busy cores: a sample pair before the lock, for the first look
   if (small !== null) system.err(`${NAME}: ${small}\n`)
   const [wake, { on, found }] = [waker(where.dir, system), await LOG.modules(system)]
   const moving = () => found.stacks?.moving?.(LOG.moduleSystem(found.stacks, system)) ?? null // QUIET GRANT

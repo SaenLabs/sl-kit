@@ -67,7 +67,7 @@ const UNIT_ALL = { commands: { unitAll: 'npm test' }, fullCheck: { minShards: 6,
 /** A broker system of `mod` on a computer of 32 CPUs (room 28 beside the reserve of 4), load 0, 200 GB free. */
 function systemOf(mod, state, settings, more = {}) {
   return {
-    ...mod.SYSTEM, cwd: () => REPO, stateDir: () => state, here: () => state, repo: () => ({}), cpus: () => 32, loadavg: () => [0, 0, 0],
+    ...mod.SYSTEM, cwd: () => REPO, stateDir: () => state, here: () => state, repo: () => ({}), cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 256 * GIB, available: 200 * GIB }), memoryUse: () => 0, settings: () => ({ ok: true, errors: [], settings }), err: () => {}, ...more,
   }
 }

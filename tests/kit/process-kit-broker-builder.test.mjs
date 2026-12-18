@@ -45,7 +45,7 @@ function lab({ cwd = HOME, env = {} } = {}) {
   const settings = { commands: {}, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } }
   const here = temp('kit-builder-here-')
   l.system = {
-    ...broker.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => 32, loadavg: () => [0, 0, 0],
+    ...broker.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }),
     env: () => ({ PATH: '/usr/bin:/bin', HOME, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,
