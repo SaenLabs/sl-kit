@@ -39,6 +39,7 @@ import { loadavg, tmpdir, userInfo } from 'node:os'
 import { basename, isAbsolute, join, normalize } from 'node:path'
 import { batchPlan, behind, clip, commandRefs, HOOK_EVENTS, judgeAnswer, judgeArgs, judgeFits, judgeInput, judgeItems, measureFindings,
   judgeEnv, mergedIds, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, rerunTrees, silence, startEnv, storyPlan, useReader, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
+import { withReady } from './watchman-ready.mjs'
 
 const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
@@ -315,6 +316,7 @@ export function askJudge({ prompt, input, dir }, claude = findClaude()) {
 /** See the top of this file. */
 export function measures(ctx) {
   const { snap, now } = ctx
+  withReady(ctx) // kit 1.9.4: repoSettings' `ready`
   const [kept, day] = [ctx.io.readJson(join(ctx.state, 'watchman', 'measures.json'), {}) ?? {}, new Date(now).toISOString().slice(0, 10)]
   const gap = Number.isFinite(kept.at) && kept.at <= now ? Math.min(now - kept.at, GAP_MAX) : GAP_MAX
   const idle = kept.day === day && kept.idle && typeof kept.idle === 'object' ? { ...kept.idle } : {}
