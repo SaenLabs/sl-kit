@@ -3,7 +3,7 @@
 // gates.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's check-records.mjs, opt-in.mjs and run-ledger.mjs beside it. It starts only git,
+// It uses Node built-ins and the kit's check-records.mjs, opt-in.mjs, run-ledger.mjs and unit-match.mjs beside it. It starts only git,
 // from a list of arguments and never through a shell. Importing it runs nothing; it has no command line. The system
 // argument of each function is for tests.
 //
@@ -33,12 +33,21 @@
 // GREEN: the newest line of every part that is set, on the same commit, has exit 0, no signal and clean true, and is no
 // selection that ran nothing (scope names with 0 checks).
 //
+// ONE MATCHER (1.9.4, story 115.2): every gate that reads these lines (chain-links.mjs batchFacts for check-gate,
+// check-chain and rerun; full-check-results.mjs for the full check) asks lineWhy whether a line ran the default refs'
+// commands (`commands`: chain-links.mjs batchCommands, with the unit texts and the pool). A line counts when its
+// `command` is their commandHash; a units or units-shared line also when it is the commandHash of its own commit's
+// text and unit-match.mjs widerWhy takes that text (WIDER LISTS: a stack list that only adds stacks). The reason a
+// line does not count names the difference. Every other value is read from the default refs, as before.
+//
 // Exports:
 //   SYSTEM, PARTS, SCOPES, isBatchLine(value)
 //   commandsAt(top, commit, system)  { ok, errors, settings, commands } from that commit's .saen/process.json; commands:
 //                                    { unitAll, unitShared, keyChecks, checksForChange, runChecks }, null when not set
 //   partsOf(commands)                the parts that are set: [] without unitAll (the 1.8.4 rules apply)
 //   commandHash(part, commands)      see `command` above
+//   stackNames(settings)             broker.stacks.names, [] when not set
+//   lineWhy(line, commands, top, system), lineWhys(commands, top, system)   ONE MATCHER below
 //   appendPart(line, system)         adds a line; the sha256 of it as stored; throws why it cannot
 //   readBatches(filter, system)      the lines of the working folder's repo, oldest first, filter { epic?, commit? }
 //   batchState(lines, commit, parts) { green, parts: [{ part, state: green | red | missing, line, why }] }
@@ -46,6 +55,7 @@ import { createHash } from 'node:crypto'
 import { appendChained, chained, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { openState } from './run-ledger.mjs'
+import { widerWhy } from './unit-match.mjs'
 
 export const PARTS = Object.freeze(['units', 'units-shared', 'screens'])
 export const SCOPES = Object.freeze(['names', 'shared', 'full'])
@@ -128,6 +138,33 @@ export function commandHash(part, commands) {
   const text = part === 'units' ? unitAll : part === 'units-shared' ? unitShared
     : [checksForChange, runChecks, keyChecks ?? ''].join('\0')
   return createHash('sha256').update(text).digest('hex')
+}
+
+/** broker.stacks.names of these settings, [] when not set. */
+export const stackNames = (settings) => (Array.isArray(settings?.broker?.stacks?.names) ? settings.broker.stacks.names : [])
+
+/** null when a line ran the default refs' command of its part, else why not (ONE MATCHER above). */
+export function lineWhy(line, commands, top, system = SYSTEM) {
+  if (commands.hashes[line.part] === line.command) return null
+  const other = 'ran other commands than the default branch sets'
+  const key = { units: 'unitAll', 'units-shared': 'unitShared' }[line.part]
+  const exact = key === undefined || typeof commands.texts?.[line.part] !== 'string' || !(commands.pool?.length > 0)
+  if (exact) return other // no pool on the default refs: only their exact command counts, as before 1.9.4
+  const own = commandsAt(top, line.commit, system)
+  const text = own.commands[key]
+  if (!own.ok || typeof text !== 'string' || commandHash(line.part, own.commands) !== line.command) return other
+  const wider = widerWhy(commands.texts[line.part], text, commands.pool, stackNames(own.settings))
+  return wider === null ? null : `${other}: ${wider}`
+}
+
+/** lineWhy for these commands, read once for each commit, part and command. */
+export function lineWhys(commands, top, system = SYSTEM) {
+  const whys = new Map()
+  return (line) => {
+    const key = `${line.commit} ${line.part} ${line.command}`
+    if (!whys.has(key)) whys.set(key, lineWhy(line, commands, top, system))
+    return whys.get(key)
+  }
 }
 
 /** Adds a part's line of the working folder's repo: the sha256 of its stored line; throws why it cannot. */

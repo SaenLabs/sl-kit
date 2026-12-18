@@ -68,6 +68,11 @@
  * holds no kit source is synced by the owner only. In a Claude settings file only `permissions.allow` and
  * `permissions.additionalDirectories` may change (Claude Code adds to them when the owner answers "don't ask again");
  * everything else in it is compared and put back.
+ *
+ * AFTER READY (kit 1.9.4, story 115.1). A judge-file write this lock or the watch would refuse goes to
+ * agent-lock-ready.mjs (run, not imported; its header has the rules): on an epic's branch with the owner's Ready,
+ * .saen/process.json and judgeFiles' JSON data may change, logged; any other is refused, "added to the end list; carry
+ * on without it", and logged there. The watch takes integration branches from the default ref only.
  *   Its store: <state dir>/check-records/judge-watch/ (the state dir is $SAEN_STATE_DIR, else ~/.saen-kit), folders
  * 0700 and files 0600: good/<top hash>.json (the last-known-good hashes of each folder), calls/<tool_use_id>.json (the
  * hashes before a call), blobs/<sha256> (the bytes, by hash) and changes.jsonl (each change seen, with where it was
@@ -219,6 +224,7 @@ const REASONS = {
   refs: 'the remote-tracking refs come from the remote with git fetch, and the default branch and the integration branches move only by a merge: agents do not set, reset or delete their refs. Put a rewrite on a new branch name, or the owner runs it.',
   status: 'agents do not post commit statuses or check runs: the checks post their own.',
   approve: 'agents do not approve pull requests: the owner reviews and merges.',
+  endList: 'after Ready only .saen/process.json and judgeFiles JSON data may change: added to the end list; carry on without it.',
   watch: 'the judge-file watch cannot keep its copies in the state folder (check-records/judge-watch), so the call is refused: the owner fixes the folder.',
 }
 class Refusal extends Error {
@@ -2133,22 +2139,41 @@ const isFolder = (path) => {
 function judgeVerdict(absolute, ctx) {
   const path = resolveLinks(resolve(absolute))
   const claude = resolveLinks(join(homedir(), '.claude'))
-  if (['settings.json', 'settings.local.json'].some((n) => fold(join(claude, n)) === fold(path))) return 'userSettings'
+  if (['settings.json', 'settings.local.json'].some((n) => fold(join(claude, n)) === fold(path))) return (ctx.note.end = path), 'userSettings'
   let folder = path
   while (!isFolder(folder)) folder = dirname(folder)
   const found = kit.findTop(folder)
   if (!found.ok) return found.error.includes(NOT_IN_A_REPO) ? null : 'unsure'
   const info = repoInfo(found.top)
-  if (info.error) return info.error
   const rel = relative(found.top, path).split(sep).join('/')
+  // AFTER READY (above); also a .saen/process.json in error, to mend it
+  const allowed = (mode = 'pre') => info.judged && ready(ctx, { mode, top: found.top, rel }).write
+  if (info.error) return info.error === 'settings' && rel === SETTINGS_FILE && allowed() ? null : info.error
   if (rel.startsWith('../') || rel === '..') return 'unsure'
   if (isFolder(path)) {
     // a folder that may hold a judge file: no story owns a folder
     const parts = rel === '' ? [] : rel.split('/')
-    return info.patterns.some((p) => mayHold(parts, p)) ? 'judge' : null
+    return info.patterns.some((p) => mayHold(parts, p)) ? ((ctx.note.end = rel), 'judge') : null
   }
   if (!info.patterns.some((p) => kit.matchesPath(p, rel))) return null
-  return storyOwns(rel, found.top, ctx) ? null : 'judge'
+  if (storyOwns(rel, found.top, ctx) ? (allowed('own'), 1) : allowed()) return null
+  return (ctx.note.end = rel), 'judge'
+}
+
+/** AFTER READY: { write } or { end } (logged there), {} on any failure; note.ended: on the end list. */
+function ready(ctx, ask) {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./agent-lock-ready.mjs', import.meta.url))], {
+    input: JSON.stringify({ cwd: ctx.cwd, transcript: ctx.transcript, change: ctx.change, ...ask }),
+    encoding: 'utf8',
+    timeout: LOCK_SYNC_MS,
+  })
+  try {
+    const answer = JSON.parse(r.status === 0 ? r.stdout : '')
+    ctx.note.ended ||= answer.end === true
+    return answer
+  } catch {
+    return {}
+  }
 }
 
 /** True when a path that fits `pattern` may be inside the folder whose parts are given. */
@@ -2240,7 +2265,7 @@ const repos = new Map()
 /** A repo's judge patterns and its default ref: { error, patterns, ref }, read once. */
 function repoInfo(top) {
   if (repos.has(top)) return repos.get(top)
-  const info = { error: null, patterns: [...BUILT_IN], ref: null, integration: [] }
+  const info = { error: null, patterns: [...BUILT_IN], ref: null, integration: [], onRef: [] }
   repos.set(top, info)
   const opened = kit.openRepo(top)
   if (!opened.ok || opened.top !== top) {
@@ -2248,13 +2273,15 @@ function repoInfo(top) {
     return info
   }
   const add = (settings) => info.patterns.push(...settings.judgeFiles)
-  // integrationBranch, read from the same two copies as the judge patterns (L8(b)): {NN} digits, {slug} no `/`
-  const integration = (text) => {
+  // integrationBranch, read from the same two copies as the judge patterns (L8(b)): {NN} digits, {slug} no `/`;
+  // onRef, for the watch: the default ref's only (AFTER READY)
+  const integration = (text, ref) => {
     try {
       const template = JSON.parse(text).integrationBranch
       if (typeof template !== 'string' || template === '') return
       const body = escapeRegExp(template).replaceAll('\\{NN\\}', '[0-9]+').replaceAll('\\{slug\\}', '[^/]+')
       info.integration.push(new RegExp(`^${body}$`, 'i'))
+      if (ref) info.onRef.push(info.integration.at(-1))
     } catch {
       info.error ??= 'settings'
     }
@@ -2274,9 +2301,10 @@ function repoInfo(top) {
     const committed = kit.readCommitSettings(info.ref.commit, top)
     if (committed.ok) {
       add(committed.settings)
+      info.judged = committed.settings.optIn.judgeFromMain === true
       const settingsEntry = treeEntry(top, info.ref.commit, SETTINGS_FILE)
       const text = settingsEntry && blobText(top, settingsEntry)
-      if (typeof text === 'string') integration(text)
+      if (typeof text === 'string') integration(text, true)
       else info.error ??= 'settings'
     }
     else if (!onlyMissing(committed.errors)) info.error = 'settings'
@@ -2543,7 +2571,7 @@ function watchPlaces(cwd) {
   const main = mainCheckout(found.top)
   if (main !== null && main !== found.top) tops.push(main)
   for (const top of tops) {
-    let info = { patterns: BUILT_IN, ref: null, integration: [] }
+    let info = { patterns: BUILT_IN, ref: null, integration: [], onRef: [] }
     try {
       info = repoInfo(top)
     } catch {
@@ -2610,9 +2638,9 @@ function onBranch(top, info, rel, entry) {
   if (entry.kind !== 'file' && entry.kind !== 'absent') return false
   try {
     const refs = info.ref ? [info.ref.commit] : []
-    if (info.integration.length) {
+    if (info.onRef.length) {
       for (const ref of lines(git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).out)) {
-        if (info.integration.some((re) => re.test(ref.slice('refs/heads/'.length)))) refs.push(ref)
+        if (info.onRef.some((re) => re.test(ref.slice('refs/heads/'.length)))) refs.push(ref)
       }
     }
     // a file gone is taken as good only when one of the branches lacks it and another has it (a switch of branch), so
@@ -2698,7 +2726,7 @@ function watchAfter(store, places, callId, tool, run) {
         continue
       }
       const story = (sync === 'story' || sync === 'owner') && rel === LOCK_FILE
-      const why = story ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : null
+      const why = story ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue
@@ -2839,14 +2867,14 @@ function watchPayload(bytes) {
     }
     return null
   }
-  const run = { command: input.tool_input?.command ?? tool, transcript: input.transcript_path }
+  const run = { command: input.tool_input?.command ?? tool, transcript: input.transcript_path, cwd, change: input.tool_input?.command ?? JSON.stringify(input.tool_input ?? tool), note: {} }
   const refused = watchAfter(store, places, callId, tool, run)
   if (!refused.length) return null
   const names = refused.slice(0, 3).map((r) => shown(r.rel, 120)).join(', ') + (refused.length > 3 ? `, and ${refused.length - 3} more` : '')
   const all = refused.every((r) => r.back)
-  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}. Stop and ask the owner: only the owner changes judge files.${refused.some((r) => r.story === 'owner') ? " This repo's default branch holds no kit source: the owner syncs the kit here, in a terminal." : refused.some((r) => r.story) ? ' In a story worktree the kit lock does not change: sync the lock in the integration worktree.' : ''}`
+  const line = `a judge file changed during this call and no approved story owns it (${names}): ${all ? 'it is put back, and the changed copy is kept for the owner' : 'not all of it could be put back, so the owner restores it'}${run.note.ended ? ': added to the end list; carry on without it.' : '. Stop and ask the owner: only the owner changes judge files.'}${refused.some((r) => r.story === 'owner') ? " This repo's default branch holds no kit source: the owner syncs the kit here, in a terminal." : refused.some((r) => r.story) ? ' In a story worktree the kit lock does not change: sync the lock in the integration worktree.' : ''}`
   const kept = refused.map((r) => `${shown(r.rel, 120)} in ${shown(r.top, 300)}: ${r.back ? 'put back' : 'NOT put back'}${r.kept ? `, its changed copy ${r.kept}` : ''}`).join('; ')
-  const record = { time: new Date().toISOString(), repo: refused[0].top, guard: 'agent-lock', key: 'judgeWatch', ms: Date.now() - started, line: `${line} ${kept}`, ownerOnly: true }
+  const record = { time: new Date().toISOString(), repo: refused[0].top, guard: 'agent-lock', key: 'judgeWatch', ms: Date.now() - started, line: `${line} ${kept}`, ownerOnly: !run.note.ended }
   appendFileSync(join(store.state, 'guard-refusals.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 })
   return line
 }
@@ -2875,11 +2903,20 @@ function checkPayload(bytes) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.length > MAX_PATH || HIDDEN.test(cwd)) refuse('payload')
   // head.moved: an earlier command in this text may have changed the branch HEAD names (F3)
   // env.gitPlace: GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR was set or exported earlier in this text (N4)
-  const ctx = { cwd, depth: 0, budget: { work: 0 }, folders: { list: [cwd], unknown: false }, head: { moved: false }, env: { gitPlace: false } }
+  // transcript, change, note (shared by the copies of ctx): AFTER READY
+  const ctx = { cwd, depth: 0, budget: { work: 0 }, folders: { list: [cwd], unknown: false }, head: { moved: false }, env: { gitPlace: false }, transcript: input.transcript_path, change: isCommand ? args.command : JSON.stringify(args), note: {} }
+  try {
+    checkCall(args, isEdit, ctx)
+  } catch (error) {
+    if (!['judge', 'userSettings'].includes(error.key) || !(ctx.note.ended || ready(ctx, { mode: 'end', rel: ctx.note.end ?? '' }).end)) throw error
+    refuse('endList')
+  }
+}
+function checkCall(args, isEdit, ctx) {
   if (isEdit) {
     const path = args.file_path ?? args.notebook_path
     if (typeof path !== 'string' || !path || path.length > MAX_PATH || HIDDEN.test(path)) refuse('payload')
-    const reason = judgeVerdict(resolve(cwd, path), ctx)
+    const reason = judgeVerdict(resolve(ctx.cwd, path), ctx)
     if (reason) refuse(reason)
     return
   }

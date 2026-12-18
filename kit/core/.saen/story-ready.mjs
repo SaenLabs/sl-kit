@@ -6,8 +6,10 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
 // It uses Node built-ins and opt-in.mjs's openRepo only, and it changes nothing.
 //
-//   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]
+//   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>] [--driven <epic folder>]
 //   node .saen/story-ready.mjs open-questions --epic <epic folder>
+// --driven: drive.mjs's READY call passes it; it counts only while the drive register lists the epic
+// (story-ready-records.mjs TOKEN LINE: the driver's retro adds the line)
 //
 // The first prints one line per finding, in the order of the items, then nothing else; or, when there is none and the
 // approvals verdict (APPROVALS below) allows, `story-ready: ready (<n> items)`:
@@ -93,7 +95,7 @@ import { readyFindings, readySettings, SYSTEM as RECORDS_SYSTEM } from './story-
 const lease = await import('./require-lease.mjs').catch(() => null) // beside this file, but a lab may not copy it
 
 const NAME = 'story-ready'
-const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
+const USAGE = ['usage: node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>] [--driven <epic folder>]', '       node .saen/story-ready.mjs open-questions --epic <epic folder>'].join('\n')
 const MAX_STORY = 1024 * 1024
 const LABEL_LENGTH = 60
 const QUESTION_LENGTH = 200
@@ -330,13 +332,13 @@ export function openQuestions(folder) {
  */
 function parse(args) {
   if (args[0] === 'open-questions') return args.length === 3 && args[1] === '--epic' && args[2] !== '' && !args[2].includes('\0') ? { epic: args[2] } : null
-  const found = { story: null, base: null, transcript: null }
+  const found = { story: null, base: null, transcript: null, driven: null }
   for (let i = 0; i < args.length; i += 2) {
-    const key = { '--story': 'story', '--base': 'base', '--transcript': 'transcript' }[args[i]]
+    const key = { '--story': 'story', '--base': 'base', '--transcript': 'transcript', '--driven': 'driven' }[args[i]]
     if (key === undefined || found[key] !== null || i + 1 >= args.length || typeof args[i + 1] !== 'string') return null
     found[key] = args[i + 1]
   }
-  if (found.story === null || found.story === '' || found.transcript === '' || found.transcript?.includes('\0')) return null
+  if (found.story === null || found.story === '' || found.transcript === '' || found.transcript?.includes('\0') || found.driven === '') return null
   if (found.base !== null && (!BASE.test(found.base) || found.base.startsWith('-'))) return null
   return found
 }
@@ -350,7 +352,7 @@ async function check(system, asked) {
   const root = realpathSync(top)
   const records = { ...(system.records ?? RECORDS_SYSTEM), cwd: () => root }
   const settings = readySettings(root, records) // in error: exit 3 below, after the approvals lines
-  const asks = { top: root, storyPath, base: asked.base, testFiles: settings.testFiles }
+  const asks = { top: root, storyPath, base: asked.base, testFiles: settings.testFiles, driven: asked.driven }
   const found = settings.on ? readyFindings(asks, records) : null
   if (found?.usage !== undefined) cannot(found.usage)
   text = found?.text ?? text

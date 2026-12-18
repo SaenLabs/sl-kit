@@ -2,26 +2,24 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by watchman.mjs; it
 // has no command line. It uses Node built-ins and run-ledger.mjs's safeText, starts nothing and reads or writes no
-// file: every function here is a pure function of its arguments. Importing it runs nothing.
+// file: each function here is pure. Importing it runs nothing.
 //
 // THE TABLE (RULES): one row per kind of finding, { id, symptom, act, level }. level `fixed`: the watchman makes the
 // fix itself and logs it; `lead`: an incident for the lead of the repo it names; `owner`: an incident for the owner.
-// Every `fixed` row is one the kit owns (KIT_OWNED): dead lease files, the pool stacks the broker started, one more
-// stack for a waiting run, the give-back of broker-caps.mjs, the rule 6 stop of broker-idle.mjs and (kit 1.9.2) the
-// re-run of a batch check part that never ran, the wake that lets a head borrow lent room, and a units record started
-// for an agent told to close.
+// Every `fixed` row is one the kit owns (KIT_OWNED). AFTER READY (kit 1.9.4): for a repo with a Ready epic
+// (settings.ready, set by watchman-ready.mjs) an `owner` row is `lead`, except END_LIST, the owner's end list.
 //
 // watchman.fix (R25) decides what a `fixed` row does: `kit-owned` (the default, and the value for anything else) acts
 // on the KIT_OWNED rows and reports the others at level `lead`; `off` reports every row (a `fixed` row at `lead`);
-// `all` acts on every `fixed` row. A `lead` or `owner` row is always a report at its own level.
+// `all` acts on every `fixed` row. A `lead` or `owner` row is always a report.
 //
 //   RULES                       the frozen table
 //   KIT_OWNED                   the ids of the rows `kit-owned` acts on
 //   decide(findings, settings)  [{ rule, level, subject, act: fix|report, repo }] for the findings
-//                               ([{ rule, subject, repo }]) whose rule is a row; settings: { watchman: { fix } }
-//   ladder(facts)               the first step that applies for a run that has waited over 10 minutes with no room:
+//                               ([{ rule, subject, repo }]) whose rule is a row; settings: { watchman: { fix }, ready }
+//   ladder(facts)               the first step that applies for a run that waited over 10 minutes with no room:
 //                               `stack-start` (facts.stackWait and facts.stackRoom, and facts.stackPool not false:
-//                               a repo with no pool has nothing to start), `stack-idle` (facts.idleStacks over 0),
+//                               no pool, nothing to start), `stack-idle` (facts.idleStacks over 0),
 //                               `lend-wake` (facts.lendFits), `give-back` (facts.capsOn), `idle-holder`
 //                               (facts.idleHolder), else `wait-queue`
 //   WATCH_STEPS, watchLine(id, epic, step, ids)  the rules that give the epic's lead a line, and that line: exactly
@@ -29,6 +27,7 @@
 //   JUDGED, JUDGE_ACTIONS       the rules a judgement agent is asked about, and the actions it may answer
 //   judgeInput(items)           the agent's input: ids, rule names and numbers only, never a subject or log text
 //   judgeAnswer(text, ids)      { ok, action, id } of `<action> <finding id>`, checked against JUDGE_ACTIONS and ids
+//   busy, silence, lowerable, useReader (kit 1.9.3); END_LIST (kit 1.9.4)
 //   judgeArgs, judgeItems, judgeFits, measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees,
 //   parseRefs, mergedIds, rerunTrees  the pure parts of THE WATCHER ACTS (each documented where it is)
 //
@@ -144,6 +143,7 @@ export const RULES = Object.freeze([
   row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
+export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
 /** The rules whose finding becomes a `watch:` line for the epic's lead, and its step. */
 export const WATCH_STEPS = Object.freeze({ 'batch-red-nofix': 'fix', 'batch-no-builder': 'build', 'slots-free': 'build', 'record-wait': 'close' })
 /** The rules a judgement agent may be asked about, and the actions it may answer. */
@@ -173,7 +173,7 @@ export function decide(findings, settings) {
   return (Array.isArray(findings) ? findings : []).filter((one) => isRule(one?.rule)).map((one) => {
     const rule = BY_ID.get(one.rule)
     const out = { rule: rule.id, subject: clip(one.subject), repo: one.repo ?? 'machine' }
-    if (rule.level !== 'fixed') return { ...out, level: rule.level, act: 'report' }
+    if (rule.level !== 'fixed') return { ...out, level: rule.level === 'owner' && settings?.ready === true && !END_LIST.includes(rule.id) ? 'lead' : rule.level, act: 'report' }
     const acts = fix === 'all' || (fix === 'kit-owned' && KIT_OWNED.includes(rule.id))
     return acts ? { ...out, level: 'fixed', act: 'fix' } : { ...out, level: 'lead', act: 'report' }
   })
@@ -253,6 +253,29 @@ export function measureFindings(look) {
   }
   return found
 }
+
+// ── kit 1.9.3 (114.2): a busy run is not stalled; a give-back only when it makes the room ──
+const [BUSY_CPU, BUSY_MEM, BUSY_MAX_MS, RANK] = [0.5, 100 * 1024 ** 2, 60 * MIN, ['release', 'final', 'builder', 'nightly']]
+/** Busy, not silent. act: broker-caps.mjs activity(lease) ({ cpu, memDelta } over 60 s): 0.5 CPU or more, or memory
+ * moved 100 MB or more (memDelta null: CPU alone), progress at most 60 min old (ageMs). No CPU reading: false (1.9.2). */
+export const busy = (act, ageMs) => Number.isFinite(act?.cpu) && ageMs <= BUSY_MAX_MS && (act.cpu >= BUSY_CPU || (Number.isFinite(act.memDelta) && act.memDelta >= BUSY_MEM))
+/** The ms a run shows no progress: 0 when busy (its age: since its progress file's time `at`, else since it started);
+ * else as 1.9.2: the age of the file, or with none its whole run when it used (CPUs, `used`) under 0.05, else 0. */
+export const silence = (now, lease, at, used, act) => (busy(act, now - (Number.isFinite(at) ? at : lease.since)) ? 0
+  : Number.isFinite(at) ? now - at : Number.isFinite(used) && used < 0.05 ? now - lease.since : 0)
+/** A give-back can lower a capped lease of a lower class than the head above its minimum (no head: false); with free
+ * (booked { cpu, mem, short }) those leases must cover what the head lacks, as giveBack counts (gb: GB used). */
+export const lowerable = (leases, head, free, gb = () => 0) => {
+  const low = head ? leases.filter((o) => typeof o?.scope === 'string' && RANK.indexOf(o.class) > RANK.indexOf(head.class)) : []
+  const has = (k, at = (o) => o[k].min) => low.reduce((n, o) => n + Math.max(0, o[k].grant - at(o)), 0)
+  if (!(has('cpu') + has('mem') > 0)) return false
+  const need = (k) => head[k].min - free[k] + (free.short?.[k] ?? 0)
+  return !free || ((need('cpu') > 0 || need('mem') > 0) && has('cpu') >= need('cpu') &&
+    has('mem', (o) => Math.max(o.mem.min, Math.min(o.mem.grant, 1.25 * (+gb(o) || 0)))) >= need('mem'))
+}
+/** lendRoom's `used`: broker-caps.mjs used(lease, sys) when there; else 1.9.2's cpuUsed, and useOf if there. */
+export const useReader = (caps, sys) => (typeof caps.used === 'function' ? (one) => caps.used(one, sys)
+  : (one) => ({ cpu: caps.cpuUsed(one, sys), mem: typeof caps.useOf === 'function' ? caps.useOf(one, sys) : null }))
 
 /** The batch checks of an epic on a commit (batch-records.mjs lines): { ran (parts), ranRed (parts whose newest line
  * is not green and with ANY line on that commit that ran red, a run of 1 s or more: a later refused start never hides

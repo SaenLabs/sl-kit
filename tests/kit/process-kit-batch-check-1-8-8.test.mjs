@@ -116,7 +116,7 @@ describe('DW-1: FULL or SHARED runs the named checks and commands.keyChecks, and
       expect(lab.line('screens')).toMatchObject({ scope: 'shared', checks: 1, owed: 1, exit: 0 })
     })
   it('names only: they run, nothing is owed, and the line owes 0', () => {
-    const lab = new Lab({ commands: { keyChecks } })
+    const lab = new Lab({ change: 'src/app.test.js', commands: { keyChecks } }) // tests only: no keyChecks (116.4)
     expect(lab.run().status).toBe(0)
     expect([lab.ran(), lab.ran('key')]).toEqual(['a\nb\n', null])
     expect(lab.owed()).toEqual([])

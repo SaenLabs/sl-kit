@@ -125,12 +125,15 @@ describe('DW-1: side by side, each part in a lease of its own', () => {
     const holder = lab.start(BROKER, ['run', '--cpu', '1-1', '--needs', 'stack', '--', '/bin/bash', '-c', hold])
     await until('the holder', () => holder.text().includes('holding'))
     const check = lab.start(SCRIPT, ['--epic', EPIC], { OUT: lab.out })
-    await until('the units line', () => lab.lines().length === 1)
+    // story 116.16: on a busy runner the units run (a lease live: the holder) may start only by the broker's aged
+    // grant after broker.starveMinutes (2 min), so these waits cover 2 min and a margin; the assertions are unchanged
+    const AGED_WAIT = 150_000
+    await until('the units line', () => lab.lines().length === 1, AGED_WAIT)
     expect(lab.lines()[0]).toMatchObject({ part: 'units', exit: 0, clean: true })
     const waiting = await until('the waiting run', () => readdirSync(join(lab.state, 'leases'))
-      .filter((name) => name.endsWith('.wait')).map((name) => readFileSync(join(lab.state, 'leases', name), 'utf8'))[0])
+      .filter((name) => name.endsWith('.wait')).map((name) => readFileSync(join(lab.state, 'leases', name), 'utf8'))[0], AGED_WAIT)
     // kit 1.8.5 A6: the terminal says who holds it, not only the part's log
-    await until('the wait line', () => /units-shared: .* waits \d+ min: stack held by builder/.test(check.text()))
+    await until('the wait line', () => /units-shared: .* waits \d+ min: stack held by builder/.test(check.text()), AGED_WAIT)
     expect(JSON.parse(waiting)).toMatchObject({ what: 'batch units-shared', needs: ['stack'] })
     expect(lab.ran('shared')).toBe(null)
     writeFileSync(free, '')
@@ -140,7 +143,7 @@ describe('DW-1: side by side, each part in a lease of its own', () => {
     expect(lab.ran('units')).toMatch(/^[0-9a-f-]{36}$/)
     expect(lab.ran('shared')).toMatch(/^[0-9a-f-]{36}$/)
     expect(lab.ran('shared')).not.toBe(lab.ran('units'))
-  }, 90_000)
+  }, 240_000)
 
   it('the three parts run at the same time, and units-shared alone asks for the stack', async () => {
     const meet = (name) => `touch "$OUT/${name}"; echo ${name}; for i in $(seq 400); do ` +
@@ -231,7 +234,7 @@ describe('DW-4: the scope of the screens', () => {
   const keyChecks = 'echo key; echo "files ${SAEN_FILES-none}" > "$OUT/key"'
   const run = (lab) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
   it('names only: commands.runChecks gets them, sorted and once each, with the base and the map handed on', () => {
-    const lab = new Lab({ answer: 'b c\na\nb c\n', commands: { keyChecks } })
+    const lab = new Lab({ answer: 'b c\na\nb c\n', change: 'src/app.test.js', commands: { keyChecks } }) // tests: no key (116.4)
     expect(run(lab).status).toBe(0)
     expect(lab.ran()).toBe('a\nb c\n')
     expect([lab.ran('base'), lab.ran('map'), lab.ran('key')]).toEqual([lab.base, '{}', null])

@@ -42,6 +42,8 @@
 //   its committed file names F (namedFix). A story with no file in F's tree is told that line, not a full run.
 //   Only a `full` re-run, a story a green F did not hold, or a full run that starts no chain asks for a full run.
 //   A document of another epic counts as a document when it is as it is on the default branch (tools, `main`).
+//   A red and cut F (red-cut.mjs, kit 1.9.5): each cut file is cleared by a cut re-run first (uncleared), and every
+//   link of its chain, not only the first, ran every cut file (its links-store line names them).
 //   Everything else above holds as it stands.
 // THE LIGHT CHECK. A link (as above, with no F needed) is the light check of a first-parent commit c when its since
 // is c's first parent or an ancestor of it, and c is an ancestor of its commit, or its commit is the same code as c.
@@ -65,6 +67,7 @@ import { findMap, isDocument } from './change-map.mjs'
 import { isTestFile, PROBED, read as readRecords } from './check-records.mjs'
 import { readDefaultChecks } from './opt-in.mjs'
 import { defaultCommit } from './pr-base.mjs'
+import { cutLeft, uncleared } from './red-cut.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const SETTINGS = '.saen/process.json'
@@ -160,13 +163,7 @@ export function defaultCommands(git) {
   return { hashes: hashes[0] }
 }
 
-/** The cut files of a full run (records with their store index n) that no later cut re-run cleared (review A M7). */
-export function uncleared(run, records) {
-  if (run.what !== 'cut') return []
-  const reruns = records.filter((r) => r.n > run.n && r.kind === 'cut-rerun' && r.exit === 0 && r.signal === null &&
-    r.clean === true && r.commit === run.commit)
-  return run.files.filter((f) => !reruns.some((r) => r.files.some((g) => g.path === f.path && g.sha256 === f.sha256)))
-}
+export { uncleared } // red-cut.mjs: a cut run's cut files, and a red one's, that no cut re-run cleared
 const green = (run, records) => run.clean === true && (run.what === 'pass' ||
   (run.what === 'cut' && uncleared(run, records).length === 0))
 
@@ -344,6 +341,12 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
         `that failed on ${at} (${safeText(left[0]).slice(0, 100)}): ${FULL}, or run it again with --since ${at}`)
       return left.length > 0
     }
+    const cutOut = (link) => { // R6: every link of a red and cut F runs its cut files again (red-cut.mjs)
+      const left = cutLeft(start?.cut ?? [], start?.cut?.length > 0 ? linkOf(rules.links, link)?.checks : [])
+      if (left.length > 0) out.add(`checks: the re-run on ${short(link.commit)} left out ${left.length} of the files cut ` +
+        `in the full run on ${at} (${safeText(left[0]).slice(0, 100)}): run node .saen/rerun.mjs --since ${short(link.since)} again`)
+      return left.length > 0
+    }
     let cleared = start === null
     const reached = [F.commit]
     for (let i = 0; i < reached.length; i++) {
@@ -351,7 +354,7 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
       for (const link of links) {
         if (reached.includes(link.commit) && (cleared || link.commit !== F.commit)) continue
         if (link.since !== from && !t.covers(from, link.since) && !t.covers(link.since, from)) continue
-        if ((from === F.commit && leftOut(link)) || noUnits(link)) continue
+        if ((from === F.commit && leftOut(link)) || cutOut(link) || noUnits(link)) continue
         if (link.commit === F.commit) cleared = true
         else reached.push(link.commit)
       }
@@ -377,7 +380,8 @@ export function chainLines({ git, top, epic, head, records, allow, hashes, noRun
 // ── rerun.mjs ────────────────────────────────────────────────────────────────
 /**
  * What a re-run needs to know at HEAD: null under the 1.8.4 rules, else { head, full (the newest full run in HEAD's
- * history), failed (the failed checks to run, from the saved list), same (a red one's
+ * history), failed (the failed checks to run, from the saved list), cut (a red and cut one's cut files, which every
+ * re-run of its chain runs again; else []), same (a red one's
  * own code: nothing is touched) }. Throws a Doubt, the refusal: an epic that is not known; units or units-shared not green on HEAD; no full run; a `since` that is neither the commit of that
  * full run (red with its complete list: every check of it; green: none) nor of a re-run that passed after it (none).
  */
@@ -396,17 +400,20 @@ export function rerunFacts({ top, since, epic, commands }, system) {
     .filter((r) => r.kind === 'full-run' && t.isAncestor(r.commit, head))
   const F = runs.length === 0 ? null : newestRun(runs, t)
   if (F === null) no(`no full run of the epic is in this branch's history: ${FULL}`)
+  const start = F.what !== 'fail' ? null
+    : redStart(F, { top, epic: found.epic, failureList: commandHashes(commands).failureList }, system)
+  const cut = start?.cut ?? [] // a red and cut F: every re-run runs its cut files again (red-cut.mjs)
   if (t.covers(F.commit, since)) {
-    if (F.what === 'pass' || F.what === 'cut') return { head, full: F, failed: [] }
+    if (F.what === 'pass' || F.what === 'cut') return { head, full: F, failed: [], cut }
     if (F.what !== 'fail') no(`the full run on ${short(F.commit)} is ${F.what}: ${FULL}`)
-    const start = redStart(F, { top, epic: found.epic, failureList: commandHashes(commands).failureList }, system)
     if (start.line) no(start.line)
-    return { head, full: F, failed: start.checks, same: t.covers(since, head) }
+    return { head, full: F, failed: start.checks, cut, same: t.covers(since, head) }
   }
+  if (start?.line) no(start.line)
   const passed = deciding(rerunLines({ epic: found.epic }, system)).map((r, n) => ({ ...r, n }))
     .filter((r) => r.verdict === 'pass' && r.clean && rules.links !== null && linkOf(rules.links, r) !== undefined &&
       t.isAncestor(F.commit, r.commit))
-  if (passed.some((r) => r.commit === since)) return { head, full: F, failed: [] }
+  if (passed.some((r) => r.commit === since)) return { head, full: F, failed: [], cut }
   const here = passed.filter((r) => t.isAncestor(r.commit, head))
   const use = short(here.length === 0 ? F.commit : newestRun(here, t).commit)
   return no(`--since is neither the newest full run nor a passing re-run after it: use --since ${use}`)
@@ -443,8 +450,8 @@ export function noNewRun({ top, epic, head, commands }, system) {
 export function touchedBy({ top, since, settings, chain, ask }, system) {
   if (chain?.same === true) return []
   const said = 'commands.checksForChange'
-  const map = chain === null ? {} : findMap({ top, base: since, head: chain.head,
-    maxCommits: settings.batchCheck.mapMaxCommits, chain: chain.full.commit }, system)
+  const map = chain === null ? {} : findMap({ top, base: since, head: chain.head, maxCommits: settings.batchCheck
+    .mapMaxCommits, chain: chain.cut?.length > 0 ? undefined : chain.full.commit }, system) // a cut run's map: partial
   if (map.why !== undefined) return `the checks for the fix cannot be told: ${map.why}`
   const all = ask(chain === null ? {} : { SAEN_MAP_DIR: map.dir })
   if (all === 'FULL') return `${said} says FULL: the fix touches a shared file`

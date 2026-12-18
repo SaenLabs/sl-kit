@@ -10,18 +10,17 @@
 // only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks, for-each-ref, merge-base, log), its own copies of
 // process-kit-check.mjs and stack-doctor.mjs (beside this file, in a repo's top folder: watchman-checks.mjs drift;
 // for the drift never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
-// sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of
-// them.
+// sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of them.
 //
 //   node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed]  one pass; with watchman.enabled not true at HEAD of
 //                       the repo it runs in (--installed, the timer's: in settings.json beside this file, as
 //                       watchman-install.mjs installedSettings reads it; exit 3 when it refuses it, R54): exit 0 and
-//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass
-//                       a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
+//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
 //                       `watchman: a pass is running (pid <p>)`, exit 0; a lock whose holder is gone is taken over.
 //                       Prints one line per fix made and per incident opened or closed (ids only, R23); --dry-run prints
 //                       what it would do and changes nothing. --quick (the broker's) skips the daily drift, the
 //                       transcripts and the browsers. At the end: watchman-install.mjs escalate(incidents, system).
+//                       First (1.9.5), with neither --installed nor --dry-run: watchman-version.mjs otherCopy (another kit version installed: one line, exit 0, nothing written).
 //   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
 //                       subject and action are printed), the last full pass's notes (`watchman: note: <text>`, from
 //                       <state>/watchman/notes.json), then the timer from watchman-install.mjs timerState
@@ -59,7 +58,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
-import { clip, decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+import { busy, clip, decide, hookEntries, incidentId, ladder, lowerable, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+import { otherCopy } from './watchman-version.mjs'
 import { afterSettle, askJudge, browsers, drift, epicWork, findClaude, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
@@ -183,7 +183,7 @@ async function contextOf(system, settings, flags) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
-  const ctx = { system, settings, flags, mods, state, now: system.wall(), findings: [], checked: new Set(), sweep: null }
+  const ctx = { system, settings, flags, mods, state, now: system.wall(), findings: [], checked: new Set(), sweep: null, act: (lease) => attempt(() => mods.caps?.activity?.(lease, ctx.sys(mods.caps)) ?? null) } // act: 1.9.3 busy()
   const log = (event) => attempt(() => mods.log?.log?.(event, { ...mods.log.SYSTEM, stateDir: system.stateDir }))
   ctx.sys = (mod) => ({ ...(mod?.SYSTEM ?? {}), stateDir: system.stateDir, log })
   ctx.call = async (key, fn, ...args) => {
@@ -277,7 +277,7 @@ async function runs(ctx) {
     const ranS = (now - lease.since) / 1000
     if (!Number.isFinite(lease.expectedS) || !(ranS > 1.5 * lease.expectedS)) continue
     const mtime = system.lstat(join(ctx.state, 'progress', `${lease.id}.txt`))?.mtimeMs
-    const progress = Number.isFinite(mtime) && now - mtime < SILENT_MS
+    const progress = (Number.isFinite(mtime) && now - mtime < SILENT_MS) || busy(ctx.act(lease), now - (mtime ?? lease.since))
     const action = `${label(lease)} ran ${Math.floor(ranS / 60)} min, expected ${Math.round(lease.expectedS / 60)} min${progress ? ', with progress' : ', no progress'}`
     found.push({ rule: final(lease) && !progress ? 'final-stuck' : 'run-overtime', subject: lease.id, repo: lease.repo, action })
   }
@@ -301,9 +301,9 @@ async function waits(ctx, idleHolder) {
     const label = `${wait.class} '${wait.what}' waits ${Math.floor(waitedMs / MIN)} min`
     found.push({ rule: 'wait-long', subject: wait.id, repo: wait.repo, action: `${label}: ${reason}` })
     const step = ladder({
-      stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5, lendFits: wait === head && lendFits(ctx, wait, ctx.repoSettings(wait.repo)),
+      stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5, lendFits: wait === head && (wait.small !== true || at === snap.queue.length - 1) && lendFits(ctx, wait, ctx.repoSettings(wait.repo)),
       stackPool: typeof ctx.repoSettings(wait.repo).commands?.stackUp === 'string' || pool.some((one) => one?.repo === wait.repo), // none: nothing to start (113.5 DW-1)
-      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true, idleHolder,
+      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true && lowerable(snap.leases, head, snap.free, (o) => attempt(() => ctx.sys(mods.caps).memoryUse(o) / GIB, 0)), idleHolder,
     })
     const sweep = async () => { const done = await ctx.sweepOnce(); return { ok: true, action: `sweep: ${done.map((a) => `${a.act} stack ${a.stack}`).join(', ') || 'nothing to do'}` } }
     if (step === 'stack-start' || step === 'stack-idle') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: sweep })
@@ -329,7 +329,7 @@ async function giveBack(ctx, head) {
   const write = (made) => (made.forEach(({ lease }) => writeOwn(join(ctx.state, 'leases'), `${lease.id}.json`, JSON.stringify(lease))), made)
   const changes = await ctx.locked(() => write(caps.rebalance({ ...broker.snapshot(), head }, capsSystem)))
   attempt(() => log?.givebacks?.(changes, ctx.sys(log))), attempt(() => caps.settle(changes, capsSystem))
-  return changes.length > 0 ? { ok: true, action: `${changes.length} grants changed` } : { ok: false, action: 'nothing could be given back' }
+  return changes.length > 0 ? { ok: true, action: `${changes.length} grants changed` } : { ok: true, action: 'nothing to give back' } // no failure (1.9.3)
 }
 
 /** The pool: sweep() when it may act, else what list() shows, as reports. */
@@ -484,7 +484,7 @@ export async function main(args, system = SYSTEM) {
   if (system.platform !== 'linux' && system.platform !== 'darwin') return say(system, 3, 'Linux and macOS only')
   const [command, ...rest] = args
   try {
-    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
+    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return otherCopy(rest, system) ?? await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
     if (command === 'status' && rest.length === 0) return await status(system)
     if (command === 'hooks' && rest.length === 1 && rest[0] === '--print') return (system.out(`${JSON.stringify(hookEntries(), null, 2)}\n`), 0)
     if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install, sys) => install.ack(rest[0], sys))

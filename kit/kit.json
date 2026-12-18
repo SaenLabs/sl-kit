@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.9.2",
+  "kitVersion": "1.9.5",
   "layers": {
     "core": {
       "files": [
@@ -35,6 +35,7 @@
         ".saen/release-report.mjs",
         ".saen/release-speed.mjs",
         ".saen/release-batches.mjs",
+        ".saen/release-end-list.mjs",
         ".saen/workers.mjs",
         ".saen/affected-tests.mjs",
         "docs/workflow/settings.md",
@@ -72,12 +73,16 @@
         ".saen/watchman-rules.mjs",
         ".saen/watchman.mjs",
         ".saen/watchman-checks.mjs",
+        ".saen/watchman-ready.mjs",
+        ".saen/watchman-notify.mjs",
+        ".saen/watchman-version.mjs",
         ".saen/approvals-transcript.mjs",
         ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
         ".saen/brief-warning.mjs",
         ".saen/plan-page.mjs",
         ".saen/check-records.mjs",
+        ".saen/judge-writes.mjs",
         ".saen/full-check-time.mjs",
         ".saen/usage.mjs",
         ".saen/watchman-sessions.mjs",
@@ -88,6 +93,7 @@
         ".saen/check-gate.mjs",
         ".saen/story-ready-records.mjs",
         ".saen/escalate.mjs",
+        ".saen/escalate-caps.mjs",
         ".saen/session-roles.mjs",
         ".saen/sessions.mjs",
         ".saen/stage.mjs",
@@ -111,6 +117,7 @@
         ".saen/batch-records.mjs",
         ".saen/broker-full-only.mjs",
         ".saen/broker-run.mjs",
+        ".saen/broker-escape.mjs",
         ".saen/broker-builder.mjs",
         ".saen/test-summary.mjs",
         ".saen/builder-return.mjs",
@@ -135,8 +142,10 @@
         ".saen/merge-story.mjs",
         ".saen/batch-report.mjs",
         ".saen/unit-match.mjs",
+        ".saen/red-cut.mjs",
         ".saen/drive.mjs",
         ".saen/drive-steps.mjs",
+        ".saen/drive-close.mjs",
         "docs/workflow/drive.md"
       ]
     },
@@ -182,7 +191,8 @@
         ".saen/pair-guard.mjs",
         ".saen/session-pair.mjs",
         ".saen/pair-files.mjs",
-        ".saen/lock-sync.mjs"
+        ".saen/lock-sync.mjs",
+        ".saen/agent-lock-ready.mjs"
       ]
     }
   },

@@ -5,7 +5,8 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins only; it reads and
 // writes nothing and starts nothing. Importing it runs nothing; drive.mjs and the tests import it.
 //
-// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git merge` (builders), and
+// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git rev-parse HEAD` (the
+// return block's COMMIT, 1.9.5), `git merge` (builders), and
 // `date -u`, the kit's read-only story scripts, and `node .saen/broker.mjs run --record own-tests --story <its story>
 // --class builder --what <its story>-tests -- <runner>` where <runner> is the first plain words of one of the repo's
 // own commands (commands.verifyChanged, unitAll, verifyCommit, typecheck: runnersOf), never an interpreter or a
@@ -13,14 +14,15 @@
 // allowed (`-r` loads code); a hook skip (`git commit --no-verify`) is refused by the guard layer's command guard, which
 // drive.mjs start requires. No git command that reads or writes outside the work tree (log, diff, show, -C, -c,
 // config) is allowed; the keeper writes each review's diff to a file. Edit and Write are allowed in the working folder
-// only (`./**`), never in `.github/` unless the story's Files names a path there; the deny list wins over every allow
-// rule. Reads outside the work tree: only the driver's step folder (and a fix plan's folder) by a Read rule.
+// only (`./**`), never in `.github/` unless the story's Files names a path there, and never in `.saen/` but for a story
+// builder's `.saen/process.json` (115.7); the deny list wins over every allow rule. Reads outside the work tree: only the driver's step folder (and a fix plan's folder) by a Read rule.
 // Claude Code matches a Bash rule by the start of each simple command, also inside `&&`, `;` and `|` (its permissions
 // docs); a runner rule ends at `--`, so nothing but the named runner follows it.
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
-// redOf, isLight, pushProblem, resultOf, answeredBy, planPathOf, portOf, ceilingsOf, scriptEnvOf, startRefusal, storyFrom,
-// statusLines, unitText.
+// redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
+// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
+// commitBooks, commitPaths, judgeBase.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -31,9 +33,17 @@ export const DENY = Object.freeze([...bash('git push|git -C|git -c|git config|gi
   'node .saen/review-tier.mjs|git commit --no-verify|git commit -n'), ...['.claude', '~/.claude', '.saen', '.git', '~/.saen-kit', '~/.config', '.github']
   .flatMap((p) => [`Edit(${p}/**)`, `Write(${p}/**)`]), 'Read(**/.env*)', 'WebFetch', 'WebSearch', 'AskUserQuestion', 'Agent', 'Task'])
 const GITHUB = ['Edit(.github/**)', 'Write(.github/**)'] // dropped from DENY only for a story whose Files names .github/ (M3)
+/** A story builder (build, fix) may change the check settings `.saen/process.json` (story 115.7: the owner's rule R1;
+ * every session of the driver runs after Ready), so for it SAEN gives way to SAEN_BUILDER: the kit's scripts, the kit
+ * lock, dot files and every folder below `.saen/` stay denied. The agent lock still judges each write, logs the
+ * allowed one and refuses the rest. */
+const SAEN = ['Edit(.saen/**)', 'Write(.saen/**)']
+const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
+  '.saen/*.mts', '.saen/*.cts', '.saen/*.jsx', '.saen/*.tsx', '.saen/*.py', '.saen/*.yaml', '.saen/*.yml', '.saen/*.toml', '.saen/*.jsonc', '.saen/*.json5',
+  '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`]) // another .saen/*.json or a name with no extension: the lock refuses it (S-L4)
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|date -u'),
-  bash('node .saen/story-ready.mjs|node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')]
+const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|git rev-parse HEAD|date -u'),
+  bash('node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')] // 1.9.5: no story-ready (the driver's READY)
 /** A program that runs any code it is given (M1): alone, or with one of SUBS, it is never a runner. */
 const [LAUNCHER, SUBS] = [/^(node|nodejs|deno|bunx?|npx|npm|pnpm|pnpx|yarn|python[0-9.]*|py|pipx?|uvx?|poetry|ruby|perl|php|java|go|cargo|dotnet|make)$/,
   /^(exec|dlx|x|run-script|publish|create|init)$/]
@@ -79,9 +89,11 @@ export function allowOf(kind, { story = null, runners = [], reads = [] } = {}) {
 export const broadRules = (rules) => rules.filter((r) => typeof r === 'string' && (/^(Bash|Edit|Write|WebFetch)$/.test(r) || /^Bash\((\*|:\*|\*:\*)\)$/.test(r) ||
   /^Bash\((bash|sh|zsh|env|node|npx|npm|pnpm|yarn|bunx?|git|python3?|eval|xargs|sudo|gh)(:\*|\s\*|\*)\)$/.test(r)))
 /** The arguments of `claude` for an agent step; the prompt goes on stdin, so no list option can take it. github: the
- * story's Files names a path in .github/, so its Edit and Write are not denied. */
+ * story's Files names a path in .github/, so its Edit and Write are not denied. A story builder (build, fix) gets
+ * SAEN_BUILDER in place of SAEN. */
 export function sessionArgs(kind, model, session, allow = [], { usd = AGENTS[kind][3], github = false } = {}) {
-  const deny = github ? DENY.filter((rule) => !GITHUB.includes(rule)) : DENY
+  const builder = kind === 'build' || kind === 'fix'
+  const deny = [...DENY.filter((rule) => !(github && GITHUB.includes(rule)) && !(builder && SAEN.includes(rule))), ...(builder ? SAEN_BUILDER : [])]
   return [...FLAGS, '--model', model, '--session-id', session, '--max-budget-usd', String(usd), '--tools', AGENTS[kind][0].join(','),
     ...(allow.length ? ['--allowedTools', ...allow] : []), '--disallowedTools', ...deny, '--output-format', kind === 'judge' ? 'json' : 'stream-json',
     ...(kind === 'judge' ? [] : ['--verbose'])]
@@ -93,7 +105,13 @@ export const childEnv = (env, { session, driver, epic, stateDir }) => ({ ...Obje
 /** The handoff of an agent step: fixed words, ids and paths only. s: { epic, branch, base, stories, out(id, ext) }. */
 export function promptOf(s, id, step) {
   const [kind, rest, file] = [kindOf(id), restOf(id), s.stories.find((x) => x.id === storyOf(id))?.file]
-  const [end, review] = ['\nEnd with the builder return block of docs/workflow/build.md (STATUS, COMMIT, FILES, CHECKS, OPEN).',
+  const [end, review] = ['\nBash runs only what docs/workflow/drive.md "Tools and allow rules" lists (git status, add, commit and merge, date -u, the ' +
+    "kit's story scripts, the test line above), one plain command a call, no shell variables; the compile check is that test run (no node --check). " +
+    'A refused command does not end the step: go on with the allowed ones. The driver makes the units record and runs story-ready at READY: ' +
+    'run neither yourself.\nEnd your reply with exactly these five lines (the builder return block of docs/workflow/build.md): ' +
+    'STATUS: done (when the story is built); COMMIT: <the full id git rev-parse HEAD prints>; FILES: <every path node .saen/story-scope.mjs ' +
+    `--story <its file> --base ${s.branch} lists, the companion too, comma-separated>; CHECKS: <record id> own-tests <exit>, joined by "; " ` +
+    '(each id a broker run printed); OPEN: none, or one line. Write no other file, no reply file: the driver checks the block.',
     `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
     `at the merge, so do not write it; record its own tests as story ${step.fixId}.${end}`
@@ -109,7 +127,10 @@ export function promptOf(s, id, step) {
       security: `The security review of the whole epic diff ${s.base}..HEAD ${gate}.${review}`,
       final: `The final review of the whole epic diff ${s.base}..HEAD, every changed line read once; keep only findings you cannot disprove ${gate}.${review}`,
       retro: `Write the retro (docs/epics/_retro-template.md) and _evidence/pr-body.md (docs/epics/_pr-template.md; its tier line from ${s.out('tier')}); commit them ` +
-        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. End with STATUS: done.',
+        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. Bash runs only git status, git add, git commit and date -u, one plain ' +
+        `command a call (no &&, no braces, no shell variables): git add docs/epics/${s.epic}/RETRO.md docs/epics/${s.epic}/_evidence/pr-body.md ` +
+        `docs/epics/${s.epic}/_evidence/drive-log.jsonl docs/epics/${s.epic}/_evidence/agent-runs.jsonl, then git commit -m "docs(${s.epic}): the retro". ` +
+        'A refused command does not end the step: the driver commits these files when they are there. End with STATUS: done.',
     }[kind]}`
 }
 
@@ -125,10 +146,11 @@ export const redOf = (code, text) => code === 1 && !/^(batch-check|full-check): 
 /** True when the branch fits a localGate.lightBranches pattern (local-gate.mjs: `*` is any text without /). */
 export const isLight = (branch, patterns = []) => patterns.some((p) => new RegExp(`^${p.split('*').map((x) => x.replace(/[.+^${}()|[\]\\?]/g, '\\$&')).join('[^/]*')}$`).test(branch))
 /** Why the keeper may not push these changed paths (base..HEAD or after the full run): null, or { end, path }.
- * judged(path): a judgeFiles pattern fits it. M3: a workflow, kit, Claude or judge file is the owner's push. L3: after
- * the full run only the epic's own folder and docs/releases/ may change. */
-export function pushProblem({ epicPaths, laterPaths, epic, judged = () => false }) {
-  const judge = epicPaths.find((p) => /^(\.github\/workflows\/|\.saen\/|\.claude\/)/.test(p) || judged(p))
+ * judged(path): a judgeFiles pattern fits it. M3: a workflow, kit, Claude or judge file is the owner's push, unless
+ * allowed(path) (lockAllowed: the lock let it be written after Ready). L3: after the full run only the epic's own
+ * folder and docs/releases/ may change. */
+export function pushProblem({ epicPaths, laterPaths, epic, judged = () => false, allowed = () => false }) {
+  const judge = epicPaths.find((p) => (/^(\.github\/workflows\/|\.saen\/|\.claude\/)/.test(p) || judged(p)) && !allowed(p))
   if (judge) return { end: `report ready: judge files changed (${judge}); the owner pushes`, path: judge }
   const later = laterPaths.find((p) => !p.startsWith(`docs/epics/${epic}/`) && !p.startsWith('docs/releases/'))
   return later === undefined ? null : { end: null, path: later }
@@ -146,9 +168,59 @@ export function resultOf(text) {
     limit: Boolean(result?.is_error && /usage limit|limit reached/i.test(said)), reset: Number(/\|(\d{10})\b/.exec(said)?.[1]) * 1000 || 0,
     findings: found ? Number(found[1]) + Number(found[2]) : null }
 }
-/** True when the entry `id` of an ESCALATIONS.md text has the owner's answer (escalate.mjs answer --owner; M2). */
-export const answeredBy = (text, id) => /^E\d+$/.test(id ?? '') &&
-  /^- Answer: \d{4}-\d{2}-\d{2}, the owner: "/m.test(String(text).split(/^## /m).find((e) => e.startsWith(`${id}: answered\n`)) ?? '')
+/** Who answered the entry `id` of an ESCALATIONS.md text: { by: 'owner' } (escalate.mjs answer --owner; M2), { by: 'lead',
+ * key, value } (answer --lead with --set, after Ready: the answer line `<date>, the lead: set <key>=<value>: <reason>`,
+ * its value of LIMIT_VALUE's shape, and the epic's _evidence/rulings.md text `rulings` holding the line escalate-caps.mjs
+ * wrote with it, `- <date> <key> = <value>: ... (by the lead)`: a hand-written answer alone is no ruling), or null. */
+export function ruledBy(text, id, rulings = '') {
+  const entry = /^E\d+$/.test(id ?? '') ? String(text).split(/^## /m).find((e) => e.startsWith(`${id}: answered\n`)) ?? '' : ''
+  if (/^- Answer: \d{4}-\d{2}-\d{2}, the owner: "/m.test(entry)) return { by: 'owner' }
+  const [, day, key, value] = /^- Answer: (\d{4}-\d{2}-\d{2}), the lead: set ([A-Za-z]+)=(\S+): /m.exec(entry) ?? []
+  if (!LIMITS.includes(key) || !LIMIT_VALUE[key].test(value)) return null
+  const logged = String(rulings).split('\n').some((line) => line.startsWith(`- ${day} ${key} = ${value}: `) && line.endsWith(' (by the lead)'))
+  return logged ? { by: 'lead', key, value } : null
+}
+/** True when the entry `id` has the owner's answer. */
+export const answeredBy = (text, id) => ruledBy(text, id)?.by === 'owner'
+/** The limits the lead may set after Ready (escalate.mjs answer --set <key>=<value>). */
+export const LIMITS = Object.freeze(['maxUsd', 'maxHours', 'workers', 'cpu', 'memory'])
+/** The value of each limit (escalate-caps.mjs parseSet and ruledBy take only these). */
+export const LIMIT_VALUE = Object.freeze({ maxUsd: /^\d{1,6}(\.\d{1,2})?$/, maxHours: /^\d{1,6}(\.\d{1,2})?$/, workers: /^[1-8]$/, cpu: /^[1-9]\d{0,3}$/,
+  memory: /^[1-9]\d{0,5}[MG]$/ })
+/** The cap a driver end names (`stopped: the budget of $<n> ...`, `stopped: the limit of <n> h ...`): { key, was }, or null. */
+export function capOf(end) {
+  const m = /^stopped: the (?:budget of \$(\d+(?:\.\d+)?)|limit of (\d+(?:\.\d+)?) h)/.exec(String(end ?? ''))
+  return m ? { key: m[1] === undefined ? 'maxHours' : 'maxUsd', was: Number(m[1] ?? m[2]) } : null
+}
+/** The limits and the clock of a start: a resume after the owner's answer to a cap counts the hours anew; the lead's
+ * answer (`ruled`) keeps the clock and the cost, and its key is the new total; each at most the owner's ceiling. */
+export function resumeOf({ o, ceiling, old, ruled, now }) {
+  const lead = ruled?.by === 'lead' ? ruled : null
+  const given = (key) => (lead?.key === key && Number(lead.value) > 0 ? Number(lead.value) : null)
+  const kept = (key) => (lead && Number(old?.[key]) > 0 ? Number(old[key]) : null) // L2: a lead answer leaves the other cap as it was
+  const limit = (key) => Math.min(ceiling.drive[key], o[key] ?? given(key) ?? kept(key) ?? ceiling.drive[key])
+  return { cap: Math.min(8, Math.floor(given('workers') ?? 8)) || 8, maxUsd: limit('maxUsd'), maxHours: limit('maxHours'),
+    startedAt: old?.startedAt && (!old.capStop || lead) ? old.startedAt : now }
+}
+/** True when every path is writable after Ready (facts.writable: judge-writes.mjs WRITABLE, an allow-list) and the
+ * lock's record (facts.records: judge-writes.mjs, in the guarded check-records folder) holds a write of it for this
+ * epic in one of this repo's work trees (facts.trees). facts: judge-writes.mjs lockFacts. A gate's output ({ text, by }:
+ * the text and the command that failed, drive.mjs's step.failed) gives paths only when that command was judge-check.mjs
+ * (the gate's last) and its finding line ends the text: the paths it names are the N lines right before that line, N
+ * the count the line gives, so no line an earlier command printed counts. */
+export function lockAllowed(paths, facts, epic) {
+  const { records = [], trees = [], writable = () => false } = facts ?? {}
+  const list = Array.isArray(paths) ? paths : judgeListed(paths)
+  return list.length > 0 && list.every((p) => writable(p) && records.some((r) => r?.epic === epic && r.path === p && trees.includes(r.repo) && ['lock', 'watch'].includes(r.via)))
+}
+/** The paths judge-check.mjs listed in a failed gate's output (lockAllowed above), or []. */
+function judgeListed(gate) {
+  if (!/(^|\/)judge-check\.mjs$/.test(String(gate?.by ?? '')) || typeof gate.text !== 'string') return []
+  const lines = gate.text.replace(/\n+$/, '').split('\n')
+  const n = Number(/^judge-check: (\d{1,4}) judge files? changed since /.exec(lines.at(-1))?.[1] ?? 0)
+  const listed = n > 0 && n < lines.length ? lines.slice(-1 - n, -1) : []
+  return listed.every((line) => /^[ADMT] ./.test(line)) ? listed.map((line) => line.slice(2)) : []
+}
 /** The fix plan a red batch check wrote: the last `fix plan:` line's path, only in a saen-batch- folder of `tmp` (L5). */
 export const planPathOf = (text, tmp) => [...String(text).matchAll(/^batch-check: fix plan: [^\n]*: (\/[^\n]*\/saen-batch-[A-Za-z0-9]{6}\/fix-plan\.json)$/gm)]
   .map((m) => m[1]).filter((p) => p.startsWith(`${tmp}/saen-batch-`) && p.slice(tmp.length + 1).split('/').length === 2).at(-1) ?? null
@@ -176,19 +248,25 @@ export function ceilingsOf(git, read) {
   }
   return { drive }
 }
-/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1). */
-export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE)/.test(n) &&
+/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1).
+ * No variable marks a driven READY: drive.mjs passes story-ready.mjs `--driven <epic>` on its command line. */
+export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
   (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))), SAEN_STATE_DIR: stateDir })
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
- * of a drive before; answered: the owner answered old.escalation; guard: .saen/command-guard.mjs is there; hooks:
+ * of a drive before; answered: ruledBy of old.escalation; guard: .saen/command-guard.mjs is there; hooks:
  * hooks.mjs check's { code, text }; runners: runnersOf. M2: the owner's ceilings, and no resume after a cap stop
- * before the owner's answer (the line names the command and `file`, the drive's state); L2: the guard layer and its
- * hooks on; M1: a test runner a session may use. */
+ * before the owner's answer, or the lead's with that cap's key (the line names the command and `file`, the drive's
+ * state); a stop at the owner's ceiling takes no lead answer; L2: the guard layer and its hooks on; M1: a test runner
+ * a session may use. */
 export function startRefusal({ o, ceiling, old, answered, guard, hooks, runners, file }) {
   if (ceiling.error) return [`the default branch's settings are in error: ${ceiling.error}`, 3]
   const over = [['maxUsd', '--max-usd'], ['maxHours', '--max-hours']].find(([key]) => o[key] > ceiling.drive[key])
   if (over) return [`${over[1]} ${o[over[0]]} is over the owner's ceiling drive.${over[0]} ${ceiling.drive[over[0]]} (the default branch's settings)`, 1]
-  if (old?.capStop && !answered) {
+  const cap = old?.capStop ? capOf(old.end) : null
+  if (cap && answered?.by === 'lead' && cap.was >= ceiling.drive[cap.key]) {
+    return [`the driver stopped at the owner's ceiling drive.${cap.key} ${ceiling.drive[cap.key]} (${old.end}); nobody answers it: it is on the owner's end list (drive state: ${file})`, 1]
+  }
+  if (old?.capStop && !(answered?.by === 'owner' || (answered?.by === 'lead' && answered.key === cap?.key))) {
     const how = old.escalation
       ? `it resumes after the owner answers: node .saen/escalate.mjs answer --epic ${old.epic} --id ${old.escalation} --owner "<words>"`
       : 'no escalation was written, so the owner removes the state file'
@@ -300,3 +378,42 @@ export function statusLines({ epic, state, open, now, idle }) {
 export const runLines = (state) => Object.entries(state.steps).filter(([id, s]) => AGENTS[kindOf(id)] && s.ended).map(([id, s]) => ({
   date: new Date(s.ended).toISOString().slice(0, 10), story: ['build', 'review', 'fix'].includes(kindOf(id)) && /^\d{1,4}\.\d{1,4}$/.test(storyOf(id)) ? storyOf(id) : '-',
   stage: AGENTS[kindOf(id)][2], model: s.model, tokens: s.tokens ?? null, minutes: s.minutes ?? null, kind: 'agent', note: `drive ${id}` }))
+/** What the retro adds to the epic's token log (1.9.5): the token hook's line of each session a driver of this epic
+ * started (agent-runs.mjs writes them to <state>/drive/session-lines.jsonl, never a worktree), then runLines.
+ * read(name): the JSON lines of a file of the state folder; the registry is sessions.mjs DRIVEN. log: the epic's drive
+ * log, whose `start` lines name its drivers. */
+export function retroLines(state, read, log = []) {
+  const drivers = log.filter((e) => e?.type === 'start').map((e) => e.driver)
+  const mine = new Set(read('drive/sessions.jsonl').filter((r) => drivers.includes(r?.driver) && UUID.test(r?.session ?? '')).map((r) => r.session))
+  return [...read('drive/session-lines.jsonl').filter((l) => mine.has(l?.agentId)), ...runLines(state)]
+}
+/** The epic's own bookkeeping the escalation script (a stop) and the lead's answer write in the integration worktree,
+ * committed there by the driver at the stop and before a keeper uses the tree again, so merge-story finds it clean
+ * (1.9.5). Only these two paths, with a pathspec commit, never anything else staged. git(...args): that tree's git,
+ * -> { code, text }. -> null (nothing to commit), the paths committed, or why not. */
+export const commitBooks = (git, epic) =>
+  commitPaths(git, [`docs/epics/${epic}/ESCALATIONS.md`, `docs/epics/${epic}/_evidence/rulings.md`], `docs(${epic}): escalations and rulings of the epic driver`)
+/** Commits those of `paths` that git status shows changed or new, in one pathspec commit (never anything else staged).
+ * -> null (none changed), the paths committed, or why not (a string). */
+export function commitPaths(git, paths, message) {
+  const changed = paths.filter((p) => String(git('status', '--porcelain', '--untracked-files=all', '--', p).text ?? '').split('\n').some((l) => l.slice(3) === p)) // not a warning
+  if (changed.length === 0) return null
+  for (const args of [['add', '--', ...changed], ['commit', '-q', '-m', message, '--', ...changed]]) {
+    if (git(...args).code !== 0) return `git ${args[0]} of ${changed.join(', ')} failed`
+  }
+  return changed
+}
+/** The base the gate gives judge-check (1.9.5): the merge-base of the epic's recorded base (the integration tip at the
+ * first start, after the plan's commits, so not on the default branch) and the default ref as judge-check resolves it
+ * (refs/remotes/origin/HEAD, else refs/remotes/origin/main); the recorded base when git cannot say (judge-check then
+ * refuses with its own line). git(...args) -> { code, text }. */
+export function judgeBase(git, base) {
+  const named = String(git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').text ?? '').trim()
+  const ref = /^refs\/remotes\/origin\/[A-Za-z0-9._/-]+$/.test(named) && !named.includes('..') ? named : 'refs/remotes/origin/main'
+  const found = git('merge-base', base, ref)
+  const id = String(found.text ?? '').trim()
+  return found.code === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(id) ? id : base
+}
+/** Why a story's worktree is not reused (L1): its branch and at most 10 lines of `git status --porcelain`. */
+export const dirtyWhy = (path, branch, on, dirty) => [`${path} is not a clean worktree of ${branch}: on ${on || '(none)'}, git status exit ${dirty.code}`,
+  ...String(dirty.text ?? '').split('\n').filter(Boolean).slice(0, 10)].join('\n  ')

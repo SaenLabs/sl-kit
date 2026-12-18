@@ -1,4 +1,4 @@
-// watchman-install.mjs: installs the watchman's user timer, shows it, and moves old incidents to the owner.
+// watchman-install.mjs: installs the watchman's user timer, shows it, and settles old incidents (watchman-notify.mjs).
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. watchman.mjs calls it (its
 // install, uninstall, ack and status commands, and escalate at the end of each pass); it has no command line. It uses
@@ -20,21 +20,22 @@
 //                               nothing to do when `systemctl --user is-enabled` and `is-active` say the timer is on;
 //                               else daemon-reload and enable --now again (R56 M7). Another kit version:
 //                               its own folder, the units rewritten, the old copies folder removed, both versions
-//                               printed. A unit file without the kit's MARK line is never overwritten. The exit code
-//   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files and
-//                               the copies folders (watchman/<version>/), then daemon-reload; nothing else. The exit code
+//                               printed. A unit file without the kit's MARK line is never overwritten. Each install
+//                               that ends with the timer on writes watchman/installed.json (watchman-version.mjs). The exit code
+//   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files,
+//                               the copies folders (watchman/<version>/) and watchman/installed.json, then daemon-reload;
+//                               nothing else. The exit code
 //   timerState(system)          { installed, on, everyMin, kitVersion, nodeDir, linger, lastRun } (linger true, false
 //                               or null when unknown; lastRun the ISO time in watchman/last-pass, or null)
 //   status(system)              prints the timer line, a line per repo with incidents and a line per open owner
 //                               incident (subject and action escaped, each cut to 200 characters). The exit code (0)
 //   escalate(incidents, system) the node check (checkNode), then each incident `open`, of level `lead` or `owner`, not
-//                               acked, whose `time` is 30 minutes old or more: a new line with `level: owner` (same id)
-//                               unless it is the owner's already, and one desktop notification per repo and id
-//                               (notify-send on Linux when it is on PATH; those sent are kept in
-//                               watchman/notified.json; a key is dropped once its incident is `done`, so one that opens
-//                               again is notified again, R56 M5). No session is looked for. `incidents`: the newest line per id,
-//                               each with its `repo`; not an array: every incidents/<repo>.jsonl is read. Returns the
-//                               escalated [{ repo, id }]
+//                               acked: a Ready epic's repo, watchman-ready.mjs afterReady (1.9.4); else, 30 minutes old
+//                               or more, a lead one is recorded as an open decision and never moved to the owner, and an
+//                               owner one on the end list counts for the one summary notice at most an hour, unless
+//                               watchman.notify is `off` (watchman-notify.mjs, 1.9.5). `incidents`: the newest line per
+//                               id, each with its `repo`; not an array: every incidents/<repo>.jsonl. Returns the
+//                               [{ repo, id }] the notice counts
 //   ack(id, system)             an id open in any repo's incidents file gets a line with the same fields, `state: acked`
 //                               and `ackedAt`. The exit code: 0, 1 (no open incident of that id) or 2 (a bad id)
 //   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
@@ -58,6 +59,9 @@ import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
+import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notify.mjs'
+import { afterReady } from './watchman-ready.mjs'
+import { INSTALLED, installedText } from './watchman-version.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -67,7 +71,7 @@ export const COPIES = Object.freeze([
   'watchman-checks.mjs',
   'watchman-sessions.mjs', 'hooks.mjs', 'attention.mjs', 'watchman-status.mjs', // hooks.mjs: watchman-checks.mjs's hook survey (kit 1.9.0, R13)
   'broker.mjs',
-  'broker-builder.mjs', 'broker-caps.mjs', 'broker-full-only.mjs', 'broker-run.mjs',
+  'broker-builder.mjs', 'broker-caps.mjs', 'broker-escape.mjs', 'broker-full-only.mjs', 'broker-run.mjs',
   'broker-idle.mjs',
   'broker-log.mjs',
   'broker-names.mjs', 'broker-ports.mjs',
@@ -76,13 +80,14 @@ export const COPIES = Object.freeze([
   'broker-status.mjs',
   'broker-watch.mjs',
   'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
-  'opt-in.mjs',
-  'run-ledger.mjs',
+  'opt-in.mjs', 'run-ledger.mjs',
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs',
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
+  'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
+  'watchman-version.mjs', // 1.9.5: the installed version
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -94,7 +99,6 @@ const OWNER_MIN = 30
 const MAX_EVERY = 1440
 const MAX_READ = 1024 * 1024
 const SHOWN_MAX = 200
-const MAX_SENT = 1000
 const NODE_RULE = 'timer-node-missing'
 const SAFE_PATH = /^\/[^\u0000-\u001f\u007f]*$/ // eslint-disable-line no-control-regex
 export const MAC = `${NAME}: macOS install waits for one recorded Mac run`
@@ -308,8 +312,9 @@ export function install(settings, system = SYSTEM) {
   const [resolved, repo] = [Buffer.from(`${JSON.stringify(settings)}\n`), attempt(() => system.top())]
   const same = attempt(() => JSON.parse(state.read(`${NAME}/${kitVersion}/timer.json`)).repo) === repo && service === texts.service && timer === texts.timer && attempt(() => state.read(`${NAME}/${kitVersion}/settings.json`))?.equals(resolved) && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
   const on = () => ['is-enabled', 'is-active'].every((verb) => attempt(() => system.run('systemctl', ['--user', verb, `${UNIT}.timer`]).code === 0, false))
-  if (same && on()) return system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`), lingerSaid(system), 0
-  if (same) return system.out(`${NAME}: the timer was installed but not on; enabled it again`), systemctl(['daemon-reload'], system) && systemctl(['enable', '--now', `${UNIT}.timer`], system) ? (lingerSaid(system), 0) : 1
+  const recorded = () => writeWhole(join(state.path, NAME, INSTALLED), installedText(kitVersion, system.now()), 0o600) // 1.9.5: watchman-version.mjs
+  if (same && on()) return system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`), recorded(), lingerSaid(system), 0
+  if (same) return system.out(`${NAME}: the timer was installed but not on; enabled it again`), systemctl(['daemon-reload'], system) && systemctl(['enable', '--now', `${UNIT}.timer`], system) ? (recorded(), lingerSaid(system), 0) : 1
   for (const folder of [state.path, join(state.path, NAME), copy]) ownFolder(folder, state.uid)
   for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
   const record = { kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString(), repo }
@@ -319,6 +324,7 @@ export function install(settings, system = SYSTEM) {
   writeWhole(unitPath(system, 'service'), texts.service, 0o644)
   writeWhole(unitPath(system, 'timer'), texts.timer, 0o644)
   if (!systemctl(['daemon-reload'], system) || !systemctl(['enable', '--now', `${UNIT}.timer`], system)) return 1
+  recorded()
   if (before !== null && before !== kitVersion) {
     removeCopies(state, system, kitVersion)
     system.out(`${NAME}: kit ${safeText(before)} -> ${kitVersion}; the timer runs the ${kitVersion} copy now`)
@@ -355,7 +361,8 @@ export function uninstall(system = SYSTEM) {
   if (installed) systemctl(['disable', '--now', `${UNIT}.timer`], system)
   for (const [i, path] of paths.entries()) if (texts[i] !== null) unlinkSync(path)
   removeCopies(state, system)
-  if (installed && !systemctl(['daemon-reload'], system)) return 1
+  attempt(() => unlinkSync(join(state.path, NAME, INSTALLED)))
+  if (installed &&!systemctl(['daemon-reload'], system)) return 1
   system.out(installed ? `${NAME}: uninstalled: the timer is stopped, its unit files and copies removed` : `${NAME}: nothing installed`)
   return 0
 }
@@ -415,46 +422,24 @@ export function status(system = SYSTEM) {
 
 // ── incidents: the owner, ack, the node check ──
 
-/** The notified list: { sent: ['<repo>/<id>', ...] }. */
-const sentOf = (state) => new Set(attempt(() => JSON.parse(state.read(`${NAME}/notified.json`)?.toString('utf8') ?? '{}').sent, null) ?? [])
-
-function notify(text, system) {
-  if (system.platform !== 'linux') return false
-  const program = attempt(() => system.which('notify-send'))
-  if (!program) return false
-  return attempt(() => system.run(program, ['--app-name=saen-watchman', 'saen watchman', text]).code === 0, false)
-}
-
 /** See the top of this file. */
 export function escalate(incidents, system = SYSTEM) {
   attempt(() => checkNode(system))
   const state = openState(system)
-  const list = Array.isArray(incidents) ? incidents : allIncidents(state)
-  const sent = sentOf(state)
-  const done = new Set(allIncidents(state).filter((one) => one.state === 'done').map((one) => `${one.repo}/${one.id}`))
-  const closed = [...sent].filter((key) => done.has(key)) // closed since: notified again when it opens again (R56 M5)
-  for (const key of closed) sent.delete(key)
-  const moved = []
-  for (const incident of list) {
+  const all = allIncidents(state)
+  const owners = []
+  for (const incident of Array.isArray(incidents) ? incidents : all) {
     const { repo, id, time, level, state: was } = incident ?? {}
     if (typeof repo !== 'string' || !FILE_ID.test(repo) || typeof id !== 'string' || !ID.test(id)) continue
     if (was !== 'open' || !LEVELS.includes(level)) continue // acked, done and the watchman's own fixes stay
     const openMin = Math.floor((system.now() - Date.parse(time)) / 60_000)
-    if (!(openMin >= OWNER_MIN)) continue
-    if (level !== 'owner') appendLine(state, `incidents/${repo}.jsonl`, { ...lineOf(incident), level: 'owner' })
-    moved.push({ repo, id })
-    const key = `${repo}/${id}`
-    if (sent.has(key)) continue
-    const rule = ID.test(String(incident.rule)) ? incident.rule : '?'
-    const text = `${NAME}: ${repo}: incident ${id} (rule ${rule}) open ${openMin} min, not acknowledged; node .saen/watchman.mjs ack ${id}`
-    if (notify(text, system)) sent.add(key)
+    if (afterReady(state, incident, openMin, system) || !(openMin >= OWNER_MIN)) continue // kit 1.9.4: a Ready epic's repo
+    if (ownerItem(incident)) owners.push({ repo, id })
+    else if (level === 'lead') leadDecision(state, incident, system) // kit 1.9.5: never the owner's on age
   }
-  if (moved.length > 0 || closed.length > 0) {
-    ownFolder(join(state.path, NAME), state.uid)
-    const kept = [...sent].slice(-MAX_SENT)
-    writeWhole(join(state.path, NAME, 'notified.json'), `${JSON.stringify({ sent: kept })}\n`, 0o600)
-  }
-  return moved
+  const save = (text) => (ownFolder(join(state.path, NAME), state.uid), writeWhole(join(state.path, NAME, 'notified.json'), text, 0o600))
+  summarize({ state, owners, all, system, mode: notifyMode(system, installedSettings), save })
+  return owners
 }
 
 /** See the top of this file. */

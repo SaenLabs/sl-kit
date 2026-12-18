@@ -51,7 +51,13 @@
 //     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
 //     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding. Kit 1.8.5: when
 //     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it fails one line
-//     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
+//     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is. Kit 1.9.5: a READY
+//     drive.mjs runs (story-ready.mjs's `--driven <epic folder>` argument, read from the command line only, naming the
+//     story's own epic folder; no environment variable), when the state folder's drive register (sessions.mjs
+//     epicDriven: drive/sessions.jsonl, where drive.mjs lists each session it starts) holds a line of that epic,
+//     collects and checks nothing, so it writes nothing in the story's worktree: `story-ready: token line not
+//     checked: the epic driver adds its sessions' lines at the retro`. Without the argument, naming another folder,
+//     or with no such register line (or a register that cannot be read), the rule is as above.
 //   - UNIT SUITES (1.9.0): a green record of the whole unit suite covering T: builder-return.mjs unitsCheck (its top).
 // Every printed value has its control characters and direction marks escaped.
 // Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
@@ -65,6 +71,7 @@ import { collectTokens } from './usage.mjs'
 /** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
 const HOOKS = await import('./hooks.mjs').catch(() => null)
 const ROLES = await import('./session-roles.mjs').catch(() => null)
+const SESSIONS = await import('./sessions.mjs').catch(() => null) // the drive register; none: --driven never counts
 
 const NAME = 'story-ready'
 const MAX_STORY = 1024 * 1024
@@ -349,8 +356,10 @@ function buildLine(piece, id) {
 }
 
 /** The TOKEN LINE rule for story `id` of epic folder `folder`: { lines, notes }. */
-function tokenFindings(top, folder, id, system) {
+function tokenFindings(top, folder, id, system, driven = null) {
   const notChecked = (why) => ({ lines: [], notes: [`${NAME}: token line not checked: ${why} (node .saen/hooks.mjs check)`] })
+  const registered = () => { try { return SESSIONS?.epicDriven(folder, system.sessions ?? SESSIONS.SYSTEM) === true } catch { return false } }
+  if (folder !== null && driven === folder && registered()) return { lines: [], notes: [`${NAME}: token line not checked: the epic driver adds its sessions' lines at the retro`] }
   if (HOOKS === null) return notChecked('hooks.mjs cannot be loaded')
   const hook = lstatSync(join(top, '.saen', 'agent-runs.mjs'), { throwIfNoEntry: false })
   if (hook?.isFile() !== true) return notChecked('the token hook is not set up')
@@ -365,7 +374,7 @@ function tokenFindings(top, folder, id, system) {
     return notChecked('the token hook is not set up')
   }
   const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
-  const made = folder === null ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5)
+  const made = folder === null || String((system.env ?? process.env).SAEN_DRIVE_SESSION ?? '') !== '' ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5); never inside a driver's session, which would write the log into its worktree (1.9.5)
   const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
   const trees = [top]
   const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)
@@ -393,7 +402,7 @@ function tokenFindings(top, folder, id, system) {
  * path), --base `base` (null when not given): { lines, notes, text } (text: the story's committed text at T, or null
  * when it cannot be read), or { usage } for exit 2.
  */
-export function readyFindings({ top, storyPath, base, testFiles = [] }, system = SYSTEM) {
+export function readyFindings({ top, storyPath, base, testFiles = [], driven = null }, system = SYSTEM) {
   const git = (...args) => system.git(top, args)
   const one = (line) => ({ lines: [`${NAME}: ${line}`], notes: [], text: null })
   if (base === null) return one('--base is needed while checks.ready is on (the branch the story was cut from)')
@@ -452,7 +461,7 @@ export function readyFindings({ top, storyPath, base, testFiles = [] }, system =
   const before = textAt(git, from, path)
   if (before === null) lines.push(`${NAME}: the story file is not on ${show(base)}: ${show(path)}`)
   else lines.push(...textFindings(before, text))
-  const tokens = tokenFindings(top, folder, id, system)
+  const tokens = tokenFindings(top, folder, id, system, driven)
   return { lines: [...lines, ...tokens.lines], notes: [...notes, ...tokens.notes], said: suites.said.map((line) => `${NAME}: ${line}`), text }
 }
 

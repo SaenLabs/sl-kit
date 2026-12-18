@@ -26,8 +26,8 @@
 //   stray-server    a listening TCP server over 30 minutes old, in a worktree of the repo (or in the temporary folder,
 //                   in a path that holds the repo id), on no standingServices port of THAT repo (read at HEAD of the
 //                   worktree, or of a known folder of the repo for the temporary folder; not read: not reported), held
-//                   by no live lease (its pid, group or port, or, since 1.9.1, an ancestor that is the lease's process or
-//                   its command's leader, with its start time). Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
+//                   by no live lease (pid, group, port, scope, a cwd folder named with its id; from 1.9.1 an ancestor that
+//                   is its process or command leader, with its start). Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
 //                   a `claude/versions/` folder), an ancestor of a live Claude program, a port in standingServices of
 //                   ANY known repo (or of the pass's settings), and a listener with a terminal of its own (one that no
 //                   live Claude program holds). When the process list cannot be read, nothing is checked; when a known
@@ -280,7 +280,7 @@ function strays(ctx, known, scanned, item) {
       if (tree === undefined && !(within(one.cwd, temp) && one.cwd.slice(temp.length).includes(repo))) continue
       const kept = standing(repo, tree)
       const cg = /^0::\/(.*)$/m.exec(String(attempt(() => (system.cgroupOf ?? ((pid) => readFileSync(`/proc/${pid}/cgroup`, 'latin1')))(one.pid))))?.[1] // Linux
-      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port) || (typeof l.scope === 'string' && (cg === l.scope || cg?.startsWith(`${l.scope}/`)))) || live(one.pid) !== null
+      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port) || (typeof l.scope === 'string' && (cg === l.scope || cg?.startsWith(`${l.scope}/`))) || (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(l.id ?? '') && one.cwd.split('/').some((part) => part.includes(l.id)))) || live(one.pid) !== null // R14d: its run folder (the alerts' cause is unconfirmed: no pid, cwd or cgroup was kept)
       if (kept !== null && !leased && !kept.some((service) => service.port === one.port)) {
         const story = tree === undefined ? null : storyAt(ctx, tree)
         const [minutes, program, from] = [Math.floor(one.ageS / 60), safeText(String(proc.name)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 64), started(one.pid)]

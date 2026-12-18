@@ -54,7 +54,7 @@ function lab({ state = temp('kit-full-only-state-'), only = ['npm run e2e'], cwd
   const settings = { commands: { unitAll }, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', ...bkr }, fullCheck: { only, ...fullCheck } }
   const here = temp('kit-full-only-here-')
   l.system = {
-    ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
+    ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0,
     settings: () => (ok ? { ok: true, errors: [], settings } : { ok: false, errors: ['a bad key'] }),
     env: () => ({ PATH: '/usr/bin:/bin', HOME, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,
@@ -199,8 +199,8 @@ describe('DW-5: a computer too small for 6 shards gives the most it has, and one
       expect(l.err).toBe(said)
     }
   })
-  it('kit 1.8.5 A5: a repo without commands.unitAll gets no line, and the room of kit 1.8.4', async () => {
-    for (const [cpus, min] of [[8, 3], [32, 14]]) {
+  it('kit 1.8.5 A5: a repo without commands.unitAll gets no line, and the room of kit 1.8.4 with a least of 4 at most (116.5)', async () => {
+    for (const [cpus, min] of [[8, 3], [32, 4]]) {
       const l = lab({ cpus, unitAll: null })
       const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
       expect([lease.cpu.min, l.err]).toEqual([min, ''])
@@ -255,7 +255,7 @@ describe('DW-6: a worktree on 1.8.4 beside this version', () => {
 
     const final = await broker.acquire({ class: 'final', what: 'F' }, now.system) // the new least room, read by 1.8.4
     expect(old.grantOf(final.id, before.system)).toEqual({ cpu: 21, mem: 4 })
-    expect(old.snapshot(before.system).leases[0].cpu).toEqual({ min: 12, max: 21, grant: 21 })
+    expect(old.snapshot(before.system).leases[0].cpu).toEqual({ min: 4, max: 21, grant: 21 }) // 116.5 (R4): a least of 4
   })
 })
 

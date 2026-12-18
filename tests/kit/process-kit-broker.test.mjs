@@ -86,7 +86,7 @@ function lab({ state = newState(), cpus = 10, load = 0, total = 64, available = 
     cwd: () => HOME,
     stateDir: () => state,
     cpus: () => cpus,
-    loadavg: () => [load, load, load],
+    loadavg: () => [load, load, load], busyCores: () => null, // unread: the load given stands (R13e)
     memory: () => ({ total: total * GIB, available: available * GIB }),
     memoryUse: () => 0,
     settings: () => (settings === null ? { ok: false, errors: ['a bad key'], settings: SETTINGS } : { ok: true, errors: [], settings }),
@@ -618,7 +618,7 @@ describe('break-it', () => {
     writeFileSync(
       runner,
       `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(SETTINGS)} }) })\n`,
+        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => 12, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(SETTINGS)} }) })\n`,
     )
     const child = spawn(process.execPath, [runner, 'run', '--cpu', '8', '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], {
       cwd: HOME,
@@ -1113,10 +1113,10 @@ describe('106.1 DW-8, DW-12: module call points and the lease end', () => {
 })
 
 describe('106.1 DW-11: class defaults', () => {
-  it('with no --cpu, final and release ask for half to three quarters of the CPUs less the reserve, builder keeps 1-4; with commands.unitAll final asks for 12 (111.2)', async () => {
+  it('with no --cpu, final and release ask for 4 (116.5, R4: at most 1.9.2\'s least) to three quarters of the CPUs less the reserve, builder keeps 1-4', async () => {
     // 110.13: never under a builder's maximum; 111.2 and 1.8.5 A5: only with unitAll a final run on 4 CPUs asks for all 3
-    for (const [cls, cpus, want, unitAll] of [['final', 32, [14, 21]], ['release', 32, [14, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 3]], ['release', 4, [1, 3]],
-      ['final', 32, [12, 21], true], ['final', 4, [3, 3], true]]) {
+    for (const [cls, cpus, want, unitAll] of [['final', 32, [4, 21]], ['release', 32, [4, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 3]], ['release', 4, [1, 3]],
+      ['final', 32, [4, 21], true], ['final', 4, [3, 3], true]]) {
       const l = lab({ cpus, ...(unitAll ? { settings: { ...SETTINGS, commands: { ...SETTINGS.commands, unitAll: 'npm test' } } } : {}) })
       const lease = await broker.acquire({ class: cls, what: 'x' }, l.system)
       expect([lease.cpu.min, lease.cpu.max], `${cls} on ${cpus}`).toEqual(want)
@@ -1201,7 +1201,7 @@ describe('gate 1 R47: each run reviews its own lease (rule 6 without the watchma
     const runner = join(here, 'runner.mjs')
     writeFileSync(runner,
       `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
+      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
     const child = spawn(process.execPath, [runner, 'run', '--class', cls, '--cpu', '1', '--what', `idle-${cls}`, '--', 'sleep', '600'], {
       cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: state }, stdio: ['ignore', 'ignore', 'pipe'], detached: true,
     })
@@ -1427,7 +1427,7 @@ function runner113(settings = OFF_113, cpus = 32) {
   writeFileSync(
     file,
     `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => ${cpus}, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`,
+      `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => ${cpus}, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`,
   )
   return file
 }
@@ -1656,7 +1656,7 @@ describe('113.3 DW-4, DW-3: the smoke case: 18 + 18 on 28 usable, the list using
     const l = { err: '' }
     const settings = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'auto' } }
     l.system = {
-      ...broker.SYSTEM, cwd: () => HOME, stateDir: () => state, cpus: () => 32, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
+      ...broker.SYSTEM, cwd: () => HOME, stateDir: () => state, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
       settings: () => ({ ok: true, errors: [], settings }), env: () => ({ ...process.env, SAEN_LEASE: undefined, SAEN_BROKER: undefined }),
       here: () => here, repo: () => ({}), out: () => {}, err: (text) => (l.err += text), onSignals: () => () => {},
     }

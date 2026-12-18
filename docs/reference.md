@@ -240,6 +240,14 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
   while agents or runs go. The guard holds no stop for it (kit 1.9.2).
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
+- On Linux the broker's free CPUs subtract the measured busy cores (`/proc/stat`), not the load average, which also
+  counts waiting tasks (kit 1.9.5); macOS, or a failed read, keeps the load average.
+- A browser a scoped run starts stays in its scope (kit 1.9.5): its command gets no `DBUS_SESSION_BUS_ADDRESS` when
+  that is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own); another bus
+  address is kept. Every 5 s the broker moves any of the command's processes that left the scope back into it: a
+  backstop, not a guarantee, since a process that leaves between two passes or after the command ended is not moved.
+- Busy cores of work outside the broker never starve the queue (kit 1.9.5): with a lease live, a head that waited
+  `broker.starveMinutes` (2) gets its CPU minimum when the booking holds it, one at a time (`aged` event and mark).
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
 - Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman's
@@ -250,6 +258,8 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   .saen/watchman.mjs pass [--dry-run] [--quick]` runs one pass by hand: `--dry-run` prints what it would do and changes
   nothing, `--quick` skips the daily drift, the transcripts and the browsers, and the timer runs `pass --installed`.
   Where `watchman.enabled` is not `true` it prints `watchman: off in this repo (watchman.enabled)` and does nothing.
+  Once the watchman is installed, a pass from a copy of another kit version (no `--installed` or `--dry-run`) prints
+  one line naming both versions and writes nothing (kit 1.9.5).
 - Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
   command guard, the agent-start guard, the ask guard, the session guard, and the `SubagentStop` and `SessionEnd`
   entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;
@@ -285,7 +295,11 @@ own when every name in `layers` is one this package ships).
 - The final class's CPUs follow the computer: a `final` or `release` run without `--cpu` takes `classRange` of
   `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
   and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
-  get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
+  get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. Kit 1.9.5 (`half-3/4` only): the least is min(4, that min; for
+  a final with `commands.unitAll` set, the 1.9.2 least was `fullCheck.minShards x cpuPerShard`), so no least rises; the
+  max is unchanged. While another run waits behind it, such a run is granted its least from the booked room, never
+  lent room. The full check still waits for its own `minShards x cpuPerShard` minimum before it starts its shards; its
+  own lease has no scope and is not raised later. `node .saen/full-check.mjs start` takes the same range and
   starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to
   `broker.portBlock`, 64 when not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
@@ -296,10 +310,19 @@ own when every name in `layers` is one this package ships).
   Each lease's own process measures its CPU use every 5 seconds (its scope's `cpu.stat` `usage_usec`, else its process
   tree's CPU time). When the waiting run at the head of the queue does not fit the booked room, the broker counts each
   running lease at what it uses: its CPUs over the last window of at least 10 seconds times 1.25, never below its
-  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking), and its
-  memory at the larger of its minimum and 1.25 times what it uses now. That room is capped by the machine: never more
-  CPUs than are idle by the one-minute load, never more memory than MemAvailable, less the reserve in both. A run that
-  `broker.mjs run` starts may start on it; its lease and its `status` line say `lent`, and no lender's limits change.
+  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking). Its
+  memory (kit 1.9.3) holds back `max(0, min(grant - used, margin))`, the margin the larger of 1 GB and 15% of the
+  grant; its minimum plays no part, so a fixed booking lends too. `used` is the highest memory reading of the last 60
+  seconds; a lease younger than 60 seconds, or unreadable, holds back its whole grant, and one older with no samples
+  (started by an older kit) is read live. That room is capped by the machine: never more CPUs than are idle by the
+  one-minute load, never more memory than MemAvailable, less the reserve in both. A run that `broker.mjs run` starts
+  may start on it, each part judged on its own: CPUs or memory whose minimum fits the booked room are judged by the
+  booked figure alone, the rest by the lent room; while another run waits behind it, it is granted its minimum CPUs and
+  memory. Its lease and its `status` line say `lent` (the free line reads `booked, <n> GB lent`), no lender's limits
+  change, and the broker's own give-back does nothing for a run that fits the lent room. The lent memory cap: the
+  memory grants of the live leases that borrowed memory (`lentMem`; a run whose memory fit the booked room borrowed
+  only CPUs and does not count) together never pass `broker.reserveMemGb`. The cap holds grants, not use: borrowers can
+  use up to `broker.reserveMemGb` together, so a repo that wants more headroom raises `broker.reserveMemGb`.
   Taking it back: when a lender's use rises so that the counted CPUs pass the room, the borrowers are lowered towards
   their minimum (CPUQuota, the newest borrower first) at the next measure, within 30 seconds, with the line
   `broker: took back <n> CPUs from <class> '<what>' (lent room short)` and a `take-back` event; no process is stopped.
@@ -307,9 +330,16 @@ own when every name in `layers` is one this package ships).
   `broker.lend` set to `off`,
   or with no live caps (macOS, no user systemd, `broker.caps` `off`), the broker books as kit 1.9.0 did, and `status`
   says `lend: off (<why>)` once. Set the key only once every worktree has kit 1.9.1: an older kit calls it unknown.
-  Lending counts a lease at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18 however
-  little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
+  Lending counts a lease's CPUs at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18
+  however little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
   (`--cpu 4-18`, or `broker.classCpu`) and the second one starts on lent room.
+  The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer run kit
+  1.9.5 (it was built as 1.9.3, which was not released on its own).
+- The full check's memory limit inside an outer lease (kit 1.9.3, `fullCheck.memoryMaxGb` not set): when the outer
+  lease asked for memory (a memory minimum over 1 GB or maximum over 4 GB, or `--mem` given with live caps on), the
+  limit is the larger of the kit 1.9.2 figure (half the memory) and `grant - max(1 GB, 10% of the grant)`, never above
+  three quarters of the computer's memory and always at least 1 GB under any `memory.max` over the run. The default
+  1 to 4 GB without live caps counts as not asked. `start` prints the limit and its source.
 - Small runs pass a waiting builder (kit 1.9.2): when the head of the queue is a `builder` or `nightly` run that cannot
   start now (neither on the booked room nor on lent room), a run behind it whose own minimum fits starts at once, with
   its minimum only, never on lent room, and never when it would take a name (`--needs`, `--quiet`, `--changes`) the
@@ -320,6 +350,10 @@ own when every name in `layers` is one this package ships).
   the first). A name in `broker.shared` (a service that is one by design, such as a GPU model server) is never a lock:
   a run's `--needs` of it waits for nothing, and the broker counts its users (`status`, the `grant` and `end` events).
   A `--quiet docker` run does not start while a pool stack starts or stops.
+- Stack-bound quiet holders (kit 1.9.5): a quiet docker holder whose stacks the pool granted (`--needs stack --stacks
+  n`) is stack-bound by default (one that names its stacks itself says `--own-stacks`): a `--changes docker --stack <n>`
+  run of another stack of the same repo's pool does not wait for it. A repo whose stacks share a network sets
+  `broker.stacks.sharedNetwork` to `true`, and every docker change waits as before.
 - `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
   `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
   started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never
@@ -997,7 +1031,8 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
 | `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
-| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there |
+| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there. Kit 1.9.5: not given, and an inherited one removed, when a saved map already stands for the same code (`map: kept from <commit>`): a command that writes to `$SAEN_MAP_DIR` first checks that it is set |
+| `SAEN_LIMIT_SECONDS` | `verifyPr` (kit 1.9.5) | the whole run's time limit in seconds from its start, smoke part included (the scaled `fullCheck.timeoutMinutes`); a caller's value is replaced. `SAEN_DEADLINE` stays as it was |
 | `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
 
 `commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be
@@ -1086,7 +1121,9 @@ part that ran red is not run again without a new commit. A part still red in und
 Each pass it measures, per repo: the idle-wait minutes (a run with no stack to wait for, waiting while the free CPUs
 and memory cover its minimum; target 0; a wait for a name, or behind a `final` or `release` head, still counts),
 written to `<state folder>/watchman/idle-wait.json` as `{ "<repo id>": <minutes today> }`; a run using under half of
-the CPUs it booked (a final too); a run with no progress for 15 minutes; a run waiting 5 minutes for a stack. A full
+the CPUs it booked (a final too); a run with no progress for 15 minutes (kit 1.9.3: a run that used 0.5 CPU or more, or
+moved its memory by 100 MB or more, over the last 60 seconds is busy, and silent only after 60 minutes without
+progress); a run waiting 5 minutes for a stack. A full
 pass also reads each repo's epics with a batch record in the last 24 hours or a live run: on the newest record's
 commit, a part that ran red 10 minutes ago with no fix started (no newer `fix/` branch, `fix` run or branch holding
 that commit); at the tip of the branch that holds that commit (no such branch: nothing), the next batch with approved
@@ -1165,7 +1202,7 @@ node .saen/sessions.mjs claim worker --session <id> --epic <folder>
 node .saen/sessions.mjs release lead|worker
 node .saen/sessions.mjs pointer --epic <dir> --branch <branch> --handoff <path>
 node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text> ...
-node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")
+node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>" [--set k=v])
 node .saen/escalate.mjs withdraw|list --epic <folder> ...
 node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"
 ```

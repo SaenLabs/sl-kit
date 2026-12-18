@@ -27,7 +27,8 @@
 // 3), a dirty tree, a command rerun.mjs needs is not set, or, where the run saves its list, no or an incomplete list
 // or another commands.failureList. With the red run's folder gone this rule refuses nothing: full-check-results.mjs's
 // own rule still refuses where re-runs can carry the run. A run that timed out or went over its memory limit ended on
-// a signal and does not count as red; neither do refused, cancelled, incomplete, cut and changed runs.
+// a signal and does not count as red; neither do refused, cancelled, incomplete, cut and changed runs. A red and cut
+// run (red-cut.mjs, kit 1.9.5) counts as red; until its cut files are cleared the refusal names them first.
 //
 // Exports: MAX_SHARDS, DOCTOR_MS, integrationName, readGateList, sized, smoked, readSmoke, skipNote, whyOf, smokeWhy, check, BadList.
 import { spawn } from 'node:child_process'
@@ -43,6 +44,7 @@ import { redStart } from './chain-links.mjs'
 import { read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { epicOfRun } from './full-check-results.mjs'
 import { nodeCheck } from './owed.mjs'
+import { uncleared } from './red-cut.mjs'
 import { rerunLines } from './rerun-records.mjs'
 import { safeText } from './run-ledger.mjs'
 import { workState } from './work-state.mjs'
@@ -241,7 +243,10 @@ function rerunFirst(asked, system) {
     one.record !== 'missing' && one.record !== 'bad' && one.record.commit === red.commit)
   if (run === undefined) return {}
   const folder = existsSync(join(run.path, 'out')) ? join(run.path, 'out') : run.path
-  return { refused: `the last full run is red: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first` }
+  const cut = uncleared(red, all) // a red and cut run ran only what ran until its cuts are cleared (red-cut.mjs)
+  const clear = cut.length === 0 ? '' : ` and ${cut.length} of its cut files are not cleared: clear each with a ` +
+    `cut-rerun on ${short(red.commit)} (node .saen/full-check.mjs cut --run ${run.id}), then`
+  return { refused: `the last full run is red${clear}: run node .saen/rerun.mjs --run ${folder} --since ${short(red.commit)} first` }
 }
 
 // ── the plan line ────────────────────────────────────────────────────────────

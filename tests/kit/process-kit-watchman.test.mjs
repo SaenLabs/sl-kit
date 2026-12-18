@@ -42,6 +42,8 @@ let W, I
 beforeAll(async () => { W = await import(pathToFileURL(SCRIPT).href); I = await import(pathToFileURL(INSTALL).href) })
 
 const lease = (id, extra = {}) => ({ id, pid: 900, bootId: 'boot', start: 's900', class: 'builder', what: 'tests', since: NOW - 5 * MIN, repo: 'app', worktree: '/nowhere/app', cpu: { min: 1, max: 4, grant: 2 }, mem: { min: 1, max: 4, grant: 2 }, ...extra })
+/** 114.2: a capped nightly run above its minimum, the lease a give-back can lower for a waiting builder. */
+const LOWERABLE = lease(L2, { class: 'nightly', scope: `app.slice/saen-${L2}.scope` })
 
 /** A test world. o: settings, leases, queue, review actions, pool, sweep actions, psi, disk, processes, git files, ... */
 function world(o = {}) {
@@ -341,7 +343,7 @@ describe('DW-6 the ladder in a pass', () => {
     expect(w.rules().map((r) => r[0])).toEqual(['stack-start', 'wait-long', 'stack-start', 'stack-wait']) // 113.5 measures the stack wait too
   })
   it('give-back when caps are on, under leases/.lock', async () => {
-    const w = waiting({ capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] })
+    const w = waiting({ capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }], leases: [LOWERABLE] }) // 114.2: a lease it can lower
     mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
     await w.run('pass')
     expect(w.calls.filter((c) => c[0] === 'rebalance' || c[0] === 'lock').map((c) => c[0])).toEqual(['lock', 'rebalance'])
@@ -519,7 +521,7 @@ describe('R54 D2: the timer pass reads the installed settings, never the working
 })
 
 describe('R54 D3: a pass escalates by the wall clock', () => {
-  it('an incident open 31 minutes moves to the owner, though the system\'s now() is a process clock', async () => {
+  it('an incident open 31 minutes becomes a lead decision (never an owner line), though the system\'s now() is a process clock', async () => {
     const w = world({ install: I })
     w.system.now = () => 18 // what run-ledger.mjs SYSTEM.now (performance.now) gives early in a process
     w.system.which = () => null
@@ -528,7 +530,9 @@ describe('R54 D3: a pass escalates by the wall clock', () => {
     writeFileSync(join(w.state, 'incidents', 'app.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
     expect(await w.run('pass')).toBe(0)
     expect(w.err.join('')).toBe('')
-    expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open'], ['owner', 'open']])
+    expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open']])
+    const decisions = readFileSync(join(w.state, 'watchman', 'decisions.jsonl'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))
+    expect(decisions.map((d) => [d.id, d.state])).toEqual([[line.id, 'open']])
   })
 })
 
@@ -688,7 +692,7 @@ describe('113.5 the watcher acts', () => {
       expect(w.calls.filter((c) => c[0] === 'stop')).toEqual([])
     })
     it('a stack wait in a repo with no pool is not stack-start: the ladder goes on to give-back', async () => {
-      const w = world({ queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, needs: ['stack'] }], availableGb: 20, capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] })
+      const w = world({ queue: [{ ...lease(W1), arrival: NOW - 15 * MIN, needs: ['stack'] }], leases: [LOWERABLE], availableGb: 20, capsOn: true, rebalance: [{ lease: lease(L1), cpu: -1, mem: 0, for: {} }] }) // 114.2: a lease it can lower
       mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
       await w.run('pass')
       expect(w.rules().map((r) => r[0])).not.toContain('stack-start')
@@ -1038,6 +1042,124 @@ describe('113.5 the watcher acts', () => {
       expect(text.match(/['"]claude['"]/g)).toEqual(["'claude'"]) // the program is named once: askJudge finds it on PATH
       expect(/export function askJudge[\s\S]*?\n}/.exec(text)[0]).toContain('spawnSync(claude, judgeArgs(prompt)')
       expect(readFileSync(SCRIPT, 'utf8')).toMatch(/start: startDetached, judge: askJudge/)
+    })
+  })
+})
+
+// Story 114.2 (kit 1.9.3). broker-caps.mjs's activity, used and lendRoom (story 114.1's contract) come from stubs here.
+describe('114.2 a busy run is not stalled; a give-back with nothing to lower is no failure', () => {
+  const MB = 1024 ** 2
+  const opened = (w, rule) => w.incidents().filter((l) => l.rule === rule && l.state === 'open')
+  const progressAt = (w, id, ms) => {
+    mkdirSync(join(w.state, 'progress'), { recursive: true })
+    writeFileSync(join(w.state, 'progress', `${id}.txt`), 'step')
+    utimesSync(join(w.state, 'progress', `${id}.txt`), new Date(ms), new Date(ms))
+  }
+  /** One run, 30 min old, its progress file 20 min old, with the activity `act` (absent: no activity function). */
+  async function stalled(act, o = {}) {
+    const caps = { rebalance: () => [], settle: () => {}, cpuUsed: () => 1, ...(act === undefined ? {} : { activity: (l, sys) => (typeof sys === 'object' ? act : null) }) }
+    const w = world({ leases: [lease(L1, { since: NOW - (o.ranMin ?? 30) * MIN, ...(o.lease ?? {}) })], mods: { 'broker-caps.mjs': caps } })
+    progressAt(w, L1, NOW - (o.progressMin ?? 20) * MIN)
+    await w.run('pass')
+    return w
+  }
+  describe('DW-1 silent only with an old progress file AND under 0.5 CPU AND memory moved under 100 MB', () => {
+    it('busy on CPU: no run-stalled', async () => expect(opened(await stalled({ cpu: 3, memDelta: null }), 'run-stalled')).toEqual([]))
+    it('busy on memory only (CPU 0.2, memory moved 300 MB): no run-stalled', async () => expect(opened(await stalled({ cpu: 0.2, memDelta: 300 * MB }), 'run-stalled')).toEqual([]))
+    it('idle (CPU 0.2, memory moved 10 MB): run-stalled', async () => expect(opened(await stalled({ cpu: 0.2, memDelta: 10 * MB }), 'run-stalled').map((l) => l.subject)).toEqual([L1]))
+    it('memDelta null: the CPU alone decides (0.2: run-stalled)', async () => expect(opened(await stalled({ cpu: 0.2, memDelta: null }), 'run-stalled')).toHaveLength(1))
+    it('no reading (no activity function, activity null, or CPU null): as 1.9.2, run-stalled', async () => {
+      for (const act of [undefined, null, { cpu: null, memDelta: 900 * MB }]) expect(opened(await stalled(act), 'run-stalled'), JSON.stringify(act)).toHaveLength(1)
+    })
+  })
+  describe('DW-2 a busy run whose progress file is older than 60 minutes is reported as before', () => {
+    it('a builder: run-stalled', async () => {
+      const w = await stalled({ cpu: 8, memDelta: 900 * MB }, { ranMin: 90, progressMin: 61 })
+      expect(opened(w, 'run-stalled').map((l) => l.subject)).toEqual([L1])
+    })
+    it('a final past its time: final-stuck', async () => {
+      const w = await stalled({ cpu: 8, memDelta: 900 * MB }, { ranMin: 90, progressMin: 61, lease: { class: 'final', expectedS: 360 } })
+      expect(opened(w, 'final-stuck').map((l) => l.subject)).toEqual([L1])
+      expect(opened(w, 'run-stalled').map((l) => l.subject)).toEqual([L1])
+    })
+  })
+  describe('DW-3 a final 20 minutes past a 6 minute expectation', () => {
+    const final = { class: 'final', expectedS: 360, cpu: { min: 24, max: 24, grant: 24 } }
+    it('that uses CPU: no final-stuck and no run-stalled; run-overtime at level lead at most', async () => {
+      const w = await stalled({ cpu: 20, memDelta: 50 * MB }, { ranMin: 26, progressMin: 26, lease: final })
+      expect(opened(w, 'final-stuck')).toEqual([])
+      expect(opened(w, 'run-stalled')).toEqual([])
+      expect(w.rules().filter((r) => r[0] === 'run-overtime')).toEqual([['run-overtime', 'lead', 'open']])
+      expect(w.incidents().filter((l) => l.level === 'owner')).toEqual([])
+    })
+    it('the same final with no progress file at all, using CPU: no final-stuck', async () => {
+      const caps = { rebalance: () => [], settle: () => {}, cpuUsed: () => 20, activity: () => ({ cpu: 20, memDelta: null }) }
+      const w = world({ leases: [lease(L1, { ...final, since: NOW - 26 * MIN })], mods: { 'broker-caps.mjs': caps } })
+      await w.run('pass')
+      expect(opened(w, 'final-stuck')).toEqual([])
+      expect(opened(w, 'run-stalled')).toEqual([])
+    })
+    it('an idle one still gives final-stuck', async () => {
+      const w = await stalled({ cpu: 0.1, memDelta: 1 * MB }, { ranMin: 26, progressMin: 26, lease: final })
+      expect(opened(w, 'final-stuck').map((l) => [l.subject, l.level])).toEqual([[L1, 'owner']])
+    })
+  })
+  describe('DW-4 give-back only when a lease of a lower class can be lowered; nothing to change is no failure', () => {
+    const capped = (id, cls, grant) => lease(id, { class: cls, scope: `app.slice/saen-${id}.scope`, cpu: { min: 1, max: 4, grant }, mem: { min: 1, max: 4, grant: 1 } })
+    const waiting = (leases, o = {}) => world({ leases, queue: [{ ...lease(W1), arrival: NOW - 15 * MIN }], capsOn: true, ...o })
+    const steps = (w) => w.rules().map((r) => r[0])
+    for (const [name, leases] of [['no lease runs', []], ['only a higher or the same class', [capped(L1, 'final', 4), capped(L2, 'builder', 4)]],
+      ['a lower class at its minimum', [capped(L1, 'nightly', 1)]], ['a lower class with no scope', [lease(L1, { class: 'nightly', cpu: { min: 1, max: 4, grant: 4 } })]]]) {
+      it(`${name}: no give-back step, no rebalance, no fix-failed`, async () => {
+        const w = waiting(leases)
+        await w.run('pass')
+        await w.run('pass')
+        expect(steps(w)).not.toContain('give-back')
+        expect(steps(w)).not.toContain('fix-failed')
+        expect(w.calls.filter((c) => c[0] === 'rebalance')).toEqual([])
+      })
+    }
+    it('a lower class above its minimum: give-back is taken; a rebalance that changes nothing is done, never failed, twice', async () => {
+      const w = waiting([capped(L1, 'nightly', 3)], { rebalance: [], free: { cpu: 0, mem: 5 } }) // only CPUs lacking: the nightly covers them
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      w.now = NOW + MIN
+      await w.run('pass')
+      expect(w.calls.filter((c) => c[0] === 'rebalance')).toHaveLength(2)
+      const back = w.incidents().filter((l) => l.rule === 'give-back')
+      expect(back.map((l) => [l.level, l.state, l.action])).toEqual([['fixed', 'done', 'nothing to give back'], ['fixed', 'done', 'nothing to give back']])
+      expect(steps(w)).not.toContain('fix-failed')
+    })
+    it('M2: a lower class above its minimum that cannot cover what the head lacks: no give-back, wait-queue opened, no fix-failed', async () => {
+      const w = waiting([capped(L1, 'nightly', 3)], { rebalance: [] }) // the head lacks 1 GB; the nightly holds only its minimum memory
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      w.now = NOW + MIN
+      await w.run('pass')
+      expect(steps(w)).not.toContain('give-back')
+      expect(steps(w)).not.toContain('fix-failed')
+      expect(w.calls.filter((c) => c[0] === 'rebalance')).toEqual([])
+      expect(opened(w, 'wait-queue').map((l) => l.subject)).toEqual([W1]) // dfa6d69: give-back changed nothing, no wait-queue
+    })
+  })
+  describe('DW-5 lend-wake uses the room the broker computes: lendRoom with broker-caps.mjs used()', () => {
+    const head = (mem) => ({ ...lease(W1), arrival: NOW - 15 * MIN, scoped: true, cpu: { min: 4, max: 4 }, mem: { min: mem, max: mem } })
+    /** lendRoom as 114.1 states it: the memory side from what used() reads (here: 64 GB available, 8 GB reserve). */
+    const caps = (seen) => ({ rebalance: () => [], settle: () => {}, cpuUsed: () => 0.5, useOf: () => 0, machineCpus: () => 32, reserveOf: () => ({ reserveCpu: 4, reserveMemGb: 8 }),
+      used: (one, sys) => (seen.push([one.id, typeof sys]), { cpu: 1, mem: 20 * GIB }),
+      lendRoom: (look, used) => ({ cpu: 8, mem: look.memory.available / GIB - look.limits.reserveMemGb - look.leases.reduce((t, one) => t + used(one).mem / GIB, 0) }) })
+    it('the head fits what used() leaves: lend-wake, read through used(lease, sys)', async () => {
+      const seen = []
+      const w = world({ leases: [lease(L1)], queue: [head(30)], capsOn: true, availableGb: 64, mods: { 'broker-caps.mjs': caps(seen) }, system: { loadavg: () => [2, 2, 2] } })
+      mkdirSync(join(w.state, 'leases'), { recursive: true, mode: 0o700 })
+      await w.run('pass')
+      expect(seen).toEqual([[L1, 'object']])
+      expect(w.rules()).toContainEqual(['lend-wake', 'fixed', 'done'])
+    })
+    it('a head the broker refuses (it needs more than used() leaves, though useOf would read 0): no lend-wake', async () => {
+      const w = world({ leases: [lease(L1)], queue: [head(40)], capsOn: true, availableGb: 64, mods: { 'broker-caps.mjs': caps([]) }, system: { loadavg: () => [2, 2, 2] } })
+      await w.run('pass')
+      expect(w.rules().map((r) => r[0])).not.toContain('lend-wake')
     })
   })
 })

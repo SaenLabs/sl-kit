@@ -146,6 +146,44 @@ const rows = (text, ...first) =>
 
 // ── DW-1 ─────────────────────────────────────────────────────────────────────
 
+describe('1.9.5: --open-proposals-end-list (only the epic driver passes it) and the unreleased version', () => {
+  const FLAG = '--open-proposals-end-list'
+  it('without the flag the check is as before: an open proposal row is refused', () => {
+    const lab = readyLab()
+    lab.report('1.8.0', [['a', 'approve STORY-106.1'], ['b', '']])
+    const r = lab.check()
+    expect([r.status, lines(r)]).toEqual([1, ['release-report: row 2 has no owner answer']])
+  })
+  it('with the flag an open proposal row is printed and counted, never silent; any other open Answer still refuses', () => {
+    const lab = readyLab()
+    lab.report('1.8.0', [['a', 'approve STORY-106.1'], ['b grows', '']])
+    const r = lab.run(['check', '--version', '1.8.0', '--epic', EPIC, FLAG])
+    expect([r.status, r.stdout]).toEqual([0, 'release-report: ready (hook entries in .claude/settings.json at HEAD; open proposals: 1)\n'])
+    expect(r.stderr).toBe('release-report: open proposal: row 2: b grows\n')
+    lab.report('1.8.0', [['a', 'approve STORY-106.1']], '## Tests made stricter\n\n| Test | Answer |\n|---|---|\n| t.test.mjs |  |\n\n')
+    expect(lines(lab.run(['check', '--version', '1.8.0', '--epic', EPIC, FLAG]))).toEqual(['release-report: row 1 has no owner answer'])
+  })
+  it('no setting or variable turns it on: only the argument does', () => {
+    const lab = readyLab()
+    lab.report('1.8.0', [['b', '']])
+    for (const env of [{ SAEN_READY_DRIVEN: '1-x' }, { SAEN_DRIVE_SESSION: '11111111-1111-4111-8111-111111111111' }, { OPEN_PROPOSALS_END_LIST: '1' }]) {
+      expect(lab.run(['check', '--version', '1.8.0', '--epic', EPIC], env).status).toBe(1)
+    }
+  })
+  it('the version unreleased-<epic folder> is a report name; a version that is not a safe name is refused', () => {
+    const lab = readyLab()
+    rmSync(join(lab.repo, 'docs', 'releases', '1.8.0.md'))
+    lab.report(`unreleased-${EPIC}`, [['a', 'refuse']])
+    expect(lab.check(`unreleased-${EPIC}`).stdout).toBe(READY)
+    for (const bad of ['unreleased-../x', 'unreleased-x', '../1.8.0', 'unreleased-1-a/b']) expect(lab.check(bad).status).toBe(2)
+  })
+  it('the report says the open proposals in its end list', () => {
+    const lab = readyLab()
+    const r = lab.write1('1.9.0')
+    expect(section(r.report, "Owner's end list")).toMatch(/^Open proposals: \d+ \(rows of "Proposed changes" the owner answers/m)
+  })
+})
+
 describe('DW-1: check: the report and every Answer cell', () => {
   it('a ready repo: `release-report: ready`, exit 0', () => {
     const r = readyLab().check()

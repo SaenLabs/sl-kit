@@ -209,7 +209,7 @@ describe('DW-3: install on Linux', () => {
     expect(W.install(ON, l.system)).toBe(0)
     expect(l.out[0]).toBe('watchman: kit 1.8.0 -> 1.9.0; the timer runs the 1.9.0 copy now')
     expect(unitText(l, 'service')).toContain(join(l.state, 'watchman', '1.9.0', 'watchman.mjs'))
-    expect(readdirSync(join(l.state, 'watchman'))).toEqual(['1.9.0'])
+    expect(readdirSync(join(l.state, 'watchman')).sort()).toEqual(['1.9.0', 'installed.json']) // 1.9.5: the record of the installed version
   })
 
   it('break-it: a state folder with a space, a %, a quote and a $ is quoted for systemd and read back the same', () => {
@@ -421,30 +421,27 @@ describe('DW-6: status and uninstall', () => {
 describe('DW-7: escalate', () => {
   const notifications = (l) => l.calls.filter((c) => c.startsWith('/fake/bin/notify-send'))
 
-  it('29 minutes: nothing; 30 minutes: a line with level owner (same id) and one notification with the owner words', () => {
+  it('story 115.8: a lead incident 30 minutes old stays the lead\'s: no owner line, no notification, one open decision', () => {
     const l = lab()
     addIncident(l, { id: 'w-1', rule: 'wait-long', time: ago(l, 29) })
     expect(W.escalate(undefined, l.system)).toEqual([])
-    expect(incidents(l)).toHaveLength(1)
+    expect(existsSync(join(l.state, 'watchman', 'decisions.jsonl'))).toBe(false)
     l.now += MIN
-    expect(W.escalate(undefined, l.system)).toEqual([{ repo: 'repo-a', id: 'w-1' }])
-    const lines = incidents(l)
-    expect(lines).toHaveLength(2)
-    expect(lines[1]).toEqual({ ...lines[0], level: 'owner' })
-    expect(notifications(l)).toEqual([
-      '/fake/bin/notify-send --app-name=saen-watchman saen watchman watchman: repo-a: incident w-1 (rule wait-long) open 30 min, not acknowledged; node .saen/watchman.mjs ack w-1',
-    ])
-    expect(JSON.parse(readFileSync(join(l.state, 'watchman', 'notified.json'), 'utf8'))).toEqual({ sent: ['repo-a/w-1'] })
+    expect(W.escalate(undefined, l.system)).toEqual([])
+    expect(incidents(l)).toHaveLength(1)
+    expect(notifications(l)).toEqual([])
+    const decisions = readFileSync(join(l.state, 'watchman', 'decisions.jsonl'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))
+    expect(decisions).toEqual([{ time: new Date(l.now).toISOString(), repo: 'repo-a', id: 'w-1', rule: 'wait-long', state: 'open' }])
   })
 
-  it('a second pass adds no line and sends nothing more', () => {
+  it('a second pass adds no line and sends nothing', () => {
     const l = lab()
     addIncident(l, { id: 'w-1', time: ago(l, 40) })
     W.escalate(undefined, l.system)
     l.now += 10 * MIN
     W.escalate(undefined, l.system)
-    expect(incidents(l)).toHaveLength(2)
-    expect(notifications(l)).toHaveLength(1)
+    expect(incidents(l)).toHaveLength(1)
+    expect(notifications(l)).toHaveLength(0)
   })
 
   it('an acked, done or fixed incident is never escalated', () => {
@@ -472,27 +469,30 @@ describe('DW-7: escalate', () => {
     expect(incidents(busy)).toEqual(incidents(quiet))
   })
 
-  it('an owner incident is notified once without a new line; a given list is used as given', () => {
+  it('an end-list owner incident is counted in one summary without a new line; one off the end list is not; a given list is used as given', () => {
     const l = lab()
-    addIncident(l, { id: 'o-1', level: 'owner', rule: 'low-disk', time: ago(l, 45) })
+    addIncident(l, { id: 'o-1', level: 'owner', rule: 'hooks-missing', time: ago(l, 45) })
+    addIncident(l, { id: 'o-2', level: 'owner', rule: 'disk-low', time: ago(l, 45) })
     expect(W.escalate(undefined, l.system)).toEqual([{ repo: 'repo-a', id: 'o-1' }])
-    expect(incidents(l)).toHaveLength(1)
-    expect(notifications(l)).toHaveLength(1)
+    expect(incidents(l)).toHaveLength(2)
+    expect(notifications(l)).toEqual(['/fake/bin/notify-send --app-name=saen-watchman saen watchman 1 items for the owner: node .saen/watchman.mjs status'])
     const m = lab()
-    const given = [{ repo: 'repo-c', id: 'g-1', time: ago(m, 31), level: 'lead', rule: 'x', subject: 's', action: 'a', state: 'open' }, { id: 'no-repo', time: ago(m, 31), level: 'lead', state: 'open' }]
+    const given = [{ repo: 'repo-c', id: 'g-1', time: ago(m, 31), level: 'owner', rule: 'owner-only', subject: 's', action: 'a', state: 'open' }, { id: 'no-repo', time: ago(m, 31), level: 'owner', rule: 'owner-only', state: 'open' }]
     expect(W.escalate(given, m.system)).toEqual([{ repo: 'repo-c', id: 'g-1' }])
-    expect(incidents(m, 'repo-c')).toEqual([{ id: 'g-1', time: given[0].time, level: 'owner', rule: 'x', subject: 's', action: 'a', state: 'open' }])
+    expect(existsSync(join(m.state, 'incidents', 'repo-c.jsonl'))).toBe(false)
   })
 
-  it.each([['missing', { notifier: false }], ['failing', { notifyCode: 1 }]])('break-it: notify-send %s: the incident still goes to the owner, status shows it, and it is tried again', (_, options) => {
+  it.each([['missing', { notifier: false }], ['failing', { notifyCode: 1 }]])('break-it: notify-send %s: the incident stays the owner\'s, status shows it, and the notice is tried again', (_, options) => {
     const l = lab(options)
-    addIncident(l, { id: 'w-1', time: ago(l, 31), subject: 'held', action: 'look' })
+    addIncident(l, { id: 'w-1', level: 'owner', rule: 'owner-only', time: ago(l, 31), subject: 'held', action: 'look' })
     expect(W.escalate(undefined, l.system)).toEqual([{ repo: 'repo-a', id: 'w-1' }])
     expect(incidents(l).at(-1).level).toBe('owner')
     l.out.length = 0
     W.status(l.system)
     expect(l.out).toContain('watchman: owner: repo-a: w-1: held — look')
-    expect(JSON.parse(readFileSync(join(l.state, 'watchman', 'notified.json'), 'utf8'))).toEqual({ sent: [] })
+    expect(existsSync(join(l.state, 'watchman', 'notified.json'))).toBe(false)
+    W.escalate(undefined, l.system)
+    expect(notifications(l)).toHaveLength(options.notifier === false ? 0 : 2)
   })
 })
 
@@ -684,16 +684,16 @@ describe('PR review B: install, escalate and the unit', () => {
     expect(l.calls.filter((c) => /daemon-reload|enable --now/.test(c))).toEqual([])
   })
 
-  it('PR-B M5: an incident that closes and opens again is notified again', () => {
+  it('PR-B M5: an incident that closes and opens again is notified again (an end-list one, story 115.8)', () => {
     const l = lab()
-    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 40) }, 'machine')
+    addIncident(l, { id: 'hooks-missing-1', level: 'owner', rule: 'hooks-missing', time: ago(l, 40) }, 'machine')
     W.escalate(undefined, l.system)
     expect(notifications(l)).toHaveLength(1)
-    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 5), state: 'done' }, 'machine')
+    addIncident(l, { id: 'hooks-missing-1', level: 'owner', rule: 'hooks-missing', time: ago(l, 5), state: 'done' }, 'machine')
     W.escalate(undefined, l.system)
-    expect(JSON.parse(readFileSync(join(l.state, 'watchman', 'notified.json'), 'utf8'))).toEqual({ sent: [] })
+    expect(JSON.parse(readFileSync(join(l.state, 'watchman', 'notified.json'), 'utf8'))).toEqual({ sent: [], at: new Date(T0).toISOString() })
     l.now += 24 * 60 * MIN
-    addIncident(l, { id: 'disk-low-1', level: 'owner', rule: 'disk-low', time: ago(l, 40) }, 'machine')
+    addIncident(l, { id: 'hooks-missing-1', level: 'owner', rule: 'hooks-missing', time: ago(l, 40) }, 'machine')
     W.escalate(undefined, l.system)
     expect(notifications(l)).toHaveLength(2)
   })

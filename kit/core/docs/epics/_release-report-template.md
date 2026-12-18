@@ -11,6 +11,14 @@
 
 ## Brief changes after the plan
 
+## Owner's end list
+
+## Decisions taken in the owner's absence
+
+## Judge files changed on this branch
+
+## Guard overrides and refusals
+
 ## Speed
 
 The speed table of the release: each figure from a log a script wrote, within the window; a figure with no such log is

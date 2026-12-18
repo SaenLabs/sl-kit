@@ -71,7 +71,7 @@ function lab({ state = temp('kit-broker-shared-state-'), settings = settingsWith
   const l = { state, out: '', err: '', spawned: [] }
   l.system = {
     ...broker.SYSTEM,
-    cwd: () => HOME, stateDir: () => state, cpus: () => 10, loadavg: () => [0, 0, 0],
+    cwd: () => HOME, stateDir: () => state, cpus: () => 10, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }), memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }), env: () => ({ ...BASE_ENV, ...env }),
     here: () => here, repo: () => repo, loadWatch: () => null, // no docker watch
@@ -125,7 +125,7 @@ function writePool(state, stackState) {
 // ── DW-5d: broker.shared ──────────────────────────────────────────────────────────────────────────────────────────
 describe('113.7 DW-5d: a service that is one by design is never a lock; its users are counted', () => {
   it('parseNames moves a needed shared name to uses, never stack, and leaves the rest', () => {
-    expect(NAMES.parseNames({ needs: 'gpu,db', quiet: 'docker', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: ['docker'], changes: [], uses: ['gpu'] })
+    expect(NAMES.parseNames({ needs: 'gpu,db', quiet: 'docker', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: ['docker'], changes: [], uses: ['gpu'], machineWide: true }) // 116.6: docker named, a shared service
     expect(NAMES.parseNames({ needs: ['gpu'], shared: ['gpu'] })).toEqual({ needs: [], quiet: [], changes: [], uses: ['gpu'] })
     expect(NAMES.parseNames({ needs: 'stack', shared: ['stack'] })).toEqual({ needs: ['stack'], quiet: [], changes: [] })
     expect(NAMES.parseNames({ needs: 'db', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: [], changes: [] })

@@ -20,7 +20,8 @@ node .saen/drive.mjs next --epic <folder>
   session (`Bash`, `Bash(*)`, `Edit`, `Write`, or `Bash(<program>:*)` for a shell, `env`, `node`, `npx`, `npm`, `git`
   and the like): narrow it first. It also refuses `--max-usd` or `--max-hours` over the owner's ceiling (below); a
   resume after a budget or hours stop until the owner has answered that stop's escalation (`node .saen/escalate.mjs
-  answer --epic <folder> --id E<n> --owner "<words>"`; the lead's answer is refused); a repo without the guard layer's
+  answer --epic <folder> --id E<n> --owner "<words>"`), or, after the epic's Ready record, the lead has with that
+  cap's `--set` (Limits after Ready, below; before Ready the lead's answer is refused); a repo without the guard layer's
   command guard (`.saen/command-guard.mjs`: only it refuses a session's hook skip, `git commit --no-verify` with the
   flag anywhere), or whose hook entries `node .saen/hooks.mjs check` finds missing; and a repo whose commands give no
   runner a session may use (A session, below). It prints `drive: test runners: <runner> | ...`. It makes the epic's
@@ -30,7 +31,8 @@ node .saen/drive.mjs next --epic <folder>
   terminal does not stop it and, with lingering on (`loginctl enable-linger <user>`), a reboot resumes it; a keeper
   started on a drive that has ended exits 0 at once. On macOS, and with `--foreground`, the keeper runs in the terminal
   that started it. A second `start` after a stop resumes: the steps done are kept, a failed one is tried again, and the
-  hours keep counting from the first start; only a resume after the owner's answer to a cap stop counts them anew.
+  hours keep counting from the first start; only a resume after the owner's answer to a cap stop counts them anew (the
+  lead's answer keeps them, and the cost so far).
 - `status` prints one screen: the open escalations first (`escalate.mjs list --open`), then the end or the keeper's
   pid, the cost and tokens so far, each running step with its minutes and model, and the idle figure (The log).
 - `stop` disables and removes the unit; the keeper stops each running step (its process group) and releases its leases
@@ -54,7 +56,7 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    (builds overlap, merges wait). Then one review by the other model (`sonnet` for an `opus` story, else `opus`); when
    it finds a High or a Medium, one fix session of the story's model; then the READY check, run by the keeper: the
    story's units record (`broker.mjs run --record own-tests --what <id>-units -- /bin/bash -c '<commands.unitAll>'`,
-   when set) and `story-ready.mjs`.
+   when set) and `story-ready.mjs --story <story file> --base <integration branch>`.
 2. Merges (`merge-story.mjs`) run one at a time in the integration worktree, in batch order: a story merges when every
    story of the batches before it is merged and their batch check is green. A READY or merge refusal goes back to a fix
    session of the story's model with the refusal's output (it merges the integration branch in when the merge gate
@@ -77,11 +79,16 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, then the unit tests
    (the complete `batch-check.mjs`, no `--parts`, when the first were red) and the full run again, nothing re-reviewed;
    `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus session); the owner's gates,
-   `check-gate.mjs pr`, `release-report.mjs check` and `judge-check.mjs changed --base <the epic's base>` (keeper: a
+   `check-gate.mjs pr`, `drive-close.mjs` (it gives a failure the driver retried, whose later try passed, its cause
+   from the driver's log, writes and commits `docs/releases/<v>.md`, v the README's `Release:` line, else
+   `unreleased-<folder>`, and runs `release-report.mjs check --open-proposals-end-list`: the owner's proposal rows stay
+   open, printed and counted) and `judge-check.mjs changed --base <the epic's base>` (keeper: a
    refusal ends the drive as `report ready` and opens nothing; a judge file listed ends `report ready: judge files
-   changed; the owner pushes`); the push of the integration branch (below); `gh pr create`.
+   changed; the owner pushes`, unless every one listed is a write the lock allowed after Ready: see Limits after
+   Ready); the push of the integration branch (below); `gh pr create`.
    **The push** is refused when the epic changes a file under `.github/workflows/`, `.saen/` or `.claude/` or one the
-   settings' `judgeFiles` name (`report ready: judge files changed (<path>); the owner pushes`), and when a commit since
+   settings' `judgeFiles` name, other than a write the lock allowed after Ready (`report ready: judge files changed
+   (<path>); the owner pushes`), and when a commit since
    the last green full run changes anything outside `docs/epics/<folder>/` and `docs/releases/`. With `optIn.localGate`
    on and a branch no `localGate.lightBranches` pattern fits, the push is `local-gate.mjs verify`, `git push`, then
    `local-gate.mjs post-status`. Only `push` and `pr` get `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN` and `NODE_AUTH_TOKEN`;
@@ -108,11 +115,20 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 
 - **Model.** A story's builds and fixes run on its `**Model**:` line; fixers, the final fix and the retro on Opus; Fable
   only for the final and the security review. Each session's line goes to the token log at the retro, so
-  `model-check.mjs` checks the split.
+  `model-check.mjs` checks the split. The token hook writes a driven session's own line to
+  `<state folder>/drive/session-lines.jsonl`, never into a worktree, and the retro adds it to the epic's log; the
+  driver's READY (`story-ready.mjs --driven <epic>`; no environment variable changes the check) leaves the token line
+  to the retro, but only while the drive register (`<state folder>/drive/sessions.jsonl`) lists a session of that
+  epic; without one the token line is checked as usual. The epic's `ESCALATIONS.md` and `_evidence/rulings.md`, which
+  a stop's escalation and the lead's answer write in the integration worktree, the driver commits there (only those
+  two paths) at the stop and when a keeper starts, so the merges find the tree clean. The retro's token lines are
+  copied once (a retry adds no line twice), and the retro ends ok when its `RETRO.md` is there and not blank: the
+  driver commits what the session wrote of `RETRO.md`, `_evidence/pr-body.md`, `drive-log.jsonl` and
+  `agent-runs.jsonl` and left uncommitted (those paths only), so a refused git command in the session does not fail it.
 - **Tools and allow rules** (`drive-steps.mjs` allowOf). Builders and fixers: Read, Edit, Write, Glob, Grep and Bash.
   Edit and Write are allowed in the working folder only (`Edit(./**)`, `Write(./**)`). Bash is allowed only for
-  `git status`, `add`, `commit` and `merge`, `date -u`, the kit's read-only story scripts
-  (`story-ready.mjs`, `builder-return.mjs`, `story-scope.mjs`, `affected-tests.mjs`), and the story's test record with a
+  `git status`, `add`, `commit`, `rev-parse HEAD` (the return block's full COMMIT) and `merge`, `date -u`, the kit's read-only story scripts
+  (`builder-return.mjs`, `story-scope.mjs`, `affected-tests.mjs`; not `story-ready.mjs`: the driver runs READY), and the story's test record with a
   **runner of the repo's own**: `node .saen/broker.mjs run --record own-tests --story <id> --class builder --what
   <id>-tests -- <runner> ...`, where a runner is the first plain words of `commands.verifyChanged`, `unitAll`,
   `verifyCommit` or `typecheck` (at most four words, no shell `-c`, no assignment, no program the deny list names), and
@@ -124,7 +140,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   outside the work tree (`log`, `diff`, `show`, `-C`, `-c`, `config`): the keeper runs those itself. Reviews: Read,
   Glob and Grep, no Bash; the keeper writes the diff they read to `steps/<step>.diff`. Every session may read the
   driver's `steps/` folder (`Read(//<steps>/**)`) and a fixer the folder of its fix plan; nothing else outside its
-  work tree. The retro: Edit and Write in its work tree, `git status`/`add`/`commit`. The judgement has no tool at all
+  work tree. The retro: Edit and Write in its work tree, `git status`/`add`/`commit`/`rev-parse HEAD`. The judgement has no tool at all
   (`--tools ""`).
 - **Refused in every session** (`--disallowedTools`; a deny rule wins over any allow rule, also over the account's):
   `git push`, `git -C`, `git -c`, `git config`, `git log`, `git diff`, `git show`, `npm`/`pnpm`/`yarn publish`, any
@@ -132,7 +148,9 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   `bash -c`, `sh -c`, `zsh -c`, `node -e`, `node .saen/drive.mjs`, `fail-before.mjs`, `review-tier.mjs`, `git commit
   --no-verify`, `git commit -n`; Edit and Write of `.claude/`, `~/.claude/`, `.saen/`, `.git/`, `~/.saen-kit/`,
   `~/.config/` and `.github/` (`.github/` is allowed to the build and fix sessions of a story whose `## Files` names a path
-  there); reading `.env` files; WebFetch, WebSearch, the question box, Agent and Task.
+  there; a build or fix session may write `.saen/process.json`: its deny list names the script, text and data kinds of
+  `.saen/`, and the agent lock refuses any other `.saen/` file); reading `.env` files; WebFetch, WebSearch, the question
+  box, Agent and Task.
 - **How a rule matches.** Claude Code matches a Bash rule against the start of each simple command, also inside `&&`,
   `;` and `|`, and asks (here: refuses) for a command substitution or a redirect out of the work folder. So a runner
   rule allows the named runner with its arguments and nothing after it; the real call below shows each form.
@@ -159,7 +177,8 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 | No kill, no unit, no settings edit from a session | DENY (`kill`, `systemctl`, `.claude/`, `~/.claude/`) | the start line holds them |
 | No push of the default branch, nor of unchecked commits | the push step refuses it and `origin/HEAD`, and commits after the full run outside `docs/epics/<folder>/` and `docs/releases/` | push refusal tests |
 | No push of workflow, kit or judge files | the push step and `judge-check.mjs changed` end `report ready`; DENY Edit and Write of `.github/` | judge file tests |
-| No caps above the owner's | `drive.maxUsd`, `drive.maxHours` of the default branch; no resume after a cap without the owner's answer | ceiling and resume tests |
+| No caps above the owner's | `drive.maxUsd`, `drive.maxHours` of the default branch; no resume after a cap without the owner's answer, or after Ready the lead's `--set` at most the ceiling, with the clock kept | ceiling and resume tests |
+| A driver never answers its own cap | `escalate-caps.mjs`: `--lead` on a limit only from the lead role's session, never with a `SAEN_DRIVE_` variable or a listed driver session | lead and driver session tests |
 | No hook skip | the guard layer's command guard, required by `start` with every hook entry on | `start` refused without them |
 | No PR past the owner's gates | the keeper runs `check-gate.mjs pr`, `release-report.mjs check` and `judge-check.mjs changed` first | gate refusal ends `report ready` |
 | No PR without the walk | an epic with screens ends at `PR ready: walk pending` | the screens test |
@@ -177,6 +196,47 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 this user can, so the lists stop a mistake, a stray instruction and every one-command bypass, not a determined attacker
 who writes a malicious test. Run the driver on a repo whose code you would run yourself. Credentials in files (the `gh`
 and `npm` config, SSH keys) stay readable by such code. Narrow allow rules of the account still apply (deny rules win).
+
+## Limits after Ready
+
+After the epic's Ready record (`node .saen/approvals.mjs check <folder>` exits 0 with `approvals: approved`; off,
+exempt and the bug lane are not Ready) a run limit stops the run only until the lead rules; the owner is not asked
+(`escalate-caps.mjs`). Before Ready a cap takes only the owner's answer, as in 1.9.3.
+
+- **Only the lead.** `node .saen/escalate.mjs answer --epic <folder> --id E<n> --lead "<reason>" --set <key>=<value>`,
+  or `withdraw --epic <folder> --id E<n> --lead "<reason>"`, is taken on a limit only from the session that holds the
+  lead role in `SESSION-ACTIVE.md` (its `CLAUDE_CODE_SESSION_ID`). A process with a `SAEN_DRIVE_` variable set, or a
+  session `drive/sessions.jsonl` lists, is refused: the driver never answers its own cap.
+- **The new limit is a flag**, never prose: `--set maxUsd=<n>` for a budget stop, `--set maxHours=<n>` for an hours
+  stop, the new total, above the stop's value and at most the owner's ceiling. A `--lead` text that starts `set `
+  without `--set` is refused. The answer line is `the lead: set <key>=<value>: <reason>`; `start` reads it
+  (`drive-steps.mjs` ruledBy) and resumes with it.
+- **The clock goes on.** After the lead's answer the hours count from the first start and the cost so far stays; each
+  keeper start holds both to the owner's ceilings again. A stop whose limit is the ceiling already is answered by
+  nobody, the lead nor a withdraw: the run ends there, and the entry is on the owner's end list.
+- **Workers, CPU and memory** are answered the same way, on any entry: `--set workers=<1 to 8>` (the driver's
+  sessions at once, from its next start), `--set cpu=<n>` and `--set memory=<n>M|<n>G` (recorded, for the runs the
+  lead books through the broker).
+- **Each ruling is logged**: one line appended to `docs/epics/<folder>/_evidence/rulings.md`,
+  `- <YYYY-MM-DD> <key> = <value>: <reason> (by the lead)` (a withdraw: `E<n> = withdrawn`).
+- **A judge file the lock allowed does not stop the run.** The gate step (`judge-check.mjs changed`) and the push pass
+  a changed judge file when the lock let an agent write it after Ready: the lock's chained record
+  `check-records/judge-writes.jsonl` in the state folder (a folder the command guard keeps agents out of) holds a
+  write of that path for this epic from one of this repo's work trees (`via` lock or watch, story 115.1), and the
+  path is one the lock allows (below). Any other judge file still ends `report ready: judge files changed`; the PR
+  report lists every change either way.
+- **What the lock allows after Ready** (kit 1.9.5, on the epic's branch, `optIn.judgeFromMain` on), an allow-list
+  (`judge-writes.mjs`): `.saen/process.json` and the plain JSON data records the default branch's `judgeFiles` names,
+  each logged; never a dot path, `package.json` or another file a tool runs (`composer.json`, `deno.json`,
+  `tsconfig*.json`, ...), a hooks file, `.claude/**`, `.github/**`, a script, the kit lock or a path it lists. A
+  refused write says `added to the end list; carry on without it`, and the run goes on without it.
+- **Owner entries go to the lead.** For a repo with a Ready epic the watchman types every `owner` entry `lead`, except
+  the owner's end list (`owner-only`, `hooks-missing`, `guard-layer-missing`, `session-idle`); a lead entry 30
+  minutes old is recorded as an open decision, never moved to the owner. The run never waits for an end-list item.
+- **The report brings it all once.** `release-report.mjs` prints "Owner's end list" (the merge, the publish, money,
+  secrets, refused writes, entries still typed `owner`), "Decisions taken in the owner's absence" (`rulings.md`, the
+  lead's answers, the open decisions), "Judge files changed on this branch" and the counts of guard overrides and
+  refusals.
 
 ## Judgement
 
@@ -208,7 +268,8 @@ with no answer in 5 minutes is stopped and does nothing.
   too. The hours (`--max-hours`) end the drive.
 - At a cap it writes one escalation (`node .saen/escalate.mjs add`, stage `drive`: the reason, and the options to
   resume or take over by hand) and stops; after the budget or the hours, `start` resumes only once the owner has
-  answered that entry. The end is always one of: `PR open`; `PR ready (not pushed: --no-push)`;
+  answered that entry, or, after Ready, the lead (Limits after Ready). The end is always one of: `PR open`; `PR ready
+  (not pushed: --no-push)`;
   `PR ready: walk pending`; `report ready: ...` when the owner's gates or `gh pr create` refuse; `stopped: <why>`.
 - A keeper that restarts (the unit, a reboot) asks again for what was running, a review's fix included, and signals a
   saved process only while it is still the one it started (pid, boot and start time); a merge is never repeated, as

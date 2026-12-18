@@ -54,7 +54,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 
 export const MAX_FILE = 8 * 1024 * 1024
 export const CACHE_MS = 1000
-export const FILES = Object.freeze({ timing: 'guard-timing.jsonl', refusals: 'guard-refusals.jsonl', verdicts: 'check-records/approvals-verdicts.jsonl' })
+export const FILES = Object.freeze({ timing: 'guard-timing.jsonl', refusals: 'guard-refusals.jsonl', verdicts: 'check-records/approvals-verdicts.jsonl', judgeWrites: 'guard-judge-writes.jsonl', endList: 'guard-end-list.jsonl' })
 const [TAIL, MAX_LINE, MAX_FILES, MAX_BYTES] = [1024 * 1024, 2000, 5000, 512 * 1024 * 1024]
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
 const STORY_ID = /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?![\d.])/

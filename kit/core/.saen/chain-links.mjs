@@ -11,7 +11,8 @@
 // WHICH RULES (rulesOf). The 1.8.5 rules apply when `.saen/process.json` at the merge base of the epic's tip and the
 // default ref sets commands.unitAll; else the 1.8.4 rules. When the default branch sets it and the tip does not, each
 // refusal also says to merge the default branch.
-// A BATCH LINE (batch-records.mjs) counts only when its `command` is commandHash of the default refs' commands. A
+// A BATCH LINE (batch-records.mjs) counts only when its `command` is commandHash of the default refs' commands, or for
+// a unit part the text of its commit that only widens the stack list (batch-records.mjs lineWhy, 1.9.4). A
 // green `screens` line covers the commits after its base up to its commit; with scope full, every ancestor of its
 // commit. A clean full run that passed counts as such a line of scope full, at its time among them; the units are still
 // asked for. The newest line of a part on a commit decides there. `units` and `units-shared` are green on a commit when
@@ -20,7 +21,8 @@
 // needs a green screens line (when the repo sets that part) or a passing link that covers it; and the units parts must
 // be green on the tip. Documents: docs/epics/<epic>/, docs/releases/, and another epic's documents that are as they
 // are on the default branch (check-chain.mjs tools). A red full run that may start a chain (below) ran the screens too
-// (kit 1.8.8, ruling R7): it covers every ancestor of its own commit, never a later one (redRuns).
+// (kit 1.8.8, ruling R7): it covers every ancestor of its own commit, never a later one (redRuns); a red and cut one
+// only once every cut file is cleared (red-cut.mjs uncleared, kit 1.9.5).
 // A FIX FOR A RED BATCH (fixProblem). While the batch check of commit R is red, a story may start when its file,
 // committed on the integration tip, has the one line `**Fixes batch check**: <first 12 of R>`, and the story has no
 // file in R's tree. R must be the tip, or the tip only follows it with documents; its red part ran to its end on a
@@ -29,8 +31,8 @@
 // THE MERGE GATE (kit 1.9.2, mergeProblem; check-gate.mjs mergeGate states it): the code commits after the newest
 // green commit are merges of the merging story's batch or of fix stories, and the story holds that green commit's code.
 // A RED FULL RUN THAT MAY START A CHAIN (redStart): it ended by itself (what `fail`, no signal, an exit code under
-// 126) on a clean tree, and full-check-results.mjs has its complete list, read with the default refs'
-// commands.failureList.
+// 126) on a clean tree, and full-check-results.mjs has its complete list, or its red and cut list (red-cut.mjs listWhy),
+// read with the default refs' commands.failureList.
 // A FIX STORY AFTER IT (builtBefore, namedFix): a story with a green own-tests record on an ancestor of F, written
 // before F's, or one with no file in F's tree whose committed file has the line `**Fixes full run**: <first 12 of F>`.
 //
@@ -42,11 +44,12 @@
 // A re-run without its line here is no link under the 1.8.5 rules.
 import { createHash } from 'node:crypto'
 import { isDocument } from './change-map.mjs'
-import { batchState, commandHash, commandsAt, partsOf, readBatches } from './batch-records.mjs'
+import { batchState, commandHash, commandsAt, lineWhys, partsOf, readBatches, stackNames } from './batch-records.mjs'
 import { appendChained, chained, isTestFile, read as readRecords, storeName,
   SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readList } from './full-check-results.mjs'
 import { defaultCommit } from './pr-base.mjs'
+import { listWhy, uncleared } from './red-cut.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
 const SETTINGS = '.saen/process.json'
@@ -121,16 +124,18 @@ export function epicRules({ top, tip }, system = SYSTEM) {
 }
 
 // ── the batch lines ──────────────────────────────────────────────────────────
-/** The default refs' batch commands: { parts, hashes }, or { line }. refs: the default refs' commits. */
+/** The default refs' batch commands: { parts, hashes, texts (of the unit parts), pool (unit-match.mjs poolStacks) },
+ * or { line }. refs: the default refs' commits. */
 export function batchCommands(top, refs, system) {
   const sets = []
   for (const commit of refs) {
     const listed = system.git(top, ['ls-tree', '--full-tree', '--name-only', commit, '--', SETTINGS])
     if (listed.status === 0 && listed.stdout.trim() === '') continue // no settings file there: it sets none
-    const { ok, errors, commands } = commandsAt(top, commit, system)
+    const { ok, errors, settings, commands } = commandsAt(top, commit, system)
     if (!ok) return { line: `checks: the default branch's ${SETTINGS} is in error: ${why(errors.join('; '))}` }
     const parts = partsOf(commands)
-    sets.push({ parts, hashes: Object.fromEntries(parts.map((part) => [part, commandHash(part, commands)])) })
+    sets.push({ parts, hashes: Object.fromEntries(parts.map((part) => [part, commandHash(part, commands)])),
+      texts: { units: commands.unitAll, 'units-shared': commands.unitShared }, pool: stackNames(settings) })
   }
   if (!sets.some((one) => one.parts.length > 0)) {
     return { line: 'checks: the default branch no longer sets commands.unitAll: merge the default branch' }
@@ -138,7 +143,8 @@ export function batchCommands(top, refs, system) {
   if (new Set(sets.map((one) => JSON.stringify(one.hashes))).size !== 1) {
     return { line: 'checks: the default branches set different batch check commands: make them the same' }
   }
-  return sets[0]
+  const pools = sets.length < refs.length ? [[]] : sets.map((one) => one.pool) // a ref with no settings has no pool
+  return { ...sets[0], pool: pools.reduce((all, one) => all.filter((name) => one.includes(name))) }
 }
 /** The lines with a `screens` line for each commit whose newest full run is clean and passed: each after every batch
  * line from before it, so that a later one still decides. A store that cannot be read adds none. */
@@ -164,11 +170,11 @@ export function batchFacts({ top, epic, refs }, system = SYSTEM) {
   if (commands.line) return commands
   try {
     const all = readBatches({ epic }, at(top, system))
-    const fits = (line) => commands.hashes[line.part] === line.command
+    const whyOf = lineWhys(commands, top, system)
     const { parts, hashes } = commands
-    const own = all.filter(fits)
+    const own = all.filter((line) => whyOf(line) === null)
     const lines = parts.includes('screens') ? withFullRuns(own, { top, epic, command: hashes.screens }, system) : own
-    return { epic, parts, lines, other: all.filter((line) => !fits(line)) }
+    return { epic, parts, lines, other: all.flatMap((one) => (whyOf(one) === null ? [] : [{ ...one, why: whyOf(one) }])) }
   } catch (error) {
     return { line: `checks: the batch records cannot be read: ${why(error)}` }
   }
@@ -181,7 +187,7 @@ export function unitsLines(t, facts, commit) {
     const on = (line) => line.part === part && t.covers(line.commit, commit)
     const newest = facts.lines.findLast(on)
     if (newest !== undefined) return stateOf(newest).state === 'green' ? [] : [`${part}: ${stateOf(newest).why}`]
-    return [`${part}: ${facts.other.some(on) ? 'ran other commands than the default branch sets' : 'no record'}`]
+    return [`${part}: ${facts.other.findLast(on)?.why ?? 'no record'}`]
   })
   if (open.length === 0) return []
   return [`checks: the unit tests are not green on ${short(commit)} (${open.join('; ')}): run node ` +
@@ -418,8 +424,9 @@ function storedHash({ n, ...record }, top, epic, system) {
   if (JSON.stringify(all[n]?.record) !== JSON.stringify(record)) throw new Error('its record is not where it was')
   return sha256(all[n].line)
 }
-/** { checks } (every check that failed in the red full run F), or { line } when F starts no chain. F: a check record
- * with its index n among the epic's; failureList: the sha256 of the default refs' commands.failureList. */
+/** { checks (every check that failed in the red full run F), cut (its cut files: [] unless red and cut) }, or { line }
+ * when F starts no chain. F: a check record with its index n among the epic's; failureList: the sha256 of the default
+ * refs' commands.failureList. */
 export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
   const no = (text) => ({ line: `checks: the full run on ${short(F.commit)} was red and ${text}: ${FULL}` })
   if (F.signal !== null) return no(`was stopped by ${F.signal}`)
@@ -432,18 +439,20 @@ export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
     return no(`its list of failed checks cannot be read (${why(error)})`)
   }
   if (list === null) return no('has no saved list of failed checks')
-  if (!list.complete || list.checks.length === 0) return no('its list of failed checks is not complete')
+  const bad = listWhy(list, F) // a complete list, or a red and cut one (red-cut.mjs)
+  if (bad !== null) return no(bad)
   if (list.commit !== F.commit) return no('its list of failed checks is of another commit')
   if (list.failureList !== failureList) return no('its list came from another commands.failureList than the default')
-  return { checks: list.checks }
+  return { checks: list.checks, cut: list.cut ?? [] }
 }
-/** The commits of the epic's red full runs that may start a chain (redStart): each ran every check, the screens too.
- * failureList: the default refs' hash, or null (then none). A store that cannot be read gives none. */
+/** The commits of the epic's red full runs that may start a chain (redStart) and ran every check, the screens too: a
+ * red and cut one once its cut files are cleared. failureList: the default refs' hash, or null (then none). A store
+ * that cannot be read gives none. */
 export function redRuns({ top, epic, failureList }, system = SYSTEM) {
   if (failureList === null) return []
   try {
     const records = readRecords({ epic }, at(top, system)).map((record, n) => ({ ...record, n }))
-    return records.filter((r) => r.kind === 'full-run' && r.what === 'fail' &&
+    return records.filter((r) => r.kind === 'full-run' && r.what === 'fail' && uncleared(r, records).length === 0 &&
       redStart(r, { top, epic, failureList }, system).checks !== undefined).map((r) => r.commit)
   } catch {
     return []

@@ -50,7 +50,7 @@
  * `epic: null` and `branch` (null when none); never a file in a worktree. Only with no git repo: <repo>/.saen/agent-runs.jsonl. One
  * appendFileSync call writes the one line; the file is created 0600. A log that is a link or not a plain file is not written. The
  * transcript is read line by line, the first 512 MiB of it, a line of at most 64 MiB; a line that is not JSON is skipped; a transcript
- * that is a link is not read.
+ * that is a link is not read. (1.9.5) A session drive.mjs started (SAEN_DRIVE_SESSION): <SAEN_STATE_DIR>/drive/session-lines.jsonl, never a worktree.
  *
  * TURNING IT ON. The kit never edits Claude settings. The owner adds these two entries to `hooks` in the user-level Claude settings
  * (`~/.claude/settings.json`), keeping what is there. They run the hook only where the session's project has `.saen/agent-runs.mjs`, and
@@ -448,10 +448,11 @@ async function log(system) {
   const payload = attempt(() => JSON.parse(input))
   if (!isObject(payload)) return say(system, 'the hook input cannot be read; nothing was logged')
   const sub = payload.hook_event_name === 'SubagentStop'
-  if (!sub && payload.hook_event_name !== 'SessionEnd') return undefined
+  const [driven, states] = [String(system.env?.SAEN_DRIVE_SESSION ?? '') !== '', String(system.env?.SAEN_STATE_DIR ?? '')]
+  if ((!sub && payload.hook_event_name !== 'SessionEnd') || (driven && !states.startsWith('/'))) return undefined
   const path = sub ? payload.agent_transcript_path : payload.transcript_path
   if (typeof path !== 'string' || path === '') return say(system, 'the transcript path is missing; nothing was logged')
-  const lines = sub || typeof payload.session_id !== 'string' || !SAFE_ID.test(payload.session_id) ? null : await system.load('usage-lines.mjs')
+  const lines = driven || sub || typeof payload.session_id !== 'string' || !SAFE_ID.test(payload.session_id) ? null : await system.load('usage-lines.mjs')
   if (lines !== null) {
     const done = sessionLine(system, lines, payload.session_id, path, null, false)
     if (done.cut) sayCut(system)
@@ -466,7 +467,7 @@ async function log(system) {
     ? { agentId: text(payload.agent_id, 'unknown'), agentType: text(payload.agent_type, 'unknown'), main: false }
     : { agentId: text(payload.session_id, 'unknown'), agentType: 'main', main: true }
   const { epic, ...line } = lineOf(read.facts, who, system.now())
-  const why = append(system, logFor(system.root, epic), line)
+  const why = append(system, driven ? { file: join(states, 'drive', 'session-lines.jsonl') } : logFor(system.root, epic), line)
   return why === null ? undefined : say(system, `${why}; nothing was logged`)
 }
 

@@ -43,6 +43,7 @@ const system = {
   tickMs: 100,
   date: () => new Date(fake.clock[Math.min(calls++, fake.clock.length - 1)]),
   loadavg: () => [fake.load, 0, 0],
+  busyCores: () => null, // the machine as given: not this machine's busy cores
   cpus: () => fake.cpus,
   ...(fake.minuteMs ? { minuteMs: fake.minuteMs } : {}),
   ...(fake.gib ? { gib: fake.gib } : {}),

@@ -103,6 +103,7 @@ function lab({ state = temp('kit-broker-ports-state-'), ports = '40000-40099', s
     stateDir: () => state,
     cpus: () => 10,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }),
@@ -218,7 +219,7 @@ describe('DW-5: never shared, never one that listens', () => {
     writeFileSync(
       runner,
       `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settingsWith('41000-41063', { psi: { holdAvg10: 100, disturbAvg10: 100 } }))} }) })\n`,
+        `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, cpus: () => 12, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settingsWith('41000-41063', { psi: { holdAvg10: 100, disturbAvg10: 100 } }))} }) })\n`,
     )
     const go = join(dir, 'go')
     // each command writes its ports, then waits for the go file, so both leases are live at once
