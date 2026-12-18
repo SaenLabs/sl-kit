@@ -276,7 +276,7 @@ describe('114.1 DW-4, DW-5, DW-6: a run borrows memory a fixed booking leaves un
     await broker.release(got.id, l.system)
   })
   it('a lent run is granted no more memory than the lent leases\' limit leaves', async () => {
-    const l = lab({ availableGb: 40 })
+    const l = lab() // 20 GB available: no booked memory is free
     final(l)
     l.lease('builder', 'lent before', [1, 1, 1], [5, 5, 5], { useGb: 4.9, cpuUse: 1, extra: { lent: true } })
     const got = await l.acquire({ class: 'builder', what: 'unit', cpu: { min: 1, max: 1 }, mem: { min: 1, max: 6 } })
