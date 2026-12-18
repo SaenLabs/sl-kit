@@ -102,7 +102,10 @@ export const childEnv = (env, { session, driver, epic, stateDir }) => ({ ...Obje
 /** The handoff of an agent step: fixed words, ids and paths only. s: { epic, branch, base, stories, out(id, ext) }. */
 export function promptOf(s, id, step) {
   const [kind, rest, file] = [kindOf(id), restOf(id), s.stories.find((x) => x.id === storyOf(id))?.file]
-  const [end, review] = ['\nEnd with the builder return block of docs/workflow/build.md (STATUS, COMMIT, FILES, CHECKS, OPEN).',
+  const [end, review] = ['\nBash runs only what docs/workflow/drive.md "Tools and allow rules" lists (git status, add, commit and merge, date -u, the ' +
+    "kit's story scripts, the test line above), one plain command a call, no shell variables; the compile check is that test run (no node --check). " +
+    'A refused command does not end the step: go on with the allowed ones.\nEnd with the builder return block of docs/workflow/build.md ' +
+    '(STATUS, COMMIT, FILES, CHECKS, OPEN); its first line is exactly STATUS: done when the story is built.',
     `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
     `at the merge, so do not write it; record its own tests as story ${step.fixId}.${end}`
