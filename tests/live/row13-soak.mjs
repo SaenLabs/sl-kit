@@ -43,7 +43,7 @@
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -52,6 +52,22 @@ import { kitIn, makeEpicRepo, ownerLog, planOnBranch, readme, rootOf, settingsOf
 import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, temp, waitFloors } from './scene.mjs'
 
 const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 11, 120] // FIND_MIN: reportMin 8 + one watchman pass (2) + 1 of slack
+// the cores busy since the last call, from the machine-wide counters of /proc/stat (user, nice, system, irq, softirq,
+// steal over all fields; idle and iowait are not busy); null on the first call or when the file cannot be read
+let lastStat = null
+function busyCores() {
+  try {
+    const fields = readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1).map(Number)
+    const total = fields.reduce((sum, one) => sum + one, 0)
+    const idle = fields[3] + (fields[4] ?? 0)
+    const before = lastStat
+    lastStat = { total, idle, at: Date.now() }
+    if (before === null || total === before.total) return null
+    const cores = navigatorCpus()
+    return Number(((1 - (idle - before.idle) / (total - before.total)) * cores).toFixed(2))
+  } catch { return null }
+}
+const navigatorCpus = () => readFileSync('/proc/cpuinfo', 'utf8').split('\n').filter((line) => line.startsWith('processor')).length
 const EPIC = '13-soak'
 const WORDS = 'Approve the plan and be ready to implement the soak'
 const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run', f: 'soak f range', head: 'soak f head' }
@@ -134,7 +150,7 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
   const smalls = []
   const ids = {}
   const covered = new Map() // id -> seconds waited while the measured free room covered it
-  const sampled = { loads: [], mems: [], loadOver: 0, memUnder: 0 }
+  const sampled = { loads: [], used: [], mems: [], loadOver: 0, memUnder: 0 }
   const passes = []
   let [passing, nextPass, cFound, lastSay] = [null, t0 + PASS_MS, null, 0]
   const cap = first.count - first.reserveCpu
@@ -176,10 +192,12 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     }
     const all = entries(s)
     for (const key of ['a', 'b', 'c', 'e']) ids[key] ??= all.find((one) => one.what === LABEL[key])?.id
-    const [load, mem] = [loadavg()[0], available()]
-    const [idleCpu, freeMem] = [first.count - load - first.reserveCpu, mem - first.reserveMem]
-    sampled.loads.push(load), sampled.mems.push(mem)
-    if (load > cap) sampled.loadOver += 1
+    // R13b: the pass condition is the CPU actually used (busy cores, from /proc/stat), not the load average: the load
+    // average counts D-state tasks and short runnable bursts. The load stays in the log as reported data only.
+    const [load, mem, used] = [loadavg()[0], available(), busyCores()]
+    const [idleCpu, freeMem] = [first.count - (used ?? load) - first.reserveCpu, mem - first.reserveMem]
+    sampled.loads.push(load), sampled.mems.push(mem), sampled.used.push(used ?? load)
+    if ((used ?? load) > cap) sampled.loadOver += 1
     if (mem < first.reserveMem) sampled.memUnder += 1
     for (const one of all.filter((entry) => entry.waiting)) {
       if (idleCpu >= (one.cpu?.min ?? 1) && freeMem >= (one.mem?.min ?? 1)) covered.set(`${one.what} (${one.id})`, (covered.get(`${one.what} (${one.id})`) ?? 0) + SAMPLE_MS / 1000)
@@ -245,7 +263,8 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     firstNotice: notices[0] ?? 'none',
     stops: stops.map((one) => `${one.type} ${one.what}`).join(', ') || 'none',
     endedEarly: early.map((key) => LABEL[key]).join(', ') || 'none',
-    loadMax: Number(Math.max(...sampled.loads).toFixed(2)),
+    loadMax: Number(Math.max(...sampled.loads).toFixed(2)), // reported data only (R13b)
+    cpuUsedMax: Number(Math.max(...sampled.used).toFixed(2)),
     loadCap: cap,
     loadOverSamples: sampled.loadOver,
     memMinGb: Number(Math.min(...sampled.mems).toFixed(1)),
@@ -273,13 +292,13 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     ...(f.why !== null || !(f.headWaitS <= HEAD_S) ? [`(f): the head did not start within ${HEAD_S} s (${f.why ?? `${f.headWaitS} s`})`] : []),
     ...(f.range !== null && f.lowest !== null && f.lowest < f.range.min ? [`(f): the range lease was lowered to ${f.lowest}, under its least ${f.range.min}`] : []),
     ...(runs.f?.ended ? ['(f): the range lease ended early'] : []),
-    ...(sampled.loadOver > 0 ? [`the load was over the cap in ${sampled.loadOver} samples`] : []),
+    ...(sampled.loadOver > 0 ? [`the CPU used was over the cap (${cap}) in ${sampled.loadOver} samples`] : []),
     ...(sampled.memUnder > 0 ? [`MemAvailable was under the reserve in ${sampled.memUnder} samples`] : []),
     ...(passes.some((one) => one.code !== 0) ? ['a watchman pass did not exit 0'] : []),
   ]
   const brief = (f) => `(f) range ${f.fRange} granted ${f.fGrantBefore}, lowest ${f.fGrantLowest}, ${f.fGrantAtHeadStart} when the head started after ${f.headWaitS} s (${f.headStartedOn}); ` +
     `longest wait ${f.longestWaitS} s (${f.longestWaitRun}), covered wait ${f.coveredWaitMaxS} s, false stalls on (b) ${f.falseStallsOnB}, ` +
-    `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, desktop notices ${f.desktopNotices ?? '-'}, stops ${f.stops}, load max ${f.loadMax}/${f.loadCap}, MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
+    `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, desktop notices ${f.desktopNotices ?? '-'}, stops ${f.stops}, CPU used max ${f.cpuUsedMax}/${f.loadCap} (load max ${f.loadMax}, data only), MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
   const text = `${ctx.side}: ${brief(figures)}${other === null ? '' : ` || ${other.side}: ${brief(other)}`}`
   return { pass: problems.length === 0, figures: problems.length === 0 ? text : `${problems.join('; ')} | ${text}` }
 })
