@@ -2640,9 +2640,10 @@ describe('story 114.3: the memory limit follows the outer lease', () => {
     expect(readFileSync(join(SCRIPT, '..', 'nightly.mjs'), 'utf8')).toMatch(/import \{[^}]*\bmemoryLimit\b[^}]*\} from '\.\/full-check\.mjs'/)
   })
 
-  it.skipIf(!LINUX)('[real] DW-1, DW-3, DW-5: inside a --mem 2G lease the limit is 1 GB from the grant, start says so, the check is not refused by it, and the total counts it', async () => {
+  it.skipIf(!LINUX)('[real] DW-1, DW-3, DW-5: inside a --mem 2-2G lease the limit is 1 GB from the grant, start says so, the check is not refused by it, and the total counts it', async () => {
     const a = labWith({ life: 8000 }, { broker: ROOM }, { files })
-    const outer = await outerLease(a, ['--mem', '2G'])
+    const outer = await outerLease(a, ['--mem', '2-2G']) // a minimum alone would range up to 4 GB
+    expect(outer.lease.mem).toMatchObject({ min: 2, max: 2, grant: 2 })
     try {
       const started = a.run(['start'], { SAEN_LEASE: outer.lease.id })
       expect(started.status, started.stderr).toBe(0)
@@ -2678,7 +2679,7 @@ describe('story 114.3: the memory limit follows the outer lease', () => {
     }
     const set = labWith({ life: 300 }, { broker: ROOM, fullCheck: { memoryMaxGb: 1 } }, { files })
     const off = labWith({ life: 300 }, { broker: ROOM }, { files })
-    const outer = await outerLease(set, ['--mem', '2G'])
+    const outer = await outerLease(set, ['--mem', '2-2G'])
     try {
       const started = set.run(['start'], { SAEN_LEASE: outer.lease.id })
       expect(started.status, started.stderr).toBe(0)
@@ -2699,7 +2700,7 @@ describe('story 114.3: the memory limit follows the outer lease', () => {
     const grow = { life: 20_000, grow: 300, step: 32 }
     const config = { gib: MIB, memory: { totalGb: 8, availableGb: 5 } }
     const lab = labWith(grow, LIMIT, config)
-    const outer = await outerLease(lab, ['--mem', '2G'])
+    const outer = await outerLease(lab, ['--mem', '2-2G'])
     try {
       expect(lab.run(['start'], { SAEN_LEASE: outer.lease.id }).status).toBe(0)
       expect(word(lab.run(['wait']))).toBe('over-memory')
