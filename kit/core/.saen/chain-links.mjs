@@ -11,7 +11,8 @@
 // WHICH RULES (rulesOf). The 1.8.5 rules apply when `.saen/process.json` at the merge base of the epic's tip and the
 // default ref sets commands.unitAll; else the 1.8.4 rules. When the default branch sets it and the tip does not, each
 // refusal also says to merge the default branch.
-// A BATCH LINE (batch-records.mjs) counts only when its `command` is commandHash of the default refs' commands. A
+// A BATCH LINE (batch-records.mjs) counts only when its `command` is commandHash of the default refs' commands, or for
+// a unit part the text of its commit that only widens the stack list (batch-records.mjs lineWhy, 1.9.4). A
 // green `screens` line covers the commits after its base up to its commit; with scope full, every ancestor of its
 // commit. A clean full run that passed counts as such a line of scope full, at its time among them; the units are still
 // asked for. The newest line of a part on a commit decides there. `units` and `units-shared` are green on a commit when
@@ -42,7 +43,7 @@
 // A re-run without its line here is no link under the 1.8.5 rules.
 import { createHash } from 'node:crypto'
 import { isDocument } from './change-map.mjs'
-import { batchState, commandHash, commandsAt, partsOf, readBatches } from './batch-records.mjs'
+import { batchState, commandHash, commandsAt, lineWhys, partsOf, readBatches, stackNames } from './batch-records.mjs'
 import { appendChained, chained, isTestFile, read as readRecords, storeName,
   SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readList } from './full-check-results.mjs'
@@ -121,16 +122,18 @@ export function epicRules({ top, tip }, system = SYSTEM) {
 }
 
 // ── the batch lines ──────────────────────────────────────────────────────────
-/** The default refs' batch commands: { parts, hashes }, or { line }. refs: the default refs' commits. */
+/** The default refs' batch commands: { parts, hashes, texts (of the unit parts), pool (unit-match.mjs poolStacks) },
+ * or { line }. refs: the default refs' commits. */
 export function batchCommands(top, refs, system) {
   const sets = []
   for (const commit of refs) {
     const listed = system.git(top, ['ls-tree', '--full-tree', '--name-only', commit, '--', SETTINGS])
     if (listed.status === 0 && listed.stdout.trim() === '') continue // no settings file there: it sets none
-    const { ok, errors, commands } = commandsAt(top, commit, system)
+    const { ok, errors, settings, commands } = commandsAt(top, commit, system)
     if (!ok) return { line: `checks: the default branch's ${SETTINGS} is in error: ${why(errors.join('; '))}` }
     const parts = partsOf(commands)
-    sets.push({ parts, hashes: Object.fromEntries(parts.map((part) => [part, commandHash(part, commands)])) })
+    sets.push({ parts, hashes: Object.fromEntries(parts.map((part) => [part, commandHash(part, commands)])),
+      texts: { units: commands.unitAll, 'units-shared': commands.unitShared }, pool: stackNames(settings) })
   }
   if (!sets.some((one) => one.parts.length > 0)) {
     return { line: 'checks: the default branch no longer sets commands.unitAll: merge the default branch' }
@@ -138,7 +141,8 @@ export function batchCommands(top, refs, system) {
   if (new Set(sets.map((one) => JSON.stringify(one.hashes))).size !== 1) {
     return { line: 'checks: the default branches set different batch check commands: make them the same' }
   }
-  return sets[0]
+  const pools = sets.length < refs.length ? [[]] : sets.map((one) => one.pool) // a ref with no settings has no pool
+  return { ...sets[0], pool: pools.reduce((all, one) => all.filter((name) => one.includes(name))) }
 }
 /** The lines with a `screens` line for each commit whose newest full run is clean and passed: each after every batch
  * line from before it, so that a later one still decides. A store that cannot be read adds none. */
@@ -164,11 +168,11 @@ export function batchFacts({ top, epic, refs }, system = SYSTEM) {
   if (commands.line) return commands
   try {
     const all = readBatches({ epic }, at(top, system))
-    const fits = (line) => commands.hashes[line.part] === line.command
+    const whyOf = lineWhys(commands, top, system)
     const { parts, hashes } = commands
-    const own = all.filter(fits)
+    const own = all.filter((line) => whyOf(line) === null)
     const lines = parts.includes('screens') ? withFullRuns(own, { top, epic, command: hashes.screens }, system) : own
-    return { epic, parts, lines, other: all.filter((line) => !fits(line)) }
+    return { epic, parts, lines, other: all.flatMap((one) => (whyOf(one) === null ? [] : [{ ...one, why: whyOf(one) }])) }
   } catch (error) {
     return { line: `checks: the batch records cannot be read: ${why(error)}` }
   }
@@ -181,7 +185,7 @@ export function unitsLines(t, facts, commit) {
     const on = (line) => line.part === part && t.covers(line.commit, commit)
     const newest = facts.lines.findLast(on)
     if (newest !== undefined) return stateOf(newest).state === 'green' ? [] : [`${part}: ${stateOf(newest).why}`]
-    return [`${part}: ${facts.other.some(on) ? 'ran other commands than the default branch sets' : 'no record'}`]
+    return [`${part}: ${facts.other.findLast(on)?.why ?? 'no record'}`]
   })
   if (open.length === 0) return []
   return [`checks: the unit tests are not green on ${short(commit)} (${open.join('; ')}): run node ` +
