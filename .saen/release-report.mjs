@@ -21,7 +21,7 @@
 //
 // THE ARGUMENTS.
 //   --version     1.2.3 or 1.2.3-<label> (each number 1 to 4 digits, the label 1 to 32 of A-Z a-z 0-9 . -, the first
-//                 a letter or a digit). It names the file. Given once
+//                 a letter or a digit; 1.9.5: or unreleased-<epic folder>, below all). It names the file. Given once
 //   --epic        1 to 50, each once: a folder name under docs/epics/ (digits, `-`, then a-z 0-9 . -), which must be
 //                 a real folder there, not a link
 //   --from        optional: the previous release's commit. The local gate's pass records are read for the commits
@@ -140,7 +140,8 @@
 //   - there is no report: `no report for <v>: run release-report.mjs first` (with --version, docs/releases/<v>.md;
 //     without it, the newest report whose `Epics in this release` line names every --epic, and the line names them);
 //   - a row of a table with an `Answer` column in the report has an Answer that is empty, spaces or a dash: `row <n>
-//     has no owner answer` (<n> counts the rows of those tables in the file, from 1). The epic's RETRO.md is not
+//     has no owner answer` (<n> counts the rows of those tables in the file, from 1); 1.9.5: with --open-proposals-end-list
+//     (drive-close.mjs's only) an open Proposed changes row is printed and counted instead. The epic's RETRO.md is not
 //     read: its rows go in the report and the PR, and the owner answers them after; they do not block the PR (owner,
 //     2026-12-08);
 //   - a test that the epic's stricter-tests.json lists at the commit judged (the --head branch's tip, else HEAD) has no
@@ -189,10 +190,13 @@ const USAGE = [
   'usage: node .saen/release-report.mjs --version <version> --epic <folder> [--epic <folder>]...',
   '                                     [--from <commit>] [--session <transcript>]... [--ci-branch <branch>]... [--print]',
   '                                     [--since <time>] [--until <time>] [--split <story,story>] [--replay <file>]',
-  '       node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]...',
+  '       node .saen/release-report.mjs check [--version <version>] --epic <folder> [--epic <folder>]... [--open-proposals-end-list]',
 ].join('\n')
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$/
 const EPIC = /^\d{1,4}-[a-z0-9][a-z0-9.-]{0,79}$/
+const UNRELEASED = /^unreleased-\d{1,4}-[a-z0-9][a-z0-9.-]{0,79}$/, versioned = (v) => VERSION.test(v) || UNRELEASED.test(v) // 1.9.5
+const [OPEN_PROPOSALS, PROPOSAL_HEAD] = ['--open-proposals-end-list', ['#', 'Proposal', 'Evidence', 'Where (kit, repo workflow, skill, check)', 'Answer']]
+const isProposal = (row) => row.head.join('\n') === PROPOSAL_HEAD.join('\n') // 1.9.5: OPEN_PROPOSALS only from drive-close.mjs
 const COMMIT_NAME = /^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,255}$/
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const MODEL = /^[a-z0-9][a-z0-9.-]{0,63}$/
@@ -425,7 +429,7 @@ function parse(argv) {
     else if (flag === '--ci-branch') asked.branches.push(value)
     else bad()
   }
-  if (asked.version === null || !VERSION.test(asked.version)) bad()
+  if (asked.version === null || !versioned(asked.version)) bad()
   if (asked.epics.length < 1 || asked.epics.length > MAX_EPICS || new Set(asked.epics).size !== asked.epics.length) bad()
   if (!asked.epics.every((epic) => EPIC.test(epic))) bad()
   if (asked.from !== null && (!isCommitName(asked.from) || !COMMIT_NAME.test(asked.from))) bad()
@@ -1390,7 +1394,7 @@ function proposals({ limits, tokens, loops, timed, known, exceptions, floor, mai
       add(`(rule 7) Call commands.${f.key} from commands.verifyPr and from CI (\`sl-quality\`)`, evidence, 'check')
     }
   }
-  const text = table(['#', 'Proposal', 'Evidence', 'Where (kit, repo workflow, skill, check)', 'Answer'], rows)
+  const text = table(PROPOSAL_HEAD, rows)
   return rows.length === 0 ? `${text}\n\nNo fixed rule fired.` : text
 }
 
@@ -1408,6 +1412,7 @@ const storyOrder = (a, b) => {
 /** Version order: the numbers, then a release above its labels; labels by their parts, numbers as numbers. */
 function versionOrder(a, b) {
   const split = (v) => {
+    if (UNRELEASED.test(v)) return { numbers: [0, 0, 0], label: v } // below every numbered release
     const [core, ...label] = v.split('-')
     return { numbers: core.split('.').map(Number), label: label.join('-') }
   }
@@ -1444,7 +1449,7 @@ function textOf(path, max) {
 function reports(top) {
   const folder = join(top, 'docs', 'releases')
   return namesIn(folder)
-    .filter((name) => name.endsWith('.md') && VERSION.test(name.slice(0, -3)))
+    .filter((name) => name.endsWith('.md') && versioned(name.slice(0, -3)))
     .map((name) => ({ version: name.slice(0, -3), path: join(folder, name) }))
     .sort((a, b) => versionOrder(a.version, b.version))
 }
@@ -1457,7 +1462,7 @@ function committedReports(top, commit) {
   const found = []
   for (const entry of listed.stdout.toString('utf8').split('\0')) {
     const match = /^100(?:644|755) blob ([0-9a-f]{40,64})\tdocs\/releases\/([^/]+)\.md$/.exec(entry)
-    if (match === null || !VERSION.test(match[2])) continue
+    if (match === null || !versioned(match[2])) continue
     const text = () => {
       const size = git(top, ['cat-file', '-s', match[1]])
       if (!size.ok || Number(size.stdout.toString('latin1').trim()) > MAX_REPORT) return null
@@ -1602,8 +1607,9 @@ function parseCheck(argv) {
   const asked = { version: null, epics: [] }
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]]
+    if (flag === OPEN_PROPOSALS && asked.openProposals === undefined) { asked.openProposals = true; i -= 1; continue }
     if (typeof value !== 'string') throw new BadArguments()
-    if (flag === '--version' && asked.version === null && VERSION.test(value)) asked.version = value
+    if (flag === '--version' && asked.version === null && versioned(value)) asked.version = value
     else if (flag === '--epic' && EPIC.test(value) && !asked.epics.includes(value)) asked.epics.push(value)
     else throw new BadArguments()
   }
@@ -1673,7 +1679,7 @@ function checkLines(system, top, asked) {
   if (report === undefined) fail(`no report for ${asked.version ?? asked.epics.join(', ')}: run release-report.mjs first`)
   else {
     const rows = answerRows(report.text() ?? '')
-    for (const row of rows) if (noAnswer(row.answer)) fail(`row ${row.n} has no owner answer`)
+    for (const row of rows.filter((r) => noAnswer(r.answer))) asked.openProposals && isProposal(row) ? notes.push(`${NAME}: open proposal: row ${row.n}: ${escapeText(row.cells[1] ?? '').slice(0, 200)}`) : fail(`row ${row.n} has no owner answer`)
     // each test listed as made stricter at the commit judged needs an answered row of its own: one listed after the
     // report was written has none (S1)
     const answered = new Set(rows.filter((row) => row.head.join() === STRICTER_HEAD.join() && !noAnswer(row.answer)).map((row) => row.cells[0]))
@@ -1737,7 +1743,8 @@ function checkLines(system, top, asked) {
   const cut = lines.length > MAX_CHECK_LINES ? [...lines.slice(0, MAX_CHECK_LINES), `${NAME}: … and ${lines.length - MAX_CHECK_LINES} more`] : lines
   const sources = new Set(found.map(([, source]) => source))
   const held = sources.size === 1 ? `hook entries in ${found[0][1]}` : found.map(([event, source]) => `${event} in ${source}`).join('; ')
-  return { lines: cut, notes, ready: `${NAME}: ready (${held})` }
+  const open = notes.filter((note) => note.startsWith(`${NAME}: open proposal: `)).length
+  return { lines: cut, notes, ready: `${NAME}: ready (${held}${open > 0 ? `; open proposals: ${open}` : ''})` }
 }
 
 /** `check`: prints its lines, or `release-report: ready`; the exit code. */
@@ -1933,7 +1940,8 @@ export async function main(argv, system = SYSTEM) {
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
     const listed = withMockups(fill(template, values), top, asked.epics, system.approvals) // kit 1.9.0: the changed mockups, first
-    const report = withEndList(withSpeed(listed, speed), endList)
+    const end = `${endList.end}\n\nOpen proposals: ${answerRows(values.proposals).filter((r) => isProposal(r) && noAnswer(r.answer)).length} (rows of "Proposed changes" the owner answers; an epic the driver closes opens its PR with them open)`
+    const report = withEndList(withSpeed(listed, speed), { ...endList, end }) // kit 1.9.5: the count, in the end list
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
     else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
     for (const item of unread) err(`could not read: ${item}`)

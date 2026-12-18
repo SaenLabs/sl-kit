@@ -159,7 +159,7 @@ function commandsOf(ctx, state, id, s) {
     units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))], // M5
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
     tier: [node('review-tier.mjs', '--base', state.base, '--paths', outFile(ctx, 'tier', 'paths'))],
-    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('release-report.mjs', 'check', '--epic', e), node('judge-check.mjs', 'changed', '--base', state.base)], // H6, M3
+    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', state.base)], // H6, M3
     push: [...(local ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
     pr: [['gh', ['pr', 'create', '--head', state.branch, '--title', `Epic ${e}`, '--body-file', join('docs', 'epics', e, '_evidence', 'pr-body.md')]]] }[kind]
 }
@@ -251,7 +251,7 @@ function finish(ctx, state, id, code) {
     Object.assign(step, { state: 'red', planPath: ids.length ? path : null, plan: ids.length ? ids : ['fix-1'] })
   } else {
     step.state = (code === 0 || (kind === 'gate' && allowed(ctx, text))) && !step.killed ? 'ok' : 'fail' // 115.3
-    if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // the commit the push is tied to (M1)
+    if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // M1
     const judged = kind === 'gate' && /^judge-check: \d+ judge files? changed since/m.test(text) // M3
     if (['gate', 'pr'].includes(kind) && step.state === 'fail' && !step.killed) {
       state.end = judged ? `report ready: judge files changed; the owner pushes (${outFile(ctx, id)})` : `report ready: ${kind === 'gate' ? 'the PR gates' : 'gh pr create'} refused; nothing opened (${outFile(ctx, id)})`

@@ -143,6 +143,7 @@
         ".saen/red-cut.mjs",
         ".saen/drive.mjs",
         ".saen/drive-steps.mjs",
+        ".saen/drive-close.mjs",
         "docs/workflow/drive.md"
       ]
     },

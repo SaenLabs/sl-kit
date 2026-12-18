@@ -79,7 +79,10 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, then the unit tests
    (the complete `batch-check.mjs`, no `--parts`, when the first were red) and the full run again, nothing re-reviewed;
    `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus session); the owner's gates,
-   `check-gate.mjs pr`, `release-report.mjs check` and `judge-check.mjs changed --base <the epic's base>` (keeper: a
+   `check-gate.mjs pr`, `drive-close.mjs` (it gives a failure the driver retried, whose later try passed, its cause
+   from the driver's log, writes and commits `docs/releases/<v>.md`, v the README's `Release:` line, else
+   `unreleased-<folder>`, and runs `release-report.mjs check --open-proposals-end-list`: the owner's proposal rows stay
+   open, printed and counted) and `judge-check.mjs changed --base <the epic's base>` (keeper: a
    refusal ends the drive as `report ready` and opens nothing; a judge file listed ends `report ready: judge files
    changed; the owner pushes`, unless every one listed is a write the lock allowed after Ready: see Limits after
    Ready); the push of the integration branch (below); `gh pr create`.
