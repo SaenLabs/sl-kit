@@ -4,7 +4,7 @@
  *
  * The scene's repo has a pool of two stacks (broker.stacks.names: two names of a random prefix, so nothing else on the
  * machine is touched). A stack is one docker network and one container on it serving HTTP on 127.0.0.1, from an image
- * already on the machine (busybox, python, node or nginx; never pulled). commands.stackUp makes both, stackDown removes
+ * already on the machine (busybox, python, node, nginx or caddy; never pulled). commands.stackUp makes both, stackDown removes
  * both, and commands.stackReset (the pool's real reset path, run by broker-stacks.mjs give when a run that held the
  * stack ends) removes and makes both again, network included; while `.row11-keep-network` is in the repo it only
  * restarts the container and keeps the network.
@@ -122,6 +122,7 @@ function serverImage() {
     [/^(?:docker\.io\/)?(?:library\/)?python:/, 8080, 'python -m http.server 8080'],
     [/^(?:docker\.io\/)?(?:library\/)?node:/, 8080, `node -e "require('http').createServer((q, s) => s.end('ok')).listen(8080)"`],
     [/^(?:docker\.io\/)?(?:library\/)?nginx:/, 80, ''],
+    [/^(?:docker\.io\/)?(?:library\/)?caddy:/, 8080, 'caddy respond --listen :8080 --body ok'],
   ]
   for (const [pattern, inner, command] of kinds) {
     const image = listed.find((one) => pattern.test(one))
@@ -150,7 +151,7 @@ async function scene() {
     const chromium = chromiumPath()
     if (chromium === null) return { skip: 'no Chromium (set ROW11_CHROMIUM)' }
     const server = serverImage()
-    if (server === null) return { skip: 'no busybox, python, node or nginx image on this machine (never pulled)' }
+    if (server === null) return { skip: 'no busybox, python, node, nginx or caddy image on this machine (never pulled)' }
     if (typeof WebSocket !== 'function') return { skip: `node ${process.version} has no WebSocket (Node 22 or later)` }
 
     const prefix = `rw${[...randomBytes(6)].map((b) => String.fromCharCode(97 + (b % 26))).join('')}`
