@@ -105,13 +105,33 @@ describe('R13e (3): busy cores that cannot be read fall back to the load', () =>
 
 describe('R13e (4): measured busy cores count whole; only the load is capped at half of the CPUs less the reserve', () => {
   // ruling R13e-cap (1.9.5 fix round): the half cap is dropped on the measured path and kept on the load fallback
-  it('no lease, load 45: 31 busy leaves 27 unexplained, all of it (1 free); 10 busy leaves 6 (22 free)', () => {
-    expect(status.freeOf([], 0, LIMITS, machine(() => 31)).cpu).toBe(1)
-    expect(status.freeOf([], 0, LIMITS, machine(() => 10)).cpu).toBe(22)
+  // the lead's invariant (R13e-cap ruling): on the measured path free <= CPUs - reserve - busy, and free >= 0. The fix
+  // round's first figure (5 free at 27 busy) broke it: the reserve was taken to explain 4 of the busy cores. A bug, fixed.
+  const roomOf = (busy) => LIMITS.cpus - LIMITS.reserveCpu - busy
+  it('(1) no leases, 27 busy of 32, reserve 4: 1 free; 10 busy: 18 free', () => {
+    expect(status.freeOf([], 0, LIMITS, machine(() => 27)).cpu).toBe(1)
+    expect(status.freeOf([], 0, LIMITS, machine(() => 10)).cpu).toBe(18)
   })
-  it('27 busy of 32, reserve 4: 23 unexplained, 5 free (the cap gave 14); 32 busy: 0 free', () => {
-    expect(status.freeOf([], 0, LIMITS, machine(() => 27)).cpu).toBe(5)
+  it('(2) 32 busy: 0 free; 31 busy: 0 free', () => {
     expect(status.freeOf([], 0, LIMITS, machine(() => 32)).cpu).toBe(0)
+    expect(status.freeOf([], 0, LIMITS, machine(() => 31)).cpu).toBe(0)
+  })
+  it('(3) one lease of grant 12 using 4, 27 busy: 32 - 4 - 12 - 23 goes to 0, never below', () => {
+    const got = status.freeOf([booked(12)], 0, LIMITS, { ...machine(() => 27), cpuUse: () => 4 })
+    expect(got.cpu).toBe(0)
+    expect(got.short.cpu).toBe(7) // what is missing below 0: 32 - 4 - 12 - 23
+  })
+  it('(4) seeded property check, 400 cases of grants G, use U <= G (or unread), holds and busy B: 0 <= free <= CPUs - reserve - busy', () => {
+    let seed = 1955
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+    for (let n = 0; n < 400; n += 1) {
+      const leases = Array.from({ length: Math.floor(rand() * 5) }, () => booked(1 + Math.floor(rand() * 10)))
+      const uses = new Map(leases.map((one) => [one, rand() < 0.2 ? null : rand() * one.cpu.grant * 1.3])) // a lease may pass its grant
+      const [held, busy] = [Math.floor(rand() * 3), rand() * 32]
+      const free = status.freeOf(leases, held, LIMITS, { ...machine(() => busy), cpuUse: (one) => uses.get(one) }).cpu
+      expect(free, `case ${n}: busy ${busy}`).toBeGreaterThanOrEqual(0)
+      expect(free, `case ${n}: busy ${busy}`).toBeLessThanOrEqual(Math.max(0, roomOf(busy)))
+    }
   })
   it('the load fallback keeps the cap: load 45 with no busy cores read leaves 14 free', () => {
     expect(status.freeOf([], 0, LIMITS, machine(() => null)).cpu).toBe(14)

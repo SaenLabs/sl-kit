@@ -280,7 +280,7 @@ function strays(ctx, known, scanned, item) {
       if (tree === undefined && !(within(one.cwd, temp) && one.cwd.slice(temp.length).includes(repo))) continue
       const kept = standing(repo, tree)
       const cg = /^0::\/(.*)$/m.exec(String(attempt(() => (system.cgroupOf ?? ((pid) => readFileSync(`/proc/${pid}/cgroup`, 'latin1')))(one.pid))))?.[1] // Linux
-      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port) || (typeof l.scope === 'string' && (cg === l.scope || cg?.startsWith(`${l.scope}/`))) || (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(l.id ?? '') && one.cwd.split('/').some((part) => part.includes(l.id)))) || live(one.pid) !== null // R14d: its run folder
+      const leased = snap.leases.some((l) => l.pid === one.pid || l.pgid === one.pid || l.pgid === one.pgrp || (l.ports ?? []).includes(one.port) || (typeof l.scope === 'string' && (cg === l.scope || cg?.startsWith(`${l.scope}/`))) || (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(l.id ?? '') && one.cwd.split('/').some((part) => part.includes(l.id)))) || live(one.pid) !== null // R14d: its run folder (the alerts' cause is unconfirmed: no pid, cwd or cgroup was kept)
       if (kept !== null && !leased && !kept.some((service) => service.port === one.port)) {
         const story = tree === undefined ? null : storyAt(ctx, tree)
         const [minutes, program, from] = [Math.floor(one.ageS / 60), safeText(String(proc.name)).replace(/[^A-Za-z0-9._-]/g, '?').slice(0, 64), started(one.pid)]

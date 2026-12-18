@@ -33,9 +33,11 @@
 //                             the load, which also counts runnable waiters and tasks in uninterruptible sleep (a load
 //                             of 45 on 32 CPUs with 26 busy); the load stays the figure only where busy cores cannot
 //                             be read (macOS, a failed read). The load stays the trigger: it is never below the busy
-//                             cores of its minute, so a low load leaves nothing unexplained either way. The measured
-//                             unexplained use is taken whole; only the load's is capped at half of the CPUs less the
-//                             reserve. `wait` (false under the lease lock) is passed to busyCores
+//                             cores of its minute, so a low load leaves nothing unexplained either way. Measured: free
+//                             = CPUs - reserve - grants - holds - max(0, busy - leases' use - holds), each lease's use
+//                             (system.cpuUse, broker-caps.mjs used) at most its grant and its grant when unread, so free
+//                             <= CPUs - reserve - busy always. The load path keeps 1.9.2's figure (the reserve explains
+//                             use) capped at half of the CPUs less the reserve. `wait` (false under the lock) goes to busyCores
 //   busyCores(system, wait)   Linux: the CPUs busy between two samples of /proc/stat's `cpu` line (user, nice, system,
 //                             irq, softirq and steal are busy; idle and iowait are not), or null. The earlier sample is
 //                             the oldest one kept 5 to 30 s old in `use/machine.json` of the state folder (0600), so
@@ -108,9 +110,12 @@ export function freeOf(others, held, limits, system, wait = false) {
   const load = system.loadavg()[0]
   if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) {
     const busy = attempt(() => system.busyCores?.(wait) ?? null) // MEASURED USE; the load where it cannot be read
-    const measured = Number.isFinite(busy) && busy >= 0
-    const unexplained = Math.max(0, Math.ceil((measured ? busy : load) - cpuGranted - held - limits.reserveCpu))
-    cpu -= measured ? unexplained : Math.min(unexplained, Math.floor((limits.cpus - limits.reserveCpu) / 2)) // the cap: the load only
+    if (Number.isFinite(busy) && busy >= 0) {
+      // free <= CPUs - reserve - busy: the busy cores less what the leases use (each at most its grant; its grant when
+      // unread) and the holds are taken whole, the reserve explaining none of them (1.9.5 fix round, R13e-cap)
+      const use = sum(others, (lease) => { const u = attempt(() => system.cpuUse?.(lease)); return Number.isFinite(u) && u >= 0 ? Math.min(u, lease.cpu.grant) : lease.cpu.grant })
+      cpu -= Math.max(0, Math.ceil(busy - use - held))
+    } else cpu -= Math.min(Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu)), Math.floor((limits.cpus - limits.reserveCpu) / 2)) // the load: capped
   }
   const unused = (lease, used = system.memoryUse(lease)) => (Number.isFinite(used) ? Math.max(0, lease.mem.grant - used / GIB) : lease.mem.grant)
   const memory = system.memory()
