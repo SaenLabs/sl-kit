@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
 import { commitBooks, dirtyWhy, judgeBase, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
-import { main as closeMain } from '../../kit/core/.saen/drive-close.mjs'
+import { main as closeMain, copyRetroLog, retroDone } from '../../kit/core/.saen/drive-close.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/guard/.saen/agent-runs.mjs', import.meta.url))
 const LOG = join('docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl')
@@ -216,6 +216,62 @@ describe('1.9.5: drive-close commits the report and the token log, those two pat
       'docs/epics/12-live/_evidence/agent-runs.jsonl', 'docs/releases/unreleased-12-live.md'])
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe(' M notes.md\n')
     expect(said.join('')).toContain('drive-close: committed docs/releases/unreleased-12-live.md, docs/epics/12-live/_evidence/agent-runs.jsonl')
+  })
+})
+
+describe('1.9.5: the retro, made robust by the driver', () => {
+  const runner = (root) => (...args) => {
+    const ran = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: root, encoding: 'utf8' })
+    return { code: ran.status, text: `${ran.stdout}${ran.stderr}` }
+  }
+  const intTree = () => {
+    const root = scratch('drive-retro-')
+    mkdirSync(join(root, 'docs', 'epics', '12-live', '_evidence'), { recursive: true })
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'README.md'), '# e\n')
+    writeFileSync(join(root, 'notes.md'), 'a\n')
+    git(root, 'init', '-q', '-b', 'feature/epic-12-live')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'start')
+    return root
+  }
+  it('a retro that wrote its files and could not commit them still ends ok: the driver commits those paths only', () => {
+    const root = intTree()
+    const ev = join(root, 'docs', 'epics', '12-live', '_evidence')
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'RETRO.md'), '# Retro\n\nwhat went well\n')
+    writeFileSync(join(ev, 'pr-body.md'), 'body\n')
+    writeFileSync(join(ev, 'drive-log.jsonl'), '{}\n')
+    writeFileSync(join(ev, 'agent-runs.jsonl'), '{}\n')
+    writeFileSync(join(root, 'notes.md'), 'b\n')
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'other.md'), 'x\n')
+    expect(retroDone({ tree: root, epic: '12-live', git: runner(root) })).toBe(true)
+    expect(git(root, 'show', '--name-only', '--format=%s', 'HEAD').trim().split('\n').filter(Boolean)).toEqual(['docs(12-live): the retro, committed by the epic driver',
+      'docs/epics/12-live/RETRO.md', 'docs/epics/12-live/_evidence/agent-runs.jsonl', 'docs/epics/12-live/_evidence/drive-log.jsonl', 'docs/epics/12-live/_evidence/pr-body.md'])
+    expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe(' M notes.md\n?? docs/epics/12-live/other.md\n')
+    expect(retroDone({ tree: root, epic: '12-live', git: runner(root) })).toBe(true) // committed already: still done, nothing more
+  })
+  it('a retro that wrote nothing, or a blank RETRO.md, fails', () => {
+    const root = intTree()
+    expect(retroDone({ tree: root, epic: '12-live', git: runner(root) })).toBe(false)
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'RETRO.md'), '  \n\n')
+    expect(retroDone({ tree: root, epic: '12-live', git: runner(root) })).toBe(false)
+    expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('?? docs/epics/12-live/RETRO.md\n')
+  })
+  it('the token lines copied at the retro\'s start are not added twice on a retry', () => {
+    const root = intTree()
+    const state = scratch('drive-retro-state-')
+    mkdirSync(join(state, 'drive'))
+    const session = 'aaaaaaaa-1111-4111-8111-111111111111'
+    writeFileSync(join(state, 'drive', 'sessions.jsonl'), `${JSON.stringify({ session, driver: 'd1', epic: '12-live' })}\n`)
+    writeFileSync(join(state, 'drive', 'session-lines.jsonl'), `${JSON.stringify({ agentId: session, agentType: 'main', inTokens: 3 })}\n`)
+    const logPath = join(state, 'log.jsonl')
+    writeFileSync(logPath, `${JSON.stringify({ type: 'start', driver: 'd1' })}\n`)
+    const steps = { steps: { 'build:12.1': { ended: Date.parse('2026-12-18T10:00:00Z'), model: 'sonnet', tokens: 5, minutes: 1, session } } }
+    const args = { tree: root, epic: '12-live', statePath: state, logPath, state: steps }
+    expect(copyRetroLog(args)).toBe(2)
+    expect(copyRetroLog(args)).toBe(0)
+    const log = readFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl'), 'utf8').split('\n').filter(Boolean)
+    expect(log.map((l) => JSON.parse(l).agentId ?? JSON.parse(l).note)).toEqual([session, 'drive build:12.1'])
+    expect(readFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'drive-log.jsonl'), 'utf8')).toContain('"start"')
   })
 })
 

@@ -15,7 +15,7 @@
 // exports are for tests.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { cpus, loadavg, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -25,9 +25,10 @@ import { matchesPath, readCommitSettings, readWorkTreeSettings } from './opt-in.
 import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './run-ledger.mjs'
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
+import { copyRetroLog, retroDone } from './drive-close.mjs'
 import { quoted } from './watchman-install.mjs'
 import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
-  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, retroLines, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
+  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -234,7 +235,8 @@ function finish(ctx, state, id, code) {
       return log(ctx, { type: 'wait', step: id, why: 'usage limit', until: new Date(state.pausedUntil).toISOString() })
     }
     if (review && r.findings !== null) step.findings = r.findings // the last line, or not done (M2)
-    step.state = code === 0 && !step.killed && (review ? r.findings !== null : r.done) ? 'ok' : 'fail'
+    const done = kind === 'retro' ? retroDone({ tree: ctx.tree, epic: ctx.epic, git: (...a) => git(ctx, a, ctx.tree) }) : r.done // 1.9.5
+    step.state = code === 0 && !step.killed && (review ? r.findings !== null : done) ? 'ok' : 'fail'
     if (kind === 'review' && step.state === 'ok' && step.findings > 0 && !repair(state, rest, outFile(ctx, id, 'reply'))) step.state = 'fail'
   } else if (['merge', 'mergefix'].includes(kind) && code === 3 && /^merge-story: \S+: done; not checked: /m.test(text)) step.state = 'ok' // merged
   else if ((kind === 'ready' || kind === 'merge') && code !== 0 && !step.killed) {
@@ -391,13 +393,7 @@ const MARK = '# saen-drive: written by the process kit (node .saen/drive.mjs sto
 const unitOf = (ctx) => `saen-drive-${`${ctx.repo}-${ctx.epic}`.replace(/[^A-Za-z0-9_.-]/g, '-')}.service`
 const unitPath = (ctx) => join(ctx.system.home(), '.config', 'systemd', 'user', unitOf(ctx))
 const systemctl = (ctx, ...args) => ctx.system.run('systemctl', ['--user', ...args], ctx.top).code === 0
-function copyLog(ctx, state) { // at the retro: the log and the token lines into the epic's _evidence
-  const ev = join(ctx.tree, 'docs', 'epics', ctx.epic, '_evidence')
-  mkdirSync(ev, { recursive: true })
-  attempt(() => copyFileSync(ctx.file('log.jsonl'), join(ev, 'drive-log.jsonl')))
-  const all = retroLines(state, (n) => lines(join(ctx.state.path, n)), lines(ctx.file('log.jsonl')))
-  appendFileSync(join(ev, 'agent-runs.jsonl'), all.map((l) => `${JSON.stringify(l)}\n`).join(''))
-}
+const copyLog = (ctx, state) => copyRetroLog({ tree: ctx.tree, epic: ctx.epic, statePath: ctx.state.path, logPath: ctx.file('log.jsonl'), state }) // drive-close.mjs
 async function start(ctx, o) {
   const { system } = ctx
   if (drivenHere(null, system.env())) throw fail('a driver session never starts a driver')

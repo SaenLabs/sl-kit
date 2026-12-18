@@ -89,6 +89,7 @@ function fake(l, { approvals = 0, env = {}, step = () => undefined, crash = () =
       const custom = step({ ...o, id }, id) ?? {}
       if (custom.never) return { pid: p, done: new Promise((done) => waiting.set(p, done)) }
       if (/^build:|^fix(er)?:|^finalfix/.test(id)) { writeFileSync(join(o.cwd, `${id.replace(/\W/g, '_')}.txt`), id); git(o.cwd, 'add', '-A'); git(o.cwd, 'commit', '-q', '-m', id) }
+      if (id === 'retro') writeFileSync(join(o.cwd, 'docs', 'epics', EPIC, 'RETRO.md'), '# Retro\n') // 1.9.5: the driver commits it
       if (id.startsWith('merge-story.mjs')) {
         const s = o.args[o.args.indexOf('--story') + 1]
         git(o.cwd, 'merge', '--no-ff', '--no-edit', git(o.cwd, 'for-each-ref', '--format=%(refname:short)', `refs/heads/story/${s}-*`).stdout.trim())

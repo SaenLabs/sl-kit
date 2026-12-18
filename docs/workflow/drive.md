@@ -119,7 +119,10 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   `<state folder>/drive/session-lines.jsonl`, never into a worktree, and the retro adds it to the epic's log; the
   driver's READY leaves the token line to the retro. The epic's `ESCALATIONS.md` and `_evidence/rulings.md`, which
   a stop's escalation and the lead's answer write in the integration worktree, the driver commits there (only those
-  two paths) at the stop and when a keeper starts, so the merges find the tree clean.
+  two paths) at the stop and when a keeper starts, so the merges find the tree clean. The retro's token lines are
+  copied once (a retry adds no line twice), and the retro ends ok when its `RETRO.md` is there and not blank: the
+  driver commits what the session wrote of `RETRO.md`, `_evidence/pr-body.md`, `drive-log.jsonl` and
+  `agent-runs.jsonl` and left uncommitted (those paths only), so a refused git command in the session does not fail it.
 - **Tools and allow rules** (`drive-steps.mjs` allowOf). Builders and fixers: Read, Edit, Write, Glob, Grep and Bash.
   Edit and Write are allowed in the working folder only (`Edit(./**)`, `Write(./**)`). Bash is allowed only for
   `git status`, `add`, `commit`, `rev-parse HEAD` (the return block's full COMMIT) and `merge`, `date -u`, the kit's read-only story scripts

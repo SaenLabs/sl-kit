@@ -26,11 +26,21 @@
 //    that flag (an unattended run's PR opens with the owner's proposal rows open; the check prints each and their count).
 // Prints what it did, one line each, then the check's own lines. Exit codes: the check's (0 ready, 1 not), 1 refused,
 // 2 usage.
+//
+// THE RETRO (kit 1.9.5; drive.mjs imports these two):
+//   copyRetroLog({ tree, epic, statePath, logPath, state }) at the retro's start: the driver's log to the epic's
+//     _evidence/drive-log.jsonl, and drive-steps.mjs retroLines to its _evidence/agent-runs.jsonl, each line only when
+//     that exact line is not there yet (a retro tried again adds nothing twice).
+//   retroDone({ tree, epic, git }) at the retro's end: false when docs/epics/<epic>/RETRO.md is missing or blank; else
+//     the driver commits what the session wrote and left uncommitted of RETRO.md, _evidence/pr-body.md,
+//     _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl (those paths only, one pathspec commit, no push) and it
+//     is true unless that commit failed. So a retro whose own git command was refused still ends ok.
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { commitPaths, retroLines } from './drive-steps.mjs'
 
 const NAME = 'drive-close'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -72,6 +82,29 @@ export function causeOf(failure, log, firstLine = () => null) {
   const what = failed ? `${failed.step} failed` : `a run in story ${failure.story} failed`
   return { cause: `retried by the driver: ${what} ("${quoted}"); a later try passed (${passed.step} at ${passed.time})`,
     fix: fix ? `a builder fix session (${fix.step}), then the driver's retry` : "the driver's retry", prevent: 'none needed: the retry passed' }
+}
+
+const jsonLines = (path) => attempt(() => readFileSync(path, 'utf8').split('\n').map((l) => attempt(() => JSON.parse(l))).filter(Boolean), [])
+
+/** The retro's start (THE RETRO above): the drive log and the token lines into the epic's _evidence, no line twice. */
+export function copyRetroLog({ tree, epic, statePath, logPath, state }) {
+  const ev = join(tree, 'docs', 'epics', epic, '_evidence')
+  mkdirSync(ev, { recursive: true })
+  attempt(() => copyFileSync(logPath, join(ev, 'drive-log.jsonl')))
+  const path = join(ev, 'agent-runs.jsonl')
+  const have = new Set(attempt(() => readFileSync(path, 'utf8'), '').split('\n'))
+  const add = retroLines(state, (name) => jsonLines(join(statePath, name)), jsonLines(logPath)).map((l) => JSON.stringify(l))
+    .filter((line) => !have.has(line) && (have.add(line), true))
+  if (add.length > 0) appendFileSync(path, add.map((line) => `${line}\n`).join(''))
+  return add.length
+}
+
+/** The retro's end (THE RETRO above): whether it is done; commits what the session left uncommitted. git(...args). */
+export function retroDone({ tree, epic, git }) {
+  const dir = `docs/epics/${epic}`
+  if (String(attempt(() => readFileSync(join(tree, dir, 'RETRO.md'), 'utf8'), '')).trim() === '') return false
+  const paths = [`${dir}/RETRO.md`, `${dir}/_evidence/pr-body.md`, `${dir}/_evidence/drive-log.jsonl`, `${dir}/_evidence/agent-runs.jsonl`]
+  return typeof commitPaths(git, paths, `docs(${epic}): the retro, committed by the epic driver`) !== 'string'
 }
 
 const SYSTEM = Object.freeze({

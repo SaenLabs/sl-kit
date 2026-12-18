@@ -22,7 +22,7 @@
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
 // ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
-// commitBooks, judgeBase.
+// commitBooks, commitPaths, judgeBase.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -126,7 +126,10 @@ export function promptOf(s, id, step) {
       security: `The security review of the whole epic diff ${s.base}..HEAD ${gate}.${review}`,
       final: `The final review of the whole epic diff ${s.base}..HEAD, every changed line read once; keep only findings you cannot disprove ${gate}.${review}`,
       retro: `Write the retro (docs/epics/_retro-template.md) and _evidence/pr-body.md (docs/epics/_pr-template.md; its tier line from ${s.out('tier')}); commit them ` +
-        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. End with STATUS: done.',
+        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. Bash runs only git status, git add, git commit and date -u, one plain ' +
+        `command a call (no &&, no braces, no shell variables): git add docs/epics/${s.epic}/RETRO.md docs/epics/${s.epic}/_evidence/pr-body.md ` +
+        `docs/epics/${s.epic}/_evidence/drive-log.jsonl docs/epics/${s.epic}/_evidence/agent-runs.jsonl, then git commit -m "docs(${s.epic}): the retro". ` +
+        'A refused command does not end the step: the driver commits these files when they are there. End with STATUS: done.',
     }[kind]}`
 }
 
@@ -370,14 +373,17 @@ export function retroLines(state, read, log = []) {
  * committed there by the driver at the stop and before a keeper uses the tree again, so merge-story finds it clean
  * (1.9.5). Only these two paths, with a pathspec commit, never anything else staged. git(...args): that tree's git,
  * -> { code, text }. -> null (nothing to commit), the paths committed, or why not. */
-export function commitBooks(git, epic) {
-  const paths = [`docs/epics/${epic}/ESCALATIONS.md`, `docs/epics/${epic}/_evidence/rulings.md`]
-    .filter((p) => String(git('status', '--porcelain', '--untracked-files=all', '--', p).text ?? '').split('\n').some((l) => l.slice(3) === p)) // not a warning
-  if (paths.length === 0) return null
-  for (const args of [['add', '--', ...paths], ['commit', '-q', '-m', `docs(${epic}): escalations and rulings of the epic driver`, '--', ...paths]]) {
-    if (git(...args).code !== 0) return `git ${args[0]} of ${paths.join(', ')} failed`
+export const commitBooks = (git, epic) =>
+  commitPaths(git, [`docs/epics/${epic}/ESCALATIONS.md`, `docs/epics/${epic}/_evidence/rulings.md`], `docs(${epic}): escalations and rulings of the epic driver`)
+/** Commits those of `paths` that git status shows changed or new, in one pathspec commit (never anything else staged).
+ * -> null (none changed), the paths committed, or why not (a string). */
+export function commitPaths(git, paths, message) {
+  const changed = paths.filter((p) => String(git('status', '--porcelain', '--untracked-files=all', '--', p).text ?? '').split('\n').some((l) => l.slice(3) === p)) // not a warning
+  if (changed.length === 0) return null
+  for (const args of [['add', '--', ...changed], ['commit', '-q', '-m', message, '--', ...changed]]) {
+    if (git(...args).code !== 0) return `git ${args[0]} of ${changed.join(', ')} failed`
   }
-  return paths
+  return changed
 }
 /** The base the gate gives judge-check (1.9.5): the merge-base of the epic's recorded base (the integration tip at the
  * first start, after the plan's commits, so not on the default branch) and the default ref as judge-check resolves it
