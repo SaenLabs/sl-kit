@@ -19,8 +19,8 @@
 // docs); a runner rule ends at `--`, so nothing but the named runner follows it.
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
-// redOf, isLight, pushProblem, resultOf, answeredBy, planPathOf, portOf, ceilingsOf, scriptEnvOf, startRefusal, storyFrom,
-// statusLines, unitText.
+// redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
+// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -125,10 +125,11 @@ export const redOf = (code, text) => code === 1 && !/^(batch-check|full-check): 
 /** True when the branch fits a localGate.lightBranches pattern (local-gate.mjs: `*` is any text without /). */
 export const isLight = (branch, patterns = []) => patterns.some((p) => new RegExp(`^${p.split('*').map((x) => x.replace(/[.+^${}()|[\]\\?]/g, '\\$&')).join('[^/]*')}$`).test(branch))
 /** Why the keeper may not push these changed paths (base..HEAD or after the full run): null, or { end, path }.
- * judged(path): a judgeFiles pattern fits it. M3: a workflow, kit, Claude or judge file is the owner's push. L3: after
- * the full run only the epic's own folder and docs/releases/ may change. */
-export function pushProblem({ epicPaths, laterPaths, epic, judged = () => false }) {
-  const judge = epicPaths.find((p) => /^(\.github\/workflows\/|\.saen\/|\.claude\/)/.test(p) || judged(p))
+ * judged(path): a judgeFiles pattern fits it. M3: a workflow, kit, Claude or judge file is the owner's push, unless
+ * allowed(path) (lockAllowed: the lock let it be written after Ready). L3: after the full run only the epic's own
+ * folder and docs/releases/ may change. */
+export function pushProblem({ epicPaths, laterPaths, epic, judged = () => false, allowed = () => false }) {
+  const judge = epicPaths.find((p) => (/^(\.github\/workflows\/|\.saen\/|\.claude\/)/.test(p) || judged(p)) && !allowed(p))
   if (judge) return { end: `report ready: judge files changed (${judge}); the owner pushes`, path: judge }
   const later = laterPaths.find((p) => !p.startsWith(`docs/epics/${epic}/`) && !p.startsWith('docs/releases/'))
   return later === undefined ? null : { end: null, path: later }
@@ -146,9 +147,42 @@ export function resultOf(text) {
     limit: Boolean(result?.is_error && /usage limit|limit reached/i.test(said)), reset: Number(/\|(\d{10})\b/.exec(said)?.[1]) * 1000 || 0,
     findings: found ? Number(found[1]) + Number(found[2]) : null }
 }
-/** True when the entry `id` of an ESCALATIONS.md text has the owner's answer (escalate.mjs answer --owner; M2). */
-export const answeredBy = (text, id) => /^E\d+$/.test(id ?? '') &&
-  /^- Answer: \d{4}-\d{2}-\d{2}, the owner: "/m.test(String(text).split(/^## /m).find((e) => e.startsWith(`${id}: answered\n`)) ?? '')
+/** Who answered the entry `id` of an ESCALATIONS.md text: { by: 'owner' } (escalate.mjs answer --owner; M2), { by: 'lead',
+ * key, value } (answer --lead with --set, after Ready: the answer line `the lead: set <key>=<value>: <reason>`), or null. */
+export function ruledBy(text, id) {
+  const entry = /^E\d+$/.test(id ?? '') ? String(text).split(/^## /m).find((e) => e.startsWith(`${id}: answered\n`)) ?? '' : ''
+  if (/^- Answer: \d{4}-\d{2}-\d{2}, the owner: "/m.test(entry)) return { by: 'owner' }
+  const set = /^- Answer: \d{4}-\d{2}-\d{2}, the lead: set ([A-Za-z]+)=(\S+): /m.exec(entry)
+  return set && LIMITS.includes(set[1]) ? { by: 'lead', key: set[1], value: set[2] } : null
+}
+/** True when the entry `id` has the owner's answer. */
+export const answeredBy = (text, id) => ruledBy(text, id)?.by === 'owner'
+/** The limits the lead may set after Ready (escalate.mjs answer --set <key>=<value>). */
+export const LIMITS = Object.freeze(['maxUsd', 'maxHours', 'workers', 'cpu', 'memory'])
+/** The cap a driver end names (`stopped: the budget of $<n> ...`, `stopped: the limit of <n> h ...`): { key, was }, or null. */
+export function capOf(end) {
+  const m = /^stopped: the (?:budget of \$(\d+(?:\.\d+)?)|limit of (\d+(?:\.\d+)?) h)/.exec(String(end ?? ''))
+  return m ? { key: m[1] === undefined ? 'maxHours' : 'maxUsd', was: Number(m[1] ?? m[2]) } : null
+}
+/** The limits and the clock of a start: a resume after the owner's answer to a cap counts the hours anew; the lead's
+ * answer (`ruled`) keeps the clock and the cost, and its key is the new total; each at most the owner's ceiling. */
+export function resumeOf({ o, ceiling, old, ruled, now }) {
+  const lead = ruled?.by === 'lead' ? ruled : null
+  const given = (key) => (lead?.key === key && Number(lead.value) > 0 ? Number(lead.value) : null)
+  const limit = (key) => Math.min(ceiling.drive[key], o[key] ?? given(key) ?? ceiling.drive[key])
+  return { cap: Math.min(8, Math.floor(given('workers') ?? 8)) || 8, maxUsd: limit('maxUsd'), maxHours: limit('maxHours'),
+    startedAt: old?.startedAt && (!old.capStop || lead) ? old.startedAt : now }
+}
+/** A judge file a write after Ready may change (story 115.1): `.saen/process.json` or a JSON data record, never under
+ * `.claude/` or `.github/`, nor the kit lock. */
+const WRITABLE = (p) => /^[^\\]+\.json$/.test(p) && !/^(\.claude|\.github)\/|^\.saen\/process-kit\.lock\.json$/i.test(p)
+/** True when every path is WRITABLE and the guard's record (guard-judge-writes.jsonl lines, `records`) holds a write of
+ * it by the lock for this epic. A gate's output (a text) gives the paths judge-check.mjs changed lists, only after its
+ * finding line. */
+export function lockAllowed(paths, records, epic) {
+  const list = typeof paths === 'string' ? (/^judge-check: \d+ judge files? changed since/m.test(paths) ? [...paths.matchAll(/^[ADMT] (.+)$/gm)].map((m) => m[1]) : []) : paths
+  return list.length > 0 && list.every((p) => WRITABLE(p) && records.some((r) => r?.epic === epic && r.path === p && ['lock', 'watch'].includes(r.via)))
+}
 /** The fix plan a red batch check wrote: the last `fix plan:` line's path, only in a saen-batch- folder of `tmp` (L5). */
 export const planPathOf = (text, tmp) => [...String(text).matchAll(/^batch-check: fix plan: [^\n]*: (\/[^\n]*\/saen-batch-[A-Za-z0-9]{6}\/fix-plan\.json)$/gm)]
   .map((m) => m[1]).filter((p) => p.startsWith(`${tmp}/saen-batch-`) && p.slice(tmp.length + 1).split('/').length === 2).at(-1) ?? null
@@ -180,15 +214,20 @@ export function ceilingsOf(git, read) {
 export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE)/.test(n) &&
   (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))), SAEN_STATE_DIR: stateDir })
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
- * of a drive before; answered: the owner answered old.escalation; guard: .saen/command-guard.mjs is there; hooks:
+ * of a drive before; answered: ruledBy of old.escalation; guard: .saen/command-guard.mjs is there; hooks:
  * hooks.mjs check's { code, text }; runners: runnersOf. M2: the owner's ceilings, and no resume after a cap stop
- * before the owner's answer (the line names the command and `file`, the drive's state); L2: the guard layer and its
- * hooks on; M1: a test runner a session may use. */
+ * before the owner's answer, or the lead's with that cap's key (the line names the command and `file`, the drive's
+ * state); a stop at the owner's ceiling takes no lead answer; L2: the guard layer and its hooks on; M1: a test runner
+ * a session may use. */
 export function startRefusal({ o, ceiling, old, answered, guard, hooks, runners, file }) {
   if (ceiling.error) return [`the default branch's settings are in error: ${ceiling.error}`, 3]
   const over = [['maxUsd', '--max-usd'], ['maxHours', '--max-hours']].find(([key]) => o[key] > ceiling.drive[key])
   if (over) return [`${over[1]} ${o[over[0]]} is over the owner's ceiling drive.${over[0]} ${ceiling.drive[over[0]]} (the default branch's settings)`, 1]
-  if (old?.capStop && !answered) {
+  const cap = old?.capStop ? capOf(old.end) : null
+  if (cap && answered?.by === 'lead' && cap.was >= ceiling.drive[cap.key]) {
+    return [`the driver stopped at the owner's ceiling drive.${cap.key} ${ceiling.drive[cap.key]} (${old.end}); nobody answers it: it is on the owner's end list (drive state: ${file})`, 1]
+  }
+  if (old?.capStop && !(answered?.by === 'owner' || (answered?.by === 'lead' && answered.key === cap?.key))) {
     const how = old.escalation
       ? `it resumes after the owner answers: node .saen/escalate.mjs answer --epic ${old.epic} --id ${old.escalation} --owner "<words>"`
       : 'no escalation was written, so the owner removes the state file'
