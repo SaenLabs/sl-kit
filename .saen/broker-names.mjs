@@ -21,11 +21,32 @@
 // the broker counts its users (the live leases that use it: statusOf, and broker-log.mjs's `grant` event). Inside a
 // lease, a name the outer lease uses counts as held. A run that needs the name alone (its worktree's settings do not
 // share it) waits for its users, and they for it (canTake).
+// STACK-BOUND (1.9.5, story 116.6). `--quiet docker` is machine-wide unless its holder is stack-bound: the broker gave it
+// its stacks from the pool (`--needs stack`, the lease's `pool`), or it says `--own-stacks` (with `--stack <n>[,<n>]` for
+// stacks it names itself, or none when it uses no pool stack). Its stacks, keyed by its lease's `repo`, are the ones it
+// names (`stackIds`) and the ones the pool gave it (`stack`, `stacks`). A run that changes docker names its stack:
+// `--changes docker --stack <n>` (`stackIds`). The two do not block each other only when all of these hold: the changer
+// names a stack; neither lease is `machineWide` (its repo declares broker.stacks.sharedNetwork or a broker.shared
+// service); the holder is stack-bound and, when the pool gives it stacks, has them already; both leases are of one repo
+// and the changer's has a pool (`pool`); and no stack the changer names or took is the holder's. In every other case the
+// block stays; when the changer named a stack its wait reason says which and why (`docker held by builder 'A' (stack 2:
+// the quiet run's own stack)`). The pool's own stack start and stop still wait for every quiet run (waitQuiet,
+// broker-stacks.mjs). The watch of a stack-bound holder skips the events of the repo's other pool stacks (watchQuiet):
+// an event belongs to stack n by its saen.stack label, else by a stack's own name (not all digits) that is its compose
+// project or its name, or begins its name before a _ or -.
 //
 // FOR THE OTHER KIT SCRIPTS.
-//   parseNames(args)          args { needs, quiet, changes, shared? }, each a comma list, a list or undefined: {} when
-//                             none, else { needs, quiet, changes, uses? }: the needs that shared (broker.shared) names
-//                             move to uses (SHARED SERVICES). Throws an Error whose message may be printed
+//   parseNames(args)          args { needs, quiet, changes, shared?, network?, broker?, stackIds?, ownStacks? }, each list
+//                             a comma list, a list or undefined (broker: the settings' broker group, read for its shared
+//                             when shared is not given, and for stacks.sharedNetwork, as network true): {} when
+//                             none, else { needs, quiet, changes, uses?, stackIds?,
+//                             ownStacks?, machineWide? }: the needs that shared (broker.shared) names move to uses
+//                             (SHARED SERVICES); stackIds the sorted stack numbers (1 to 64), ownStacks ['docker'] and
+//                             machineWide true when docker is named and shared names a service or network (the repo's
+//                             broker.stacks.sharedNetwork) is true (STACK-BOUND). Throws an Error whose message may be printed
+//   stackArgs(args, parse, fail)  broker.mjs's parse: `--stack <n>` and `--own-stacks` before `--` of a `run` are taken
+//                             out (a second one stays, an unknown option to parse), parse(the rest) is called, and its
+//                             names get stackIds and ownStacks (parseNames); a bad one throws fail(message)
 //   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
 //                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
 //                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
@@ -43,7 +64,9 @@
 //                             (a system.ledger of { SYSTEM, openState, identity } is used in place of ./run-ledger.mjs)
 //   outerMissing(id, names, system)  a promise of the first name the lease `id` does not hold (`--needs stack`), or null
 //   watchQuiet(lease, system) when the lease is quiet on docker and ./broker-watch.mjs is there, its watchDocker(lease,
-//                             system); a promise of { stop() } in any case. A watch that cannot start says so once
+//                             system, { skips }), skips(event) true for an event of a pool stack of the lease's repo that
+//                             the lease (read again from its file) does not hold while it is stack-bound; a promise of
+//                             { stop() } in any case. A watch that cannot start says so once
 //   statusOf(leases, system)  a promise of the status lines: `names: <n>`, a line per held name (a shared one's kind
 //                             is `uses`), `shared: <name> <k> users` per shared name in use, then those of
 //                             broker-watch.mjs's statusLines when it is there
@@ -73,6 +96,9 @@ const LOCK_STALE_MS = 10_000 // a lock that cannot be read (empty, half written)
 const LIVE_STALE_MS = 60_000 // a live holder: broker-caps.mjs makes at most one 10 s systemctl call under the lock
 const STEAL = '.lock.steal'
 const LEASE_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/
+const POOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}-[0-9a-f]{16}\.json$/ // broker-stacks.mjs's pool files
+const STACK_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/ // broker.stacks.names
+const [DOCKER, MOST_STACKS, STACK_ID] = ['docker', 64, /^\d{1,2}$/] // the quiet name of the pool (broker-ports.mjs poolKeys)
 const WATCH = new URL('./broker-watch.mjs', import.meta.url)
 // what blocks a run's name: [its list, the list of another live lease that blocks it]
 // (a shared name's users and a run that needs it alone, from a worktree whose settings do not share it, meet too)
@@ -109,11 +135,88 @@ export function parseNames(args) {
   const both = lists.quiet.find((name) => lists.changes.includes(name))
   if (both !== undefined) throw new Error(`'${both}' cannot be both --quiet and --changes`)
   // SHARED SERVICES: a needed name of broker.shared is used, never held (no run waits for it)
-  const shared = new Set(Array.isArray(args.shared) ? args.shared.filter((name) => typeof name === 'string' && NAME.test(name) && name !== 'stack') : []) // the pool's
+  const given = args.shared ?? args.broker?.shared // broker: the settings' broker group (broker.mjs)
+  const shared = new Set(Array.isArray(given) ? given.filter((name) => typeof name === 'string' && NAME.test(name) && name !== 'stack') : []) // the pool's
   const uses = lists.needs.filter((name) => shared.has(name))
   lists.needs = lists.needs.filter((name) => !shared.has(name))
-  if (uses.length > 0) return { ...lists, uses }
-  return KINDS.some((kind) => lists[kind].length > 0) ? lists : {}
+  const network = args.network === true || args.broker?.stacks?.sharedNetwork === true
+  const bound = stackPart(args, lists, shared.size > 0 || network || args.machineWide === true)
+  if (uses.length > 0) return { ...lists, uses, ...bound }
+  return KINDS.some((kind) => lists[kind].length > 0) ? { ...lists, ...bound } : {}
+}
+/** The STACK-BOUND part of parseNames: { stackIds?, ownStacks?, machineWide? }. */
+function stackPart(args, lists, wide) {
+  const [out, given, docker] = [{}, args.stackIds, lists.quiet.includes(DOCKER) || lists.changes.includes(DOCKER)]
+  if (given !== undefined) {
+    const parts = typeof given === 'string' ? given.split(',') : Array.isArray(given) ? given.map(String) : []
+    const ids = [...new Set(parts.map(Number))].sort((a, b) => a - b)
+    if (parts.length === 0 || !parts.every((one) => STACK_ID.test(one) && Number(one) >= 1 && Number(one) <= MOST_STACKS) || ids.length > MAX_NAMES) {
+      throw new Error(`--stack: a pool stack number, 1 to ${MOST_STACKS}, at most ${MAX_NAMES} apart by commas`)
+    }
+    out.stackIds = ids
+  }
+  const own = args.ownStacks === true || (Array.isArray(args.ownStacks) && args.ownStacks.length > 0)
+  if (own && !lists.quiet.includes(DOCKER)) throw new Error(`--own-stacks needs --quiet ${DOCKER}`)
+  if (out.stackIds !== undefined && !lists.changes.includes(DOCKER) && !own) throw new Error(`--stack <n> needs --changes ${DOCKER}, or --quiet ${DOCKER} with --own-stacks`)
+  if (own) out.ownStacks = [DOCKER]
+  if (docker && wide) out.machineWide = true
+  return out
+}
+/** `--stack` and `--own-stacks` of a `run`, taken out of broker.mjs's arguments. See the top of this file. */
+export function stackArgs(args, parse, fail) {
+  const { rest, more } = stackOptions(args)
+  const asked = parse(rest)
+  if (more === null) return asked
+  try { return { ...asked, names: parseNames({ ...asked.names, ...more }) } } catch (error) { throw fail(error.message) }
+}
+function stackOptions(args) {
+  if (!Array.isArray(args) || args[0] !== 'run') return { rest: args, more: null }
+  const [rest, more] = [[args[0]], {}]
+  let at = 1
+  while (at < args.length && args[at] !== '--') {
+    const [option, value] = [args[at], args[at + 1]]
+    if (option === '--own-stacks' && more.ownStacks === undefined) [more.ownStacks, at] = [[DOCKER], at + 1]
+    else if (option === '--stack' && more.stackIds === undefined && value !== undefined && value !== '--') [more.stackIds, at] = [value, at + 2]
+    else [at] = [at + 2, rest.push(...args.slice(at, at + 2))] // in pairs, as broker-run.mjs reads them
+  }
+  rest.push(...args.slice(at))
+  return { rest, more: Object.keys(more).length > 0 ? more : null }
+}
+
+/** An entry's stack numbers of the given keys (a number or a list each). */
+const idsOf = (entry, keys) => keys.flatMap((key) => (Array.isArray(entry?.[key]) ? entry[key] : [entry?.[key]])).filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= MOST_STACKS)
+const pooled = (entry) => entry?.pool === true && listOf(entry, 'needs').includes('stack')
+/** Why a holder quiet on docker does not let a changer of docker by, or null when it does (STACK-BOUND). */
+function stackWhy(holder, changer) {
+  const named = idsOf(changer, ['stackIds'])
+  if (named.length === 0) return '' // no stack named: as before 1.9.5
+  const targets = [...new Set([...named, ...idsOf(changer, ['stack', 'stacks'])])].sort((a, b) => a - b)
+  const at = `stack ${targets.join(',')}`
+  if (holder.machineWide === true || changer.machineWide === true) return `${at}: a shared network or broker.shared service is declared`
+  if (!(Array.isArray(holder.ownStacks) && holder.ownStacks.includes(DOCKER)) && !pooled(holder)) return `${at}: the quiet run is quiet on every stack`
+  if (pooled(holder) && idsOf(holder, ['stack', 'stacks']).length === 0) return `${at}: the quiet run has not taken its pool stacks yet`
+  if (typeof holder.repo !== 'string' || holder.repo !== changer.repo || changer.pool !== true) return `${at}: another repo's pool`
+  const own = targets.find((n) => stackBound(holder).stacks.includes(n))
+  return own === undefined ? null : `stack ${own}: the quiet run's own stack`
+}
+/** { repo, stacks } of a stack-bound holder that has its stacks, else null (STACK-BOUND). */
+function stackBound(lease) {
+  if (!listOf(lease, 'quiet').includes(DOCKER) || lease.machineWide === true || typeof lease.repo !== 'string') return null
+  const took = idsOf(lease, ['stack', 'stacks'])
+  if (pooled(lease) ? took.length === 0 : !(Array.isArray(lease.ownStacks) && lease.ownStacks.includes(DOCKER))) return null
+  return { repo: lease.repo, stacks: [...new Set([...idsOf(lease, ['stackIds']), ...took])].sort((a, b) => a - b) }
+}
+/**
+ * The pool stack number (pool: [{ n, name }]) a docker event of broker-watch.mjs belongs to, or null: its saen.stack
+ * label, else a stack name (not all digits) that is its compose project or its name, or begins its name before a _ or -.
+ */
+function stackOfEvent(event, pool) {
+  const label = event?.tags?.stack
+  if (typeof label === 'string' && STACK_ID.test(label) && Number(label) >= 1 && Number(label) <= MOST_STACKS) return Number(label)
+  const name = typeof event?.name === 'string' ? event.name : ''
+  const found = (Array.isArray(pool) ? pool : []).find((one) => typeof one?.name === 'string' && STACK_NAME.test(one.name) &&
+    (event?.tags?.project === one.name || name === one.name || name.startsWith(`${one.name}_`) || name.startsWith(`${one.name}-`)))
+  return found === undefined ? null : found.n
 }
 
 /** Whether a run may take its names now. See the top of this file. */
@@ -123,8 +226,13 @@ export function canTake(lease, snapshot) {
     for (const name of listOf(lease, mine)) {
       // a pool stack (lease `pool`: its repo sets commands.stackUp) is the pool's to share out, not a name (R31, M1)
       const shared = (other) => name === 'stack' && mine === 'needs' && (lease?.pool === true || other?.pool === true)
-      const holder = others.find((other) => listOf(other, theirs).includes(name) && !shared(other))
-      if (holder !== undefined) return { ok: false, name, holder, text: `${name} held by ${holder.class} '${holder.what}'` }
+      // STACK-BOUND: docker quiet against docker changes, the holder and the changer in either place
+      const why = (other) => (name !== DOCKER || !['quiet', 'changes'].includes(mine) || !['quiet', 'changes'].includes(theirs) ? '' : mine === 'quiet' ? stackWhy(lease, other) : stackWhy(other, lease))
+      const holder = others.find((other) => listOf(other, theirs).includes(name) && !shared(other) && why(other) !== null)
+      if (holder !== undefined) {
+        const reason = why(holder)
+        return { ok: false, name, holder, text: `${name} held by ${holder.class} '${holder.what}'${reason ? ` (${reason})` : ''}` }
+      }
     }
   }
   return { ok: true }
@@ -181,6 +289,16 @@ function liveLeases({ ledger, system }) {
   })
 }
 
+/** The stacks [{ n, name }] of a repo's pool file (none when it cannot be read); a stack without its own name has none. */
+function poolOf(repo, { ledger, system }) {
+  const state = attempt(() => ledger.openState(system))
+  for (const file of state === null ? [] : attempt(() => readdirSync(join(state.path, 'stacks')), []).filter((one) => POOL_FILE.test(one))) {
+    const value = attempt(() => JSON.parse(state.read(`stacks/${file}`)?.toString() ?? 'null'))
+    if (value?.repo === repo && Array.isArray(value.stacks)) return value.stacks.filter((one) => Number.isSafeInteger(one?.n)).map((one) => ({ n: one.n, name: one.name }))
+  }
+  return []
+}
+
 /** Resolves once no live lease is quiet on name. See the top of this file. */
 export async function waitQuiet(name, system = SYSTEM) {
   if (typeof name !== 'string' || !NAME.test(name)) throw new Error('a name is 1 to 32 of a-z, 0-9 and -')
@@ -213,7 +331,13 @@ export async function watchQuiet(lease, system = SYSTEM) {
   const watch = await watchModule(system)
   if (typeof watch?.watchDocker !== 'function') return none
   try {
-    const watcher = watch.watchDocker(lease, system)
+    const read = await ledgerOf(system).catch(() => null) // none: no event is skipped
+    const skips = (event) => {
+      const bound = read === null ? null : stackBound(liveLeases(read).find((one) => one.id === lease.id) ?? lease) // its stacks as now noted
+      const n = bound === null ? null : stackOfEvent(event, poolOf(bound.repo, read))
+      return n !== null && !bound.stacks.includes(n)
+    }
+    const watcher = watch.watchDocker(lease, system, { skips })
     return { stop: () => attempt(() => watcher?.stop?.()) }
   } catch (error) {
     attempt(() => system.err(`broker: the docker watch could not start (${printable(error instanceof Error ? error.message : error)}); the run goes on\n`))

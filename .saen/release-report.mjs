@@ -97,6 +97,8 @@
 // line for each mockup of each epic that differs from the commit before the owner's UI answer (approvals-after-ready.mjs
 // withMockups): its path, story, before and after; or "No mockup changed after approval.". It is the report's first
 // section. A template without the heading gets none.
+// THE END LIST (kit 1.9.4, release-end-list.mjs): the owner's end list, the decisions taken in the owner's absence, the
+// judge files changed on the branch, and the guard override and refusal counts, each under its heading.
 //
 // WHAT IT WRITES: docs/releases/<version>.md in the top folder, created new (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0644).
 // docs and docs/releases must be real folders or absent (then made, 0755), never links. An existing report for the
@@ -174,6 +176,7 @@ import { fileURLToPath } from 'node:url'
 import { githubRepo } from './local-gate.mjs'
 import { withMockups } from './approvals-after-ready.mjs'
 import { speedParts, withSpeed } from './release-speed.mjs'
+import { endListParts, withEndList } from './release-end-list.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
@@ -1912,6 +1915,7 @@ export async function main(argv, system = SYSTEM) {
     const replay = asked.replay === undefined ? {} : readRegular(resolve(system.cwd(), asked.replay), 64 * 1024) // kit 1.9.2
     if (replay.why) unread.push(`the replay file ${escapeText(asked.replay)} ${replay.why}`)
     const speed = speedParts(top, { ...asked, replay: replay.bytes?.toString('utf8') }, system, template, unread) // kit 1.9.0: the speed table and the brief changes
+    const endList = endListParts(top, asked.epics, system, unread) // kit 1.9.4: the end list, decisions, judge files, guard counts
     const values = {
       version: asked.version,
       date: today,
@@ -1929,7 +1933,7 @@ export async function main(argv, system = SYSTEM) {
       proposals: proposals({ limits, tokens, loops, timed: runs.timed, known, exceptions: exceptions.exceptions, floor: exceptions.floor, mainTotal }),
     }
     const listed = withMockups(fill(template, values), top, asked.epics, system.approvals) // kit 1.9.0: the changed mockups, first
-    const report = withSpeed(listed, speed)
+    const report = withEndList(withSpeed(listed, speed), endList)
     if (asked.print) system.out(report.endsWith('\n') ? report : `${report}\n`)
     else writeReport(top, asked.version, report.endsWith('\n') ? report : `${report}\n`)
     for (const item of unread) err(`could not read: ${item}`)

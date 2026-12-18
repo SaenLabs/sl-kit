@@ -16,7 +16,8 @@
 //     line of each part counts (batch-records.mjs). This holds for an epic when the settings at the merge base of the
 //     commit and the default branch set commands.unitAll (no default branch: when the commit's own do); an epic that
 //     began before that keeps the older rule. When they do and the commit's own do not: merge the default branch. A line
-//     made with another command than the default refs set does not count
+//     made with another command than the default refs set does not count, unless its commit's own unit text only
+//     widens their stack list (batch-records.mjs ONE MATCHER, 1.9.4); the refusal names the difference
 //   - when the epic's newest full run in this history passed, or was red with its complete list, and re-runs can carry
 //     it to this commit (check-chain.mjs noNewRun): fix, then rerun.mjs. `--again "<reason>"` starts one all the same.
 //     What cannot be read never holds a full run back
@@ -28,7 +29,9 @@
 // THE COMMAND'S ENVIRONMENT (envOf), besides what full-check.mjs gives every run:
 //   SAEN_SHARDS         the CPUs granted / fullCheck.cpuPerShard, rounded down, at least 1; fixed for the whole run
 //   SAEN_KEEP_GOING     1: go on after a red part, so that one run finds every failure
-//   SAEN_MAP_DIR        an empty folder for the map of which checks a change touches (change-map.mjs)
+//   SAEN_MAP_DIR        an empty folder for the map of which checks a change touches (change-map.mjs); none, and an
+//                       inherited one removed, when a saved map stands for the run's own code (age 0): `map: kept
+//                       from <commit>`
 //   SAEN_RUN_DIR        an empty folder for the results of the parts; commands.failureList gets the same one. It stays
 //   SAEN_COMPLETE_FILE  a file that is not there: the command writes the one line `complete` in it after every part and
 //                       shard ran, red or green. Without it the run is not complete
@@ -39,8 +42,12 @@
 //           chain of re-runs may start from it, only when all of these hold: SAEN_COMPLETE_FILE says `complete`, no
 //           file was cut, the tree was clean and HEAD had not moved, nothing was left running, the run has its record,
 //           and the list has a name in it and fits. Else one line says why, and that a new full run is needed
+//   red and cut (kit 1.9.5, red-cut.mjs): when cut files alone keep the list from complete, and each is a path that
+//           can be named to commands.runChecks (no `group:` line), the list is saved `complete: false` as before and
+//           the cut files go in the second store: the result gets `redCut: true`, and its lines say to clear each cut
+//           file with a cut-rerun on the run's commit, then to fix and re-run (each re-run runs them again)
 //   maps    a run that passed while the computer was not loaded keeps its map for every reader; a red one with a
-//           complete list keeps it for its own chain only; no other run keeps one
+//           complete list keeps it for its own chain only; no other run keeps one (a red and cut run's map is partial)
 // A run that was stopped, timed out or ended by a signal leaves neither.
 //
 // THE SAVED LIST: `<state folder>/check-records/<repo id>.fullfails.jsonl`, beside the check records, with their folder
@@ -56,29 +63,35 @@
 //   failureList  the sha256 of the text of commands.failureList
 // A LIST THAT DOES NOT FIT is never cut: with more than 5,000 names, one of more than 500 characters, or a line over
 // 1 MiB, the line is saved with `checks: []` and `complete: false`.
+// THE SECOND STORE (kit 1.9.5): `<repo id>.fullfails.v195.jsonl` (red-cut.mjs CUT_SUFFIX), with the same modes, lock
+// and chain, which kit 1.9.2 to 1.9.4 never read: one line `{ of, cut }` for a red and cut run's list (of: the sha256
+// of its stored line). readList puts `cut` back on that line.
 //
 // Exports:
 //   SYSTEM, MAX_NAMES, MAX_NAME, isFailList(value)
 //   epicOfRun, appendRunRecord, planOf, logAgain, envOf, closeRun, linesOf   for full-check.mjs; see each
 //   saveList(entry, system)            entry: { epic, commit, run, record, complete, checks, failureList }, as a line
-//                                      has them (checks in any order, repeated or not). Adds the line of the working
-//                                      folder's repo and returns it, without `prev`; throws why it cannot
-//   readList({ epic, record }, system) the newest line of that epic and full-run line, without `prev`; null when there
-//                                      is none; throws when the store cannot be read
+//                                      has them (checks in any order, repeated or not), and `cut`: a red and cut
+//                                      run's cut files. Adds the line of the working folder's repo and returns it,
+//                                      without `prev`, with `cut` when its second line was written; throws why not
+//   readList({ epic, record }, system) the newest line of that epic and full-run line, without `prev`, with `cut` when
+//                                      it has a second line; null when there is none; throws when a store cannot be
+//                                      read
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
-import { batchState, readBatches } from './batch-records.mjs'
+import { basename, join } from 'node:path'
+import { batchState, lineWhys, readBatches } from './batch-records.mjs'
 import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
 import { roomNote } from './broker-full-only.mjs'
 import { grantOf } from './broker.mjs'
 import { batchCommands } from './chain-links.mjs'
 import { defaultRefCommits, noNewRun } from './check-chain.mjs'
-import { saveMap } from './change-map.mjs'
+import { findMap, saveMap } from './change-map.mjs'
 import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
+import { CUT_SUFFIX, cutNames, isCutList } from './red-cut.mjs'
 import { parseFailureList } from './rerun.mjs'
 import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
@@ -131,7 +144,7 @@ export function isFailList(value) {
 }
 
 /** Saves a red full run's list. See the top of this file. */
-export function saveList({ epic, commit, run, record, complete, checks, failureList }, system = SYSTEM) {
+export function saveList({ epic, commit, run, record, complete, checks, failureList, cut }, system = SYSTEM) {
   const names = [...new Set(checks)].sort()
   const time = new Date(system.wall()).toISOString()
   const whole = { v: 1, time, epic, commit, run, record, complete: complete === true && names.length > 0,
@@ -140,14 +153,24 @@ export function saveList({ epic, commit, run, record, complete, checks, failureL
   const fits = names.length <= MAX_NAMES && short && Buffer.byteLength(JSON.stringify(whole)) <= MAX_LINE
   const line = fits ? whole : { ...whole, complete: false, checks: [] }
   if (!isFailList(line)) throw new Error('the failure list is not of the saved shape')
-  appendChained(line, system, storeName(system, SUFFIX), isFailList)
-  return line
+  const id = appendChained(line, system, storeName(system, SUFFIX), isFailList)
+  const files = cut === undefined || line.complete || line.checks.length === 0 ? null : cutNames(cut)
+  const second = files === null ? null : { of: id, cut: files } // a red and cut run (red-cut.mjs)
+  if (second === null || Buffer.byteLength(JSON.stringify(second)) > MAX_LINE) return line
+  appendChained(second, system, storeName(system, CUT_SUFFIX), isCutList)
+  return { ...line, cut: files }
 }
 
 /** A full run's list. See the top of this file. */
 export function readList({ epic, record }, system = SYSTEM) {
-  const lines = chained(openState(system), storeName(system, SUFFIX), isFailList).map((one) => one.record)
-  return lines.findLast((line) => line.epic === epic && line.record === record) ?? null
+  const state = openState(system)
+  const cuts = new Map(chained(state, storeName(system, CUT_SUFFIX), isCutList).map((one) => [one.record.of,
+    one.record.cut]))
+  const found = chained(state, storeName(system, SUFFIX), isFailList)
+    .findLast((one) => one.record.epic === epic && one.record.record === record)
+  if (found === undefined) return null
+  const cut = cuts.get(sha256(found.line))
+  return cut === undefined ? found.record : { ...found.record, cut }
 }
 
 // ── the full run's record (kit 1.8.2, R14 M2) ────────────────────────────────
@@ -239,14 +262,16 @@ function unitProblems(top, commit, epic, parts, stores) {
     return known.get(at)
   }
   const refs = defaultRefCommits((...args) => stores.git(top, args))
-  const { hashes, line: wrong } = refs.length === 0 ? {} : batchCommands(top, refs, stores)
-  if (wrong !== undefined) return [wrong.replace(/^checks: /, '')]
+  const commands = refs.length === 0 ? null : batchCommands(top, refs, stores)
+  if (commands?.line !== undefined) return [commands.line.replace(/^checks: /, '')]
+  const whyOf = commands === null ? () => null : lineWhys(commands, top, stores) // batch-records.mjs ONE MATCHER
   const lines = readBatches({}, stores)
   return parts.flatMap((part) => {
     const on = (one) => one.part === part && counts(one)
-    const line = lines.findLast((one) => on(one) && (hashes === undefined || one.command === hashes[part]))
+    const line = lines.findLast((one) => on(one) && whyOf(one) === null)
     if (line === undefined) {
-      return [`${part}: ${lines.some(on) ? 'ran other commands than the default branch sets' : 'no record'}`]
+      const newest = lines.findLast(on)
+      return [`${part}: ${newest === undefined ? 'no record' : whyOf(newest)}`]
     }
     const { state, why: red } = batchState([line], line.commit, [part]).parts[0]
     return state === 'green' ? [] : [`${part}: ${red} on ${short(line.commit)}`]
@@ -302,13 +327,21 @@ export function planOf({ settings, top, commit, epicAsked, again }, system) {
 export const logAgain = (top, reason, state) => logOverride('full-check start --again', reason, { ...LEASE_SYSTEM,
   cwd: () => top, append: async (value) => appendLine(state, 'guard-overrides.jsonl', value) })
 
-/** What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. */
-export function envOf(plan, dir, lease) {
+/**
+ * What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. With
+ * `top`, `commit` and `system` (116.2): when the map a reader would choose (change-map.mjs findMap) stands for the
+ * same code as `commit` (age 0), SAEN_MAP_DIR is undefined, so that full-check-time.mjs timeEnv removes an inherited
+ * one, no map folder is made, and plan.reused is { map: 'kept from <commit 12>' } for the run's result.
+ */
+export function envOf(plan, dir, lease, top, commit, system) {
   if (!plan.on) return {}
-  for (const name of [FILES.map, FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
+  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 },
+    storesOf(top, system))
+  if (found.commit !== undefined) plan.reused = { map: `kept from ${short(found.commit)}` }
+  for (const name of [...(plan.reused ? [] : [FILES.map]), FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
   return { SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
-    SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: join(dir, FILES.map), SAEN_RUN_DIR: join(dir, FILES.out),
-    SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
+    SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: plan.reused ? undefined : join(dir, FILES.map),
+    SAEN_RUN_DIR: join(dir, FILES.out), SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
 }
 
 // ── after the run ────────────────────────────────────────────────────────────
@@ -350,26 +383,31 @@ function readFailures(top, commit, dir, stores) {
   }
 }
 
-/** Saves a red run's failures: { failed, complete, notComplete } for the run's result. */
+/** Saves a red run's failures: { failed, complete, notComplete, and redCut: true for a red and cut run }. */
 function saveFailures(facts, stores) {
   const { top, commit, epic, runId, dir, same, cut, left, record } = facts
   const { command, names, bad } = readFailures(top, commit, dir, stores)
-  let notComplete = bad ?? (!saysComplete(join(dir, FILES.complete)) ? 'the command did not say that every part ran'
+  const said = saysComplete(join(dir, FILES.complete))
+  const ran = left !== null && left.length === 0 && same === true // nothing left running, the tree as it was
+  let notComplete = bad ?? (!said ? 'the command did not say that every part ran'
     : cut === null || cut.length > 0 ? 'files were cut by a time limit'
       : left === null || left.length > 0 ? 'something was left running'
         : same !== true ? 'the tree was not clean or HEAD moved' : null)
+  const cutOnly = bad === null && said && ran && Array.isArray(cut) && cut.length > 0 // red and cut (red-cut.mjs)
+  let redCut = false
   try {
     if (typeof record !== 'string') throw new Error('the run has no check record')
     const line = saveList({ epic, commit, run: runId, record, complete: notComplete === null, checks: names,
-      failureList: sha256(command) }, stores)
+      failureList: sha256(command), ...(cutOnly ? { cut } : {}) }, stores)
     if (line.checks.length < names.length) notComplete = 'the list is too long to be saved'
+    redCut = line.cut !== undefined && line.checks.length === names.length
   } catch (error) {
     notComplete = `the list was not saved: ${why(error)}`
   }
   const complete = notComplete === null
   addFailure({ epic, story: null, source: 'run', what: `full run: ${names.length} failed checks`, commit, complete,
     checks: names.filter((name) => name.length <= MAX_NAME).slice(0, LOG_NAMES) }, stores)
-  return { failed: names, complete, notComplete }
+  return { failed: names, complete, notComplete, ...(redCut ? { redCut } : {}) }
 }
 
 /**
@@ -403,8 +441,11 @@ export function linesOf({ path, record, result }) {
   const lines = typeof result?.map === 'string' ? [`map: ${result.map}`] : []
   if (!Array.isArray(result?.failed)) return lines
   const rerun = `node .saen/rerun.mjs --run ${join(path, FILES.out)} --since ${short(record?.commit ?? '')}`
+  const cut = `clear each of the ${result.cut?.length} cut files with a cut-rerun on ${short(record?.commit ?? '')} ` +
+    `(node .saen/full-check.mjs cut --run ${basename(path)}); after the fix: ${rerun}, which runs them again`
   const next = result.complete === true ? `the list is complete; after the fix: ${rerun}`
-    : `the list is not complete (${result.notComplete}): a new full run is needed after the fix`
+    : result.redCut === true ? `the list is red and cut: ${cut}`
+      : `the list is not complete (${result.notComplete}): a new full run is needed after the fix`
   const names = result.failed.map((name) => `failed: ${name}`)
   return [...lines, `failed checks: ${names.length}; ${next}`, ...names]
 }
