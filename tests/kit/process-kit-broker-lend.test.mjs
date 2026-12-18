@@ -303,6 +303,7 @@ function machine(lend) {
     stateDir: () => l.state,
     cpus: () => 4,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     settings: () => ({ ok: true, errors: [], settings }),
     env: () => ({ ...process.env, SAEN_LEASE: undefined, SAEN_BROKER: undefined }),

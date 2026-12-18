@@ -483,14 +483,22 @@ describe('DW-13, DW-14: READY asks for the story\'s token line where the token h
   it('DW-13: no build line of the story: the finding', () => {
     expect(tokenLab().ready().lines).toContain(NONE)
   })
-  it('1.9.5: a READY the epic driver runs (SAEN_READY_DRIVEN) collects nothing and leaves the token line to the retro', () => {
+  it('1.9.5: a READY the epic driver runs (--driven <the story\'s epic>) collects nothing and leaves the token line to the retro', () => {
     const t = tokenLab()
     let collected = 0
-    const system = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: { SAEN_READY_DRIVEN: FOLDER },
+    const system = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: {},
       collect: () => ((collected += 1), { ok: true }) }
-    const found = RR.readyFindings({ top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [] }, system)
+    const found = RR.readyFindings({ top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [], driven: FOLDER }, system)
     expect(tokenLines(found)).toEqual(["story-ready: token line not checked: the epic driver adds its sessions' lines at the retro"])
     expect(collected).toBe(0)
+  })
+  it('delta review L2: no environment variable softens the token line; --driven naming another epic does not either', () => {
+    const t = tokenLab()
+    const base = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, collect: () => ({ ok: true }) }
+    const asks = { top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [] }
+    // the variable the earlier 1.9.5 build read: set by any session's shell, it changes nothing now
+    expect(RR.readyFindings(asks, { ...base, env: { SAEN_READY_DRIVEN: FOLDER } }).lines).toContain(NONE)
+    expect(RR.readyFindings({ ...asks, driven: '99-another' }, { ...base, env: {} }).lines).toContain(NONE)
   })
   it('1.9.5: story-ready run inside a driver\'s session (no READY mark) still checks the line but never runs the collector', () => {
     const t = tokenLab()

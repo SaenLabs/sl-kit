@@ -96,6 +96,7 @@ async function ask(dir, args, { state = newState(), load = 0, cpus = 32, env = {
     cwd: () => dir,
     stateDir: () => checkStateDir(state),
     loadavg: () => [load, load, load],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     cpus: () => cpus,
     memory: () => ({ total: 64 * GIB, available: 48 * GIB }),
     env: () => env,

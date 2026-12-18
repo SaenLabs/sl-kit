@@ -58,7 +58,7 @@ function runnerFolder(settings, { fast = false } = {}) {
     : `export * from ${real}\n`)
   writeFileSync(join(here, 'runner.mjs'),
     `import { main, SYSTEM } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n` +
-    `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
+    `process.exitCode = await main(process.argv.slice(2), { ...SYSTEM, here: () => ${JSON.stringify(here)}, cpus: () => 12, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * 2 ** 30, available: 32 * 2 ** 30 }), settings: () => ({ ok: true, errors: [], settings: ${JSON.stringify(settings)} }) })\n`)
   return here
 }
 const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } }

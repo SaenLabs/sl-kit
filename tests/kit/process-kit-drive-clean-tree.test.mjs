@@ -4,8 +4,8 @@
  * into the session's worktree, so the session's end leaves a story worktree clean for the driver's next step there
  * (drive.mjs treeOf refuses a worktree with anything uncommitted); the retro adds those lines of the epic's own driven
  * sessions to the epic's log (retroLines). A session the driver did not start is logged in its epic as before. (2) A
- * worktree refused as not clean says its branch and at most 10 `git status --porcelain` lines (dirtyWhy). (3) READY's
- * script gets SAEN_READY_DRIVEN, and a parent's is never passed on. (4) The handoff of a build or fix says what Bash
+ * worktree refused as not clean says its branch and at most 10 `git status --porcelain` lines (dirtyWhy). (3) No
+ * script gets a SAEN_READY_* variable (READY's mark is its --driven argument), and a parent's is never passed on. (4) The handoff of a build or fix says what Bash
  * may run, that the driver makes the units record and runs story-ready, and the exact first line of the return.
  */
 import { afterAll, describe, expect, it } from 'vitest'
@@ -205,7 +205,7 @@ describe('1.9.5: drive-close commits the report and the token log, those two pat
         if (args[0].endsWith('release-report.mjs') && args[1] === 'check') return { status: 0, stdout: 'release-report: ready (x)\n', stderr: '' }
         // writing the report also collects token lines into the epic's log
         mkdirSync(join(root, 'docs', 'releases'), { recursive: true })
-        writeFileSync(join(root, 'docs', 'releases', 'unreleased-12-live.md'), '# Release report: unreleased-12-live\n')
+        writeFileSync(join(root, 'docs', 'releases', 'unreleased-12-live.md'), '# Release report: unreleased-12-live\n\n**Epics in this release:** `12-live`\n')
         writeFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl'), '{"a":1}\n{"b":2}\n')
         return { status: 1, stdout: '', stderr: 'could not read: CI minutes\n' }
       },
@@ -216,6 +216,46 @@ describe('1.9.5: drive-close commits the report and the token log, those two pat
       'docs/epics/12-live/_evidence/agent-runs.jsonl', 'docs/releases/unreleased-12-live.md'])
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe(' M notes.md\n')
     expect(said.join('')).toContain('drive-close: committed docs/releases/unreleased-12-live.md, docs/epics/12-live/_evidence/agent-runs.jsonl')
+  })
+})
+
+describe('delta review L3: drive-close judges this epic\'s report only', () => {
+  /** An integration tree whose committed README says `committed`; an older release's report of another epic is there. */
+  const closeLab = (committed) => {
+    const root = scratch('drive-close-l3-')
+    mkdirSync(join(root, 'docs', 'epics', '12-live', '_evidence'), { recursive: true })
+    mkdirSync(join(root, 'docs', 'releases'), { recursive: true })
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'README.md'), committed)
+    writeFileSync(join(root, 'docs', 'releases', '1.0.0.md'), '# Release report: 1.0.0\n\n**Epics in this release:** `3-old`\n')
+    git(root, 'init', '-q', '-b', 'feature/epic-12-live')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'start')
+    const l = { root, said: [], asked: [] }
+    l.system = {
+      cwd: () => root, out: (t) => l.said.push(t),
+      git: (args, cwd) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }),
+      node: (args) => {
+        l.asked.push(args.slice(1))
+        if (args[0].endsWith('failure-log.mjs')) return { status: 0, stdout: '', stderr: '' }
+        if (args[1] === 'check') return { status: 0, stdout: 'release-report: ready (x)\n', stderr: '' }
+        writeFileSync(join(root, 'docs', 'releases', `${args[2]}.md`), `# Release report\n\n**Epics in this release:** \`12-live\`\n`)
+        return { status: 0, stdout: '', stderr: '' }
+      },
+    }
+    l.close = () => closeMain(['--epic', '12-live', '--log', join(root, 'none.jsonl')], l.system)
+    return l
+  }
+  it('a Release line set in the work tree only is not read: the committed README gives the version', () => {
+    const l = closeLab('# Epic 12\n')
+    writeFileSync(join(l.root, 'docs', 'epics', '12-live', 'README.md'), '# Epic 12\n\nRelease: 1.0.0\n')
+    expect(l.close()).toBe(0)
+    expect(l.asked.find((a) => a[0] === 'check')).toEqual(['check', '--version', 'unreleased-12-live', '--epic', '12-live', '--open-proposals-end-list'])
+  })
+  it('a committed Release line naming another epic\'s report: refused, and that report is never checked', () => {
+    const l = closeLab('# Epic 12\n\nRelease: 1.0.0\n')
+    expect(l.close()).toBe(1)
+    expect(l.said.join('')).toContain('drive-close: refused: docs/releases/1.0.0.md does not name 12-live in its Epics in this release line')
+    expect(l.asked.some((a) => a[0] === 'check')).toBe(false)
   })
 })
 
@@ -276,9 +316,9 @@ describe('1.9.5: the retro, made robust by the driver', () => {
 })
 
 describe('1.9.5: READY\'s mark', () => {
-  it('set only for READY, never taken from the parent', () => {
+  it('no script step gets a SAEN_READY_* variable, set or taken from the parent (the mark is --driven, delta review L2)', () => {
     expect(scriptEnvOf({ SAEN_READY_DRIVEN: 'x', PATH: '/bin' }, '/s', false).SAEN_READY_DRIVEN).toBeUndefined()
-    expect(scriptEnvOf({ PATH: '/bin' }, '/s', false, '12-live').SAEN_READY_DRIVEN).toBe('12-live')
+    expect(Object.keys(scriptEnvOf({ PATH: '/bin' }, '/s', false, '12-live'))).toEqual(['PATH', 'SAEN_STATE_DIR'])
   })
 })
 

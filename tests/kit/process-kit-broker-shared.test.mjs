@@ -71,7 +71,7 @@ function lab({ state = temp('kit-broker-shared-state-'), settings = settingsWith
   const l = { state, out: '', err: '', spawned: [] }
   l.system = {
     ...broker.SYSTEM,
-    cwd: () => HOME, stateDir: () => state, cpus: () => 10, loadavg: () => [0, 0, 0],
+    cwd: () => HOME, stateDir: () => state, cpus: () => 10, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }), memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }), env: () => ({ ...BASE_ENV, ...env }),
     here: () => here, repo: () => repo, loadWatch: () => null, // no docker watch

@@ -315,7 +315,7 @@ const DRIVER = `
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 const { main, SYSTEM } = await import(${JSON.stringify(join(CORE, 'full-check.mjs'))})
-const system = { ...SYSTEM, cpus: () => 32, loadavg: () => [0, 0, 0],
+const system = { ...SYSTEM, cpus: () => 32, loadavg: () => [0, 0, 0], busyCores: () => null,
   memory: () => ({ total: 64 * 1024 ** 3, available: 64 * 1024 ** 3 }),
   startRunner: (args, cwd) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '_runner', ...args],

@@ -63,6 +63,7 @@ const system = {
   ...SYSTEM,
   minuteMs: config.minuteMs,
   loadavg: () => config.loadavg,
+  busyCores: () => null, // the machine as given: not this machine's busy cores
   cpus: () => config.cpus,
   fullCheckTime: config.fullCheckTime ?? null,
   // the check-record store stands in as records.jsonl beside the config (the merge brings check-records' full-run kind)

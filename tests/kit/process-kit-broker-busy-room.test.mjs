@@ -142,9 +142,13 @@ describe('R13e (4): measured busy cores count whole; only the load is capped at 
     status.freeOf([], 0, LIMITS, machine((wait) => (seen.push(wait), 10)), true)
     expect(seen).toEqual([false, true])
   })
-  it('a load at or under maxLoad per CPU subtracts nothing, whatever the busy cores', () => {
-    const quiet = { ...machine(() => 31), loadavg: () => [16, 16, 16] }
-    expect(status.freeOf([], 0, LIMITS, quiet).cpu).toBe(28)
+  it('a load at or under maxLoad per CPU: measured busy cores still count; unread, nothing is subtracted', () => {
+    // delta review L1: a burst that fills the cores while the one-minute load is still low is deducted
+    const quiet = (busy) => ({ ...machine(busy), loadavg: () => [16, 16, 16] })
+    expect(status.freeOf([], 0, LIMITS, quiet(() => 31)).cpu).toBe(0)
+    expect(status.freeOf([], 0, LIMITS, quiet(() => 20)).cpu).toBe(8)
+    expect(status.freeOf([], 0, LIMITS, quiet(() => null)).cpu).toBe(28)
+    expect(status.freeOf([], 0, LIMITS, quiet(undefined)).cpu).toBe(28)
   })
 })
 
@@ -155,7 +159,7 @@ describe('busyCores: two samples of /proc/stat', () => {
     expect(status.cpuTicks(stat(100, 300, 50))).toEqual({ busy: 100, total: 450, cpus: 2 })
     expect(status.cpuTicks('cpu 1 2 3\n')).toBe(null)
   })
-  it('cold: it samples twice, a short pause apart, and keeps the newer sample in use/machine.json (0600)', () => {
+  it('cold: it samples twice, a short pause apart, and keeps both samples in use/machine.json (0600)', () => {
     const state = temp('kit-busy-state-')
     const texts = [stat(1_000, 1_000), stat(1_150, 1_050, 100)] // 150 busy of 300 ticks: half of 2 CPUs
     let [at, pauses] = [10_000, []]
@@ -163,7 +167,8 @@ describe('busyCores: two samples of /proc/stat', () => {
     expect(status.busyCores(system)).toBeCloseTo(1, 6)
     expect(pauses).toEqual([500])
     const kept = JSON.parse(readFileSync(join(state, 'use', 'machine.json'), 'utf8'))
-    expect(kept.samples).toEqual([{ at: 10_500, busy: 1_150, total: 2_300 }])
+    // both, so a look under the lock right after (no wait) pairs with the earlier one (delta review M1)
+    expect(kept.samples).toEqual([{ at: 10_000, busy: 1_000, total: 2_000 }, { at: 10_500, busy: 1_150, total: 2_300 }])
   })
   it('warm: a kept sample 1 to 30 s old pairs with no pause; one over 30 s old is not used', () => {
     const state = temp('kit-busy-state-')
@@ -197,12 +202,53 @@ describe('busyCores: two samples of /proc/stat', () => {
     }
     expect(pauses).toBe(0)
   })
-  it('no wait: with no sample 5 s old it keeps this one, sleeps not, and gives null', () => {
+  it('no wait: with no sample 5 s old it pairs with the newest at least 0.5 s old, and sleeps not', () => {
     const state = keptAt([{ at: 18_000, busy: 800, total: 3_600 }])
+    let pauses = 0
+    const system = { platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => 20_000, readFile: () => ticks(1_200, 4_000), pause: () => (pauses += 1) }
+    expect(status.busyCores(system, false)).toBeCloseTo(2, 6) // 400 busy of 400 ticks on 2 CPUs
+    expect(pauses).toBe(0)
+    expect(JSON.parse(readFileSync(join(state, 'use', 'machine.json'), 'utf8')).samples.map((one) => one.at)).toEqual([18_000, 20_000])
+  })
+  it('no wait: with no sample 0.5 s old it keeps this one, sleeps not, and gives null', () => {
+    const state = keptAt([{ at: 19_800, busy: 800, total: 3_600 }])
     let pauses = 0
     const system = { platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => 20_000, readFile: () => ticks(1_200, 4_000), pause: () => (pauses += 1) }
     expect(status.busyCores(system, false)).toBe(null)
     expect(pauses).toBe(0)
-    expect(JSON.parse(readFileSync(join(state, 'use', 'machine.json'), 'utf8')).samples.map((one) => one.at)).toEqual([18_000, 20_000])
+    const empty = keptAt([])
+    expect(status.busyCores({ ...system, stateDir: () => empty }, false)).toBe(null)
+    expect(JSON.parse(readFileSync(join(empty, 'use', 'machine.json'), 'utf8')).samples.map((one) => one.at)).toEqual([20_000])
+  })
+})
+
+describe('delta review M1: a cold run is judged by measured busy cores on its first look', () => {
+  // 32 CPUs, reserve 2, 28 cores busy outside the kit, a load of 30, no leases, no kept sample. /proc/stat is read
+  // from a clock: 32 CPUs' ticks (100 a second each), 28 of them busy. Before the fix the first look under the lock had
+  // no sample to pair, took the load path (min(28, 15) = 15 off) and granted 15 CPUs where 2 were free.
+  const CPUS = Array.from({ length: 32 }, (_, n) => `cpu${n} 1 1 1 1 1 1 1 1 0 0\n`).join('')
+  it('one acquire on an empty use/machine.json: the grant never passes CPUs - reserve - busy (2)', async () => {
+    const [state, here, home] = [temp('kit-busy-state-'), temp('kit-busy-here-'), temp('kit-busy-home-')]
+    const zero = Date.now() - 100_000
+    const proc = () => {
+      const ms = Date.now() - zero
+      const [total, busy] = [Math.floor((ms * 32) / 10), Math.floor((ms * 28) / 10)]
+      return Buffer.from(`cpu  ${busy} 0 0 ${total - busy} 0 0 0 0 0 0\n${CPUS}intr 1\n`)
+    }
+    const settings = { commands: {}, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 2, reserveMemGb: 8, caps: 'off' } }
+    const system = {
+      ...broker.SYSTEM, platform: 'linux', uid: process.getuid(), readFile: (path) => (path === '/proc/stat' ? proc() : broker.SYSTEM.readFile(path)),
+      cwd: () => home, stateDir: () => state, cpus: () => 32, loadavg: () => [30, 30, 30],
+      memory: () => ({ total: 128 * GIB, available: 64 * GIB }), memoryUse: () => 0,
+      settings: () => ({ ok: true, errors: [], settings }), env: () => ({ PATH: '/usr/bin:/bin', HOME: home }),
+      here: () => here, repo: () => ({}), loadWatch: () => null, out: () => {}, err: () => {}, onSignals: () => () => {}, every: () => () => {},
+    }
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 3_000)
+    let got
+    try { got = await broker.acquire({ class: 'builder', what: 'cold run', cpu: { min: 1, max: 30 }, mem: { min: 1, max: 1 }, abort: abort.signal }, system) } catch (error) { got = error } finally { clearTimeout(timer) }
+    expect(got instanceof Error ? got.message : got.cpu.grant).toBeLessThanOrEqual(32 - 2 - 28)
+    expect(got.cpu.grant).toBeGreaterThanOrEqual(1)
+    await broker.release(got.id, system)
   })
 })

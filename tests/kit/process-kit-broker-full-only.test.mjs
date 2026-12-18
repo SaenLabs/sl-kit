@@ -54,7 +54,7 @@ function lab({ state = temp('kit-full-only-state-'), only = ['npm run e2e'], cwd
   const settings = { commands: { unitAll }, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', ...bkr }, fullCheck: { only, ...fullCheck } }
   const here = temp('kit-full-only-here-')
   l.system = {
-    ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0],
+    ...script.SYSTEM, cwd: () => cwd, stateDir: () => state, cpus: () => cpus, loadavg: () => [0, 0, 0], busyCores: () => null,
     memory: () => ({ total: 64 * GIB, available: 48 * GIB }), memoryUse: () => 0,
     settings: () => (ok ? { ok: true, errors: [], settings } : { ok: false, errors: ['a bad key'] }),
     env: () => ({ PATH: '/usr/bin:/bin', HOME, ...env }), here: () => here, repo: () => ({}), loadWatch: () => null,

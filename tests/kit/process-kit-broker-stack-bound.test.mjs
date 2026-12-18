@@ -199,6 +199,7 @@ function lab({ settings = SETTINGS, system = {} } = {}) {
     repo: () => ({ repo: R, worktree: HOME }),
     cpus: () => 40,
     loadavg: () => [0, 0, 0],
+    busyCores: () => null, // the machine as given: not this machine's busy cores
     memory: () => ({ total: 64 * GIB, available: 32 * GIB }),
     memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }),
