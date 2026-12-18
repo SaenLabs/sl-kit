@@ -81,8 +81,9 @@ describe('DW-1, DW-5: the free count counts each lease at what it uses (lendRoom
     const final = lease('final', 'full run', [12, 21, 24], [2, 20, 20])
     const room = caps.lendRoom({ leases: [final], held: 4, limits: LIMITS, load: 8.3, memory: { available: 28 * GIB } }, usedFrom({ [final.id]: { cpu: 8, mem: 6 } }))
     // CPUs: the final counts max(12, 1.25 x 8 = 10) = 12, so 32 - 4 - 4 - 12 = 12; idle by load 32 - 8.3 - 4 = 19.7
-    // memory: max(2, 1.25 x 6) - 6 = 1.5 GB held beyond use, so 28 - 8 - 1.5 = 18.5
-    expect(room).toMatchObject({ cpu: 12, mem: 18.5, short: { cpu: 0 } })
+    // memory (story 114.1): it holds back min(20 - 6, max(1, 15% of 20)) = 3 GB, so 28 - 8 - 3 = 17, but the lent leases'
+    // memory stays within the reserve: 8 (1.9.2: max(2, 1.25 x 6) - 6 = 1.5 GB held, 18.5)
+    expect(room).toMatchObject({ cpu: 12, mem: 8, short: { cpu: 0 } })
     const builder = { cpu: { min: 1 }, mem: { min: 1 } }
     expect(builder.cpu.min <= room.cpu && builder.mem.min <= room.mem).toBe(true)
     // eight builders of 1 to 2 CPUs: room for 6 at 2 CPUs, 12 at 1
@@ -96,17 +97,18 @@ describe('DW-1, DW-5: the free count counts each lease at what it uses (lendRoom
     const at = (cpu) => caps.lendRoom({ leases: [lease('builder', 'b', [2, 8, 8], [1, 1, 1])], limits: { cpus: 16, reserveCpu: 4, reserveMemGb: 0 }, load: 0, memory: { available: 64 * GIB } }, () => ({ cpu, mem: 0 })).counted[0].cpu
     expect([at(0), at(1), at(4), at(6.4), at(12)]).toEqual([2, 2, 5, 8, 8])
   })
-  it('memory: the larger of the minimum and 1.25 x what it uses now; unread counts its grant', () => {
+  it('memory (story 114.1): it holds back max(0, min(grant - used, the larger of 1 GB and 15% of the grant)); unread holds its grant', () => {
     const one = lease('builder', 'b', [1, 1, 1], [2, 8, 8])
-    const mem = (gb) => caps.lendRoom({ leases: [one], limits: { cpus: 8, reserveCpu: 1, reserveMemGb: 4 }, load: 0, memory: { available: 20 * GIB } }, () => ({ cpu: 0, mem: gb === null ? null : gb * GIB })).mem
-    expect(mem(0)).toBe(14) // 20 - 4 - 2 (its minimum, nothing used)
-    expect(mem(4)).toBe(15) // 20 - 4 - (5 - 4)
-    expect(mem(null)).toBe(8) // 20 - 4 - 8 (its grant)
+    const held = (gb) => caps.lendRoom({ leases: [one], limits: { cpus: 8, reserveCpu: 1, reserveMemGb: 4 }, load: 0, memory: { available: 20 * GIB } }, () => ({ cpu: 0, mem: gb === null ? null : gb * GIB })).counted[0].mem
+    expect(held(0)).toBeCloseTo(1.2, 5) // 15% of 8, not its minimum of 2 (1.9.2)
+    expect(held(4)).toBeCloseTo(1.2, 5) // 1.9.2: 5 - 4 = 1
+    expect(held(7.5)).toBeCloseTo(0.5, 5)
+    expect(held(null)).toBe(8)
   })
   it('capped by the machine: never more CPUs than idle by load, never more memory than MemAvailable, less the reserve', () => {
     const one = lease('final', 'f', [1, 8, 8], [1, 8, 8])
     const room = (load, available) => caps.lendRoom({ leases: [one], limits: { cpus: 16, reserveCpu: 4, reserveMemGb: 8 }, load, memory: available === null ? null : { available: available * GIB } }, () => ({ cpu: 0, mem: 0 }))
-    expect(room(0, 64)).toMatchObject({ cpu: 11, mem: 55 }) // 16 - 4 - 1; 64 - 8 - 1
+    expect(room(0, 64)).toMatchObject({ cpu: 11, mem: 8 }) // 16 - 4 - 1; 64 - 8 - 1.2, at most the reserve (114.1; 1.9.2: 55)
     expect(room(9.5, 64).cpu).toBe(2) // 16 - 9.5 - 4 = 2.5
     expect(room(20, 64).cpu).toBe(0)
     expect(room(NaN, 64).cpu).toBe(0) // a load that cannot be read lends nothing
