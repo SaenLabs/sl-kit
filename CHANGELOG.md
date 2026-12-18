@@ -94,6 +94,11 @@ Fixed:
 - A browser started inside a lease stays in its scope and caps: its command gets no default session bus address,
   and the broker moves back any of its processes that left the scope.
 - Linux: the CPU use the leases leave unexplained is the measured busy cores of `/proc/stat`, not the load average.
+- Watchman: the installed watcher runs the passes of this machine. `watchman install` records its kit version in
+  `watchman/installed.json`; `watchman.mjs pass` from a copy of another version (without `--installed` or
+  `--dry-run`) writes nothing and prints one line naming both versions; the broker's quick pass in that repo starts
+  the installed copy's pass instead. Copies of 1.9.0 to 1.9.4 have no such check:
+  the installed pass closes the items they open that its own rules would not raise, at its next pass.
 
 The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer are on this
 version (1.9.5).

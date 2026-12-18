@@ -49,7 +49,10 @@
 //   call(module, fn, args, system) module[fn](...args) awaited, or null when it is missing or throws (said once)
 //   moduleSystem(module, system)  the system a module is called with: its own SYSTEM, the caller's state folder, log
 //   kickWatchman(settings, system) starts `node <here>/watchman.mjs pass --quick` detached, when watchman.enabled
-//                                 and the file is there; its output dropped, any failure ignored, never waited for
+//                                 and the file is there; its output dropped, any failure ignored, never waited for.
+//                                 Kit 1.9.5: when <state>/watchman/installed.json names another version than this
+//                                 copy's lock, `node <state>/watchman/<version>/watchman.mjs pass --quick --installed`
+//                                 in that folder instead (the installed copy; nothing when it is not there)
 //   modules(system)               a promise of { found: { psi, idle, stacks }, on(name, fn, ...args) } (call above)
 //   takeStack(lease, settings, stacks, note, system)  broker-stacks.mjs take, again every STACK_MS while it says
 //                                 wait (broker-status.mjs's wait line); note(stack, answer) records it (answer: take's,
@@ -78,7 +81,7 @@
 //   SYSTEM                        run-ledger.mjs's system and what this file needs besides
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
@@ -95,6 +98,7 @@ const LAST = 5 // ended runs that make the expected time
 const MODULES = ['psi', 'idle', 'stacks']
 const TELL_MS = 10 * 60_000 // a waiting run says again why it waits
 const STACK_MS = 5_000 // between two takes
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/ // a kit version, as watchman-install.mjs names its copy folder
 const TRACK_MS = 5_000 // between two readings of a lease's CPU-seconds (USE PER MINUTE)
 const tenth = (n) => Math.round(n * 10) / 10
 const why =(error) => (error instanceof Error ? error.message : String(error))
@@ -244,11 +248,21 @@ export async function call(module, fn, args, system = SYSTEM) {
   }
 }
 
+/** The quick pass to start: [script, args, cwd]. Kit 1.9.5: with an installed record (watchman-version.mjs) of another
+ * version than this copy's, the installed copy's pass, so the repo keeps its quick pass (this copy's would only say so). */
+function quickPass(system) {
+  const read = (fn) => attempt(() => JSON.parse(fn()))
+  const installed = read(() => openState(system).read('watchman/installed.json').toString('utf8'))?.version
+  const mine = (name) => read(() => readFileSync(join(system.here(), name), 'utf8'))?.kitVersion
+  if (typeof installed !== 'string' || !VERSION.test(installed) || (mine('process-kit.lock.json') ?? mine('timer.json')) === installed) return [join(system.here(), 'watchman.mjs'), ['pass', '--quick'], system.cwd()]
+  const dir = join(openState(system).path, 'watchman', installed) // where watchman-install.mjs install copies it
+  return [join(dir, 'watchman.mjs'), ['pass', '--quick', '--installed'], dir]
+}
+
 /** Starts a quick watchman pass, detached, when it is on and its file is there. Never throws, never waits. */
 export function kickWatchman(settings, system = SYSTEM) {
   if (settings?.watchman?.enabled !== true) return
-  const path = join(system.here(), 'watchman.mjs')
-  attempt(() => system.exists(path) && system.detach(process.execPath, [path, 'pass', '--quick'], system.cwd()))
+  attempt(() => { const [path, args, cwd] = quickPass(system); return system.exists(path) && system.detach(process.execPath, [path, ...args], cwd) })
 }
 
 /** The optional modules ({ psi, idle, stacks }, each null when missing) and on(name, fn, ...args), which calls one. */

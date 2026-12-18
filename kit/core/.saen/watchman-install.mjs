@@ -20,9 +20,11 @@
 //                               nothing to do when `systemctl --user is-enabled` and `is-active` say the timer is on;
 //                               else daemon-reload and enable --now again (R56 M7). Another kit version:
 //                               its own folder, the units rewritten, the old copies folder removed, both versions
-//                               printed. A unit file without the kit's MARK line is never overwritten. The exit code
-//   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files and
-//                               the copies folders (watchman/<version>/), then daemon-reload; nothing else. The exit code
+//                               printed. A unit file without the kit's MARK line is never overwritten. Each install
+//                               that ends with the timer on writes watchman/installed.json (watchman-version.mjs). The exit code
+//   uninstall(system)           `systemctl --user disable --now saen-watchman.timer`, removes the two unit files,
+//                               the copies folders (watchman/<version>/) and watchman/installed.json, then daemon-reload;
+//                               nothing else. The exit code
 //   timerState(system)          { installed, on, everyMin, kitVersion, nodeDir, linger, lastRun } (linger true, false
 //                               or null when unknown; lastRun the ISO time in watchman/last-pass, or null)
 //   status(system)              prints the timer line, a line per repo with incidents and a line per open owner
@@ -59,6 +61,7 @@ import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
 import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notify.mjs'
 import { afterReady } from './watchman-ready.mjs'
+import { INSTALLED, installedText } from './watchman-version.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -84,6 +87,7 @@ export const COPIES = Object.freeze([
   'quality-floor.mjs', 'require-lease.mjs',
   'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
   'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
+  'watchman-version.mjs', // 1.9.5: the installed version
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -308,8 +312,9 @@ export function install(settings, system = SYSTEM) {
   const [resolved, repo] = [Buffer.from(`${JSON.stringify(settings)}\n`), attempt(() => system.top())]
   const same = attempt(() => JSON.parse(state.read(`${NAME}/${kitVersion}/timer.json`)).repo) === repo && service === texts.service && timer === texts.timer && attempt(() => state.read(`${NAME}/${kitVersion}/settings.json`))?.equals(resolved) && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
   const on = () => ['is-enabled', 'is-active'].every((verb) => attempt(() => system.run('systemctl', ['--user', verb, `${UNIT}.timer`]).code === 0, false))
-  if (same && on()) return system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`), lingerSaid(system), 0
-  if (same) return system.out(`${NAME}: the timer was installed but not on; enabled it again`), systemctl(['daemon-reload'], system) && systemctl(['enable', '--now', `${UNIT}.timer`], system) ? (lingerSaid(system), 0) : 1
+  const recorded = () => writeWhole(join(state.path, NAME, INSTALLED), installedText(kitVersion, system.now()), 0o600) // 1.9.5: watchman-version.mjs
+  if (same && on()) return system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`), recorded(), lingerSaid(system), 0
+  if (same) return system.out(`${NAME}: the timer was installed but not on; enabled it again`), systemctl(['daemon-reload'], system) && systemctl(['enable', '--now', `${UNIT}.timer`], system) ? (recorded(), lingerSaid(system), 0) : 1
   for (const folder of [state.path, join(state.path, NAME), copy]) ownFolder(folder, state.uid)
   for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
   const record = { kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString(), repo }
@@ -319,6 +324,7 @@ export function install(settings, system = SYSTEM) {
   writeWhole(unitPath(system, 'service'), texts.service, 0o644)
   writeWhole(unitPath(system, 'timer'), texts.timer, 0o644)
   if (!systemctl(['daemon-reload'], system) || !systemctl(['enable', '--now', `${UNIT}.timer`], system)) return 1
+  recorded()
   if (before !== null && before !== kitVersion) {
     removeCopies(state, system, kitVersion)
     system.out(`${NAME}: kit ${safeText(before)} -> ${kitVersion}; the timer runs the ${kitVersion} copy now`)
@@ -355,7 +361,8 @@ export function uninstall(system = SYSTEM) {
   if (installed) systemctl(['disable', '--now', `${UNIT}.timer`], system)
   for (const [i, path] of paths.entries()) if (texts[i] !== null) unlinkSync(path)
   removeCopies(state, system)
-  if (installed && !systemctl(['daemon-reload'], system)) return 1
+  attempt(() => unlinkSync(join(state.path, NAME, INSTALLED)))
+  if (installed &&!systemctl(['daemon-reload'], system)) return 1
   system.out(installed ? `${NAME}: uninstalled: the timer is stopped, its unit files and copies removed` : `${NAME}: nothing installed`)
   return 0
 }

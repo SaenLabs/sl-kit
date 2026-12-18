@@ -10,18 +10,17 @@
 // only to read (rev-parse, cat-file, ls-tree, symbolic-ref, status with no optional locks, for-each-ref, merge-base, log), its own copies of
 // process-kit-check.mjs and stack-doctor.mjs (beside this file, in a repo's top folder: watchman-checks.mjs drift;
 // for the drift never a repo's own script, R56 H1) with node, and through the broker modules what they start (broker-stacks.mjs
-// sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of
-// them.
+// sweep, broker-idle.mjs stop, broker-caps.mjs give-back); never through a shell from here. --dry-run runs none of them.
 //
 //   node .saen/watchman.mjs pass [--dry-run] [--quick] [--installed]  one pass; with watchman.enabled not true at HEAD of
 //                       the repo it runs in (--installed, the timer's: in settings.json beside this file, as
 //                       watchman-install.mjs installedSettings reads it; exit 3 when it refuses it, R54): exit 0 and
-//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass
-//                       a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
+//                       `watchman: off in this repo (watchman.enabled)`, nothing else read. One pass a machine (<state>/watchman/pass.lock, O_EXCL, pid, boot id and start): another prints
 //                       `watchman: a pass is running (pid <p>)`, exit 0; a lock whose holder is gone is taken over.
 //                       Prints one line per fix made and per incident opened or closed (ids only, R23); --dry-run prints
 //                       what it would do and changes nothing. --quick (the broker's) skips the daily drift, the
 //                       transcripts and the browsers. At the end: watchman-install.mjs escalate(incidents, system).
+//                       First (1.9.5), with neither --installed nor --dry-run: watchman-version.mjs otherCopy (another kit version installed: one line, exit 0, nothing written).
 //   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
 //                       subject and action are printed), the last full pass's notes (`watchman: note: <text>`, from
 //                       <state>/watchman/notes.json), then the timer from watchman-install.mjs timerState
@@ -60,6 +59,7 @@ import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
 import { busy, clip, decide, hookEntries, incidentId, ladder, lowerable, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+import { otherCopy } from './watchman-version.mjs'
 import { afterSettle, askJudge, browsers, drift, epicWork, findClaude, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
@@ -484,7 +484,7 @@ export async function main(args, system = SYSTEM) {
   if (system.platform !== 'linux' && system.platform !== 'darwin') return say(system, 3, 'Linux and macOS only')
   const [command, ...rest] = args
   try {
-    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
+    if (command === 'pass' && rest.every((one) => Object.hasOwn(FLAGS, one))) return otherCopy(rest, system) ?? await pass(Object.fromEntries(rest.map((one) => [FLAGS[one], true])), system)
     if (command === 'status' && rest.length === 0) return await status(system)
     if (command === 'hooks' && rest.length === 1 && rest[0] === '--print') return (system.out(`${JSON.stringify(hookEntries(), null, 2)}\n`), 0)
     if (command === 'ack' && rest.length === 1 && ID.test(rest[0])) return await withInstall(system, 'ack', (install, sys) => install.ack(rest[0], sys))
