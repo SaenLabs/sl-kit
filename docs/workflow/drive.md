@@ -112,7 +112,9 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 
 - **Model.** A story's builds and fixes run on its `**Model**:` line; fixers, the final fix and the retro on Opus; Fable
   only for the final and the security review. Each session's line goes to the token log at the retro, so
-  `model-check.mjs` checks the split.
+  `model-check.mjs` checks the split. The token hook writes a driven session's own line to
+  `<state folder>/drive/session-lines.jsonl`, never into a worktree, and the retro adds it to the epic's log; the
+  driver's READY leaves the token line to the retro.
 - **Tools and allow rules** (`drive-steps.mjs` allowOf). Builders and fixers: Read, Edit, Write, Glob, Grep and Bash.
   Edit and Write are allowed in the working folder only (`Edit(./**)`, `Write(./**)`). Bash is allowed only for
   `git status`, `add`, `commit` and `merge`, `date -u`, the kit's read-only story scripts

@@ -10,9 +10,9 @@
 //   node .saen/drive.mjs next --epic <folder>       `next: <step>` for each step that can start now, `next: done`, or why none
 //   node .saen/drive.mjs status | stop --epic <folder>
 // Exit codes: 0 done; 1 refused or stopped; 2 usage; 3 settings in error, or a system other than Linux and macOS.
-// State: <state folder>/drive/<repo id>/<folder>/ (state.json, log.jsonl, keeper.lock, steps/, and `watch`, where the
-// watchman appends its lines while that folder is there). The order, the permissions and the prompts are pure, in
-// drive-steps.mjs. Importing runs nothing; the exports are for tests.
+// State: <state folder>/drive/<repo id>/<folder>/ (state.json, log.jsonl, keeper.lock, steps/, and the watchman's
+// `watch`). The order, the permissions and the prompts are pure, in drive-steps.mjs. Importing runs nothing; the
+// exports are for tests.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -27,7 +27,7 @@ import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { quoted } from './watchman-install.mjs'
 import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
-  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runLines, runnersOf, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
+  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, retroLines, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -48,7 +48,7 @@ export const SYSTEM = Object.freeze({
     return { pid: child.pid, done: new Promise((done) => { child.on('error', () => done(127)); child.on('close', (code) => done(code ?? 1)) }) }
   },
   alive: (pid) => attempt(() => (process.kill(pid, 0), true), false), stop: (pid) => attempt(() => process.kill(-pid, 'SIGTERM')),
-  /** A process's identity (pid, boot and start time, run-ledger.mjs), so a saved pid is never signalled after it was reused. */
+  /** A process's identity (run-ledger.mjs): a saved pid is never signalled after it was reused. */
   ident: (pid) => attempt(() => { const i = identity(pid); return i?.is === 'running' ? `${i.bootId}/${i.start}` : null }),
   cmdline: (pid) => attempt(() => readFileSync(`/proc/${pid}/cmdline`, 'utf8'), ''),
   which: (name) => (process.env.PATH ?? '').split(':').map((d) => join(d, name)).find((p) => isAbsolute(p) && existsSync(p)) ?? null,
@@ -64,7 +64,7 @@ function contextOf(epic, system) {
   const settings = readWorkTreeSettings(worktree)
   if (!settings.ok) throw fail(`settings in error: ${settings.errors[0]}`, 3)
   const state = openState({ ...LEDGER, stateDir: () => system.env().SAEN_STATE_DIR })
-  const dir = join(state.path, 'drive', repo, epic) // the watchman writes `watch` here while the folder is there
+  const dir = join(state.path, 'drive', repo, epic)
   const raw = attempt(() => JSON.parse(readFileSync(join(worktree, '.saen', 'process.json'), 'utf8')), {}) ?? {}
   // opt-in.mjs reads only the commands it checks: worktreeSetup, verifyChanged and verifyCommit come from the file (L4, M1)
   settings.settings.commands = { ...Object.fromEntries(Object.entries(raw.commands ?? {}).filter(([, v]) => typeof v === 'string')), ...settings.settings.commands }
@@ -89,13 +89,13 @@ const kit = (ctx, cwd, ...args) => ctx.system.run(...node(...args), cwd)
 const allowed = (ctx, paths) => lockAllowed(paths, lines(join(ctx.state.path, 'guard-judge-writes.jsonl')), ctx.epic) // 115.1's record
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
-const scriptEnv = (ctx, tokens = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens)
+const scriptEnv = (ctx, tokens = false, ready = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens, ready)
 const portFor = (ctx, state, story) => portOf(createHash('sha256').update(`${ctx.repo}/${ctx.epic}/${story}`).digest('hex'), (state.ports = Array.isArray(state.ports) ? state.ports : []))
 function treeOf(ctx, state, name, branch, story) {
   const path = join(state.root, name)
   if (existsSync(path)) { // reused only when it is that branch's worktree, with nothing uncommitted (L1)
     const [on, dirty] = [git(ctx, ['rev-parse', '--abbrev-ref', 'HEAD'], path).text.trim(), git(ctx, ['status', '--porcelain'], path)]
-    if (on !== branch || dirty.code !== 0 || dirty.text.trim() !== '') throw fail(`${path} is not a clean worktree of ${branch}`)
+    if (on !== branch || dirty.code !== 0 || dirty.text.trim() !== '') throw fail(dirtyWhy(path, branch, on, dirty))
     return path
   }
   const has = git(ctx, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).code === 0
@@ -199,7 +199,7 @@ function begin(ctx, state, id, running) {
   } else {
     proc.done = (async () => {
       for (const [file, args, cwd = step.cwd] of commandsOf(ctx, state, id, s)) {
-        const child = ctx.system.launch({ file, args, cwd, env: scriptEnv(ctx, ['push', 'pr'].includes(kind)), out })
+        const child = ctx.system.launch({ file, args, cwd, env: scriptEnv(ctx, ['push', 'pr'].includes(kind), kind === 'ready' && ctx.epic), out })
         Object.assign(step, { pid: child.pid, ident: ctx.system.ident(child.pid) })
         const code = await child.done
         if (code !== 0) return code
@@ -393,7 +393,8 @@ function copyLog(ctx, state) { // at the retro: the log and the token lines into
   const ev = join(ctx.tree, 'docs', 'epics', ctx.epic, '_evidence')
   mkdirSync(ev, { recursive: true })
   attempt(() => copyFileSync(ctx.file('log.jsonl'), join(ev, 'drive-log.jsonl')))
-  appendFileSync(join(ev, 'agent-runs.jsonl'), runLines(state).map((l) => `${JSON.stringify(l)}\n`).join(''))
+  const all = retroLines(state, (n) => lines(join(ctx.state.path, n)), lines(ctx.file('log.jsonl')))
+  appendFileSync(join(ev, 'agent-runs.jsonl'), all.map((l) => `${JSON.stringify(l)}\n`).join(''))
 }
 async function start(ctx, o) {
   const { system } = ctx

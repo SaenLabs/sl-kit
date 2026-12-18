@@ -1,23 +1,28 @@
 /**
  * process-kit-drive-clean-tree.test.mjs: kit 1.9.5, found by the live proof of an unattended epic. (1) The token hook
- * (agent-runs.mjs) writes no line for a session drive.mjs started, so the session's end leaves the story worktree clean
- * for the driver's next step there (drive.mjs treeOf refuses a worktree with anything uncommitted); the driver logs its
- * sessions itself (runLines). A session the driver did not start is logged as before. (2) The handoff of a build or fix
- * says what Bash may run there (no node --check, which the allow rules refuse) and the exact first line of the return.
+ * (agent-runs.mjs) writes the line of a session drive.mjs started to <SAEN_STATE_DIR>/drive/session-lines.jsonl, never
+ * into the session's worktree, so the session's end leaves a story worktree clean for the driver's next step there
+ * (drive.mjs treeOf refuses a worktree with anything uncommitted); the retro adds those lines of the epic's own driven
+ * sessions to the epic's log (retroLines). A session the driver did not start is logged in its epic as before. (2) A
+ * worktree refused as not clean says its branch and at most 10 `git status --porcelain` lines (dirtyWhy). (3) READY's
+ * script gets SAEN_READY_DRIVEN, and a parent's is never passed on. (4) The handoff of a build or fix says what Bash
+ * may run, that the driver makes the units record and runs story-ready, and the exact first line of the return.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
-import { promptOf } from '../../kit/core/.saen/drive-steps.mjs'
+import { dirtyWhy, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/guard/.saen/agent-runs.mjs', import.meta.url))
 const LOG = join('docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl')
+const SESSION = '11111111-1111-4111-8111-111111111111'
 afterAll(cleanup)
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' })
+const jsonLines = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 
 /** A repo with the hook and an open epic, and a story worktree of it. -> the worktree. */
 function storyTree() {
@@ -34,32 +39,76 @@ function storyTree() {
   return path
 }
 
-/** The session end of a builder session in `tree`; `driven`: the driver's mark in the hook's environment. */
+/** The session end of a builder session in `tree`; `driven`: the driver's marks in the hook's environment. */
 function sessionEnd(tree, driven) {
   const path = join(scratch('drive-clean-t-'), 't.jsonl')
   const at = { cwd: tree, gitBranch: 'story/12.1-sum', timestamp: '2026-12-18T10:00:00.000Z' }
   const items = [{ type: 'user', message: { role: 'user', content: 'Build story docs/epics/12-live/stories/STORY-12.1-sum.md' }, ...at },
     { type: 'assistant', message: { id: 'm', model: 'model-a', usage: { input_tokens: 1 } }, ...at }]
   writeFileSync(path, `${items.map((item) => JSON.stringify(item)).join('\n')}\n`)
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'SAEN_DRIVE_SESSION'))
-  if (driven) env.SAEN_DRIVE_SESSION = '11111111-1111-4111-8111-111111111111'
-  const input = { hook_event_name: 'SessionEnd', session_id: '11111111-1111-4111-8111-111111111111', transcript_path: path, reason: 'other' }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^SAEN_(DRIVE_SESSION|STATE_DIR)$/.test(name)))
+  Object.assign(env, driven ?? {})
+  const input = { hook_event_name: 'SessionEnd', session_id: SESSION, transcript_path: path, reason: 'other' }
   const ran = spawnSync(process.execPath, [join(tree, '.saen', 'agent-runs.mjs')], { cwd: tree, env, input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 })
   expect(ran.status).toBe(0)
 }
 
-describe('1.9.5: a driven session leaves its story worktree clean', () => {
-  it('the session end of a session the driver started writes nothing in the worktree', () => {
-    const tree = storyTree()
-    sessionEnd(tree, true)
+describe('1.9.5: a driven session keeps its token line out of its worktree', () => {
+  it('the line goes to <state>/drive/session-lines.jsonl, and the story worktree stays clean', () => {
+    const [tree, state] = [storyTree(), scratch('drive-clean-state-')]
+    mkdirSync(join(state, 'drive'))
+    sessionEnd(tree, { SAEN_DRIVE_SESSION: SESSION, SAEN_STATE_DIR: state })
     expect(existsSync(join(tree, LOG))).toBe(false)
+    expect(git(tree, 'status', '--porcelain', '--untracked-files=all')).toBe('')
+    const kept = jsonLines(join(state, 'drive', 'session-lines.jsonl'))
+    expect(kept.map((l) => [l.agentId, l.agentType])).toEqual([[SESSION, 'main']])
+  })
+
+  it('a driven session with no absolute state folder writes nothing anywhere', () => {
+    const tree = storyTree()
+    sessionEnd(tree, { SAEN_DRIVE_SESSION: SESSION })
     expect(git(tree, 'status', '--porcelain', '--untracked-files=all')).toBe('')
   })
 
   it('a session the driver did not start is still logged in its epic', () => {
     const tree = storyTree()
-    sessionEnd(tree, false)
-    expect(existsSync(join(tree, LOG))).toBe(true)
+    sessionEnd(tree, null)
+    expect(jsonLines(join(tree, LOG)).map((l) => l.agentId)).toEqual([SESSION])
+  })
+})
+
+describe('1.9.5: the retro adds the hook lines of the epic\'s own driven sessions', () => {
+  const state = { steps: { 'build:12.1': { ended: Date.parse('2026-12-18T10:00:00Z'), model: 'sonnet', tokens: 5, minutes: 1, session: 'x' } } }
+  const [a, b, other] = ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-1111-4111-8111-111111111111', 'cccccccc-1111-4111-8111-111111111111']
+  const files = {
+    'drive/sessions.jsonl': [{ session: a, driver: 'd1', epic: '12-live' }, { session: b, driver: 'd2', epic: '12-live' }, { session: other, driver: 'd9', epic: '12-live' }],
+    'drive/session-lines.jsonl': [{ agentId: a, agentType: 'main' }, { agentId: other, agentType: 'main' }, { agentId: b, agentType: 'main' }],
+  }
+  it('one hook line per session of the epic\'s drivers, then the run lines', () => {
+    const got = retroLines(state, (name) => files[name] ?? [], [{ type: 'start', driver: 'd1' }, { type: 'tick' }, { type: 'start', driver: 'd2' }])
+    expect(got.filter((l) => l.agentId).map((l) => l.agentId)).toEqual([a, b])
+    expect(got.filter((l) => l.note).map((l) => l.note)).toEqual(['drive build:12.1'])
+  })
+  it('no hook lines: the run lines only', () => {
+    expect(retroLines(state, () => [], [])).toHaveLength(1)
+  })
+})
+
+describe('1.9.5: a worktree refused as not clean says why', () => {
+  it('the branch, the git status exit and at most 10 status lines', () => {
+    const text = Array.from({ length: 12 }, (_, i) => `?? f${i}`).join('\n')
+    const why = dirtyWhy('/wt/12.1', 'story/12.1-sum', 'story/12.1-sum', { code: 0, text })
+    const shown = why.split('\n')
+    expect(shown[0]).toBe('/wt/12.1 is not a clean worktree of story/12.1-sum: on story/12.1-sum, git status exit 0')
+    expect(shown.slice(1).map((l) => l.trim())).toEqual(Array.from({ length: 10 }, (_, i) => `?? f${i}`))
+    expect(dirtyWhy('/wt/12.1', 'story/12.1-sum', '', { code: 128, text: '' })).toBe('/wt/12.1 is not a clean worktree of story/12.1-sum: on (none), git status exit 128')
+  })
+})
+
+describe('1.9.5: READY\'s mark', () => {
+  it('set only for READY, never taken from the parent', () => {
+    expect(scriptEnvOf({ SAEN_READY_DRIVEN: 'x', PATH: '/bin' }, '/s', false).SAEN_READY_DRIVEN).toBeUndefined()
+    expect(scriptEnvOf({ PATH: '/bin' }, '/s', false, '12-live').SAEN_READY_DRIVEN).toBe('12-live')
   })
 })
 
@@ -72,6 +121,7 @@ describe('1.9.5: the handoff of a build or fix names what Bash may run', () => {
       expect(text).toContain('one plain command a call, no shell variables')
       expect(text).toContain('(no node --check)')
       expect(text).toContain('A refused command does not end the step')
+      expect(text).toContain('The driver makes the units record and runs story-ready at READY: run neither yourself.')
       expect(text).toContain('its first line is exactly STATUS: done when the story is built')
       expect(text).not.toContain('approve')
     })

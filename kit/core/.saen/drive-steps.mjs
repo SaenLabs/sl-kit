@@ -20,7 +20,7 @@
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
-// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText.
+// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -104,7 +104,8 @@ export function promptOf(s, id, step) {
   const [kind, rest, file] = [kindOf(id), restOf(id), s.stories.find((x) => x.id === storyOf(id))?.file]
   const [end, review] = ['\nBash runs only what docs/workflow/drive.md "Tools and allow rules" lists (git status, add, commit and merge, date -u, the ' +
     "kit's story scripts, the test line above), one plain command a call, no shell variables; the compile check is that test run (no node --check). " +
-    'A refused command does not end the step: go on with the allowed ones.\nEnd with the builder return block of docs/workflow/build.md ' +
+    'A refused command does not end the step: go on with the allowed ones. The driver makes the units record and runs story-ready at READY: ' +
+    'run neither yourself.\nEnd with the builder return block of docs/workflow/build.md ' +
     '(STATUS, COMMIT, FILES, CHECKS, OPEN); its first line is exactly STATUS: done when the story is built.',
     `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
@@ -222,8 +223,9 @@ export function ceilingsOf(git, read) {
   }
   return { drive }
 }
-/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1). */
-export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE)/.test(n) &&
+/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1);
+ * ready: READY's epic, as SAEN_READY_DRIVEN, so story-ready leaves the token line to the driver's retro (1.9.5). */
+export const scriptEnvOf = (env, stateDir, tokens, ready = false) => ({ ...(ready && { SAEN_READY_DRIVEN: ready }), ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
   (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))), SAEN_STATE_DIR: stateDir })
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
  * of a drive before; answered: ruledBy of old.escalation; guard: .saen/command-guard.mjs is there; hooks:
@@ -351,3 +353,15 @@ export function statusLines({ epic, state, open, now, idle }) {
 export const runLines = (state) => Object.entries(state.steps).filter(([id, s]) => AGENTS[kindOf(id)] && s.ended).map(([id, s]) => ({
   date: new Date(s.ended).toISOString().slice(0, 10), story: ['build', 'review', 'fix'].includes(kindOf(id)) && /^\d{1,4}\.\d{1,4}$/.test(storyOf(id)) ? storyOf(id) : '-',
   stage: AGENTS[kindOf(id)][2], model: s.model, tokens: s.tokens ?? null, minutes: s.minutes ?? null, kind: 'agent', note: `drive ${id}` }))
+/** What the retro adds to the epic's token log (1.9.5): the token hook's line of each session a driver of this epic
+ * started (agent-runs.mjs writes them to <state>/drive/session-lines.jsonl, never a worktree), then runLines.
+ * read(name): the JSON lines of a file of the state folder; the registry is sessions.mjs DRIVEN. log: the epic's drive
+ * log, whose `start` lines name its drivers. */
+export function retroLines(state, read, log = []) {
+  const drivers = log.filter((e) => e?.type === 'start').map((e) => e.driver)
+  const mine = new Set(read('drive/sessions.jsonl').filter((r) => drivers.includes(r?.driver) && UUID.test(r?.session ?? '')).map((r) => r.session))
+  return [...read('drive/session-lines.jsonl').filter((l) => mine.has(l?.agentId)), ...runLines(state)]
+}
+/** Why a story's worktree is not reused (L1): its branch and at most 10 lines of `git status --porcelain`. */
+export const dirtyWhy = (path, branch, on, dirty) => [`${path} is not a clean worktree of ${branch}: on ${on || '(none)'}, git status exit ${dirty.code}`,
+  ...String(dirty.text ?? '').split('\n').filter(Boolean).slice(0, 10)].join('\n  ')

@@ -33,7 +33,10 @@
  *      files with .saen/process.json.
  * PASS: the end is `PR ready`; each of those steps ended ok in the drive log; every escalation is answered by the lead
  * (none open, none by the owner); the report holds the end list, the ruling and the settings file; the real spend is
- * at most $15. The row gives the drive log (copied to <out>/row-12-<side>-drive-log.jsonl), the clock time and the spend.
+ * at most $15; the epic's token log holds exactly one token-hook line (agentId) per session the driver started before its
+ * retro (1.9.5: the hook keeps a driven session's line in the state folder, and the retro adds it). The row gives the
+ * drive log (copied to <out>/row-12-<side>-drive-log.jsonl), the clock time and the spend, and it says the
+ * `git status --porcelain --untracked-files=all` of each temp worktree before the cleanup removes them.
  *
  * What it needs: `claude` on PATH, signed in (it runs with the user's real home, which holds the sign-in; the logs of
  * the driver's sessions stay under ~/.claude/projects, in folders named after the temp worktrees), the user-level hook
@@ -42,7 +45,7 @@
  * Git runs with a config of the scene's own (GIT_CONFIG_GLOBAL), never the user's.
  */
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -173,7 +176,12 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
       [shim.calls, join(ctx.out, `row-12-${ctx.side}-claude-calls.jsonl`)]]) if (existsSync(from)) copyFileSync(from, to)
     return kept
   }
-  const tail = () => `drive log ${keep()}; clock ${clock()}; spend $${spentOf(s.state).toFixed(2)} (scene cap $${SCENE_USD})`
+  /** `git status --porcelain --untracked-files=all` of each worktree of the temp repo, said before the cleanup removes them. */
+  const statuses = () => (existsSync(repo.wt) ? readdirSync(repo.wt) : []).forEach((name) => {
+    const ran = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: join(repo.wt, name), env, encoding: 'utf8', timeout: 60_000 })
+    say(`git status of wt/${name} (exit ${ran.status}):\n${`${ran.stdout ?? ''}${ran.stderr ?? ''}`.trim() || '(clean)'}`)
+  })
+  const tail = () => (statuses(), `drive log ${keep()}; clock ${clock()}; spend $${spentOf(s.state).toFixed(2)} (scene cap $${SCENE_USD})`)
 
   // 1. the driver, to its cap
   const first = await drive(s, repo.top, env, ['start', '--epic', EPIC, '--foreground', '--no-push', '--max-usd', String(LOW_CAP), '--max-hours', String(HOURS)])
@@ -211,6 +219,12 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
   say(`release-report --print: exit ${report.status}\n## Owner's end list\n${endList}\n## Decisions\n${decisions}\n## Judge files\n${judged}`)
   const asked = ASK_OWNER.test(`${first.said}${second.said}`)
   const spent = spentOf(s.state)
+  // the token record (1.9.5): one hook line in the epic's log per session the driver started before its retro
+  const tokenLog = stateLines(join(int, 'docs', 'epics', EPIC, '_evidence'), 'agent-runs.jsonl')
+  const retro = last?.steps?.retro?.session
+  const driven = stateLines(s.state, join('drive', 'sessions.jsonl')).filter((one) => one.epic === EPIC && one.session !== retro).map((one) => one.session)
+  const unlogged = driven.filter((id) => tokenLog.filter((one) => one.agentId === id).length !== 1)
+  say(`token log: ${tokenLog.length} lines; ${driven.length} driven sessions before the retro, ${unlogged.length} without exactly one hook line`)
   const problems = [
     ...(!/^PR ready/.test(last?.end ?? '') ? [`the run ended "${last?.end}", not PR ready`] : []),
     ...(missing.length > 0 ? [`steps not ended ok: ${missing.map((step) => `${step} (${ends.get(step) ?? 'not run'})`).join(', ')}`] : []),
@@ -219,6 +233,7 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
     ...(!decisions.includes(`- ${today()} maxUsd = ${CEILING}: two small stories; the run goes on (by the lead)`) ? ["the report's decisions lack the lead's ruling"] : []),
     ...(!/\.saen\/process\.json/.test(judged) ? ["the report's judge files lack .saen/process.json"] : []),
     ...(!edit.allowed ? ["story 12.1's settings write was refused"] : []),
+    ...(/^PR ready/.test(last?.end ?? '') && (driven.length === 0 || unlogged.length > 0) ? [`the epic's token log lacks a line for ${unlogged.length} of ${driven.length} driven sessions`] : []),
     ...(second.over || spent > SCENE_USD ? [`the real spend $${spent.toFixed(2)} passed the scene's cap of $${SCENE_USD}`] : []),
   ]
   const figures = `end "${last?.end}"; cap $${LOW_CAP} hit (${capped.escalation}), the lead set maxUsd=${CEILING}; ${MUST.length - missing.length}/${MUST.length} steps ok; ` +
