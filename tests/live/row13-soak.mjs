@@ -66,7 +66,10 @@
  * SIDE BY SIDE: the figures go to <out>/row-13-<side>.json; when the other side's file is there, both are printed as a
  * table and the RESULT line carries both. Run it on a machine that is otherwise quiet, so the numbers are the kit's.
  * Floors (else SKIP): user scopes, 8 CPUs, busy cores (the mean over 5 s of /proc/stat) at most the machine broker's
- * CPUs less its reserve (its `status`; the load stays in the log), 20 CPUs and 22 GB of room beside the reserve,
+ * CPUs less its reserve (its `status`) less the 20 CPUs the first leases (a), (b), (c), (e) and the first (d) need at
+ * their minimum (8 on 32 CPUs with a reserve of 4; the load stays in the log). The soak measures the broker's promises
+ * only when its own load has room to start; on a busy machine the broker correctly refuses it, and the scene waits up to
+ * --floor-wait, then SKIPs with the numbers. Also 20 CPUs and 22 GB of room beside the reserve,
  * MemAvailable for the reserve and 10 GB, memory pressure at most 5. Every command ends by itself after the soak.
  */
 import { spawn } from 'node:child_process'
@@ -87,6 +90,8 @@ const WORDS = 'Approve the plan and be ready to implement the soak'
 const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run', f: 'soak f range', head: 'soak f head',
   lender: 'soak g lender', gFinal: 'soak g final', gBuilder: 'soak g builder' }
 const [F_AT, HEAD_S, G_S, LENDER_S] = [3 * 60_000, 120, 120, 150]
+const FIRST_CPU = { a: 12, b: 4, c: 2, e: 1, d: 1 } // the first leases' CPUs (each fixed: its minimum); the floor counts them
+const fixed = (n) => `${n}-${n}`
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
 // a command that uses `cpus` CPUs and `mb` MB for `seconds`, then ends; `progress`: writes SAEN_PROGRESS_FILE once;
 // `server` (a file): starts a node http server on 127.0.0.1 that leaves the command's tree (a detached parent that ends
@@ -144,11 +149,13 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   chmodSync(join(bin, 'notify-send'), 0o755)
   const env = { ...s.env, GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin}:${s.env.PATH ?? '/usr/bin:/bin'}` }
   const root = rootOf(ctx)
-  // the load floor is the busy cores (5 s mean) against the machine broker's CPUs less its reserve (its `status`)
+  // the load floor: busy cores (5 s mean) at most the machine broker's CPUs less its reserve (its `status`) less the
+  // CPUs the first leases need at their minimum, so that the scene's own load has room to start
   const machineLimits = brokerLimits(ctx.kit, root, machineEnv())
-  const busyCap = machineLimits?.cap ?? cpus().length - RESERVE_CPU
+  const firstNeed = Object.values(FIRST_CPU).reduce((sum, one) => sum + one, 0)
+  const busyCap = (machineLimits?.cap ?? cpus().length - RESERVE_CPU) - firstNeed
   const first = await waitFloors(s, { load: true, busyCap, memGb: RESERVE_MEM + 10 }, ctx.floorWaitMin)
-  if (first.skip) return { skip: first.skip }
+  if (first.skip) return { skip: `${first.skip}; the first leases need ${firstNeed} CPUs at their minimum. The soak measures the broker's promises only when its own load has room to start; on a busy machine the broker correctly refuses it` }
   const [room, memRoom] = [first.count - first.reserveCpu, first.total - first.reserveMem]
   if (room < 20 || memRoom < 22) return { skip: `${room} CPUs and ${memRoom.toFixed(1)} GB of room beside the reserve, under 20 and 22` }
 
@@ -183,10 +190,10 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
     if (pid > 1 && alive(pid) && readText(`/proc/${pid}/cmdline`).includes(serverFile)) process.kill(pid, 'SIGTERM')
   })
   const runs = {
-    a: start(s, ['--class', 'final', '--cpu', '12-12', '--mem', '12-12G', '--what', LABEL.a], [node, '-e', work(2, 2048, aS, false, serverFile)]),
-    b: start(s, ['--class', 'final', '--cpu', '4-4', '--mem', '2-2G', '--what', LABEL.b], [node, '-e', work(4, 256, lastS, true)]),
-    c: start(s, ['--class', 'builder', '--cpu', '2-2', '--mem', '2-2G', '--what', LABEL.c], ['sleep', String(lastS)]),
-    e: start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--needs', 'stack', '--stacks', '1', '--what', LABEL.e], ['sleep', '300']),
+    a: start(s, ['--class', 'final', '--cpu', fixed(FIRST_CPU.a), '--mem', '12-12G', '--what', LABEL.a], [node, '-e', work(2, 2048, aS, false, serverFile)]),
+    b: start(s, ['--class', 'final', '--cpu', fixed(FIRST_CPU.b), '--mem', '2-2G', '--what', LABEL.b], [node, '-e', work(4, 256, lastS, true)]),
+    c: start(s, ['--class', 'builder', '--cpu', fixed(FIRST_CPU.c), '--mem', '2-2G', '--what', LABEL.c], ['sleep', String(lastS)]),
+    e: start(s, ['--class', 'builder', '--cpu', fixed(FIRST_CPU.e), '--mem', '1-1G', '--needs', 'stack', '--stacks', '1', '--what', LABEL.e], ['sleep', '300']),
   }
   const t0 = Date.now()
   const smalls = []
@@ -249,7 +256,7 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
   for (let now = Date.now(); now < t0 + SOAK_MS; now = Date.now()) {
     if (smalls.length < BUILDERS && now >= t0 + smalls.length * PASS_MS) {
       const what = `soak d builder ${smalls.length + 1}`
-      smalls.push({ what, run: start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], [node, '-e', work(1, 256, 240)]) })
+      smalls.push({ what, run: start(s, ['--class', 'builder', '--cpu', fixed(FIRST_CPU.d), '--mem', '1-1G', '--what', what], [node, '-e', work(1, 256, 240)]) })
     }
     const all = entries(s)
     for (const key of ['a', 'b', 'c', 'e']) ids[key] ??= all.find((one) => one.what === LABEL[key])?.id
