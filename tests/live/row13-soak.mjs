@@ -22,7 +22,8 @@
  *       its least (CPUQuota only, never below its least or its use, never a stop) or on lent room (`lent` is printed);
  *       1.9.2's final least is 12 with commands.unitAll set, so its head waits.
  *   (g) at the start (ruling R14c): once (a) to (e) and the first (d) hold their leases, a lender, a builder that books
- *       all the booked room then free (`--cpu F-F --mem 4-4G`) and sleeps 150 s; once it holds it, a final with no --cpu
+ *       all the room the broker counts free (`--cpu 1-F --mem 4-4G`, F the booked room then free, so it is granted
+ *       what the broker counts free beside the measured busy cores) and sleeps 150 s; once it holds it, a final with no --cpu
  *       (`soak g final`, `sleep 60`), and 3 s later a builder behind it (`soak g builder`, 1 CPU, 1 GB, `sleep 30`).
  *       PASS for (g): the final is granted within 2 minutes of its ask, on the lender's idle room, and the builder
  *       within 2 minutes of the final's grant. 1.9.2 lends no CPU, so its final waits for the lender's end (over 2 min).
@@ -233,7 +234,8 @@ await runScene(`row 13: a ${SOAK_MS / MIN}-minute broker and watchman soak under
     if (g.state === 'later' && ((['a', 'b', 'c', 'e'].every((key) => held(LABEL[key])) && smalls[0] && held(smalls[0].what)) || now - t0 > 30_000)) {
       g.lenderCpu = cap - all.filter((one) => !one.waiting && one.lent !== true).reduce((sum, one) => sum + (one.cpu?.grant ?? 0), 0)
       if (g.lenderCpu < 1) return void Object.assign(g, { state: 'done', why: `no booked room free for the lender (${g.lenderCpu})` })
-      runs.lender = start(s, ['--class', 'builder', '--cpu', `${g.lenderCpu}-${g.lenderCpu}`, '--mem', '4-4G', '--what', LABEL.lender], ['sleep', String(LENDER_S)])
+      // a range: the broker grants it all the room it counts free (booked less the busy cores it cannot explain)
+      runs.lender = start(s, ['--class', 'builder', '--cpu', `1-${g.lenderCpu}`, '--mem', '4-4G', '--what', LABEL.lender], ['sleep', String(LENDER_S)])
       Object.assign(g, { state: 'lending', lenderAsked: now })
     } else if (g.state === 'lending' && held(LABEL.lender)) {
       runs.gFinal = start(s, ['--class', 'final', '--what', LABEL.gFinal], ['sleep', '60'])
