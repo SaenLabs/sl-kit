@@ -1,4 +1,4 @@
-// watchman-install.mjs: installs the watchman's user timer, shows it, and moves old incidents to the owner.
+// watchman-install.mjs: installs the watchman's user timer, shows it, and settles old incidents (watchman-notify.mjs).
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. watchman.mjs calls it (its
 // install, uninstall, ack and status commands, and escalate at the end of each pass); it has no command line. It uses
@@ -28,12 +28,12 @@
 //   status(system)              prints the timer line, a line per repo with incidents and a line per open owner
 //                               incident (subject and action escaped, each cut to 200 characters). The exit code (0)
 //   escalate(incidents, system) the node check (checkNode), then each incident `open`, of level `lead` or `owner`, not
-//                               acked, whose `time` is 30 minutes old or more: a new line with `level: owner` (same id)
-//                               unless it is the owner's already, and one desktop notification per repo and id (notify-
-//                               send on Linux when on PATH; those sent are kept in watchman/notified.json; a key is dropped
-//                               once its incident is `done`, so one that opens again is notified again, R56 M5). Ready
-//                               epic: watchman-ready.mjs afterReady (1.9.4). `incidents`: the newest line per id, each
-//                               with its `repo`; not an array: every incidents/<repo>.jsonl. Returns [{ repo, id }] moved
+//                               acked: a Ready epic's repo, watchman-ready.mjs afterReady (1.9.4); else, 30 minutes old
+//                               or more, a lead one is recorded as an open decision and never moved to the owner, and an
+//                               owner one on the end list counts for the one summary notice at most an hour, unless
+//                               watchman.notify is `off` (watchman-notify.mjs, 1.9.5). `incidents`: the newest line per
+//                               id, each with its `repo`; not an array: every incidents/<repo>.jsonl. Returns the
+//                               [{ repo, id }] the notice counts
 //   ack(id, system)             an id open in any repo's incidents file gets a line with the same fields, `state: acked`
 //                               and `ackedAt`. The exit code: 0, 1 (no open incident of that id) or 2 (a bad id)
 //   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
@@ -57,6 +57,7 @@ import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
+import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notify.mjs'
 import { afterReady } from './watchman-ready.mjs'
 
 const NAME = 'watchman'
@@ -76,13 +77,12 @@ export const COPIES = Object.freeze([
   'broker-status.mjs',
   'broker-watch.mjs',
   'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
-  'opt-in.mjs',
-  'run-ledger.mjs',
+  'opt-in.mjs', 'run-ledger.mjs',
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
   'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
 ])
 const UNIT = 'saen-watchman'
@@ -95,7 +95,6 @@ const OWNER_MIN = 30
 const MAX_EVERY = 1440
 const MAX_READ = 1024 * 1024
 const SHOWN_MAX = 200
-const MAX_SENT = 1000
 const NODE_RULE = 'timer-node-missing'
 const SAFE_PATH = /^\/[^\u0000-\u001f\u007f]*$/ // eslint-disable-line no-control-regex
 export const MAC = `${NAME}: macOS install waits for one recorded Mac run`
@@ -416,46 +415,24 @@ export function status(system = SYSTEM) {
 
 // ── incidents: the owner, ack, the node check ──
 
-/** The notified list: { sent: ['<repo>/<id>', ...] }. */
-const sentOf = (state) => new Set(attempt(() => JSON.parse(state.read(`${NAME}/notified.json`)?.toString('utf8') ?? '{}').sent, null) ?? [])
-
-function notify(text, system) {
-  if (system.platform !== 'linux') return false
-  const program = attempt(() => system.which('notify-send'))
-  if (!program) return false
-  return attempt(() => system.run(program, ['--app-name=saen-watchman', 'saen watchman', text]).code === 0, false)
-}
-
 /** See the top of this file. */
 export function escalate(incidents, system = SYSTEM) {
   attempt(() => checkNode(system))
   const state = openState(system)
-  const list = Array.isArray(incidents) ? incidents : allIncidents(state)
-  const sent = sentOf(state)
-  const done = new Set(allIncidents(state).filter((one) => one.state === 'done').map((one) => `${one.repo}/${one.id}`))
-  const closed = [...sent].filter((key) => done.has(key)) // closed since: notified again when it opens again (R56 M5)
-  for (const key of closed) sent.delete(key)
-  const moved = []
-  for (const incident of list) {
+  const all = allIncidents(state)
+  const owners = []
+  for (const incident of Array.isArray(incidents) ? incidents : all) {
     const { repo, id, time, level, state: was } = incident ?? {}
     if (typeof repo !== 'string' || !FILE_ID.test(repo) || typeof id !== 'string' || !ID.test(id)) continue
     if (was !== 'open' || !LEVELS.includes(level)) continue // acked, done and the watchman's own fixes stay
     const openMin = Math.floor((system.now() - Date.parse(time)) / 60_000)
     if (afterReady(state, incident, openMin, system) || !(openMin >= OWNER_MIN)) continue // kit 1.9.4: a Ready epic's repo
-    if (level !== 'owner') appendLine(state, `incidents/${repo}.jsonl`, { ...lineOf(incident), level: 'owner' })
-    moved.push({ repo, id })
-    const key = `${repo}/${id}`
-    if (sent.has(key)) continue
-    const rule = ID.test(String(incident.rule)) ? incident.rule : '?'
-    const text = `${NAME}: ${repo}: incident ${id} (rule ${rule}) open ${openMin} min, not acknowledged; node .saen/watchman.mjs ack ${id}`
-    if (notify(text, system)) sent.add(key)
+    if (ownerItem(incident)) owners.push({ repo, id })
+    else if (level === 'lead') leadDecision(state, incident, system) // kit 1.9.5: never the owner's on age
   }
-  if (moved.length > 0 || closed.length > 0) {
-    ownFolder(join(state.path, NAME), state.uid)
-    const kept = [...sent].slice(-MAX_SENT)
-    writeWhole(join(state.path, NAME, 'notified.json'), `${JSON.stringify({ sent: kept })}\n`, 0o600)
-  }
-  return moved
+  const save = (text) => (ownFolder(join(state.path, NAME), state.uid), writeWhole(join(state.path, NAME, 'notified.json'), text, 0o600))
+  summarize({ state, owners, all, system, mode: notifyMode(system, installedSettings), save })
+  return owners
 }
 
 /** See the top of this file. */
