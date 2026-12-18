@@ -38,7 +38,7 @@
 //                               [{ repo, id }] the notice counts
 //   ack(id, system)             an id open in any repo's incidents file gets a line with the same fields, `state: acked`
 //                               and `ackedAt`. The exit code: 0, 1 (no open incident of that id) or 2 (a bad id)
-//   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
+//   checkNode(system)           when the service unit (macOS: the plist) is the kit's: its node's folder must hold an executable
 //                               `node`; when it does not, an `owner` incident `timer-node-missing` in the repo of the
 //                               working folder (one open at a time; `done` once node is back). 'ok', 'missing' or null
 //   installedSettings(system)   { ok: true, settings } from settings.json beside this file when it is this user's own
@@ -63,7 +63,7 @@ import { appendLine, openState, safeText } from './run-ledger.mjs'
 import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notify.mjs'
 import { afterReady } from './watchman-ready.mjs'
 import { INSTALLED, installedText } from './watchman-version.mjs'
-import { agentInstall, agentLines, agentState, agentUninstall } from './watchman-launchd.mjs'
+import { agentInstall, agentLines, agentNode, agentState, agentUninstall } from './watchman-launchd.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -464,9 +464,10 @@ export function ack(id, system = SYSTEM) {
 
 /** See the top of this file. */
 export function checkNode(system = SYSTEM) {
-  const service = readText(unitPath(system, 'service'))
-  if (!isOurs(service)) return null
-  const { nodeDir } = unitFacts(service, null)
+  const mac = system.platform === 'darwin' ? agentNode(system) : undefined // 1.9.6: the plist's node (M3), null: none
+  const service = mac === undefined ? readText(unitPath(system, 'service')) : null
+  if (mac === null || (mac === undefined && !isOurs(service))) return null
+  const { nodeDir } = mac ?? unitFacts(service, null)
   const ok = nodeDir !== null && attempt(() => (accessSync(join(nodeDir, 'node'), constants.X_OK), true), false)
   const repo = attempt(() => system.repo())
   if (typeof repo !== 'string' || !FILE_ID.test(repo)) return ok ? 'ok' : 'missing'
