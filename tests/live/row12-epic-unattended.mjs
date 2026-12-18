@@ -175,6 +175,9 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
     const kept = join(ctx.out, `row-12-${ctx.side}-drive-log.jsonl`)
     for (const [from, to] of [[join(dir, 'log.jsonl'), kept], [join(dir, 'state.json'), join(ctx.out, `row-12-${ctx.side}-drive-state.json`)],
       [shim.calls, join(ctx.out, `row-12-${ctx.side}-claude-calls.jsonl`)]]) if (existsSync(from)) copyFileSync(from, to)
+    for (const name of ['sessions.jsonl', 'session-lines.jsonl']) { // the driven-session registry and the token hook's lines of them
+      if (existsSync(join(s.state, 'drive', name))) copyFileSync(join(s.state, 'drive', name), join(ctx.out, `row-12-${ctx.side}-${name}`))
+    }
     const steps = join(dir, 'steps') // each step's output (a script's whole text, a session's stream) and reply, before the cleanup
     const keptSteps = join(ctx.out, `row-12-${ctx.side}-steps`)
     if (existsSync(steps)) mkdirSync(keptSteps, { recursive: true }), readdirSync(steps, { withFileTypes: true }).filter((one) => one.isFile())
@@ -227,7 +230,9 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
   // the token record (1.9.5): one hook line in the epic's log per session the driver started before its retro
   const tokenLog = stateLines(join(int, 'docs', 'epics', EPIC, '_evidence'), 'agent-runs.jsonl')
   const retro = last?.steps?.retro?.session
-  const driven = stateLines(s.state, join('drive', 'sessions.jsonl')).filter((one) => one.epic === EPIC && one.session !== retro).map((one) => one.session)
+  // the registry also lists each driver's own id (drive.mjs start registers it, session = driver): no claude session
+  const driven = stateLines(s.state, join('drive', 'sessions.jsonl')).filter((one) => one.epic === EPIC && one.session !== retro && one.session !== one.driver)
+    .map((one) => one.session)
   const unlogged = driven.filter((id) => tokenLog.filter((one) => one.agentId === id).length !== 1)
   say(`token log: ${tokenLog.length} lines; ${driven.length} driven sessions before the retro, ${unlogged.length} without exactly one hook line`)
   const problems = [
