@@ -21,6 +21,8 @@
 // 1.9.5 (story 116.9): a lease with a scope runs its command without the session bus address a browser uses to put
 // itself in a scope of its own, and a watch moves any process of the command that left the scope back into it
 // (broker-escape.mjs).
+// 1.9.6 (story 117.4): on macOS a lease's run starts the soft limit watch of broker-soft.mjs, loaded by name beside this
+// file (none there: no watch); it ends with the lease.
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -223,7 +225,7 @@ async function go(asked, system, h) {
   system.err(`${NAME}: ${lease.class} '${lease.what}' starts with ${cpu.grant} CPUs, ${gb(mem.grant)} GB${ports.length > 0 ? `, ports ${ports.join(',')}` : ''}${BLIND.has(lease) ? ` (${PORTS.BLIND})` : ''}\n`)
   LOG.kickWatchman(settings, system)
   const [{ found, on }, progress] = [await LOG.modules(system), LOG.progressFile(lease.id, system)]
-  let [code, watch, pressure, stack, idleMin, own, facts, escape] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}, null]
+  let [code, watch, pressure, stack, idleMin, own, facts, escape, softWatch] = [1, await NAMES.watchQuiet(lease, system), null, null, null, null, {}, null, null]
   // facts at once, the lease file under the lock: the reap at the run's end reads facts, even while the lock is held
   const note = (more) => (Object.assign(facts, more), locked(where, lease, system, () => existsSync(join(where.dir, `${lease.id}.json`)) && writeEntry(where.dir, `${lease.id}.json`, { ...lease, ...facts })))
   try {
@@ -236,11 +238,13 @@ async function go(asked, system, h) {
     const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)
     own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
     escape = lease.scope === undefined ? null : ESCAPE.watchEscapes(lease, () => ({ pid: facts.pgid, start: facts.pgidStart }), system) // 116.9: none leaves the scope; L6
+    const soft = system.platform === 'darwin' ? await LOG.optional('broker-soft.mjs', system) : null // 117.4: macOS soft limits
+    softWatch = attempt(() => soft?.watchSoft(lease, () => ({ pid: facts.pgid, start: facts.pgidStart }), LOG.moduleSystem(soft, system)))
     code = await command(CAPS.command(lease, asked.command), cpu.grant, lease.scope === undefined ? leaseEnv : ESCAPE.withoutBus(leaseEnv), system, (group) => note(group)) // the reap's group (M2)
   } catch (error) {
     code = report(error, system) // a stack that could not start
   } finally {
-    attempt(() => pressure?.stop()); attempt(() => own?.stop()); attempt(() => escape?.stop()); watch.stop()
+    attempt(() => pressure?.stop()); attempt(() => own?.stop()); attempt(() => escape?.stop()); attempt(() => softWatch?.stop()); watch.stop()
     const free = () => release(lease.id, system).catch((error) => system.err(`${NAME}: the lease ${lease.id} could not be freed (its process's end frees it): ${safeText(why(error))}\n`))
     idleMin = await LOG.endRun({ ...lease, ...facts }, { stack, settings, on, free }, system)
   }
