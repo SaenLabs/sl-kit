@@ -88,6 +88,7 @@
         ".saen/check-gate.mjs",
         ".saen/story-ready-records.mjs",
         ".saen/escalate.mjs",
+        ".saen/escalate-caps.mjs",
         ".saen/session-roles.mjs",
         ".saen/sessions.mjs",
         ".saen/stage.mjs",
