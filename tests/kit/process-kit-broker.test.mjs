@@ -86,7 +86,7 @@ function lab({ state = newState(), cpus = 10, load = 0, total = 64, available = 
     cwd: () => HOME,
     stateDir: () => state,
     cpus: () => cpus,
-    loadavg: () => [load, load, load],
+    loadavg: () => [load, load, load], busyCores: () => null, // unread: the load given stands (R13e)
     memory: () => ({ total: total * GIB, available: available * GIB }),
     memoryUse: () => 0,
     settings: () => (settings === null ? { ok: false, errors: ['a bad key'], settings: SETTINGS } : { ok: true, errors: [], settings }),

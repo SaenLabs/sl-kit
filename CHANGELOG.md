@@ -86,6 +86,7 @@ Fixed:
   `fix-failed`.
 - A browser started inside a lease stays in its scope and caps: its command gets no default session bus address,
   and the broker moves back any of its processes that left the scope.
+- Linux: the CPU use the leases leave unexplained is the measured busy cores of `/proc/stat`, not the load average.
 
 The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer are on this
 version (1.9.5).

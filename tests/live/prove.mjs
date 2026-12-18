@@ -59,6 +59,7 @@ export const ROWS = Object.freeze([
   { n: 12, file: 'row12-epic-unattended.mjs', promise: 'an epic finishes unattended: the real driver, a cap the lead answers, a settings change (story 115.5)', together: false, baseFails: true, paid: true },
   { n: 13, file: 'row13-soak.mjs', promise: 'a 20-minute broker and watchman soak under mixed load: no covered wait over 2 min, no false stall, the idle holder found, no owner entry, a final with no --cpu starts behind a range lease within 2 min (story 116.7)', together: false, baseFails: true, needs: 'a quiet machine, 24 CPUs, 30 GB; about 25 minutes' },
   { n: 14, file: 'row14-escaped-browser.mjs', promise: "headless browsers started inside a lease stay in its scope: 0 of their processes outside it (story 116.9)", together: false, baseFails: true, needs: 'user systemd scopes, a session bus, a Chromium or headless shell' },
+  { n: 15, file: 'row15-real-room.mjs', promise: 'free CPUs follow the measured busy cores, not the load: a 1-CPU builder that fits the measured room is granted within 2 min under a load above the CPU count (R13e)', together: false, baseFails: true, needs: 'a load above the CPU count with at least 1 CPU of measured room beside the reserve' },
 ])
 /** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only). */
 export const rowsOf = (asked) => ROWS.filter((row) => (asked === null ? !row.paid : asked.includes(row.n)))

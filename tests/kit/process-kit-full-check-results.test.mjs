@@ -127,7 +127,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 const { main, SYSTEM } = await import(${JSON.stringify(SCRIPT)})
 const { cpus, load } = JSON.parse(process.env.KIT_COMPUTER)
-const system = { ...SYSTEM, cpus: () => cpus, loadavg: () => [load, load, load],
+const system = { ...SYSTEM, cpus: () => cpus, loadavg: () => [load, load, load], busyCores: () => null,
   memory: () => ({ total: 64 * 1024 ** 3, available: 64 * 1024 ** 3 }),
   startRunner: (args, cwd) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '_runner', ...args],
