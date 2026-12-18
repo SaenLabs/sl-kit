@@ -369,7 +369,7 @@ function tokenFindings(top, folder, id, system) {
     return notChecked('the token hook is not set up')
   }
   const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
-  const made = folder === null ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5)
+  const made = folder === null || String((system.env ?? process.env).SAEN_DRIVE_SESSION ?? '') !== '' ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5); never inside a driver's session, which would write the log into its worktree (1.9.5)
   const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
   const trees = [top]
   const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)

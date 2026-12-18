@@ -42,7 +42,7 @@ const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', 
   '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
 const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|git rev-parse HEAD|date -u'),
-  bash('node .saen/story-ready.mjs|node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')]
+  bash('node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')] // 1.9.5: no story-ready (the driver's READY)
 /** A program that runs any code it is given (M1): alone, or with one of SUBS, it is never a runner. */
 const [LAUNCHER, SUBS] = [/^(node|nodejs|deno|bunx?|npx|npm|pnpm|pnpx|yarn|python[0-9.]*|py|pipx?|uvx?|poetry|ruby|perl|php|java|go|cargo|dotnet|make)$/,
   /^(exec|dlx|x|run-script|publish|create|init)$/]

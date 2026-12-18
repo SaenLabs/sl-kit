@@ -126,7 +126,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 - **Tools and allow rules** (`drive-steps.mjs` allowOf). Builders and fixers: Read, Edit, Write, Glob, Grep and Bash.
   Edit and Write are allowed in the working folder only (`Edit(./**)`, `Write(./**)`). Bash is allowed only for
   `git status`, `add`, `commit`, `rev-parse HEAD` (the return block's full COMMIT) and `merge`, `date -u`, the kit's read-only story scripts
-  (`story-ready.mjs`, `builder-return.mjs`, `story-scope.mjs`, `affected-tests.mjs`), and the story's test record with a
+  (`builder-return.mjs`, `story-scope.mjs`, `affected-tests.mjs`; not `story-ready.mjs`: the driver runs READY), and the story's test record with a
   **runner of the repo's own**: `node .saen/broker.mjs run --record own-tests --story <id> --class builder --what
   <id>-tests -- <runner> ...`, where a runner is the first plain words of `commands.verifyChanged`, `unitAll`,
   `verifyCommit` or `typecheck` (at most four words, no shell `-c`, no assignment, no program the deny list names), and
