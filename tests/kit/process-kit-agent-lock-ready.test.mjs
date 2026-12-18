@@ -125,7 +125,7 @@ const AS_BEFORE = [2, JUDGE_LINE] // 1.9.3's refusal of a judge file
 /** The lines of a guard record in STATE. */
 const records = (name, state = STATE) =>
   existsSync(join(state, name)) ? readFileSync(join(state, name), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
-const writes = () => records('guard-judge-writes.jsonl')
+const writes = () => records('check-records/judge-writes.jsonl').map(({ prev, ...line }) => line) // chained (1.9.5 fix round)
 const ends = () => records('guard-end-list.jsonl')
 
 let calls = 0
@@ -265,7 +265,7 @@ describe('115.1 DW-1 and DW-4: after Ready, the check settings may change on the
     const state = scratch('lock-ready-loose-')
     chmodSync(state, 0o755) // not this user's own folder alone: guard-records.mjs writes nothing there
     expect(result(edit(WT.int7, '.saen/process.json', 'x', { env: { SAEN_STATE_DIR: state } }))).toEqual(AS_BEFORE)
-    expect(records('guard-judge-writes.jsonl', state)).toEqual([])
+    expect(records('check-records/judge-writes.jsonl', state)).toEqual([])
   }, 60_000)
 
   it('fails closed: without agent-lock-ready.mjs, or without approvals.mjs, the lock refuses as in 1.9.3', () => {
@@ -539,7 +539,7 @@ describe('115.1 DW-7: the gates still read the default branch', () => {
 
   it('local-gate, judge-check, batch-check and the CI template read the default ref, and none reads the Ready rule or its records', () => {
     const [local, judge, batch, ci] = ['core/.saen/local-gate.mjs', 'core/.saen/judge-check.mjs', 'core/.saen/batch-check.mjs', 'skills/.claude/skills/sl-quality/SKILL.md'].map(kitText)
-    for (const t of [local, judge, batch, ci]) expect(t).not.toMatch(/agent-lock-ready|guard-judge-writes|guard-end-list/)
+    for (const t of [local, judge, batch, ci]) expect(t).not.toMatch(/agent-lock-ready|judge-writes|guard-end-list/)
     expect(local).toMatch(/const \{ ok, settings \} = readCommitSettings\(commit, top\)\n {2}return ok === true && settings\.optIn\.judgeFromMain === true \? settings : null/)
     expect(local).toMatch(/git\(top, \['merge-base', '--all', 'HEAD', ref\]\)/)
     expect(judge).toMatch(/readCommitSettings/)

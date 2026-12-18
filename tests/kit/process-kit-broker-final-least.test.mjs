@@ -190,18 +190,19 @@ describe('116.5 DW-2: the least comes from the booked room, never the lent room'
   // 10 CPUs, reserve 2: room 8. A lender holds 7 (minimum 1) and uses none, so 1 CPU is free by booking and 7 are lent.
   // The final (classRange: 4-6) needs 4: it fits only the lent room.
   const SETTINGS = { workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 2, reserveMemGb: 8, caps: 'auto' } }
-  async function lent(queued) {
+  async function lent(queued, scopedLender = false, more = {}) {
     const state = newState()
-    const system = { ...systemOf(head, state, SETTINGS), ...systemd(), cpus: () => 10, memory: () => ({ total: 64 * GIB, available: 32 * GIB }) }
-    const lender = await head.acquire({ class: 'builder', what: 'lender', cpu: { min: 1, max: 7 } }, system)
+    const system = { ...systemOf(head, state, SETTINGS), ...systemd(), cpus: () => 10, memory: () => ({ total: 64 * GIB, available: 32 * GIB }), ...more }
+    const lender = await head.acquire({ class: 'builder', what: 'lender', cpu: { min: 1, max: 7 }, ...(scopedLender ? { scoped: true } : {}) }, system)
     expect(lender.cpu.grant).toBe(7)
+    more.started?.() // the scene's load rises once the lender holds its 7
     idle(state, lender.id)
     const stop = new AbortController()
     // a builder that cannot fit the booked room and cannot borrow (no scope): it waits behind the final
     const builder = queued ? head.acquire({ class: 'builder', what: 'queued', cpu: { min: 2, max: 2 }, abort: stop.signal }, system).catch((error) => error) : null
     if (queued) await until(() => names(state, '.wait').length === 1, 'the builder queues')
     const fin = head.acquire({ class: 'final', what: 'final', scoped: true, abort: stop.signal }, system).catch((error) => error)
-    await until(() => names(state, '.wait').length >= (queued ? 2 : 0), 'the final queues')
+    await until(() => names(state, '.wait').length >= (queued ? 2 : 0) || leaseFiles(state).some((one) => one.what === 'final'), 'the final queues')
     await sleep(1_500)
     const found = leaseFiles(state).find((one) => one.what === 'final') ?? null
     stop.abort()
@@ -213,7 +214,43 @@ describe('116.5 DW-2: the least comes from the booked room, never the lent room'
     const final = await lent(false)
     expect(final).toMatchObject({ lent: true, cpu: { min: 4, max: 6 } })
   }, LONG)
+  // final review L2: the lent room is capped by the measured busy cores, the load only where they cannot be read; a
+  // load of 45 on 10 CPUs (waiters, not work) with 1 CPU busy no longer lends nothing
+  const loaded = (busy) => {
+    let load = 0
+    return { loadavg: () => [load, load, load], busyCores: () => busy, started: () => (load = 45) }
+  }
+  it('a load of 45 with 1 CPU busy: the lent room is counted by the busy cores, so the final still borrows', async () => {
+    const final = await lent(false, false, loaded(1))
+    expect(final).toMatchObject({ lent: true, cpu: { min: 4, max: 6 } })
+  }, LONG)
+  it('the same load with the busy cores unread lends nothing: the final waits (the load fallback)', async () => {
+    expect(await lent(false, false, loaded(null))).toBeNull()
+  }, LONG)
   it('with a run queued behind it, it does not borrow: it waits for the booked room', async () => {
     expect(await lent(true)).toBeNull()
   }, LONG)
+  // final review M1: the lender started by `run` (in a scope) gives its unused CPUs back for the final, which then
+  // starts on the booked room at its least; before the fix the head was counted as lent to, so nothing was given back
+  it('with a run queued behind it and a lender in a scope, the lender gives back and the final starts at its least', async () => {
+    const final = await lent(true, true)
+    expect(final, 'the final started on the room given back').not.toBeNull()
+    expect(final.cpu.grant).toBe(4)
+    expect(final.lent).toBeUndefined()
+    expect(final.small).toBeUndefined() // the mark stays on the wait entry
+  }, LONG)
+})
+
+describe('final review M1: lendsTo never counts a small head with a run behind it as lent to', () => {
+  const run = (id, more = {}) => ({ id, class: 'final', scoped: true, cpu: { min: 4, max: 6 }, mem: { min: 1, max: 4 }, ...more })
+  const [free, lentRoom] = [{ cpu: 1, mem: 20 }, { cpu: 7, mem: 20 }]
+  it('a small head last in the queue, or a head without the mark, is lent to; a small head with one behind is not', async () => {
+    const status = await import(pathToFileURL(join(dirname(BROKER_SCRIPT), 'broker-status.mjs')).href)
+    const small = run('a', { small: true })
+    const behind = { ...run('b'), class: 'builder', cpu: { min: 2, max: 2 } }
+    expect(status.lendsTo(small, free, lentRoom, [small])).toBe(true)
+    expect(status.lendsTo(small, free, lentRoom, [small, behind])).toBe(false)
+    expect(status.lendsTo(run('a'), free, lentRoom, [run('a'), behind])).toBe(true)
+    expect(status.lendsTo(small, free, lentRoom)).toBe(true) // no queue given: as before
+  })
 })

@@ -15,7 +15,9 @@
 //                                      left out when it is exactly `unix:path=$XDG_RUNTIME_DIR/bus` (the address a
 //                                      client finds without it); any other address is kept (leaving it out could cut
 //                                      the command off from its bus), and then only the watch below acts.
-//   escapes(lease, root, system)       The processes of `root` (the command's process) and its descendants that are not
+//   escapes(lease, root, system)       root: the command's process, a PID or { pid, start } (its leader's start, which
+//                                      must still match, this user's: a PID used again by another process is no root).
+//                                      The processes of `root` and its descendants that are not
 //                                      in the lease's scope (nor below it) and not in another lease's scope
 //                                      (`saen-<id>.scope`: a run of its own, never moved), as [{ pid, start, from }]
 //                                      (from: the control group it is in). Linux /proc; [] when it cannot be read or
@@ -97,9 +99,14 @@ const groupOf = (pid, system) => {
 }
 
 /** The processes of the command's tree outside the lease's scope. See the top of this file. */
-export function escapes(lease, root, given = SYSTEM) {
+export function escapes(lease, named, given = SYSTEM) {
   const system = full(given)
+  const root = typeof named === 'object' && named !== null ? named.pid : named
   if (system.platform !== 'linux' || !isPid(root) || scopeDir(lease) === null) return []
+  if (typeof named === 'object') { // { pid, start }: the root is still the command's leader (security review L6)
+    const now = attempt(() => system.identity(root))
+    if (typeof named.start !== 'string' || now?.is !== 'running' || now.uid !== system.uid || now.start !== named.start) return []
+  }
   if (attempt(() => system.readFile(`${scopeDir(lease)}/cgroup.procs`)) === null) return [] // no such scope (now)
   const scope = bare(lease.scope)
   const table = attempt(() => parents(system))

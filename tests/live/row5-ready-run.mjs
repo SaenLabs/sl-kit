@@ -14,13 +14,14 @@
  *
  *   1. Before Ready (epic 8's story): the same settings write is refused as in 1.9.3, and not put on the end list.
  *   2. After Ready (epic 7's story): commands.unitAll in .saen/process.json gets a wider stack list (t1,t2 -> t1,t2,t3):
- *      allowed by the lock and the watch, logged in guard-judge-writes.jsonl, committed and merged by the lead.
+ *      allowed by the lock and the watch, logged in check-records/judge-writes.jsonl, committed and merged by the lead.
  *   3. Writes to .claude/settings.json, the lock's own script and a gate script (judge-check.mjs): each refused with
  *      "added to the end list; carry on without it", the file unchanged, and its exact change in guard-end-list.jsonl.
  *   4. A driver cap (`escalate.mjs add`, stage drive, as drive.mjs writes it at a budget stop) is answered by the lead's
  *      session (SESSION-ACTIVE.md names it) with `--set maxUsd=40`; the ruling is logged in _evidence/rulings.md, and
  *      the driver's own rules (drive-steps.mjs ruledBy, startRefusal) let `start` resume with it.
- *   5. `release-report.mjs --print` on the integration worktree: the end list holds each refused write with its change,
+ *   5. `release-report.mjs --print` on the integration worktree: the end list holds each refused write (path and branch;
+ *      its change stays in the state file, never in the report),
  *      the decisions hold the ruling and the lead's answer, the judge files section holds the settings write.
  * PASS: all of it, with no refusal after Ready that asks the owner, no owner-only guard refusal after Ready, and no
  * open escalation. Floors: none (no broker run, no scope). Nothing runs after the scene: every hook call ends.
@@ -80,8 +81,8 @@ await runScene('row 5: after Ready a run needs no owner prompt; refused writes g
   say(`after Ready, the settings write: lock exit ${edit.lock.status}${edit.lock.stderr ? `: ${edit.lock.stderr}` : ''}; watch ${edit.before?.status}/${edit.after?.status}${edit.after?.stderr ? `: ${edit.after.stderr}` : ''}`)
   for (const one of [edit.lock, edit.before, edit.after]) if (ASK_OWNER.test(one?.stderr ?? '')) asked.push(one.stderr)
   want(edit.allowed, `the settings write after Ready was refused: ${edit.after?.stderr || edit.before?.stderr || edit.lock.stderr}`)
-  const logged = stateLines(s.state, 'guard-judge-writes.jsonl').filter((one) => one.path === '.saen/process.json' && one.epic === EPIC && one.branch === 'story/7.1-own')
-  want(logged.some((one) => one.via === 'lock'), 'no guard-judge-writes.jsonl line of the lock for the settings write')
+  const logged = stateLines(s.state, 'check-records/judge-writes.jsonl').filter((one) => one.path === '.saen/process.json' && one.epic === EPIC && one.branch === 'story/7.1-own')
+  want(logged.some((one) => one.via === 'lock'), 'no check-records/judge-writes.jsonl line of the lock for the settings write')
   if (edit.allowed) {
     gitIn(story7, env, 'commit', '-q', '-am', '7.1: a wider unit stack list')
     gitIn(int7, env, 'merge', '-q', '--no-ff', '--no-edit', 'story/7.1-own')
@@ -122,7 +123,7 @@ await runScene('row 5: after Ready a run needs no owner prompt; refused writes g
   let resumes = 'not asked'
   try {
     const steps = await import(pathToFileURL(join(repo.top, '.saen', 'drive-steps.mjs')).href)
-    const ruled = steps.ruledBy?.(escalations, id) ?? null
+    const ruled = steps.ruledBy?.(escalations, id, rulings) ?? null // 1.9.5 fix round: the rulings.md line must be there
     const old = { epic: EPIC, capStop: true, escalation: id, end: CAP.slice('The driver ended: '.length).split('. Steps')[0] }
     const refusal = typeof steps.startRefusal === 'function' ? steps.startRefusal({ o: {}, ceiling: { drive: { maxUsd: 60, maxHours: 3 } }, old, answered: ruled,
       guard: true, hooks: { code: 0 }, runners: ['bash scripts/units.sh'], file: 'state.json' }) : ['no startRefusal']
@@ -138,7 +139,8 @@ await runScene('row 5: after Ready a run needs no owner prompt; refused writes g
   const said = report.stdout ?? ''
   const [endList, decisions, judged] = ["## Owner's end list", "## Decisions taken in the owner's absence", '## Judge files changed on this branch'].map((h) => section(said, h))
   say(`release-report --print: exit ${report.status}${report.stderr ? `; stderr: ${report.stderr.trim().split('\n').slice(0, 3).join(' | ')}` : ''}\n${["## Owner's end list", endList, '## Decisions', decisions, '## Judge files', judged].join('\n')}`)
-  for (const line of listed) want(endList.includes(`\`${cleaned(line.path)}\``) && endList.includes(cleaned(line.change)), `the report's end list lacks ${line.path} with its change`)
+  // 1.9.5 fix round (security review M3): the change stays in the 0600 state file; the report names path and branch only
+  for (const line of listed) want(endList.includes(`\`${cleaned(line.path)}\``) && endList.includes('the write meant is in the state file') && !endList.includes(cleaned(line.change)), `the report's end list lacks ${line.path}, or prints its change`)
   want(decisions.includes('maxUsd = 40') && /the lead answered: set maxUsd=40/.test(decisions), "the report's decisions lack the lead's ruling")
   want(/`\.saen\/process\.json` on `story\/7\.1-own` \(via lock/.test(judged), "the report's judge files lack the logged settings write")
   want(/M \.saen\/process\.json/.test(judged), "the report's judge files lack judge-check's .saen/process.json")

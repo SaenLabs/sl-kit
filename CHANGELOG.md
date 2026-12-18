@@ -27,9 +27,13 @@ Added:
   where it ran before still runs it.
 - After an epic's Ready record (`approvals.mjs` gate: the owner's words found in the session log), on the epic's
   branch with `optIn.judgeFromMain` on, the lock allows writes to `.saen/process.json` and the plain JSON data
-  records `judgeFiles` names, each logged in `guard-judge-writes.jsonl`. `.claude`, `.github`, the scripts a gate or
-  the lock runs and the kit lock stay refused, Ready or not; such a refusal says "added to the end list; carry on
-  without it", records the intended change, and the run goes on.
+  records `judgeFiles` names, each logged in `check-records/judge-writes.jsonl`. `.claude`, `.github`, the scripts a
+  gate or the lock runs and the kit lock stay refused, Ready or not; such a refusal says "added to the end list; carry
+  on without it", records the intended change in the state folder, and the run goes on.
+- `watchman.notify` (`summary`, the default, or `off`): the watchman's one desktop notice, at most once an hour,
+  counts the owner's end-list items 30 minutes old (`owner-only`, `hooks-missing`, `guard-layer-missing`,
+  `session-idle`), in a repo with a Ready epic too; `off` sends none. It is read from the installed watchman's
+  settings, else from the default branch, never from a branch's own HEAD.
 - After Ready the lead answers run limits: `escalate.mjs answer --lead "<reason>" --set <key>=<value>` from the lead
   session only (never a driver session), within the owner's ceilings `drive.maxUsd` and `drive.maxHours`, each
   ruling logged in `_evidence/rulings.md`. Workers, CPU and memory are answered the same way.
@@ -43,6 +47,9 @@ Added:
 
 Changed:
 
+- In every repo, Ready or not, a `lead` incident 30 minutes old no longer goes to the owner: it is recorded once as
+  an open decision for the lead (`watchman/decisions.jsonl`, printed by the release report). The desktop notice for
+  each incident is gone: the owner gets the one summary of end-list items that `watchman.notify` describes.
 - A full check no longer rebuilds a map that already stands for its code. When a saved map is of the run's own
   commit, the command gets no `SAEN_MAP_DIR`, an inherited one is removed from its environment, and the result says
   `map: kept from <commit>`. A repo command that writes to `$SAEN_MAP_DIR` must first check that it is set, because

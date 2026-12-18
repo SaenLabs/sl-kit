@@ -112,6 +112,16 @@ describe('escapes: the command tree outside the lease scope', () => {
     expect(escape.escapes(LEASE, 100, l.system).sort((a, b) => a.pid - b.pid)).toEqual([{ pid: 102, start: 't102', from: BROWSER }, { pid: 103, start: 't103', from: BROWSER }])
   })
 
+  // security review L6: the root is the command's leader only while its start is the one the run recorded
+  it('a root given with its start: walked when the start matches; nothing when the PID now names another process', () => {
+    const l = lab({ procs: TREE() })
+    expect(escape.escapes(LEASE, { pid: 100, start: 't100' }, l.system).map((one) => one.pid).sort()).toEqual([102, 103])
+    expect(escape.escapes(LEASE, { pid: 100, start: 'another start' }, l.system)).toEqual([])
+    expect(escape.escapes(LEASE, { pid: 100 }, l.system)).toEqual([])
+    expect(escape.escapes(LEASE, { pid: 100, start: 't100' }, lab({ procs: { ...TREE(), 100: { parent: 1, group: SCOPE, uid: 0 } } }).system)).toEqual([])
+    expect(readFileSync(join(__dirname, '..', '..', 'kit', 'core', '.saen', 'broker-run.mjs'), 'utf8')).toContain('watchEscapes(lease, () => ({ pid: facts.pgid, start: facts.pgidStart }), system)')
+  })
+
   it('nothing without a root, off Linux, for a lease with no scope or a bad one, or when the scope has ended', () => {
     expect(escape.escapes(LEASE, undefined, lab({ procs: TREE() }).system)).toEqual([])
     expect(escape.escapes(LEASE, 100, lab({ procs: TREE(), platform: 'darwin' }).system)).toEqual([])

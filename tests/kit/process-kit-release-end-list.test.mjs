@@ -4,7 +4,8 @@
  * counts (always), from `kit/core/.saen/release-end-list.mjs`.
  *
  * Fixtures are files in the shapes the stories share (BATCHES.md): the guard's `guard-end-list.jsonl` ({ time, repo,
- * branch, path, change }) and `guard-judge-writes.jsonl` ({ time, repo, branch, path, via, epic }), the rulings log
+ * branch, path, change }) and `check-records/judge-writes.jsonl` ({ time, repo, branch, path, via, epic }; 1.9.4's
+ * `guard-judge-writes.jsonl` before the 1.9.5 fix round), the rulings log
  * (`- <date> <key> = <value>: <reason> (by the lead)`), an ESCALATIONS.md, the watchman's incidents and decisions, and
  * the guards' override and refusal lines. Each test builds a throwaway git repo and state folder.
  */
@@ -19,6 +20,9 @@ const KIT = join(__dirname, '..', '..', 'kit', 'core')
 const CORE = join(KIT, '.saen')
 const TEMPLATE = readFileSync(join(KIT, 'docs', 'epics', '_release-report-template.md'), 'utf8')
 const EPIC = '115-kit-x'
+const WRITES = join('check-records', 'judge-writes.jsonl') // judge-writes.mjs THE RECORD (1.9.5 fix round)
+/** Writes the records in the check-records folder, made 0700 as the kit makes it (other readers check its mode). */
+const putWrites = (w, text) => (mkdirSync(join(w.state, 'check-records'), { recursive: true, mode: 0o700 }), writeFileSync(join(w.state, WRITES), text, { mode: 0o600 }))
 
 const scratch = []
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
@@ -77,7 +81,7 @@ function world({ originRef = true } = {}) {
   const nowMs = Date.now() // after the commits: inside the window, and never later than the report's run
   const now = new Date(nowMs).toISOString()
   const old = '2020-01-01T00:00:00.000Z'
-  // agent-lock-ready.mjs writes `time: Date.now()` (a number) to guard-end-list.jsonl and guard-judge-writes.jsonl
+  // agent-lock-ready.mjs writes `time: Date.now()` (a number) to guard-end-list.jsonl and check-records/judge-writes.jsonl
   return { top, state, id, now, old, nowMs, oldMs: Date.parse(old) }
 }
 
@@ -91,7 +95,7 @@ function fixtures(w) {
     { time: w.nowMs, repo: 'other-repo-0123456789ab', branch: 'main', path: 'x', change: 'not this repo' },
     { time: w.oldMs, repo: w.id, branch: 'main', path: 'old.json', change: 'before the window' },
   ]))
-  put(join(w.state, 'guard-judge-writes.jsonl'), jsonl([
+  putWrites(w, jsonl([
     { time: w.nowMs, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.saen/process.json', via: 'lock', epic: EPIC },
     { time: w.nowMs, repo: w.top, branch: 'story/115.2-y', path: '.saen/kit-hashes.json', via: 'watch', epic: EPIC },
     { time: w.nowMs, repo: w.id, branch: 'feature/epic-999-z', path: '.saen/other.json', via: 'lock', epic: '999-z' },
@@ -132,8 +136,10 @@ describe('DW-4: the four sections from fixture files', () => {
     const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0, stdout: '', stderr: '' })), unread)
     expect(unread).toEqual([])
     for (const step of ['Merge the epic PR to the default branch', 'npm publish', 'spends money', 'Any secret']) expect(parts.end).toContain(step)
-    expect(parts.end).toContain(`- ${w.now} \`.github/workflows/ci.yml\` on \`feature/epic-115-kit-x\`: add a job: units`)
-    expect(parts.end).toContain('`.claude/settings.json` on `story/115.4-x`: a hook entry')
+    // security review M3: the change meant stays in the state file; the report gives a fixed phrase in its place
+    expect(parts.end).toContain(`- ${w.now} \`.github/workflows/ci.yml\` on \`feature/epic-115-kit-x\`: the write meant is in the state file`)
+    expect(parts.end).toContain('`.claude/settings.json` on `story/115.4-x`: the write meant is in the state file')
+    expect(parts.end).not.toMatch(/add a job: units|a hook entry/)
     expect(parts.end).not.toContain('not this repo')
     expect(parts.end).not.toContain('old.json')
     expect(parts.end).toContain('- incident `hooks-missing-aaaaaaaaaaaa`, rule `hooks-missing`, open')
@@ -174,7 +180,7 @@ describe('DW-4: the four sections from fixture files', () => {
 
   it('story 115.7: a time as ms (the writer\'s shape) and as ISO text both count, printed as ISO; any other time is left out', () => {
     const w = world()
-    put(join(w.state, 'guard-judge-writes.jsonl'), jsonl([
+    putWrites(w, jsonl([
       { time: w.nowMs, repo: w.id, branch: 'b', path: '.saen/ms.json', via: 'lock', epic: EPIC },
       { time: w.now, repo: w.id, branch: 'b', path: '.saen/iso.json', via: 'watch', epic: EPIC },
       { time: true, repo: w.id, branch: 'b', path: '.saen/bool.json', via: 'lock', epic: EPIC },
@@ -185,7 +191,7 @@ describe('DW-4: the four sections from fixture files', () => {
     expect(parts.judge).toContain(`- ${w.now} \`.saen/ms.json\` on \`b\` (via lock, epic ${EPIC})`)
     expect(parts.judge).toContain(`- ${w.now} \`.saen/iso.json\` on \`b\` (via watch, epic ${EPIC})`)
     expect(parts.judge).not.toMatch(/bool\.json|none\.json/)
-    expect(parts.end).toContain(`- ${w.now} \`.github/x.yml\` on \`b\`: c`)
+    expect(parts.end).toContain(`- ${w.now} \`.github/x.yml\` on \`b\`: the write meant is in the state file`)
   })
 
   it('judge-check: no judge file changed, a refusal, and no default ref are each said in one line', () => {
@@ -229,7 +235,30 @@ describe('DW-4: the four sections from fixture files', () => {
     const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0 })), unread)
     expect(unread).toEqual(["the state folder's guard-overrides.jsonl is a symbolic link"])
     expect(parts.guard).toContain('| Guard overrides (`guard-overrides.jsonl`) | 0 | 0 |')
-    expect(parts.end).toContain('`a?b?c` on `b`: line?next ?script? ?x?(y)')
+    expect(parts.end).toContain('`a?b?c` on `b`: the write meant is in the state file')
+  })
+
+  it('security review M3: a refused command with a secret-looking token never reaches the report, only time, path and branch', () => {
+    const w = world()
+    const token = ['ghp', 'FAKE0FAKE0FAKE0FAKE0FAKE0FAKE0FAKE0F'].join('_')
+    put(join(w.state, 'guard-end-list.jsonl'), jsonl([
+      { time: w.nowMs, repo: w.id, branch: 'story/115.4-x', path: '.claude/settings.json', change: `{"env":{"GH_TOKEN":"${token}"}}` },
+      { time: w.nowMs, repo: w.id, branch: 'story/115.4-x', path: '', change: `curl -H "Authorization: token ${token}" https://example.invalid` },
+    ]))
+    const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0 })), [])
+    const report = Object.values(parts).join('\n')
+    expect(report).not.toContain(token)
+    expect(report).not.toContain('FAKE0FAKE0')
+    expect(report).not.toMatch(/Authorization|GH_TOKEN/)
+    expect(parts.end).toContain(`- ${w.now} \`.claude/settings.json\` on \`story/115.4-x\`: the write meant is in the state file`)
+  })
+
+  it('security review M1: the allowed writes come from the chained check-records store; a line in the old root file is not read', () => {
+    const w = world()
+    put(join(w.state, 'guard-judge-writes.jsonl'), jsonl([{ time: w.nowMs, repo: w.id, branch: 'b', path: 'package.json', via: 'lock', epic: EPIC }]))
+    const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0 })), [])
+    expect(parts.judge).not.toContain('package.json')
+    expect(parts.judge).toContain('`check-records/judge-writes.jsonl`')
   })
 
   it('two epics: each epic\'s rulings under its name', () => {

@@ -7,7 +7,8 @@
  * `approved` for an open epic, asked in a child process that fails closed.
  * DW-2: watchman-install.mjs escalate() never moves a lead entry of such a repo to the owner after 30 minutes and sends
  * no desktop notice for it; the entry is recorded once as an open decision.
- * DW-3: nothing waits for an end-list item: it stays a report, and escalate() returns at once with nothing moved.
+ * DW-3: nothing waits for an end-list item: it stays a report, and escalate() returns at once with nothing moved; since
+ * the 1.9.5 fix round (security review M2) it counts for the owner's one summary at 30 minutes, Ready or not.
  *
  * Every test runs on temporary folders; the escalate cases use a test system whose notify-send is a fake.
  */
@@ -209,7 +210,7 @@ function lab(ready) {
   l.system = {
     ...W.SYSTEM, platform: 'linux', uid: process.getuid(), home: () => l.home, stateDir: () => l.state, now: () => l.now, repo: () => 'repo-a',
     out: () => {}, err: () => {}, which: (name) => (name === 'notify-send' ? '/fake/notify-send' : null),
-    run: (file, args) => (l.sent.push(args.at(-1)), { code: 0, text: '' }),
+    run: (file, args) => (l.sent.push(args.at(-1)), { code: 0, text: '' }), defaultSettings: () => null, // watchman.notify: summary
     ...(ready === undefined ? {} : { ready }),
   }
   return l
@@ -269,14 +270,32 @@ describe('DW-2: escalate() in a repo with a Ready epic', () => {
 })
 
 describe('DW-3: nothing waits for an end-list item', () => {
-  it('an end-list entry stays the owner\'s, gets no notice and escalate returns with nothing moved', () => {
+  // security review M2 (1.9.5 fix round): an end-list entry of a Ready repo stays the owner's and, 30 minutes old, is
+  // counted for the one summary, as in any repo; nothing is moved, nothing waits
+  it('an end-list entry stays the owner\'s, is counted for the one summary, and escalate returns at once with nothing moved', () => {
     const l = lab(() => true)
     for (const [n, rule] of END.entries()) addIncident(l, { id: `e-${n}`, level: 'owner', rule, time: ago(l, 120) })
     const started = Date.now()
-    expect(W.escalate(undefined, l.system)).toEqual([])
+    expect(W.escalate(undefined, l.system)).toEqual(END.map((_, n) => ({ repo: 'repo-a', id: `e-${n}` })))
     expect(Date.now() - started).toBeLessThan(5000)
     expect(lines(l).map((one) => one.level)).toEqual(['owner', 'owner', 'owner', 'owner'])
-    expect([l.sent, decisions(l)]).toEqual([[], []])
+    expect([l.sent, decisions(l)]).toEqual([['4 items for the owner: node .saen/watchman.mjs status'], []])
     for (const rule of END) expect(R.decide([{ rule, subject: 's' }], { ready: true })[0].act, rule).toBe('report')
+  })
+
+  it('security review M2: an unattended Ready repo whose hooks go missing reaches the owner summary at 30 minutes', () => {
+    const l = lab((repo) => repo === 'repo-a' || repo === 'machine')
+    addIncident(l, { id: 'h-1', level: 'owner', rule: 'hooks-missing', time: ago(l, 10) })
+    expect(W.escalate(undefined, l.system)).toEqual([])
+    expect(l.sent).toEqual([])
+    l.now += 21 * MIN
+    expect(W.escalate(undefined, l.system)).toEqual([{ repo: 'repo-a', id: 'h-1' }])
+    expect(l.sent).toEqual(['1 items for the owner: node .saen/watchman.mjs status'])
+    expect(lines(l).map((one) => one.level)).toEqual(['owner'])
+    addIncident(l, { id: 'g-1', level: 'owner', rule: 'guard-layer-missing', time: ago(l, 40) }, 'machine') // Ready in a known repo
+    const both = W.escalate(undefined, l.system)
+    expect(both).toHaveLength(2)
+    expect(both).toEqual(expect.arrayContaining([{ repo: 'repo-a', id: 'h-1' }, { repo: 'machine', id: 'g-1' }]))
+    expect(lines(l, 'machine').map((one) => one.level)).toEqual(['owner'])
   })
 })

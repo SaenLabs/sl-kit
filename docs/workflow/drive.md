@@ -146,7 +146,9 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   `bash -c`, `sh -c`, `zsh -c`, `node -e`, `node .saen/drive.mjs`, `fail-before.mjs`, `review-tier.mjs`, `git commit
   --no-verify`, `git commit -n`; Edit and Write of `.claude/`, `~/.claude/`, `.saen/`, `.git/`, `~/.saen-kit/`,
   `~/.config/` and `.github/` (`.github/` is allowed to the build and fix sessions of a story whose `## Files` names a path
-  there); reading `.env` files; WebFetch, WebSearch, the question box, Agent and Task.
+  there; a build or fix session may write `.saen/process.json`: its deny list names the script, text and data kinds of
+  `.saen/`, and the agent lock refuses any other `.saen/` file); reading `.env` files; WebFetch, WebSearch, the question
+  box, Agent and Task.
 - **How a rule matches.** Claude Code matches a Bash rule against the start of each simple command, also inside `&&`,
   `;` and `|`, and asks (here: refuses) for a command substitution or a redirect out of the work folder. So a runner
   rule allows the named runner with its arguments and nothing after it; the real call below shows each form.
@@ -216,14 +218,16 @@ exempt and the bug lane are not Ready) a run limit stops the run only until the 
 - **Each ruling is logged**: one line appended to `docs/epics/<folder>/_evidence/rulings.md`,
   `- <YYYY-MM-DD> <key> = <value>: <reason> (by the lead)` (a withdraw: `E<n> = withdrawn`).
 - **A judge file the lock allowed does not stop the run.** The gate step (`judge-check.mjs changed`) and the push pass
-  a changed judge file when the lock let an agent write it after Ready: the guard's record `guard-judge-writes.jsonl`
-  in the state folder holds a write of that path for this epic (`via` lock or watch, story 115.1), and the file is
-  `.saen/process.json` or another JSON data record, never under `.claude/` or `.github/` and never the kit lock. Any
-  other judge file still ends `report ready: judge files changed`; the PR report lists every change either way.
-- **What the lock allows after Ready** (kit 1.9.5, on the epic's branch, `optIn.judgeFromMain` on): writes to
-  `.saen/process.json` and the plain JSON data records `judgeFiles` names, each logged. `.claude/**`, `.github/**`,
-  every script a gate or the lock runs and the kit lock stay refused; a refused write says `added to the end list;
-  carry on without it`, and the run goes on without it.
+  a changed judge file when the lock let an agent write it after Ready: the lock's chained record
+  `check-records/judge-writes.jsonl` in the state folder (a folder the command guard keeps agents out of) holds a
+  write of that path for this epic from one of this repo's work trees (`via` lock or watch, story 115.1), and the
+  path is one the lock allows (below). Any other judge file still ends `report ready: judge files changed`; the PR
+  report lists every change either way.
+- **What the lock allows after Ready** (kit 1.9.5, on the epic's branch, `optIn.judgeFromMain` on), an allow-list
+  (`judge-writes.mjs`): `.saen/process.json` and the plain JSON data records the default branch's `judgeFiles` names,
+  each logged; never a dot path, `package.json` or another file a tool runs (`composer.json`, `deno.json`,
+  `tsconfig*.json`, ...), a hooks file, `.claude/**`, `.github/**`, a script, the kit lock or a path it lists. A
+  refused write says `added to the end list; carry on without it`, and the run goes on without it.
 - **Owner entries go to the lead.** For a repo with a Ready epic the watchman types every `owner` entry `lead`, except
   the owner's end list (`owner-only`, `hooks-missing`, `guard-layer-missing`, `session-idle`); a lead entry 30
   minutes old is recorded as an open decision, never moved to the owner. The run never waits for an end-list item.

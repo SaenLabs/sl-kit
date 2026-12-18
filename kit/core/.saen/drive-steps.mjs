@@ -39,7 +39,8 @@ const GITHUB = ['Edit(.github/**)', 'Write(.github/**)'] // dropped from DENY on
  * allowed one and refuses the rest. */
 const SAEN = ['Edit(.saen/**)', 'Write(.saen/**)']
 const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
-  '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
+  '.saen/*.mts', '.saen/*.cts', '.saen/*.jsx', '.saen/*.tsx', '.saen/*.py', '.saen/*.yaml', '.saen/*.yml', '.saen/*.toml', '.saen/*.jsonc', '.saen/*.json5',
+  '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`]) // another .saen/*.json or a name with no extension: the lock refuses it (S-L4)
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
 const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|git rev-parse HEAD|date -u'),
   bash('node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')] // 1.9.5: no story-ready (the driver's READY)
@@ -168,17 +169,24 @@ export function resultOf(text) {
     findings: found ? Number(found[1]) + Number(found[2]) : null }
 }
 /** Who answered the entry `id` of an ESCALATIONS.md text: { by: 'owner' } (escalate.mjs answer --owner; M2), { by: 'lead',
- * key, value } (answer --lead with --set, after Ready: the answer line `the lead: set <key>=<value>: <reason>`), or null. */
-export function ruledBy(text, id) {
+ * key, value } (answer --lead with --set, after Ready: the answer line `<date>, the lead: set <key>=<value>: <reason>`,
+ * its value of LIMIT_VALUE's shape, and the epic's _evidence/rulings.md text `rulings` holding the line escalate-caps.mjs
+ * wrote with it, `- <date> <key> = <value>: ... (by the lead)`: a hand-written answer alone is no ruling), or null. */
+export function ruledBy(text, id, rulings = '') {
   const entry = /^E\d+$/.test(id ?? '') ? String(text).split(/^## /m).find((e) => e.startsWith(`${id}: answered\n`)) ?? '' : ''
   if (/^- Answer: \d{4}-\d{2}-\d{2}, the owner: "/m.test(entry)) return { by: 'owner' }
-  const set = /^- Answer: \d{4}-\d{2}-\d{2}, the lead: set ([A-Za-z]+)=(\S+): /m.exec(entry)
-  return set && LIMITS.includes(set[1]) ? { by: 'lead', key: set[1], value: set[2] } : null
+  const [, day, key, value] = /^- Answer: (\d{4}-\d{2}-\d{2}), the lead: set ([A-Za-z]+)=(\S+): /m.exec(entry) ?? []
+  if (!LIMITS.includes(key) || !LIMIT_VALUE[key].test(value)) return null
+  const logged = String(rulings).split('\n').some((line) => line.startsWith(`- ${day} ${key} = ${value}: `) && line.endsWith(' (by the lead)'))
+  return logged ? { by: 'lead', key, value } : null
 }
 /** True when the entry `id` has the owner's answer. */
 export const answeredBy = (text, id) => ruledBy(text, id)?.by === 'owner'
 /** The limits the lead may set after Ready (escalate.mjs answer --set <key>=<value>). */
 export const LIMITS = Object.freeze(['maxUsd', 'maxHours', 'workers', 'cpu', 'memory'])
+/** The value of each limit (escalate-caps.mjs parseSet and ruledBy take only these). */
+export const LIMIT_VALUE = Object.freeze({ maxUsd: /^\d{1,6}(\.\d{1,2})?$/, maxHours: /^\d{1,6}(\.\d{1,2})?$/, workers: /^[1-8]$/, cpu: /^[1-9]\d{0,3}$/,
+  memory: /^[1-9]\d{0,5}[MG]$/ })
 /** The cap a driver end names (`stopped: the budget of $<n> ...`, `stopped: the limit of <n> h ...`): { key, was }, or null. */
 export function capOf(end) {
   const m = /^stopped: the (?:budget of \$(\d+(?:\.\d+)?)|limit of (\d+(?:\.\d+)?) h)/.exec(String(end ?? ''))
@@ -189,19 +197,19 @@ export function capOf(end) {
 export function resumeOf({ o, ceiling, old, ruled, now }) {
   const lead = ruled?.by === 'lead' ? ruled : null
   const given = (key) => (lead?.key === key && Number(lead.value) > 0 ? Number(lead.value) : null)
-  const limit = (key) => Math.min(ceiling.drive[key], o[key] ?? given(key) ?? ceiling.drive[key])
+  const kept = (key) => (lead && Number(old?.[key]) > 0 ? Number(old[key]) : null) // L2: a lead answer leaves the other cap as it was
+  const limit = (key) => Math.min(ceiling.drive[key], o[key] ?? given(key) ?? kept(key) ?? ceiling.drive[key])
   return { cap: Math.min(8, Math.floor(given('workers') ?? 8)) || 8, maxUsd: limit('maxUsd'), maxHours: limit('maxHours'),
     startedAt: old?.startedAt && (!old.capStop || lead) ? old.startedAt : now }
 }
-/** A judge file a write after Ready may change (story 115.1): `.saen/process.json` or a JSON data record, never under
- * `.claude/` or `.github/`, nor the kit lock. */
-const WRITABLE = (p) => /^[^\\]+\.json$/.test(p) && !/^(\.claude|\.github)\/|^\.saen\/process-kit\.lock\.json$/i.test(p)
-/** True when every path is WRITABLE and the guard's record (guard-judge-writes.jsonl lines, `records`) holds a write of
- * it by the lock for this epic. A gate's output (a text) gives the paths judge-check.mjs changed lists, only after its
- * finding line. */
-export function lockAllowed(paths, records, epic) {
+/** True when every path is writable after Ready (facts.writable: judge-writes.mjs WRITABLE, an allow-list) and the
+ * lock's record (facts.records: judge-writes.mjs, in the guarded check-records folder) holds a write of it for this
+ * epic in one of this repo's work trees (facts.trees). facts: judge-writes.mjs lockFacts. A gate's output (a text)
+ * gives the paths judge-check.mjs changed lists, only after its finding line. */
+export function lockAllowed(paths, facts, epic) {
+  const { records = [], trees = [], writable = () => false } = facts ?? {}
   const list = typeof paths === 'string' ? (/^judge-check: \d+ judge files? changed since/m.test(paths) ? [...paths.matchAll(/^[ADMT] (.+)$/gm)].map((m) => m[1]) : []) : paths
-  return list.length > 0 && list.every((p) => WRITABLE(p) && records.some((r) => r?.epic === epic && r.path === p && ['lock', 'watch'].includes(r.via)))
+  return list.length > 0 && list.every((p) => writable(p) && records.some((r) => r?.epic === epic && r.path === p && trees.includes(r.repo) && ['lock', 'watch'].includes(r.via)))
 }
 /** The fix plan a red batch check wrote: the last `fix plan:` line's path, only in a saen-batch- folder of `tmp` (L5). */
 export const planPathOf = (text, tmp) => [...String(text).matchAll(/^batch-check: fix plan: [^\n]*: (\/[^\n]*\/saen-batch-[A-Za-z0-9]{6}\/fix-plan\.json)$/gm)]

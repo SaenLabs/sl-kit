@@ -152,14 +152,36 @@ describe('DW-3: watchman.notify', () => {
     expect(lines(l).at(-1).level).toBe('owner')
   })
 
-  it('off in the repo\'s settings at HEAD (a pass not from the installed copy): no notice; summary or not set: one', () => {
+  it('off in the repo\'s settings at its default ref (a pass not from the installed copy): no notice; summary or not set: one', () => {
     for (const [notify, want] of [['off', 0], ['summary', 1], [undefined, 1]]) {
       rmSync(COUNT, { force: true })
-      const l = lab({ cwd: () => '/work/repo-a', settings: () => ({ ok: true, settings: { watchman: { enabled: true, ...(notify ? { notify } : {}) } } }) })
+      const l = lab({ cwd: () => '/work/repo-a', defaultSettings: () => ({ ok: true, settings: { watchman: { enabled: true, ...(notify ? { notify } : {}) } } }) })
       endList(l)
       passes(l, 30)
       expect(notices(), String(notify)).toHaveLength(want)
     }
+  })
+
+  // security review L5: a branch cannot turn the owner's notice off; only the default branch's settings count
+  it('notify off on the branch\'s own HEAD, not on main: the summary is still sent (the default ref is read, not HEAD)', () => {
+    rmSync(COUNT, { force: true })
+    const base = JSON.parse(readFileSync(join(FIXTURES, 'repo-d.json'), 'utf8'))
+    const dir = temp('kit-notify-branch-')
+    const env = { PATH: PATH_BEFORE, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'k', GIT_AUTHOR_EMAIL: 'k@example.invalid', GIT_COMMITTER_NAME: 'k', GIT_COMMITTER_EMAIL: 'k@example.invalid' }
+    const git = (...args) => { const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr) }
+    const put = (watchman) => writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify({ ...base, watchman }))
+    git('init', '-q', '-b', 'main')
+    mkdirSync(join(dir, '.saen'))
+    put({ enabled: true })
+    git('add', '-A')
+    git('commit', '-q', '-m', 'main')
+    git('switch', '-q', '-c', 'story/1.1-quiet')
+    put({ enabled: true, notify: 'off' })
+    git('commit', '-q', '-am', 'notify off on the branch')
+    const l = lab({ cwd: () => dir, settings: (cwd) => O.readCommitSettings('HEAD', cwd) }) // watchman.mjs's SYSTEM.settings
+    endList(l)
+    passes(l, 30)
+    expect(notices()).toHaveLength(1)
   })
 
   it('opt-in.mjs reads summary and off, calls any other value an error, and leaves it out when not set', () => {
