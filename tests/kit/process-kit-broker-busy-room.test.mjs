@@ -103,10 +103,24 @@ describe('R13e (3): busy cores that cannot be read fall back to the load', () =>
   })
 })
 
-describe('R13e (4): the unexplained part is at most half of the CPUs less the reserve', () => {
-  it('no lease, load 45: 31 busy leaves 27 unexplained, capped at 14 (28 - 14 = 14 free); 10 busy leaves 6 (22 free)', () => {
-    expect(status.freeOf([], 0, LIMITS, machine(() => 31)).cpu).toBe(14)
+describe('R13e (4): measured busy cores count whole; only the load is capped at half of the CPUs less the reserve', () => {
+  // ruling R13e-cap (1.9.5 fix round): the half cap is dropped on the measured path and kept on the load fallback
+  it('no lease, load 45: 31 busy leaves 27 unexplained, all of it (1 free); 10 busy leaves 6 (22 free)', () => {
+    expect(status.freeOf([], 0, LIMITS, machine(() => 31)).cpu).toBe(1)
     expect(status.freeOf([], 0, LIMITS, machine(() => 10)).cpu).toBe(22)
+  })
+  it('27 busy of 32, reserve 4: 23 unexplained, 5 free (the cap gave 14); 32 busy: 0 free', () => {
+    expect(status.freeOf([], 0, LIMITS, machine(() => 27)).cpu).toBe(5)
+    expect(status.freeOf([], 0, LIMITS, machine(() => 32)).cpu).toBe(0)
+  })
+  it('the load fallback keeps the cap: load 45 with no busy cores read leaves 14 free', () => {
+    expect(status.freeOf([], 0, LIMITS, machine(() => null)).cpu).toBe(14)
+  })
+  it('freeOf asks busyCores not to wait (it runs under the lease lock), unless told to', () => {
+    const seen = []
+    status.freeOf([], 0, LIMITS, machine((wait) => (seen.push(wait), 10)))
+    status.freeOf([], 0, LIMITS, machine((wait) => (seen.push(wait), 10)), true)
+    expect(seen).toEqual([false, true])
   })
   it('a load at or under maxLoad per CPU subtracts nothing, whatever the busy cores', () => {
     const quiet = { ...machine(() => 31), loadavg: () => [16, 16, 16] }
@@ -134,7 +148,8 @@ describe('busyCores: two samples of /proc/stat', () => {
   it('warm: a kept sample 1 to 30 s old pairs with no pause; one over 30 s old is not used', () => {
     const state = temp('kit-busy-state-')
     mkdirSync(join(state, 'use'), { mode: 0o700 })
-    writeFileSync(join(state, 'use', 'machine.json'), JSON.stringify({ samples: [{ at: 5_000, busy: 0, total: 1_000 }, { at: 18_000, busy: 1_000, total: 2_000 }] }), { mode: 0o600 })
+    // one kept sample, 2 s old: none is 5 s old, so (wait, the default) the newest 1 s old pairs, as before
+    writeFileSync(join(state, 'use', 'machine.json'), JSON.stringify({ samples: [{ at: 18_000, busy: 1_000, total: 2_000 }] }), { mode: 0o600 })
     let pauses = 0
     const system = (at, text) => ({ platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => at, readFile: () => text, pause: () => (pauses += 1) })
     // 20 s: the 18 s sample pairs: 1,600 - 1,000 busy of 3,000 - 2,000 ticks on 2 CPUs (0.6 x 2)
@@ -143,5 +158,31 @@ describe('busyCores: two samples of /proc/stat', () => {
     // 51 s: every kept sample is over 30 s old: a fresh pair (the same text twice: 0 busy of 0 ticks gives null)
     expect(status.busyCores(system(51_000, stat(1_600, 1_400)))).toBe(null)
     expect(pauses).toBe(1)
+  })
+  // final review L1 and ruling R13e: the figure is the mean over the kept window (5 to 30 s), and under the lock
+  // (wait false) a missing pair never sleeps: the sample is kept and the look takes the load path
+  const keptAt = (samples) => {
+    const state = temp('kit-busy-state-')
+    mkdirSync(join(state, 'use'), { mode: 0o700 })
+    writeFileSync(join(state, 'use', 'machine.json'), JSON.stringify({ samples }), { mode: 0o600 })
+    return state
+  }
+  const ticks = (busy, total) => Buffer.from(`cpu  ${busy} 0 0 ${total - busy} 0 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\ncpu1 1 1 1 1 1 1 1 1 0 0\n`)
+  it('mean: half busy for 8 s, then a 2 s burst on both CPUs, reads 1.2 CPUs (the window), not 2 (the burst)', () => {
+    const state = keptAt([{ at: 10_000, busy: 0, total: 2_000 }, { at: 18_000, busy: 800, total: 3_600 }])
+    let pauses = 0
+    for (const wait of [false, true]) {
+      const system = { platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => 20_000, readFile: () => ticks(1_200, 4_000), pause: () => (pauses += 1) }
+      expect(status.busyCores(system, wait)).toBeCloseTo(1.2, 6)
+    }
+    expect(pauses).toBe(0)
+  })
+  it('no wait: with no sample 5 s old it keeps this one, sleeps not, and gives null', () => {
+    const state = keptAt([{ at: 18_000, busy: 800, total: 3_600 }])
+    let pauses = 0
+    const system = { platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => 20_000, readFile: () => ticks(1_200, 4_000), pause: () => (pauses += 1) }
+    expect(status.busyCores(system, false)).toBe(null)
+    expect(pauses).toBe(0)
+    expect(JSON.parse(readFileSync(join(state, 'use', 'machine.json'), 'utf8')).samples.map((one) => one.at)).toEqual([18_000, 20_000])
   })
 })
