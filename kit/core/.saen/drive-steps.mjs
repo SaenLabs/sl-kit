@@ -5,7 +5,8 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins only; it reads and
 // writes nothing and starts nothing. Importing it runs nothing; drive.mjs and the tests import it.
 //
-// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git merge` (builders), and
+// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git rev-parse HEAD` (the
+// return block's COMMIT, 1.9.5), `git merge` (builders), and
 // `date -u`, the kit's read-only story scripts, and `node .saen/broker.mjs run --record own-tests --story <its story>
 // --class builder --what <its story>-tests -- <runner>` where <runner> is the first plain words of one of the repo's
 // own commands (commands.verifyChanged, unitAll, verifyCommit, typecheck: runnersOf), never an interpreter or a
@@ -20,7 +21,8 @@
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
-// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText.
+// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
+// commitBooks, commitPaths, judgeBase.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -39,8 +41,8 @@ const SAEN = ['Edit(.saen/**)', 'Write(.saen/**)']
 const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
   '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|date -u'),
-  bash('node .saen/story-ready.mjs|node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')]
+const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|git rev-parse HEAD|date -u'),
+  bash('node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')] // 1.9.5: no story-ready (the driver's READY)
 /** A program that runs any code it is given (M1): alone, or with one of SUBS, it is never a runner. */
 const [LAUNCHER, SUBS] = [/^(node|nodejs|deno|bunx?|npx|npm|pnpm|pnpx|yarn|python[0-9.]*|py|pipx?|uvx?|poetry|ruby|perl|php|java|go|cargo|dotnet|make)$/,
   /^(exec|dlx|x|run-script|publish|create|init)$/]
@@ -102,7 +104,13 @@ export const childEnv = (env, { session, driver, epic, stateDir }) => ({ ...Obje
 /** The handoff of an agent step: fixed words, ids and paths only. s: { epic, branch, base, stories, out(id, ext) }. */
 export function promptOf(s, id, step) {
   const [kind, rest, file] = [kindOf(id), restOf(id), s.stories.find((x) => x.id === storyOf(id))?.file]
-  const [end, review] = ['\nEnd with the builder return block of docs/workflow/build.md (STATUS, COMMIT, FILES, CHECKS, OPEN).',
+  const [end, review] = ['\nBash runs only what docs/workflow/drive.md "Tools and allow rules" lists (git status, add, commit and merge, date -u, the ' +
+    "kit's story scripts, the test line above), one plain command a call, no shell variables; the compile check is that test run (no node --check). " +
+    'A refused command does not end the step: go on with the allowed ones. The driver makes the units record and runs story-ready at READY: ' +
+    'run neither yourself.\nEnd your reply with exactly these five lines (the builder return block of docs/workflow/build.md): ' +
+    'STATUS: done (when the story is built); COMMIT: <the full id git rev-parse HEAD prints>; FILES: <every path node .saen/story-scope.mjs ' +
+    `--story <its file> --base ${s.branch} lists, the companion too, comma-separated>; CHECKS: <record id> own-tests <exit>, joined by "; " ` +
+    '(each id a broker run printed); OPEN: none, or one line. Write no other file, no reply file: the driver checks the block.',
     `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
     `at the merge, so do not write it; record its own tests as story ${step.fixId}.${end}`
@@ -118,7 +126,10 @@ export function promptOf(s, id, step) {
       security: `The security review of the whole epic diff ${s.base}..HEAD ${gate}.${review}`,
       final: `The final review of the whole epic diff ${s.base}..HEAD, every changed line read once; keep only findings you cannot disprove ${gate}.${review}`,
       retro: `Write the retro (docs/epics/_retro-template.md) and _evidence/pr-body.md (docs/epics/_pr-template.md; its tier line from ${s.out('tier')}); commit them ` +
-        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. End with STATUS: done.',
+        'with _evidence/drive-log.jsonl and _evidence/agent-runs.jsonl as they are. Bash runs only git status, git add, git commit and date -u, one plain ' +
+        `command a call (no &&, no braces, no shell variables): git add docs/epics/${s.epic}/RETRO.md docs/epics/${s.epic}/_evidence/pr-body.md ` +
+        `docs/epics/${s.epic}/_evidence/drive-log.jsonl docs/epics/${s.epic}/_evidence/agent-runs.jsonl, then git commit -m "docs(${s.epic}): the retro". ` +
+        'A refused command does not end the step: the driver commits these files when they are there. End with STATUS: done.',
     }[kind]}`
 }
 
@@ -219,8 +230,9 @@ export function ceilingsOf(git, read) {
   }
   return { drive }
 }
-/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1). */
-export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE)/.test(n) &&
+/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1);
+ * ready: READY's epic, as SAEN_READY_DRIVEN, so story-ready leaves the token line to the driver's retro (1.9.5). */
+export const scriptEnvOf = (env, stateDir, tokens, ready = false) => ({ ...(ready && { SAEN_READY_DRIVEN: ready }), ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
   (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))), SAEN_STATE_DIR: stateDir })
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
  * of a drive before; answered: ruledBy of old.escalation; guard: .saen/command-guard.mjs is there; hooks:
@@ -348,3 +360,42 @@ export function statusLines({ epic, state, open, now, idle }) {
 export const runLines = (state) => Object.entries(state.steps).filter(([id, s]) => AGENTS[kindOf(id)] && s.ended).map(([id, s]) => ({
   date: new Date(s.ended).toISOString().slice(0, 10), story: ['build', 'review', 'fix'].includes(kindOf(id)) && /^\d{1,4}\.\d{1,4}$/.test(storyOf(id)) ? storyOf(id) : '-',
   stage: AGENTS[kindOf(id)][2], model: s.model, tokens: s.tokens ?? null, minutes: s.minutes ?? null, kind: 'agent', note: `drive ${id}` }))
+/** What the retro adds to the epic's token log (1.9.5): the token hook's line of each session a driver of this epic
+ * started (agent-runs.mjs writes them to <state>/drive/session-lines.jsonl, never a worktree), then runLines.
+ * read(name): the JSON lines of a file of the state folder; the registry is sessions.mjs DRIVEN. log: the epic's drive
+ * log, whose `start` lines name its drivers. */
+export function retroLines(state, read, log = []) {
+  const drivers = log.filter((e) => e?.type === 'start').map((e) => e.driver)
+  const mine = new Set(read('drive/sessions.jsonl').filter((r) => drivers.includes(r?.driver) && UUID.test(r?.session ?? '')).map((r) => r.session))
+  return [...read('drive/session-lines.jsonl').filter((l) => mine.has(l?.agentId)), ...runLines(state)]
+}
+/** The epic's own bookkeeping the escalation script (a stop) and the lead's answer write in the integration worktree,
+ * committed there by the driver at the stop and before a keeper uses the tree again, so merge-story finds it clean
+ * (1.9.5). Only these two paths, with a pathspec commit, never anything else staged. git(...args): that tree's git,
+ * -> { code, text }. -> null (nothing to commit), the paths committed, or why not. */
+export const commitBooks = (git, epic) =>
+  commitPaths(git, [`docs/epics/${epic}/ESCALATIONS.md`, `docs/epics/${epic}/_evidence/rulings.md`], `docs(${epic}): escalations and rulings of the epic driver`)
+/** Commits those of `paths` that git status shows changed or new, in one pathspec commit (never anything else staged).
+ * -> null (none changed), the paths committed, or why not (a string). */
+export function commitPaths(git, paths, message) {
+  const changed = paths.filter((p) => String(git('status', '--porcelain', '--untracked-files=all', '--', p).text ?? '').split('\n').some((l) => l.slice(3) === p)) // not a warning
+  if (changed.length === 0) return null
+  for (const args of [['add', '--', ...changed], ['commit', '-q', '-m', message, '--', ...changed]]) {
+    if (git(...args).code !== 0) return `git ${args[0]} of ${changed.join(', ')} failed`
+  }
+  return changed
+}
+/** The base the gate gives judge-check (1.9.5): the merge-base of the epic's recorded base (the integration tip at the
+ * first start, after the plan's commits, so not on the default branch) and the default ref as judge-check resolves it
+ * (refs/remotes/origin/HEAD, else refs/remotes/origin/main); the recorded base when git cannot say (judge-check then
+ * refuses with its own line). git(...args) -> { code, text }. */
+export function judgeBase(git, base) {
+  const named = String(git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').text ?? '').trim()
+  const ref = /^refs\/remotes\/origin\/[A-Za-z0-9._/-]+$/.test(named) && !named.includes('..') ? named : 'refs/remotes/origin/main'
+  const found = git('merge-base', base, ref)
+  const id = String(found.text ?? '').trim()
+  return found.code === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(id) ? id : base
+}
+/** Why a story's worktree is not reused (L1): its branch and at most 10 lines of `git status --porcelain`. */
+export const dirtyWhy = (path, branch, on, dirty) => [`${path} is not a clean worktree of ${branch}: on ${on || '(none)'}, git status exit ${dirty.code}`,
+  ...String(dirty.text ?? '').split('\n').filter(Boolean).slice(0, 10)].join('\n  ')

@@ -324,6 +324,7 @@ function fake(l, { step = () => undefined, kit = [], crash = () => false } = {})
         git(o.cwd, 'add', '-A')
         git(o.cwd, 'commit', '-q', '-m', id)
       }
+      if (id === 'retro') writeFileSync(join(o.cwd, 'docs', 'epics', EPIC, 'RETRO.md'), '# Retro\n') // 1.9.5: the driver checks and commits it
       const said = /^(review|security|final)\b/.test(id) ? 'FINDINGS: 0 0 0' : 'STATUS: done'
       writeFileSync(o.out, o.input === undefined ? `${custom.text ?? 'ok'}\n` : `${JSON.stringify({ type: 'result', is_error: false, result: said, total_cost_usd: custom.cost ?? 0.25, usage: {} })}\n`)
       return { pid: pid++, done: Promise.resolve(custom.code ?? 0) }

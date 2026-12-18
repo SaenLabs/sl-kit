@@ -51,7 +51,9 @@
 //     note`, a finding. Not set up, or hooks.mjs cannot say (not loaded, the settings or the lock not readable): one
 //     line, `story-ready: token line not checked: <why> (node .saen/hooks.mjs check)`, and no finding. Kit 1.8.5: when
 //     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it fails one line
-//     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is.
+//     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is. Kit 1.9.5: a READY
+//     drive.mjs runs (SAEN_READY_DRIVEN set) collects and checks nothing, so it writes nothing in the story's worktree:
+//     `story-ready: token line not checked: the epic driver adds its sessions' lines at the retro`.
 //   - UNIT SUITES (1.9.0): a green record of the whole unit suite covering T: builder-return.mjs unitsCheck (its top).
 // Every printed value has its control characters and direction marks escaped.
 // Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
@@ -351,6 +353,8 @@ function buildLine(piece, id) {
 /** The TOKEN LINE rule for story `id` of epic folder `folder`: { lines, notes }. */
 function tokenFindings(top, folder, id, system) {
   const notChecked = (why) => ({ lines: [], notes: [`${NAME}: token line not checked: ${why} (node .saen/hooks.mjs check)`] })
+  const driven = (system.env ?? process.env).SAEN_READY_DRIVEN
+  if (typeof driven === 'string' && driven !== '') return { lines: [], notes: [`${NAME}: token line not checked: the epic driver adds its sessions' lines at the retro`] }
   if (HOOKS === null) return notChecked('hooks.mjs cannot be loaded')
   const hook = lstatSync(join(top, '.saen', 'agent-runs.mjs'), { throwIfNoEntry: false })
   if (hook?.isFile() !== true) return notChecked('the token hook is not set up')
@@ -365,7 +369,7 @@ function tokenFindings(top, folder, id, system) {
     return notChecked('the token hook is not set up')
   }
   const log = folder === null ? 'the epic folder (the story file is in none)' : `docs/epics/${folder}/${TOKEN_LOG.join('/')}`
-  const made = folder === null ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5)
+  const made = folder === null || String((system.env ?? process.env).SAEN_DRIVE_SESSION ?? '') !== '' ? null : system.collect?.(top, folder) // the collector first (kit 1.8.5); never inside a driver's session, which would write the log into its worktree (1.9.5)
   const said = made == null || made.ok ? [] : [`${NAME}: tokens not collected: ${show(made.why)}; the log is read as it is`]
   const trees = [top]
   const other = folder === null || ROLES === null ? null : ROLES.epicTree(top, folder)

@@ -68,6 +68,7 @@ function session(o, id, { said = {}, files = {} } = {}) {
   if (kind === 'fix' && /merge \S+ into the story/.test(readFileSync(why, 'utf8'))) git(o.cwd, 'merge', '-q', '--no-ff', '-m', 'take the green tip', BRANCH)
   else {
     if (kind !== 'retro') writeFileSync(join(o.cwd, files[id] ?? `${id.replace(/\W/g, '_')}.txt`), `${id}\n`)
+    else writeFileSync(join(o.cwd, 'docs', 'epics', EPIC, 'RETRO.md'), '# Retro\n') // 1.9.5: the retro's file, which the driver checks
     git(o.cwd, 'add', '-A')
     git(o.cwd, 'commit', '-q', '-m', id)
   }

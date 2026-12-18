@@ -483,6 +483,23 @@ describe('DW-13, DW-14: READY asks for the story\'s token line where the token h
   it('DW-13: no build line of the story: the finding', () => {
     expect(tokenLab().ready().lines).toContain(NONE)
   })
+  it('1.9.5: a READY the epic driver runs (SAEN_READY_DRIVEN) collects nothing and leaves the token line to the retro', () => {
+    const t = tokenLab()
+    let collected = 0
+    const system = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: { SAEN_READY_DRIVEN: FOLDER },
+      collect: () => ((collected += 1), { ok: true }) }
+    const found = RR.readyFindings({ top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [] }, system)
+    expect(tokenLines(found)).toEqual(["story-ready: token line not checked: the epic driver adds its sessions' lines at the retro"])
+    expect(collected).toBe(0)
+  })
+  it('1.9.5: story-ready run inside a driver\'s session (no READY mark) still checks the line but never runs the collector', () => {
+    const t = tokenLab()
+    let collected = 0
+    const system = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: { SAEN_DRIVE_SESSION: '11111111-1111-4111-8111-111111111111' },
+      collect: () => ((collected += 1), { ok: true }) }
+    expect(RR.readyFindings({ top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [] }, system).lines).toContain(NONE)
+    expect(collected).toBe(0)
+  })
   it('DW-13: a hook line of stage build with the story counts', () => {
     expect(tokenLines(tokenLab({ lines: [hookLine()] }).ready())).toEqual([])
   })

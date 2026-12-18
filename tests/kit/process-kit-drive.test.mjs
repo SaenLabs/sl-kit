@@ -89,6 +89,7 @@ function fake(l, { approvals = 0, env = {}, step = () => undefined, crash = () =
       const custom = step({ ...o, id }, id) ?? {}
       if (custom.never) return { pid: p, done: new Promise((done) => waiting.set(p, done)) }
       if (/^build:|^fix(er)?:|^finalfix/.test(id)) { writeFileSync(join(o.cwd, `${id.replace(/\W/g, '_')}.txt`), id); git(o.cwd, 'add', '-A'); git(o.cwd, 'commit', '-q', '-m', id) }
+      if (id === 'retro') writeFileSync(join(o.cwd, 'docs', 'epics', EPIC, 'RETRO.md'), '# Retro\n') // 1.9.5: the driver commits it
       if (id.startsWith('merge-story.mjs')) {
         const s = o.args[o.args.indexOf('--story') + 1]
         git(o.cwd, 'merge', '--no-ff', '--no-edit', git(o.cwd, 'for-each-ref', '--format=%(refname:short)', `refs/heads/story/${s}-*`).stdout.trim())
@@ -268,7 +269,7 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     const allowed = (o) => (o.args.includes('--allowedTools') ? o.args.slice(o.args.indexOf('--allowedTools') + 1, o.args.indexOf('--disallowedTools')) : [])
     const steps = join(l.dir(), 'steps')
     expect(allowed(sessions.find((o) => o.id === 'build:1.1'))).toEqual(['Edit(./**)', 'Write(./**)', 'Bash(git status:*)', 'Bash(git add:*)', 'Bash(git commit:*)',
-      'Bash(date -u:*)', 'Bash(git merge:*)', 'Bash(node .saen/story-ready.mjs:*)', 'Bash(node .saen/builder-return.mjs:*)', // no node --check (L2)
+      'Bash(git rev-parse HEAD:*)', 'Bash(date -u:*)', 'Bash(git merge:*)', 'Bash(node .saen/builder-return.mjs:*)', // no node --check (L2), no story-ready (1.9.5: the driver's READY)
       'Bash(node .saen/story-scope.mjs:*)', 'Bash(node .saen/affected-tests.mjs:*)',
       'Bash(node .saen/broker.mjs run --record own-tests --story 1.1 --class builder --what 1.1-tests -- npx vitest run:*)', `Read(/${steps}/**)`])
     expect(allowed(sessions.find((o) => o.id === 'review:1.1'))).toEqual([`Read(/${steps}/**)`]) // a review: no Bash, no write
@@ -277,7 +278,7 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     for (const id of ['review:1.1', 'security', 'final']) expect(existsSync(join(steps, `${id.replace(':', '_')}.diff`)), id).toBe(true) // the keeper's diff
     // the fail-before run is the keeper's, with the repo's own runner; no session gets fail-before.mjs or review-tier.mjs
     expect(f.calls.launch.find((o) => o.id === 'fail-before.mjs run').args.slice(1)).toEqual(['run', '--epic', EPIC, '--', 'npx', 'vitest', 'run', '{file}'])
-    expect(f.calls.launch.filter((o) => ['check-gate.mjs pr', 'release-report.mjs check'].includes(o.id)).map((o) => o.id)).toEqual(['check-gate.mjs pr', 'release-report.mjs check'])
+    expect(f.calls.launch.filter((o) => ['check-gate.mjs pr', 'drive-close.mjs --epic'].includes(o.id)).map((o) => o.id)).toEqual(['check-gate.mjs pr', 'drive-close.mjs --epic']) // 1.9.5: the report, then its check
     for (const o of sessions) {
       const id = o.args[o.args.indexOf('--session-id') + 1]
       expect(o.file).toBe('/opt/fake/claude')
@@ -291,6 +292,8 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     for (const o of scripts) expect([o.env.SAEN_GUARD_OVERRIDE, o.env.CLAUDE_CODE_SESSION_ID, o.env.GH_TOKEN, o.env.SAEN_STATE_DIR]).toEqual([undefined, undefined, undefined, l.state]) // L1
     const tree = join(l.base, 'wt', '1-int')
     expect(scripts.find((o) => o.id.startsWith('batch-check')).cwd).toBe(tree)
+    const readies = scripts.filter((x) => x.id.startsWith('story-ready'))
+    expect(readies.length > 0 && readies.every((o) => o.args.slice(-2).join(' ') === '--base feature/epic-1-trial')).toBe(true) // checks.ready (1.9.5)
     const evidence = join(tree, 'docs', 'epics', EPIC, '_evidence')
     expect(readJsonLines(join(evidence, 'drive-log.jsonl')).some((e) => e.type === 'step-end' && e.usd === 0.25)).toBe(true)
     // the token lines model-check.mjs reads: every stage on its tier, nothing fails
@@ -529,7 +532,7 @@ describe('H5 to H7, M1 to M10, the Lows: the keeper', () => {
     const f = fake(l)
     expect(await D.main(['start', '--epic', EPIC, '--foreground'], f.system)).toBe(0)
     expect(stateOf(l).end).toBe('PR ready: walk pending (the epic has screens; nothing pushed)')
-    expect(f.calls.launch.some((o) => ['check-gate.mjs pr', 'release-report.mjs check'].includes(o.id) || o.file === 'git' || o.file === 'gh')).toBe(false)
+    expect(f.calls.launch.some((o) => ['check-gate.mjs pr', 'drive-close.mjs --epic'].includes(o.id) || o.file === 'git' || o.file === 'gh')).toBe(false)
   }, 60_000)
   it('L1: a folder at a story\'s worktree path that is not its clean worktree is refused, never reused', async () => {
     const l = one()
