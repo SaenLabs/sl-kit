@@ -25,7 +25,9 @@
 // THE PR RULE (owedLines; check-gate.mjs pr, under the 1.8.5 rules). An owed line whose commit is in the PR's history is
 // covered by a full-run record of the epic (check-records.mjs; never a re-run, whose list is a filter) that is clean, on
 // that commit or a later one of the PR's history, and ran every check: it passed, was cut with every cut file cleared
-// (check-chain.mjs uncleared), or failed with its complete list (chain-links.mjs redStart). Each owed check not covered:
+// (check-chain.mjs uncleared), or failed with its complete list (chain-links.mjs redStart), or with its red and cut list
+// once every cut file is cleared (red-cut.mjs, kit 1.9.5: until then it ran only the checks that ran). Each owed check
+// not covered:
 //   checks: owed to the full run: <check, or every browser check> (batch check of <sha 12>: <reason>); run node
 //   .saen/full-check.mjs start
 // NOTHING OWED IS DROPPED: for each commit whose screens lines say they owe n lines, the owed record must hold at least n
@@ -283,7 +285,7 @@ export function owedLines({ top, epic, head, t, failureList = null }, system = S
     return [...lines, `checks: check records cannot be read: ${why(error)}`]
   }
   const ranAll = (run) => run.kind === 'full-run' && run.clean === true && t.isAncestor(run.commit, head) &&
-    (run.what === 'pass' || (run.what === 'cut' && uncleared(run, records).length === 0) ||
+    uncleared(run, records).length === 0 && (run.what === 'pass' || run.what === 'cut' || // a red one's cuts too (1.9.5)
       (run.what === 'fail' && failureList !== null && redStart(run, { top, epic, failureList }, system).checks !== undefined))
   const runs = records.filter(ranAll)
   for (const one of owed) {

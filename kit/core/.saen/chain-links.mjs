@@ -21,7 +21,8 @@
 // needs a green screens line (when the repo sets that part) or a passing link that covers it; and the units parts must
 // be green on the tip. Documents: docs/epics/<epic>/, docs/releases/, and another epic's documents that are as they
 // are on the default branch (check-chain.mjs tools). A red full run that may start a chain (below) ran the screens too
-// (kit 1.8.8, ruling R7): it covers every ancestor of its own commit, never a later one (redRuns).
+// (kit 1.8.8, ruling R7): it covers every ancestor of its own commit, never a later one (redRuns); a red and cut one
+// only once every cut file is cleared (red-cut.mjs uncleared, kit 1.9.5).
 // A FIX FOR A RED BATCH (fixProblem). While the batch check of commit R is red, a story may start when its file,
 // committed on the integration tip, has the one line `**Fixes batch check**: <first 12 of R>`, and the story has no
 // file in R's tree. R must be the tip, or the tip only follows it with documents; its red part ran to its end on a
@@ -30,8 +31,8 @@
 // THE MERGE GATE (kit 1.9.2, mergeProblem; check-gate.mjs mergeGate states it): the code commits after the newest
 // green commit are merges of the merging story's batch or of fix stories, and the story holds that green commit's code.
 // A RED FULL RUN THAT MAY START A CHAIN (redStart): it ended by itself (what `fail`, no signal, an exit code under
-// 126) on a clean tree, and full-check-results.mjs has its complete list, read with the default refs'
-// commands.failureList.
+// 126) on a clean tree, and full-check-results.mjs has its complete list, or its red and cut list (red-cut.mjs listWhy),
+// read with the default refs' commands.failureList.
 // A FIX STORY AFTER IT (builtBefore, namedFix): a story with a green own-tests record on an ancestor of F, written
 // before F's, or one with no file in F's tree whose committed file has the line `**Fixes full run**: <first 12 of F>`.
 //
@@ -48,6 +49,7 @@ import { appendChained, chained, isTestFile, read as readRecords, storeName,
   SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { readList } from './full-check-results.mjs'
 import { defaultCommit } from './pr-base.mjs'
+import { listWhy, uncleared } from './red-cut.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
 const SETTINGS = '.saen/process.json'
@@ -422,8 +424,9 @@ function storedHash({ n, ...record }, top, epic, system) {
   if (JSON.stringify(all[n]?.record) !== JSON.stringify(record)) throw new Error('its record is not where it was')
   return sha256(all[n].line)
 }
-/** { checks } (every check that failed in the red full run F), or { line } when F starts no chain. F: a check record
- * with its index n among the epic's; failureList: the sha256 of the default refs' commands.failureList. */
+/** { checks (every check that failed in the red full run F), cut (its cut files: [] unless red and cut) }, or { line }
+ * when F starts no chain. F: a check record with its index n among the epic's; failureList: the sha256 of the default
+ * refs' commands.failureList. */
 export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
   const no = (text) => ({ line: `checks: the full run on ${short(F.commit)} was red and ${text}: ${FULL}` })
   if (F.signal !== null) return no(`was stopped by ${F.signal}`)
@@ -436,18 +439,20 @@ export function redStart(F, { top, epic, failureList }, system = SYSTEM) {
     return no(`its list of failed checks cannot be read (${why(error)})`)
   }
   if (list === null) return no('has no saved list of failed checks')
-  if (!list.complete || list.checks.length === 0) return no('its list of failed checks is not complete')
+  const bad = listWhy(list, F) // a complete list, or a red and cut one (red-cut.mjs)
+  if (bad !== null) return no(bad)
   if (list.commit !== F.commit) return no('its list of failed checks is of another commit')
   if (list.failureList !== failureList) return no('its list came from another commands.failureList than the default')
-  return { checks: list.checks }
+  return { checks: list.checks, cut: list.cut ?? [] }
 }
-/** The commits of the epic's red full runs that may start a chain (redStart): each ran every check, the screens too.
- * failureList: the default refs' hash, or null (then none). A store that cannot be read gives none. */
+/** The commits of the epic's red full runs that may start a chain (redStart) and ran every check, the screens too: a
+ * red and cut one once its cut files are cleared. failureList: the default refs' hash, or null (then none). A store
+ * that cannot be read gives none. */
 export function redRuns({ top, epic, failureList }, system = SYSTEM) {
   if (failureList === null) return []
   try {
     const records = readRecords({ epic }, at(top, system)).map((record, n) => ({ ...record, n }))
-    return records.filter((r) => r.kind === 'full-run' && r.what === 'fail' &&
+    return records.filter((r) => r.kind === 'full-run' && r.what === 'fail' && uncleared(r, records).length === 0 &&
       redStart(r, { top, epic, failureList }, system).checks !== undefined).map((r) => r.commit)
   } catch {
     return []

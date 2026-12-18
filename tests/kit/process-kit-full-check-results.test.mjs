@@ -586,7 +586,9 @@ describe('DW-4 and DW-6: a red run that ended by itself', () => {
     ['no SAEN_COMPLETE_FILE', `${RED}; exit 1`, 'the command did not say that every part ran', ['a', 'b']],
     ['other text in it', `${RED}; echo 'complete, almost' > "$SAEN_COMPLETE_FILE"; exit 1`,
       'the command did not say that every part ran', ['a', 'b']],
-    ['a cut file', `${RED}; ${COMPLETE}; echo tests/a.js >> "$SAEN_CUT_FILE"; exit 1`,
+    // kit 1.9.5 (story 116.1): cut paths make a red and cut run (process-kit-red-cut-chain.test.mjs); a cut group
+    // cannot be named to commands.runChecks, so it still needs a new full run
+    ['a cut group', `${RED}; ${COMPLETE}; echo group:slow >> "$SAEN_CUT_FILE"; exit 1`,
       'files were cut by a time limit', ['a', 'b']],
     ['a tree that changed', `${RED}; ${COMPLETE}; echo x > new.txt; exit 1`, 'the tree was not clean or HEAD moved',
       ['a', 'b']],
