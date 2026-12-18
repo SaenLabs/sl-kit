@@ -562,7 +562,7 @@ describe('114.2 the pure parts', () => {
     expect(R.lowerable([], head)).toBe(false)
     expect(R.lowerable([at('builder', 3), at('final', 3)], head)).toBe(false)
     expect(R.lowerable([at('nightly', 1)], head)).toBe(false)
-    expect(R.lowerable([at('nightly', 3, undefined)], head)).toBe(false)
+    expect(R.lowerable([at('nightly', 3, null)], head)).toBe(false)
     expect(R.lowerable([at('nightly', 3)], null)).toBe(false)
   })
   it('DW-5 useReader: broker-caps.mjs used(lease, sys) when there; else cpuUsed and useOf as 1.9.2', () => {
