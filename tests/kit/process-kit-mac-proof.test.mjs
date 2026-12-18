@@ -194,6 +194,25 @@ describe('mac-proof.mjs: arguments, scrub and the names check', () => {
     expect(secretLike(line)).toBe(false)
     expect(leaks(line, WHO)).toEqual([])
   })
+  it("scrubs the value of a JSON signature field (plain and escaped), keeping the key", () => {
+    const blob = ['CAQS4wUKEAgkGA', MIX, '/', MIX.slice(3), '+', MIX.slice(7), '=='].join('')
+    const plain = `{"type":"thinking","thinking":"","signature":"${blob}"}`
+    const escaped = `"text":"{\\"type\\":\\"thinking\\",\\"signature\\":\\"${blob}\\"}"`
+    expect(scrub(plain, WHO)).toBe('{"type":"thinking","thinking":"","signature":"<SIGNATURE>"}')
+    expect(scrub(escaped, WHO)).toBe('"text":"{\\"type\\":\\"thinking\\",\\"signature\\":\\"<SIGNATURE>\\"}"')
+    for (const line of [plain, escaped]) expect(leaks(scrub(line, WHO), WHO)).toEqual([])
+    expect(scrub('{"signature":"short-value"}', WHO)).toBe('{"signature":"short-value"}')
+  })
+  it('scrubs the dashed form of the temporary folder and of the home in a project folder name', () => {
+    const tmp = ['-private', '-var-folders', '-x8', '-py3psn311-n4zy6xq5hpg79m0000gn', '-T'].join('')
+    const slug = `<HOME>/.claude/projects/${tmp}-kit-live-epic-xUjfxA-repo/memory/`
+    expect(scrub(slug, WHO)).toBe('<HOME>/.claude/projects/<TMP>-kit-live-epic-xUjfxA-repo/memory/')
+    expect(scrub(`${tmp.replace('-private', '')}-kit-live-epic-HXY83q-repo/x`, WHO)).toBe('<TMP>-kit-live-epic-HXY83q-repo/x')
+    expect(scrub(['-private', '-var-folders', '-x1', '-abc-0000gn', '-T-kit-live-repo'].join(''), WHO)).toBe('<TMP>-kit-live-repo')
+    const home = ['-Users', '-jdoe', '-work-proj'].join('')
+    expect(scrub(`projects/${home}/a.jsonl`, WHO)).toBe('projects/<HOME>-work-proj/a.jsonl')
+    for (const line of [slug, `projects/${home}/a.jsonl`]) expect(leaks(scrub(line, WHO), WHO)).toEqual([])
+  })
   it('finds nothing in sample log lines built from the shapes of the second real Mac run', () => {
     const lines = [
       `{"type":"assistant","message":{"id":"${MSG}","content":[{"type":"tool_use","id":"${TOOLU}","name":"Read","input":{"file_path":"<TMP>/kit-live-epic-xUjfxA/wt/12.1/docs/epics/12-live/stories/STORY-12.1-sum.md"}}]}}`,

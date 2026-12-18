@@ -85,11 +85,20 @@ export function whoHere() {
   return { homes: [...new Set([homedir(), userInfo().homedir, real(homedir())].map(strip))], tmps: [...new Set([real(tmpdir()), tmpdir()].map(strip))],
     user: userInfo().username, hosts: [...new Set([host, host.split('.')[0]])].filter(Boolean) }
 }
-/** The text with the homes, the temporary folders, the user name and the host names replaced (longest first). */
+/** The value of a JSON "signature" field (an opaque model-side value), also inside an escaped JSON string. */
+const SIGNATURE = /(\\*"signature\\*"\s*:\s*\\*")[^"\\]{20,}(?=\\*")/g
+/** The macOS temporary folder with '/' and '_' turned into '-', as in a project folder name (-private-var-folders-x8-<id>-T). */
+const DASHED_TMP = /-(?:private-)?var-folders-[A-Za-z0-9]{2}-[A-Za-z0-9-]+?-T(?![A-Za-z0-9])/g
+const dashed = (path) => path.replace(/[^A-Za-z0-9]/g, '-')
+/** The text with signature values, the homes, the temporary folders (also in their dashed form), the user name and the
+ * host names replaced (longest first). */
 export function scrub(text, who) {
-  let out = String(text)
+  let out = String(text).replace(SIGNATURE, '$1<SIGNATURE>')
   const paths = [...who.homes.map((one) => [one, '<HOME>']), ...who.tmps.map((one) => [one, '<TMP>'])].filter(([one]) => one.length > 1).sort((a, b) => b[0].length - a[0].length)
   for (const [path, mark] of paths) out = out.split(path).join(mark)
+  const dashes = paths.map(([path, mark]) => [dashed(path), mark]).filter(([one]) => one.length >= 3).sort((a, b) => b[0].length - a[0].length)
+  for (const [path, mark] of dashes) out = out.replace(word(path), mark)
+  out = out.replace(DASHED_TMP, '<TMP>')
   for (const host of [...who.hosts].sort((a, b) => b.length - a.length)) if (host.length >= 3) out = out.replace(word(host, 'gi'), '<HOST>')
   if (who.user.length >= 3) out = out.replace(word(who.user), '<USER>')
   return out
