@@ -19,8 +19,9 @@
 // 2. VERSION. The epic README's `Release: <version>` line, else `unreleased-<epic folder>`; a version that is not a
 //    safe file name (VERSION below) is refused, exit 1.
 // 3. THE REPORT. `release-report.mjs --version <v> --epic <folder>` writes docs/releases/<v>.md unless it is there
-//    (its exit 1 with the file written is "some input could not be read", not a failure); the driver commits that one
-//    path (a pathspec commit, never anything else staged).
+//    (its exit 1 with the file written is "some input could not be read", not a failure); the driver commits it and
+//    the epic's token log docs/epics/<folder>/_evidence/agent-runs.jsonl (writing the report collects token lines into
+//    it), those two paths only, in one pathspec commit (never anything else staged), so the worktree is clean after.
 // 4. THE CHECK. `release-report.mjs check --version <v> --epic <folder> --open-proposals-end-list`: the one caller of
 //    that flag (an unattended run's PR opens with the owner's proposal rows open; the check prints each and their count).
 // Prints what it did, one line each, then the check's own lines. Exit codes: the check's (0 ready, 1 not), 1 refused,
@@ -114,12 +115,15 @@ export function main(args, system = SYSTEM) {
     if (!attempt(() => lstatSync(join(top, path)).isFile(), false)) return say(`refused: release-report.mjs wrote no ${path} (exit ${wrote.status}): ${plain(`${wrote.stdout}${wrote.stderr}`, 300)}`), 1
     say(`wrote ${path}${wrote.status === 0 ? '' : ` (release-report.mjs exit ${wrote.status}: some input could not be read)`}`)
   }
-  if (String(system.git(['status', '--porcelain', '--untracked-files=all', '--', path], top).stdout ?? '').split('\n').some((l) => l.slice(3) === path)) {
-    for (const g of [['add', '--', path], ['commit', '-q', '-m', `docs(${opts.epic}): the release report ${got.version}, written by the epic driver`, '--', path]]) {
+  // the report and the epic's token log (writing the report collects token lines into it): those two paths only
+  const paths = [path, `docs/epics/${opts.epic}/_evidence/agent-runs.jsonl`]
+    .filter((p) => String(system.git(['status', '--porcelain', '--untracked-files=all', '--', p], top).stdout ?? '').split('\n').some((l) => l.slice(3) === p))
+  if (paths.length > 0) {
+    for (const g of [['add', '--', ...paths], ['commit', '-q', '-m', `docs(${opts.epic}): the release report ${got.version} and the token log, by the epic driver`, '--', ...paths]]) {
       const ran = system.git(g, top)
-      if (ran.status !== 0) return say(`refused: git ${g[0]} of ${path} failed: ${plain(`${ran.stdout}${ran.stderr}`, 300)}`), 1
+      if (ran.status !== 0) return say(`refused: git ${g[0]} of ${paths.join(', ')} failed: ${plain(`${ran.stdout}${ran.stderr}`, 300)}`), 1
     }
-    say(`committed ${path}`)
+    say(`committed ${paths.join(', ')}`)
   }
   // 4. the check, with the driver's one flag
   const check = kit('release-report.mjs', 'check', '--version', got.version, '--epic', opts.epic, '--open-proposals-end-list')

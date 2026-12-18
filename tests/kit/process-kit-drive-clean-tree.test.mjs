@@ -14,7 +14,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
-import { commitBooks, dirtyWhy, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
+import { commitBooks, dirtyWhy, judgeBase, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
+import { main as closeMain } from '../../kit/core/.saen/drive-close.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/guard/.saen/agent-runs.mjs', import.meta.url))
 const LOG = join('docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl')
@@ -142,6 +143,79 @@ describe('1.9.5: the driver commits the epic\'s escalations and rulings, and not
     expect(commitBooks(runner(root), '12-live')).toEqual(['docs/epics/12-live/ESCALATIONS.md'])
     expect(commitBooks(runner(root), '12-live')).toBeNull()
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('')
+  })
+})
+
+describe('1.9.5: judge-check gets the merge-base of the epic\'s base and the default branch', () => {
+  const run = (root) => (...args) => {
+    const ran = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: root, encoding: 'utf8' })
+    return { code: ran.status, text: `${ran.stdout}${ran.stderr}` }
+  }
+  /** main with one commit (also as origin's main), then the epic branch with the plan's commit: { root, onMain, base }. */
+  const epicRepo = () => {
+    const root = scratch('drive-judge-')
+    writeFileSync(join(root, 'a.md'), 'a\n')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'main')
+    const onMain = git(root, 'rev-parse', 'HEAD').trim()
+    git(root, 'update-ref', 'refs/remotes/origin/main', onMain)
+    git(root, 'switch', '-q', '-c', 'feature/epic-12-live')
+    writeFileSync(join(root, 'plan.md'), 'the plan\n')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'the plan on the epic branch')
+    return { root, onMain, base: git(root, 'rev-parse', 'HEAD').trim() }
+  }
+  it('a base after the plan commits: the commit on the default branch it grew from', () => {
+    const { root, onMain, base } = epicRepo()
+    expect(base).not.toBe(onMain)
+    expect(judgeBase(run(root), base)).toBe(onMain)
+  })
+  it('origin/HEAD names the default branch: that one is used', () => {
+    const { root, onMain, base } = epicRepo()
+    git(root, 'update-ref', '-d', 'refs/remotes/origin/main')
+    git(root, 'update-ref', 'refs/remotes/origin/trunk', onMain)
+    git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+    expect(judgeBase(run(root), base)).toBe(onMain)
+  })
+  it('no default branch known: the recorded base, so judge-check refuses with its own line', () => {
+    const { root, base } = epicRepo()
+    git(root, 'update-ref', '-d', 'refs/remotes/origin/main')
+    expect(judgeBase(run(root), base)).toBe(base)
+  })
+})
+
+describe('1.9.5: drive-close commits the report and the token log, those two paths only', () => {
+  it('after the gate the worktree holds nothing of either; another change is left as it is', () => {
+    const root = scratch('drive-close-')
+    mkdirSync(join(root, 'docs', 'epics', '12-live', '_evidence'), { recursive: true })
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'README.md'), '# Epic 12\n')
+    writeFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl'), '{"a":1}\n')
+    writeFileSync(join(root, 'notes.md'), 'a\n')
+    git(root, 'init', '-q', '-b', 'feature/epic-12-live')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'start')
+    writeFileSync(join(root, 'notes.md'), 'b\n')
+    const said = []
+    const system = {
+      cwd: () => root, out: (t) => said.push(t),
+      git: (args, cwd) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }),
+      node: (args) => {
+        if (args[0].endsWith('failure-log.mjs')) return { status: 0, stdout: '', stderr: '' }
+        if (args[0].endsWith('release-report.mjs') && args[1] === 'check') return { status: 0, stdout: 'release-report: ready (x)\n', stderr: '' }
+        // writing the report also collects token lines into the epic's log
+        mkdirSync(join(root, 'docs', 'releases'), { recursive: true })
+        writeFileSync(join(root, 'docs', 'releases', 'unreleased-12-live.md'), '# Release report: unreleased-12-live\n')
+        writeFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl'), '{"a":1}\n{"b":2}\n')
+        return { status: 1, stdout: '', stderr: 'could not read: CI minutes\n' }
+      },
+    }
+    expect(closeMain(['--epic', '12-live', '--log', join(root, 'none.jsonl')], system)).toBe(0)
+    expect(git(root, 'show', '--name-only', '--format=%s', 'HEAD').trim().split('\n').filter(Boolean)).toEqual([
+      'docs(12-live): the release report unreleased-12-live and the token log, by the epic driver',
+      'docs/epics/12-live/_evidence/agent-runs.jsonl', 'docs/releases/unreleased-12-live.md'])
+    expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe(' M notes.md\n')
+    expect(said.join('')).toContain('drive-close: committed docs/releases/unreleased-12-live.md, docs/epics/12-live/_evidence/agent-runs.jsonl')
   })
 })
 

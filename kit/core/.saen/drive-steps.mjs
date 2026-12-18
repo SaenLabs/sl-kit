@@ -22,7 +22,7 @@
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
 // ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
-// commitBooks.
+// commitBooks, judgeBase.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -378,6 +378,17 @@ export function commitBooks(git, epic) {
     if (git(...args).code !== 0) return `git ${args[0]} of ${paths.join(', ')} failed`
   }
   return paths
+}
+/** The base the gate gives judge-check (1.9.5): the merge-base of the epic's recorded base (the integration tip at the
+ * first start, after the plan's commits, so not on the default branch) and the default ref as judge-check resolves it
+ * (refs/remotes/origin/HEAD, else refs/remotes/origin/main); the recorded base when git cannot say (judge-check then
+ * refuses with its own line). git(...args) -> { code, text }. */
+export function judgeBase(git, base) {
+  const named = String(git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').text ?? '').trim()
+  const ref = /^refs\/remotes\/origin\/[A-Za-z0-9._/-]+$/.test(named) && !named.includes('..') ? named : 'refs/remotes/origin/main'
+  const found = git('merge-base', base, ref)
+  const id = String(found.text ?? '').trim()
+  return found.code === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(id) ? id : base
 }
 /** Why a story's worktree is not reused (L1): its branch and at most 10 lines of `git status --porcelain`. */
 export const dirtyWhy = (path, branch, on, dirty) => [`${path} is not a clean worktree of ${branch}: on ${on || '(none)'}, git status exit ${dirty.code}`,

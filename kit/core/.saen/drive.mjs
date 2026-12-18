@@ -26,7 +26,7 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { quoted } from './watchman-install.mjs'
-import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
+import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
   promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, retroLines, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -135,7 +135,7 @@ function prepare(ctx, state, id) {
     step.cwd = treeOf(ctx, state, name, step.branch, step.fixId)
   } else if (kind === 'mergefix') commitFix(ctx, state.steps[rest === 'final' ? 'finalfix' : `fixer:${rest}`], rest), (step.cwd = ctx.tree)
   else step.cwd = ctx.tree
-  if (['check', 'units', 'full'].includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // the commit a red check names
+  if (['check', 'units', 'full'].includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // a red check's commit
   if (['review', 'security', 'final'].includes(kind)) { // the keeper writes the diff a review reads: reviews have no git
     const range = kind === 'review' ? `${state.branch}...HEAD` : `${state.base}..HEAD`
     writeFileSync(outFile(ctx, id, 'diff'), git(ctx, ['-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--no-textconv', range], step.cwd).text, { mode: 0o600 })
@@ -159,7 +159,7 @@ function commandsOf(ctx, state, id, s) {
     units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))], // M5
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
     tier: [node('review-tier.mjs', '--base', state.base, '--paths', outFile(ctx, 'tier', 'paths'))],
-    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', state.base)], // H6, M3
+    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', judgeBase((...a) => git(ctx, a), state.base))], // H6, M3
     push: [...(local ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
     pr: [['gh', ['pr', 'create', '--head', state.branch, '--title', `Epic ${e}`, '--body-file', join('docs', 'epics', e, '_evidence', 'pr-body.md')]]] }[kind]
 }
@@ -372,9 +372,9 @@ function lock(ctx) {
 async function keep(ctx) {
   const state = load(ctx)
   if (!state?.approved) throw fail('no driver state: run node .saen/drive.mjs start first')
-  if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0 // a unit rerun
+  if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0
   lock(ctx), books(ctx)
-  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 } // M2: the owner's
+  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 } // M2
   Object.assign(state, { maxUsd: Math.min(state.maxUsd, ceiling.maxUsd), maxHours: Math.min(state.maxHours, ceiling.maxHours) })
   for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step) // H5
   save(ctx, Object.assign(state, { keeper: { pid: process.pid, since: ctx.system.now() } }))
