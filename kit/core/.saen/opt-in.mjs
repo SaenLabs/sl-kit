@@ -207,6 +207,9 @@
 // The key of kit 1.9.5 (story 115.8). Optional, absent from the read settings when not set; an older reader calls it
 // unknown, and settingsSilenced may not name it:
 //   watchman.notify             summary or off; summary. The watchman's desktop notice (watchman-notify.mjs)
+// The key of kit 1.9.5 (story 116.16), as watchman.notify:
+//   broker.starveMinutes        a whole number from 1 to 60; 2. The minutes the queue's head waits before broker.mjs
+//                               grants it its CPU minimum by the booking alone (AGED GRANT)
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -322,7 +325,8 @@
 //                         states it; { stacks, idle, psi, classCpu } are objects with every key, maxWall an object
 //                         (only the classes that are set), commands a list of the entries as the file has them;
 //                         from 1.8.4, ports: the text when it is set, else absent (the broker's default holds);
-//                         from 1.9.2, shared (a list) and portBlock (a whole number) when set, else absent
+//                         from 1.9.2, shared (a list) and portBlock (a whole number) when set, else absent;
+//                         from 1.9.5, starveMinutes (a whole number) when set, else absent
 //                 story: { companions },                         a list of patterns, [] when none
 //                 commands also has { stackUp, stackDown, stackReset, stackDoctor }: texts, null when not set
 //                 reviewTiers: { tierA, rules },                 two lists of patterns
@@ -414,7 +418,7 @@ const GROUPS = {
   deps: ['approvedFile'],
   nightly: ['window', 'maxLoad', 'turn', 'branch'],
   workers: ['max', 'maxLoad'],
-  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'shared', 'portBlock'],
+  broker: ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'shared', 'portBlock', 'starveMinutes'],
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
@@ -1256,6 +1260,10 @@ function readBroker18(broker, settings, wrong) {
     if (isIntIn(broker.portBlock, 1, MAX_PORT_BLOCK)) out.portBlock = broker.portBlock
     else wrong('broker.portBlock', `must be a whole number from 1 to ${MAX_PORT_BLOCK}, ${found(broker.portBlock)}`)
   }
+  if (has(broker, 'starveMinutes')) { // kit 1.9.5 (story 116.16): broker.mjs AGED GRANT
+    if (isIntIn(broker.starveMinutes, 1, 60)) out.starveMinutes = broker.starveMinutes
+    else wrong('broker.starveMinutes', `must be a whole number from 1 to 60, ${found(broker.starveMinutes)}`)
+  }
 }
 
 /** Checks tokenWeights: at most 16 model name parts, each with exactly { in, out, cacheRead, cacheWrite } from 0 to 1000. */
@@ -1427,7 +1435,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify'].includes(name)), // 1.9.1, 1.9.2, 1.9.5: an older reader calls them unknown
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify', 'broker.starveMinutes'].includes(name)), // 1.9.1, 1.9.2, 1.9.5: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1529,6 +1537,7 @@ function lines185(settings) {
     ...['targetMinutes', 'mapMaxCommits'].flatMap((key) => one('batchCheck', key)),
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
+    ...one('broker', 'starveMinutes'), // kit 1.9.5: only when set
     ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
     ...one('checks', 'unitsBeforeReady'),
     ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush'], ['watchman', 'notify']]

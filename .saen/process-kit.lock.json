@@ -40,15 +40,15 @@
     ".saen/broker-escape.mjs": "sha256-86247101e41c6ed4a975e61c82ea8d024b4149d4819053f54c7f0d59d2abd1f7",
     ".saen/broker-full-only.mjs": "sha256-903d4fcc4167a5ee32c09f71acb081a9f9c3f257a1323f848d556b05bd65ef1e",
     ".saen/broker-idle.mjs": "sha256-ef15204e3e3a9d7dea38abbd5b25dd1fe8793e0bdc350907d9cc2ac838775cf0",
-    ".saen/broker-log.mjs": "sha256-7ca84c2bb616e03590cb385687405dc29f85cf15abc9956a055c2b78f5a677a0",
+    ".saen/broker-log.mjs": "sha256-5802c93aa2fe024bd1e50cc96f47ccb2f4a1733f6255ce44e95159d34dda4025",
     ".saen/broker-names.mjs": "sha256-105c7b7b4b9596821e93f3c648952ff65efb8bffe4431cfa7835c6c3f4d24a4f",
     ".saen/broker-ports.mjs": "sha256-3ed4f2007aa657961b9795ee986a3ac4dc757695afef35770dc907287251cc14",
     ".saen/broker-psi.mjs": "sha256-568e120d6a63931ee8e22282fd2a3cda3450f29f7a49381927ca050f9aea1517",
     ".saen/broker-run.mjs": "sha256-118a09124fdddc588b4b5daf1202bcec6528d342d56f67c4e05b66d2d49041a5",
     ".saen/broker-stacks.mjs": "sha256-8fab4a311f19449f45b053f909d984b8cfa3defff623cce20c7acfdbcb3d6f40",
-    ".saen/broker-status.mjs": "sha256-e9b47066dddda9433471a11f34ac692881ce476bece186fabd4fb6a3d355c3a8",
+    ".saen/broker-status.mjs": "sha256-5db8c14e9ce8d5f822da934513a2240224b3a2a91722c3c5a82c2491ac644606",
     ".saen/broker-watch.mjs": "sha256-35deabcf628a2199aed600e40964a794c23e13a1fb6790213636a411d2fe958b",
-    ".saen/broker.mjs": "sha256-acabe6d2e34e5d338e4408df53c82dbaae4baef0c7cf67b40141c2aa53d3e94c",
+    ".saen/broker.mjs": "sha256-ab536eb0d9e3f17e5dcd94a7f2fdaf8459f3ab6bdb37716315c84550ef98b52f",
     ".saen/builder-return.mjs": "sha256-c38e229b0b6120b1d349189dfa8e0b890b6189329dec07a77081ffcdedfe0606",
     ".saen/chain-links.mjs": "sha256-6171cf789e5581f72529608fb0b3fafac3c4b0a94663a96896f8871dc7b8896c",
     ".saen/change-map.mjs": "sha256-300d300474844bbf2dff037baa1ba161c54fdf0eccbebf2817852f1438350915",
@@ -88,7 +88,7 @@
     ".saen/mockup-links.mjs": "sha256-d99cd0754a852d669bb401d1072f17e2e29aa43440c0436ccb3e5ad0aeb248b4",
     ".saen/model-check.mjs": "sha256-bd4577a937be38c1853562c670c9a2456540d313e6fa911a8716fecfacbe8cff",
     ".saen/nightly.mjs": "sha256-202e0504ac412618fffbf3d2b17a679c21a2af9806b5a67ecdb589a96ebaf301",
-    ".saen/opt-in.mjs": "sha256-c57b9c932f58d07123edecc48e0921b06e291375618519de3a2a5625250a9cc0",
+    ".saen/opt-in.mjs": "sha256-fe8b45ac46435e898f3ed0630d6522fc9eb9364d5267506a736a9627ccb505b8",
     ".saen/owed.mjs": "sha256-4d3e081b45ace0a68e0302398062abdcb6f31792a89b802410bf4d467862597f",
     ".saen/parallel-suite.mjs": "sha256-bff533f3a89428258d6a962e4e7c4aa98b63fc0d16638021b08a9081caad6674",
     ".saen/plan-page-mockups.mjs": "sha256-8bce1bbdd71d1f97710fe6c0343c8e85f87630ad3a9f18a76f1e6f7e8374f485",
@@ -166,6 +166,6 @@
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
     "docs/workflow/sessions.md": "sha256-19a3bea56ad25e575bd247f7fa218120131e1afc90dd5d2615cae9606363a7f8",
-    "docs/workflow/settings.md": "sha256-01663f936754e73e10e2ddc4857d9c256c8776a895f2a9dee5cdf979bcae1cda"
+    "docs/workflow/settings.md": "sha256-c9a57f381af20359c44ca5983000e2cad8888b8a9411e2b5aacb305f7297a262"
   }
 }

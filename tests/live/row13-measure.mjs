@@ -20,7 +20,8 @@
  * against the busy cores of the latest sample at or before it (what the broker could have seen): the measured room is
  * the CPUs less the reserve less the busy cores, and a grant whose minimum (its `wait` event's `asked.cpu`, else its
  * lease file's cpu.min seen by a sample) it did not cover is a fault, unless no lease was live at the grant (its event's
- * machine.booked.cpu is 0: the broker's documented start at the minimum).
+ * machine.booked.cpu is 0: the broker's documented start at the minimum) or it was an aged grant (an `aged` event of
+ * the lease: the queue's head granted its CPU minimum by the booking after broker.starveMinutes, kit 1.9.5).
  * JUDGED LEASES: a lease of the scene's state folder (the copy under test started it), or a machine lease whose broker
  * process (the lease's pid) runs a broker.mjs of the copy's kit version (the process-kit.lock.json beside it, or the kit
  * repo's package.json above it). Any other lease is an `other-broker lease`, listed as data with its kit version, and
@@ -237,6 +238,7 @@ export function makeMeasure({ states, version, label }) {
     for (const st of states) {
       const evs = eventsOf(st.dir)
       const asked = new Map(evs.filter((one) => one.type === 'wait' && Number.isFinite(one.asked?.cpu)).map((one) => [one.lease, one.asked.cpu]))
+      const aged = new Set(evs.filter((one) => one.type === 'aged').map((one) => one.lease)) // the broker's AGED GRANT (1.9.5)
       for (const grant of evs.filter((one) => one.type === 'grant' && Date.parse(one.time) >= t0 && Date.parse(one.time) <= t1)) {
         const at = Date.parse(grant.time)
         const seen = samples.filter((one) => one.at <= at + 1000 && Number.isFinite(one.busy))
@@ -246,13 +248,13 @@ export function makeMeasure({ states, version, label }) {
         const room = near === null ? null : round(st.limits.cpus - st.limits.reserve - near.busy)
         const name = st.all ? `'${grant.what}'` : `${grant.class} ${String(grant.lease).slice(0, 8)}`
         rows.push({ name, at: grant.time.slice(11, 19), min, grant: grant.booked?.cpu ?? null, room, busy: near?.busy ?? null, lent: grant.lent === true, noLease: grant.machine?.booked?.cpu === 0,
-          judged: st.all || one?.judged === true, kit: st.all ? version : one?.version ?? 'unknown' })
+          aged: aged.has(grant.lease), judged: st.all || one?.judged === true, kit: st.all ? version : one?.version ?? 'unknown' })
       }
     }
-    const fault = (row) => !row.noLease && row.min !== null && row.room !== null && row.room < row.min
+    const fault = (row) => !row.noLease && !row.aged && row.min !== null && row.room !== null && row.room < row.min
     const [judged, other] = [rows.filter((row) => row.judged), rows.filter((row) => !row.judged)]
     return { grants: judged.length, faults: judged.filter(fault), unknownMin: judged.filter((row) => row.min === null || row.room === null).length,
-      noLease: judged.filter((row) => row.noLease).length, otherGrants: other.length, otherFaults: other.filter(fault) }
+      noLease: judged.filter((row) => row.noLease).length, aged: judged.filter((row) => row.aged).length, otherGrants: other.length, otherFaults: other.filter(fault) }
   }
 
   /** The figures of the soak so far. */
