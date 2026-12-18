@@ -4,6 +4,38 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.6
+
+A hotfix so that an epic runs on a Mac with the kit doing its job there. macOS has no cgroups, so there is no hard CPU
+or memory limit per run: what the kit gives there is measurement, a lower priority and a report, never a kill. Lending
+stays off on macOS, and the full check's memory limit stays Linux only. Each promise has a live scene for a Mac
+(`node tests/live/mac-proof.mjs`, rows `m1` to `m5` of `tests/live/prove.mjs`); each is run on a Mac against 1.9.5.
+
+Added:
+
+- The watchman runs on its own on macOS: `node .saen/watchman.mjs install` writes and loads a launchd LaunchAgent
+  (`~/Library/LaunchAgents/io.saenlabs.kit.watchman.plist`) that runs a pass at load and every `watchman.everyMin`
+  minutes. A failed load (no desktop session, for example over ssh; a disabled label) leaves no agent and exits 1 with
+  one line saying what to do; `status` says loaded, not loaded or disabled, with the runs, the last exit code, a moved
+  node and a privacy line (a launchd node has no access to Documents, Desktop or Downloads until it is granted);
+  `uninstall` removes it. The "waits for one recorded Mac run" refusal is gone.
+- The broker counts the CPUs really in use on macOS too, from `os.cpus()` times sampled over 5 to 30 s, as on Linux
+  since 1.9.5; `broker.mjs status` names the source on the free line (`busy cores, measured` or `load average`). On
+  Apple silicon the efficiency cores count as full CPUs, so the capacity is overstated; the load average is used when
+  the counters cannot be read or go backwards (sleep and wake).
+- The driver keeps the Mac awake: on macOS its keeper starts `/usr/bin/caffeinate -is -w <keeper pid>`. It stops
+  idle sleep, and system sleep only on AC power; a closed lid or the Sleep menu still sleeps the Mac. A missing
+  `caffeinate` prints one line and the run goes on.
+- Soft limits on macOS: a lease whose processes use more than its CPU grant + 0.5 for 30 s has them reniced to 10
+  (`/usr/bin/renice 10 -p <pid>`, once per process, only below 10), one `soft-limit` event is logged with
+  `restored: false`, and the watchman lists the lease as a lead item after 10 minutes. An unprivileged user cannot
+  lower a nice value back, so the slowed run keeps its priority until it ends. It lowers the priority and reports; it
+  does not cap: nice 10 changes nothing while cores are idle, a process that calls `setsid` leaves the group, and
+  `%cpu` is a decayed average that misses short-lived children. Linux keeps its hard limits.
+- `tests/live/mac-proof.mjs`: one script for a Mac session (clone, the macOS-only unit tests, the rows with a 1.9.5
+  base, a scrub of the home folder, user and host from the logs, one tarball; `--push-to <owner/repo>` pushes it to a
+  private repository only).
+
 ## 1.9.5
 
 One release for three pieces of work (1.9.3 and 1.9.4 were built and not released on their own): a large booking

@@ -354,14 +354,17 @@ describe('DW-4: lingering and user systemd', () => {
 })
 
 describe('DW-5: macOS and other systems', () => {
-  it('macOS: install exits 3 with its line and writes nothing; status says the same', () => {
+  // Kit 1.9.6 (story 117.2): the macOS refusal ("macOS install waits for one recorded Mac run") is gone; macOS
+  // installs a launchd LaunchAgent, tested in process-kit-watchman-launchd.test.mjs. This pin now checks it is gone.
+  it('macOS: install no longer refuses; it writes the LaunchAgent and never a systemd unit', () => {
     const l = lab({ platform: 'darwin' })
-    expect(W.install(ON, l.system)).toBe(3)
-    expect(l.err).toEqual(['watchman: macOS install waits for one recorded Mac run'])
-    expect([listAll(l.home), listAll(l.state), l.calls]).toEqual([[], [], []])
-    expect(W.status(l.system)).toBe(0)
-    expect(l.out[0]).toBe('watchman: macOS install waits for one recorded Mac run')
-    expect(W.uninstall(l.system)).toBe(3)
+    l.system.run = (file, args) => (l.calls.push([file, ...args].join(' ')), { code: args[0] === 'print' ? 113 : 0, text: '' }) // a fake launchctl
+    expect(W.install(ON, l.system)).toBe(0)
+    expect(l.err).toEqual([])
+    expect(existsSync(units(l))).toBe(false)
+    expect(existsSync(join(l.home, 'Library', 'LaunchAgents', 'io.saenlabs.kit.watchman.plist'))).toBe(true)
+    expect(l.calls.some((c) => c.startsWith('systemctl') || c.startsWith('loginctl'))).toBe(false)
+    expect(readFileSync(SCRIPT, 'utf8')).not.toContain('waits for one recorded Mac run')
   })
 
   it.each(['win32', 'freebsd'])('%s: install exits 3, nothing written', (platform) => {

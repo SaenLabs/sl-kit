@@ -11,6 +11,9 @@
  * [--root <the copy's top folder>] [--out <the proof folder>]`.
  * It prints what it does, and its last line is `RESULT: PASS|FAIL|SKIP <figures>` (exit 0, 1 or 3). SKIP: a floor was
  * not met (not measured). SIGTERM, SIGINT, SIGHUP or the scene's own time limit end it as FAIL, after the cleanup.
+ *
+ * macOS (the Mac rows m1 to m5 of prove.mjs, kit 1.9.6): no systemd and no /proc. There the floors pass over the scopes
+ * check, free memory comes from vm_stat, and the cleanup asks no systemctl; Linux reads exactly as before.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -18,6 +21,7 @@ import { cpus, loadavg, tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { vmAvailableGb } from './mac-measure.mjs'
 
 export const GIB = 1024 ** 3
 export const MIN = 60_000
@@ -27,7 +31,8 @@ const LEASE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 export const say = (text) => process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${text}\n`)
 export const readText = (path) => { try { return readFileSync(path, 'utf8') } catch { return '' } }
-export const available = () => Number(/^MemAvailable:\s+(\d+) kB$/m.exec(readText('/proc/meminfo'))?.[1] ?? 0) / 1024 ** 2
+/** Free memory in GB: MemAvailable; on macOS (no /proc) vm_stat's free, inactive and speculative pages (mac-measure.mjs). */
+export const available = () => process.platform === 'darwin' ? vmAvailableGb(spawnSync('/usr/bin/vm_stat', [], { encoding: 'utf8', timeout: 10_000 }).stdout) ?? 0 : Number(/^MemAvailable:\s+(\d+) kB$/m.exec(readText('/proc/meminfo'))?.[1] ?? 0) / 1024 ** 2
 export const pressure = () => Number(/^some avg10=([\d.]+)/m.exec(readText('/proc/pressure/memory'))?.[1] ?? 0)
 export const alive = (pid) => { try { return process.kill(pid, 0) } catch (error) { return error.code === 'EPERM' } }
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
@@ -132,7 +137,7 @@ export async function waitUntil(at, what) {
   }
 }
 
-export const active = (unit, env) => /^ActiveState=(active|activating|deactivating)$/m.test(spawnSync('systemctl', ['--user', 'show', '-p', 'ActiveState', unit], { env, encoding: 'utf8', timeout: 10_000 }).stdout ?? '')
+export const active = (unit, env) => process.platform !== 'darwin' && /^ActiveState=(active|activating|deactivating)$/m.test(spawnSync('systemctl', ['--user', 'show', '-p', 'ActiveState', unit], { env, encoding: 'utf8', timeout: 10_000 }).stdout ?? '')
 
 /** The cores busy on average over `ms` (two samples of /proc/stat's `cpu` line: user, nice, system, irq, softirq and
  * steal are busy), or null when it cannot be read. */
@@ -154,7 +159,7 @@ export async function busyMean(ms = 5000) {
 export async function floors(s, need = {}) {
   const caps = await import(pathToFileURL(join(s.kit, 'broker-caps.mjs')).href)
   const scopes = caps.capsAvailable({ caps: 'auto' }, { ...caps.SYSTEM, env: () => s.env })
-  if (!scopes.on) return { skip: `no user scopes: ${scopes.reason}` }
+  if (!scopes.on && process.platform !== 'darwin') return { skip: `no user scopes: ${scopes.reason}` } // macOS has none (soft limits, 1.9.6)
   const [total, count] = [totalmem() / GIB, cpus().length]
   const reserveMem = Math.min(RESERVE_MEM, total / 4)
   const reserveCpu = Math.max(0, Math.min(RESERVE_CPU, Math.max(1, Math.floor(count / 4)), count - 1))

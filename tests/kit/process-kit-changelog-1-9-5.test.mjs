@@ -24,7 +24,9 @@ describe('the 1.9.5 CHANGELOG entry names story 115.8', () => {
   })
   it('is one entry: 1.9.5 appears once as a heading, and the kit version is unchanged', () => {
     expect(CHANGELOG.match(/^## 1\.9\.5$/gm)).toHaveLength(1)
-    expect(JSON.parse(readFileSync(join(REPO, 'kit', 'kit.json'), 'utf8')).kitVersion).toBe('1.9.5')
+    // 1.9.6 follows 1.9.5 on this line: the kit version is the newest heading of the CHANGELOG, not 1.9.5 for ever
+    const newest = /^## (\d+\.\d+\.\d+)$/m.exec(CHANGELOG)?.[1]
+    expect(JSON.parse(readFileSync(join(REPO, 'kit', 'kit.json'), 'utf8')).kitVersion).toBe(newest)
   })
   it('120 columns at most in the entry', () => {
     expect(entry.split('\n').filter((line) => line.length > 120)).toEqual([])

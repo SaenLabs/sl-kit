@@ -6,33 +6,31 @@
 // system, state, now, flags, snap, find, call, io) and adds its findings with ctx.find.
 //
 //   drift(ctx, known)     once a day per known repo with watchman.enabled at HEAD (R20, R22, R27), everything read
-//                         from HEAD with git, never the work tree. The two scripts it runs (SCRIPTS) are the
-//                         watchman's own copies, the files beside watchman.mjs (the installed copy, for the timer),
-//                         started with node in the repo's top folder: process-kit-check.mjs, and stack-doctor.mjs
-//                         --stack <n> for an idle pool stack when commands.stackDoctor is set. A repo's own scripts
-//                         are never run (R56 H1). With --dry-run nothing is run. In pair mode (sessions.mode of
-//                         the default refs, read here through the pass's own git) the hook check also asks for the
-//                         PAIR_ONLY entries, and that the entries of each PreToolUse guard match every tool of its
-//                         HOOK_EVENTS matcher: a command guard on `Bash` alone never sees the Write tool. A guard
-//                         with a part missing is named `PreToolUse (<script>: <tools>)`.
+//     from HEAD with git, never the work tree. The two scripts it runs (SCRIPTS) are the watchman's own copies, the
+//     files beside watchman.mjs (the installed copy, for the timer), started with node in the repo's top folder:
+//     process-kit-check.mjs, and stack-doctor.mjs --stack <n> for an idle pool stack when commands.stackDoctor is set.
+//     A repo's own scripts are never run (R56 H1). With --dry-run nothing is run. In pair mode (sessions.mode of the
+//     default refs, read here through the pass's own git) the hook check also asks for the PAIR_ONLY entries, and that
+//     the entries of each PreToolUse guard match every tool of its HOOK_EVENTS matcher: a command guard on `Bash` alone
+//     never sees the Write tool. A guard with a part missing is named `PreToolUse (<script>: <tools>)`.
 //   installStale(ctx)     each pass: every installed copy (<state>/watchman/<version>/) with its timer.json and
-//                         settings.json, against HEAD of the repo timer.json names: another kit version in HEAD's
-//                         .saen/process-kit.lock.json, other settings at HEAD, a gone folder or no repo named is one
-//                         `watchman-install-stale` finding (owner, machine). A report: nothing is updated (R56 M2).
+//     settings.json, against HEAD of the repo timer.json names: another kit version in HEAD's
+//     .saen/process-kit.lock.json, other settings at HEAD, a gone folder or no repo named is one
+//     `watchman-install-stale` finding (owner, machine). A report: nothing is updated (R56 M2).
 //   leftoverBrowsers(ctx) this user's browser processes over 10 minutes old whose environment holds SAEN_LEASE naming
-//                         no live lease: one `leftover-browser` finding with the count (R56 M6). Never a signal.
+//     no live lease: one `leftover-browser` finding with the count (R56 M6). Never a signal.
 //   guardRecords(ctx)     each pass (kit 1.8.8): the C1 files of guard-records.mjs in the state folder, read from the end,
-//                         only what was added since the last pass (the byte offset is kept in <state>/watchman/
-//                         guard-offsets.json, never a time) and at most the last 1 MiB. guard-timing.jsonl: a line whose
-//                         `ms` is over half its `limit` is a `guard-slow` finding, one per guard and part. guard-
-//                         refusals.jsonl: the same refusal (guard and key, per repo) 3 times within 15 minutes of each
-//                         other is `refusal-repeat`; a line with `ownerOnly: true` is `owner-only`. A missing file is no
-//                         finding; a line that is not JSON is skipped and counted in the pass line.
+//     only what was added since the last pass (the byte offset is kept in <state>/watchman/guard-offsets.json, never a
+//     time) and at most the last 1 MiB. guard-timing.jsonl: a line whose `ms` is over half its `limit` is a
+//     `guard-slow` finding, one per guard and part. guard-refusals.jsonl: the same refusal (guard and key, per repo) 3
+//     times within 15 minutes of each other is `refusal-repeat`; a line with `ownerOnly: true` is `owner-only`. A
+//     missing file is no finding; a line that is not JSON is skipped and counted in the pass line.
 //   runLost(ctx)          a `<part>.status` of a batch check with a `start` line and no `end` line, older than this
-//                         boot, whose runner is gone: one `run-lost` finding (the dead leases of runs are in watchman.mjs).
+//     boot, whose runner is gone: one `run-lost` finding (the dead leases of runs are in watchman.mjs).
 //   browsers(system)      Linux: the browser processes, each { pid, name, ageS, uid, lease }; other systems: none.
 // KIT 1.9.2 (113.5): measures, lendFits, wake, epicWork, afterSettle, startDetached, findClaude, askJudge: what each
-// does is THE WATCHER ACTS at the top of watchman-rules.mjs, beside the pure parts they use.
+// does is THE WATCHER ACTS at the top of watchman-rules.mjs, beside the pure parts they use. Kit 1.9.6 (117.4): on
+// macOS measures also reads the `soft-limit` events of broker-log.mjs for measureFindings' soft-limit rule.
 import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, constants, writeSync } from 'node:fs'
 import { loadavg, tmpdir, userInfo } from 'node:os'
@@ -321,7 +319,9 @@ export function measures(ctx) {
   const gap = Number.isFinite(kept.at) && kept.at <= now ? Math.min(now - kept.at, GAP_MAX) : GAP_MAX
   const idle = kept.day === day && kept.idle && typeof kept.idle === 'object' ? { ...kept.idle } : {}
   const used = new Map(snap.leases.map((one) => [one.id, usedOf(ctx, one)]))
-  ctx.find(['idle-wait', 'booked-unused', 'run-stalled', 'stack-wait'], measureFindings({ queue: snap.queue, leases: snap.leases, free: snap.free, now, gap, idle, used: (one) => used.get(one.id), silent: (one) => silentMs(ctx, one, used.get(one.id)) }))
+  const mac = ctx.system?.platform === 'darwin' && snap.leases.length > 0 && ctx.mods.log // 117.4
+  const soft = new Map((mac ? attempt(() => ctx.mods.log.history({ type: 'soft-limit' }, ctx.sys(ctx.mods.log))) ?? [] : []).map((one) => [one.lease, one]))
+  ctx.find(['idle-wait', 'booked-unused', 'run-stalled', 'stack-wait', 'soft-limit'], measureFindings({ queue: snap.queue, leases: snap.leases, free: snap.free, now, gap, idle, used: (one) => used.get(one.id), silent: (one) => silentMs(ctx, one, used.get(one.id)), soft: (one) => soft.get(one.id) }))
   ctx.idleWait = Object.fromEntries(Object.entries(idle).map(([repo, minutes]) => [repo, Math.round(minutes * 10) / 10]))
   const dir = ctx.flags.dryRun ? null : attempt(() => ctx.io.ownDir('watchman', true))
   const lost = [...(ctx.io.readJson(join(ctx.state, 'watchman', 'lost.json'), []) ?? []), ...(ctx.lost ?? []).map(({ repo, worktree, what }) => ({ repo, worktree, what }))] // kept for the next full pass (M5)

@@ -1,0 +1,221 @@
+/**
+ * process-kit-mac-proof.test.mjs — kit 1.9.6, story 117.5: what of the Mac proof can be checked on any machine.
+ * The readers of macOS output (mac-measure.mjs) on sample text in macOS's own format; the Mac proof script's arguments,
+ * scrub, names check, private-target check and proof branch (mac-proof.mjs, with a stand-in git and gh); M5's rule
+ * (mac5-epic-unattended.mjs judge); prove.mjs's Mac rows (listed, never run by default off macOS); and each Mac scene's
+ * `RESULT: SKIP not a Mac` off macOS.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { assertionsOf, caffeinateFor, launchdOf, LOOP, plistValue, PROOF_LABEL, psTable, statusFree, topBusy, vmAvailableGb, LABEL_FORM } from '../live/mac-measure.mjs'
+import { argsOf, leaks, leaksOfFolder, macUnits, privateTarget, pushProof, rowsSaid, scrub, scrubFolder, stageProof, stamp, summaryLines, BRANCH, REPO_URL } from '../live/mac-proof.mjs'
+import { judge } from '../live/mac5-epic-unattended.mjs'
+import { ROWS, rowIds, rowsOf } from '../live/prove.mjs'
+
+const LIVE = join(dirname(fileURLToPath(import.meta.url)), '..', 'live')
+const scratch = []
+const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-mac-proof-test-'))); scratch.push(dir); return dir }
+afterAll(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }) })
+const U = ['', 'Users', ''].join('/') // built from parts: the public-safe check refuses a home path written out
+const WHO = { homes: [`${U}jdoe`], tmps: ['/private/var/folders/x1/abc_0000gn/T', '/var/folders/x1/abc_0000gn/T'], user: 'jdoe', hosts: ['jdoes-mbp.local', 'jdoes-mbp'] }
+
+describe('mac-measure.mjs: the readers of macOS output', () => {
+  it('reads BSD ps lines: pid, pgid, nice, %cpu, command', () => {
+    const rows = psTable('  101   100   10  99.5 /usr/local/bin/node -e loop\n  102   100    0   0.0 /usr/bin/caffeinate -is -w 4242\nPID header\n')
+    expect(rows).toEqual([{ pid: 101, pgid: 100, nice: 10, cpu: 99.5, command: '/usr/local/bin/node -e loop' },
+      { pid: 102, pgid: 100, nice: 0, cpu: 0, command: '/usr/bin/caffeinate -is -w 4242' }])
+    expect(caffeinateFor(rows, 4242).map((one) => one.pid)).toEqual([102])
+    expect(caffeinateFor(rows, 424)).toEqual([])
+    expect(caffeinateFor(psTable('  7 7 0 0.0 /usr/bin/caffeinate -w 4242 -is\n'), 4242)).toHaveLength(1)
+  })
+  it("takes top's SECOND CPU usage sample, as busy CPUs of the count; null under two samples", () => {
+    const text = 'Processes: 500 total\nCPU usage: 9.00% user, 4.00% sys, 87.00% idle\nProcesses: 501 total\nCPU usage: 50.00% user, 12.50% sys, 37.50% idle\n'
+    expect(topBusy(text, 10)).toEqual({ user: 50, sys: 12.5, idle: 37.5, busy: 6.25, samples: 2 })
+    expect(topBusy('CPU usage: 9.00% user, 4.00% sys, 87.00% idle\n', 10)).toBeNull()
+  })
+  it("reads status's free line and the source it names (none on 1.9.5)", () => {
+    const base = 'caps: off (macOS)\nfree: 8 CPUs and 20.0 GB (of 10 CPUs and 32.0 GB; reserve 2 CPUs and 2.0 GB; load 0.40 per CPU)\nleases: 0\n'
+    expect(statusFree(base)).toMatchObject({ free: 8, cpus: 10, reserve: 2, source: null })
+    expect(statusFree(base.replace('per CPU)', 'per CPU; busy cores, measured)')).source).toBe('measured')
+    expect(statusFree(`${base}free CPUs from: load average\n`).source).toBe('load')
+  })
+  it('ties an assertion to its pid only, and keeps its detail lines', () => {
+    const text = ['Assertion status system-wide:', '   PreventUserIdleSystemSleep     1', 'Listed by owning process:',
+      '   pid 333(caffeinate): [0x0001] 00:00:12 PreventUserIdleSystemSleep named: "caffeinate command-line tool"',
+      '\tDetails: caffeinate asserting for pid 4242', '\tLocalized=THE CAFFEINATE TOOL IS PREVENTING SLEEP.',
+      '   pid 333(caffeinate): [0x0002] 00:00:12 PreventSystemSleep named: "caffeinate command-line tool"',
+      '   pid 90(OtherApp): [0x0003] 01:00:00 PreventUserIdleSystemSleep named: "playing"', ''].join('\n')
+    const own = assertionsOf(text, 333)
+    expect(own.types).toEqual(['PreventUserIdleSystemSleep', 'PreventSystemSleep'])
+    expect(own.names).toEqual(['caffeinate'])
+    expect(own.lines).toContain('Details: caffeinate asserting for pid 4242')
+    expect(assertionsOf(text, 33).types).toEqual([])
+  })
+  it("reads launchctl print's runs and last exit code, a plist's values, and vm_stat's free pages", () => {
+    expect(launchdOf('gui/501/x = {\n\tstate = not running\n\truns = 3\n\tlast exit code = 0\n}')).toEqual({ runs: 3, lastExit: '0', state: 'not running' })
+    expect(launchdOf('nothing')).toEqual({ runs: null, lastExit: null, state: null })
+    const xml = '<dict><key>Label</key><string>a</string><key>StartInterval</key>\n<integer>60</integer><key>StandardOutPath</key><string>/s/w.log</string></dict>'
+    expect([plistValue(xml, 'StartInterval'), plistValue(xml, 'StandardOutPath'), plistValue(xml, 'Missing')]).toEqual([60, '/s/w.log', null])
+    const vm = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               65536.\nPages active:  1.\nPages inactive:                           65536.\nPages speculative:                        0.\n'
+    expect(vmAvailableGb(vm)).toBe(2)
+    expect(vmAvailableGb('')).toBeNull()
+  })
+  it('makes only test labels of the kit form, and busy loops that end by themselves', () => {
+    expect(LABEL_FORM.test('io.saenlabs.kit.watchman')).toBe(true)
+    expect(PROOF_LABEL.test('io.saenlabs.kit.watchman')).toBe(false)
+    expect(PROOF_LABEL.test('io.saenlabs.kit.watchman.proof-a1b2c3') && LABEL_FORM.test('io.saenlabs.kit.watchman.proof-a1b2c3')).toBe(true)
+    const ran = spawnSync(process.execPath, ['-e', LOOP(200)], { timeout: 10_000 })
+    expect(ran.status).toBe(0)
+  })
+})
+
+describe('mac-proof.mjs: arguments, scrub and the names check', () => {
+  it('reads its arguments; --no-push wins; a bad target or option is refused', () => {
+    const now = new Date('2026-12-18T10:15:00.123Z')
+    expect(stamp(now)).toBe('20261218T101500Z')
+    const plain = argsOf([], now)
+    expect(plain).toMatchObject({ repo: REPO_URL, branch: BRANCH, m5: true, pushTo: null, keep: false })
+    expect(plain.out.endsWith('mac-proof-logs-20261218T101500Z')).toBe(true)
+    expect(argsOf(['--no-m5', '--push-to', 'someone/proofs', '--branch', 'x/y'], now)).toMatchObject({ m5: false, pushTo: 'someone/proofs', branch: 'x/y' })
+    expect(argsOf(['--push-to', 'someone/proofs', '--no-push'], now).pushTo).toBeNull()
+    expect(() => argsOf(['--push-to', 'not a repo'])).toThrow(/bad option/)
+    expect(() => argsOf(['--push-to'])).toThrow(/needs a value/)
+    expect(() => argsOf(['--wat', '1'])).toThrow(/unknown/)
+    expect(argsOf(['--help']).help).toBe(true)
+  })
+  it('scrubs the home, the temporary folder, the user and the host; leaves words that only hold them', () => {
+    const text = `cwd ${U}jdoe/x; tmp /private/var/folders/x1/abc_0000gn/T/kit-1 and /var/folders/x1/abc_0000gn/T/k; user jdoe on JDOES-MBP.local, jdoes-mbp; jdoesmith stays`
+    expect(scrub(text, WHO)).toBe('cwd <HOME>/x; tmp <TMP>/kit-1 and <TMP>/k; user <USER> on <HOST>, <HOST>; jdoesmith stays')
+  })
+  it('finds what must not leave the Mac, never in an id, a commit or a scene address', () => {
+    const rule = (line) => leaks(line, WHO).map((one) => one.rule)
+    expect(rule(`at ${U}jdoe/x`)).toEqual(['home-path', 'user-name'])
+    expect(rule(`at ${U}someone-else/x`)).toEqual(['home-path'])
+    expect(rule('by jdoe')).toEqual(['user-name'])
+    expect(rule('on jdoes-mbp')).toEqual(['host-name'])
+    expect(rule('mail a.person@mail.example.net.uk')).toEqual(['e-mail'])
+    expect(rule('key ghx_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toEqual(['token-like'])
+    expect(rule(`lease 0f8e2a3c-1b2d-4e5f-8a9b-0c1d2e3f4a5b commit 4f2a9c0d1e2b3a4f5c6d7e8f9a0b1c2d3e4f5a6b scene@example.invalid <HOME>/x ${U}Shared`)).toEqual([])
+  })
+  it('scrubs a folder in place, then finds nothing in it; a leak is named by file and line only', () => {
+    const dir = temp()
+    mkdirSync(join(dir, 'steps'))
+    writeFileSync(join(dir, 'row-m1-head.log'), `ran in ${U}jdoe/repo by jdoe\nRESULT: PASS ok\n`)
+    writeFileSync(join(dir, 'steps', 'a.txt'), 'host jdoes-mbp\n')
+    expect(scrubFolder(dir, WHO)).toBe(2)
+    expect(readFileSync(join(dir, 'row-m1-head.log'), 'utf8')).toBe('ran in <HOME>/repo by <USER>\nRESULT: PASS ok\n')
+    expect(leaksOfFolder(dir, WHO)).toEqual([])
+    writeFileSync(join(dir, 'late.log'), 'one\ntwo a.person@mail.test.org\n')
+    expect(leaksOfFolder(dir, WHO)).toEqual(['late.log:2: e-mail'])
+  })
+  it('lists the macOS-only unit tests by name', () => {
+    expect(macUnits(['process-kit-watchman-launchd.test.mjs', 'process-kit-drive-mac.test.mjs', 'process-kit-broker-soft.test.mjs', 'process-kit-broker-mac-busy.test.mjs',
+      'process-kit-broker.test.mjs', 'process-kit-drive.test.mjs', 'notes.md'])).toEqual(['process-kit-broker-mac-busy.test.mjs', 'process-kit-broker-soft.test.mjs',
+      'process-kit-drive-mac.test.mjs', 'process-kit-watchman-launchd.test.mjs'])
+  })
+})
+
+describe('mac-proof.mjs: the logs go only to a PRIVATE repository the caller names', () => {
+  const gh = (answer) => { const calls = []; return { calls, run: (file, args) => (calls.push([file, ...args]), file === 'gh' ? answer : { status: 0, out: '', err: '' }) } }
+  it('accepts PRIVATE, refuses PUBLIC and INTERNAL, and says so when gh is missing or not signed in', () => {
+    expect(privateTarget('someone/proofs', gh({ status: 0, out: 'PRIVATE\n', err: '' }).run).ok).toBe(true)
+    expect(privateTarget('someone/proofs', gh({ status: 0, out: 'private\n', err: '' }).run).ok).toBe(true)
+    for (const seen of ['PUBLIC', 'INTERNAL']) {
+      const got = privateTarget('someone/proofs', gh({ status: 0, out: `${seen}\n`, err: '' }).run)
+      expect(got).toEqual({ ok: false, why: `refused: someone/proofs is ${seen}, not PRIVATE: nothing pushed` })
+    }
+    expect(privateTarget('someone/proofs', gh({ status: null, out: '', err: '', missing: true }).run).why).toMatch(/gh is not installed/)
+    expect(privateTarget('someone/proofs', gh({ status: 4, out: '', err: 'To get started with GitHub CLI, please run:  gh auth login\n' }).run).why).toMatch(/not signed in/)
+    expect(privateTarget('bad target', gh({ status: 0, out: 'PRIVATE', err: '' }).run).ok).toBe(false)
+    const asked = gh({ status: 0, out: 'PRIVATE', err: '' })
+    privateTarget('someone/proofs', asked.run)
+    expect(asked.calls).toEqual([['gh', 'repo', 'view', 'someone/proofs', '--json', 'visibility', '--jq', '.visibility']])
+  })
+  it('pushes a fresh repo holding only the log folder and the tarball, as the proof branch', () => {
+    const top = temp()
+    const logs = join(top, 'mac-proof-logs-20261218T101500Z')
+    mkdirSync(logs), writeFileSync(join(logs, 'README.md'), '# proof\n')
+    writeFileSync(`${logs}.tgz`, 'tar bytes')
+    const dir = join(top, 'proof')
+    const world = gh({ status: 0, out: 'PRIVATE\n', err: '' })
+    const checked = []
+    expect(stageProof({ logs, dir, run: world.run, check: (at) => (checked.push(at), { status: 0, out: 'clean', err: '' }) })).toEqual({ ok: true, said: 'clean' })
+    expect(checked).toEqual([dir])
+    const branch = 'proof/kit-1.9.6-mac-20261218T101500Z'
+    expect(pushProof({ dir, tarball: `${logs}.tgz`, target: 'someone/proofs', branch, run: world.run })).toEqual({ pushed: true, why: `pushed ${branch} to someone/proofs` })
+    expect(readdirSync(dir).sort()).toEqual(['mac-proof-logs-20261218T101500Z', 'mac-proof-logs-20261218T101500Z.tgz'])
+    const git = world.calls.filter((one) => one[0] === 'git').map((one) => one.slice(3).join(' '))
+    expect(git[0]).toBe('init -q -b proof')
+    expect(git.at(-1)).toBe(`push https://github.com/someone/proofs.git HEAD:refs/heads/${branch}`)
+    expect(world.calls.some((one) => one.join(' ').includes('clone') || one.join(' ').includes('--force'))).toBe(false)
+  })
+  it('keeps the tarball and pushes nothing to a target that is not private, or when the push fails', () => {
+    const top = temp()
+    const logs = join(top, 'logs')
+    mkdirSync(logs), writeFileSync(`${logs}.tgz`, 'x')
+    const publicOne = gh({ status: 0, out: 'PUBLIC\n', err: '' })
+    expect(pushProof({ dir: join(top, 'p'), tarball: `${logs}.tgz`, target: 'someone/open', branch: 'proof/b', run: publicOne.run }).pushed).toBe(false)
+    expect(publicOne.calls.some((one) => one[0] === 'git')).toBe(false)
+    expect(existsSync(`${logs}.tgz`)).toBe(true)
+    const dir = join(top, 'q')
+    mkdirSync(dir)
+    const failing = (file, args) => (file === 'gh' ? { status: 0, out: 'PRIVATE', err: '' } : args.includes('push') ? { status: 128, out: '', err: 'fatal: denied' } : { status: 0, out: '', err: '' })
+    expect(pushProof({ dir, tarball: `${logs}.tgz`, target: 'someone/proofs', branch: 'proof/b', run: failing })).toEqual({ pushed: false, why: 'git push failed (exit 128): fatal: denied; the tarball stays' })
+  })
+  it('reads prove.mjs rows and prints one screen', () => {
+    const head = rowsSaid('prove: head\nROW m1: PASS install ok (log: /x/row-m1-head.log)\nROW m2: FAIL off by 4\nROW m3: NOT MEASURED skipped: hooks\n')
+    expect([...head.keys()]).toEqual(['m1', 'm2', 'm3'])
+    expect(head.get('m1')).toEqual({ word: 'PASS', figures: 'install ok' })
+    const lines = summaryLines({ rows: ['m1', 'm2', 'm5'], head, base: rowsSaid('ROW m1: FAIL install refused\n'), units: '4 files: PASS', tarball: '/t.tgz', pushed: 'not asked' })
+    expect(lines.join('\n')).toMatch(/m1 {3}PASS {13}FAIL/)
+    expect(lines.join('\n')).toMatch(/m5 {3}not run {10}no claim/)
+  })
+})
+
+describe("M5's rule: PR ready with 0 owner asks, read from row 12's RESULT", () => {
+  it('passes a PR-ready run with no owner asks, fails one with asks, passes a skip through', () => {
+    const figures = (end, open, owner) => `end "${end}"; cap $10 hit (E1), the lead set maxUsd=60; 10/10 steps ok; 9 claude sessions, all on sonnet; 1 escalations, ${open} open, ${owner} by the owner; drive log x`
+    expect(judge(`x\nRESULT: PASS ${figures('PR ready (not pushed: --no-push)', 0, 0)}\n`).word).toBe('PASS')
+    expect(judge(`RESULT: FAIL the report has no owner's end list | ${figures('PR ready (not pushed: --no-push)', 0, 0)}\n`).word).toBe('PASS')
+    expect(judge(`RESULT: FAIL owner prompts | ${figures('PR ready', 1, 0)}\n`).word).toBe('FAIL')
+    expect(judge(`RESULT: FAIL ${figures('stopped: the budget', 0, 0)}\n`).word).toBe('FAIL')
+    expect(judge('RESULT: FAIL owner prompts: 0 open escalations, 0 answered by the owner, a line that asks the owner | end "PR ready"; 0 open, 0 by the owner\n').word).toBe('FAIL')
+    expect(judge('RESULT: SKIP no claude on PATH\n')).toEqual({ word: 'SKIP', figures: 'no claude on PATH' })
+    expect(judge('no line').word).toBe('FAIL')
+  })
+})
+
+describe('prove.mjs: the Mac rows', () => {
+  it('lists m1 to m5; m1 to m4 must fail on the base, m5 makes no claim there and is paid', () => {
+    const mac = ROWS.filter((row) => row.mac)
+    expect(mac.map((row) => row.n)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
+    expect(mac.map((row) => row.baseFails)).toEqual([true, true, true, true, false])
+    expect(mac.filter((row) => row.paid).map((row) => row.n)).toEqual(['m5'])
+    for (const row of mac) expect(existsSync(join(LIVE, row.file)), row.file).toBe(true)
+  })
+  it('never runs a Mac row by default off macOS; on macOS a default run takes m1 to m4 only', () => {
+    expect(rowsOf(null, 'linux').some((row) => row.mac)).toBe(false)
+    expect(rowsOf(null, 'linux').map((row) => row.n)).toEqual(ROWS.filter((row) => !row.mac && !row.paid).map((row) => row.n))
+    expect(rowsOf(null, 'darwin').map((row) => row.n)).toEqual(['m1', 'm2', 'm3', 'm4'])
+    expect(rowsOf(rowIds('m1,m5,12'), 'linux').map((row) => row.n)).toEqual([12, 'm1', 'm5'])
+    expect([rowIds('1,2'), rowIds('m1,m2'), rowIds('m'), rowIds('x1')]).toEqual([[1, 2], ['m1', 'm2'], null, null])
+  })
+  it('--list shows the Mac rows', () => {
+    const ran = spawnSync(process.execPath, [join(LIVE, 'prove.mjs'), '--list'], { encoding: 'utf8', timeout: 30_000 })
+    expect(ran.status).toBe(0)
+    for (const id of ['m1', 'm2', 'm3', 'm4', 'm5']) expect(ran.stdout).toMatch(new RegExp(`^row ${id}: tests/live/mac`, 'm'))
+    if (process.platform !== 'darwin') expect(ran.stdout).toMatch(/row m1: .*never run by default here/)
+  })
+  it.skipIf(process.platform === 'darwin')("each Mac scene off macOS ends 'RESULT: SKIP not a Mac' (exit 3), before reading its arguments", () => {
+    for (const file of ROWS.filter((row) => row.mac).map((row) => row.file)) {
+      const ran = spawnSync(process.execPath, [join(LIVE, file), '--kit', '/nowhere', ...(file.startsWith('mac4') ? ['--full'] : [])], { encoding: 'utf8', timeout: 30_000 })
+      expect(ran.stdout.trim().split('\n').at(-1), file).toBe('RESULT: SKIP not a Mac')
+      expect(ran.status, file).toBe(3)
+    }
+  })
+})

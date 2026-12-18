@@ -93,8 +93,10 @@ describe('R13e (3): busy cores that cannot be read fall back to the load', () =>
     const l = lab(() => null)
     expect(await l.builder(1_500)).toBeInstanceOf(Error)
   })
-  it('macOS (not Linux) reads no busy cores', () => {
-    expect(status.busyCores({ platform: 'darwin', readFile: () => { throw new Error('not read') }, wall: () => 0 })).toBe(null)
+  it('a system that is neither Linux nor macOS reads no busy cores (macOS reads os.cpus() since 117.1)', () => {
+    for (const platform of ['win32', 'freebsd', undefined, 'constructor']) {
+      expect(status.busyCores({ platform, readFile: () => { throw new Error('not read') }, cpuTimes: () => { throw new Error('not read') }, wall: () => 0 })).toBe(null)
+    }
   })
   it('a /proc/stat that cannot be read or parsed gives null', () => {
     const base = { platform: 'linux', wall: () => 1_000, stateDir: () => temp('kit-busy-state-'), uid: process.getuid(), pause: () => {} }
