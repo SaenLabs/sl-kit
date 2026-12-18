@@ -5,8 +5,8 @@
 // It uses Node built-ins. It starts only git (to read the settings), the command it is given and, on macOS,
 // /bin/ps, /usr/sbin/sysctl and /usr/bin/vm_stat (and, through broker-caps.mjs, systemctl, systemd-run and docker;
 // through broker-log.mjs, a quick watchman pass), each from a list of arguments and never through a shell.
-// A SIGKILL of `broker.mjs run` leaves its command running (in its scope when it has one): its lease is free once the
-// broker's process is gone, but nothing reaps the command (broker-idle.mjs reap runs only at a lease end it sees).
+// A SIGKILL of `broker.mjs run` leaves its command running (in its scope, if any): its lease is free once the
+// broker's process is gone, but nothing reaps the command (broker-idle.mjs reaps only at a lease end it sees).
 // The command runs in a process group of its own (broker-log.mjs runCommand), recorded in the lease as `pgid`; a signal
 // to the broker is passed on to that group. It is not the terminal's foreground group: one that reads it stops (SIGTTIN).
 //
@@ -45,7 +45,7 @@
 // cancelled while it waited. THE RESERVE (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
-// literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, lent?, pgid? and pgidStart? (the command's own group and its leader's start) }; a waiting run has `leases/<id>.wait`
+// literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, lent?, stackIds?, ownStacks?, machineWide?, pgid? and pgidStart? (its command's group, leader start) }; a waiting run has `leases/<id>.wait`
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
@@ -113,7 +113,7 @@ const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/
 const BAD_CLASS = 'the class must be release, final, builder or nightly'
 const USAGE = [
   'usage: node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]',
-  '       (and [--record <kind> [--story <id>] [--epic <folder>]] [--ports <n>] [--stacks <n>] before --; --ports block: a whole block)',
+  '       (and [--record <kind> [--story <id>] [--epic <folder>]] [--ports <n>] [--stacks <n>] [--stack <n>] [--own-stacks] before --; --ports block: a whole block)',
   '       node .saen/broker.mjs status [<lease>] | release <id> | cancel <id>',
 ].join('\n')
 class Refused extends Error { constructor(exit, message) { super(message); this.exit = exit } } // safe to print, with its exit code
@@ -123,8 +123,8 @@ const why = (error) => (error instanceof Error ? error.message : String(error))
 const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const sum = (list, of) => list.reduce((total, one) => total + of(one), 0)
-const named = (given, fail) => { try { return NAMES.parseNames(given ?? {}) } catch (error) { throw fail(error.message) } }
-/** broker-caps.mjs's system (env, memory, memoryUse, exec) and what this script needs besides. A test passes its own. */
+const named = (given, fail) => { try { return NAMES.parseNames(given) } catch (error) { throw fail(error.message) } }
+/** broker-caps.mjs's system and what this script needs besides; a test passes its own. */
 export const SYSTEM = Object.freeze({
   ...CAPS_SYSTEM, loadWatch: NAMES.SYSTEM.loadWatch, here: LOG.SYSTEM.here, exists: LOG.SYSTEM.exists, detach: LOG.SYSTEM.detach,
   repo: (cwd) => LOG.repoOf(cwd),
@@ -133,10 +133,10 @@ export const SYSTEM = Object.freeze({
   loadavg: () => loadavg(),
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
-  leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even when it has already ended (CI, 7d65f92)
+  leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even once it ended (CI, 7d65f92)
   spawn: (program, args, env, stdio = 'inherit') => spawn(program, args, { env, stdio, shell: false, detached: true }), // its own group (M2)
   killGroup: (pid, name) => process.kill(-pid, name),
-  /** Calls onChange(name) when the folder changes; returns the function that stops it. */
+  /** Calls onChange(name) at each change of the folder; returns its stop. */
   watch: (dir, onChange, watcher = attempt(() => watch(dir, (_, name) => onChange(name)).on('error', () => {}))) => () => watcher?.close(),
   timer: (ms, done) => clearTimeout.bind(null, setTimeout(done, ms)),
   every: (ms, fn, timer = setInterval(fn, ms)) => (timer.unref?.(), () => clearInterval(timer)), // keeps nothing alive
@@ -221,14 +221,14 @@ function folder(system, make) {
   const dir = join(state.path, 'leases')
   if (!make) return { state, dir }
   for (const path of [state.path, dir]) {
-    attempt(() => mkdirSync(path, { mode: 0o700 })) // there already, or failed: the checks below say which
+    attempt(() => mkdirSync(path, { mode: 0o700 })) // there already, or failed: checked below
     if (path === state.path) state = openState(system) // checks it now that it is there
   }
   const stat = lstatSync(dir)
   if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new Error(`${dir} must be this user's own folder (mode 0700)`)
   return { state, dir }
 }
-/** True unless the entry's process is surely gone or another process now (identity as run-ledger.mjs). */
+/** True unless the entry's process is surely gone or another one now (identity as run-ledger.mjs). */
 function alive(entry, system) {
   const now = system.identity(entry.pid)
   return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
@@ -243,7 +243,7 @@ function readEntries(where, system) {
   if (!existsSync(where.dir)) return found
   for (const name of readdirSync(where.dir)) {
     const match = ENTRY.exec(name)
-    if (match === null) continue // below: a file that is not this user's alone, or not JSON, is never counted
+    if (match === null) continue // below: a file not this user's alone, or not JSON, is never counted
     const value = attempt(() => JSON.parse(where.state.read(`leases/${name}`)?.toString() ?? 'null'))
     const granted = match[2] === 'json'
     if (!isEntry(value, match[1], granted)) continue
@@ -364,7 +364,7 @@ export async function acquire(spec, system = SYSTEM) {
   if (ports !== undefined && !(Number.isInteger(ports) && ports >= 1 && ports <= block)) throw new Refused(2, `--ports must be 1 to ${Math.min(block, PORTS.MOST)} (broker.portBlock, at most ${PORTS.MOST}) or block`)
   if (ports > (range?.size ?? 0)) throw new Refused(2, `--ports ${ports} is more than broker.ports holds (${range?.size ?? 0})`)
   const { pid, bootId, start, group } = self(system)
-  const names = named({ ...(spec.names ?? {}), shared: limits.settings.broker?.shared }, (m) => new Refused(2, m)) // SHARED SERVICES
+  const names = named({ ...(spec.names ?? {}), broker: limits.settings.broker }, (m) => new Refused(2, m)) // SHARED SERVICES
   const me = { id: randomUUID(), pid, bootId, start, class: spec.class, what, ...rangesOf(spec, limits), ...(ports ? { wantPorts: ports } : {}), ...names, ...(Number.isInteger(spec.stacks) ? { stackCount: spec.stacks } : {}), ...LOG.factsOf(what, { pid, group }, system, limits.settings), arrival: system.wall(), ...(spec.scoped ? { scoped: true } : {}), ...(spec.memCap ? { memCap: true } : {}), ...(BUILDER.forOf(spec) ? { forMin: BUILDER.forOf(spec) } : {}) }
   const [where, small] = [folder(system, true), FULL.roomNote(spec, limits)]
   if (small !== null) system.err(`${NAME}: ${small}\n`)
@@ -445,9 +445,9 @@ async function status(id, system) {
   return system.out(`${(await statusOf(look, limits, (await LOG.modules(system)).on, id, system)).join('\n')}\n`), code
 }
 const report = (error, system) => (system.err(`${NAME}: ${error instanceof Refused ? error.message : safeText(why(error))}\n`), error instanceof Refused ? error.exit : 1)
-/** The command and its options (broker-run.mjs parse); throws a Refused(2) when they are badly shaped. */
-const parse = (args) => parseArgs(args, { Refused, UUID, WHAT, CLASSES, BAD_CLASS })
-/** What broker-run.mjs's run needs of this file (it imports nothing from here). */
+/** broker-run.mjs parse, by NAMES.stackArgs (--stack, --own-stacks): a Refused(2) when badly shaped. */
+const parse = (args) => NAMES.stackArgs(args, (rest) => parseArgs(rest, { Refused, UUID, WHAT, CLASSES, BAD_CLASS }), (m) => new Refused(2, m))
+/** What broker-run.mjs's run needs of this file (it imports none of it). */
 const HELPERS = { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND }
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, system = SYSTEM) {
