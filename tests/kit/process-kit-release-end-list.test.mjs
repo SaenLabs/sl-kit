@@ -107,7 +107,7 @@ function fixtures(w) {
     { time: w.now, repo: '/elsewhere/repo', guard: 'command-guard', key: 'k', ms: 1, line: 'l', ownerOnly: false },
   ]))
   put(join(w.state, 'incidents', `${w.id}.jsonl`), jsonl([
-    { id: 'hooks-missing-aaaaaaaaaaaa', time: w.now, level: 'owner', rule: 'hooks-missing', subject: 'secret subject', action: 'secret action', state: 'open' },
+    { id: 'hooks-missing-aaaaaaaaaaaa', time: w.now, level: 'owner', rule: 'hooks-missing', subject: 'hidden-subject-text', action: 'hidden-action-text', state: 'open' },
     { id: 'wait-queue-bbbbbbbbbbbb', time: w.now, level: 'owner', rule: 'wait-queue', subject: 's', action: 'a', state: 'open' },
     { id: 'wait-queue-bbbbbbbbbbbb', time: w.now, level: 'lead', rule: 'wait-queue', subject: 's', action: 'a', state: 'open' },
     { id: 'fix-failed-cccccccccccc', time: w.now, level: 'owner', rule: 'fix-failed', subject: 's', action: 'a', state: 'done' },
@@ -137,7 +137,7 @@ describe('DW-4: the four sections from fixture files', () => {
     expect(parts.end).toContain('- incident `disk-low-dddddddddddd`, rule `disk-low`, acked (machine)')
     expect(parts.end).not.toContain('wait-queue-bbbbbbbbbbbb') // its newest line is the lead's
     expect(parts.end).not.toContain('fix-failed-cccccccccccc') // done
-    expect(parts.end).not.toContain('secret') // subjects and actions are never printed (R23)
+    expect(parts.end).not.toMatch(/hidden-(subject|action)-text/) // subjects and actions are never printed (R23)
   })
 
   it("Decisions taken in the owner's absence: the rulings, the lead's escalation answers and the watchman's open decisions", () => {
