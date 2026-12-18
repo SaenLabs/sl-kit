@@ -246,6 +246,8 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   that is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own); another bus
   address is kept. Every 5 s the broker moves any of the command's processes that left the scope back into it: a
   backstop, not a guarantee, since a process that leaves between two passes or after the command ended is not moved.
+- Busy cores of work outside the broker never starve the queue (kit 1.9.5): with a lease live, a head that waited
+  `broker.starveMinutes` (2) gets its CPU minimum when the booking holds it, one at a time (`aged` event and mark).
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
 - Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman's

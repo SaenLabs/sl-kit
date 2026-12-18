@@ -59,7 +59,9 @@
 //                                 with `stacks` for a lease of stackCount N); the (first) stack or null
 //   endRun(lease, { stack, settings, on, free }, system)  a run's lease end; the rule 6 idle minutes, or null
 //   tagOf(lease)                  { lease, class, what, repo? } for an event
-//   granted(lease, leases, waitedS, system)  logs `grant` (BOOKED AND USED; leases: the others live) and track()s it
+//   granted(lease, leases, waitedS, system)  logs `grant` (BOOKED AND USED; leases: the others live) and track()s it;
+//                                 a lease granted by age (broker.mjs AGED GRANT) has `aged: true` on its `grant` and
+//                                 an `aged` event besides ({ waitedS, reason, cpu: its grant, the CPU minimum })
 //   track(lease, system) / untrack(id)  USE PER MINUTE: starts the readings / stops them: { usedCpu, usedPerMin } or {}
 //   endTracked(id, system)        broker.mjs release: the `end` of a lease tracked here that endRun did not end
 //   bookedOf(lease), machineOf(leases, system)  the `booked` and `machine` fields of BOOKED AND USED
@@ -91,7 +93,7 @@ import { waitLine, waitReason } from './broker-status.mjs'
 import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'broker'
-export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back', 'cancel', 'stack-wait', 'memory-raise'])
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back', 'cancel', 'stack-wait', 'memory-raise', 'aged'])
 export const EVENTS = 'leases/events.jsonl'
 const MAX_BYTES = 10 * 1024 * 1024
 const LAST = 5 // ended runs that make the expected time
@@ -411,7 +413,8 @@ export async function cancelWait(id, h, system = SYSTEM) {
 export function granted(lease, leases, waitedS, system = SYSTEM) {
   const shared = sharedOf(lease, leases)
   if (shared.shared) lease.shared = shared.shared // kept on the granted lease for its `end`
-  log({ type: 'grant', ...tagOf(lease), waitedS, ...(lease.lent ? { lent: true } : {}), booked: bookedOf(lease), machine: machineOf(leases, system), ...shared }, system)
+  log({ type: 'grant', ...tagOf(lease), waitedS, ...(lease.lent ? { lent: true } : {}), ...(lease.aged ? { aged: true } : {}), booked: bookedOf(lease), machine: machineOf(leases, system), ...shared }, system)
+  if (lease.aged) log({ type: 'aged', ...tagOf(lease), waitedS, reason: 'aged grant: its CPU minimum, which the booking held and the measured room did not', cpu: lease.cpu.grant }, system)
   track(lease, system)
 }
 /** SHARED SERVICES: { shared: { <name>: users } } of a lease that uses broker.shared names (leases: the others live), or {}. */

@@ -38,6 +38,15 @@
 //                             (system.cpuUse, broker-caps.mjs used) at most its grant and its grant when unread, so free
 //                             <= CPUs - reserve - busy always. The load path keeps 1.9.2's figure (the reserve explains
 //                             use) capped at half of the CPUs less the reserve. `wait` (false under the lock) goes to busyCores
+//   agedOf(me, head, leases, free, limits, now)  AGED GRANT (story 116.16): true when this look may grant `me`, the
+//                             head, its CPU minimum though the measured room above does not cover it: it has waited
+//                             broker.starveMinutes (2 when not set) as head, a lease is live (with none it starts at its
+//                             minimum anyway), its CPU minimum fits the booking (CPUs - reserve - the live grants) and
+//                             its memory minimum fits free memory as for every grant. THE CLOCK counts from the later of
+//                             when this run first saw itself head (me.headSince, kept in its own process and dropped at
+//                             any look where it is not head) and the `since` of the latest live aged lease. A head
+//                             becomes head only once the run before it has its lease, so the next head starts its own
+//                             full clock at the previous aged grant: one aged grant at a time, never a chain of them
 //   busyCores(system, wait)   Linux: the CPUs busy between two samples of /proc/stat's `cpu` line (user, nice, system,
 //                             irq, softirq and steal are busy; idle and iowait are not), or null. The earlier sample is
 //                             the oldest one kept 5 to 30 s old in `use/machine.json` of the state folder (0600), so
@@ -59,8 +68,8 @@
 //                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
 //                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
 //                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
-//                             borrowed ends its line with `  lent`. Lend on: the free line reads `free: <n> CPUs and
-//                             <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
+//                             borrowed ends its line with `  lent`, one granted by age with `  aged grant`. Lend on:
+//                             the free line reads `free: <n> CPUs and <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
 //                             by judgedRoom. A lease's line has `  stack <n>`, or `  stacks
 //                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
 //                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`)
@@ -122,6 +131,16 @@ export function freeOf(others, held, limits, system, wait = false) {
   // short: what is missing below 0 (other work holds it), which a give-back must make too
   const raw = { cpu: Math.floor(cpu), mem: tenth(mem) }
   return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) } }
+}
+
+/** AGED GRANT: whether `me` may be granted its CPU minimum by age. Sets me.headSince. See the top of this file. */
+export function agedOf(me, head, leases, free, limits, now) {
+  const isHead = head?.id === me.id
+  me.headSince = isHead ? (me.headSince ?? now) : undefined
+  if (!isHead || leases.length === 0) return false
+  const since = Math.max(me.headSince, ...leases.filter((one) => one.aged === true && Number.isFinite(one.since)).map((one) => one.since))
+  const booking = limits.cpus - limits.reserveCpu - leases.reduce((total, one) => total + one.cpu.grant, 0)
+  return now - since >= (limits.settings?.broker?.starveMinutes ?? 2) * 60_000 && me.cpu.min <= booking && me.mem.min <= free.mem
 }
 
 const [BUSY_MIN_MS, BUSY_KEEP_MS, PAIR_MS, KEPT_MAX, MEAN_MIN_MS] = [1_000, 30_000, 500, 40, 5_000]
@@ -234,7 +253,7 @@ function leaseLines(one, system) {
   const many = Array.isArray(one.stacks) && one.stacks.length > 1 && one.stacks.every(Number.isInteger) // --stacks <n> (113.7)
   const stack = many ? `  stacks ${one.stacks.join(',')}` : Number.isInteger(one.stack) ? `  stack ${one.stack}` : ''
   const ports = Array.isArray(one.ports) && one.ports.length > 0 && one.ports.every(Number.isSafeInteger) ? `  ports ${one.ports.join(',')}` : '' // a 1.8.3 lease has none
-  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}${one.lent === true ? '  lent' : ''}`]
+  const lines = [`  ${one.id}  ${one.class}  '${one.what}'  ${range(one.cpu, 'CPUs')}  ${range(one.mem, 'GB')}  pid ${one.pid}  for ${age(system.wall() - one.since)}  repo ${one.repo ?? '?'}${stack}${ports}  ${endsOf(one)}${one.lent === true ? '  lent' : ''}${one.aged === true ? '  aged grant' : ''}`]
   const progress = progressOf(one.id, system)
   if (progress !== null) lines.push(`    progress: ${progress.line} (${Math.floor(progress.ageS / 60)} min ago)`)
   return lines

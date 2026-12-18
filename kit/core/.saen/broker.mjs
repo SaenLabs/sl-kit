@@ -56,13 +56,14 @@
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
 // name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
-// with its minimum. A run behind it starts only by broker-status.mjs mayPass (a builder or nightly head younger than 10 min
+// with its minimum; AGED GRANT (116.16): with leases live, a head that waited broker.starveMinutes gets its CPU minimum
+// when the booking holds it (broker-status.mjs agedOf). A run behind it starts only by broker-status.mjs mayPass (a builder or nightly head younger than 10 min
 // that cannot start now) when its own minimum fits, granted that minimum, taking no name the head needs; a run a name
 // blocks is passed over. SMALL LEAST (116.5): a final or release run without --cpu, with broker.classCpu `half-3/4`,
 // asks classRange's least (4 CPUs at most) and, while any run waits behind it, is granted its CPU minimum from the booked
 // room, never the lent room (a lease of acquire() alone, the full check's, has no scope, so nothing raises it later).
 // A waiting run looks again when the folder changes (a watch) and every WAKE_MS. SETTINGS (at HEAD, through
-// opt-in.mjs): broker.reserveCpu (4), broker.reserveMemGb (8), broker.caps (auto), broker.classCpu, broker.ports, broker.portBlock (64), broker.shared, workers.maxLoad.
+// opt-in.mjs): broker.reserveCpu (4), broker.reserveMemGb (8), broker.caps (auto), broker.classCpu, broker.ports, broker.portBlock (64), broker.shared, broker.starveMinutes (2), workers.maxLoad.
 // LIVE CAPS (broker-caps.mjs, called from CAPS only): with them on, a lease of `run` records its systemd `scope` and
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
 // leaves rebalance the grants of the runs in scopes for the head (give-back and raise-back); a memory squeeze (broker-caps.mjs
@@ -100,7 +101,7 @@ import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { parse as parseArgs, run, startedFrom } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
-import { busyCores, fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
+import { agedOf, busyCores, fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -311,11 +312,12 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
   // lent room (LENDING): only for the head, whose scope can be lowered again, and only when the booked room is too small
   const behind = small && queue.at(-1) !== me // SMALL LEAST (116.5): its CPU minimum, from the booked room only
   const borrow = mine && !pass && !behind && !hold && leases.length > 0 && !fits(free) && lentRoom !== null && me.scoped === true && fits(judged())
-  if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow)) {
-    const { arrival, memCap, scoped, wantPorts, forMin, stilled: _held, small: _small, ...rest } = me
+  const aged = agedOf(me, head, leases, free, limits, system.wall()) && mine && !pass && !hold && !fits(free) && !borrow // AGED GRANT
+  if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow || aged)) {
+    const { arrival, memCap, scoped, wantPorts, forMin, stilled: _held, small: _small, headSince: _head, ...rest } = me
     const [since, room, least] = [system.wall(), borrow ? judged() : free, pass || (borrow && queue.length > 1)] // lent, with others waiting: its minimum
-    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(least || (behind && part === 'cpu') ? me[part].min : me[part].max, room[part])) })
-    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}), ...(borrow ? { lent: true, lentMem: me.mem.min > free.mem } : {}) }
+    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(least || ((behind || aged) && part === 'cpu') ? me[part].min : me[part].max, room[part])) })
+    const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}), ...(borrow ? { lent: true, lentMem: me.mem.min > free.mem } : {}), ...(aged ? { aged: true } : {}) }
     writeEntry(where.dir, `${me.id}.json`, lease)
     remove(where.dir, `${me.id}.wait`)
     return { lease, blind: ports?.blind === true, leases }
