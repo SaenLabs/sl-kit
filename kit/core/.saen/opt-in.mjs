@@ -90,7 +90,8 @@
 //                               order, t1, t2, ...; not more than a whole max), ports, a whole number from 1 to 64: the
 //                               ports of broker.ports each pool stack holds,
 //                               and oldLeases, a path (/ or ~/, up to 400 characters) with {stack}: the repo's own
-//                               lease file of each named stack; the pool adopts no name while one is live
+//                               lease file of each named stack; the pool adopts no name while one is live. From 1.9.5
+//                               (story 116.6), set only when given: sharedNetwork, true or false (broker-names.mjs STACK-BOUND)
 //   broker.idle                 { reportMin, stopMin }; { 15, 30 }. Whole numbers from 1 to 1440, stopMin above
 //                               reportMin
 //   broker.maxWall              an object whose keys are only release, final, builder and nightly, each a whole number
@@ -1155,6 +1156,7 @@ function readStackPool(stacks, into, wrong) {
     else into.names = [...names]
   }
   readWhole(stacks, 'broker.stacks', ['ports'], [1, MAX_STACK_PORTS], into, wrong)
+  readFlag(stacks, 'broker.stacks', 'sharedNetwork', into, wrong) // kit 1.9.5 (story 116.6): broker-names.mjs STACK-BOUND
   if (has(stacks, 'oldLeases')) {
     const path = stacks.oldLeases
     const good = isText(path) && path.length <= 400 && path.includes('{stack}') && /^(\/|~\/)/.test(path) && !/[\u0000-\u001f]/.test(path) &&
@@ -1168,7 +1170,7 @@ function readStackPool(stacks, into, wrong) {
 function readBroker18(broker, settings, wrong) {
   const out = settings.broker
 
-  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean', 'names', 'ports', 'oldLeases'], wrong)
+  const stacks = subObject(broker, 'stacks', 'broker.stacks', ['min', 'max', 'idleStopMin', 'lean', 'names', 'ports', 'oldLeases', 'sharedNetwork'], wrong)
   readWhole(stacks, 'broker.stacks', ['min'], [0, MAX_STACKS], out.stacks, wrong)
   readWhole(stacks, 'broker.stacks', ['idleStopMin'], [1, MAX_MINUTES], out.stacks, wrong)
   readFlag(stacks, 'broker.stacks', 'lean', out.stacks, wrong)
