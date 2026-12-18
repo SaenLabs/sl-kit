@@ -13,8 +13,8 @@
 // allowed (`-r` loads code); a hook skip (`git commit --no-verify`) is refused by the guard layer's command guard, which
 // drive.mjs start requires. No git command that reads or writes outside the work tree (log, diff, show, -C, -c,
 // config) is allowed; the keeper writes each review's diff to a file. Edit and Write are allowed in the working folder
-// only (`./**`), never in `.github/` unless the story's Files names a path there; the deny list wins over every allow
-// rule. Reads outside the work tree: only the driver's step folder (and a fix plan's folder) by a Read rule.
+// only (`./**`), never in `.github/` unless the story's Files names a path there, and never in `.saen/` but for a story
+// builder's `.saen/process.json` (115.7); the deny list wins over every allow rule. Reads outside the work tree: only the driver's step folder (and a fix plan's folder) by a Read rule.
 // Claude Code matches a Bash rule by the start of each simple command, also inside `&&`, `;` and `|` (its permissions
 // docs); a runner rule ends at `--`, so nothing but the named runner follows it.
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
@@ -31,6 +31,13 @@ export const DENY = Object.freeze([...bash('git push|git -C|git -c|git config|gi
   'node .saen/review-tier.mjs|git commit --no-verify|git commit -n'), ...['.claude', '~/.claude', '.saen', '.git', '~/.saen-kit', '~/.config', '.github']
   .flatMap((p) => [`Edit(${p}/**)`, `Write(${p}/**)`]), 'Read(**/.env*)', 'WebFetch', 'WebSearch', 'AskUserQuestion', 'Agent', 'Task'])
 const GITHUB = ['Edit(.github/**)', 'Write(.github/**)'] // dropped from DENY only for a story whose Files names .github/ (M3)
+/** A story builder (build, fix) may change the check settings `.saen/process.json` (story 115.7: the owner's rule R1;
+ * every session of the driver runs after Ready), so for it SAEN gives way to SAEN_BUILDER: the kit's scripts, the kit
+ * lock, dot files and every folder below `.saen/` stay denied. The agent lock still judges each write, logs the
+ * allowed one and refuses the rest. */
+const SAEN = ['Edit(.saen/**)', 'Write(.saen/**)']
+const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
+  '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
 const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|date -u'),
   bash('node .saen/story-ready.mjs|node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')]
@@ -79,9 +86,11 @@ export function allowOf(kind, { story = null, runners = [], reads = [] } = {}) {
 export const broadRules = (rules) => rules.filter((r) => typeof r === 'string' && (/^(Bash|Edit|Write|WebFetch)$/.test(r) || /^Bash\((\*|:\*|\*:\*)\)$/.test(r) ||
   /^Bash\((bash|sh|zsh|env|node|npx|npm|pnpm|yarn|bunx?|git|python3?|eval|xargs|sudo|gh)(:\*|\s\*|\*)\)$/.test(r)))
 /** The arguments of `claude` for an agent step; the prompt goes on stdin, so no list option can take it. github: the
- * story's Files names a path in .github/, so its Edit and Write are not denied. */
+ * story's Files names a path in .github/, so its Edit and Write are not denied. A story builder (build, fix) gets
+ * SAEN_BUILDER in place of SAEN. */
 export function sessionArgs(kind, model, session, allow = [], { usd = AGENTS[kind][3], github = false } = {}) {
-  const deny = github ? DENY.filter((rule) => !GITHUB.includes(rule)) : DENY
+  const builder = kind === 'build' || kind === 'fix'
+  const deny = [...DENY.filter((rule) => !(github && GITHUB.includes(rule)) && !(builder && SAEN.includes(rule))), ...(builder ? SAEN_BUILDER : [])]
   return [...FLAGS, '--model', model, '--session-id', session, '--max-budget-usd', String(usd), '--tools', AGENTS[kind][0].join(','),
     ...(allow.length ? ['--allowedTools', ...allow] : []), '--disallowedTools', ...deny, '--output-format', kind === 'judge' ? 'json' : 'stream-json',
     ...(kind === 'judge' ? [] : ['--verbose'])]

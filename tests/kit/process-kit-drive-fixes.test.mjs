@@ -278,6 +278,31 @@ describe('security M3: workflow, kit and judge files are the owner\'s push', () 
     expect(f.calls.launch.find((o) => o.id === 'judge-check.mjs changed').args.slice(1)).toEqual(['changed', '--base', stateOf(l).base])
     expect(stateOf(l).end).toMatch(/^report ready: judge files changed; the owner pushes \(/)
   }, 60_000)
+  it('story 115.7: a story builder may edit .saen/process.json only; the rest of .saen/, the lock, .claude and .github stay denied', () => {
+    const denied = (args) => args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--output-format'))
+    // a gitignore-style rule as a pattern: `*` within one folder, `**` across folders
+    const fits = (rule, path) => new RegExp(`^${rule.replace(/^(Edit|Write)\(|\)$/g, '').split('**').map((x) => x.split('*').map((y) => y.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*')}$`).test(path)
+    const blocks = (rules, tool, path) => rules.some((r) => r.startsWith(`${tool}(`) && fits(r, path))
+    for (const kind of ['build', 'fix']) {
+      for (const github of [false, true]) {
+        const rules = denied(D.sessionArgs(kind, 'sonnet', 'x', [], { github }))
+        for (const tool of ['Edit', 'Write']) {
+          expect(blocks(rules, tool, '.saen/process.json'), `${kind} ${tool}`).toBe(false)
+          for (const path of ['.saen/drive.mjs', '.saen/agent-lock.mjs', '.saen/process-kit.lock.json', '.saen/hooks/x.json', '.saen/.hidden', '.claude/settings.json', '.git/config']) {
+            expect(blocks(rules, tool, path), `${kind} ${tool} ${path}`).toBe(true)
+          }
+          expect(blocks(rules, tool, '.github/workflows/ci.yml'), `${kind} ${tool} .github`).toBe(!github)
+        }
+        expect(rules).toEqual(expect.arrayContaining(['Edit(~/.claude/**)', 'Write(~/.saen-kit/**)', 'Bash(git push:*)', 'Bash(git commit --no-verify:*)']))
+      }
+    }
+    for (const kind of ['review', 'fixer', 'finalfix', 'security', 'final', 'retro', 'judge']) {
+      const rules = denied(D.sessionArgs(kind, 'opus', 'x', []))
+      expect(rules, kind).toEqual([...D.DENY])
+      expect(blocks(rules, 'Edit', '.saen/process.json'), kind).toBe(true)
+    }
+    expect(D.DENY).toEqual(expect.arrayContaining(['Edit(.saen/**)', 'Write(.saen/**)']))
+  })
   it('Edit and Write of .github/ are denied, unless the story\'s Files names a path there', async () => {
     expect(D.DENY).toEqual(expect.arrayContaining(['Edit(.github/**)', 'Write(.github/**)', 'Bash(git commit --no-verify:*)']))
     const denied = (args) => args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--output-format'))

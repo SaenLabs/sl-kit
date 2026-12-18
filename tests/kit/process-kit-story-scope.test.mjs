@@ -204,6 +204,15 @@ describe('story 104.11, DW-1: story-scope.mjs sorts the branch\'s changed paths'
     ])
   })
 
+  it('story 115.7: .saen/process.json is listed when ## Files names it, and outside when it does not', () => {
+    const settings = `${JSON.stringify({ schemaVersion: 1, commands: { unitAll: 'npx vitest run' } }, null, 2)}\n`
+    const listed = new Lab({ files: ['- Modify: `.saen/process.json` (commands.unitAll)', '- Modify: `src/a.mjs`'], base: { 'src/a.mjs': 'a\n' } })
+      .change({ '.saen/process.json': settings, 'src/a.mjs': 'b\n' }).run()
+    expect([listed.status, listed.lines], listed.stderr).toEqual([0, ['listed: .saen/process.json', 'listed: src/a.mjs']])
+    const not = new Lab({ files: ['- Modify: `src/a.mjs`'], base: { 'src/a.mjs': 'a\n' } }).change({ '.saen/process.json': settings, 'src/a.mjs': 'b\n' }).run()
+    expect([not.status, not.lines]).toEqual([1, ['listed: src/a.mjs', 'outside: .saen/process.json']])
+  })
+
   it('a story file without ## Files: exit 2, and nothing is sorted', () => {
     const lab = new Lab({ files: null }).change({ 'src/a.mjs': 'a\n' })
     const r = lab.run()

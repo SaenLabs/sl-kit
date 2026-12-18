@@ -13,6 +13,9 @@
  *   mode   pre    the lock, before a call: may the file `rel` (relative to `top`, links resolved) be written?
  *          watch  the judge-file watch, after a call: may the change to `rel` stand? (the file as it is now)
  *          end    the lock refuses a write: put it on the end list (`rel` is then the path the lock named, or '')
+ *          own    the lock or the watch allowed `rel` because the worktree's story lists it in ## Files (R13): after
+ *                 READY it is logged as a write `via: lock` (story 115.7), so a story-owned judge file changed after
+ *                 Ready has its line like any other; nothing else is checked, and before READY nothing is written
  *   cwd    the hook payload's cwd: the worktree READY is read for
  *   transcript  the hook payload's transcript_path: the session log approvals.mjs reads the owner's words from
  *   change the call's command text, or its tool input as JSON for an edit
@@ -168,13 +171,15 @@ async function answer(ask) {
   } catch {
     // a file it cannot read is not writable
   }
+  // OWN: the lock allowed it already (R13); after READY it is logged too, so the driver's push gate finds its line
+  if (ask.mode === 'own') return here && appendRecord(FILES.judgeWrites, { ...base, via: 'lock', epic: ready.epic }) ? { write: true } : {}
   if (ok) return appendRecord(FILES.judgeWrites, { ...base, via: ask.mode === 'pre' ? 'lock' : 'watch', epic: ready.epic }) ? { write: true } : {}
   return appendRecord(FILES.endList, { ...base, change: String(ask.change ?? '').slice(0, CHANGE_MAX) }) ? { end: true } : {}
 }
 
 try {
   const ask = JSON.parse(readFileSync(0, 'utf8'))
-  if (ask === null || typeof ask !== 'object' || !['pre', 'watch', 'end'].includes(ask.mode) || typeof ask.cwd !== 'string') throw new Error('bad input')
+  if (ask === null || typeof ask !== 'object' || !['pre', 'watch', 'end', 'own'].includes(ask.mode) || typeof ask.cwd !== 'string') throw new Error('bad input')
   process.stdout.write(JSON.stringify(await answer(ask)))
 } catch {
   // nothing printed: the lock refuses as in 1.9.3
