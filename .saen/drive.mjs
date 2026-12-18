@@ -26,6 +26,7 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { copyRetroLog, retroDone } from './drive-close.mjs'
+import { awake } from './drive-mac.mjs'
 import { lockFacts } from './judge-writes.mjs'
 import { quoted } from './watchman-install.mjs'
 import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
@@ -376,7 +377,7 @@ async function keep(ctx) {
   const state = load(ctx)
   if (!state?.approved) throw fail('no driver state: run node .saen/drive.mjs start first')
   if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0
-  lock(ctx), books(ctx)
+  lock(ctx), books(ctx), awake(ctx.system)
   const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 }
   Object.assign(state, { maxUsd: Math.min(state.maxUsd, ceiling.maxUsd), maxHours: Math.min(state.maxHours, ceiling.maxHours) })
   for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step)

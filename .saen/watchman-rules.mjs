@@ -16,20 +16,19 @@
 //   RULES                       the frozen table
 //   KIT_OWNED                   the ids of the rows `kit-owned` acts on
 //   decide(findings, settings)  [{ rule, level, subject, act: fix|report, repo }] for the findings
-//                               ([{ rule, subject, repo }]) whose rule is a row; settings: { watchman: { fix }, ready }
+//     ([{ rule, subject, repo }]) whose rule is a row; settings: { watchman: { fix }, ready }
 //   ladder(facts)               the first step that applies for a run that waited over 10 minutes with no room:
-//                               `stack-start` (facts.stackWait and facts.stackRoom, and facts.stackPool not false:
-//                               no pool, nothing to start), `stack-idle` (facts.idleStacks over 0),
-//                               `lend-wake` (facts.lendFits), `give-back` (facts.capsOn), `idle-holder`
-//                               (facts.idleHolder), else `wait-queue`
+//     `stack-start` (facts.stackWait and facts.stackRoom, and facts.stackPool not false: no pool, nothing to start),
+//     `stack-idle` (facts.idleStacks over 0), `lend-wake` (facts.lendFits), `give-back` (facts.capsOn), `idle-holder`
+//     (facts.idleHolder), else `wait-queue`
 //   WATCH_STEPS, watchLine(id, epic, step, ids)  the rules that give the epic's lead a line, and that line: exactly
-//                               `watch: <finding id> <epic> <step> <ids>` (step fix, build or close; ids joined by `,`)
+//     `watch: <finding id> <epic> <step> <ids>` (step fix, build or close; ids joined by `,`)
 //   JUDGED, JUDGE_ACTIONS       the rules a judgement agent is asked about, and the actions it may answer
 //   judgeInput(items)           the agent's input: ids, rule names and numbers only, never a subject or log text
 //   judgeAnswer(text, ids)      { ok, action, id } of `<action> <finding id>`, checked against JUDGE_ACTIONS and ids
-//   busy, silence, lowerable, useReader (kit 1.9.3); END_LIST (kit 1.9.4)
-//   judgeArgs, judgeItems, judgeFits, measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees,
-//   parseRefs, mergedIds, rerunTrees  the pure parts of THE WATCHER ACTS (each documented where it is)
+//   busy, silence, lowerable, useReader (kit 1.9.3); END_LIST (kit 1.9.4); judgeArgs, judgeItems, judgeFits,
+//   measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees, parseRefs, mergedIds, rerunTrees
+//     the pure parts of THE WATCHER ACTS (each documented where it is)
 //
 // THE WATCHER ACTS (kit 1.9.2, story 113.5; watchman-checks.mjs runs it, and when in doubt it does nothing and reports).
 // measures(ctx), each pass: measureFindings; the idle-wait minutes of the day to <state>/watchman/idle-wait.json
@@ -54,29 +53,27 @@
 // JUDGED findings, 48 a day; its answer runs only when judgeFits (stop-idle: broker-idle.mjs review() calls the run
 // idle); every answer is logged in watchman/judge.jsonl. startDetached: system.start, detached, no shell.
 //   queueText(ahead)            `queue ~<m> min`, or `queue at least ~<m> min` when the time of one run is unknown;
-//                               ahead: [{ leftS }] (a number, or null when unknown)
+//     ahead: [{ leftS }] (a number, or null when unknown)
 //   incidentId(rule, repo, subject)  `<rule>-<12 hex>`: the same rule, repo and subject give the same id
 //   clip(text)                  the text escaped (control characters and the marks that reorder text) and cut to 200
 //   update(lines, outcomes, checked, nowMs)  the incident lines to add to one repo's file, see INCIDENTS below
 //   isRule(id)                  whether id is a row of RULES
 //   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
-//                               onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer that ships the script; file: `repo`
-//                               (the repo's .claude/settings.json) or `user` (the user's ~/.claude/settings.json, the
-//                               agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
+//     onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer
+//     that ships the script; file: `repo` (the repo's .claude/settings.json) or `user` (the user's
+//     ~/.claude/settings.json, the agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
 //   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
 //   entryOf(row)                the settings entry of a row: { matcher?, hooks: [{ type, command, timeout,
-//                               onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27)
+//     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27)
 //   HOOK_EVENTS, hookEntries()  the guard layer's rows of the repo file, as [event, script, timeout, matcher?], and
-//                               their entries grouped by event (an event can have more than one): what watchman.mjs
-//                               hooks --print prints and its drift check reads. ask-guard.mjs's,
-//                               agent-start-guard.mjs's and the command guard's whole matcher are asked for there only
-//                               in pair mode
-//                               (watchman-checks.mjs); hooks.mjs asks for every row in every mode (R6)
+//     their entries grouped by event (an event can have more than one): what watchman.mjs hooks --print prints and its
+//     drift check reads. ask-guard.mjs's, agent-start-guard.mjs's and the command guard's whole matcher are asked for
+//     there only in pair mode (watchman-checks.mjs); hooks.mjs asks for every row in every mode (R6)
 //   silentAfterTool(text)       whether a transcript's last assistant line has a tool_use with no tool_result after it
-//                               (lines that are not JSON, or lack the fields, are skipped)
+//     (lines that are not JSON, or lack the fields, are skipped)
 //   behind(version, versions)   whether `x.y.z` is older than the newest of versions; newest(versions) that newest
 //   commandRefs(text)           { files, scripts }: the relative `node <path>` files and `npm run <script>` names of a
-//                               commands.* value
+//     commands.* value
 //
 // INCIDENTS (`<state folder>/incidents/<repo>.jsonl`, one JSON line each: { id, time (ISO), level, rule, subject,
 // action, state: open|acked|done, ackedAt? }; the newest line of an id wins). update() is given the lines there are
@@ -141,6 +138,7 @@ export const RULES = Object.freeze([
   row('record-wait', 'lead', 'an agent only waits on a units record (queued 10 minutes) or on its merge turn (its records pass)', 'a `watch: ... close` line naming the agent; the watchman runs the record'),
   row('judge-lead', 'lead', 'the judgement agent answered tell-lead for a finding', 'report the finding id'),
   row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
+  row('soft-limit', 'lead', 'a lease over its CPU grant + 0.5 for 10 min, macOS', 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
@@ -229,7 +227,8 @@ const label = (one) => `${one.class} '${one.what}'`
  * min), idle ({ repo: minutes today }, added to), used(lease) (CPUs or null), silent(lease) (ms with no progress) }.
  * idle-wait: a run with no stack to wait for waits while the free CPUs and memory cover its minimum (the minutes of
  * the gap are added to its repo's figure; a finding once it waited 5 min); stack-wait: a run waits 5 min for a stack; booked-unused: a run 10 min old uses
- * under half of its CPU grant and 2 or more are spare; run-stalled: a run 15 min old with 15 min of no progress. */
+ * under half of its CPU grant and 2 or more are spare; run-stalled: a run 15 min old with 15 min of no progress;
+ * soft-limit: look.soft(lease) says over for 10 min, used() not under. */
 export function measureFindings(look) {
   const { now, free, idle } = look
   const found = []
@@ -250,6 +249,8 @@ export function measureFindings(look) {
     const [ranMin, used, grant, silent, target] = [(now - lease.since) / MIN, look.used(lease), Number(lease.cpu?.grant), look.silent(lease), { lease: lease.id }]
     if (ranMin >= 10 && Number.isFinite(used) && grant - used >= 2 && used < grant / 2) found.push({ rule: 'booked-unused', subject: lease.id, repo: lease.repo, target, nums: { bookedCpu: grant, usedCpu: used, ranMin }, action: `${label(lease)} booked ${grant} CPUs, uses ${Math.round(used * 10) / 10}` })
     if (ranMin >= 15 && silent >= 15 * MIN) found.push({ rule: 'run-stalled', subject: lease.id, repo: lease.repo, target, nums: { ranMin, silentMin: silent / MIN }, action: `${label(lease)} shows no progress for ${Math.floor(silent / MIN)} min` })
+    const soft = look.soft?.(lease), over = (now - Date.parse(soft?.overSince)) / MIN
+    if (over >= 10 && !(used <= grant + 0.5 && used != null)) found.push({ rule: 'soft-limit', subject: lease.id, repo: lease.repo, target, action: `${label(lease)} used ${soft.usedCpu} CPUs, grant ${grant}, ${Math.floor(over)} min; at nice 10` })
   }
   return found
 }
