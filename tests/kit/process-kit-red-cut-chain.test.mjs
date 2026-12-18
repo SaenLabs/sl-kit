@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 const TOP = join(__dirname, '..', '..')
 const CORE = join(TOP, 'kit', 'core', '.saen')
 const { SYSTEM, batchGate, prChecks } = await import(join(CORE, 'check-gate.mjs'))
-const { append, read: readRecords } = await import(join(CORE, 'check-records.mjs'))
+const { append, PROBED, read: readRecords } = await import(join(CORE, 'check-records.mjs'))
 const { appendPart, commandHash } = await import(join(CORE, 'batch-records.mjs'))
 const { appendRerun, commandHashes } = await import(join(CORE, 'rerun-records.mjs'))
 const { appendLink, redRuns } = await import(join(CORE, 'chain-links.mjs'))
@@ -82,6 +82,7 @@ class Lab {
     for (const path of CUT) this.write(path, `${path}\n`)
     this.base = this.commit('base')
     this.git('checkout', '-q', '-b', BRANCH)
+    proven(this)
     this.A = this.commit('the code', 'src/a.js')
     this.units()
     if (screens) this.part('screens', { owed: 1, scope: 'shared' })
@@ -142,6 +143,13 @@ class Lab {
   records() {
     return readRecords({ epic: EPIC }, this.system).map((record, n) => ({ ...record, n }))
   }
+}
+/** A test file of the epic and its fail-before proof on the base, which the PR rule asks for. */
+function proven(lab, path = 'tests/fb.test.mjs') {
+  lab.write(path, `${path}\n`)
+  append({ v: 1, time: '2026-12-10T00:00:00.000Z', kind: 'fail-before', story: null, epic: EPIC, commit: lab.base,
+    clean: false, files: [{ path, sha256: sha256(`${path}\n`) }], exit: 1, signal: null, ranS: 1, lease: null,
+    what: PROBED, argv: '0'.repeat(64) }, lab.system)
 }
 const notCleared = (path) => `checks: cut file not cleared: ${path}`
 
@@ -248,14 +256,14 @@ describe('DW-1: re-runs and cut re-runs clear it, never a second full run', () =
     lab.link(lab.A, lab.A, { checks: ['a', 'b', ...CUT], time: '2026-12-10T02:00:00.000Z' })
     expect(lab.pr()).toEqual(PASS)
   })
-  it('a re-run that ran no check is no link of it, also over tests and documents only', () => {
+  it('a later re-run that ran no check is no link of it, also over documents only', () => {
     const lab = new Lab()
     lab.clear()
-    lab.git('reset', '-q', '--hard', lab.A)
+    lab.link(lab.A, lab.C1)
     const D = lab.commit('notes', 'docs/notes.md')
-    lab.link(lab.A, D, { verdict: 'empty', failed: 0, touched: 0, checks: null })
+    lab.link(lab.C1, D, { verdict: 'empty', failed: 0, touched: 0, checks: null })
     expect(lab.pr().lines).toContain(`checks: the re-run on ${s12(D)} left out 2 of the files cut in the full run on ` +
-      `${s12(lab.A)} (e2e/k1.js): run node .saen/rerun.mjs --since ${s12(lab.A)} again`)
+      `${s12(lab.A)} (e2e/k1.js): run node .saen/rerun.mjs --since ${s12(lab.C1)} again`)
   })
   it('a shared file (FULL) still asks for a full run', () => {
     const lab = new Lab()
@@ -359,6 +367,7 @@ class Real {
     for (const path of MANY) this.write(path, `${path}\n`)
     this.base = this.commit('base')
     this.git('checkout', '-q', '-b', BRANCH)
+    proven(this)
     this.A = this.commit('the code', 'app.js')
     this.units()
   }

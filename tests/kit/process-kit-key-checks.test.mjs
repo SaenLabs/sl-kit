@@ -136,7 +136,7 @@ describe('DW-1 to DW-3: batch-check.mjs', () => {
   it.each([
     ['documents only', ['docs/guide.md', 'README.md']],
     ['tests only', ['src/app.test.js']],
-    ['documents and tests', ['docs/guide.md', 'src/app.spec.ts']],
+    ['documents and tests', ['docs/guide.md', 'src/app.spec.js']],
   ])('%s with a fresh map and named checks: no key checks', (_name, changes) => {
     const lab = new Lab({ changes })
     expect(lab.run().status).toBe(0)
