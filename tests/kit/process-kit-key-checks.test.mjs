@@ -138,7 +138,7 @@ describe('DW-1 to DW-3: batch-check.mjs', () => {
     ['tests only', ['src/app.test.js']],
     ['documents and tests', ['docs/guide.md', 'src/app.test.js']],
   ])('%s with a fresh map and named checks: no key checks', (_name, changes) => {
-    const lab = new Lab({ changes })
+    const lab = new Lab({ changes, answer: 'b\na\nREADERS: used\n' }) // it read $SAEN_READERS (batch-report.mjs R7)
     const r = lab.run()
     expect(r.status).toBe(0)
     expect([lab.ran(), lab.ran('key')], r.stdout).toEqual(['a\nb\n', null])
