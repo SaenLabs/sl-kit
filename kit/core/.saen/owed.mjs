@@ -11,7 +11,8 @@
 // for changed code), the part runs the named checks and commands.keyChecks (when set), and everything else is owed:
 // one line in the epic's owed record, and the screens line of the batch record (batch-records.mjs) says how many lines
 // it wrote (`owed`). With commands.keyChecks not set it runs the named checks only (none: nothing runs, which is green),
-// and one line says how to set it. The screens part gets SAEN_SHARDS: batchWorkers (top-level), fewer only when its
+// and one line says how to set it. KEY CHECKS FOR CODE (kit 1.9.5, ruling R3): commands.keyChecks also runs, beside
+// the named checks, when any changed path is neither a document nor a test file; that case owes nothing (scope names). The screens part gets SAEN_SHARDS: batchWorkers (top-level), fewer only when its
 // share of the CPUs is smaller than that many times fullCheck.cpuPerShard.
 //
 // THE OWED RECORD: `<state folder>/check-records/<repo id>.owed-<epic>.jsonl`, beside the check records, with their
@@ -25,7 +26,9 @@
 // THE PR RULE (owedLines; check-gate.mjs pr, under the 1.8.5 rules). An owed line whose commit is in the PR's history is
 // covered by a full-run record of the epic (check-records.mjs; never a re-run, whose list is a filter) that is clean, on
 // that commit or a later one of the PR's history, and ran every check: it passed, was cut with every cut file cleared
-// (check-chain.mjs uncleared), or failed with its complete list (chain-links.mjs redStart). Each owed check not covered:
+// (check-chain.mjs uncleared), or failed with its complete list (chain-links.mjs redStart), or with its red and cut list
+// once every cut file is cleared (red-cut.mjs, kit 1.9.5: until then it ran only the checks that ran). Each owed check
+// not covered:
 //   checks: owed to the full run: <check, or every browser check> (batch check of <sha 12>: <reason>); run node
 //   .saen/full-check.mjs start
 // NOTHING OWED IS DROPPED: for each commit whose screens lines say they owe n lines, the owed record must hold at least n
@@ -76,10 +79,16 @@ export const SYSTEM = Object.freeze({ ...RECORDS_SYSTEM })
 // ── the screens part ─────────────────────────────────────────────────────────
 /**
  * What the screens part runs: { scope (names | shared), names, key (run commands.keyChecks), said (lines), owed (null,
- * or { checks, reason }) }. rest: null when the named checks are all it needs, else why the rest is not known.
+ * or { checks, reason }) }. rest: null when the named checks are all it needs, else why the rest is not known. code:
+ * the change touches a path that is neither a document (change-map.mjs isDocument) nor a test file (ruling R3, kit
+ * 1.9.5): then commands.keyChecks runs beside the named checks too, with scope names and nothing owed.
  */
-export function screensPlan({ rest, names, keyChecks }) {
-  if (rest === null) return { scope: 'names', names, key: false, said: [`${names.length} checks`], owed: null }
+export function screensPlan({ rest, names, keyChecks, code = false }) {
+  if (rest === null) {
+    const key = code === true && keyChecks !== null
+    return { scope: 'names', names, key, owed: null,
+      said: [key ? `${names.length} checks and commands.keyChecks (the change touches code)` : `${names.length} checks`] }
+  }
   const key = keyChecks !== null
   const ran = key ? `${names.length} named checks and commands.keyChecks`
     : names.length > 0 ? `the ${names.length} named checks only` : 'no check here'
@@ -283,7 +292,7 @@ export function owedLines({ top, epic, head, t, failureList = null }, system = S
     return [...lines, `checks: check records cannot be read: ${why(error)}`]
   }
   const ranAll = (run) => run.kind === 'full-run' && run.clean === true && t.isAncestor(run.commit, head) &&
-    (run.what === 'pass' || (run.what === 'cut' && uncleared(run, records).length === 0) ||
+    uncleared(run, records).length === 0 && (run.what === 'pass' || run.what === 'cut' || // a red one's cuts too (1.9.5)
       (run.what === 'fail' && failureList !== null && redStart(run, { top, epic, failureList }, system).checks !== undefined))
   const runs = records.filter(ranAll)
   for (const one of owed) {
