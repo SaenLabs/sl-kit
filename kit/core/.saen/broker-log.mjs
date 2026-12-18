@@ -25,7 +25,8 @@
 // out when nothing could be read; a lease taken with acquire() alone (a full check) gets the same `end` when this process
 // releases it (endTracked). THE STACK WAIT: a run that waits for a pool stack logs `stack-wait` ({ reason }) when that
 // wait starts, and again ({ reason, stack (null when none was taken, a throw too), waitedS, waitedMin }) when it ends. `cancel`: a waiting
-// run that `broker.mjs cancel` ended ({ by: the caller's pid }).
+// run that `broker.mjs cancel` ended ({ by: the caller's pid }). `soft-limit` (1.9.6, macOS): a lease over its grant
+// for 30 s, its processes reniced (broker-soft.mjs: { usedCpu, grant, overSince, overS, reniced, failed, restored }).
 // THE FILES OF A RUN: `<state folder>/progress/<lease>.txt` (the folder 0700; the file is the command's to write,
 // SAEN_PROGRESS_FILE), `<state folder>/idle/<lease>.json` (what rule 6 kept of the lease) and `idle/<lease>.stopped`
 // (written by broker-idle.mjs when rule 6 stopped the run); all are removed when the lease ends.
@@ -93,7 +94,7 @@ import { waitLine, waitReason } from './broker-status.mjs'
 import { appendLine, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const NAME = 'broker'
-export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back', 'cancel', 'stack-wait', 'memory-raise', 'aged'])
+export const TYPES = Object.freeze(['wait', 'grant', 'giveback', 'end', 'stop', 'reap', 'stack-start', 'stack-stop', 'psi-hold', 'disturbed', 'why', 'take-back', 'cancel', 'stack-wait', 'memory-raise', 'aged', 'soft-limit'])
 export const EVENTS = 'leases/events.jsonl'
 const MAX_BYTES = 10 * 1024 * 1024
 const LAST = 5 // ended runs that make the expected time
