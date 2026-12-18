@@ -29,6 +29,7 @@
 //   JUDGED, JUDGE_ACTIONS       the rules a judgement agent is asked about, and the actions it may answer
 //   judgeInput(items)           the agent's input: ids, rule names and numbers only, never a subject or log text
 //   judgeAnswer(text, ids)      { ok, action, id } of `<action> <finding id>`, checked against JUDGE_ACTIONS and ids
+//   busy, silence, lowerable, useReader (kit 1.9.3: where each is)
 //   judgeArgs, judgeItems, judgeFits, measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees,
 //   parseRefs, mergedIds, rerunTrees  the pure parts of THE WATCHER ACTS (each documented where it is)
 //
@@ -253,6 +254,25 @@ export function measureFindings(look) {
   }
   return found
 }
+
+// ── kit 1.9.3 (story 114.2): a busy run is not stalled; a give-back only when a lease can be lowered ───────────────────
+const [BUSY_CPU, BUSY_MEM, BUSY_MAX_MS, RANK] = [0.5, 100 * 1024 ** 2, 60 * MIN, ['release', 'final', 'builder', 'nightly']]
+/** Whether a run is busy, not silent. act: broker-caps.mjs activity(lease) ({ cpu, memDelta } over the kept 60 s).
+ * 0.5 CPU or more, or memory moved by 100 MB or more (memDelta null: the CPU alone decides), while its progress is at
+ * most 60 min old (ageMs). No CPU reading: false, so the 1.9.2 judgement stands. */
+export const busy = (act, ageMs) => Number.isFinite(act?.cpu) && ageMs <= BUSY_MAX_MS && (act.cpu >= BUSY_CPU || (Number.isFinite(act.memDelta) && act.memDelta >= BUSY_MEM))
+/** The ms a run shows no progress: 0 when busy (its age: since its progress file's time `at`, else since it started);
+ * else as 1.9.2: the age of the file, or with none its whole run when it used (CPUs, `used`) under 0.05, else 0. */
+export const silence = (now, lease, at, used, act) => (busy(act, now - (Number.isFinite(at) ? at : lease.since)) ? 0
+  : Number.isFinite(at) ? now - at : Number.isFinite(used) && used < 0.05 ? now - lease.since : 0)
+/** Whether a give-back can lower anything for the head: a capped lease (it has a scope) of a lower class than the
+ * head's, granted above its minimum CPUs or memory. No head: false. */
+export const lowerable = (leases, head) => Boolean(head) && leases.some((one) => typeof one?.scope === 'string' && RANK.indexOf(one.class) > RANK.indexOf(head.class) &&
+  (Number(one.cpu?.grant) > Number(one.cpu?.min) || Number(one.mem?.grant) > Number(one.mem?.min)))
+/** The use reader of the lent room (lendRoom's `used`): broker-caps.mjs used(lease, sys), the one broker.mjs passes,
+ * when there; else 1.9.2's: cpuUsed, and useOf when there. */
+export const useReader = (caps, sys) => (typeof caps.used === 'function' ? (one) => caps.used(one, sys)
+  : (one) => ({ cpu: caps.cpuUsed(one, sys), mem: typeof caps.useOf === 'function' ? caps.useOf(one, sys) : null }))
 
 /** The batch checks of an epic on a commit (batch-records.mjs lines): { ran (parts), ranRed (parts whose newest line
  * is not green and with ANY line on that commit that ran red, a run of 1 s or more: a later refused start never hides

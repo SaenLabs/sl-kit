@@ -38,7 +38,7 @@ import { accessSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { loadavg, tmpdir, userInfo } from 'node:os'
 import { basename, isAbsolute, join, normalize } from 'node:path'
 import { batchPlan, behind, clip, commandRefs, HOOK_EVENTS, judgeAnswer, judgeArgs, judgeFits, judgeInput, judgeItems, measureFindings,
-  judgeEnv, mergedIds, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, rerunTrees, startEnv, storyPlan, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
+  judgeEnv, mergedIds, newest, parseRefs, parseTrees, passesOn, RECORD_WHAT, recordedSince, rerunTrees, silence, startEnv, storyPlan, useReader, watchFinding, WATCH_STEPS } from './watchman-rules.mjs'
 
 const NAME = 'watchman'
 const PAIR_ONLY = ['agent-start-guard.mjs', 'ask-guard.mjs'] // their hook entries are asked for only in pair mode
@@ -291,7 +291,7 @@ const git = (ctx, top, args) => attempt(() => ctx.system.git(top, args)) ?? { ok
 const clean = (ctx, top) => { const got = git(ctx, top, ['status', '--porcelain']); return got.ok && got.text.trim() === '' }
 const appendText = (path, text) => { const fd = openSync(path, APPEND, 0o600); try { writeSync(fd, text) } finally { closeSync(fd) } }
 const mtimeOf = (ctx, lease) => ctx.system.lstat(join(ctx.state, 'progress', `${lease.id}.txt`))?.mtimeMs
-const silentMs = (ctx, lease, used, at = mtimeOf(ctx, lease)) => (Number.isFinite(at) ? ctx.now - at : Number.isFinite(used) && used < 0.05 ? ctx.now - lease.since : 0)
+const silentMs = (ctx, lease, used) => silence(ctx.now, lease, mtimeOf(ctx, lease), used, ctx.act?.(lease))
 const usedOf = (ctx, lease) => (typeof ctx.mods.caps?.cpuUsed === 'function' ? attempt(() => ctx.mods.caps.cpuUsed(lease, ctx.sys(ctx.mods.caps))) : null)
 /** The epic folder of a worktree: its docs/epics/<n>-… for the number its folder name starts with; else null. */
 export const epicOfTree = (tree, n = /^(\d{1,4})[-.]/.exec(basename(String(tree ?? '')))?.[1]) => (n && isAbsolute(String(tree))
@@ -332,7 +332,7 @@ export function lendFits(ctx, wait, settings, caps = ctx.mods.caps) {
   return ['lendRoom', 'cpuUsed', 'machineCpus', 'reserveOf'].every((fn) => typeof caps?.[fn] === 'function') && attempt(() => {
     const [sys, memory, cpus] = [ctx.sys(caps), ctx.system.memory(), caps.machineCpus()]
     const room = caps.lendRoom({ leases: ctx.snap.leases, held: 0, limits: { cpus, ...caps.reserveOf(settings, cpus, memory.total / GIB) }, load: (ctx.system.loadavg ?? loadavg)()[0], memory },
-      (one) => ({ cpu: caps.cpuUsed(one, sys), mem: typeof caps.useOf === 'function' ? caps.useOf(one, sys) : null }))
+      useReader(caps, sys))
     return room.cpu >= wait.cpu.min && room.mem >= wait.mem.min
   }, false)
 }

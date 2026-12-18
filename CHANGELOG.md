@@ -4,6 +4,29 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.3
+
+A hotfix: a large booking that sits mostly unused no longer stops small runs, and the watchman no longer reports a
+working run as stalled.
+
+Changed:
+
+- Lent room (`broker.lend`): a running lease holds back of its memory only the larger of 1 GB and 15% of its grant,
+  never more than the unused part, at its highest reading of the last 60 seconds; its minimum plays no part, so a fixed
+  booking lends. All lent memory together is at most `broker.reserveMemGb`.
+- On lent room, CPUs that fit the booked room are judged by it, a run with others waiting behind it is granted its
+  minimum, and the broker's own give-back does nothing for a run that fits the lent room. `status` shows the lent
+  memory beside the booked free figure.
+- Full check: with `fullCheck.memoryMaxGb` not set, inside an outer lease asked with `--mem` the memory limit is at
+  least the grant less the larger of 1 GB and 10%. `start` prints the limit and its source, and a stop over the limit
+  says the booking behind it and the free memory.
+
+Fixed:
+
+- Watchman: a run that used 0.5 CPU or more, or moved its memory by 100 MB or more, is not reported as stalled until
+  60 minutes without progress. A give-back is tried only when a lower class can be lowered, and one with nothing to
+  give back no longer fails or opens `fix-failed`.
+
 ## 1.9.2
 
 Released 2026-12-17. Tarball `saenlabs-kit-1.9.2.tgz`, sha256

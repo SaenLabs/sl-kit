@@ -2,9 +2,8 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by broker.mjs; it
 // has no command line. It uses Node built-ins and starts only systemctl, systemd-run (through broker.mjs) and docker,
-// each from a list of arguments, never through a shell, each with a 10 s limit. The one file it writes is use/<lease>.json
-// (USE SAMPLES). Importing it runs nothing; the system
-// argument of each function is for tests.
+// each from a list of arguments, never through a shell, each with a 10 s limit. The one file it writes is
+// use/<lease>.json (USE SAMPLES). Importing it runs nothing; the system argument of each function is for tests.
 //
 // CAPS ON: Linux, broker.caps `auto`, cgroup v2, a user session (XDG_RUNTIME_DIR), a user systemd that answers
 // `systemctl --user show` as running or degraded, and the cpu and memory controllers delegated to it.
@@ -24,29 +23,35 @@
 // builder; the most recently started first) are lowered towards their minimum: CPUs one for one, memory only down to
 // the larger of the minimum and 1.25 x what the run uses. Only when that makes the whole room the head needs;
 // otherwise nothing is lowered, and running runs of a higher class than the head are raised back. When the head has
-// room now, nothing changes: the room is the head's. When nothing waits
-// (or every waiting run is blocked by a name), runs below their maximum are raised back (release first, then final,
-// builder, nightly; the earliest first) within the free room. Each change is `systemctl --user set-property --runtime saen-<id>.scope
-// CPUQuota=… [MemoryHigh=… MemoryMax=…]`; a scope that has ended is skipped without an error. After one call that
-// does not answer, this process makes no more (said once), so the lock is never held long. It never stops a process. Then (settle, after the lock) one line per change and, when the CPU grant changed, the running containers
-// labelled `saen.lease=<id>` get `docker update --cpus <CPUs>`: CPU only, never --memory (a container's use is not
-// in the lease, and a memory limit below it would kill the container). Docker missing or not answering is said once
-// and not asked again.
+// room now, nothing changes: the room is the head's. When nothing waits (or every waiting run is blocked by a name),
+// runs below their maximum are raised back (release first, then final, builder, nightly; the earliest first) within the
+// free room. Each change is `systemctl --user set-property --runtime saen-<id>.scope CPUQuota=… [MemoryHigh=…
+// MemoryMax=…]`; a scope that has ended is skipped without an error. After one call that does not answer, this process
+// makes no more (said once), so the lock is never held long. It never stops a process. Then (settle, after the lock)
+// one line per change and, when the CPU grant changed, the running containers labelled `saen.lease=<id>` get `docker
+// update --cpus <CPUs>`: CPU only, never --memory (a container's use is not in the lease, and a memory limit below it
+// would kill the container). Docker missing or not answering is said once and not asked again.
 // THE RESERVE (reserveOf, for broker.mjs and broker-stacks.mjs alike): broker.reserveCpu and reserveMemGb, each at
 // most a quarter of the computer. THE CLASS RANGE (classRange): the CPUs of `broker.mjs run` without --cpu.
 // USE SAMPLES (broker.lend, story 112.43): sampleCpu(lease) adds the CPU-seconds of the lease's own work now (its scope's
 // cpu.stat usage_usec, as broker-idle.mjs reads it, else the user and system time of its process tree; Linux; containers
-// are not read, the load cap below covers them) to `use/<lease>.json` in the state folder (0600, the folder 0700; the last
-// 60 s). cpuUsed(lease): the CPUs used from its newest sample (at most 30 s old) back to the latest one 10 s or more
-// before it; null without two such samples. dropUse(id) removes the file.
-// THE LENT ROOM (lendRoom, broker.lend on): the free room with each running lease counted at what it uses,
-// not at what it booked. CPUs: its use over the last measured window (cpuUsed; null, unmeasured, counts
-// its grant) x 1.25, never below its minimum, never above its grant. Memory: the larger of its minimum and 1.25 x what it
-// uses now (useOf; unread counts its grant). Capped by the machine: never more CPUs than idle by the one-minute load,
-// never more memory than MemAvailable, less the reserve in both; a load or memory that cannot be read lends nothing.
-// short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs counted). TAKE-BACK (takeBack): while
-// short, runs that borrowed (`lent` in their lease) are lowered towards their minimum, newest first, CPUQuota only (a
-// memory limit is never lowered, so never below use); nothing is stopped. settle says `took back <n> CPUs from ...`.
+// are not read, the load cap below covers them) and, when it can be read, its memory (`mem`, bytes, useOf; story 114.1)
+// to `use/<lease>.json` in the state folder (0600, the folder 0700; the last 60 s). cpuUsed(lease): the CPUs used from its
+// newest sample (at most 30 s old) back to the latest one 10 s or more before it; null without two such samples.
+// activity(lease): { cpu: the CPUs used over the kept 60 s, memDelta: the largest less the smallest memory reading over
+// them (bytes) }, each null without two readings. used(lease): { cpu (cpuUsed), mem }: mem is the highest memory reading
+// of the last 60 s; a lease older than 60 s with none (started by 1.9.2) is read live; a lease younger than 60 s, or
+// unreadable, is null (its whole grant). dropUse(id) removes the file.
+// THE LENT ROOM (lendRoom, broker.lend on; story 114.1): the free room with each running lease counted at what it uses,
+// not at what it booked. CPUs: its use over the last measured window (cpuUsed; null, unmeasured, counts its grant) x
+// 1.25, never below its minimum, never above its grant. Memory: it holds back max(0, min(grant - used, margin)), margin
+// the larger of 1 GB and 15% of its grant (its minimum plays no part: a fixed booking lends; unread holds its grant).
+// Capped by the machine: never more CPUs than idle by the one-minute load, never more memory than MemAvailable, less the
+// reserve in both; a load or memory that cannot be read lends nothing. The memory grants of the live `lent` leases
+// together never pass reserveMemGb (so the room is at most what they leave; rebalance and squeeze raise a lent lease's
+// memory only within it, snapshot.lentCapGb). short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs
+// counted). TAKE-BACK (takeBack): while short, runs that borrowed (`lent`) are lowered towards their minimum, newest
+// first, CPUQuota only (memory is never lowered); nothing is stopped. settle says `took back <n> CPUs from ...`.
 // MEMORY SQUEEZE (squeezed, squeeze; story 113.3): see that section below.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -72,16 +77,13 @@ const tenthUp = (n) => Math.ceil(n * 10 - 1e-9) / 10
 const gb = (n) => String(tenth(n))
 const rank = (entry) => CLASSES.indexOf(entry.class)
 
-/** The machine's CPUs, which the broker shares: os.cpus(), never availableParallelism(), which inside a lease's scope
- * is the scope's CPUQuota (R12); availableParallelism() only when os.cpus() lists none. os: for tests. */
 /** broker.mjs's reserve (and the stack pool's, M5): the set one (defaults 4 CPUs, 8 GB), at most a quarter of the
  * computer (CPUs: at least 1, at most all but 1). */
 export function reserveOf(settings, cpus, totalGb) {
   const { reserveCpu = 4, reserveMemGb = 8 } = settings?.broker ?? {}
   return { reserveCpu: Math.max(0, Math.min(reserveCpu, Math.max(1, Math.floor(cpus / 4)), cpus - 1)), reserveMemGb: Math.min(reserveMemGb, tenth(totalGb / 4)) }
 }
-/** The least CPUs of a full run: fullCheck.minShards (6) x fullCheck.cpuPerShard (2); 0, no least, without
- * commands.unitAll (the rules of 1.8.4). */
+/** The least CPUs of a full run: fullCheck.minShards (6) x cpuPerShard (2); 0 without commands.unitAll (1.8.4's rules). */
 export function leastCpus(settings) {
   if (typeof settings?.commands?.unitAll !== 'string') return 0
   const { minShards, cpuPerShard } = settings.fullCheck ?? {}
@@ -92,8 +94,7 @@ export function leastCpus(settings) {
  * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = half the room,
  * at least 1, and for final, with commands.unitAll set, leastCpus, at most the room (111.2: a full run of the 1.8.5
  * rules never starts small); max = the largest of min, three quarters of the room and a builder's maximum) or its
- * `<min>[-<max>]`.
- * Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
+ * `<min>[-<max>]`. Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
 export function classRange(cls, settings, cpus) {
   const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
   const builder = { min: 1, max: Math.min(4, room) }
@@ -102,10 +103,9 @@ export function classRange(cls, settings, cpus) {
   if (text === 'half-3/4') return { min, max: Math.max(min, Math.floor((3 * room) / 4), builder.max) }
   return match === null ? builder : { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
 }
-export function machineCpus(os = { cpus, availableParallelism }) {
-  const listed = attempt(() => os.cpus().length, 0)
-  return listed > 0 ? listed : os.availableParallelism()
-}
+/** The machine's CPUs, which the broker shares: os.cpus(), never availableParallelism(), which inside a lease's scope
+ * is the scope's CPUQuota (R12); availableParallelism() only when os.cpus() lists none. os: for tests. */
+export const machineCpus = (os = { cpus, availableParallelism }, listed = attempt(() => os.cpus().length, 0)) => (listed > 0 ? listed : os.availableParallelism())
 /** Linux: MemTotal and MemAvailable; macOS: the memory size and vm_stat's free, inactive and speculative pages. */
 export function readMemory(system) {
   return attempt(() => {
@@ -125,11 +125,7 @@ export function readMemory(system) {
  * /proc; macOS `ps -o rss= -g`). Bytes, or null when it cannot be read. */
 export function useOf(lease, system) {
   return attempt(() => {
-    if (lease.scope !== undefined) {
-      const path = String(lease.scope).replace(/^\/+/, '')
-      if (!CGROUP_PATH.test(path) || path.split('/').some((part) => /^\.+$/.test(part))) return null
-      return Number(system.readFile(`/sys/fs/cgroup/${path}/memory.current`).toString('latin1').trim())
-    }
+    if (lease.scope !== undefined) return scopeDir(lease) === null ? null : Number(system.readFile(`${scopeDir(lease)}/memory.current`).toString('latin1').trim())
     if (system.platform === 'darwin') return sum(system.tool('/bin/ps', ['-o', 'rss=', '-g', String(lease.pid)]).text.split('\n').filter(Boolean), Number) * 1024
     const children = new Map()
     for (const name of system.readDir('/proc').filter((one) => /^\d+$/.test(one))) {
@@ -270,19 +266,22 @@ function giveBack(head, capped, free, system) {
   }
   return changes
 }
+/** What the memory grants of the live `lent` leases may still grow by (THE LENT ROOM); 0 when no limit is given. */
+const lentLeft = (capGb, leases) => (Number.isFinite(capGb) ? Math.max(0, capGb - sum(leases.filter((one) => one.lent === true), (one) => one.mem.grant)) : 0)
 /** Raises runs below their maximum within the free room: higher classes first, then the earliest. */
-function raiseBack(capped, free, system) {
-  const room = { cpu: free.cpu, mem: free.mem }
+function raiseBack(capped, free, system, lent) {
+  const room = { cpu: free.cpu, mem: free.mem, lent }
   const changes = []
   for (const one of [...capped].sort((a, b) => rank(a) - rank(b) || a.since - b.since)) {
     const use = useGbOf(one, system)
     const unused = (grant) => Math.max(0, grant - use)
     const cpu = Math.max(0, Math.min(one.cpu.max - one.cpu.grant, room.cpu))
-    const mem = tenth(Math.max(0, Math.min(one.mem.max - one.mem.grant, Math.max(0, use - one.mem.grant) + room.mem)))
+    const mem = tenth(Math.max(0, Math.min(one.mem.max - one.mem.grant, Math.max(0, use - one.mem.grant) + room.mem, one.lent === true ? room.lent : Infinity)))
     if (cpu === 0 && mem === 0) continue
     const lease = withGrant(one, one.cpu.grant + cpu, one.mem.grant + mem)
     if (!setScope(lease, system, use)) continue
     room.cpu -= cpu
+    room.lent -= one.lent === true ? mem : 0
     room.mem -= unused(lease.mem.grant) - unused(one.mem.grant)
     changes.push({ lease, cpu, mem, for: null })
   }
@@ -299,11 +298,12 @@ export function rebalance(snapshot, system = SYSTEM) {
   const free = { ...snapshot.free, mem: Math.max(0, tenth(snapshot.free.mem - sum(raised, (change) => change.squeeze.tookGb) + 1e-9)) }
   const capped = snapshot.leases.filter((one) => typeof one.scope === 'string').map(now)
   const head = 'head' in snapshot ? snapshot.head : snapshot.queue[0]
-  if (head === undefined || head === null) return [...raised, ...raiseBack(capped, free, system)]
+  const lent = lentLeft(snapshot.lentCapGb, snapshot.leases.map(now))
+  if (head === undefined || head === null) return [...raised, ...raiseBack(capped, free, system, lent)]
   const given = giveBack(head, capped, free, system)
   if (given === null) return raised // the head has room now: nothing is raised with it (N1)
   // no squeeze can make the room: the free room goes back first to the running runs of a higher class than the head
-  return [...raised, ...(given.length > 0 ? given : raiseBack(capped.filter((one) => rank(one) < rank(head)), free, system))]
+  return [...raised, ...(given.length > 0 ? given : raiseBack(capped.filter((one) => rank(one) < rank(head)), free, system, lent))]
 }
 // ── memory squeeze (story 113.3, DW-3b) ──────────────────────────────────────
 // A run whose memory sits at its MemoryHigh is throttled and reclaimed by the kernel even while the machine has memory
@@ -332,37 +332,30 @@ export function squeezed(lease, system = SYSTEM) {
 export function squeeze(snapshot, system = SYSTEM) {
   if (snapshot?.caps?.on !== true || !(snapshot.free?.mem > 0)) return []
   const head = 'head' in snapshot ? snapshot.head : snapshot.queue?.[0]
-  let room = tenth(snapshot.free.mem - (Number.isFinite(head?.mem?.min) ? head.mem.min : 0) + 1e-9) // the head's memory stays the head's
+  let [room, lent] = [tenth(snapshot.free.mem - (Number.isFinite(head?.mem?.min) ? head.mem.min : 0) + 1e-9), lentLeft(snapshot.lentCapGb, snapshot.leases)] // the head's memory stays the head's
   const changes = []
   for (const one of snapshot.leases.filter((l) => l.memCap === true && typeof l.scope === 'string').sort((a, b) => rank(a) - rank(b) || a.since - b.since)) {
     const at = room > 0 ? squeezed(one, system) : null
     if (at === null || systemdLate.has(system)) continue
     const counted = Math.max(one.mem.grant, at.useGb) // what the free room already counts the run at
     const toMax = one.mem.max - counted <= room && one.mem.max - at.highGb >= 0.1 - 1e-9 // its maximum fits and raises it
-    const to = tenth(Math.min(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room), one.mem.max, at.maxGb)) // never past its --mem maximum or its MemoryMax
+    const to = tenth(Math.min(toMax ? one.mem.max : Math.min(1.25 * at.useGb, counted + room), one.mem.max, at.maxGb, one.lent === true ? one.mem.grant + lent : Infinity)) // never past its --mem maximum or its MemoryMax
     if (!(to - at.highGb >= 0.1 - 1e-9)) continue
     const ran = system.exec('systemctl', ['--user', 'set-property', '--runtime', `${unit(one)}.scope`, `MemoryHigh=${gb(to)}G`], toolEnv(system))
     if (ran.why) (systemdLate.add(system), system.err(`${NAME}: systemctl did not answer (${ran.why}); live caps are not changed again by this run\n`))
     if (ran.status !== 0) continue // ended, or not answering
     const tookGb = Math.max(0, to - counted)
-    room = tenth(room - tookGb + 1e-9)
+    ;[room, lent] = [tenth(room - tookGb + 1e-9), one.lent === true ? lent - (to - one.mem.grant) : lent]
     changes.push({ lease: { ...one, mem: { ...one.mem, grant: to } }, cpu: 0, mem: tenth(to - one.mem.grant), for: null, squeeze: { highGb: tenth(at.highGb), useGb: tenth(at.useGb), freeGb: tenth(snapshot.free.mem), tookGb } })
   }
   return changes
 }
 // ── lending ──────────────────────────────────────────────────────────────────
 const [USE_KEEP_MS, WINDOW_MS, USE_STALE_MS, USER_HZ] = [60_000, 10_000, 30_000, 100]
-const scopeDir = (lease) => {
-  const path = String(lease.scope).replace(/^\/+/, '')
-  return CGROUP_PATH.test(path) && !path.split('/').some((part) => /^\.+$/.test(part)) ? `/sys/fs/cgroup/${path}` : null
-}
-/** The CPU-seconds of a lease's own work now, or null: its scope's usage_usec, else its process tree's times. */
+const scopeDir = (lease, path = String(lease.scope).replace(/^\/+/, '')) => (CGROUP_PATH.test(path) && !path.split('/').some((part) => /^\.+$/.test(part)) ? `/sys/fs/cgroup/${path}` : null)
+/** The CPU-seconds of a lease's own work now, or null (or NaN): its scope's usage_usec, else its process tree's times. */
 function cpuSeconds(lease, system) {
-  if (lease.scope !== undefined) {
-    if (scopeDir(lease) === null) return null
-    const found = /^usage_usec (\d+)$/m.exec(system.readFile(`${scopeDir(lease)}/cpu.stat`).toString('latin1'))
-    return found === null ? null : Number(found[1]) / 1e6
-  }
+  if (lease.scope !== undefined) return scopeDir(lease) === null ? null : Number(/^usage_usec (\d+)$/m.exec(system.readFile(`${scopeDir(lease)}/cpu.stat`).toString('latin1'))?.[1] ?? Number.NaN) / 1e6
   const table = new Map()
   for (const name of system.readDir('/proc').filter((one) => /^[1-9]\d*$/.test(one))) {
     const stat = attempt(() => system.readFile(`/proc/${name}/stat`).toString('latin1'), '')
@@ -381,10 +374,7 @@ function cpuSeconds(lease, system) {
   return total / USER_HZ
 }
 /** The CPU-seconds of a lease's own work now (its scope's cpu.stat, else its process tree), or null. */
-export const cpuSecondsOf = (lease, system = SYSTEM) => {
-  const found = attempt(() => cpuSeconds(lease, system))
-  return Number.isFinite(found) && found >= 0 ? found : null
-}
+export const cpuSecondsOf = (lease, system = SYSTEM, found = attempt(() => cpuSeconds(lease, system))) => (Number.isFinite(found) && found >= 0 ? found : null)
 /** The parent of a process (Linux: its stat file; macOS: ps), or null when it cannot be read. */
 export function parentOf(pid, system = SYSTEM) {
   return attempt(() => {
@@ -411,15 +401,17 @@ export function inChain(waiter, caller, system = SYSTEM) {
 function samplesOf(lease, now, system) {
   const kept = attempt(() => JSON.parse(openState(system).read(`use/${lease.id}.json`)?.toString() ?? 'null'))
   const list = Array.isArray(kept?.samples) ? kept.samples : []
-  return list.every((one, at) => Number.isFinite(one?.at) && one.at <= now && Number.isFinite(one.cpuS) && one.cpuS >= 0 && (at === 0 || one.at > list[at - 1].at)) ? list : []
+  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && Number.isFinite(one.cpuS) && one.cpuS >= 0 && (one.mem === undefined || (Number.isFinite(one.mem) && one.mem >= 0))
+  return list.every((one, at) => fine(one) && (at === 0 || one.at > list[at - 1].at)) ? list : []
 }
-/** Adds a sample of a lease's CPU-seconds; the number, or null when it cannot be read. See the top of this file. */
+const memOf = (lease, system) => attempt(() => (typeof system.memoryUse === 'function' ? system.memoryUse(lease) : useOf(lease, system)))
+/** Adds a sample of a lease's CPU-seconds and memory; the CPU-seconds, or null when unread. See the top of this file. */
 export function sampleCpu(lease, system = SYSTEM) {
   if (system.platform !== 'linux' || !UUID.test(lease?.id ?? '') || !(lease.pid > 1)) return null
-  const cpuS = attempt(() => cpuSeconds(lease, system))
+  const [cpuS, mem] = [attempt(() => cpuSeconds(lease, system)), memOf(lease, system)]
   if (!Number.isFinite(cpuS) || cpuS < 0) return null
   const now = system.wall?.() ?? Date.now()
-  const samples = [...samplesOf(lease, now, system).filter((one) => one.at >= now - USE_KEEP_MS && one.at < now), { at: now, cpuS }].slice(-16)
+  const samples = [...samplesOf(lease, now, system).filter((one) => one.at >= now - USE_KEEP_MS && one.at < now), { at: now, cpuS, ...(Number.isFinite(mem) && mem >= 0 ? { mem } : {}) }].slice(-16)
   attempt(() => {
     const folder = join(openState(system).path, 'use')
     attempt(() => mkdirSync(folder, { mode: 0o700 }))
@@ -440,22 +432,38 @@ export function cpuUsed(lease, system = SYSTEM) {
   const first = samples.findLast((one) => one.at <= last.at - WINDOW_MS)
   return first === undefined || last.cpuS < first.cpuS ? null : (last.cpuS - first.cpuS) / ((last.at - first.at) / 1000)
 }
+/** The samples of the last 60 s, oldest first. */
+const keptOf = (lease, now, system) => (UUID.test(lease?.id ?? '') ? samplesOf(lease, now, system).filter((one) => one.at >= now - USE_KEEP_MS) : [])
+/** What a lease did over the kept 60 s: { cpu, memDelta }. See the top of this file. */
+export function activity(lease, system = SYSTEM) {
+  const kept = keptOf(lease, system.wall?.() ?? Date.now(), system)
+  const [first, last, mems] = [kept[0], kept.at(-1), kept.map((one) => one.mem).filter(Number.isFinite)]
+  return { cpu: kept.length < 2 || last.cpuS < first.cpuS ? null : (last.cpuS - first.cpuS) / ((last.at - first.at) / 1000), memDelta: mems.length < 2 ? null : Math.max(...mems) - Math.min(...mems) }
+}
+/** What a lease is counted at in the lent room: { cpu (CPUs, or null), mem (bytes, or null) }. See the top of this file. */
+export function used(lease, system = SYSTEM) {
+  const now = system.wall?.() ?? Date.now()
+  if (!(now - lease?.since >= USE_KEEP_MS)) return { cpu: cpuUsed(lease, system), mem: null } // younger than 60 s: its grant
+  const mems = keptOf(lease, now, system).map((one) => one.mem).filter(Number.isFinite)
+  const mem = mems.length > 0 ? Math.max(...mems) : memOf(lease, system) // none sampled (a 1.9.2 lease): read live
+  return { cpu: cpuUsed(lease, system), mem: Number.isFinite(mem) && mem >= 0 ? mem : null }
+}
 /** Removes use/<id>.json. */
 export const dropUse = (id, system = SYSTEM) => UUID.test(id ?? '') && attempt(() => unlinkSync(join(openState(system).path, 'use', `${id}.json`)))
-/** What a lease counts for in the lent room: { cpu, mem (GB held beyond what it uses now) }. use: { cpu, mem (bytes) }. */
+/** What a lease counts for in the lent room: { cpu, mem (GB it holds back) }. use: used()'s { cpu, mem (bytes) }. */
 function countOf(lease, use) {
   const cpu = Number.isFinite(use?.cpu) && use.cpu >= 0 ? Math.min(lease.cpu.grant, Math.max(lease.cpu.min, 1.25 * use.cpu)) : lease.cpu.grant
   const usedGb = Number.isFinite(use?.mem) && use.mem >= 0 ? use.mem / GIB : null
-  return { cpu, mem: usedGb === null ? lease.mem.grant : Math.max(lease.mem.min, 1.25 * usedGb) - usedGb }
+  return { cpu, mem: usedGb === null ? lease.mem.grant : Math.max(0, Math.min(lease.mem.grant - usedGb, Math.max(1, 0.15 * lease.mem.grant))) }
 }
 /** The free room with each lease counted at what it uses. See the top of this file. look: { leases, held (CPUs of the
  * holds), limits ({ cpus, reserveCpu, reserveMemGb }), load (one minute), memory ({ available } bytes, or null) };
- * used(lease): { cpu (CPUs, or null), mem (bytes, or null) }. Returns { cpu, mem, short: { cpu }, counted }. */
+ * used(lease): used()'s. Returns { cpu, mem, short: { cpu }, counted }. */
 export function lendRoom({ leases, held = 0, limits, load, memory }, used) {
   const counted = leases.map((one) => countOf(one, attempt(() => used(one), {})))
   const cpuRaw = limits.cpus - limits.reserveCpu - held - sum(counted, (one) => one.cpu)
   const idle = Number.isFinite(load) && load >= 0 ? limits.cpus - load - limits.reserveCpu : -1
-  const mem = Number.isFinite(memory?.available) ? memory.available / GIB - limits.reserveMemGb - sum(counted, (one) => one.mem) : -1
+  const mem = Number.isFinite(memory?.available) ? Math.min(memory.available / GIB - limits.reserveMemGb - sum(counted, (one) => one.mem), lentLeft(limits.reserveMemGb, leases)) : -1
   return { cpu: Math.max(0, Math.floor(Math.min(cpuRaw, idle) + 1e-9)), mem: Math.max(0, tenth(mem)), short: { cpu: Math.max(0, -cpuRaw) }, counted }
 }
 /** Lowers the borrowers, newest first, while the lent room is short. room: lendRoom's for these leases. The changes
