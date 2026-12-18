@@ -32,6 +32,9 @@
  * the free room covered it, no false stall alert on (b), (c) found within 10 minutes, no owner-typed incident outside
  * the end list, no process stopped but (c) by the idle rule, (a) and (b) still running at the end, the load never over
  * the cap and MemAvailable never under the reserve.
+ * DESKTOP NOTICES (story 115.8): a stub `notify-send` first on the PATH of the soak's runs and passes counts its calls
+ * (one line each in its folder's notices.txt). PASS: 0 notices while no end-list item is open; 1.9.2 sends one a lead
+ * incident 30 minutes old (its count is above 0 when a wait or give-back outlives that).
  *
  * SIDE BY SIDE: the figures go to <out>/row-13-<side>.json; when the other side's file is there, both are printed as a
  * table and the RESULT line carries both. Run it on a machine that is otherwise quiet, so the numbers are the kit's.
@@ -40,13 +43,13 @@
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { kitIn, makeEpicRepo, ownerLog, planOnBranch, readme, rootOf, settingsOf, story } from './epic-repo.mjs'
-import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, waitFloors } from './scene.mjs'
+import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, temp, waitFloors } from './scene.mjs'
 
 const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 10, 120]
 const EPIC = '13-soak'
@@ -93,7 +96,11 @@ function table(head, base) {
 
 await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 45 * MIN, async (ctx) => {
   const s = ctx.scene({})
-  const env = { ...s.env, GIT_CONFIG_NOSYSTEM: '1' }
+  const bin = temp('kit-live-notify-') // story 115.8: a stub notify-send first on the PATH counts the desktop notices
+  const noticeFile = join(bin, 'notices.txt')
+  writeFileSync(join(bin, 'notify-send'), `#!/bin/sh\nprintf '%s\\n' "$3" >> '${noticeFile}'\n`)
+  chmodSync(join(bin, 'notify-send'), 0o755)
+  const env = { ...s.env, GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin}:${s.env.PATH ?? '/usr/bin:/bin'}` }
   const root = rootOf(ctx)
   const first = await waitFloors(s, { load: true, memGb: RESERVE_MEM + 10 }, ctx.floorWaitMin)
   if (first.skip) return { skip: first.skip }
@@ -205,6 +212,8 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
   const stalls = lines.filter((one) => one.subject === ids.b && ['run-stalled', 'final-stuck'].includes(one.rule))
   const owners = lines.filter((one) => one.level === 'owner')
   const ownerOut = owners.filter((one) => !endList.includes(one.rule))
+  const notices = readText(noticeFile).split('\n').filter(Boolean)
+  say(`desktop notices: ${notices.length}${notices.length === 0 ? '' : ` (first: ${notices[0].slice(0, 120)})`}`)
   const stops = evs.filter((one) => ['stop', 'reap'].includes(one.type))
   const badStops = stops.filter((one) => one.lease !== ids.c)
   const early = ['a', 'b'].filter((key) => runs[key].ended)
@@ -231,6 +240,8 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     cFoundHow: cFound?.how ?? 'none',
     ownerEntries: ownerOut.length,
     endListEntries: owners.length - ownerOut.length,
+    desktopNotices: notices.length,
+    firstNotice: notices[0] ?? 'none',
     stops: stops.map((one) => `${one.type} ${one.what}`).join(', ') || 'none',
     endedEarly: early.map((key) => LABEL[key]).join(', ') || 'none',
     loadMax: Number(Math.max(...sampled.loads).toFixed(2)),
@@ -255,6 +266,7 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     ...(stalls.length > 0 ? [`${stalls.length} false stall alerts on (b)`] : []),
     ...(cMin === null || cMin > FIND_MIN ? [`(c) not found within ${FIND_MIN} min (${figures.cFoundMin})`] : []),
     ...(ownerOut.length > 0 ? [`owner-typed entries: ${incidentText(ownerOut)}`] : []),
+    ...(notices.length > 0 && figures.endListEntries === 0 ? [`${notices.length} desktop notices with no end-list item`] : []),
     ...(badStops.length > 0 ? [`stopped: ${badStops.map((one) => one.what).join(', ')}`] : []),
     ...(early.length > 0 ? [`ended early: ${figures.endedEarly}`] : []),
     ...(f.why !== null || !(f.headWaitS <= HEAD_S) ? [`(f): the head did not start within ${HEAD_S} s (${f.why ?? `${f.headWaitS} s`})`] : []),
@@ -266,7 +278,7 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
   ]
   const brief = (f) => `(f) range ${f.fRange} granted ${f.fGrantBefore}, lowest ${f.fGrantLowest}, ${f.fGrantAtHeadStart} when the head started after ${f.headWaitS} s (${f.headStartedOn}); ` +
     `longest wait ${f.longestWaitS} s (${f.longestWaitRun}), covered wait ${f.coveredWaitMaxS} s, false stalls on (b) ${f.falseStallsOnB}, ` +
-    `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, stops ${f.stops}, load max ${f.loadMax}/${f.loadCap}, MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
+    `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, desktop notices ${f.desktopNotices ?? '-'}, stops ${f.stops}, load max ${f.loadMax}/${f.loadCap}, MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
   const text = `${ctx.side}: ${brief(figures)}${other === null ? '' : ` || ${other.side}: ${brief(other)}`}`
   return { pass: problems.length === 0, figures: problems.length === 0 ? text : `${problems.join('; ')} | ${text}` }
 })

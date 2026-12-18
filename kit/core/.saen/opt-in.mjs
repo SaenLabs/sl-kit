@@ -204,6 +204,9 @@
 //   drive.maxUsd, drive.maxHours  whole numbers from 1 to 100000 and from 1 to 720; 300 and 24. The owner's ceilings of
 //                               an epic driver's budget and hours, which drive.mjs reads from the default refs'
 //                               committed copies only (the lowest of them), never from a branch
+// The key of kit 1.9.5 (story 115.8). Optional, absent from the read settings when not set; an older reader calls it
+// unknown, and settingsSilenced may not name it:
+//   watchman.notify             summary or off; summary. The watchman's desktop notice (watchman-notify.mjs)
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -331,7 +334,7 @@
 //                                                                out, cacheRead, cacheWrite }, all numbers
 //                 checks: { ready, batch, pr, testFiles },       booleans; a list of patterns
 //                 fullCheck also has { timeScale, maxScale }: a text; a number
-//                 watchman also has { sessionIdleMinutes }:      a whole number
+//                 watchman also has { sessionIdleMinutes }:      a whole number; and notify, a text, only when set
 //                 drift: { allow },                              a list of texts, [] when none
 //                 sessions: { mode },                            "single" or "pair"
 //                 commands also has { unitAll, unitShared, keyChecks }: texts, null when not set
@@ -415,7 +418,7 @@ const GROUPS = {
   story: ['companions'],
   reviewTiers: ['tierA', 'rules'],
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
-  watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes'],
+  watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes', 'notify'],
   approvals: ['since', 'storyBranch'],
   checks: ['ready', 'batch', 'pr', 'testFiles'],
   drift: ['allow'],
@@ -1331,6 +1334,10 @@ function readKeys18(file, groups, settings, wrong) {
     if (WATCHMAN_FIX.includes(watchman.fix)) settings.watchman.fix = watchman.fix
     else wrong('watchman.fix', `must be kit-owned, off or all, ${found(watchman.fix)}`)
   }
+  if (has(watchman, 'notify')) { // kit 1.9.5: absent when not set
+    if (watchman.notify === 'summary' || watchman.notify === 'off') settings.watchman.notify = watchman.notify
+    else wrong('watchman.notify', `must be summary or off, ${found(watchman.notify)}`)
+  }
 
   if (has(file, 'tokenWeights')) readTokenWeights(file.tokenWeights, settings, wrong)
 }
@@ -1420,7 +1427,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours'].includes(name)), // 1.9.1, 1.9.2: an older reader calls them unknown
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify'].includes(name)), // 1.9.1, 1.9.2, 1.9.5: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1524,7 +1531,7 @@ function lines185(settings) {
     ...one('broker', 'stackHoldMinutes'),
     ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
     ...one('checks', 'unitsBeforeReady'),
-    ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush']]
+    ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush'], ['watchman', 'notify']]
       .flatMap(([group, key]) => one(group, key)),
     ...(Object.keys(settings.riskyPaths).length === 0 ? [] : [`riskyPaths: ${safeText(JSON.stringify(settings.riskyPaths))}`]),
     ...Object.entries(settings.settingsSilenced).map(([name, reason]) => `settingsSilenced.${name}: ${safeText(reason)}`),
