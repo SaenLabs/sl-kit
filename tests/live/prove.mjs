@@ -16,7 +16,14 @@
  *          --floor-wait <m> minutes a scene waits for its floors before it skips (default 20)
  *          --out <folder>   where the logs go (default: <this repo>/../release-1.9.5/proof)
  *          --serial         one row at a time (default: rows 1 to 4 together, then the others one at a time, in order)
+ *          --mac-full       pass --full to the rows marked `full` (m4: its 10-minute watchman part)
  *          --list           print the rows (number, scene file, whether it must fail on the base, what it needs) and end
+ *
+ * THE MAC ROWS (kit 1.9.6): m1 to m5 (`--rows m1,m2,m3,m4`). A default run takes them on macOS only, and there takes
+ * only them (m1 to m4; m5 is row 12 on the Mac, paid, so only when named); elsewhere they are listed and never run by
+ * default, and a scene named there prints `RESULT: SKIP not a Mac`. m1 to m4 must fail on the base (1.9.5); m5 makes
+ * no claim on the base (baseFails false: 1.9.5 lets the lead answer a cap too), its rule is PR ready with 0 owner asks.
+ * tests/live/mac-proof.mjs is the one script a Mac runs: it clones, runs these rows on both sides and keeps the logs.
  *
  * A row with `broker` (row 11: it changes docker) runs as `node <this repo>/.saen/broker.mjs run --class builder --cpu
  * 1-2 --what 'proof row <n>' <broker words> -- node <scene> ...`: the machine's own broker and state folder, so that it
@@ -61,20 +68,31 @@ export const ROWS = Object.freeze([
   { n: 14, file: 'row14-escaped-browser.mjs', promise: "headless browsers started inside a lease stay in its scope: 0 of their processes outside it (story 116.9)", together: false, baseFails: true, needs: 'user systemd scopes, a session bus, a Chromium or headless shell' },
   { n: 15, file: 'row15-real-room.mjs', promise: 'free CPUs follow the measured busy cores, not the load: a 1-CPU builder that fits the measured room is granted within 2 min under a load above the CPU count (R13e)', together: false, baseFails: true, needs: 'a load above the CPU count with at least 1 CPU of measured room beside the reserve' },
   { n: 16, file: 'row16-installed-watcher.mjs', promise: "only the installed watcher runs passes: another version's copy writes nothing to the shared state folder and prints one line; the installed pass closes an older copy's stray-server item (installed state only, no systemd timer; story 116.14)", together: false, baseFails: true },
+  // the Mac rows (kit 1.9.6): each scene prints `RESULT: SKIP not a Mac` elsewhere; a default run on macOS takes m1 to m4
+  { n: 'm1', file: 'mac1-watchman-launchd.mjs', promise: 'the watchman runs on its own on macOS: install loads a LaunchAgent (a test label), 3 passes in 3 intervals that read the repo, status loaded, uninstall removes it (story 117.2)', together: false, baseFails: true, mac: true, needs: "macOS; it loads a LaunchAgent under a test label into the user's launchd domain and always removes it" },
+  { n: 'm2', file: 'mac2-busy-cores.mjs', promise: "the broker sees real CPU use on macOS: with 6 busy loops, status free = CPUs - reserve - busy within 1 CPU of top's figure, source 'busy cores, measured' (story 117.1)", together: false, baseFails: true, mac: true, needs: 'macOS, 8 CPUs' },
+  { n: 'm3', file: 'mac3-no-sleep.mjs', promise: "no sleep under an unattended run: the keeper's caffeinate (-w <keeper pid>) holds PreventUserIdleSystemSleep, gone after the run (story 117.3)", together: false, baseFails: true, mac: true, needs: "macOS, the user-level hook entries of the agent lock; no model runs (a stand-in claude)" },
+  { n: 'm4', file: 'mac4-soft-limit.mjs', promise: 'a run over its grant is slowed and reported on macOS: a 1-CPU lease of 4 busy loops reniced to 10 within 80 s, a soft-limit event, the watchman lead item at 10 min with --mac-full (story 117.4)', together: false, baseFails: true, mac: true, full: true, needs: 'macOS, 6 CPUs; about 12 minutes with --mac-full' },
+  { n: 'm5', file: 'mac5-epic-unattended.mjs', promise: 'an epic finishes unattended on the Mac: row 12 on macOS, PR ready with 0 owner asks; no claim on the base (1.9.5 lets the lead answer a cap too)', together: false, baseFails: false, mac: true, paid: true, needs: "macOS and row 12's needs" },
 ])
-/** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only). */
-export const rowsOf = (asked) => ROWS.filter((row) => (asked === null ? !row.paid : asked.includes(row.n)))
+/** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only),
+ * and of those the Mac rows on macOS, the others elsewhere. */
+export const rowsOf = (asked, platform = process.platform) =>
+  ROWS.filter((row) => (asked === null ? !row.paid && Boolean(row.mac) === (platform === 'darwin') : asked.includes(row.n)))
+/** A --rows value: numbers and Mac row ids (m1 to m5), e.g. `1,2` or `m1,m2,m3,m4`; null when it does not read. */
+export const rowIds = (value) => (/^(\d{1,2}|m\d)(,(\d{1,2}|m\d))*$/.test(value) ? value.split(',').map((one) => (/^\d+$/.test(one) ? Number(one) : one)) : null)
 
-function argsOf(argv) {
-  const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.5', 'proof'), serial: false, list: false }
+export function argsOf(argv) {
+  const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.5', 'proof'), serial: false, list: false, macFull: false }
   for (let at = 0; at < argv.length; at += 1) {
     const [option, value] = [argv[at], argv[at + 1]]
     if (option === '--serial') { asked.serial = true; continue }
     if (option === '--list') { asked.list = true; continue }
+    if (option === '--mac-full') { asked.macFull = true; continue }
     if (value === undefined) throw new Error(`${option} needs a value`)
     at += 1
     if (option === '--base') asked.base = realpathSync(value)
-    else if (option === '--rows' && /^\d{1,2}(,\d{1,2})*$/.test(value)) asked.rows = value.split(',').map(Number)
+    else if (option === '--rows' && rowIds(value) !== null) asked.rows = rowIds(value)
     else if (option === '--floor-wait' && /^\d{1,3}$/.test(value)) asked.floorWait = value
     else if (option === '--out') asked.out = resolve(value)
     else throw new Error(`unknown or bad option ${option}`)
@@ -90,7 +108,7 @@ function runRow(row, side, root, asked) {
   if (!existsSync(script)) return Promise.resolve({ n: row.n, word: 'NOT MEASURED', figures: `tests/live/${row.file} is not there`, log: null })
   const kit = join(root, 'kit', 'core', '.saen')
   const file = createWriteStream(log, { mode: 0o644 })
-  const scene = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root, '--out', asked.out]
+  const scene = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root, '--out', asked.out, ...(row.full && asked.macFull ? ['--full'] : [])]
   const args = row.broker ? [join(REPO, '.saen', 'broker.mjs'), 'run', '--class', 'builder', '--cpu', '1-2', '--what', `proof row ${row.n}`, ...row.broker, '--', process.execPath, ...scene] : scene
   file.write(`# row ${row.n}: ${row.promise}\n# side ${side}: ${root}\n# started ${new Date().toISOString()}, node ${process.version}\n# node ${args.join(' ')}\n`)
   return new Promise((done) => {
@@ -112,12 +130,13 @@ function runRow(row, side, root, asked) {
 async function main() {
   let asked
   try { asked = argsOf(process.argv.slice(2)) } catch (error) {
-    process.stderr.write(`prove: ${error.message}\nusage: node tests/live/prove.mjs [--base <folder>] [--rows <n,n>] [--floor-wait <min>] [--out <folder>] [--serial] [--list]\n`)
+    process.stderr.write(`prove: ${error.message}\nusage: node tests/live/prove.mjs [--base <folder>] [--rows <n,n|m1,m2>] [--floor-wait <min>] [--out <folder>] [--serial] [--mac-full] [--list]\n`)
     return 2
   }
   if (asked.list) {
     for (const row of ROWS) {
-      const marks = [row.baseFails ? 'fails on the base' : null, row.paid ? 'paid: only with --rows' : null, row.together ? 'runs beside rows 1-4' : null,
+      const marks = [row.baseFails ? 'fails on the base' : 'no claim on the base', row.paid ? 'paid: only with --rows' : null,
+        row.mac ? `a Mac row: ${process.platform === 'darwin' ? 'runs by default here' : 'never run by default here'}` : null, row.full ? '--mac-full: its long part' : null, row.together ? 'runs beside rows 1-4' : null,
         row.broker ? `wrapped: broker.mjs run ${row.broker.join(' ')}` : null, row.needs ? `needs ${row.needs}` : null].filter(Boolean)
       process.stdout.write(`row ${row.n}: tests/live/${row.file}${existsSync(join(HERE, row.file)) ? '' : ' (NOT THERE)'}: ${row.promise} [${marks.join('; ')}]\n`)
     }
@@ -136,7 +155,8 @@ async function main() {
   const together = asked.serial ? [] : rows.filter((row) => row.together)
   await Promise.all(together.map((row) => runRow(row, side, root, asked).then(report)))
   for (const row of rows.filter((one) => !together.includes(one))) report(await runRow(row, side, root, asked))
-  results.sort((a, b) => a.n - b.n)
+  const place = (n) => ROWS.findIndex((row) => row.n === n)
+  results.sort((a, b) => place(a.n) - place(b.n))
   const failing = side === 'head'
     ? results.filter((got) => got.word !== 'PASS')
     : results.filter((got) => ROWS.find((row) => row.n === got.n)?.baseFails && got.word !== 'FAIL')
