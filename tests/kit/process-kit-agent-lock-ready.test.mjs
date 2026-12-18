@@ -332,8 +332,17 @@ describe('115.1 DW-2 and DW-5: what stays refused after Ready goes on the end li
   }, 60_000)
 
   it('a move or removal of a folder holding them, a copy over the lock, and an inline script writing it: refused and listed', () => {
-    for (const [command, path] of [['mv .saen x', '.saen'], ['rm -rf .github', '.github'], ['cp /dev/null .saen/agent-lock.mjs', '.saen/agent-lock.mjs']]) {
+    const commands = [
+      ['mv .saen x', '.saen'],
+      ['rm -rf .github', '.github'],
+      ['cp /dev/null .saen/agent-lock.mjs', '.saen/agent-lock.mjs'],
+      ["bash -c 'cp /dev/null .saen/agent-lock.mjs'", '.saen/agent-lock.mjs'], // read in a copy of the lock's context
+      ['git -C . rm -r .saen', '.saen'],
+    ]
+    for (const [command, path] of commands) {
+      const before = ends().length
       refusedToEnd(bash(WT.int7, command), path, command)
+      expect(ends().length, command).toBe(before + 1) // one line, however deep the write was read
     }
     const inline = "node -e \"require('fs').writeFileSync('.saen/agent-lock.mjs', '')\""
     refusedToEnd(bash(WT.int7, inline), '', inline)
