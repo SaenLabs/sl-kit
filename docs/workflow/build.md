@@ -343,8 +343,7 @@ no tokens while all is well: it checks leases, waits, stacks, memory, disk and s
 `watchman.fix` allows (`kit-owned` by default, `off` only reports, `all` fixes every safe row). At the start of a turn
 the session guard prints `watchman: <n> open; newest <id>: rule <rule>, <level>, open <m> min; see node
 .saen/watchman.mjs status`. The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`;
-an incident open 30 minutes and not acknowledged becomes an open decision for the lead, and only an end-list item
-reaches the owner. `node .saen/watchman.mjs hooks --print` prints the
+an incident open 30 minutes becomes a lead decision. `node .saen/watchman.mjs hooks --print` prints the
 hook entries a repo's `.claude/settings.json` needs. It also reports a main session with work in flight and no change
 for `watchman.sessionIdleMinutes` minutes (20 when missing): rule `session-idle`, level `owner`. Kit 1.9.2: it acts
 by default (`watchman.fix: off` stops it), every 5 minutes, measures the minutes runs wait on idle CPUs (target 0), and

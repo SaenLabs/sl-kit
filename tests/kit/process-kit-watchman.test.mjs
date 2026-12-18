@@ -521,7 +521,7 @@ describe('R54 D2: the timer pass reads the installed settings, never the working
 })
 
 describe('R54 D3: a pass escalates by the wall clock', () => {
-  it('an incident open 31 minutes moves to the owner, though the system\'s now() is a process clock', async () => {
+  it('an incident open 31 minutes becomes a lead decision (never an owner line), though the system\'s now() is a process clock', async () => {
     const w = world({ install: I })
     w.system.now = () => 18 // what run-ledger.mjs SYSTEM.now (performance.now) gives early in a process
     w.system.which = () => null
@@ -530,7 +530,9 @@ describe('R54 D3: a pass escalates by the wall clock', () => {
     writeFileSync(join(w.state, 'incidents', 'app.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
     expect(await w.run('pass')).toBe(0)
     expect(w.err.join('')).toBe('')
-    expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open'], ['owner', 'open']])
+    expect(w.incidents('app').filter((one) => one.id === line.id).map((one) => [one.level, one.state])).toEqual([['lead', 'open']])
+    const decisions = readFileSync(join(w.state, 'watchman', 'decisions.jsonl'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))
+    expect(decisions.map((d) => [d.id, d.state])).toEqual([[line.id, 'open']])
   })
 })
 

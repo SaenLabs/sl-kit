@@ -143,7 +143,7 @@ const PINS = [
   ['W22', F.BUILD, 'step8', 'The watchman is one script for the whole computer, `node .saen/watchman.mjs`. It is off until a repo sets `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer.'],
   ['W23', F.BUILD, 'step8', 'It spends no tokens while all is well: it checks leases, waits, stacks, memory, disk and silent agents, and fixes only what `watchman.fix` allows (`kit-owned` by default, `off` only reports, `all` fixes every safe row).'],
   ['W24', F.BUILD, 'step8', 'At the start of a turn the session guard prints `watchman: <n> open; newest <id>: rule <rule>, <level>, open <m> min; see node .saen/watchman.mjs status`.'],
-  ['W25', F.BUILD, 'step8', 'The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`; an incident open 30 minutes and not acknowledged becomes an open decision for the lead, and only an end-list item reaches the owner.'],
+  ['W25', F.BUILD, 'step8', 'The lead takes an incident up and acknowledges it with `node .saen/watchman.mjs ack <id>`; an incident open 30 minutes becomes a lead decision.'],
   ['W26', F.BUILD, 'step8', '`node .saen/watchman.mjs hooks --print` prints the hook entries a repo\'s `.claude/settings.json` needs.'],
   // the final gate, the retro, the PR, the release report
   ['W27', F.FINISH, 'gate', 'An open question that one story leaves to another fails the gate until it is ruled: `node .saen/story-ready.mjs open-questions --epic <folder>` prints `story-ready: open question between <a> and <b>: <text>` and exits 1 unless the row carries `Ruled: R<n>`.'],

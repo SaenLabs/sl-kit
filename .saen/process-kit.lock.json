@@ -152,7 +152,7 @@
     "docs/process/CONSTITUTION-CORE.md": "sha256-11b8bb2ec0e7a2fa75d58533659106bcd1bdc1a49ce2e68be23f6803c0d87630",
     "docs/process/RULES.md": "sha256-9a337a7cb7428d68a2cf0719808aa729cec8cb00f0c8579f0df4247275df3b7e",
     "docs/workflow/bug-path.md": "sha256-2cc1685e792dade45efe80b445463cd5f9d8728f177836b0956b35cec2efb18b",
-    "docs/workflow/build.md": "sha256-0f3707d0f6f6c4ad35ee78844def8c81e189bbf172ff83cf675b9f17c058aa64",
+    "docs/workflow/build.md": "sha256-9cb66233301dabc17d88a1cfcec2e43957a576a036ac34d139aab894d1ee4745",
     "docs/workflow/drive.md": "sha256-80bee23dac4f8cd2c414de71604d6e576f0c998716a977ac448ef55b55bcd541",
     "docs/workflow/finish-and-release.md": "sha256-9fd2ce6880067df43a0bae36ee1d1ef5c38c7e1d67faa925f4d6d627c9635508",
     "docs/workflow/plan.md": "sha256-1eba12eebc884369003ac360d98495a4e16132d415b1ca9c58bb1c3e65b7e8de",
@@ -162,6 +162,6 @@
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
     "docs/workflow/sessions.md": "sha256-19a3bea56ad25e575bd247f7fa218120131e1afc90dd5d2615cae9606363a7f8",
-    "docs/workflow/settings.md": "sha256-a595c0497565c51ef1f7de45db072780d15a8b379e439305b59365c5d635cae3"
+    "docs/workflow/settings.md": "sha256-01663f936754e73e10e2ddc4857d9c256c8776a895f2a9dee5cdf979bcae1cda"
   }
 }
