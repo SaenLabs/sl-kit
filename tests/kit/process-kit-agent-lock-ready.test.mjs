@@ -68,6 +68,12 @@ function kitRepo(patch, origin = true) {
   })
   const synced = sync(repo, [], KIT)
   if (synced.code !== 0) throw new Error(synced.text)
+  if (!JSON.parse(text(repo, SETTINGS)).approvals) {
+    // the gate off: a synced lock's approvalsExempt list (from 1.8.1) turns it on, so this repo's lock has none
+    const lock = JSON.parse(text(repo, LOCK))
+    delete lock.approvalsExempt
+    writeFileSync(join(repo, LOCK), `${JSON.stringify(lock, null, 2)}\n`)
+  }
   for (const [path, text] of FILES) put(repo, path, text)
   g(repo, 'init', '-q', '-b', 'main')
   g(repo, 'add', '-A')
