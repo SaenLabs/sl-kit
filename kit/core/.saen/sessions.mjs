@@ -377,7 +377,15 @@ function drivenLines(word, system) {
       return { why: `${DRIVEN} is not a plain file of this user under 4 MiB` }
     }
     const lines = readFileSync(path, 'utf8').split('\n').filter((line) => line.includes(word))
-    return { find: (fits) => { for (const line of lines) { const one = JSON.parse(line); if (fits(one)) return one } return null } }
+    // parsed in order up to the first that fits, at the caller's ask: a line that is not JSON throws there, as before
+    const find = (fits) => {
+      for (const line of lines) {
+        const one = JSON.parse(line)
+        if (fits(one)) return one
+      }
+      return null
+    }
+    return { find }
   } catch (error) {
     // A state "folder" that is not a folder holds no list, so no driver ever wrote one there: the same as no file.
     if (error?.code === 'ENOTDIR') return null
@@ -404,7 +412,8 @@ export function epicDriven(epic, system = SYSTEM) {
   const lines = drivenLines(`"epic":${JSON.stringify(epic)}`, system)
   if (lines === null || lines.why !== undefined) return false
   try {
-    return lines.find((v) => v?.epic === epic && typeof v.driver === 'string' && roles.ID.test(v.session ?? '')) !== null
+    const fits = (v) => v?.epic === epic && typeof v.driver === 'string' && roles.ID.test(v.session ?? '')
+    return lines.find(fits) !== null
   } catch {
     return false
   }

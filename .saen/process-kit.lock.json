@@ -111,7 +111,7 @@
     ".saen/run-ledger.mjs": "sha256-75997565674645fa6a81f6a7a96c6ede317fcb4c6cb06b0ce78893fa90f815aa",
     ".saen/screen-collision.mjs": "sha256-409b6bf1d17292d6e21176326803cf576d51c35f7b23995764ab4af2aaf74e63",
     ".saen/session-roles.mjs": "sha256-9fa4f142e6ce15aeaea0fc2031ba54b9f2838d7d3e9c8e9bdcb63f4513552ad2",
-    ".saen/sessions.mjs": "sha256-06b107e72c7ba123a46cb878cbebc41e070774e9c6954133190d65e61aeba138",
+    ".saen/sessions.mjs": "sha256-5040c2bb089eeebdaad03173b8330d9530a0bdd4f4eb1d53ae32edc0d6ec68da",
     ".saen/settings-advice.mjs": "sha256-453e15e973db72b44921a9daba7aa88451290cb1131b393eb03cb75ccdd4afbe",
     ".saen/size-check.mjs": "sha256-d2cd0443c70bbca0dce468c257fa85ecb3708ed231d3a56e748d45cfe95b624a",
     ".saen/skipped-tests.mjs": "sha256-807f24dacd4df12c4bbaea5b72cec81827f854dd14f5314d7f4325ab4cb4bc61",
