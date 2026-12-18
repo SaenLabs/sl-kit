@@ -197,10 +197,7 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   work, at most a quarter of the computer. On Linux with user systemd, each run starts in its own scope with a CPU limit, and with a memory limit only when
   it states `--mem` (never below 1.25 times what it uses), and a lower class gives CPU and memory back while it runs when
   a higher class waits, never below its minimum and never stopped; `broker.caps` set to `off` turns the limits off, and
-  without user systemd (macOS, containers) the broker queues and sizes only. Nothing the run starts leaves its scope:
-  its command gets no `DBUS_SESSION_BUS_ADDRESS` when that is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to
-  ask systemd for a scope of its own), and every 5 s the broker moves any of the command's processes that left the
-  scope back into it. A container labelled
+  without user systemd (macOS, containers) the broker queues and sizes only. A container labelled
   `saen.lease=$SAEN_LEASE` follows the run's CPU share; its memory limit stays the repo's own. `node .saen/broker.mjs
   status` shows what runs, what waits and what is free, and `SAEN_BROKER=off` runs the command directly. Linux and macOS
   only.
@@ -243,6 +240,9 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
   while agents or runs go. The guard holds no stop for it (kit 1.9.2).
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
+- Nothing a scoped run starts leaves its scope (kit 1.9.5): its command gets no `DBUS_SESSION_BUS_ADDRESS` when that
+  is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own), and every 5 s the
+  broker moves any of the command's processes that left the scope back into it.
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
 - Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman's
