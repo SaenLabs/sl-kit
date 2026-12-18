@@ -94,7 +94,8 @@ describe('DW-2: no gate keeps its own exact-hash comparison for the unit command
     const readers = files.filter((path) => /from '\.\/batch-records\.mjs'/.test(text(path)))
     expect(readers.length).toBeGreaterThan(5)
     const compares = /[!=]==\s*[\w.[\]]+\.command\b|\b\w+\.command\s*[!=]==/
-    expect(readers.filter((path) => compares.test(text(path)))).toEqual([])
+    const lines = (path) => text(path).replaceAll('asked.command', 'asked.subcommand') // a script's own command line
+    expect(readers.filter((path) => compares.test(lines(path)))).toEqual([])
     expect(text('core/.saen/batch-records.mjs')).toMatch(/commands\.hashes\[line\.part\] === line\.command/)
     for (const gate of ['core/.saen/chain-links.mjs', 'core/.saen/full-check-results.mjs']) {
       expect(text(gate)).toMatch(/\blineWhys\(commands, top, (system|stores)\)/)
