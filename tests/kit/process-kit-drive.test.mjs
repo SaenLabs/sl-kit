@@ -538,6 +538,16 @@ describe('H5 to H7, M1 to M10, the Lows: the keeper', () => {
     expect(stateOf(l).end).toBe('PR ready: walk pending (the epic has screens; nothing pushed)')
     expect(f.calls.launch.some((o) => ['check-gate.mjs pr', 'drive-close.mjs --epic'].includes(o.id) || o.file === 'git' || o.file === 'gh')).toBe(false)
   }, 60_000)
+  it('117.3: the keeper starts caffeinate on macOS for its own pid, and not on Linux', async () => {
+    for (const [platform, started] of [['darwin', [['/usr/bin/caffeinate', ['-is', '-w', String(process.pid)]]]], ['linux', []]]) {
+      const l = lab({ stories: [['1.1', 'a', 1, 'sonnet', true]] })
+      const f = fake(l, { platform })
+      const seen = []
+      f.system.spawn = (file, args) => { seen.push([file, args]); return { on: () => {}, unref: () => {} } }
+      expect(await D.main(['start', '--epic', EPIC, '--foreground'], f.system)).toBe(0)
+      expect(seen).toEqual(started)
+    }
+  }, 60_000)
   it('L1: a folder at a story\'s worktree path that is not its clean worktree is refused, never reused', async () => {
     const l = one()
     mkdirSync(join(l.base, 'wt', '1.1'), { recursive: true })

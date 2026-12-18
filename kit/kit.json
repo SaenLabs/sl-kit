@@ -146,6 +146,7 @@
         ".saen/drive.mjs",
         ".saen/drive-steps.mjs",
         ".saen/drive-close.mjs",
+        ".saen/drive-mac.mjs",
         "docs/workflow/drive.md"
       ]
     },
