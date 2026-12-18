@@ -21,7 +21,7 @@
  *   4. The passes READ the repo: a full pass asks git for the worktree's common folder and adds the main checkout to
  *      repos.json, so repos.json then names the scene's repo folder. The pass log (the plist's StandardOutPath and
  *      StandardErrorPath) has no `Operation not permitted` / EPERM line (data: whether it has).
- *   5. `status` says loaded (and the last pass time: data). 6. uninstall: not loaded, the plist and installed.json gone.
+ *   5. `status` says loaded (and the last pass time, its `last run <time>`: data). 6. uninstall: not loaded, the plist and installed.json gone.
  *
  * PASS: each of 2 to 6, and the real label untouched. On 1.9.5 the install is refused on macOS (FAIL).
  * Floors: none. Note (data, for the Mac session): a launchd-started node has no privacy consent for ~/Documents,
@@ -32,7 +32,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import process from 'node:process'
-import { launchdOf, LABEL_FORM, macOnly, plistValue, PROOF_LABEL, REAL_LABEL, runText } from './mac-measure.mjs'
+import { lastPassOf, launchdOf, LABEL_FORM, macOnly, plistValue, PROOF_LABEL, REAL_LABEL, runText } from './mac-measure.mjs'
 import { git, readText, runScene, say, sleep, temp } from './scene.mjs'
 
 const EVERY_MIN = 1
@@ -116,7 +116,7 @@ if (macOnly()) {
     const status = kit(['status'])
     const statusText = `${status.out}${status.err}`
     const statusOk = /\bloaded\b/i.test(statusText) && !/not loaded/i.test(statusText)
-    const lastPass = /last pass ([^;\n]+)/.exec(statusText)?.[1] ?? 'not said'
+    const lastPass = lastPassOf(statusText) ?? 'not said'
     const uninstall = kit(['uninstall'])
     const after = { loaded: print(uid, label).status === 0, plist: existsSync(plist), installed: existsSync(join(s.state, 'watchman', 'installed.json')) }
     const realAfter = realState(uid)
