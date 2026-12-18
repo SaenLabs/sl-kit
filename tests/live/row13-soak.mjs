@@ -1,0 +1,226 @@
+/**
+ * row13-soak.mjs — proof row 13, the broker and watchman soak (story 116.7; proof only, no new behaviour): 20 minutes of
+ * mixed load on real user systemd scopes, a temp state folder, the real broker, and a real watchman pass (`pass
+ * --quick`: the watchman's own logic, no judgement agent) every 2 minutes. It measures, and does not stage, what the
+ * kit does with the load.
+ *
+ * The repo (epic-repo.mjs): the kit of the copy under test synced in, settings on main (the approvals gate, the guard
+ * layer, a pool of three stacks whose stackUp and stackDown are `true`, the watchman on, broker.idle reportMin 8 and
+ * stopMin 16 so that an idle holder is found inside 10 minutes, reserve 4 CPUs and 8 GB), the kit's repo hook entries in
+ * .claude/settings.json, and epic 13 with a real Ready record on its own branch (the owner's words in a session log), so
+ * that the watchman's after-Ready typing applies. Started together at the soak's start:
+ *   (a) a fixed final booking, 12-12 CPUs and 12-12 GB, whose command uses about 2 CPUs and 2 GB;
+ *   (b) a busy final, 4-4 CPUs, whose command uses all 4 and writes its progress file once, at its start;
+ *   (c) an idle holder, a builder of 2 CPUs and 2 GB that sleeps;
+ *   (d) 6 small builders (1 CPU, 1 GB, each busy for 4 minutes), one every 2 minutes from the start;
+ *   (e) a `--needs stack --stacks 1` builder that sleeps 5 minutes.
+ * Every 10 s it samples the one-minute load against the broker's cap (the CPUs less the reserve) and MemAvailable
+ * against the reserve, and for each waiting run whether the measured free room (idle CPUs beside the reserve, and
+ * MemAvailable over the reserve) covers its minimum.
+ *
+ * It prints: the longest queue wait of any run (the broker's `grant` events, and what still waits), the longest wait
+ * while the measured free room covered the run, false stall alerts on (b) (`run-stalled` or `final-stuck`), when (c)
+ * was found (an incident or a stop naming it) and how, owner-typed incidents (the owner's end list apart), the broker's
+ * stop and reap events, the load and memory figures, and the watchman passes. PASS: no run waited over 2 minutes while
+ * the free room covered it, no false stall alert on (b), (c) found within 10 minutes, no owner-typed incident outside
+ * the end list, no process stopped but (c) by the idle rule, (a) and (b) still running at the end, the load never over
+ * the cap and MemAvailable never under the reserve.
+ *
+ * SIDE BY SIDE: the figures go to <out>/row-13-<side>.json; when the other side's file is there, both are printed as a
+ * table and the RESULT line carries both. Run it on a machine that is otherwise quiet, so the numbers are the kit's.
+ * Floors (else SKIP): user scopes, 8 CPUs with 4 idle beside the reserve, 20 CPUs and 22 GB of room beside the reserve,
+ * MemAvailable for the reserve and 10 GB, memory pressure at most 5. Every command ends by itself after the soak.
+ */
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { loadavg } from 'node:os'
+import { join } from 'node:path'
+import process from 'node:process'
+import { pathToFileURL } from 'node:url'
+import { kitIn, makeEpicRepo, ownerLog, planOnBranch, readme, rootOf, settingsOf, story } from './epic-repo.mjs'
+import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, waitFloors } from './scene.mjs'
+
+const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 10, 120]
+const EPIC = '13-soak'
+const WORDS = 'Approve the plan and be ready to implement the soak'
+const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run' }
+const json = (text) => { try { return JSON.parse(text) } catch { return null } }
+// a command that uses `cpus` CPUs and `mb` MB for `seconds`, then ends; `progress`: writes SAEN_PROGRESS_FILE once
+const work = (cpus, mb, seconds, progress = false) => [
+  progress ? "const p = process.env.SAEN_PROGRESS_FILE; if (p) require('node:fs').writeFileSync(p, 'soak: started\\n');" : '',
+  `const b = Buffer.alloc(${mb} * 1048576, 1); const { Worker } = require('node:worker_threads');`,
+  `for (let i = 0; i < ${cpus}; i += 1) new Worker('for (;;) {}', { eval: true });`,
+  `setInterval(() => b[0], 1000); setTimeout(() => process.exit(0), ${seconds * 1000});`].join(' ')
+
+/** The repo hook entries of the kit's layers core and guard, as hooks.mjs wants them (the copy's watchman-rules.mjs). */
+async function hookSettings(root) {
+  const rules = await import(pathToFileURL(join(root, 'kit', 'core', '.saen', 'watchman-rules.mjs')).href)
+  const hooks = {}
+  for (const row of rules.HOOKS ?? []) {
+    if (row.file !== 'repo' || !['core', 'guard'].includes(row.layer) || typeof rules.entryOf !== 'function') continue
+    hooks[row.event] = [...(hooks[row.event] ?? []), rules.entryOf(row)]
+  }
+  return `${JSON.stringify({ hooks }, null, 2)}\n`
+}
+/** One watchman pass of the scene's folder, without blocking the samples: { code, out, at }. */
+function watchmanPass(s) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [join(s.kit, 'watchman.mjs'), 'pass', '--quick'], { cwd: s.dir, env: s.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (out += chunk))
+    const timer = setTimeout(() => child.kill('SIGTERM'), 110_000)
+    child.on('close', (code, signal) => (clearTimeout(timer), done({ code: code ?? signal, out, at: Date.now() })))
+  })
+}
+/** The broker's events of the scene's state folder. */
+const events = (s) => readText(join(s.state, 'leases', 'events.jsonl')).split('\n').map(json).filter(Boolean)
+
+/** The two sides as a table, one line a figure. */
+function table(head, base) {
+  const keys = Object.keys(head ?? base).filter((key) => key !== 'side')
+  const cell = (value) => (value === undefined ? '-' : typeof value === 'object' ? JSON.stringify(value) : String(value))
+  return ['figure | 1.9.5 head | 1.9.2 base', ...keys.map((key) => `${key} | ${cell(head?.[key])} | ${cell(base?.[key])}`)].join('\n')
+}
+
+await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 45 * MIN, async (ctx) => {
+  const s = ctx.scene({})
+  const env = { ...s.env, GIT_CONFIG_NOSYSTEM: '1' }
+  const root = rootOf(ctx)
+  const first = await waitFloors(s, { load: true, memGb: RESERVE_MEM + 10 }, ctx.floorWaitMin)
+  if (first.skip) return { skip: first.skip }
+  const [room, memRoom] = [first.count - first.reserveCpu, first.total - first.reserveMem]
+  if (room < 20 || memRoom < 22) return { skip: `${room} CPUs and ${memRoom.toFixed(1)} GB of room beside the reserve, under 20 and 22` }
+
+  const plain = settingsOf({ unitAll: 'echo units ok' })
+  const settings = { ...plain, commands: { ...plain.commands, stackUp: 'true', stackDown: 'true' }, watchman: { enabled: true },
+    broker: { ...plain.broker, reserveCpu: RESERVE_CPU, reserveMemGb: RESERVE_MEM, idle: { reportMin: 8, stopMin: 16 } } }
+  const repo = makeEpicRepo(root, env, settings, { '.claude/settings.json': await hookSettings(root) })
+  const owner = randomUUID()
+  planOnBranch(repo, env, `feature/epic-${EPIC}`, { [`docs/epics/${EPIC}/README.md`]: readme('Epic 13: the soak', WORDS, owner),
+    [`docs/epics/${EPIC}/stories/STORY-13.1-soak.md`]: story({ id: '13.1', title: 'The soak', goal: 'The soak.', doneWhen: ['The soak.'], files: ['src/a.mjs'] }) })
+  await ownerLog(s, repo, owner, [WORDS])
+  const approved = kitIn(repo.top, repo.top, env, 'approvals.mjs', ['check', `docs/epics/${EPIC}`])
+  const ready = approved.status === 0
+  say(`epic ${EPIC}: approvals check exit ${approved.status}: ${approved.stdout.trim().split('\n').at(-1)}`)
+  Object.assign(s, { dir: repo.top, env }) // the broker runs and the watchman passes are the epic repo's
+  const endList = (await import(pathToFileURL(join(ctx.kit, 'watchman-rules.mjs')).href)).END_LIST ?? []
+
+  // the load, started together
+  const node = process.execPath
+  const lastS = SOAK_MS / 1000 + 60
+  const runs = {
+    a: start(s, ['--class', 'final', '--cpu', '12-12', '--mem', '12-12G', '--what', LABEL.a], [node, '-e', work(2, 2048, lastS)]),
+    b: start(s, ['--class', 'final', '--cpu', '4-4', '--mem', '2-2G', '--what', LABEL.b], [node, '-e', work(4, 256, lastS, true)]),
+    c: start(s, ['--class', 'builder', '--cpu', '2-2', '--mem', '2-2G', '--what', LABEL.c], ['sleep', String(lastS)]),
+    e: start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--needs', 'stack', '--stacks', '1', '--what', LABEL.e], ['sleep', '300']),
+  }
+  const t0 = Date.now()
+  const smalls = []
+  const ids = {}
+  const covered = new Map() // id -> seconds waited while the measured free room covered it
+  const sampled = { loads: [], mems: [], loadOver: 0, memUnder: 0 }
+  const passes = []
+  let [passing, nextPass, cFound, lastSay] = [null, t0 + PASS_MS, null, 0]
+  const cap = first.count - first.reserveCpu
+  const lookForC = (at) => {
+    if (cFound !== null || ids.c === undefined) return
+    const named = incidents(s).filter((one) => one.subject === ids.c)
+    const stopped = events(s).find((one) => ['stop', 'reap'].includes(one.type) && one.lease === ids.c)
+    if (named.length > 0 || stopped) cFound = { at, how: stopped ? `${stopped.type} event` : `incident ${[...new Set(named.map((one) => `${one.level} ${one.rule}`))].join(', ')}` }
+  }
+
+  for (let now = Date.now(); now < t0 + SOAK_MS; now = Date.now()) {
+    if (smalls.length < BUILDERS && now >= t0 + smalls.length * PASS_MS) {
+      const what = `soak d builder ${smalls.length + 1}`
+      smalls.push({ what, run: start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], [node, '-e', work(1, 256, 240)]) })
+    }
+    const all = entries(s)
+    for (const key of ['a', 'b', 'c', 'e']) ids[key] ??= all.find((one) => one.what === LABEL[key])?.id
+    const [load, mem] = [loadavg()[0], available()]
+    const [idleCpu, freeMem] = [first.count - load - first.reserveCpu, mem - first.reserveMem]
+    sampled.loads.push(load), sampled.mems.push(mem)
+    if (load > cap) sampled.loadOver += 1
+    if (mem < first.reserveMem) sampled.memUnder += 1
+    for (const one of all.filter((entry) => entry.waiting)) {
+      if (idleCpu >= (one.cpu?.min ?? 1) && freeMem >= (one.mem?.min ?? 1)) covered.set(`${one.what} (${one.id})`, (covered.get(`${one.what} (${one.id})`) ?? 0) + SAMPLE_MS / 1000)
+    }
+    lookForC(now)
+    if (now >= nextPass && passing === null) {
+      nextPass += PASS_MS
+      passing = watchmanPass(s).then((got) => { passes.push(got); say(`watchman pass ${passes.length}: exit ${got.code}; ${got.out.trim().split('\n').slice(-3).join(' | ') || '(no lines)'}`); lookForC(got.at); passing = null })
+    }
+    if (now - lastSay >= MIN) {
+      lastSay = now
+      say(`soak ${((now - t0) / MIN).toFixed(1)} min: load ${load.toFixed(2)} (cap ${cap}), MemAvailable ${mem.toFixed(1)} GB (reserve ${first.reserveMem}); ${all.filter((one) => !one.waiting).length} leases, ${all.filter((one) => one.waiting).length} waiting`)
+    }
+    await sleep(SAMPLE_MS)
+  }
+  if (passing !== null) await passing
+  const last = await watchmanPass(s)
+  passes.push(last), lookForC(last.at)
+
+  // the figures
+  const scene = new Set([...Object.values(LABEL), ...smalls.map((one) => one.what)])
+  const evs = events(s).filter((one) => scene.has(one.what))
+  const grants = evs.filter((one) => one.type === 'grant')
+  const stillWaiting = entries(s).filter((one) => one.waiting && scene.has(one.what)).map((one) => ({ what: one.what, waitedS: Math.round((Date.now() - one.arrival) / 1000) }))
+  const waits = [...grants.map((one) => ({ what: one.what, waitedS: one.waitedS ?? 0 })), ...stillWaiting]
+  const longest = waits.reduce((top, one) => (one.waitedS > (top?.waitedS ?? -1) ? one : top), null)
+  const coveredMax = [...covered.entries()].reduce((top, [what, seconds]) => (seconds > (top?.seconds ?? -1) ? { what, seconds } : top), null)
+  const lines = incidents(s)
+  const stalls = lines.filter((one) => one.subject === ids.b && ['run-stalled', 'final-stuck'].includes(one.rule))
+  const owners = lines.filter((one) => one.level === 'owner')
+  const ownerOut = owners.filter((one) => !endList.includes(one.rule))
+  const stops = evs.filter((one) => ['stop', 'reap'].includes(one.type))
+  const badStops = stops.filter((one) => one.lease !== ids.c)
+  const early = ['a', 'b'].filter((key) => runs[key].ended)
+  const cSince = entries(s).find((one) => one.id === ids.c)?.since ?? evs.find((one) => one.type === 'grant' && one.what === LABEL.c)?.time
+  const cMin = cFound === null || ids.c === undefined ? null : (cFound.at - (typeof cSince === 'number' ? cSince : Date.parse(cSince ?? '') || t0)) / MIN
+  const figures = {
+    side: ctx.side,
+    ready: ready ? 'yes' : `no (approvals exit ${approved.status})`,
+    longestWaitS: longest === null ? 0 : longest.waitedS,
+    longestWaitRun: longest?.what ?? 'none',
+    coveredWaitMaxS: coveredMax?.seconds ?? 0,
+    coveredWaitRun: coveredMax?.what ?? 'none',
+    falseStallsOnB: stalls.length,
+    cFoundMin: cMin === null ? 'not found' : Number(cMin.toFixed(1)),
+    cFoundHow: cFound?.how ?? 'none',
+    ownerEntries: ownerOut.length,
+    endListEntries: owners.length - ownerOut.length,
+    stops: stops.map((one) => `${one.type} ${one.what}`).join(', ') || 'none',
+    endedEarly: early.map((key) => LABEL[key]).join(', ') || 'none',
+    loadMax: Number(Math.max(...sampled.loads).toFixed(2)),
+    loadCap: cap,
+    loadOverSamples: sampled.loadOver,
+    memMinGb: Number(Math.min(...sampled.mems).toFixed(1)),
+    memReserveGb: first.reserveMem,
+    memUnderSamples: sampled.memUnder,
+    samples: sampled.loads.length,
+    watchmanPasses: `${passes.length} (exit ${[...new Set(passes.map((one) => one.code))].join('/')})`,
+  }
+  say(`incidents: ${incidentText(lines)}`)
+  say(`figures:\n${JSON.stringify(figures, null, 2)}`)
+  mkdirSync(ctx.out, { recursive: true })
+  writeFileSync(join(ctx.out, `row-13-${ctx.side}.json`), `${JSON.stringify(figures, null, 2)}\n`)
+  const otherFile = join(ctx.out, `row-13-${ctx.side === 'head' ? 'base' : 'head'}.json`)
+  const other = existsSync(otherFile) ? json(readText(otherFile)) : null
+  if (other !== null) say(`SIDE BY SIDE:\n${table(ctx.side === 'head' ? figures : other, ctx.side === 'head' ? other : figures)}`)
+
+  const problems = [
+    ...(figures.coveredWaitMaxS > COVERED_S ? [`${figures.coveredWaitRun} waited ${figures.coveredWaitMaxS} s while the free room covered it`] : []),
+    ...(stalls.length > 0 ? [`${stalls.length} false stall alerts on (b)`] : []),
+    ...(cMin === null || cMin > FIND_MIN ? [`(c) not found within ${FIND_MIN} min (${figures.cFoundMin})`] : []),
+    ...(ownerOut.length > 0 ? [`owner-typed entries: ${incidentText(ownerOut)}`] : []),
+    ...(badStops.length > 0 ? [`stopped: ${badStops.map((one) => one.what).join(', ')}`] : []),
+    ...(early.length > 0 ? [`ended early: ${figures.endedEarly}`] : []),
+    ...(sampled.loadOver > 0 ? [`the load was over the cap in ${sampled.loadOver} samples`] : []),
+    ...(sampled.memUnder > 0 ? [`MemAvailable was under the reserve in ${sampled.memUnder} samples`] : []),
+    ...(passes.some((one) => one.code !== 0) ? ['a watchman pass did not exit 0'] : []),
+  ]
+  const brief = (f) => `longest wait ${f.longestWaitS} s (${f.longestWaitRun}), covered wait ${f.coveredWaitMaxS} s, false stalls on (b) ${f.falseStallsOnB}, ` +
+    `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, stops ${f.stops}, load max ${f.loadMax}/${f.loadCap}, MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
+  const text = `${ctx.side}: ${brief(figures)}${other === null ? '' : ` || ${other.side}: ${brief(other)}`}`
+  return { pass: problems.length === 0, figures: problems.length === 0 ? text : `${problems.join('; ')} | ${text}` }
+})
