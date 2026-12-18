@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { assertionsOf, caffeinateFor, launchdOf, LOOP, plistValue, PROOF_LABEL, psTable, statusFree, topBusy, vmAvailableGb, LABEL_FORM } from '../live/mac-measure.mjs'
-import { argsOf, leaks, leaksOfFolder, macUnits, privateTarget, pushProof, rowsSaid, scrub, scrubFolder, stageProof, stamp, summaryLines, BRANCH, REPO_URL } from '../live/mac-proof.mjs'
+import { assertionsOf, busyBetween, busyVerdict, caffeinateFor, lastPassOf, launchdOf, LOOP, plistValue, PROOF_LABEL, psTable, statusFree, topBusy, vmAvailableGb, LABEL_FORM } from '../live/mac-measure.mjs'
+import { argsOf, baseRowsOf, leaks, leaksOfFolder, macUnits, privateTarget, pushProof, rowsSaid, scrub, scrubFolder, secretLike, stageProof, stamp, summaryLines, BRANCH, REPO_URL } from '../live/mac-proof.mjs'
 import { judge } from '../live/mac5-epic-unattended.mjs'
 import { ROWS, rowIds, rowsOf } from '../live/prove.mjs'
 
@@ -65,6 +65,29 @@ describe('mac-measure.mjs: the readers of macOS output', () => {
     expect(vmAvailableGb(vm)).toBe(2)
     expect(vmAvailableGb('')).toBeNull()
   })
+  it("M2's rule on integers, with the first real Mac run's figures (16 CPUs, reserve 2, another session busy)", () => {
+    // That run logged no own os.cpus() figure; top's figure stands in for it here.
+    const head = busyVerdict({ free: 5, cpus: 16, reserve: 2, source: 'measured', topBusy: 7.88, ownBusy: 7.88, before: 3.6 })
+    expect(head).toEqual({ pass: true, expected: 6, off: 1, cap: 7, busyBefore: '' })
+    const base = busyVerdict({ free: 7, cpus: 16, reserve: 2, source: null, topBusy: 9.44, ownBusy: 9.44, before: 3.78 })
+    expect([base.pass, base.expected, base.off]).toEqual([false, 4, 3])
+    expect(busyVerdict({ free: 7, cpus: 16, reserve: 2, source: 'measured', topBusy: 9.44, ownBusy: 9.44 }).pass).toBe(false)
+    expect(busyVerdict({ free: 9, cpus: 16, reserve: 2, source: 'measured', topBusy: 7.88, ownBusy: 7.88 }).pass).toBe(false)
+    expect(busyVerdict({ free: 6, cpus: 16, reserve: 2, source: 'measured', topBusy: 6.5, ownBusy: 10 })).toMatchObject({ pass: false, off: 1, cap: 5 })
+    expect(busyVerdict({ free: 5, cpus: 16, reserve: 2, source: 'measured', topBusy: 7.88, ownBusy: null }).pass).toBe(false)
+    expect(busyVerdict({ free: 0, cpus: 16, reserve: 2, source: 'measured', topBusy: 15.2, ownBusy: 15 })).toMatchObject({ pass: true, expected: 0 })
+    expect(busyVerdict({ free: 5, cpus: 16, reserve: 2, source: 'measured', topBusy: 7.88, ownBusy: 7.88, before: 4.5 }).busyBefore).toMatch(/over 25 percent/)
+  })
+  it('counts busy CPUs between two os.cpus() readings', () => {
+    const at = (busy, idle) => [{ times: { user: busy, nice: 0, sys: 0, irq: 0, idle } }, { times: { user: 0, nice: 0, sys: busy, irq: 0, idle } }]
+    expect(busyBetween(at(1000, 1000), at(4000, 2000), 2)).toBe(1.5)
+    expect(busyBetween(at(1, 1), at(1, 1), 2)).toBeNull()
+  })
+  it("reads the last pass time of watchman status: the first real Mac run's `last run <time>` line", () => {
+    expect(lastPassOf('kit-live-repo-5cs0uB  x  lead  open\nwatchman: timer installed, every 1 min, loaded, last run 2026-12-18T18:54:12.111Z\n')).toBe('2026-12-18T18:54:12.111Z')
+    expect(lastPassOf('watchman: LaunchAgent loaded, every 1 min, kit 1.9.6 copy; last pass 2026-12-18T18:54:12.111Z; x')).toBe('2026-12-18T18:54:12.111Z')
+    expect(lastPassOf('watchman: timer not installed')).toBeNull()
+  })
   it('makes only test labels of the kit form, and busy loops that end by themselves', () => {
     expect(LABEL_FORM.test('io.saenlabs.kit.watchman')).toBe(true)
     expect(PROOF_LABEL.test('io.saenlabs.kit.watchman')).toBe(false)
@@ -88,6 +111,22 @@ describe('mac-proof.mjs: arguments, scrub and the names check', () => {
     expect(() => argsOf(['--wat', '1'])).toThrow(/unknown/)
     expect(argsOf(['--help']).help).toBe(true)
   })
+  it('takes --rows (head: the list; base: the list but m5), --no-units, and a tag as --branch', () => {
+    const plain = argsOf([])
+    expect([plain.rows, plain.units, plain.m5]).toEqual([['m1', 'm2', 'm3', 'm4', 'm5'], true, true])
+    expect(baseRowsOf(plain.rows)).toEqual(['m1', 'm2', 'm3', 'm4'])
+    const some = argsOf(['--rows', 'm2,m3,m5'])
+    expect([some.rows, some.m5, some.units, baseRowsOf(some.rows)]).toEqual([['m2', 'm3', 'm5'], true, true, ['m2', 'm3']])
+    expect(argsOf(['--rows', 'm5,m2', '--no-units'])).toMatchObject({ rows: ['m2', 'm5'], units: false })
+    expect(argsOf(['--rows', 'm2,m3,m5', '--no-m5'])).toMatchObject({ rows: ['m2', 'm3'], m5: false })
+    expect(argsOf(['--no-m5']).rows).toEqual(['m1', 'm2', 'm3', 'm4'])
+    expect(baseRowsOf(argsOf(['--rows', 'm5']).rows)).toEqual([])
+    expect(() => argsOf(['--rows', 'm5', '--no-m5'])).toThrow(/no row left/)
+    expect(() => argsOf(['--rows', 'm2,m6'])).toThrow(/bad option --rows/)
+    expect(() => argsOf(['--rows', '1,2'])).toThrow(/bad option --rows/)
+    expect(argsOf(['--branch', 'v1.9.6']).branch).toBe('v1.9.6')
+    expect(() => argsOf(['--branch', '-upload-pack=x'])).toThrow(/bad option --branch/)
+  })
   it('scrubs the home, the temporary folder, the user and the host; leaves words that only hold them', () => {
     const text = `cwd ${U}jdoe/x; tmp /private/var/folders/x1/abc_0000gn/T/kit-1 and /var/folders/x1/abc_0000gn/T/k; user jdoe on JDOES-MBP.local, jdoes-mbp; jdoesmith stays`
     expect(scrub(text, WHO)).toBe('cwd <HOME>/x; tmp <TMP>/kit-1 and <TMP>/k; user <USER> on <HOST>, <HOST>; jdoesmith stays')
@@ -101,6 +140,34 @@ describe('mac-proof.mjs: arguments, scrub and the names check', () => {
     expect(rule('mail a.person@mail.example.net.uk')).toEqual(['e-mail'])
     expect(rule('key ghx_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toEqual(['token-like'])
     expect(rule(`lease 0f8e2a3c-1b2d-4e5f-8a9b-0c1d2e3f4a5b commit 4f2a9c0d1e2b3a4f5c6d7e8f9a0b1c2d3e4f5a6b scene@example.invalid <HOME>/x ${U}Shared`)).toEqual([])
+  })
+  // The first real Mac run's own names and lines: its token check flagged these, so it made no tarball and no push.
+  const OWN = ['mac-proof-logs-20261218T185255Z', 'mac-proof-logs-20261218T185255Z/row-m1-head.log', '<HOME>/kit-proof/mac-proof-logs-20261218T185255Z/row-m2-head.log',
+    'kit-live-repo-5cs0uB', 'kit-live-state-ZI6gog', 'kit-live-wt-C6Olia', 'kit-mac-proof-BoTajH', 'kit-live-repo-xYcy03-0a0091270aff',
+    'head b25bacd3c73f13f230cc15e6a540f23e5d74a25c (feature/epic-117-kit-1.9.6); base v1.9.5 in <TMP>/kit-mac-proof-BoTajH/base',
+    'repos.json after the passes: {"kit-live-repo-5cs0uB":["<TMP>/kit-live-wt-C6Olia/wt","<TMP>/kit-live-repo-5cs0uB"]}',
+    'pass log (<TMP>/kit-live-state-ZI6gog/watchman/launchd.log), last lines:',
+    'kit-live-repo-5cs0uB  guard-layer-missing-8269055193c5  owner  guard-layer-missing  open  2026-12-18T18:53:04.721Z  guard layer',
+    '$ <TMP>/kit-mac-proof-BoTajH/sl-kit/node_modules/.bin/vitest run tests/kit/process-kit-broker-mac-busy.test.mjs tests/kit/process-kit-watchman-launchd.test.mjs',
+    'lease 24fa6053-d2f8-4e98-9123-1e726c0bb043: group 17210', 'branch proof/kit-1.9.6-mac-20261218T185255Z', `sha256 ${'0123456789abcdef'.repeat(4)}`]
+  // Fake secrets, built from parts so this file holds no token-shaped string.
+  const MIX = ['Q7vK2pX9mL4tR8wZ3n', 'B6yH1cF5jD0sGaE4uT'].join('')
+  const FAKE = {
+    'GitHub token': ['gh', 'p_', MIX].join(''), 'GitHub server token': ['gh', 's_', MIX].join(''), 'fine-grained GitHub token': ['github', '_pat_', MIX.slice(0, 22)].join(''),
+    'sk- key': ['s', 'k-', MIX.slice(0, 24)].join(''), 'sk-ant- key': ['sk', '-ant-', MIX.slice(0, 24)].join(''), 'Slack token': ['xo', 'xb-', '1234567890-', MIX.slice(0, 12)].join(''),
+    'AWS key id': ['AK', 'IA', MIX.toUpperCase().slice(0, 16)].join(''), 'AWS session key id': ['AS', 'IA', MIX.toUpperCase().slice(2, 18)].join(''),
+    'private key': ['-----BEGIN', ' RSA PRIVATE', ' KEY-----'].join(''), 'npm token': ['np', 'm_', MIX].join(''), 'Google API key': ['AI', 'za', MIX.slice(0, 35)].join(''),
+    JWT: ['ey', 'J', MIX.slice(0, 12), '.ey', 'J', MIX.slice(12, 24), '.', MIX.slice(24)].join(''), 'bearer header': ['Authorization: Bear', 'er ', MIX.slice(0, 24)].join(''),
+    'token assignment': ['tok', 'en=', MIX.slice(0, 14)].join(''), 'password assignment': ['pass', 'word=', MIX.slice(3, 17)].join(''), 'secret assignment': ['sec', 'ret=', MIX.slice(5, 19)].join(''),
+    'random 40 base62': [MIX, 'Wq8Z'].join(''),
+  }
+  it.each(OWN)("passes the script's own name clean: %s", (line) => {
+    expect(secretLike(line)).toBe(false)
+    expect(leaks(line, WHO)).toEqual([])
+  })
+  it.each(Object.entries(FAKE))('flags a %s', (_, secret) => {
+    expect(secretLike(`said ${secret} here`)).toBe(true)
+    expect(leaks(`said ${secret} here`, WHO).map((one) => one.rule)).toEqual(['token-like'])
   })
   it('scrubs a folder in place, then finds nothing in it; a leak is named by file and line only', () => {
     const dir = temp()

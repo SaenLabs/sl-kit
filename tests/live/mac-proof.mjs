@@ -3,20 +3,23 @@
  * mac-proof.mjs — the one script a Mac session runs for the kit 1.9.6 proof (Mac rows M1 to M5 of prove.mjs). It needs
  * node 22 or later, git, and (for M5 only) claude on PATH; it installs nothing outside a temporary clone.
  *
- *   node mac-proof.mjs [--branch <name>] [--repo <url>] [--out <folder>] [--no-m5] [--push-to <owner/repo>] [--no-push]
- *                      [--keep] [--help]
+ *   node mac-proof.mjs [--branch <branch or tag>] [--repo <url>] [--out <folder>] [--rows <m1,m2,...>] [--no-m5]
+ *                      [--no-units] [--push-to <owner/repo>] [--no-push] [--keep] [--help]
  *
- *   1. Checks: macOS, node >= 22, git, claude (unless --no-m5).
- *   2. Clones --repo (default REPO_URL) at --branch (default BRANCH) into a new temporary folder, and extracts the
- *      BASE_TAG tree beside it (`git archive` piped into `tar -x`) as the base side.
+ *   1. Checks: macOS, node >= 22, git, claude (only when m5 is among the rows).
+ *   2. Clones --repo (default REPO_URL) at --branch (default BRANCH; a branch or a tag, as `git clone --branch` takes
+ *      either) into a new temporary folder, and extracts the BASE_TAG tree beside it (`git archive` piped into `tar -x`)
+ *      as the base side.
  *   3. `npm ci --ignore-scripts` in the clone: the macOS-only unit tests run with vitest, a devDependency.
- *   4. The macOS-only unit tests: the files of tests/kit whose names MAC_UNITS matches, listed at run time.
- *   5. `node tests/live/prove.mjs --rows m1,m2,m3,m4[,m5] --mac-full --out <out>` (head), then the same rows but m5 with
- *      `--base <the base tree>` (m5 makes no claim on the base). Not wrapped in a broker lease: M2 measures the busy
- *      cores of the whole Mac, and the scenes use temporary state folders of their own.
+ *   4. The macOS-only unit tests (not with --no-units): the files of tests/kit whose names MAC_UNITS matches.
+ *   5. `node tests/live/prove.mjs --rows <rows> --mac-full --out <out>` (head; --rows, default m1 to m5, --no-m5 takes
+ *      m5 out), then the rows of the list but m5 with `--base <the base tree>` (m5 makes no claim on the base; no base
+ *      run when none is left). Not wrapped in a broker lease: M2 measures the busy cores of the whole Mac, and the
+ *      scenes use temporary state folders of their own.
  *   6. SCRUB: in every text file of <out>, the home folder, the temporary folder, the user name and the host name become
  *      <HOME>, <TMP>, <USER> and <HOST>.
- *   7. NAMES: leaks() over <out> (a home path, the user or host name, an e-mail address, a token-like string), then the
+ *   7. NAMES: leaks() over <out> (a home path, the user or host name, an e-mail address, a secret: a real token shape,
+ *      or a long high-entropy string that is none of the script's own names, see secretLike()), then the
  *      clone's scripts/check-public-safe.mjs over a fresh git repo that holds only <out> (its index). Either one finding:
  *      no tarball, no push, exit 1.
  *   8. A tarball <out>.tgz beside <out>, its path printed. Only with --push-to <owner/repo>: `gh repo view` must say the
@@ -39,30 +42,38 @@ export const REPO_URL = 'https://github.com/SaenLabs/sl-kit.git'
 export const BRANCH = 'feature/epic-117-kit-1.9.6'
 export const BASE_TAG = 'v1.9.5'
 export const MAC_UNITS = /^process-kit-[a-z0-9-]*(mac|launchd|soft)[a-z0-9-]*\.test\.mjs$/
+export const MAC_ROWS = Object.freeze(['m1', 'm2', 'm3', 'm4', 'm5'])
 const TARGET = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/
-const USAGE = 'usage: node tests/live/mac-proof.mjs [--branch <name>] [--repo <url>] [--out <folder>] [--no-m5] [--push-to <owner/repo>] [--no-push] [--keep] [--help]'
+const USAGE = 'usage: node tests/live/mac-proof.mjs [--branch <branch or tag>] [--repo <url>] [--out <folder>] [--rows <m1,m2,...>] [--no-m5] [--no-units] [--push-to <owner/repo>] [--no-push] [--keep] [--help]'
 
 /** The UTC stamp of a date: 20261218T101500Z. */
 export const stamp = (date = new Date()) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 
-/** The command line: { repo, branch, out, m5, pushTo, keep, help }; throws on a bad one. */
+/** The command line: { repo, branch, out, m5, rows, units, pushTo, keep, help }; throws on a bad one. `rows` is the list
+ * of Mac rows to run (default m1 to m5; --no-m5 takes m5 out of any list). */
 export function argsOf(argv, now = new Date()) {
-  const asked = { repo: REPO_URL, branch: BRANCH, out: resolve(`mac-proof-logs-${stamp(now)}`), m5: true, pushTo: null, keep: false, help: false }
+  const asked = { repo: REPO_URL, branch: BRANCH, out: resolve(`mac-proof-logs-${stamp(now)}`), m5: true, rows: [...MAC_ROWS], units: true, pushTo: null, keep: false, help: false }
   for (let at = 0; at < argv.length; at += 1) {
     const [option, value] = [argv[at], argv[at + 1]]
-    const flag = { '--no-m5': ['m5', false], '--no-push': ['pushTo', null], '--keep': ['keep', true], '--help': ['help', true], '-h': ['help', true] }[option]
+    const flag = { '--no-m5': ['m5', false], '--no-units': ['units', false], '--no-push': ['pushTo', null], '--keep': ['keep', true], '--help': ['help', true], '-h': ['help', true] }[option]
     if (flag) { asked[flag[0]] = flag[1]; continue }
     if (value === undefined || value.startsWith('--')) throw new Error(`${option} needs a value`)
     at += 1
     if (option === '--repo' && /^(https:\/\/|git@|\/)\S+$/.test(value)) asked.repo = value
-    else if (option === '--branch' && /^[A-Za-z0-9._/-]{1,200}$/.test(value) && !value.includes('..')) asked.branch = value
+    else if (option === '--branch' && /^[A-Za-z0-9._/-]{1,200}$/.test(value) && !value.includes('..') && !value.startsWith('-')) asked.branch = value
     else if (option === '--out') asked.out = resolve(value)
     else if (option === '--push-to' && TARGET.test(value)) asked.pushTo = value
+    else if (option === '--rows' && value.split(',').every((id) => MAC_ROWS.includes(id))) asked.rows = MAC_ROWS.filter((id) => value.split(',').includes(id))
     else throw new Error(`unknown or bad option ${option}`)
   }
   if (argv.includes('--no-push')) asked.pushTo = null
+  if (!asked.m5) asked.rows = asked.rows.filter((id) => id !== 'm5')
+  asked.m5 = asked.rows.includes('m5')
+  if (asked.rows.length === 0) throw new Error('no row left to run')
   return asked
 }
+/** The rows of a list that make a claim on the base (m1 to m4; m5 makes none). */
+export const baseRowsOf = (rows) => rows.filter((id) => id !== 'm5')
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const word = (name, flags = 'g') => new RegExp(`(?<![A-Za-z0-9])${escape(name)}(?![A-Za-z0-9])`, flags)
@@ -84,6 +95,37 @@ export function scrub(text, who) {
   return out
 }
 const SAFE_MAIL = /@(?:[a-z0-9-]+\.)*example\.(?:invalid|com|org|net)$|^git@github\.com$/i
+/** Real token shapes: a known prefix with its usual length, a private key block, a JWT, a bearer header, an assignment. */
+export const TOKEN_SHAPES = Object.freeze([
+  /\bgh[pousr]_[A-Za-z0-9]{36,}/, /\bgithub_pat_[A-Za-z0-9_]{22,}/, /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/, /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, /\bnpm_[A-Za-z0-9]{36,}/, /\bAIza[A-Za-z0-9_-]{35}/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, /\bAuthorization:\s*Bearer\s+[A-Za-z0-9._~+/=-]{20,}/i,
+  /\b(?:token|password|secret)["']?\s*[=:]\s*["']?[A-Za-z0-9._~+/=-]{12,}/i,
+])
+/** The script's own names and what is not a secret, taken out of a line before the entropy test: the log folder, the
+ * temporary names, the proof branch, paths under <HOME>/<TMP>, git hashes (40 hex) and sha256 (64 hex). */
+const OWN_NAMES = Object.freeze([
+  /mac-proof-logs-\d{8}T\d{6}Z/g, /\bkit-(?:live|mac-proof)(?:-[a-z]+)*-[A-Za-z0-9]{6}(?![A-Za-z0-9])/g, /proof\/kit-\d+\.\d+\.\d+-mac-\d{8}T\d{6}Z/g,
+  /<(?:HOME|TMP)>(?:\/[A-Za-z0-9._@+-]+)*/g, /(?<![A-Za-z0-9])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![A-Za-z0-9])/gi,
+])
+/** Shannon entropy of a string, in bits per character. */
+export function entropy(text) {
+  const counts = new Map()
+  for (const ch of text) counts.set(ch, (counts.get(ch) ?? 0) + 1)
+  let bits = 0
+  for (const n of counts.values()) bits -= (n / text.length) * Math.log2(n / text.length)
+  return bits
+}
+/** Whether a line looks like it holds a secret: a real token shape, or (the script's own names taken out) a string of
+ * 32+ characters of [A-Za-z0-9+/_-] with entropy of at least 4.0 bits per character that mixes upper case, lower case
+ * and digits, or holds 32+ letters and digits with no separator. Entropy alone is not enough: a lower-case path such as
+ * tests/kit/process-kit-broker-mac-busy has 4.5 bits per character (the first real Mac run). */
+export function secretLike(line) {
+  if (TOKEN_SHAPES.some((shape) => shape.test(line))) return true
+  const rest = OWN_NAMES.reduce((text, name) => text.replace(name, ' '), String(line))
+  const mixed = (one) => (/[A-Z]/.test(one) && /[a-z]/.test(one) && /\d/.test(one)) || (one.match(/[A-Za-z0-9]{32,}/g) ?? []).some((run) => /[A-Za-z]/.test(run) && /\d/.test(run))
+  return (rest.match(/[A-Za-z0-9+/_-]{32,}/g) ?? []).some((one) => entropy(one) >= 4.0 && mixed(one))
+}
 /** What must not leave the Mac, found in scrubbed text: [{ line, rule }] (never the text itself). */
 export function leaks(text, who) {
   const found = []
@@ -93,7 +135,7 @@ export function leaks(text, who) {
     if (who.user.length >= 3 && word(who.user, '').test(line)) hit('user-name')
     if (who.hosts.some((host) => host.length >= 3 && word(host, 'i').test(line))) hit('host-name')
     if ((line.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g) ?? []).some((mail) => !SAFE_MAIL.test(mail))) hit('e-mail')
-    if ((line.match(/[A-Za-z0-9_-]{30,}/g) ?? []).some((one) => /[A-Z]/.test(one) && /[a-z]/.test(one) && /[0-9]/.test(one))) hit('token-like')
+    if (secretLike(line)) hit('token-like')
   })
   return found
 }
@@ -235,16 +277,16 @@ async function main(argv) {
 
     step('4. the macOS-only unit tests')
     const files = macUnits(readdirSync(join(clone, 'tests', 'kit'))).map((name) => join('tests', 'kit', name))
-    say(`files: ${files.join(', ') || 'NONE FOUND'}`)
-    const units = files.length === 0 ? { status: 1 } : await stream(join(clone, 'node_modules', '.bin', 'vitest'), ['run', ...files], { cwd: clone })
-    const unitsSaid = files.length === 0 ? 'no macOS unit test file found: FAIL' : `${files.length} files: ${units.status === 0 ? 'PASS' : `FAIL (exit ${units.status})`}`
+    say(asked.units ? `files: ${files.join(', ') || 'NONE FOUND'}` : 'left out (--no-units)')
+    const units = !asked.units ? { status: 0 } : files.length === 0 ? { status: 1 } : await stream(join(clone, 'node_modules', '.bin', 'vitest'), ['run', ...files], { cwd: clone })
+    const unitsSaid = !asked.units ? 'not run (--no-units)' : files.length === 0 ? 'no macOS unit test file found: FAIL' : `${files.length} files: ${units.status === 0 ? 'PASS' : `FAIL (exit ${units.status})`}`
 
     step('5. the Mac rows, head then base')
-    const rows = ['m1', 'm2', 'm3', 'm4', ...(asked.m5 ? ['m5'] : [])]
+    const rows = asked.rows
     const prove = join(clone, 'tests', 'live', 'prove.mjs')
     const headRun = await stream(process.execPath, [prove, '--rows', rows.join(','), '--mac-full', '--out', asked.out], { cwd: clone })
-    const baseRows = rows.filter((id) => id !== 'm5') // m5 makes no claim on the base
-    const baseRun = await stream(process.execPath, [prove, '--rows', baseRows.join(','), '--mac-full', '--base', baseRoot, '--out', asked.out], { cwd: clone })
+    const baseRows = baseRowsOf(rows) // m5 makes no claim on the base
+    const baseRun = baseRows.length === 0 ? { status: 0, out: '' } : await stream(process.execPath, [prove, '--rows', baseRows.join(','), '--mac-full', '--base', baseRoot, '--out', asked.out], { cwd: clone })
     const [headRows, baseRowsSaid] = [rowsSaid(headRun.out), rowsSaid(baseRun.out)]
     writeFileSync(join(asked.out, 'README.md'), [`# kit 1.9.6 Mac proof, ${stamp()}`, '', `Head ${head} (${asked.branch}); base ${BASE_TAG}.`, '', '## Commands', '',
       `- node tests/live/prove.mjs --rows ${rows.join(',')} --mac-full --out <out>`, `- node tests/live/prove.mjs --rows ${baseRows.join(',')} --mac-full --base <the ${BASE_TAG} tree> --out <out>`,

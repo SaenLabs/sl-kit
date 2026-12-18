@@ -86,6 +86,38 @@ export function statusFree(text) {
   return { free: m ? Number(m[1]) : null, cpus: m ? Number(m[2]) : null, reserve: m ? Number(m[3]) : null, line, source }
 }
 
+/** os.cpus() times summed: { busy, total } in ms (busy = user + nice + sys + irq). */
+export const cpuTimes = (list) => list.reduce((sum, one) => {
+  const t = one.times
+  const busy = t.user + t.nice + t.sys + t.irq
+  return { busy: sum.busy + busy, total: sum.total + busy + t.idle }
+}, { busy: 0, total: 0 })
+/** The busy CPUs between two os.cpus() readings (of `count` CPUs), to two decimals; null when no time passed. */
+export function busyBetween(before, after, count) {
+  const [a, b] = [cpuTimes(before), cpuTimes(after)]
+  const total = b.total - a.total
+  return total > 0 ? Number((((b.busy - a.busy) / total) * count).toFixed(2)) : null
+}
+
+/** M2's rule, on integers, as the broker counts: its free is max(0, floor(CPUs - reserve - busy)) of its own 5 to 30 s
+ * window, `top`'s busy is a 1 s sample and another session's load moves, so:
+ *   expected = max(0, floor(CPUs - reserve - top busy)); PASS when |free - expected| <= 1, AND free <= floor(CPUs -
+ *   reserve - own busy) + 1 (the broker's invariant on the scene's own os.cpus() figure over ~5 s around the status
+ *   call, with 1 CPU of slack for the window difference), AND the status names `busy cores, measured`.
+ * -> { pass, expected, off, cap, busyBefore: 'over 25 percent' note or '' }. */
+export function busyVerdict({ free, cpus, reserve, source, topBusy, ownBusy, before = null }) {
+  const expected = Math.max(0, Math.floor(cpus - reserve - topBusy + 1e-9))
+  const off = Math.abs(free - expected)
+  const cap = ownBusy === null || ownBusy === undefined ? null : Math.max(0, Math.floor(cpus - reserve - ownBusy + 1e-9)) + 1
+  const pass = source === 'measured' && off <= 1 && cap !== null && free <= cap
+  const busyBefore = before !== null && before > 0.25 * cpus ? `busy before the loops ${before} of ${cpus} CPUs: over 25 percent (another load ran)` : ''
+  return { pass, expected, off, cap, busyBefore }
+}
+
+/** `watchman.mjs status`: the last pass time it names (`last run <time>`, or the LaunchAgent line's `last pass <time>`),
+ * or null when it names none. */
+export const lastPassOf = (text) => /\blast (?:run|pass) ([^\s;,]+)/.exec(String(text ?? ''))?.[1] ?? null
+
 /** The caffeinate processes whose command line holds `-w <pid>`. */
 export const caffeinateFor = (rows, pid) => rows.filter((one) => /(^|\/)caffeinate(\s|$)/.test(one.command) && new RegExp(`(^|\\s)-w\\s+${pid}(\\s|$)`).test(one.command))
 
