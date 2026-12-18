@@ -24,8 +24,10 @@ const D = { ...STEPS, ...M } // the keeper (drive.mjs) and the pure parts (drive
 /** A session's deny list: a story builder's (build, fix) lets `.saen/process.json` through and keeps the rest of
  * `.saen/` denied (story 115.7); every other kind has DENY as it is. */
 const SAEN_RULES = ['Edit(.saen/**)', 'Write(.saen/**)']
-const BUILDER_SAEN = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json', '.saen/.*', '.saen/*/**']
-  .flatMap((p) => [`Edit(${p})`, `Write(${p})`])
+const BUILDER_SAEN = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
+  // security review L4 (1.9.5 fix round): the other script and data kinds of .saen/
+  '.saen/*.mts', '.saen/*.cts', '.saen/*.jsx', '.saen/*.tsx', '.saen/*.py', '.saen/*.yaml', '.saen/*.yml', '.saen/*.toml', '.saen/*.jsonc', '.saen/*.json5',
+  '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
 const denyOf = (kind) => (['build', 'fix'].includes(kind) ? [...D.DENY.filter((r) => !SAEN_RULES.includes(r)), ...BUILDER_SAEN] : [...D.DENY])
 const KIT = join(__dirname, '..', '..', 'kit')
 const EPIC = '1-trial'

@@ -15,14 +15,17 @@
 // THE SECTIONS (endListParts gives their texts; withEndList puts each under its heading, HEADINGS):
 //   Owner's end list           the steps only the owner takes (merge to the default branch, npm publish, money,
 //                              secrets); each line of guard-end-list.jsonl ({ time, repo, branch, path, change }: a
-//                              write the lock still refused after Ready, 115.1); and the watchman's open or acked
+//                              write the lock still refused after Ready, 115.1) as its time, path and branch and
+//                              MEANT, never its change (it may hold a secret; it stays in the 0600 state file);
+//                              and the watchman's open or acked
 //                              incidents of this repo and of `machine` still typed `owner` (ids and rules only, R23).
 //   Decisions taken in the     each epic's `_evidence/rulings.md` lines of the shape
 //   owner's absence            `- <YYYY-MM-DD> <key> = <value>: <reason> (by the lead)` (others are counted, not
 //                              printed), each ESCALATIONS.md entry answered by the lead (`- Answer: <date>, the lead:
 //                              <text>`), and the open decisions the watchman recorded (watchman/decisions.jsonl,
 //                              watchman-ready.mjs: a lead entry open 30 minutes in a repo with a Ready epic).
-//   Judge files changed on     each line of guard-judge-writes.jsonl ({ time, repo, branch, path, via, epic }: a
+//   Judge files changed on     each line of check-records/judge-writes.jsonl (judge-writes.mjs; { time, repo, branch,
+//                              path, via, epic }: a
 //   this branch                settings write the lock allowed after Ready; an `epic` that is not one of the report's
 //                              is left out), then what `judge-check.mjs changed --base <merge base of HEAD and the
 //                              default ref>` prints (the default ref: origin/HEAD's target, else origin/main; none: not
@@ -57,6 +60,8 @@ export const OWNER_STEPS = Object.freeze([
 const HERE = dirname(fileURLToPath(import.meta.url))
 const [MAX_STATE, MAX_DOC, MAX_LISTED, MAX_TEXT] = [16 * 1024 * 1024, 1024 * 1024, 50, 200]
 const RULING = /^- (\d{4}-\d{2}-\d{2}) (\S+) = (.+?): (.+) \(by the lead\)$/
+const MEANT = 'the write meant is in the state file' // a refused change may hold a secret: the report never prints it
+const WRITES = 'check-records/judge-writes.jsonl' // judge-writes.mjs THE RECORD
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 /** Text from a file, safe in a report line. See the top of this file. */
@@ -144,13 +149,13 @@ function ownerIncidents(state, file, unread) {
 function endText(ctx) {
   const { state, mine, window, unread, id } = ctx
   const writes = stateLines(state, ['guard-end-list.jsonl.1', 'guard-end-list.jsonl'], unread).filter((one) => mine(one.repo) && inside(window, one.time))
-    .map((one) => `- ${shownTime(one.time)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\`: ${clean(one.change)}`)
+    .map((one) => `- ${shownTime(one.time)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\`: ${MEANT}`) // never the change (security M3)
   const incidents = [...(id ? [[id, '']] : []), ['machine', ' (machine)']].flatMap(([file, label]) =>
     ownerIncidents(state, file, unread).map((one) => `- incident \`${clean(one.id, 80)}\`, rule \`${clean(one.rule, 40)}\`, ${clean(one.state, 10)}${label}`))
   return [
     'The steps only the owner takes. The run does not wait for any of them.', '',
     ...OWNER_STEPS.map((step) => `- ${step}`), '',
-    'Writes the lock still refused after Ready, with the change meant (`guard-end-list.jsonl`):', '',
+    'Writes the lock still refused after Ready (`guard-end-list.jsonl`; the change meant stays in that state file):', '',
     ...listed(writes, '- None.'), '',
     "The watchman's incidents still typed `owner` (open or acknowledged):", '',
     ...listed(incidents, '- None.'),
@@ -216,11 +221,11 @@ function judgeChanged(top, system) {
 
 function judgeText(ctx, epics) {
   const { state, unread, window, mine } = ctx
-  const writes = stateLines(state, ['guard-judge-writes.jsonl.1', 'guard-judge-writes.jsonl'], unread)
+  const writes = stateLines(state, [`${WRITES}.1`, WRITES], unread)
     .filter((one) => mine(one.repo) && inside(window, one.time) && (one.epic === undefined || one.epic === null || epics.includes(one.epic)))
     .map((one) => `- ${shownTime(one.time)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\` (via ${clean(one.via, 10)}${one.epic ? `, epic ${clean(one.epic, 80)}` : ''})`)
   return [
-    'The settings writes the lock allowed after Ready (`guard-judge-writes.jsonl`), and the judge files this branch changes. The',
+    `The settings writes the lock allowed after Ready (\`${WRITES}\`), and the judge files this branch changes. The`,
     "default branch still judges by its own copy; each change here counts once the owner merges.", '',
     ...listed(writes, '- No allowed judge-file write was logged.'), '',
     ...judgeChanged(ctx.top, ctx.system),

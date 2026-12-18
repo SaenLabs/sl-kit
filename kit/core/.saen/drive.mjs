@@ -26,6 +26,7 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { copyRetroLog, retroDone } from './drive-close.mjs'
+import { lockFacts } from './judge-writes.mjs'
 import { quoted } from './watchman-install.mjs'
 import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
   promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
@@ -87,7 +88,7 @@ const stopStep = (ctx, step) => step?.pid && (!step.ident || ctx.system.ident(st
 const git = (ctx, args, cwd = ctx.top) => ctx.system.run('git', args, cwd)
 const node = (script, ...args) => [process.execPath, [join('.saen', script), ...args]]
 const kit = (ctx, cwd, ...args) => ctx.system.run(...node(...args), cwd)
-const allowed = (ctx, paths) => lockAllowed(paths, lines(join(ctx.state.path, 'guard-judge-writes.jsonl')), ctx.epic) // 115.1's record
+const allowed = (ctx, paths) => lockAllowed(paths, lockFacts(ctx.top, (args) => git(ctx, args), ctx.state), ctx.epic) // 115.1's record
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
 const books = (ctx) => commitBooks((...args) => git(ctx, args, ctx.tree), ctx.epic)
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
@@ -402,7 +403,8 @@ async function start(ctx, o) {
   const ok = kit(ctx, ctx.top, 'approvals.mjs', 'check', ctx.epic)
   if (ok.code !== 0) throw fail(`epic ${ctx.epic} is not approved (approvals.mjs check exit ${ok.code}); the driver starts after "Ready to implement"`)
   const [ceiling, runners] = [ceilings(ctx), runnersOf(ctx.settings.commands)] // M2: the owner's ceilings, from the default refs only
-  const ruled = ruledBy(attempt(() => readFileSync(join(ctx.tree, 'docs', 'epics', ctx.epic, 'ESCALATIONS.md'), 'utf8'), ''), old?.escalation)
+  const epicText = (...p) => attempt(() => readFileSync(join(ctx.tree, 'docs', 'epics', ctx.epic, ...p), 'utf8'), '')
+  const ruled = ruledBy(epicText('ESCALATIONS.md'), old?.escalation, epicText('_evidence', 'rulings.md'))
   const refused = startRefusal({ o, ceiling, old, runners, file: ctx.file('state.json'), guard: existsSync(join(ctx.top, '.saen', 'command-guard.mjs')), answered: ruled,
     hooks: ceiling.error ? null : kit(ctx, ctx.top, 'hooks.mjs', 'check') })
   if (refused) throw fail(safeText(refused[0]), refused[1])

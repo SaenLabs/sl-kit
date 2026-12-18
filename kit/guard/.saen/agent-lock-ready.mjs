@@ -4,10 +4,10 @@
  * branch? (kit 1.9.4, story 115.1, rulings R1 and R4)
  *
  * Part of the process kit (guard layer): identical in every repo, not edited in a repo.
- * It uses Node built-ins, git, opt-in.mjs, the core layer's approvals.mjs and guard-records.mjs beside it.
- * agent-lock.mjs runs it, spawned and never imported (so the lock still imports opt-in.mjs only), for a write the lock
- * would refuse. Any failure prints nothing, and the lock then refuses as in 1.9.3: this file missing, approvals.mjs or
- * guard-records.mjs missing, a git or read error, a time-out.
+ * It uses Node built-ins, git, opt-in.mjs, the core layer's approvals.mjs and judge-writes.mjs, and guard-records.mjs
+ * beside it. agent-lock.mjs runs it, spawned and never imported (so the lock still imports opt-in.mjs only), for a write
+ * the lock would refuse. Any failure prints nothing, and the lock then refuses as in 1.9.3: this file missing,
+ * approvals.mjs, judge-writes.mjs or guard-records.mjs missing, a git or read error, a time-out.
  *
  * INPUT, one JSON object on stdin: { mode, cwd, top, rel, transcript, change }
  *   mode   pre    the lock, before a call: may the file `rel` (relative to `top`, links resolved) be written?
@@ -38,19 +38,18 @@
  *     message never does. The bug lane, an exempt epic and the gate off are not `approved`: nothing changes there.
  *
  * WRITABLE after READY (R1), and nothing else: `rel` in the worktree of `cwd` (never another worktree or the main
- * checkout) that is .saen/process.json, or a path the first default ref's committed judgeFiles names as it is (no
- * glob) ending in .json. Never, whatever judgeFiles says: a path under .claude/, .github/, .git/ or .husky/ (any
- * letter case); a hooks configuration (package.json, package-lock.json, lefthook, husky, lint-staged and
- * simple-git-hooks JSON files); the kit lock; any path the kit lock of a default ref or of the work tree lists. Each
- * folder on the way must be a real folder, not a link, and the file, when there, a regular file with one name (no
- * link, no hard link). For the watch, the file must be there and be JSON, and .saen/process.json must be settings
- * opt-in.mjs reads without an error, so a change that would put every later edit in error is put back.
+ * checkout) that the core layer's judge-writes.mjs WRITABLE allows (an allow-list: .saen/process.json, or a plain JSON
+ * data record the first default ref's committed judgeFiles names as it is; never .claude/, .github/, .git/, .husky/,
+ * a hooks configuration, a file a tool runs, the kit lock or a path the kit lock of a default ref or of the work tree
+ * lists). Each folder on the way must be a real folder, not a link, and the file, when there, a regular file with
+ * one name (no link, no hard link). For the watch, the file must be there and be JSON, and .saen/process.json must be
+ * settings opt-in.mjs reads without an error, so a change that would put every later edit in error is put back.
  *
- * THE RECORDS, in the guard's records folder (guard-records.mjs: SAEN_STATE_DIR when a full path, else ~/.saen-kit),
- * one JSON line each:
- *   guard-judge-writes.jsonl  { time (ms), repo (the worktree's top folder), branch, path, via: lock|watch, epic }
- *   guard-end-list.jsonl      { time (ms), repo, branch, path, change (clipped to 4000 characters) }
- * The release report prints both.
+ * THE RECORDS, in the state folder (SAEN_STATE_DIR when a full path, else ~/.saen-kit), one JSON line each:
+ *   check-records/judge-writes.jsonl  judge-writes.mjs THE RECORD (chained; the folder the command guard keeps
+ *                             agents' writes out of): { time (ms), repo (the worktree's top), branch, path, via, epic }
+ *   guard-end-list.jsonl      { time (ms), repo, branch, path, change (clipped to 4000 characters) }, 0600; the
+ *                             release report prints its time, path and branch, never the change
  *
  * WHAT IT DOES NOT COVER. The judge files of the default branch are never written here: a merge is the owner's, and
  * every gate that judges a pull request reads the default branch's copy (judge-check.mjs, local-gate.mjs's judge base,
@@ -66,8 +65,8 @@ const SETTINGS = '.saen/process.json'
 const LOCK = '.saen/process-kit.lock.json'
 const CHANGE_MAX = 4000
 const ORIGIN = 'refs/remotes/origin/'
-const NEVER = /^\.(claude|github|git|husky)\/|(^|\/)(package(-lock)?\.json|\.?lefthook\.json|\.huskyrc\.json|\.lintstagedrc\.json|\.?simple-git-hooks\.json)$/i
 const fold = (text) => text.toLowerCase()
+const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 
 function git(top, args) {
   const r = spawnSync('git', ['--no-replace-objects', ...SAFE_GIT, ...args], {
@@ -136,9 +135,8 @@ async function readyOf(cwd, transcript) {
 }
 
 /** True when `rel` is in the writable set (WRITABLE in the header), its folders and file as they must be. */
-function writable(ready, rel, after) {
-  if (NEVER.test(rel) || ready.locked.has(fold(rel)) || rel.split('/').some((part) => part === '' || part === '.' || part === '..')) return false
-  if (rel !== SETTINGS && !(rel.endsWith('.json') && !/[*?[\]{}!]/.test(rel) && ready.judgeFiles.includes(rel))) return false
+function writable(ready, rel, after, W) {
+  if (!W.writable(rel, ready)) return false
   let at = ready.top
   for (const part of rel.split('/').slice(0, -1)) {
     at = join(at, part)
@@ -156,7 +154,8 @@ function writable(ready, rel, after) {
 async function answer(ask) {
   const ready = await readyOf(ask.cwd, ask.transcript)
   if (ready === null) return {}
-  const { appendRecord, FILES } = await import('./guard-records.mjs')
+  const [{ appendRecord, FILES }, W] = await Promise.all([import('./guard-records.mjs'), import('./judge-writes.mjs')])
+  const logged = (value) => attempt(() => (W.appendWrite(value), true), false) // THE RECORDS: chained, in check-records/
   const rel = typeof ask.rel === 'string' ? ask.rel : ''
   let here = false
   try {
@@ -167,13 +166,13 @@ async function answer(ask) {
   const base = { time: Date.now(), repo: ready.top, branch: ready.branch, path: here || ask.mode === 'end' ? rel : join(String(ask.top), rel) }
   let ok = false
   try {
-    ok = ask.mode !== 'end' && here && writable(ready, rel, ask.mode === 'watch')
+    ok = ask.mode !== 'end' && here && writable(ready, rel, ask.mode === 'watch', W)
   } catch {
     // a file it cannot read is not writable
   }
   // OWN: the lock allowed it already (R13); after READY it is logged too, so the driver's push gate finds its line
-  if (ask.mode === 'own') return here && appendRecord(FILES.judgeWrites, { ...base, via: 'lock', epic: ready.epic }) ? { write: true } : {}
-  if (ok) return appendRecord(FILES.judgeWrites, { ...base, via: ask.mode === 'pre' ? 'lock' : 'watch', epic: ready.epic }) ? { write: true } : {}
+  if (ask.mode === 'own') return here && logged({ ...base, via: 'lock', epic: ready.epic }) ? { write: true } : {}
+  if (ok) return logged({ ...base, via: ask.mode === 'pre' ? 'lock' : 'watch', epic: ready.epic }) ? { write: true } : {}
   return appendRecord(FILES.endList, { ...base, change: String(ask.change ?? '').slice(0, CHANGE_MAX) }) ? { end: true } : {}
 }
 

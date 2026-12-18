@@ -81,6 +81,7 @@
         ".saen/brief-warning.mjs",
         ".saen/plan-page.mjs",
         ".saen/check-records.mjs",
+        ".saen/judge-writes.mjs",
         ".saen/full-check-time.mjs",
         ".saen/usage.mjs",
         ".saen/watchman-sessions.mjs",

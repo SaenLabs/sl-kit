@@ -17,6 +17,8 @@ import * as CAPS from '../../kit/core/.saen/escalate-caps.mjs'
 import * as M from '../../kit/core/.saen/drive.mjs'
 import * as STEPS from '../../kit/core/.saen/drive-steps.mjs'
 import { repoOf } from '../../kit/core/.saen/broker-log.mjs'
+import { SYSTEM as RECORDS } from '../../kit/core/.saen/check-records.mjs'
+import * as JW from '../../kit/core/.saen/judge-writes.mjs'
 
 const D = { ...STEPS, ...M }
 const KIT = join(__dirname, '..', '..', 'kit')
@@ -73,8 +75,22 @@ describe('Done When 1: after Ready the lead answers a cap, the limit is a flag, 
     expect(read(top)).toContain('- Answer: 2026-12-10, the lead: set maxUsd=60: one more story to build\n')
     expect(readFileSync(rulingsOf(top), 'utf8')).toBe('- 2026-12-10 maxUsd = 60: one more story to build (by the lead)\n')
     expect(calls).toEqual([['ready', top, FOLDER], ['lead', top]])
-    expect(STEPS.ruledBy(read(top), 'E1')).toEqual({ by: 'lead', key: 'maxUsd', value: '60' }) // what drive.mjs start reads
+    expect(STEPS.ruledBy(read(top), 'E1', readFileSync(rulingsOf(top), 'utf8'))).toEqual({ by: 'lead', key: 'maxUsd', value: '60' }) // what drive.mjs start reads
     expect(esc.readEscalations(read(top)).problems).toEqual([])
+  })
+  // security review L1: an answer line written by hand, with no rulings.md line of escalate-caps.mjs beside it, or with a
+  // value that is not a number, is no ruling
+  it('ruledBy: a forged lead answer is refused; only the answer with its rulings.md line (same date, key and value) counts', () => {
+    const top = epicTop()
+    writeFileSync(fileOf(top), fileText(cap(BUDGET)))
+    const forged = (value) => read(top).replace('## E1: open', '## E1: answered').replace('- Answer:', `- Answer: 2026-12-10, the lead: set maxUsd=${value}: r`)
+    const ruling = '- 2026-12-10 maxUsd = 250: r (by the lead)\n'
+    expect(STEPS.ruledBy(forged('250'), 'E1')).toBe(null) // no rulings.md line
+    expect(STEPS.ruledBy(forged('250'), 'E1', '- 2026-12-10 maxUsd = 60: r (by the lead)\n')).toBe(null) // another value
+    expect(STEPS.ruledBy(forged('250'), 'E1', '- 2026-12-09 maxUsd = 250: r (by the lead)\n')).toBe(null) // another day
+    expect(STEPS.ruledBy(forged('250'), 'E1', '- 2026-12-10 maxHours = 250: r (by the lead)\n')).toBe(null) // another key
+    expect(STEPS.ruledBy(forged('x'), 'E1', '- 2026-12-10 maxUsd = x: r (by the lead)\n')).toBe(null) // not a number
+    expect(STEPS.ruledBy(forged('250'), 'E1', ruling)).toEqual({ by: 'lead', key: 'maxUsd', value: '250' })
   })
   it('the hours cap takes maxHours; a second ruling is appended below the first', () => {
     const top = epicTop()
@@ -228,8 +244,11 @@ describe('Done When 3: a lead answer keeps the clock and stays under the owner\'
     expect(D.resumeOf({ o: {}, ceiling, old, ruled: lead, now: 9000 })).toEqual({ cap: 8, maxUsd: 60, maxHours: 24, startedAt: 1000 })
     expect(D.resumeOf({ o: {}, ceiling, old, ruled: { by: 'owner' }, now: 9000 })).toEqual({ cap: 8, maxUsd: 300, maxHours: 24, startedAt: 9000 })
     expect(D.resumeOf({ o: {}, ceiling, old, ruled: { ...lead, value: '99999' }, now: 9000 }).maxUsd).toBe(300) // a hand-edited file passes no ceiling
+    // security review L2: the lead's answer to the hours cap leaves the budget as it was (20), never the ceiling (300)
     expect(D.resumeOf({ o: {}, ceiling, old: { ...old, end: `stopped: ${HOURS}` }, ruled: { by: 'lead', key: 'maxHours', value: '30' }, now: 9000 }))
-      .toEqual({ cap: 8, maxUsd: 300, maxHours: 24, startedAt: 1000 })
+      .toEqual({ cap: 8, maxUsd: 20, maxHours: 24, startedAt: 1000 })
+    expect(D.resumeOf({ o: {}, ceiling, old: { ...old, maxHours: 6 }, ruled: lead, now: 9000 })).toMatchObject({ maxUsd: 60, maxHours: 6 })
+    expect(D.resumeOf({ o: {}, ceiling, old: { ...old, maxUsd: 'x' }, ruled: { by: 'lead', key: 'maxHours', value: '30' }, now: 9000 }).maxUsd).toBe(300)
     expect(D.resumeOf({ o: {}, ceiling, old: { startedAt: 1000 }, ruled: { by: 'lead', key: 'workers', value: '3' }, now: 9000 }).cap).toBe(3)
     expect(D.resumeOf({ o: { maxUsd: 30 }, ceiling, old, ruled: lead, now: 9000 }).maxUsd).toBe(30) // a flag may only lower it
     expect(D.resumeOf({ o: {}, ceiling, old: null, ruled: null, now: 9000 })).toEqual({ cap: 8, maxUsd: 300, maxHours: 24, startedAt: 9000 })
@@ -336,7 +355,10 @@ function fake(l, { step = () => undefined, kit = [], crash = () => false } = {})
   return { system, calls }
 }
 const start = (f, ...more) => D.main(['start', '--epic', EPIC, '--foreground', ...more], f.system)
-const record = (l, lines) => writeFileSync(join(l.state, 'guard-judge-writes.jsonl'), lines.map((x) => `${JSON.stringify({ time: 1, repo: 'r', branch: 'story/1.1-a', via: 'lock', ...x })}\n`).join(''))
+/** The lock's records (judge-writes.mjs, chained in check-records/), of the lab's main work tree unless `repo` says. */
+const record = (l, lines) => lines.forEach((x) => JW.appendWrite({ time: 1, repo: l.root, branch: 'story/1.1-a', via: 'lock', ...x }, { ...RECORDS, stateDir: () => l.state }))
+/** 1.9.4's record in the state folder's root, which no guard keeps: never read since the 1.9.5 fix round. */
+const forged = (l, lines) => writeFileSync(join(l.state, 'guard-judge-writes.jsonl'), lines.map((x) => `${JSON.stringify({ time: 1, repo: l.root, branch: 'story/1.1-a', via: 'lock', ...x })}\n`).join(''))
 
 describe('Done When 3, drive.mjs: a resume after the lead\'s answer keeps the hours and the cost, under the ceilings', () => {
   it('a budget stop, the lead\'s --set maxUsd: start resumes with the new total, the first start and the cost so far', async () => {
@@ -365,10 +387,14 @@ describe('Done When 5: the gate and the push pass a judge file the lock allowed 
   const settingsChange = (o, id) => (id === 'build:1.1' ? { files: { '.saen/process.json': `${JSON.stringify({ schemaVersion: 1, layers: ['core'],
     integrationBranch: 'feature/epic-{NN}-{slug}', worktreeRoot: '../wt', commands: { unitAll: 'npx vitest run --reporter dot' } })}\n` } } : undefined)
   const gateFinding = (path) => (o, id) => (id === 'judge-check.mjs changed' ? { code: 1, text: `M ${path}\njudge-check: 1 judge file changed since abc: this change edits what judges it` } : undefined)
+  // the records: judge-writes.mjs (1.9.5 fix round, security review M1 and L3); judgeFiles of the default ref
+  const JUDGE = ['docs/kit-hashes.json', 'data/other.json', 'scripts/gate.json', 'package.json', '.mcp.json', '.vscode/tasks.json',
+    '.devcontainer/devcontainer.json', 'composer.json', 'deno.json', 'config/tsconfig.base.json']
+  const factsOf = (records, trees = ['/r']) => ({ records: records.map((r) => ({ repo: '/r', ...r })), trees, writable: (p) => JW.writable(p, { judgeFiles: JUDGE }) })
   it('lockAllowed: only a recorded lock write of this epic, of .saen/process.json or a JSON record outside .claude/ and .github/', () => {
-    const records = [{ epic: EPIC, path: '.saen/process.json', via: 'lock' }, { epic: EPIC, path: 'docs/kit-hashes.json', via: 'watch' },
+    const records = factsOf([{ epic: EPIC, path: '.saen/process.json', via: 'lock' }, { epic: EPIC, path: 'docs/kit-hashes.json', via: 'watch' },
       { epic: EPIC, path: '.claude/settings.json', via: 'lock' }, { epic: EPIC, path: '.saen/process-kit.lock.json', via: 'lock' },
-      { epic: '2-other', path: 'data/other.json', via: 'lock' }, { epic: EPIC, path: 'scripts/gate.json', via: 'refused' }, { epic: EPIC, path: '.saen/agent-lock.mjs', via: 'lock' }]
+      { epic: '2-other', path: 'data/other.json', via: 'lock' }, { epic: EPIC, path: 'scripts/gate.json', via: 'refused' }, { epic: EPIC, path: '.saen/agent-lock.mjs', via: 'lock' }])
     expect(D.lockAllowed(['.saen/process.json', 'docs/kit-hashes.json'], records, EPIC)).toBe(true)
     for (const path of ['.claude/settings.json', '.saen/process-kit.lock.json', 'data/other.json', 'scripts/gate.json', '.saen/agent-lock.mjs', '.github/workflows/ci.yml']) {
       expect(D.lockAllowed(['.saen/process.json', path], records, EPIC), path).toBe(false)
@@ -378,6 +404,32 @@ describe('Done When 5: the gate and the push pass a judge file the lock allowed 
     expect(D.pushProblem({ epicPaths: ['.saen/process.json'], laterPaths: [], epic: EPIC, allowed: (p) => D.lockAllowed([p], records, EPIC) })).toBe(null)
     expect(D.pushProblem({ epicPaths: ['.saen/process.json'], laterPaths: [], epic: EPIC })?.path).toBe('.saen/process.json')
   })
+  it('security review M1: a package.json record, a record of another repo, and no facts at all never pass', () => {
+    expect(D.lockAllowed(['package.json'], factsOf([{ epic: EPIC, path: 'package.json', via: 'lock' }]), EPIC)).toBe(false)
+    expect(D.lockAllowed(['.saen/process.json'], factsOf([{ epic: EPIC, path: '.saen/process.json', via: 'lock', repo: '/elsewhere' }]), EPIC)).toBe(false)
+    expect(D.lockAllowed(['.saen/process.json'], factsOf([{ epic: EPIC, path: '.saen/process.json', via: 'lock' }], []), EPIC)).toBe(false)
+    expect(D.lockAllowed(['.saen/process.json'], undefined, EPIC)).toBe(false)
+  })
+  it('security review L3: JSON that runs is never writable, even when judgeFiles names it; .saen/process.json and data records are', () => {
+    for (const path of ['package.json', '.mcp.json', '.vscode/tasks.json', '.devcontainer/devcontainer.json', 'composer.json', 'deno.json', 'config/tsconfig.base.json',
+      '.saen/process-kit.lock.json', 'data/unlisted.json', 'data/*.json', '../x.json', '.claude/settings.json']) expect(JW.writable(path, { judgeFiles: JUDGE }), path).toBe(false)
+    for (const path of ['.saen/process.json', 'docs/kit-hashes.json', 'data/other.json']) expect(JW.writable(path, { judgeFiles: JUDGE }), path).toBe(true)
+    expect(JW.writable('data/other.json', { judgeFiles: JUDGE, locked: new Set(['data/other.json']) })).toBe(false) // the kit lock lists it
+  })
+  it('security review M1: a forged line in the old root file, a package.json record and another repo\'s record do not let the gate pass', async () => {
+    const l = lab()
+    forged(l, [{ epic: EPIC, path: '.saen/process.json' }])
+    expect(await start(fake(l, { step: gateFinding('.saen/process.json') }))).toBe(1)
+    expect(stateOf(l).end).toMatch(/^report ready: judge files changed; the owner pushes \(/)
+    const m = lab()
+    record(m, [{ epic: EPIC, path: 'package.json' }])
+    expect(await start(fake(m, { step: gateFinding('package.json') }))).toBe(1)
+    expect(stateOf(m).end).toMatch(/^report ready: judge files changed; the owner pushes \(/)
+    const n = lab()
+    record(n, [{ epic: EPIC, path: '.saen/process.json', repo: realpathSync(n.base) }])
+    expect(await start(fake(n, { step: gateFinding('.saen/process.json') }))).toBe(1)
+    expect(stateOf(n).end).toMatch(/^report ready: judge files changed; the owner pushes \(/)
+  }, 180_000)
   it('the gate step: a finding on a recorded lock write is passed and the PR opens; with no record it ends `report ready` as in 1.9.3', async () => {
     const l = lab()
     record(l, [{ epic: EPIC, path: '.saen/process.json' }])
@@ -414,7 +466,7 @@ describe('Done When 5: docs/workflow/drive.md states both rules', () => {
     const text = readFileSync(join(KIT, 'core', 'docs', 'workflow', 'drive.md'), 'utf8').replace(/\s+/g, ' ')
     for (const words of ['## Limits after Ready', '--lead "<reason>" --set <key>=<value>', 'the driver never answers its own cap',
       '`- <YYYY-MM-DD> <key> = <value>: <reason> (by the lead)`', 'The clock goes on.', 'is answered by nobody',
-      '`--set workers=<1 to 8>`', '**A judge file the lock allowed does not stop the run.**', 'guard-judge-writes.jsonl',
+      '`--set workers=<1 to 8>`', '**A judge file the lock allowed does not stop the run.**', 'check-records/judge-writes.jsonl',
       'Before Ready a cap takes only the owner\'s answer, as in 1.9.3.']) expect(text, words).toContain(words)
     const kit = JSON.parse(readFileSync(join(KIT, 'kit.json'), 'utf8')).layers.core.files
     expect(kit).toContain('.saen/escalate-caps.mjs')
