@@ -94,6 +94,9 @@ Fixed:
 - A browser started inside a lease stays in its scope and caps: its command gets no default session bus address,
   and the broker moves back any of its processes that left the scope.
 - Linux: the CPU use the leases leave unexplained is the measured busy cores of `/proc/stat`, not the load average.
+- Outside load no longer starves the queue: with a lease live, the head that waited `broker.starveMinutes` (new, 1
+  to 60, 2 when missing) gets its CPU minimum when the booking holds it, measured room or not; one such grant at a
+  time, logged as an `aged` event and marked `aged grant` in `status`. A full booking still waits.
 - Watchman: the installed watcher runs the passes of this machine. `watchman install` records its kit version in
   `watchman/installed.json`; `watchman.mjs pass` from a copy of another version (without `--installed` or
   `--dry-run`) writes nothing and prints one line naming both versions; the broker's quick pass in that repo starts
