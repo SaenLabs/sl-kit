@@ -483,14 +483,32 @@ describe('DW-13, DW-14: READY asks for the story\'s token line where the token h
   it('DW-13: no build line of the story: the finding', () => {
     expect(tokenLab().ready().lines).toContain(NONE)
   })
-  it('1.9.5: a READY the epic driver runs (--driven <the story\'s epic>) collects nothing and leaves the token line to the retro', () => {
+  /** The drive register (sessions.mjs epicDriven) in a state folder of its own: `lines` written to drive/sessions.jsonl. */
+  const register = (t, lines) => {
+    const state = join(t.base, `drive-state-${Math.random().toString(36).slice(2)}`)
+    mkdirSync(join(state, 'drive'), { recursive: true })
+    if (lines !== null) writeFileSync(join(state, 'drive', 'sessions.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+    return { env: () => ({ SAEN_STATE_DIR: state }), home: () => t.home, uid: () => process.getuid() }
+  }
+  const DRIVER = { session: '22222222-2222-4222-8222-222222222222', driver: '33333333-3333-4333-8333-333333333333', time: '2026-12-18T10:00:00.000Z' }
+  it('1.9.5: a READY the epic driver runs (--driven <the story\'s epic>, the register lists the epic) collects nothing and leaves the token line to the retro', () => {
     const t = tokenLab()
     let collected = 0
     const system = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: {},
-      collect: () => ((collected += 1), { ok: true }) }
+      sessions: register(t, [{ ...DRIVER, epic: '99-another' }, { ...DRIVER, epic: FOLDER }]), collect: () => ((collected += 1), { ok: true }) }
     const found = RR.readyFindings({ top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [], driven: FOLDER }, system)
     expect(tokenLines(found)).toEqual(["story-ready: token line not checked: the epic driver adds its sessions' lines at the retro"])
     expect(collected).toBe(0)
+  })
+  it('last review L-A: --driven with no register line of the epic (none, another epic\'s, or a register that cannot be read) keeps the finding', () => {
+    const t = tokenLab()
+    const asks = { top: t.root, storyPath: join(t.root, STORY), base: 'main', testFiles: [], driven: FOLDER }
+    const base = { ...RR.SYSTEM, stateDir: () => join(t.base, 'state'), hooks: { home: () => t.home }, env: {}, collect: () => ({ ok: true }) }
+    const unreadable = register(t, null)
+    mkdirSync(join(unreadable.env().SAEN_STATE_DIR, 'drive', 'sessions.jsonl')) // a folder, not the list
+    for (const sessions of [register(t, null), register(t, [{ ...DRIVER, epic: '99-another' }]), unreadable]) {
+      expect(RR.readyFindings(asks, { ...base, sessions }).lines).toContain(NONE)
+    }
   })
   it('delta review L2: no environment variable softens the token line; --driven naming another epic does not either', () => {
     const t = tokenLab()

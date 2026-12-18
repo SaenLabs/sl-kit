@@ -112,13 +112,18 @@ describe('116.14 (1): install records the installed kit version', () => {
 
 const overtime = { id: 'l1', pid: 900, class: 'builder', what: 'tests', since: T0 - 5 * MIN, ends: new Date(T0 - 3 * MIN).toISOString(), repo: 'app', worktree: '/nowhere/app', cpu: { grant: 2 } }
 
-/** A pass test system as the attention tests build it, with a copy of `copy` and an installed record of `installed`. */
-function passLab({ copy = '1.9.5', installed = '1.9.5', world = {} } = {}) {
+/** A pass test system as the attention tests build it, with a copy of `copy` and an installed record of `installed`;
+ * `copied`: the installed copy's watchman.mjs is there too (as install leaves it). */
+function passLab({ copy = '1.9.5', installed = '1.9.5', copied = true, world = {} } = {}) {
   const l = { home: temp('kit-wio-home-'), state: temp('kit-wio-state-'), here: copyOf(copy), out: [], escalated: 0, notified: 0 }
   mkdirSync(join(l.state, 'leases'), { mode: 0o700 })
   if (installed !== null) {
     mkdirSync(join(l.state, 'watchman'), { mode: 0o700 })
     writeFileSync(record(l.state), JSON.stringify({ version: installed, at: new Date(T0 - MIN).toISOString() }), { mode: 0o600 })
+    if (copied) {
+      mkdirSync(join(l.state, 'watchman', installed), { mode: 0o700 })
+      writeFileSync(join(l.state, 'watchman', installed, 'watchman.mjs'), '')
+    }
   }
   const snap = world.snap ?? { leases: [overtime], queue: [], free: { cpu: 0 } }
   const install = { SYSTEM: {}, escalate: () => { l.escalated += 1; return [] }, installedSettings: () => ({ ok: true, settings: ON }) }
@@ -169,6 +174,17 @@ describe('116.14 (2): a pass from a copy of another kit version', () => {
     expect(l.out.join('')).toContain('opened lead attention app')
     expect(l.escalated).toBe(1)
   })
+  it('last review L-B: a record with no installed copy behind it silences nothing: the pass runs as with no record', async () => {
+    const l = passLab({ copy: '1.9.2', copied: false })
+    expect(await W.main(['pass'], l.system)).toBe(0)
+    expect(l.out.join('')).not.toContain('the installed watcher')
+    expect(l.out.join('')).toContain('opened lead attention app')
+    expect(l.escalated).toBe(1)
+    const k = passLab({ copy: '1.9.2', copied: false })
+    mkdirSync(join(k.state, 'watchman', '1.9.5', 'watchman.mjs'), { recursive: true }) // a folder by that name is no copy
+    expect(await W.main(['pass'], k.system)).toBe(0)
+    expect(k.out.join('')).toContain('opened lead attention app')
+  })
   it('--dry-run keeps working from another copy: it prints what it would do and writes nothing', async () => {
     const l = passLab({ copy: '1.9.2' })
     const before = snapshot(l.state)
@@ -214,9 +230,12 @@ describe('116.14 (2b, lead ruling): the broker\'s quick pass of a differing copy
     }
   })
   it('a missing installed folder, or a record that names no version, does not throw', () => {
-    const l = passLab({ copy: '1.9.2' })
+    const l = passLab({ copy: '1.9.2', copied: false })
     expect(() => kick(l)).not.toThrow()
     expect(kick(l)).toEqual([])
+    mkdirSync(join(l.state, 'watchman', '1.9.5', 'watchman.mjs'), { recursive: true }) // not a regular file: nothing starts
+    expect(kick(l)).toEqual([])
+    rmSync(join(l.state, 'watchman', '1.9.5'), { recursive: true })
     writeFileSync(record(l.state), JSON.stringify({ version: '../../x' }), { mode: 0o600 })
     expect(kick(l)).toEqual([{ program: process.execPath, args: [join(l.here, 'watchman.mjs'), 'pass', '--quick'], cwd: '/nowhere/app' }])
   })

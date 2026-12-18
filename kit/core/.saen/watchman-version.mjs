@@ -18,12 +18,14 @@
 //   installedVersion(system)     the recorded version, or null (no record, or one that cannot be read)
 //   copyVersion(dir)             the kit version of the copy in `dir`: kitVersion of process-kit.lock.json there (a
 //                                repo's .saen), else of timer.json there (an installed copy), else null
+//   installedCopy(version, system)  true when <state folder>/watchman/<version>/watchman.mjs is a regular file (no link)
 //   otherCopy(args, system)      for `watchman.mjs pass <args>`: null when the pass runs (with --installed or --dry-run,
-//                                with no record, or from a copy of the recorded version); else prints the one line
+//                                with no record, with a record whose copy is not there (installedCopy), or from a copy of
+//                                the recorded version); else prints the one line
 //                                `watchman: the installed watcher (<v>) runs passes on this machine; this copy is <v2>`
 //                                (<v2> `unknown` when the copy names no version) and returns 0, having read the record
 //                                and the copy's version and written nothing
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openState } from './run-ledger.mjs'
 
@@ -41,6 +43,10 @@ export function installedVersion(system) {
 }
 
 /** See the top of this file. */
+export const installedCopy = (version, system) =>
+  attempt(() => lstatSync(join(openState(system).path, 'watchman', version, 'watchman.mjs')).isFile(), false) === true
+
+/** See the top of this file. */
 export function copyVersion(dir) {
   const read = (name) => attempt(() => JSON.parse(readFileSync(join(dir, name), 'utf8')))
   return versionOf(read('process-kit.lock.json'), 'kitVersion') ?? versionOf(read('timer.json'), 'kitVersion')
@@ -50,7 +56,7 @@ export function copyVersion(dir) {
 export function otherCopy(args, system) {
   if (args.includes('--installed') || args.includes('--dry-run')) return null
   const installed = installedVersion(system)
-  if (installed === null) return null
+  if (installed === null || !installedCopy(installed, system)) return null // a record with no copy behind it silences nothing
   const mine = attempt(() => copyVersion(system.here()))
   if (mine === installed) return null
   system.out(`watchman: the installed watcher (${installed}) runs passes on this machine; this copy is ${mine ?? 'unknown'}\n`)

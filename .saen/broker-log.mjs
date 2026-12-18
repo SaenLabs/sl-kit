@@ -256,13 +256,14 @@ function quickPass(system) {
   const mine = (name) => read(() => readFileSync(join(system.here(), name), 'utf8'))?.kitVersion
   if (typeof installed !== 'string' || !VERSION.test(installed) || (mine('process-kit.lock.json') ?? mine('timer.json')) === installed) return [join(system.here(), 'watchman.mjs'), ['pass', '--quick'], system.cwd()]
   const dir = join(openState(system).path, 'watchman', installed) // where watchman-install.mjs install copies it
-  return [join(dir, 'watchman.mjs'), ['pass', '--quick', '--installed'], dir]
+  // the installed copy only when it is a regular file there (watchman-version.mjs installedCopy); else nothing starts
+  return attempt(() => lstatSync(join(dir, 'watchman.mjs')).isFile(), false) ? [join(dir, 'watchman.mjs'), ['pass', '--quick', '--installed'], dir] : null
 }
 
 /** Starts a quick watchman pass, detached, when it is on and its file is there. Never throws, never waits. */
 export function kickWatchman(settings, system = SYSTEM) {
   if (settings?.watchman?.enabled !== true) return
-  attempt(() => { const [path, args, cwd] = quickPass(system); return system.exists(path) && system.detach(process.execPath, [path, ...args], cwd) })
+  attempt(() => { const [path, args, cwd] = quickPass(system) ?? []; return path !== undefined && system.exists(path) && system.detach(process.execPath, [path, ...args], cwd) })
 }
 
 /** The optional modules ({ psi, idle, stacks }, each null when missing) and on(name, fn, ...args), which calls one. */
