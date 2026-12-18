@@ -10,7 +10,8 @@
 // it: a copy of another kit version judges by other rules and opens items the installed watcher would not. A copy older
 // than 1.9.5 has no such check and cannot be stopped by this one; the installed pass judges every open item again at
 // each pass and closes what its rules would not raise (watchman-rules.mjs update, attention.mjs), so such an item
-// lives at most one pass interval.
+// lives at most one pass interval. The broker's quick pass in a repo whose copy differs starts the installed copy's
+// pass instead (broker-log.mjs kickWatchman), so that repo keeps it.
 //
 //   INSTALLED                    the record's file name under <state folder>/watchman/
 //   installedText(version, ms)   the record's text

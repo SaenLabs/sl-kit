@@ -187,6 +187,41 @@ describe('116.14 (2): a pass from a copy of another kit version', () => {
   })
 })
 
+describe('116.14 (2b, lead ruling): the broker\'s quick pass of a differing copy runs the installed copy', () => {
+  let LOG
+  beforeAll(async () => { LOG = await import(pathToFileURL(join(CORE, 'broker-log.mjs')).href) })
+  const kick = (l) => {
+    const detached = []
+    const system = { ...LOG.SYSTEM, stateDir: () => l.state, here: () => l.here, cwd: () => '/nowhere/app', detach: (program, args, cwd) => detached.push({ program, args, cwd }) }
+    writeFileSync(join(l.here, 'watchman.mjs'), '')
+    LOG.kickWatchman(ON, system)
+    return detached
+  }
+  const installedCopy = (l, version = '1.9.5') => {
+    const dir = join(l.state, 'watchman', version)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(dir, 'watchman.mjs'), '')
+    return dir
+  }
+  it('a differing copy starts `node <state>/watchman/<v>/watchman.mjs pass --quick --installed` in that folder', () => {
+    const l = passLab({ copy: '1.9.2' })
+    const dir = installedCopy(l)
+    expect(kick(l)).toEqual([{ program: process.execPath, args: [join(dir, 'watchman.mjs'), 'pass', '--quick', '--installed'], cwd: dir }])
+  })
+  it('the same version, or no record, starts its own quick pass as before', () => {
+    for (const l of [passLab({ copy: '1.9.5' }), passLab({ copy: '1.9.2', installed: null })]) {
+      expect(kick(l)).toEqual([{ program: process.execPath, args: [join(l.here, 'watchman.mjs'), 'pass', '--quick'], cwd: '/nowhere/app' }])
+    }
+  })
+  it('a missing installed folder, or a record that names no version, does not throw', () => {
+    const l = passLab({ copy: '1.9.2' })
+    expect(() => kick(l)).not.toThrow()
+    expect(kick(l)).toEqual([])
+    writeFileSync(record(l.state), JSON.stringify({ version: '../../x' }), { mode: 0o600 })
+    expect(kick(l)).toEqual([{ program: process.execPath, args: [join(l.here, 'watchman.mjs'), 'pass', '--quick'], cwd: '/nowhere/app' }])
+  })
+})
+
 // ── (3) the installed pass judges every open item again ─────────────────────
 
 describe('116.14 (3): the installed pass closes what its rules would not raise now', () => {
