@@ -240,6 +240,8 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
 - With the session guard on, the coordinator posts a one-line status (what runs, what is next) at least every 10 minutes
   while agents or runs go. The guard holds no stop for it (kit 1.9.2).
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
+- On Linux the broker's free CPUs subtract the measured busy cores (`/proc/stat`), not the load average, which also
+  counts waiting tasks (kit 1.9.5); macOS, or a failed read, keeps the load average.
 - Nothing a scoped run starts leaves its scope (kit 1.9.5): its command gets no `DBUS_SESSION_BUS_ADDRESS` when that
   is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own), and every 5 s the
   broker moves any of the command's processes that left the scope back into it.
