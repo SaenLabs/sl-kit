@@ -33,9 +33,9 @@ export const alive = (pid) => { try { return process.kill(pid, 0) } catch (error
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
 
 /** The command line of a scene: { kit, side, floorWaitMin, root, out }. out: where a scene keeps a file past its end
- * (row 12's drive log); prove.mjs passes its own, else <this repo>/../release-1.9.4/proof. */
+ * (row 12's drive log, row 13's figures); prove.mjs passes its own, else <this repo>/../release-1.9.5/proof. */
 export function argsOf(argv = process.argv.slice(2)) {
-  const asked = { kit: null, side: 'head', floorWaitMin: 20, root: null, out: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'release-1.9.4', 'proof') }
+  const asked = { kit: null, side: 'head', floorWaitMin: 20, root: null, out: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'release-1.9.5', 'proof') }
   for (let at = 0; at < argv.length; at += 2) {
     const [option, value] = [argv[at], argv[at + 1]]
     if (option === '--kit' && value) asked.kit = realpathSync(value)
