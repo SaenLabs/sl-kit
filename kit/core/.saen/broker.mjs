@@ -57,7 +57,10 @@
 // name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
 // with its minimum. A run behind it starts only by broker-status.mjs mayPass (a builder or nightly head younger than 10 min
 // that cannot start now) when its own minimum fits, granted that minimum, taking no name the head needs; a run a name
-// blocks is passed over. A waiting run looks again when the folder changes (a watch) and every WAKE_MS. SETTINGS (at HEAD, through
+// blocks is passed over. SMALL LEAST (116.5): a final or release run without --cpu, with broker.classCpu `half-3/4`,
+// asks classRange's least (4 CPUs at most) and, while any run waits behind it, is granted its CPU minimum from the booked
+// room, never the lent room (a lease of acquire() alone, the full check's, has no scope, so nothing raises it later).
+// A waiting run looks again when the folder changes (a watch) and every WAKE_MS. SETTINGS (at HEAD, through
 // opt-in.mjs): broker.reserveCpu (4), broker.reserveMemGb (8), broker.caps (auto), broker.classCpu, broker.ports, broker.portBlock (64), broker.shared, workers.maxLoad.
 // LIVE CAPS (broker-caps.mjs, called from CAPS only): with them on, a lease of `run` records its systemd `scope` and
 // its command starts in it; under the lock, a run that waits and cannot fit, a lease that ends and a waiting run that
@@ -293,7 +296,7 @@ const locked = (where, me, system, work) => NAMES.withLock(where.dir, me, system
 
 // ── leases ───────────────────────────────────────────────────────────────────
 /** One look, under the lock: { lease } when this run may start now, else { place }. */
-function step(me, limits, caps, where, system, hold, lend = { on: false }, moving = () => null) {
+function step(me, limits, caps, where, system, hold, lend = { on: false }, moving = () => null, small = false) {
   const { leases, waits, stale } = readEntries(where, system)
   for (const name of stale) remove(where.dir, name), remove(where.dir, `${name.slice(0, 36)}.cancel`), dropUse(name.slice(0, 36), system)
   if (remove(where.dir, `${me.id}.cancel`)) throw new Refused(4, `${me.class} '${me.what}' was cancelled while it waited (broker.mjs cancel); it did not start`)
@@ -314,11 +317,12 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
   const pass = head !== null && head.id !== me.id && leases.length > 0 && mayPass(head, system.wall()) && NAMES.canTake(me, { leases }).ok && NAMES.canTake(head, { leases: [...leases, me] }).ok && !fits(judged(head), head)
   const mine = (head?.id === me.id || pass) && ports?.ports !== null && !stilled(me)
   // lent room (LENDING): only for the head, whose scope can be lowered again, and only when the booked room is too small
-  const borrow = mine && !pass && !hold && leases.length > 0 && !fits(free) && lentRoom !== null && me.scoped === true && fits(judged())
+  const behind = small && queue.at(-1) !== me // SMALL LEAST (116.5): its CPU minimum, from the booked room only
+  const borrow = mine && !pass && !behind && !hold && leases.length > 0 && !fits(free) && lentRoom !== null && me.scoped === true && fits(judged())
   if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow)) {
     const { arrival, memCap, scoped, wantPorts, forMin, stilled: _held, ...rest } = me
     const [since, room, least] = [system.wall(), borrow ? judged() : free, pass || (borrow && queue.length > 1)] // lent, with others waiting: its minimum
-    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(least ? me[part].min : me[part].max, room[part])) })
+    const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(least || (behind && part === 'cpu') ? me[part].min : me[part].max, room[part])) })
     const lease = { ...rest, cpu: grant('cpu'), mem: grant('mem'), ...(ports ? { ports: ports.ports } : {}), since, ...BUILDER.endsOf(forMin, since), ...(scoped ? CAPS.scope(caps, me) : {}), ...(borrow ? { lent: true, lentMem: me.mem.min > free.mem } : {}) }
     writeEntry(where.dir, `${me.id}.json`, lease)
     remove(where.dir, `${me.id}.wait`)
@@ -371,11 +375,12 @@ export async function acquire(spec, system = SYSTEM) {
   const [wake, { on, found }] = [waker(where.dir, system), await LOG.modules(system)]
   const moving = () => found.stacks?.moving?.(LOG.moduleSystem(found.stacks, system)) ?? null // QUIET GRANT
   const [stopped, lend] = [() => { if (spec.abort?.aborted) throw new Refused(1, 'stopped while it waited') }, LEND.state(limits, caps)]
+  const fewest = spec.cpu === undefined && ['final', 'release'].includes(spec.class) && String(limits.settings.broker?.classCpu?.[spec.class] ?? 'half-3/4') === 'half-3/4' // SMALL LEAST
   try {
     for (let wait = null; ;) {
       wake.clear()
       const hold = await on('psi', 'holdNew', limits.settings, readEntries(where, system).leases.map((one) => one.scope).filter((one) => typeof one === 'string'))
-      const got = await locked(where, me, system, () => step(me, limits, caps, where, system, typeof hold === 'string' ? hold : null, lend, moving))
+      const got = await locked(where, me, system, () => step(me, limits, caps, where, system, typeof hold === 'string' ? hold : null, lend, moving, fewest))
       if (got.blind) BLIND.add(got.lease) // the start line says so
       if (got.lease && lend.on) sampler(got.lease, limits, where, system)
       if (got.lease) return LOG.granted(got.lease, got.leases, Math.round((system.wall() - me.arrival) / 1000), system), got.lease
