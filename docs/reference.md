@@ -259,7 +259,13 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   nothing, `--quick` skips the daily drift, the transcripts and the browsers, and the timer runs `pass --installed`.
   Where `watchman.enabled` is not `true` it prints `watchman: off in this repo (watchman.enabled)` and does nothing.
   Once the watchman is installed, a pass from a copy of another kit version (no `--installed` or `--dry-run`) prints
-  one line naming both versions and writes nothing (kit 1.9.5).
+  one line naming both versions and writes nothing (kit 1.9.5). On macOS (kit 1.9.6) `install` writes and loads a
+  launchd LaunchAgent, `~/Library/LaunchAgents/io.saenlabs.kit.watchman.plist`, that runs that pass at once and every
+  `watchman.everyMin` minutes; run it from Terminal in the Mac's own desktop session (over ssh it fails and leaves no
+  agent). StartInterval does not fire while the Mac sleeps, and its log, `watchman/launchd.log` in the state folder, is
+  not rotated. A node launchd starts cannot read repos in Documents, Desktop or Downloads until node is granted access
+  (System Settings > Privacy & Security > Files and Folders or Full Disk Access); keep the repos elsewhere otherwise.
+  `status` says loaded, not loaded or disabled; `uninstall` stops it and removes the plist and the copies.
 - Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
   command guard, the agent-start guard, the ask guard, the session guard, and the `SubagentStop` and `SessionEnd`
   entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;

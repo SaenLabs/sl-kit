@@ -475,7 +475,7 @@ async function status(system) {
   const shown = Array.isArray(notes) ? notes.slice(0, 50) : []
   for (const note of shown) system.out(`${NAME}: note: ${cut(safeText(note))}\n`)
   return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
-    system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, linger ${timer.linger ? 'on' : 'off'}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
+    system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, ${timer.agent ?? `linger ${timer.linger ? 'on' : 'off'}`}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
   })
 }
 

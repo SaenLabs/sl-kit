@@ -76,6 +76,7 @@
         ".saen/watchman-ready.mjs",
         ".saen/watchman-notify.mjs",
         ".saen/watchman-version.mjs",
+        ".saen/watchman-launchd.mjs",
         ".saen/approvals-transcript.mjs",
         ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
