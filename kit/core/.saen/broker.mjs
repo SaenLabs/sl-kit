@@ -90,7 +90,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs'
-import { loadavg } from 'node:os'
+import { cpus as cpuTimes, loadavg } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import * as BUILDER from './broker-builder.mjs'
@@ -135,7 +135,7 @@ export const SYSTEM = Object.freeze({
   repo: (cwd) => LOG.repoOf(cwd),
   wall: () => Date.now(),
   cpus: () => machineCpus(), // the machine's, never a scope's quota (R12)
-  loadavg: () => loadavg(),
+  loadavg: () => loadavg(), cpuTimes: () => cpuTimes(), // os.cpus(): its times are busyCores' source on macOS (117.1)
   /** The CPUs busy now, measured (broker-status.mjs busyCores; its samples in this system's state folder), or null. */
   busyCores(wait = true) { return busyCores(this, wait) },
   /** The CPUs a lease uses (broker-caps.mjs used), or null: freeOf's measured path counts each at most its grant. */

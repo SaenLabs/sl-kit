@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpus, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -55,7 +55,7 @@ function mac(state, at, lists, pauses = []) {
 describe('timesTicks: os.cpus() summed over every core listed', () => {
   it('user, nice, sys and irq are busy, idle is not; efficiency and performance cores all count', () => {
     const list = [core(100, 10, 50, 800, 5, 'Apple M2 (efficiency)'), core(300, 0, 100, 600, 0, 'Apple M2 (performance)')]
-    expect(status.timesTicks(list)).toEqual({ busy: 565, total: 1_965, cpus: 2, user: 400, nice: 10, sys: 150, idle: 1_400, irq: 5 })
+    expect(status.timesTicks(list)).toEqual({ busy: 565, total: 1_965, cpus: 2, cores: [[100, 10, 50, 800, 5], [300, 0, 100, 600, 0]] })
   })
   it('an empty list, a missing, negative or non-number time gives null', () => {
     expect(status.timesTicks([])).toBe(null)
@@ -75,8 +75,8 @@ describe('busyCores on macOS: two samples of os.cpus(), the Linux rules', () => 
     expect(status.busyCores(m.system)).toBeCloseTo(1, 6)
     expect(m.pauses).toEqual([500])
     expect(read(state)).toEqual([
-      { at: 10_000, source: 'darwin', busy: 1_000, total: 2_000, cpus: 2, user: 800, nice: 0, sys: 200, idle: 1_000, irq: 0 },
-      { at: 10_500, source: 'darwin', busy: 1_150, total: 2_300, cpus: 2, user: 950, nice: 0, sys: 200, idle: 1_150, irq: 0 },
+      { at: 10_000, source: 'darwin', busy: 1_000, total: 2_000, cpus: 2, cores: [[400, 0, 100, 500, 0], [400, 0, 100, 500, 0]] },
+      { at: 10_500, source: 'darwin', busy: 1_150, total: 2_300, cpus: 2, cores: [[475, 0, 100, 575, 0], [475, 0, 100, 575, 0]] },
     ])
   })
   it('mean: half busy for 8 s, then a 2 s burst on both cores, reads 1.2 CPUs (the window), never sleeping', () => {
@@ -113,6 +113,12 @@ describe('busyCores on macOS: two samples of os.cpus(), the Linux rules', () => 
 
 describe('busyCores on macOS: an unreadable pair gives null (the load path)', () => {
   const BASE = [core(100, 100, 100, 100, 100), core(100, 100, 100, 100, 100)]
+  it('a kept macOS sample without whole per-core times is not paired', () => {
+    for (const bad of [{ cores: undefined }, { cores: [[1, 1, 1, 1, 1]] }, { cores: [[1, 1, 1, 1], [1, 1, 1, 1, 1]] }, { cores: [[1, 1, 1, 1, 'x'], [1, 1, 1, 1, 1]] }]) {
+      const m = mac(keptAt([{ ...keptOf(12_000, even(2, 0, 1_000)), ...bad }]), 20_000, [even(2, 600, 1_400)])
+      expect(status.busyCores(m.system, false)).toBe(null)
+    }
+  })
   it('any one summed time that went back (sleep and wake, a wrap) gives null, though busy and total grew', () => {
     for (const name of ['user', 'nice', 'sys', 'idle', 'irq']) {
       const times = { user: 300, nice: 300, sys: 300, idle: 300, irq: 300, [name]: 50 }
@@ -126,6 +132,16 @@ describe('busyCores on macOS: an unreadable pair gives null (the load path)', ()
     expect(status.busyCores(mac(keptAt([keptOf(10_000, BASE)]), 20_000, [BASE]).system, false)).toBe(null)
     const cold = mac(temp('kit-mac-busy-'), 10_000, [BASE, BASE])
     expect(status.busyCores(cold.system)).toBe(null)
+  })
+  it('wake from sleep between the two samples of a cold pair: a counter went back, so null (the load path)', () => {
+    const before = [core(5_000, 0, 2_000, 90_000, 0), core(4_000, 0, 1_000, 95_000, 0)]
+    const woke = [core(5_100, 0, 2_050, 80_000, 0), core(4_100, 0, 1_050, 120_000, 0)] // idle of core 0 went back
+    const cold = mac(temp('kit-mac-busy-'), 10_000, [before, woke])
+    expect(status.busyCores(cold.system)).toBe(null)
+    expect(cold.pauses).toEqual([500])
+    const freeLook = { ...cold.system, loadavg: () => [45, 45, 45], memory: () => ({ total: 128 * GIB, available: 64 * GIB }), memoryUse: () => 0 }
+    const woken = mac(temp('kit-mac-busy-'), 10_000, [before, woke]).system
+    expect(status.freeOf([], 0, { cpus: 32, reserveCpu: 4, reserveMemGb: 8, maxLoad: 0.5 }, { ...freeLook, busyCores: (wait) => status.busyCores(woken, wait) }, true)).toMatchObject({ cpu: 14, source: 'load' })
   })
   it('a pair whose core count differs gives null', () => {
     const three = [0, 1, 2].map(() => core(300, 300, 300, 300, 300)) // every summed time grew, but 3 cores, not 2
@@ -155,6 +171,27 @@ describe('busyCores on macOS: an unreadable pair gives null (the load path)', ()
     const got = status.busyCores(m.system)
     expect(got === null || (got >= 0 && got <= 4096)).toBe(true)
     expect(read(m.system.stateDir()).every((one) => one.source === 'darwin')).toBe(true)
+  })
+})
+
+describe('the real os.cpus() on a Mac (skipped elsewhere; the Mac proof runs it)', () => {
+  it.runIf(process.platform === 'darwin')('over about 1 s: total grows by cores x 1000 ms (within 30%), no time goes back, busyCores is in 0..cores', () => {
+    const first = status.timesTicks(cpus())
+    const start = Date.now()
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000)
+    const second = status.timesTicks(cpus())
+    const elapsed = Date.now() - start
+    expect(first).not.toBe(null)
+    expect(second.cpus).toBe(first.cpus)
+    expect((second.total - first.total) / (first.cpus * elapsed)).toBeGreaterThan(0.7)
+    expect((second.total - first.total) / (first.cpus * elapsed)).toBeLessThan(1.3)
+    expect(first.cores.every((times, n) => times.every((value, k) => second.cores[n][k] >= value))).toBe(true)
+    const state = temp('kit-mac-busy-')
+    const system = { platform: 'darwin', uid: process.getuid(), stateDir: () => state, wall: () => Date.now() } // os.cpus(), a real pause
+    const busy = status.busyCores(system)
+    expect(Number.isFinite(busy)).toBe(true)
+    expect(busy).toBeGreaterThanOrEqual(0)
+    expect(busy).toBeLessThanOrEqual(cpus().length)
   })
 })
 

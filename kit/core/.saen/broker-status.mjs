@@ -61,9 +61,11 @@
 //                             macOS (story 117.1): the same rules over os.cpus()'s times (system.cpuTimes, os.cpus by
 //                             default), summed over every core listed: user, nice, sys and irq are busy, idle is not;
 //                             busy cores = busy / total of the two samples' differences x the cores listed. Its kept
-//                             samples carry `source: 'darwin'`, its core count and each summed time; a sample of another
-//                             source is never paired. A pair whose core count differs or whose summed time went back
-//                             (sleep and wake, a wrap) gives null, as does a total that did not grow
+//                             samples carry `source: 'darwin'`, the core count and each core's times; a sample of another
+//                             source is never paired. A pair whose core count differs or in which any one core's time
+//                             went back (sleep and wake, a wrap) gives null, as does a total that did not grow. On Apple silicon
+//                             the times are in ms, `irq` is always 0 and there is no iowait; efficiency and performance
+//                             cores each count as one whole CPU, so the capacity of the efficiency cores is overstated
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -156,32 +158,32 @@ export function agedOf(me, head, leases, free, limits, now) {
 }
 
 const [BUSY_MIN_MS, BUSY_KEEP_MS, PAIR_MS, KEPT_MAX, MEAN_MIN_MS] = [1_000, 30_000, 500, 40, 5_000]
-const TIMES = ['user', 'nice', 'sys', 'idle', 'irq'] // os.cpus()'s times (ms since boot); each one, summed, is kept on macOS
-/** os.cpus()'s list: { busy, total, cpus, user, nice, sys, idle, irq } summed over every core listed (Apple silicon's
- * efficiency and performance cores alike), or null when a time is missing or negative. user, nice, sys and irq are busy. */
+const TIMES = ['user', 'nice', 'sys', 'idle', 'irq'] // os.cpus()'s times (ms since boot), kept per core on macOS
+/** os.cpus()'s list: { busy, total, cpus, cores } over every core listed (Apple silicon's efficiency and performance
+ * cores alike): busy (user, nice, sys and irq) and total (busy and idle) summed, and `cores`, each core's times in TIMES
+ * order (whole ms); or null when a time is missing or negative. */
 export function timesTicks(list) {
   if (!Array.isArray(list) || list.length === 0) return null
-  const sums = Object.fromEntries(TIMES.map((name) => [name, 0]))
+  const cores = []
   for (const one of list) {
-    for (const name of TIMES) {
-      const value = one?.times?.[name]
-      if (!Number.isFinite(value) || value < 0) return null
-      sums[name] += value
-    }
+    const times = TIMES.map((name) => one?.times?.[name])
+    if (!times.every((value) => Number.isFinite(value) && value >= 0)) return null
+    cores.push(times.map(Math.round))
   }
-  for (const name of TIMES) sums[name] = Math.round(sums[name])
-  const busy = sums.user + sums.nice + sums.sys + sums.irq
-  return Number.isSafeInteger(busy + sums.idle) ? { busy, total: busy + sums.idle, cpus: list.length, ...sums } : null
+  const [busy, idle] = cores.reduce(([b, i], [user, nice, sys, idleMs, irq]) => [b + user + nice + sys + irq, i + idleMs], [0, 0])
+  return Number.isSafeInteger(busy + idle) ? { busy, total: busy + idle, cpus: list.length, cores } : null
 }
 /** Each platform's sample of the CPU counters, and the tag its kept samples carry (Linux's carry none, as in 1.9.5). */
 const SOURCES = {
   linux: { tag: undefined, read: (system) => cpuTicks(system.readFile('/proc/stat').toString('latin1')) },
   darwin: { tag: 'darwin', read: (system) => timesTicks((system.cpuTimes ?? cpus)()) },
 }
-/** The part of a sample that is kept: Linux { at, busy, total }; macOS that, its tag, its core count and each time. */
-const keptOf = (one, tag) => (tag === undefined ? { at: one.at, busy: one.busy, total: one.total } : { at: one.at, source: tag, busy: one.busy, total: one.total, cpus: one.cpus, ...Object.fromEntries(TIMES.map((name) => [name, one[name]])) })
-/** A macOS pair is unreadable when the cores listed differ or any summed time went back (sleep and wake, a wrap). */
-const wentBack = (base, now, tag) => tag !== undefined && (base.cpus !== now.cpus || TIMES.some((name) => !(now[name] >= base[name])))
+/** The part of a sample that is kept: Linux { at, busy, total }; macOS that, its tag, its core count and each core's times. */
+const keptOf = (one, tag) => (tag === undefined ? { at: one.at, busy: one.busy, total: one.total } : { at: one.at, source: tag, busy: one.busy, total: one.total, cpus: one.cpus, cores: one.cores })
+/** A macOS pair is unreadable when the cores listed differ or any one core's time went back (sleep and wake, a wrap). */
+const wentBack = (base, now, tag) => tag !== undefined && (base.cpus !== now.cpus || base.cores.some((times, n) => times.some((value, k) => !(now.cores[n]?.[k] >= value))))
+/** A kept macOS sample is whole: one row of TIMES.length whole numbers for each of its cores. */
+const wholeCores = (one) => Number.isSafeInteger(one.cpus) && Array.isArray(one.cores) && one.cores.length === one.cpus && one.cores.every((times) => Array.isArray(times) && times.length === TIMES.length && times.every(Number.isSafeInteger))
 /** /proc/stat's text: { busy, total } ticks of its `cpu` line and the CPUs it lists (`cpu<n>` lines), or null. Guest
  * time is inside user and nice already. */
 export function cpuTicks(text) {
@@ -197,8 +199,7 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 function keptTicks(system, now, tag) {
   const kept = attempt(() => JSON.parse(openState(system).read('use/machine.json')?.toString() ?? 'null'))
   // a sample of another source (its tag differs) is never paired; a macOS one needs its core count and every time
-  const whole = (one) => tag === undefined || (Number.isSafeInteger(one.cpus) && TIMES.every((name) => Number.isSafeInteger(one[name])))
-  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && one.at >= now - BUSY_KEEP_MS && Number.isSafeInteger(one.busy) && Number.isSafeInteger(one.total) && one.source === tag && whole(one)
+  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && one.at >= now - BUSY_KEEP_MS && Number.isSafeInteger(one.busy) && Number.isSafeInteger(one.total) && one.source === tag && (tag === undefined || wholeCores(one))
   return Array.isArray(kept?.samples) ? kept.samples.filter(fine).sort((a, b) => a.at - b.at) : []
 }
 function keepTicks(system, samples) {
