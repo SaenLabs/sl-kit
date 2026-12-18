@@ -52,7 +52,7 @@
 // FREE CPU (broker-status.mjs freeOf): the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
 // live holds of holds.jsonl (each its `cpu`, or 1); with the one-minute load per CPU over workers.maxLoad, also less
 // the use that these leave unexplained: the measured busy cores (broker-status.mjs busyCores, Linux; their mean over at
-// least 5 s), else the load, which counts by at most half of the CPUs less the reserve (R13e). FREE MEMORY: MemAvailable
+// least 5 s) less the leases' use, so free never passes CPUs - reserve - busy; else the load, capped (R13e). FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
 // name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
@@ -137,6 +137,8 @@ export const SYSTEM = Object.freeze({
   loadavg: () => loadavg(),
   /** The CPUs busy now, measured (broker-status.mjs busyCores; its samples in this system's state folder), or null. */
   busyCores(wait = true) { return busyCores(this, wait) },
+  /** The CPUs a lease uses (broker-caps.mjs used), or null: freeOf's measured path counts each at most its grant. */
+  cpuUse(lease) { return attempt(() => used(lease, this).cpu) },
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
   leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even once it ended (CI, 7d65f92)
