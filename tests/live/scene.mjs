@@ -8,16 +8,16 @@
  * folder (never ~/.saen-kit) and no SAEN_* value of the calling process.
  *
  * A scene is a program: `node tests/live/row<n>-<name>.mjs --kit <folder> [--side head|base] [--floor-wait <min>]
- * [--root <the copy's top folder>]`.
+ * [--root <the copy's top folder>] [--out <the proof folder>]`.
  * It prints what it does, and its last line is `RESULT: PASS|FAIL|SKIP <figures>` (exit 0, 1 or 3). SKIP: a floor was
  * not met (not measured). SIGTERM, SIGINT, SIGHUP or the scene's own time limit end it as FAIL, after the cleanup.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, loadavg, tmpdir, totalmem } from 'node:os'
-import { join, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import process from 'node:process'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const GIB = 1024 ** 3
 export const MIN = 60_000
@@ -32,16 +32,18 @@ export const pressure = () => Number(/^some avg10=([\d.]+)/m.exec(readText('/pro
 export const alive = (pid) => { try { return process.kill(pid, 0) } catch (error) { return error.code === 'EPERM' } }
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
 
-/** The command line of a scene: { kit, side, floorWaitMin }. */
+/** The command line of a scene: { kit, side, floorWaitMin, root, out }. out: where a scene keeps a file past its end
+ * (row 12's drive log); prove.mjs passes its own, else <this repo>/../release-1.9.4/proof. */
 export function argsOf(argv = process.argv.slice(2)) {
-  const asked = { kit: null, side: 'head', floorWaitMin: 20, root: null }
+  const asked = { kit: null, side: 'head', floorWaitMin: 20, root: null, out: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'release-1.9.4', 'proof') }
   for (let at = 0; at < argv.length; at += 2) {
     const [option, value] = [argv[at], argv[at + 1]]
     if (option === '--kit' && value) asked.kit = realpathSync(value)
     else if (option === '--root' && value) asked.root = realpathSync(value) // the copy's top folder (prove.mjs passes it)
+    else if (option === '--out' && value) asked.out = resolve(value)
     else if (option === '--side' && ['head', 'base'].includes(value)) asked.side = value
     else if (option === '--floor-wait' && /^\d{1,3}$/.test(value ?? '')) asked.floorWaitMin = Number(value)
-    else throw new Error(`usage: node <scene> --kit <folder of broker.mjs> [--side head|base] [--floor-wait <min>] (not: ${option})`)
+    else throw new Error(`usage: node <scene> --kit <folder of broker.mjs> [--side head|base] [--floor-wait <min>] [--root <folder>] [--out <folder>] (not: ${option})`)
   }
   if (asked.kit === null || !existsSync(join(asked.kit, 'broker.mjs'))) throw new Error('--kit must name a folder that holds broker.mjs')
   return asked

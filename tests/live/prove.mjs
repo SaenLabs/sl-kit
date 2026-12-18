@@ -8,20 +8,23 @@
  *   node .saen/broker.mjs run --class builder --what 115.6 --cpu 1-4 -- node tests/live/prove.mjs --base <folder>
  *
  * Options: --base <folder>  run the same scenes against another copy of the kit (its top folder: <folder>/kit/core/.saen
- *                           holds broker.mjs), e.g. the 1.9.2 tag extracted with `git archive`; rows 1 to 4 must FAIL
- *          --rows <n,n>     only these rows (default: every row of ROWS)
+ *                           holds broker.mjs), e.g. the 1.9.2 tag extracted with `git archive`; every row marked
+ *                           baseFails must FAIL there
+ *          --rows <n,n>     only these rows (default: every row of ROWS but a paid one: row 12 runs real Claude sessions
+ *                           with a budget of its own, so it runs only when named, e.g. --rows 12)
  *          --floor-wait <m> minutes a scene waits for its floors before it skips (default 20)
  *          --out <folder>   where the logs go (default: <this repo>/../release-1.9.4/proof)
  *          --serial         one row at a time (default: rows 1 to 4 together, then the others one at a time)
  *
- * Each row's scene is `node tests/live/<file> --kit <kit folder> --side head|base --floor-wait <m> --root <top folder>`;
+ * Each row's scene is `node tests/live/<file> --kit <kit folder> --side head|base --floor-wait <m> --root <top folder>
+ * --out <out>`;
  * its whole output goes to <out>/row-<n>-<head|base>.log, and its last `RESULT: PASS|FAIL|SKIP <figures>` line gives
  * `ROW <n>: PASS|FAIL <figures>`, or `ROW <n>: NOT MEASURED <why>` (a skip, a missing scene file or no RESULT line),
- * which counts as a blocker. A row's file that is not there (row 5 is story 115.5's tests/live/row5-ready-run.mjs) is
- * reported as NOT MEASURED and the others still run. Each scene ends every process and scope it started, also when it
+ * which counts as a blocker. A row's file that is not there is reported as NOT MEASURED and the others still run. Each scene ends every process and scope it started, also when it
  * fails; a SIGTERM, SIGINT or SIGHUP to this program is passed to the scenes, which clean up before it exits.
  *
- * Exit: 0 when the side's rule holds (head: every row asked PASS; base: rows 1 to 4 FAIL), 1 otherwise, 2 bad arguments.
+ * Exit: 0 when the side's rule holds (head: every row asked PASS; base: every row asked that is marked baseFails FAIL),
+ * 1 otherwise, 2 bad arguments.
  */
 import { spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, realpathSync } from 'node:fs'
@@ -37,8 +40,11 @@ export const ROWS = Object.freeze([
   { n: 2, file: 'row2-full-check-limit.mjs', promise: "full-check's memory limit follows the outer lease grant", together: true, baseFails: true },
   { n: 3, file: 'row3-stall.mjs', promise: 'a busy final run past its time is not stuck; an idle one is', together: true, baseFails: true },
   { n: 4, file: 'row4-no-failed-giveback.mjs', promise: 'a waiter nothing can make room for: no failed give-back, no fix-failed', together: true, baseFails: true },
-  { n: 5, file: 'row5-ready-run.mjs', promise: 'no owner prompt after Ready (story 115.5)', together: false, baseFails: false },
+  { n: 5, file: 'row5-ready-run.mjs', promise: 'no owner prompt after Ready: settings writes logged, refused writes on the end list, the lead answers a cap (story 115.5)', together: false, baseFails: true },
+  { n: 12, file: 'row12-epic-unattended.mjs', promise: 'an epic finishes unattended: the real driver, a cap the lead answers, a settings change (story 115.5)', together: false, baseFails: true, paid: true },
 ])
+/** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only). */
+export const rowsOf = (asked) => ROWS.filter((row) => (asked === null ? !row.paid : asked.includes(row.n)))
 
 function argsOf(argv) {
   const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.4', 'proof'), serial: false }
@@ -48,7 +54,7 @@ function argsOf(argv) {
     if (value === undefined) throw new Error(`${option} needs a value`)
     at += 1
     if (option === '--base') asked.base = realpathSync(value)
-    else if (option === '--rows' && /^\d(,\d)*$/.test(value)) asked.rows = value.split(',').map(Number)
+    else if (option === '--rows' && /^\d{1,2}(,\d{1,2})*$/.test(value)) asked.rows = value.split(',').map(Number)
     else if (option === '--floor-wait' && /^\d{1,3}$/.test(value)) asked.floorWait = value
     else if (option === '--out') asked.out = resolve(value)
     else throw new Error(`unknown or bad option ${option}`)
@@ -64,7 +70,7 @@ function runRow(row, side, root, asked) {
   if (!existsSync(script)) return Promise.resolve({ n: row.n, word: 'NOT MEASURED', figures: `tests/live/${row.file} is not there`, log: null })
   const kit = join(root, 'kit', 'core', '.saen')
   const file = createWriteStream(log, { mode: 0o644 })
-  const args = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root]
+  const args = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root, '--out', asked.out]
   file.write(`# row ${row.n}: ${row.promise}\n# side ${side}: ${root}\n# started ${new Date().toISOString()}, node ${process.version}\n# node ${args.join(' ')}\n`)
   return new Promise((done) => {
     let out = ''
@@ -90,8 +96,10 @@ async function main() {
   }
   const [side, root] = asked.base === null ? ['head', REPO] : ['base', asked.base]
   if (!existsSync(join(root, 'kit', 'core', '.saen', 'broker.mjs'))) return (process.stderr.write(`prove: ${root} has no kit/core/.saen/broker.mjs\n`), 2)
-  const rows = ROWS.filter((row) => asked.rows === null || asked.rows.includes(row.n))
+  const rows = rowsOf(asked.rows)
+  if (rows.length === 0) return (process.stderr.write(`prove: no row ${asked.rows.join(',')} (rows: ${ROWS.map((row) => row.n).join(',')})\n`), 2)
   mkdirSync(asked.out, { recursive: true })
+  for (const row of ROWS.filter((one) => one.paid && !rows.includes(one))) process.stdout.write(`prove: row ${row.n} not asked: it runs real Claude sessions; run it with --rows ${row.n}\n`)
   for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, () => { for (const child of children) child.kill('SIGTERM') }) // the scenes clean up, then end
   process.stdout.write(`prove: ${side} (${root}), rows ${rows.map((row) => row.n).join(',')}, logs in ${asked.out}, ${new Date().toISOString()}\n`)
   const results = []
@@ -103,7 +111,7 @@ async function main() {
   const failing = side === 'head'
     ? results.filter((got) => got.word !== 'PASS')
     : results.filter((got) => ROWS.find((row) => row.n === got.n)?.baseFails && got.word !== 'FAIL')
-  const rule = side === 'head' ? 'every row PASS' : 'rows 1 to 4 FAIL'
+  const rule = side === 'head' ? 'every row PASS' : `rows ${rows.filter((row) => row.baseFails).map((row) => row.n).join(',')} FAIL`
   process.stdout.write(failing.length === 0 ? `prove: ${side}: ${rule}: met\n` : `prove: ${side}: ${rule}: NOT met for rows ${failing.map((got) => `${got.n} (${got.word})`).join(', ')}\n`)
   return failing.length === 0 ? 0 : 1
 }
