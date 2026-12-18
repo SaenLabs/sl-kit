@@ -473,6 +473,8 @@ describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one',
     expect(lab.full().result.state).toBe('passed')
     const again = lab.run(['start'])
     expect([again.status, again.stderr]).toEqual([3, line({ ran: lab.head }, 'green')])
+    lab.commit('app.js') // R8 (116.2): new code, so the first run's map does not stand for the run with --again
+    lab.units()
     const started = lab.run(['start', '--again', 'a new screen for every product'])
     expect(started.status, started.stderr).toBe(0)
     expect(lab.wait().result.state).toBe('passed')
