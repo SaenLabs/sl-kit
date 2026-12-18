@@ -256,14 +256,14 @@ describe('DW-2: escalate() in a repo with a Ready epic', () => {
     expect(decisions(l).map((one) => [one.repo, one.id])).toEqual([['machine', 'd-1']])
   })
 
-  it('without a Ready epic, or when the check fails, escalate is as in 1.9.3: the owner line and one notice', () => {
+  it('without a Ready epic, or when the check fails, a lead entry is the lead\'s all the same (story 115.8): no owner line, no notice, one decision', () => {
     for (const ready of [() => false, () => { throw new Error('boom') }, undefined]) {
       const l = lab(ready)
       addIncident(l, { id: 'w-3', time: ago(l, 31) })
-      expect(W.escalate(undefined, l.system)).toEqual([{ repo: 'repo-a', id: 'w-3' }])
-      expect(lines(l).at(-1).level).toBe('owner')
-      expect(l.sent).toHaveLength(1)
-      expect(decisions(l)).toEqual([])
+      expect(W.escalate(undefined, l.system)).toEqual([])
+      expect(lines(l).map((one) => one.level)).toEqual(['lead'])
+      expect(l.sent).toHaveLength(0)
+      expect(decisions(l).map((one) => [one.repo, one.id])).toEqual([['repo-a', 'w-3']])
     }
   })
 })
