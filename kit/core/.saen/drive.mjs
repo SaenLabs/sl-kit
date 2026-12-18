@@ -26,7 +26,7 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { quoted } from './watchman-install.mjs'
-import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
+import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
   promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, retroLines, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -88,6 +88,7 @@ const node = (script, ...args) => [process.execPath, [join('.saen', script), ...
 const kit = (ctx, cwd, ...args) => ctx.system.run(...node(...args), cwd)
 const allowed = (ctx, paths) => lockAllowed(paths, lines(join(ctx.state.path, 'guard-judge-writes.jsonl')), ctx.epic) // 115.1's record
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
+const books = (ctx) => commitBooks((...args) => git(ctx, args, ctx.tree), ctx.epic)
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
 const scriptEnv = (ctx, tokens = false, ready = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens, ready)
 const portFor = (ctx, state, story) => portOf(createHash('sha256').update(`${ctx.repo}/${ctx.epic}/${story}`).digest('hex'), (state.ports = Array.isArray(state.ports) ? state.ports : []))
@@ -285,6 +286,7 @@ function halt(ctx, state, why) {
     state.escalation = /escalation (E\d+)/.exec(kit(ctx, ctx.tree, 'escalate.mjs', 'add', '--epic', ctx.epic, '--session', state.driver, '--stage', 'drive', '--question',
       `The driver ended: ${safeText(state.end).slice(0, 300)}. Steps and costs: node .saen/drive.mjs status --epic ${ctx.epic}`, '--option',
       `Resume: node .saen/drive.mjs start --epic ${ctx.epic}`, '--option', 'Take over by hand', '--recommended', '1', '--blocks', 'none').text)?.[1] ?? null
+    books(ctx)
   }
   save(ctx, state)
   attempt(() => unlinkSync(ctx.file('keeper.lock')))
@@ -370,11 +372,11 @@ function lock(ctx) {
 async function keep(ctx) {
   const state = load(ctx)
   if (!state?.approved) throw fail('no driver state: run node .saen/drive.mjs start first')
-  if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0 // a unit started again stops here
-  lock(ctx)
-  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 } // M2: the owner's, every keeper start; in error: none
+  if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0 // a unit rerun
+  lock(ctx), books(ctx)
+  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 } // M2: the owner's
   Object.assign(state, { maxUsd: Math.min(state.maxUsd, ceiling.maxUsd), maxHours: Math.min(state.maxHours, ceiling.maxHours) })
-  for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step) // asked again, never dropped (H5)
+  for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step) // H5
   save(ctx, Object.assign(state, { keeper: { pid: process.pid, since: ctx.system.now() } }))
   const running = new Map()
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { halt(ctx, state, 'stopped: by drive.mjs stop'); process.exit(0) })
@@ -415,7 +417,7 @@ async function start(ctx, o) {
   if (broad.length > 0) throw fail(`an allow rule of the account or the repo widens every session: ${broad.map((r) => safeText(r)).join(', ')}; narrow it first`)
   const [claude, main, nn] = [system.which('claude'), git(ctx, ['worktree', 'list', '--porcelain']).text.split('\n')[0].slice(9), ctx.epic.split('-')[0]]
   const root = resolve(main, ctx.raw.worktreeRoot ?? '..')
-  const path = String(system.env().PATH ?? '').split(':').filter((d) => isAbsolute(d) && !/[\s:"\\%$]/.test(d)) // the start shell's PATH, checked (M9)
+  const path = String(system.env().PATH ?? '').split(':').filter((d) => isAbsolute(d) && !/[\s:"\\%$]/.test(d)) // M9
   if (!claude || [root, ctx.state.path, claude, ...path].some((p) => /[\u0000-\u001f\u007f]/.test(p))) throw fail('no claude on PATH, or a path with a control character')
   let branch = (ctx.raw.integrationBranch || 'feature/epic-{NN}-{slug}').replace('{NN}', nn).replace('{slug}', ctx.epic.slice(nn.length + 1))
   if (resolve(ctx.tree) === resolve(main)) { // Prepare (build.md step 1): the integration worktree

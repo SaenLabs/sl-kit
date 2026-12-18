@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanup, scratch } from '../fixtures/cli/helpers.mjs'
-import { dirtyWhy, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
+import { commitBooks, dirtyWhy, promptOf, retroLines, scriptEnvOf } from '../../kit/core/.saen/drive-steps.mjs'
 
 const SOURCE = fileURLToPath(new URL('../../kit/guard/.saen/agent-runs.mjs', import.meta.url))
 const LOG = join('docs', 'epics', '12-live', '_evidence', 'agent-runs.jsonl')
@@ -102,6 +102,46 @@ describe('1.9.5: a worktree refused as not clean says why', () => {
     expect(shown[0]).toBe('/wt/12.1 is not a clean worktree of story/12.1-sum: on story/12.1-sum, git status exit 0')
     expect(shown.slice(1).map((l) => l.trim())).toEqual(Array.from({ length: 10 }, (_, i) => `?? f${i}`))
     expect(dirtyWhy('/wt/12.1', 'story/12.1-sum', '', { code: 128, text: '' })).toBe('/wt/12.1 is not a clean worktree of story/12.1-sum: on (none), git status exit 128')
+  })
+})
+
+describe('1.9.5: the driver commits the epic\'s escalations and rulings, and nothing else', () => {
+  /** An integration-like repo: the epic folder committed on its branch. */
+  const intTree = () => {
+    const root = scratch('drive-books-')
+    mkdirSync(join(root, 'docs', 'epics', '12-live'), { recursive: true })
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'README.md'), '# e\n')
+    writeFileSync(join(root, 'notes.md'), 'a\n')
+    git(root, 'init', '-q', '-b', 'feature/epic-12-live')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'start')
+    return root
+  }
+  const runner = (root) => (...args) => {
+    const ran = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: root, encoding: 'utf8' })
+    return { code: ran.status, text: `${ran.stdout}${ran.stderr}` }
+  }
+  it('the two bookkeeping files are committed; another change, staged or not, is left as it is', () => {
+    const root = intTree()
+    mkdirSync(join(root, 'docs', 'epics', '12-live', '_evidence'))
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'ESCALATIONS.md'), '# Escalations\n')
+    writeFileSync(join(root, 'docs', 'epics', '12-live', '_evidence', 'rulings.md'), '- a ruling\n')
+    writeFileSync(join(root, 'notes.md'), 'b\n')
+    git(root, 'add', 'notes.md')
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'other.md'), 'x\n')
+    expect(commitBooks(runner(root), '12-live')).toEqual(['docs/epics/12-live/ESCALATIONS.md', 'docs/epics/12-live/_evidence/rulings.md'])
+    expect(git(root, 'show', '--name-only', '--format=%s', 'HEAD').trim().split('\n').filter(Boolean))
+      .toEqual(['docs(12-live): escalations and rulings of the epic driver', 'docs/epics/12-live/ESCALATIONS.md', 'docs/epics/12-live/_evidence/rulings.md'])
+    expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('M  notes.md\n?? docs/epics/12-live/other.md\n')
+  })
+  it('a changed ESCALATIONS.md (the lead\'s answer) is committed again; nothing to commit: null', () => {
+    const root = intTree()
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'ESCALATIONS.md'), '# Escalations\n## E1: open\n')
+    expect(commitBooks(runner(root), '12-live')).toEqual(['docs/epics/12-live/ESCALATIONS.md'])
+    writeFileSync(join(root, 'docs', 'epics', '12-live', 'ESCALATIONS.md'), '# Escalations\n## E1: answered\n')
+    expect(commitBooks(runner(root), '12-live')).toEqual(['docs/epics/12-live/ESCALATIONS.md'])
+    expect(commitBooks(runner(root), '12-live')).toBeNull()
+    expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('')
   })
 })
 

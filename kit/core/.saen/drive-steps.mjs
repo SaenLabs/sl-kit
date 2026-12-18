@@ -20,7 +20,8 @@
 // Exports: CAPS, DENY, ACTIONS, MIN, STORY, UUID, kindOf, restOf, storyOf, AGENTS, modelOf, runnersOf, allowOf,
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
-// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy.
+// ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
+// commitBooks.
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -361,6 +362,19 @@ export function retroLines(state, read, log = []) {
   const drivers = log.filter((e) => e?.type === 'start').map((e) => e.driver)
   const mine = new Set(read('drive/sessions.jsonl').filter((r) => drivers.includes(r?.driver) && UUID.test(r?.session ?? '')).map((r) => r.session))
   return [...read('drive/session-lines.jsonl').filter((l) => mine.has(l?.agentId)), ...runLines(state)]
+}
+/** The epic's own bookkeeping the escalation script (a stop) and the lead's answer write in the integration worktree,
+ * committed there by the driver at the stop and before a keeper uses the tree again, so merge-story finds it clean
+ * (1.9.5). Only these two paths, with a pathspec commit, never anything else staged. git(...args): that tree's git,
+ * -> { code, text }. -> null (nothing to commit), the paths committed, or why not. */
+export function commitBooks(git, epic) {
+  const paths = [`docs/epics/${epic}/ESCALATIONS.md`, `docs/epics/${epic}/_evidence/rulings.md`]
+    .filter((p) => String(git('status', '--porcelain', '--untracked-files=all', '--', p).text ?? '').split('\n').some((l) => l.slice(3) === p)) // not a warning
+  if (paths.length === 0) return null
+  for (const args of [['add', '--', ...paths], ['commit', '-q', '-m', `docs(${epic}): escalations and rulings of the epic driver`, '--', ...paths]]) {
+    if (git(...args).code !== 0) return `git ${args[0]} of ${paths.join(', ')} failed`
+  }
+  return paths
 }
 /** Why a story's worktree is not reused (L1): its branch and at most 10 lines of `git status --porcelain`. */
 export const dirtyWhy = (path, branch, on, dirty) => [`${path} is not a clean worktree of ${branch}: on ${on || '(none)'}, git status exit ${dirty.code}`,
