@@ -32,12 +32,14 @@
 //                             (system.busyCores()), whatever the one-minute load (a burst that fills the cores for 10 to
 //                             20 s while the load is still low counts), not the load, which also counts runnable waiters
 //                             and tasks in uninterruptible sleep (a load of 45 on 32 CPUs with 26 busy). Only where busy
-//                             cores cannot be read (macOS, a failed read, no sample to pair under the lock) is the load
+//                             cores cannot be read (neither Linux nor macOS, a failed read, a counter that went back, no
+//                             sample to pair under the lock) is the load
 //                             the figure, and then only when the load per CPU passes workers.maxLoad. Measured: free
 //                             = CPUs - reserve - grants - holds - max(0, busy - leases' use - holds), each lease's use
 //                             (system.cpuUse, broker-caps.mjs used) at most its grant and its grant when unread, so free
 //                             <= CPUs - reserve - busy always. The load path keeps 1.9.2's figure (the reserve explains
-//                             use) capped at half of the CPUs less the reserve. `wait` (false under the lock) goes to busyCores
+//                             use) capped at half of the CPUs less the reserve. `wait` (false under the lock) goes to busyCores.
+//                             Its `source` is `busy` (measured) or `load`; statusLines names it on the free line (117.1)
 //   agedOf(me, head, leases, free, limits, now)  AGED GRANT (story 116.16): true when this look may grant `me`, the
 //                             head, its CPU minimum though the measured room above does not cover it: it has waited
 //                             broker.starveMinutes (2 when not set) as head, a lease is live (with none it starts at its
@@ -55,7 +57,13 @@
 //                             With none 5 s old: `wait` false (freeOf under the lock) pairs with the newest kept PAIR_MS
 //                             old, or gives null (the load path for that look); `wait` true (the default; `status`, and
 //                             broker.mjs's acquire once before its first look, outside the lock) pairs with the newest
-//                             kept 1 s old or samples twice PAIR_MS apart (a short sleep, once) and keeps both samples
+//                             kept 1 s old or samples twice PAIR_MS apart (a short sleep, once) and keeps both samples.
+//                             macOS (story 117.1): the same rules over os.cpus()'s times (system.cpuTimes, os.cpus by
+//                             default), summed over every core listed: user, nice, sys and irq are busy, idle is not;
+//                             busy cores = busy / total of the two samples' differences x the cores listed. Its kept
+//                             samples carry `source: 'darwin'`, its core count and each summed time; a sample of another
+//                             source is never paired. A pair whose core count differs or whose summed time went back
+//                             (sleep and wake, a wrap) gives null, as does a total that did not grow
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -68,7 +76,9 @@
 //                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
 //                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
 //                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
-//                             borrowed ends its line with `  lent`, one granted by age with `  aged grant`. Lend on:
+//                             borrowed ends its line with `  lent`, one granted by age with `  aged grant`. The free line
+//                             ends `; busy cores, measured` (measured, not Linux) or `; load average` (the load path).
+//                             Lend on:
 //                             the free line reads `free: <n> CPUs and <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
 //                             by judgedRoom. A lease's line has `  stack <n>`, or `  stacks
 //                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
@@ -82,6 +92,7 @@
 //                             when watchman.mjs is beside broker.mjs
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
@@ -119,7 +130,8 @@ export function freeOf(others, held, limits, system, wait = false) {
   let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
   const load = system.loadavg()[0]
   const busy = attempt(() => system.busyCores?.(wait) ?? null) // MEASURED USE, whatever the load; the load where unread
-  if (Number.isFinite(busy) && busy >= 0) {
+  const source = Number.isFinite(busy) && busy >= 0 ? 'busy' : 'load'
+  if (source === 'busy') {
     // free <= CPUs - reserve - busy: the busy cores less what the leases use (each at most its grant; its grant when
     // unread) and the holds are taken whole, the reserve explaining none of them (1.9.5 fix round, R13e-cap)
     const use = sum(others, (lease) => { const u = attempt(() => system.cpuUse?.(lease)); return Number.isFinite(u) && u >= 0 ? Math.min(u, lease.cpu.grant) : lease.cpu.grant })
@@ -130,7 +142,7 @@ export function freeOf(others, held, limits, system, wait = false) {
   const mem = memory === null ? 0 : memory.available / GIB - limits.reserveMemGb - sum(others, unused)
   // short: what is missing below 0 (other work holds it), which a give-back must make too
   const raw = { cpu: Math.floor(cpu), mem: tenth(mem) }
-  return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) } }
+  return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) }, source }
 }
 
 /** AGED GRANT: whether `me` may be granted its CPU minimum by age. Sets me.headSince. See the top of this file. */
@@ -144,6 +156,32 @@ export function agedOf(me, head, leases, free, limits, now) {
 }
 
 const [BUSY_MIN_MS, BUSY_KEEP_MS, PAIR_MS, KEPT_MAX, MEAN_MIN_MS] = [1_000, 30_000, 500, 40, 5_000]
+const TIMES = ['user', 'nice', 'sys', 'idle', 'irq'] // os.cpus()'s times (ms since boot); each one, summed, is kept on macOS
+/** os.cpus()'s list: { busy, total, cpus, user, nice, sys, idle, irq } summed over every core listed (Apple silicon's
+ * efficiency and performance cores alike), or null when a time is missing or negative. user, nice, sys and irq are busy. */
+export function timesTicks(list) {
+  if (!Array.isArray(list) || list.length === 0) return null
+  const sums = Object.fromEntries(TIMES.map((name) => [name, 0]))
+  for (const one of list) {
+    for (const name of TIMES) {
+      const value = one?.times?.[name]
+      if (!Number.isFinite(value) || value < 0) return null
+      sums[name] += value
+    }
+  }
+  for (const name of TIMES) sums[name] = Math.round(sums[name])
+  const busy = sums.user + sums.nice + sums.sys + sums.irq
+  return Number.isSafeInteger(busy + sums.idle) ? { busy, total: busy + sums.idle, cpus: list.length, ...sums } : null
+}
+/** Each platform's sample of the CPU counters, and the tag its kept samples carry (Linux's carry none, as in 1.9.5). */
+const SOURCES = {
+  linux: { tag: undefined, read: (system) => cpuTicks(system.readFile('/proc/stat').toString('latin1')) },
+  darwin: { tag: 'darwin', read: (system) => timesTicks((system.cpuTimes ?? cpus)()) },
+}
+/** The part of a sample that is kept: Linux { at, busy, total }; macOS that, its tag, its core count and each time. */
+const keptOf = (one, tag) => (tag === undefined ? { at: one.at, busy: one.busy, total: one.total } : { at: one.at, source: tag, busy: one.busy, total: one.total, cpus: one.cpus, ...Object.fromEntries(TIMES.map((name) => [name, one[name]])) })
+/** A macOS pair is unreadable when the cores listed differ or any summed time went back (sleep and wake, a wrap). */
+const wentBack = (base, now, tag) => tag !== undefined && (base.cpus !== now.cpus || TIMES.some((name) => !(now[name] >= base[name])))
 /** /proc/stat's text: { busy, total } ticks of its `cpu` line and the CPUs it lists (`cpu<n>` lines), or null. Guest
  * time is inside user and nice already. */
 export function cpuTicks(text) {
@@ -156,9 +194,11 @@ export function cpuTicks(text) {
 }
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 /** The samples kept in use/machine.json, oldest first, each at most BUSY_KEEP_MS old and not in the future. */
-function keptTicks(system, now) {
+function keptTicks(system, now, tag) {
   const kept = attempt(() => JSON.parse(openState(system).read('use/machine.json')?.toString() ?? 'null'))
-  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && one.at >= now - BUSY_KEEP_MS && Number.isSafeInteger(one.busy) && Number.isSafeInteger(one.total)
+  // a sample of another source (its tag differs) is never paired; a macOS one needs its core count and every time
+  const whole = (one) => tag === undefined || (Number.isSafeInteger(one.cpus) && TIMES.every((name) => Number.isSafeInteger(one[name])))
+  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && one.at >= now - BUSY_KEEP_MS && Number.isSafeInteger(one.busy) && Number.isSafeInteger(one.total) && one.source === tag && whole(one)
   return Array.isArray(kept?.samples) ? kept.samples.filter(fine).sort((a, b) => a.at - b.at) : []
 }
 function keepTicks(system, samples) {
@@ -170,22 +210,24 @@ function keepTicks(system, samples) {
   writeFileSync(draft, JSON.stringify({ samples: samples.slice(-KEPT_MAX) }), { flag: 'wx', mode: 0o600 })
   renameSync(draft, join(folder, 'machine.json'))
 }
-/** The CPUs busy now, measured (Linux), or null. See the top of this file. */
+/** The CPUs busy now, measured (Linux, macOS), or null. See the top of this file. */
 export function busyCores(system, wait = true) {
-  if (system.platform !== 'linux') return null
-  const read = () => ({ at: system.wall(), ...cpuTicks(system.readFile('/proc/stat').toString('latin1')) })
+  const source = Object.hasOwn(SOURCES, system.platform) ? SOURCES[system.platform] : null
+  if (source === null) return null
+  const tag = source.tag
+  const read = () => ({ at: system.wall(), ...source.read(system) })
   return attempt(() => {
     let now = read()
     if (!(now.total > 0)) return null
-    const kept = keptTicks(system, now.at)
+    const kept = keptTicks(system, now.at, tag)
     // no wait (under the lease lock): the newest kept PAIR_MS old, so the pair broker.mjs's acquire took before the lock
     // (both of its samples are kept) measures its first look; with none, null and the load path for this look
     let base = kept.find((one) => one.at <= now.at - MEAN_MIN_MS) ?? kept.findLast((one) => one.at <= now.at - (wait ? BUSY_MIN_MS : PAIR_MS)) ?? (wait ? undefined : null)
     let fresh = [now]
     if (base === undefined) [base, now] = [now, ((system.pause ?? pause)(PAIR_MS), read())], fresh = [base, now]
-    const add = fresh.filter((one) => !(kept.at(-1)?.at > one.at - BUSY_MIN_MS)).map((one) => ({ at: one.at, busy: one.busy, total: one.total }))
+    const add = fresh.filter((one) => one.total > 0 && !(kept.at(-1)?.at > one.at - BUSY_MIN_MS)).map((one) => keptOf(one, tag))
     if (add.length > 0) attempt(() => keepTicks(system, [...kept, ...add]))
-    if (base === null) return null
+    if (base === null || wentBack(base, now, tag)) return null
     const [busy, total] = [now.busy - base.busy, now.total - base.total]
     return total > 0 && busy >= 0 && busy <= total ? (busy / total) * now.cpus : null
   })
@@ -271,7 +313,9 @@ export function statusLines(snapshot, settings, system) {
     const load = system.loadavg()[0] / limits.cpus
     const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`
     const lent = lend?.on === true && lend.room ? ` booked, ${gb(lend.room.mem)} GB lent` : ''
-    lines.push(`free: ${free.cpu} CPUs and ${gb(free.mem)} GB${lent} (of ${of}; load ${Number.isFinite(load) ? load.toFixed(2) : '?'} per CPU)`)
+    // THE SOURCE (117.1): Linux's measured line stays as in 1.9.5; macOS's measured one and every load-path one say so
+    const by = free.source === 'load' ? '; load average' : free.source === 'busy' && system.platform !== 'linux' ? '; busy cores, measured' : ''
+    lines.push(`free: ${free.cpu} CPUs and ${gb(free.mem)} GB${lent} (of ${of}; load ${Number.isFinite(load) ? load.toFixed(2) : '?'} per CPU)${by}`)
   }
   lines.push(`leases: ${leases.length}`, ...leases.flatMap((one) => leaseLines(one, system)))
   lines.push(`queue: ${queue.length}`)

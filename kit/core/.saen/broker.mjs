@@ -51,7 +51,7 @@
 // each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
 // FREE CPU (broker-status.mjs freeOf): the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
 // live holds of holds.jsonl (each its `cpu`, or 1); also less the use these leave unexplained, whatever the load: the
-// measured busy cores (broker-status.mjs busyCores, Linux; acquire pairs a sample before its first look) less the leases'
+// measured busy cores (broker-status.mjs busyCores, Linux and macOS; acquire pairs a sample before its first look) less the leases'
 // use, so free never passes CPUs - reserve - busy; unread, with the load per CPU over workers.maxLoad, the load, capped (R13e). FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
