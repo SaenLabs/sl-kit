@@ -269,7 +269,8 @@ describe('104.4 DW-1: may-start asks the broker whether one more builder\'s mini
       expect(r).toMatchObject({ code: 0, lines: [`yes: builder ${n + 1} of 8; the broker has 28 CPUs and 40 GB free; a builder needs 1 CPU and 1 GB`] })
     }
     // 10 per CPU: the broker takes off at most half of the 28 CPUs beside the reserve
-    expect((await ask(dir, ['may-start', '--running', '4'], { load: 320 })).lines).toEqual(['yes: builder 5 of 8; the broker has 14 CPUs and 40 GB free; a builder needs 1 CPU and 1 GB'])
+    // (kit 1.9.5: the cap is the load-average fallback; with busy cores readable the broker uses them, so none here)
+    expect((await ask(dir, ['may-start', '--running', '4'], { load: 320, system: { busyCores: () => null } })).lines).toEqual(['yes: builder 5 of 8; the broker has 14 CPUs and 40 GB free; a builder needs 1 CPU and 1 GB'])
     expect(await ask(dir, ['may-start', '--running', '8'])).toMatchObject({ code: 1, lines: ['no: 8 builders run; workers.max is 8'] })
   })
 
