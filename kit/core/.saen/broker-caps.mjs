@@ -91,16 +91,16 @@ export function leastCpus(settings) {
   return whole(minShards, 6) * whole(cpuPerShard, 2)
 }
 /** A class's CPUs when `broker.mjs run` has no --cpu (one rule, BATCHES "The final class's CPUs and test ports"). room:
- * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = half the room,
- * at least 1, and for final, with commands.unitAll set, leastCpus, at most the room (111.2: a full run of the 1.8.5
- * rules never starts small); max = the largest of min, three quarters of the room and a builder's maximum) or its
- * `<min>[-<max>]`. Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
+ * the machine's CPUs less reserveOf's. Final and release: broker.classCpu (`half-3/4`, the default: min = 4, never more
+ * than 1.9.2's least, which is half the room, at least 1, and for final with commands.unitAll set leastCpus, at most the
+ * room (116.5, R4: the lease starts small; full-check-results.mjs still waits for leastCpus); max = the largest of 1.9.2's
+ * least, three quarters of the room and a builder's maximum) or its `<min>[-<max>]`. Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
 export function classRange(cls, settings, cpus) {
   const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
   const builder = { min: 1, max: Math.min(4, room) }
   const text = ['final', 'release'].includes(cls) ? String(settings?.broker?.classCpu?.[cls] ?? 'half-3/4') : ''
-  const [match, min] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' && leastCpus(settings) > 0 ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
-  if (text === 'half-3/4') return { min, max: Math.max(min, Math.floor((3 * room) / 4), builder.max) }
+  const [match, old] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' && leastCpus(settings) > 0 ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
+  if (text === 'half-3/4') return { min: Math.min(4, old), max: Math.max(old, Math.floor((3 * room) / 4), builder.max) }
   return match === null ? builder : { min: Number(match[1]), max: match[2] === undefined ? undefined : Number(match[2]) }
 }
 /** The machine's CPUs, which the broker shares: os.cpus(), never availableParallelism(), which inside a lease's scope

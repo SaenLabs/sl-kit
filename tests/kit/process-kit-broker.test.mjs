@@ -1113,10 +1113,10 @@ describe('106.1 DW-8, DW-12: module call points and the lease end', () => {
 })
 
 describe('106.1 DW-11: class defaults', () => {
-  it('with no --cpu, final and release ask for half to three quarters of the CPUs less the reserve, builder keeps 1-4; with commands.unitAll final asks for 12 (111.2)', async () => {
+  it('with no --cpu, final and release ask for 4 (116.5, R4: at most 1.9.2\'s least) to three quarters of the CPUs less the reserve, builder keeps 1-4', async () => {
     // 110.13: never under a builder's maximum; 111.2 and 1.8.5 A5: only with unitAll a final run on 4 CPUs asks for all 3
-    for (const [cls, cpus, want, unitAll] of [['final', 32, [14, 21]], ['release', 32, [14, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 3]], ['release', 4, [1, 3]],
-      ['final', 32, [12, 21], true], ['final', 4, [3, 3], true]]) {
+    for (const [cls, cpus, want, unitAll] of [['final', 32, [4, 21]], ['release', 32, [4, 21]], ['builder', 32, [1, 4]], ['nightly', 32, [1, 4]], ['final', 4, [1, 3]], ['release', 4, [1, 3]],
+      ['final', 32, [4, 21], true], ['final', 4, [3, 3], true]]) {
       const l = lab({ cpus, ...(unitAll ? { settings: { ...SETTINGS, commands: { ...SETTINGS.commands, unitAll: 'npm test' } } } : {}) })
       const lease = await broker.acquire({ class: cls, what: 'x' }, l.system)
       expect([lease.cpu.min, lease.cpu.max], `${cls} on ${cpus}`).toEqual(want)

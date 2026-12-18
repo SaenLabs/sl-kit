@@ -199,8 +199,8 @@ describe('DW-5: a computer too small for 6 shards gives the most it has, and one
       expect(l.err).toBe(said)
     }
   })
-  it('kit 1.8.5 A5: a repo without commands.unitAll gets no line, and the room of kit 1.8.4', async () => {
-    for (const [cpus, min] of [[8, 3], [32, 14]]) {
+  it('kit 1.8.5 A5: a repo without commands.unitAll gets no line, and the room of kit 1.8.4 with a least of 4 at most (116.5)', async () => {
+    for (const [cpus, min] of [[8, 3], [32, 4]]) {
       const l = lab({ cpus, unitAll: null })
       const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
       expect([lease.cpu.min, l.err]).toEqual([min, ''])

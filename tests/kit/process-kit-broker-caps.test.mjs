@@ -681,10 +681,11 @@ describe('R12: the machine CPUs are the machine\'s, never a control group\'s quo
 describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release CPUs without --cpu', () => {
   const commands = { unitAll: 'npm test' }
   const DEFAULT = { commands, broker: { reserveCpu: 4, classCpu: { final: 'half-3/4', release: 'half-3/4' } } }
-  // CPUs, release, final: 111.2 gives final 6 shards x 2 CPUs at least or, on a smaller computer, the most it has
+  // CPUs, release, final: 116.5 (R4) gives both a least of 4, never more than 1.9.2's (111.2: final 6 shards x 2 CPUs,
+  // release half the room); the most stays 1.9.2's
   const TABLE = [
-    [1, [1, 1], [1, 1]], [2, [1, 1], [1, 1]], [4, [1, 3], [3, 3]], [8, [3, 4], [6, 6]], [16, [6, 9], [12, 12]],
-    [32, [14, 21], [12, 21]], [64, [30, 45], [12, 45]],
+    [1, [1, 1], [1, 1]], [2, [1, 1], [1, 1]], [4, [1, 3], [3, 3]], [8, [3, 4], [4, 6]], [16, [4, 9], [4, 12]],
+    [32, [4, 21], [4, 21]], [64, [4, 45], [4, 45]],
   ]
   it.each(TABLE)('with the default settings, %i CPUs give release %j and final %j', (cpus, release, final) => {
     for (const [cls, [min, max]] of [['release', release], ['final', final]]) {
@@ -693,16 +694,18 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
     }
   })
 
-  it('111.2 DW-4: fullCheck.minShards x cpuPerShard is the least room of final, and of no other class', () => {
+  it('111.2 DW-4 and 116.5: fullCheck.minShards x cpuPerShard is the most of final when larger; its least is 4 (R4)', () => {
     const set = (fullCheck) => ({ ...DEFAULT, fullCheck })
-    expect(caps.classRange('final', set({ minShards: 4, cpuPerShard: 3 }), 64)).toEqual({ min: 12, max: 45 })
+    expect(caps.classRange('final', set({ minShards: 4, cpuPerShard: 3 }), 64)).toEqual({ min: 4, max: 45 })
     expect(caps.classRange('final', set({ minShards: 2 }), 32)).toEqual({ min: 4, max: 21 })
-    expect(caps.classRange('final', set({ minShards: 12 }), 32)).toEqual({ min: 24, max: 24 })
-    expect(caps.classRange('release', set({ minShards: 12 }), 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.classRange('final', set({ minShards: 12 }), 32)).toEqual({ min: 4, max: 24 })
+    expect(caps.classRange('release', set({ minShards: 12 }), 32)).toEqual({ min: 4, max: 21 })
     expect(caps.classRange('builder', set({ minShards: 12 }), 32)).toEqual({ min: 1, max: 4 })
+    // only the lease's least drops: the full check's own least is still leastCpus (full-check-results.mjs planOf)
+    expect(caps.leastCpus(set({ minShards: 6, cpuPerShard: 2 }))).toBe(12)
   })
 
-  it('kit 1.8.5 A5: without commands.unitAll final has the range of kit 1.8.4, as release has, on 1 to 128 CPUs', async () => {
+  it('116.5: final and release keep the most of kit 1.8.4 and 1.9.2, and their least is min(4, the old least), on 1 to 128 CPUs', async () => {
     const dir = newState() // 1.8.4's own file, beside the modules it imports
     cpSync(join(REPO, 'kit', 'core', '.saen'), dir, { recursive: true })
     cpSync(join(REPO, 'tests', 'fixtures', 'kit', 'kit-1.8.4', 'broker-caps.mjs'), join(dir, 'broker-caps.mjs'))
@@ -710,11 +713,12 @@ describe('story 110.13, DW-1 and 111.2, DW-4: classRange, the final and release 
     for (let cpus = 1; cpus <= 128; cpus += 1) {
       for (const settings of [{}, { commands: { unitAll: null } }, { broker: DEFAULT.broker, fullCheck: { minShards: 12, cpuPerShard: 3 } }]) {
         for (const cls of ['final', 'release']) {
-          expect(caps.classRange(cls, settings, cpus), `${cls}, ${cpus}`).toEqual(old.classRange(cls, settings, cpus))
+          const was = old.classRange(cls, settings, cpus)
+          expect(caps.classRange(cls, settings, cpus), `${cls}, ${cpus}`).toEqual({ min: Math.min(4, was.min), max: was.max })
         }
       }
     }
-    expect(caps.classRange('final', {}, 32)).toEqual({ min: 14, max: 21 })
+    expect(caps.classRange('final', {}, 32)).toEqual({ min: 4, max: 21 })
     expect(caps.leastCpus({})).toBe(0)
   })
 
