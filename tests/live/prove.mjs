@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * prove.mjs — the proof table of kit 1.9.4 (story 115.6): one live scene per promise, run on this machine's real user
- * systemd scopes and cgroups, each in a temp state folder (SAEN_STATE_DIR), with no mocked reader and no injected clock.
- * Not part of `npm test`: it is started on purpose, through the broker, e.g.
+ * prove.mjs — the proof table of kit 1.9.5 (stories 115.6 and 116.7): one live scene per promise, run on this machine's
+ * real user systemd scopes and cgroups, each in a temp state folder (SAEN_STATE_DIR), with no mocked reader and no
+ * injected clock. Not part of `npm test`: it is started on purpose, through the broker, e.g.
  *
- *   node .saen/broker.mjs run --class builder --what 115.6 --cpu 1-4 -- node tests/live/prove.mjs
- *   node .saen/broker.mjs run --class builder --what 115.6 --cpu 1-4 -- node tests/live/prove.mjs --base <folder>
+ *   node .saen/broker.mjs run --class builder --what 116.7 --cpu 1-4 -- node tests/live/prove.mjs
+ *   node .saen/broker.mjs run --class builder --what 116.7 --cpu 1-4 -- node tests/live/prove.mjs --base <folder>
+ *   node .saen/broker.mjs run --class builder --what 116.7 --cpu 1-4 --changes docker -- node tests/live/prove.mjs --rows 11
  *
  * Options: --base <folder>  run the same scenes against another copy of the kit (its top folder: <folder>/kit/core/.saen
  *                           holds broker.mjs), e.g. the 1.9.2 tag extracted with `git archive`; every row marked
@@ -13,8 +14,16 @@
  *          --rows <n,n>     only these rows (default: every row of ROWS but a paid one: row 12 runs real Claude sessions
  *                           with a budget of its own, so it runs only when named, e.g. --rows 12)
  *          --floor-wait <m> minutes a scene waits for its floors before it skips (default 20)
- *          --out <folder>   where the logs go (default: <this repo>/../release-1.9.4/proof)
- *          --serial         one row at a time (default: rows 1 to 4 together, then the others one at a time)
+ *          --out <folder>   where the logs go (default: <this repo>/../release-1.9.5/proof)
+ *          --serial         one row at a time (default: rows 1 to 4 together, then the others one at a time, in order)
+ *          --list           print the rows (number, scene file, whether it must fail on the base, what it needs) and end
+ *
+ * A row with `broker` (row 11: it changes docker) runs as `node <this repo>/.saen/broker.mjs run --class builder --cpu
+ * 1-2 --what 'proof row <n>' <broker words> -- node <scene> ...`: the machine's own broker and state folder, so that it
+ * waits for any run on this machine that is quiet on docker. Inside a lease that broker runs no second lease and
+ * refuses a name the outer lease does not hold: start this program with `--changes docker` for row 11 (the third
+ * example), else the row ends NOT MEASURED. Its wrapper is this repo's broker on both sides; the scene under test is
+ * the copy's.
  *
  * Each row's scene is `node tests/live/<file> --kit <kit folder> --side head|base --floor-wait <m> --root <top folder>
  * --out <out>`;
@@ -41,16 +50,24 @@ export const ROWS = Object.freeze([
   { n: 3, file: 'row3-stall.mjs', promise: 'a busy final run past its time is not stuck; an idle one is', together: true, baseFails: true },
   { n: 4, file: 'row4-no-failed-giveback.mjs', promise: 'a waiter nothing can make room for: no failed give-back, no fix-failed', together: true, baseFails: true },
   { n: 5, file: 'row5-ready-run.mjs', promise: 'no owner prompt after Ready: settings writes logged, refused writes on the end list, the lead answers a cap (story 115.5)', together: false, baseFails: true },
+  { n: 6, file: 'row6-red-cut.mjs', promise: 'a red and cut full run reaches a green gate with no second full run; a fix that breaks a cut check is caught (story 116.1)', together: false, baseFails: true },
+  { n: 7, file: 'row7-map-reuse.mjs', promise: 'a second full run on the same commit gets no SAEN_MAP_DIR; a newer commit does (story 116.2)', together: false, baseFails: true, needs: 'a low load' },
+  { n: 8, file: 'row8-limit-env.mjs', promise: "the full check's command gets SAEN_LIMIT_SECONDS, the run's own limit (story 116.3)", together: false, baseFails: true },
+  { n: 9, file: 'row9-key-checks.mjs', promise: 'a screen-file change with a fresh map runs commands.keyChecks (story 116.4)', together: false, baseFails: true },
+  { n: 10, file: 'row10-final-least.mjs', promise: 'a final with no --cpu starts with 4 to 7 of 7 free CPUs and holds no builder; the full check waits for its own minimum (story 116.5)', together: false, baseFails: true, needs: '16 CPUs' },
+  { n: 11, file: 'row11-stack-reset.mjs', promise: 'a reset of stack B does not wait behind a quiet holder of stack A, and its browser is not hurt (story 116.6, R5b)', together: false, baseFails: true, broker: ['--changes', 'docker'], needs: 'docker, a local busybox/python/node/nginx image, Chromium, Node 22; run inside --changes docker' },
   { n: 12, file: 'row12-epic-unattended.mjs', promise: 'an epic finishes unattended: the real driver, a cap the lead answers, a settings change (story 115.5)', together: false, baseFails: true, paid: true },
+  { n: 13, file: 'row13-soak.mjs', promise: 'a 20-minute broker and watchman soak under mixed load: no covered wait over 2 min, no false stall, the idle holder found, no owner entry, a final with no --cpu starts behind a range lease within 2 min (story 116.7)', together: false, baseFails: true, needs: 'a quiet machine, 24 CPUs, 30 GB; about 25 minutes' },
 ])
 /** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only). */
 export const rowsOf = (asked) => ROWS.filter((row) => (asked === null ? !row.paid : asked.includes(row.n)))
 
 function argsOf(argv) {
-  const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.4', 'proof'), serial: false }
+  const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.5', 'proof'), serial: false, list: false }
   for (let at = 0; at < argv.length; at += 1) {
     const [option, value] = [argv[at], argv[at + 1]]
     if (option === '--serial') { asked.serial = true; continue }
+    if (option === '--list') { asked.list = true; continue }
     if (value === undefined) throw new Error(`${option} needs a value`)
     at += 1
     if (option === '--base') asked.base = realpathSync(value)
@@ -70,7 +87,8 @@ function runRow(row, side, root, asked) {
   if (!existsSync(script)) return Promise.resolve({ n: row.n, word: 'NOT MEASURED', figures: `tests/live/${row.file} is not there`, log: null })
   const kit = join(root, 'kit', 'core', '.saen')
   const file = createWriteStream(log, { mode: 0o644 })
-  const args = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root, '--out', asked.out]
+  const scene = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root, '--out', asked.out]
+  const args = row.broker ? [join(REPO, '.saen', 'broker.mjs'), 'run', '--class', 'builder', '--cpu', '1-2', '--what', `proof row ${row.n}`, ...row.broker, '--', process.execPath, ...scene] : scene
   file.write(`# row ${row.n}: ${row.promise}\n# side ${side}: ${root}\n# started ${new Date().toISOString()}, node ${process.version}\n# node ${args.join(' ')}\n`)
   return new Promise((done) => {
     let out = ''
@@ -91,8 +109,16 @@ function runRow(row, side, root, asked) {
 async function main() {
   let asked
   try { asked = argsOf(process.argv.slice(2)) } catch (error) {
-    process.stderr.write(`prove: ${error.message}\nusage: node tests/live/prove.mjs [--base <folder>] [--rows <n,n>] [--floor-wait <min>] [--out <folder>] [--serial]\n`)
+    process.stderr.write(`prove: ${error.message}\nusage: node tests/live/prove.mjs [--base <folder>] [--rows <n,n>] [--floor-wait <min>] [--out <folder>] [--serial] [--list]\n`)
     return 2
+  }
+  if (asked.list) {
+    for (const row of ROWS) {
+      const marks = [row.baseFails ? 'fails on the base' : null, row.paid ? 'paid: only with --rows' : null, row.together ? 'runs beside rows 1-4' : null,
+        row.broker ? `wrapped: broker.mjs run ${row.broker.join(' ')}` : null, row.needs ? `needs ${row.needs}` : null].filter(Boolean)
+      process.stdout.write(`row ${row.n}: tests/live/${row.file}${existsSync(join(HERE, row.file)) ? '' : ' (NOT THERE)'}: ${row.promise} [${marks.join('; ')}]\n`)
+    }
+    return 0
   }
   const [side, root] = asked.base === null ? ['head', REPO] : ['base', asked.base]
   if (!existsSync(join(root, 'kit', 'core', '.saen', 'broker.mjs'))) return (process.stderr.write(`prove: ${root} has no kit/core/.saen/broker.mjs\n`), 2)

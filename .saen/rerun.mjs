@@ -50,6 +50,8 @@
 //
 // THE 1.8.5 RULES: check-chain.mjs, rerunFacts and touchedBy. The units must be green on HEAD, commands.checksForChange
 // gets SAEN_MAP_DIR too, and the failed checks are the list the full check saved, also with --run. `SHARED` is FULL.
+// After a red and cut full run (red-cut.mjs, kit 1.9.5) every re-run of its chain also runs each of its cut files, by
+// name, and its commands.checksForChange never gets that run's partial map.
 //
 // FAILURE LIST. Only the check names are used; the failure lines are not read. Every line must hold a tab, and the
 // check name before it must not be blank, must be at most 1024 characters and must hold no control character (so
@@ -278,12 +280,15 @@ function rerun(cwd, asked, out, err) {
     err(`${NAME}: ${touched}, so run the full chain; no check was run\n`)
     return verdict('full', 3)
   }
-  const all = [...new Set([...failed, ...touched])].sort(byCodeUnit)
+  const named = new Set([...failed, ...touched])
+  const cut = chain?.cut ?? [] // a red and cut full run: its cut files run again in every re-run (red-cut.mjs)
+  const all = [...new Set([...named, ...cut])].sort(byCodeUnit)
   names = all
-  const both = new Set(touched).size + failed.length - all.length
+  const both = new Set(touched).size + failed.length - named.size
+  const cutSaid = cut.length > 0 ? `, ${cut.length} cut in the full run` : ''
   out(
-    `${NAME}: ${failed.length} failed in the run, ${new Set(touched).size} touched by the fix (${both} of them in both): ` +
-      `${all.length} checks in all\n`,
+    `${NAME}: ${failed.length} failed in the run, ${new Set(touched).size} touched by the fix (${both} of them in both)` +
+      `${cutSaid}: ${all.length} checks in all\n`,
   )
   if (all.length === 0) {
     out(`${NAME}: nothing to re-run; no check was run\n`)

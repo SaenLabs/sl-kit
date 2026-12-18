@@ -8,8 +8,8 @@
 //   node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text>
 //        [--option <text> ...] [--recommended <n>] [--blocks <story ids, comma separated>|none]
 //       Writes the next entry E<n> and prints only `escalation E<n> in docs/epics/<folder>/ESCALATIONS.md`.
-//   node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")
-//   node .saen/escalate.mjs withdraw --epic <folder> --id E<n>      (not `open`, or unreadable: exit 1)
+//   node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>" [--set <key>=<n>])
+//   node .saen/escalate.mjs withdraw --epic <folder> --id E<n> [--lead "<reason>"]   (not `open`, unreadable: exit 1)
 //   node .saen/escalate.mjs list --epic <folder> [--open]
 //       One line an entry: `E<n> <status> <stage> blocks <ids> <question, 80 characters>`; an entry that is not of
 //       the shape prints `E? unreadable at line <n>` and the exit is 1.
@@ -26,7 +26,7 @@
 //   - Question: <one line, 1 to 500 characters>
 //   - Option 1: <text, at most 200 characters> (Recommended)     1 to 6 options, the mark on at most one
 //   - Answer: <empty, until it is answered> | <YYYY-MM-DD>, the owner: "<words>" | <YYYY-MM-DD>, the lead: <text>
-// A driver's budget or hours stop (stage drive) takes only the owner's answer: --lead and withdraw are exit 1.
+// A driver cap (stage drive: budget, hours) and --set: escalate-caps.mjs (the owner's before Ready, the lead's after).
 // No text holds a line break, a control or a direction character. The file is never read or written through a link;
 // each write holds ESCALATIONS.md.lock, writes a temporary file, renames it and reads the result again.
 //
@@ -43,19 +43,18 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { openRepo } from './opt-in.mjs'
 
-const NAME = 'escalate'
-const FILE = 'ESCALATIONS.md'
+const [NAME, FILE] = ['escalate', 'ESCALATIONS.md']
 const USAGE = [
   'usage: node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text>',
   '           --option <text> [--option <text> ...] [--recommended <n>] [--blocks <ids>|none]',
-  '       node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")',
-  '       node .saen/escalate.mjs withdraw --epic <folder> --id E<n>',
+  '       node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>" [--set k=v])',
+  '       node .saen/escalate.mjs withdraw --epic <folder> --id E<n> [--lead "<reason>"]',
   '       node .saen/escalate.mjs list --epic <folder> [--open]',
 ].join('\n')
 const COMMANDS = {
   add: { values: ['--epic', '--session', '--stage', '--question', '--option', '--recommended', '--blocks'], flags: [] },
-  answer: { values: ['--epic', '--id', '--owner', '--lead'], flags: [] },
-  withdraw: { values: ['--epic', '--id'], flags: [] },
+  answer: { values: ['--epic', '--id', '--owner', '--lead', '--set'], flags: [] },
+  withdraw: { values: ['--epic', '--id', '--lead'], flags: [] },
   list: { values: ['--epic'], flags: ['--open'] },
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -66,25 +65,22 @@ const ENTRY_ID = /^E([1-9]\d{0,5})$/
 const HEAD = /^## E([1-9]\d{0,5}): (open|answered|withdrawn)$/
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 const DONE = /^\d{4}-\d{2}-\d{2}, the (?:owner: ".+"|lead: .+)$/
-const CAP = /^The driver ended: stopped: the (?:budget of|limit of \d+ h)/
+const CAP = /^The driver ended: stopped: the (?:budget of|limit of [\d.]+ h)/
 // control characters, and the Unicode marks that reorder the text around them or break a line
-const HIDDEN = new RegExp(
-  '[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]',
-)
+const HIDDEN = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069]')
 const RECOMMENDED = ' (Recommended)'
 const MAX = { bytes: 1024 * 1024, entries: 200, question: 500, option: 200, options: 6, answer: 500, blocks: 20 }
-const LOCK_STALE_MS = 60_000
-const LOCK_TRIES = 100
+const [LOCK_STALE_MS, LOCK_TRIES] = [60_000, 100]
 const FULL = `${FILE} is full; the lead closes answered entries`
 
-// session-roles.mjs, when it is beside this file (it is built with this one, and a repo may not have it yet)
-const BESIDE = fileURLToPath(new URL('./session-roles.mjs', import.meta.url))
-let ROLES = null
-let ROLES_ERROR = null
-if (existsSync(BESIDE)) {
+// session-roles.mjs and escalate-caps.mjs, when they are beside this file (a repo may not have them yet)
+const BESIDE = (name) => existsSync(fileURLToPath(new URL(`./${name}`, import.meta.url)))
+let [ROLES, ROLES_ERROR] = [null, null]
+if (BESIDE('session-roles.mjs')) {
   // prettier-ignore
   try { ROLES = await import('./session-roles.mjs') } catch (e) { ROLES_ERROR = String(e?.message ?? e) }
 }
+const CAPS = BESIDE('escalate-caps.mjs') ? await import('./escalate-caps.mjs').catch(() => null) : null
 function epicTreeOf(top, folder) {
   if (ROLES_ERROR !== null) throw new Error(`session-roles.mjs cannot be loaded: ${ROLES_ERROR}`)
   return ROLES.epicTree(top, folder)
@@ -93,28 +89,23 @@ function epicTreeOf(top, folder) {
 /** Everything this script asks of the system. A test passes its own to main. */
 export const SYSTEM = Object.freeze({
   platform: process.platform,
-  cwd: () => process.cwd(),
-  now: () => Date.now(),
-  repo: (cwd) => openRepo(cwd),
+  cwd: () => process.cwd(), now: () => Date.now(), repo: (cwd) => openRepo(cwd),
   /** The worktree of an epic's files: null when session-roles.mjs is not beside this file. */
   epicTree: ROLES === null && ROLES_ERROR === null ? null : epicTreeOf,
+  /** Ready, the lead role and the owner's ceilings (escalate-caps.mjs SYSTEM); null without that file. */
+  limits: CAPS?.SYSTEM ?? null,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
 })
 
-class Refused extends Error {
-  constructor(code, message) { super(message); this.code = code } // prettier-ignore
-}
+class Refused extends Error { constructor(code, message) { super(message); this.code = code } } // prettier-ignore
 const bad = (message) => new Refused(2, `${NAME}: ${message}`)
 const stop = (message) => new Refused(1, `${NAME}: ${message}`)
 
 /** A text as it may be printed: a control or direction character as \xNN or \uNNNN. */
-const show = (text) =>
-  String(text).replace(new RegExp(HIDDEN.source, 'g'), (c) => {
-    const code = c.charCodeAt(0)
-    return code <= 0xff ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`
-  })
+const show = (text) => String(text).replace(new RegExp(HIDDEN.source, 'g'), (c) => ((code) => code <= 0xff
+  ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u${code.toString(16).padStart(4, '0')}`)(c.charCodeAt(0)))
 const chars = (text) => [...text].length
 const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`
 
@@ -205,8 +196,7 @@ function scan(text) {
 /** The readable entries of an ESCALATIONS.md text; `problems` (the others, by line) is a property of the array. */
 export function readEscalations(text) {
   const { items, problems } = scan(typeof text === 'string' ? text : '')
-  const list = items
-    .filter((e) => !e.bad)
+  const list = items.filter((e) => !e.bad)
     .map((e) => ({ id: `E${e.n}`, status: e.status, stage: e.stage, blocks: [...e.blocks], question: e.question }))
   Object.defineProperty(list, 'problems', { value: problems })
   return list
@@ -294,7 +284,7 @@ function locate(folder, system) {
     throw stop(`${rel} is not a folder`)
   }
   if (dir !== join(realpathSync(root), 'docs', 'epics', folder)) throw stop(`${rel} is behind a link`)
-  return { rel, dir }
+  return { rel, dir, top: opened.top }
 }
 
 /** A text: no control or direction character, 1 to `max` characters. */
@@ -339,7 +329,8 @@ function answerInput(got) {
   if ((owner === undefined) === (lead === undefined)) throw bad('give one of --owner "<words>" or --lead "<text>"')
   const words = text(owner ?? lead, owner === undefined ? '--lead' : '--owner', MAX.answer)
   const said = owner === undefined ? `the lead: ${words}` : `the owner: "${words}"`
-  return { n: entryId(got), said }
+  if (got['--set'] !== undefined && lead === undefined) throw bad('--set goes with --lead "<reason>"')
+  return { n: entryId(got), said, lead: owner === undefined ? words : undefined, set: got['--set'] }
 }
 
 /** The command, its epic folder and its checked input; every usage error is here, before any file is touched. */
@@ -361,7 +352,8 @@ function parseArgs(args) {
   if (epic === undefined) throw bad('--epic is needed')
   if (!FOLDER.test(epic) || epic.includes('..')) throw bad('--epic is a folder name under docs/epics, as 109-kit-1.8.3')
   const make = { add: () => addInput(got, options), answer: () => answerInput(got),
-    withdraw: () => ({ n: entryId(got) }), list: () => ({ open: got['--open'] === true }) }
+    list: () => ({ open: got['--open'] === true }), withdraw: () => ({ n: entryId(got),
+      lead: got['--lead'] === undefined ? undefined : text(got['--lead'], '--lead', MAX.answer) }) }
   return { name: args[0], epic, input: make[args[0]]() }
 }
 
@@ -413,24 +405,37 @@ function add(input, where, system) {
   return { out: [`escalation E${done.n} in ${where.rel}/${FILE}`], code: 0 }
 }
 
-/** `answer` and `withdraw`: the open entry E<n> gets `status` (and the `Answer:` line `said`, when given). */
+/** How entry f.entry may close (escalate-caps.mjs ruleOf): { said, ruling } or { refused }. Without that file a driver
+ * cap takes only the owner's answer and --set is refused. */
+function limitRule(f, where, system) {
+  const [folder, n] = [basename(where.rel), f.entry.n]
+  const command = `node .saen/escalate.mjs answer --epic ${folder} --id E${n} --owner "<words>"`
+  const facts = { ...f, folder, top: where.top, cap: f.entry.stage === 'drive' && CAP.test(f.entry.question),
+    ownerOnly: `E${n} is a driver cap: only the owner answers it: ${command}` }
+  if (CAPS) return CAPS.ruleOf(facts, system.limits ?? CAPS.NONE)
+  if (f.set !== undefined) return { refused: 'escalate-caps.mjs is not beside this script: --set is refused' }
+  return facts.cap && !f.said?.startsWith('the owner: ') ? { refused: facts.ownerOnly } : { said: f.said }
+}
+
+/** `answer` and `withdraw`: the open entry E<n> gets `status` (and the `Answer:` line, when there is one); a lead's
+ * ruling on a limit is appended to _evidence/rulings.md once the entry is written. */
 function close(input, where, system, status, said) {
   const { n } = input
   const day = stamp(system.now()).slice(0, 10)
+  let rule = null
   update(where, system, (was) => {
     const { lines, items } = scan(was ?? '')
     const entry = items.find((e) => e.n === n)
     const at = items.find((e) => e.bad && e.named === n)?.line
     if (entry === undefined) throw stop(`E${n} is ${at ? `unreadable, line ${at} of` : 'not in'} ${where.rel}/${FILE}`)
     if (entry.status !== 'open') throw stop(`E${n} is ${entry.status}`)
-    if (entry.stage === 'drive' && CAP.test(entry.question) && !said?.startsWith('the owner: ')) {
-      const command = `node .saen/escalate.mjs answer --epic ${basename(where.rel)} --id E${n} --owner "<words>"`
-      throw stop(`E${n} is a driver cap: only the owner answers it: ${command}`)
-    }
+    if ((rule ??= limitRule({ ...input, entry, status, said, day }, where, system)).refused) throw stop(rule.refused)
     lines[entry.at] = `## E${n}: ${status}`
-    if (said !== null) lines[entry.at + entry.answerAt] = `- Answer: ${day}, ${said}`
+    if (rule.said !== null) lines[entry.at + entry.answerAt] = `- Answer: ${day}, ${rule.said}`
     return { n, text: render(lines, was) }
   }, (seen, result) => seen.items.some((e) => e.n === result.n && e.status === status))
+  const why = rule.ruling ? CAPS.appendRuling(where.dir, rule.ruling) : null
+  if (why) throw stop(`E${n} is ${status}, but its ruling is not in _evidence/rulings.md: ${why}`)
   return { out: [`escalation E${n} ${status} in ${where.rel}/${FILE}`], code: 0 }
 }
 
@@ -451,18 +456,14 @@ function list(input, where) {
   return { out, code }
 }
 
-const RUN = {
-  add, list,
-  answer: (input, where, system) => close(input, where, system, 'answered', input.said),
-  withdraw: (input, where, system) => close(input, where, system, 'withdrawn', null),
-}
+const RUN = { add, list, answer: (input, where, system) => close(input, where, system, 'answered', input.said),
+  withdraw: (input, where, system) => close(input, where, system, 'withdrawn', null) }
 
 /** Runs the command `args` names and returns the exit code (see the top of the file). */
 export function main(args, system = SYSTEM) {
   try {
-    if (system.platform !== 'linux' && system.platform !== 'darwin') {
-      throw new Refused(3, `${NAME}: this script runs on Linux and macOS only`)
-    }
+    const unix = ['linux', 'darwin'].includes(system.platform)
+    if (!unix) throw new Refused(3, `${NAME}: this script runs on Linux and macOS only`)
     const cmd = parseArgs(args)
     const { out, code } = RUN[cmd.name](cmd.input, locate(cmd.epic, system), system)
     for (const line of out) system.out(`${line}\n`)
@@ -486,9 +487,7 @@ function startedFrom() {
     if (existsSync(arg) && realpathSync(arg) === script) return 'file'
     if (!isAbsolute(arg)) return null
     return realpathSync(createRequire(own).resolve(arg)) === script ? 'other' : null
-  } catch {
-    return null
-  }
+  } catch { return null } // prettier-ignore
 }
 
 const started = startedFrom()

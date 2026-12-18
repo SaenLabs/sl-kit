@@ -26,8 +26,8 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { quoted } from './watchman-install.mjs'
-import { AGENTS, allowOf, answeredBy, broadRules, CAPS, ceilingsOf, childEnv, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, MIN, modelOf, next, parseAction, planPathOf,
-  portOf, promptOf, pushProblem, redOf, restOf, resultOf, runLines, runnersOf, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
+import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, fixStoryText, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
+  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runLines, runnersOf, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -86,6 +86,7 @@ const stopStep = (ctx, step) => step?.pid && (!step.ident || ctx.system.ident(st
 const git = (ctx, args, cwd = ctx.top) => ctx.system.run('git', args, cwd)
 const node = (script, ...args) => [process.execPath, [join('.saen', script), ...args]]
 const kit = (ctx, cwd, ...args) => ctx.system.run(...node(...args), cwd)
+const allowed = (ctx, paths) => lockAllowed(paths, lines(join(ctx.state.path, 'guard-judge-writes.jsonl')), ctx.epic) // 115.1's record
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
 const scriptEnv = (ctx, tokens = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens)
@@ -171,7 +172,7 @@ function pushRefusal(ctx, state) {
   const names = (from) => { const r = git(ctx, ['diff', '--name-only', '--no-renames', from, 'HEAD'], ctx.tree); return r.code === 0 ? r.text.split('\n').filter(Boolean) : null }
   const [epicPaths, laterPaths] = [names(state.base), names(head)]
   if (!epicPaths || !laterPaths) return `git cannot list the files changed since ${head.slice(0, 12)}`
-  const found = pushProblem({ epicPaths, laterPaths, epic: ctx.epic, judged: (p) => (ctx.settings.judgeFiles ?? []).some((g) => matchesPath(g, p)) })
+  const found = pushProblem({ epicPaths, laterPaths, epic: ctx.epic, judged: (p) => (ctx.settings.judgeFiles ?? []).some((g) => matchesPath(g, p)), allowed: (p) => allowed(ctx, [p]) })
   return found && (found.end ?? `commits after the full run on ${head.slice(0, 12)} change ${found.path}`)
 }
 function begin(ctx, state, id, running) {
@@ -248,10 +249,10 @@ function finish(ctx, state, id, code) {
     const ids = plan?.epic === ctx.epic ? (plan.stories ?? []).map((x) => x?.id).filter((x) => /^fix-\d{1,3}$/.test(x)) : []
     Object.assign(step, { state: 'red', planPath: ids.length ? path : null, plan: ids.length ? ids : ['fix-1'] })
   } else {
-    step.state = code === 0 && !step.killed ? 'ok' : 'fail'
+    step.state = (code === 0 || (kind === 'gate' && allowed(ctx, text))) && !step.killed ? 'ok' : 'fail' // 115.3
     if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // the commit the push is tied to (M1)
     const judged = kind === 'gate' && /^judge-check: \d+ judge files? changed since/m.test(text) // M3
-    if (['gate', 'pr'].includes(kind) && code !== 0 && !step.killed) {
+    if (['gate', 'pr'].includes(kind) && step.state === 'fail' && !step.killed) {
       state.end = judged ? `report ready: judge files changed; the owner pushes (${outFile(ctx, id)})` : `report ready: ${kind === 'gate' ? 'the PR gates' : 'gh pr create'} refused; nothing opened (${outFile(ctx, id)})`
     }
   }
@@ -278,7 +279,7 @@ function halt(ctx, state, why) {
   for (const [id, s] of runs) Object.assign(s, { killed: true }), stopStep(ctx, s), kindOf(id) === 'full' && kit(ctx, ctx.tree, 'full-check.mjs', 'stop')
   release(ctx, runs.map(([, s]) => s.cwd))
   state.end ??= why
-  state.capStop = /^stopped: the (budget of|limit of \d+ h)/.test(state.end) // M2: no resume until the owner answers
+  state.capStop = Boolean(capOf(state.end)) // M2: no resume before its answer
   log(ctx, { type: 'end', why: state.end })
   if (/^(stopped|report)/.test(state.end) && !/by drive\.mjs stop/.test(state.end)) {
     state.escalation = /escalation (E\d+)/.exec(kit(ctx, ctx.tree, 'escalate.mjs', 'add', '--epic', ctx.epic, '--session', state.driver, '--stage', 'drive', '--question',
@@ -402,8 +403,8 @@ async function start(ctx, o) {
   const ok = kit(ctx, ctx.top, 'approvals.mjs', 'check', ctx.epic)
   if (ok.code !== 0) throw fail(`epic ${ctx.epic} is not approved (approvals.mjs check exit ${ok.code}); the driver starts after "Ready to implement"`)
   const [ceiling, runners] = [ceilings(ctx), runnersOf(ctx.settings.commands)] // M2: the owner's ceilings, from the default refs only
-  const refused = startRefusal({ o, ceiling, old, runners, file: ctx.file('state.json'), guard: existsSync(join(ctx.top, '.saen', 'command-guard.mjs')),
-    answered: answeredBy(attempt(() => readFileSync(join(ctx.tree, 'docs', 'epics', ctx.epic, 'ESCALATIONS.md'), 'utf8'), ''), old?.escalation),
+  const ruled = ruledBy(attempt(() => readFileSync(join(ctx.tree, 'docs', 'epics', ctx.epic, 'ESCALATIONS.md'), 'utf8'), ''), old?.escalation)
+  const refused = startRefusal({ o, ceiling, old, runners, file: ctx.file('state.json'), guard: existsSync(join(ctx.top, '.saen', 'command-guard.mjs')), answered: ruled,
     hooks: ceiling.error ? null : kit(ctx, ctx.top, 'hooks.mjs', 'check') })
   if (refused) throw fail(safeText(refused[0]), refused[1])
   system.out(`drive: test runners: ${runners.join(' | ')}`)
@@ -426,9 +427,8 @@ async function start(ctx, o) {
   let why = ''
   const claim = () => roles(['claim', 'worker', '--session', driver, '--epic', ctx.epic], { ...SESSIONS, cwd: () => ctx.tree, session: () => driver, out: () => {}, err: (t) => (why += t) })
   if (readMode(ctx.top).mode === 'pair' && claim() !== 0) throw fail(`the worker role cannot be claimed: ${safeText(why.trim())}`) // the driver is the worker
-  save(ctx, { v: 1, epic: ctx.epic, approved: true, driver, branch, base: old?.base ?? git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim(), root, claude, cap: 8,
-    usd: old?.usd ?? 0, maxUsd: o.maxUsd ?? ceiling.drive.maxUsd, maxHours: o.maxHours ?? ceiling.drive.maxHours, noPush: Boolean(o.noPush), stories: [], end: null,
-    startedAt: old?.startedAt && !old.capStop ? old.startedAt : system.now(), // M2: a resume keeps its hours, unless the owner answered a cap
+  save(ctx, { v: 1, epic: ctx.epic, approved: true, driver, branch, base: old?.base ?? git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim(), root, claude,
+    usd: old?.usd ?? 0, noPush: Boolean(o.noPush), stories: [], end: null, ...resumeOf({ o, ceiling, old, ruled, now: system.now() }), // M2, 115.3
     steps: Object.fromEntries(Object.entries(old?.steps ?? {}).map(([id, s]) => [id, s.state === 'fail' ? { ...s, state: 'want', tries: 0 } : s])) }) // a resume tries again (L3)
   log(ctx, { type: 'start', driver })
   if (o.foreground || system.platform === 'darwin') {

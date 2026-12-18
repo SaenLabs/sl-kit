@@ -4,13 +4,65 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
-## 1.9.3
+## 1.9.5
 
-A hotfix: a large booking that sits mostly unused no longer stops small runs, and the watchman no longer reports a
-working run as stalled.
+One release for three pieces of work (1.9.3 and 1.9.4 were built and not released on their own): a large booking
+that sits mostly unused no longer stops small runs (Epic 114); after "Ready to implement" a run asks the owner
+nothing until the PR report (Epic 115); and six speed fixes for the full check, the batch check and the broker
+(Epic 116). Each promise has a live scene in `tests/live/` (`node tests/live/prove.mjs --list`), run on real systemd
+scopes against this version and against 1.9.2.
+
+Added:
+
+- A red full run that was also cut starts a chain of re-runs, never a second full run. Its failure list covers the
+  checks that ran; each cut file (a path, never a `group:` line) is cleared by a `cut-rerun` on the run's commit, and
+  after any fix every re-run runs the cut files again, so a cut file is proven on the chain's last code. Until its
+  cuts are cleared the run counts only the checks that ran (the owed checks, `full-check.mjs plan`, `rerun.mjs`). The
+  cut files go in a second store (`.fullfails.v195.jsonl`) that 1.9.2 to 1.9.4 do not read: for them the list stays
+  `complete: false`, so an older gate refuses it. A change to a shared file still asks for a full run.
+- The full check gives its command `SAEN_LIMIT_SECONDS`: the whole run's limit from its start, smoke part included
+  (the scaled `fullCheck.timeoutMinutes`). A caller's value is replaced; `SAEN_DEADLINE` is unchanged.
+- `commands.keyChecks` also runs in the batch check's screens part, beside the named checks, when the change touches
+  code: any path that is neither a document nor a test file. That case owes nothing to the full run. Every case
+  where it ran before still runs it.
+- After an epic's Ready record (`approvals.mjs` gate: the owner's words found in the session log), on the epic's
+  branch with `optIn.judgeFromMain` on, the lock allows writes to `.saen/process.json` and the plain JSON data
+  records `judgeFiles` names, each logged in `guard-judge-writes.jsonl`. `.claude`, `.github`, the scripts a gate or
+  the lock runs and the kit lock stay refused, Ready or not; such a refusal says "added to the end list; carry on
+  without it", records the intended change, and the run goes on.
+- After Ready the lead answers run limits: `escalate.mjs answer --lead "<reason>" --set <key>=<value>` from the lead
+  session only (never a driver session), within the owner's ceilings `drive.maxUsd` and `drive.maxHours`, each
+  ruling logged in `_evidence/rulings.md`. Workers, CPU and memory are answered the same way.
+- After Ready, owner entries go to the lead: the watchman types every `owner` entry `lead` for a repo with a Ready
+  epic, except the owner's end list (`owner-only`, `hooks-missing`, `guard-layer-missing`, `session-idle`). A lead
+  entry 30 minutes old is recorded as an open decision; nothing is moved to the owner and no desktop notice is sent.
+- The release report prints the end list and the decisions: "Owner's end list" (the merge, the publish, money,
+  secrets, refused writes, entries still typed `owner`), "Decisions taken in the owner's absence", "Judge files
+  changed on this branch", and the counts of guard overrides and refusals (`release-end-list.mjs`).
+- `broker.stacks.sharedNetwork` (`true` or `false`) and `broker.mjs run --stack <n>` and `--own-stacks`.
 
 Changed:
 
+- A full check no longer rebuilds a map that already stands for its code. When a saved map is of the run's own
+  commit, the command gets no `SAEN_MAP_DIR`, an inherited one is removed from its environment, and the result says
+  `map: kept from <commit>`. A repo command that writes to `$SAEN_MAP_DIR` must first check that it is set, because
+  the full check no longer passes it, and removes an inherited one, when a saved map already stands for the same code.
+  A run on a newer commit still gets one.
+- A final or release run with no `--cpu` (with `broker.classCpu` `half-3/4`, the default) has a least of 4 CPUs: the
+  min of 4 and the old least, so no least rises; its most is unchanged. While another run waits behind it, it is
+  granted that least from the booked room, never lent room, so a builder behind it is not held. The full check still
+  waits for its own `fullCheck.minShards x cpuPerShard` minimum before it starts its shards; its own lease has no
+  scope and is not raised later. An explicit `--cpu`, or another `broker.classCpu`, behaves as before.
+- A quiet docker holder granted its stacks by the pool (`--needs stack --stacks n`) is stack-bound by default; one
+  that names its stacks itself opts in with `--own-stacks`. A run that changes docker and names its stack
+  (`--changes docker --stack <n>`) does not wait for it when the stack is another one of the same repo's pool; no
+  stack named, another repo's pool, the holder's own stack, a `broker.shared` service or a shared network still
+  wait. A repo whose stacks share a network sets `broker.stacks.sharedNetwork`. The holder's docker watch ignores
+  the events of stacks it does not use, and the wait reason names the stack in conflict.
+- One unit matcher for every gate: a unit record whose command differs from the default branch's only by more stacks
+  of the default branch's pool in its stack list counts at the full check as at the story, merge and READY gates. A
+  list that drops a stack, or any other change, is refused, and the refusal names the stack difference.
+- After Ready the driver's gate step no longer stops on a judge file the lock allowed (`docs/workflow/drive.md`).
 - Lent room (`broker.lend`): a running lease holds back of its memory only the larger of 1 GB and 15% of its grant,
   never more than the unused part, at its highest reading of the last 60 seconds; its minimum plays no part, so a fixed
   booking lends.
@@ -33,7 +85,8 @@ Fixed:
   run lacks; otherwise the wait is reported as `wait-queue`. One with nothing to give back no longer fails or opens
   `fix-failed`.
 
-The fix is complete only when every worktree on the computer and the installed watchman timer run kit 1.9.3.
+The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer are on this
+version (1.9.5).
 
 ## 1.9.2
 

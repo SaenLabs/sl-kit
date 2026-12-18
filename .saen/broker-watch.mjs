@@ -21,8 +21,12 @@
 // `docker events` ends before stop(), one line says the watch is off or stopped and why, and the run goes on: the
 // watch never fails a run and never throws.
 //
-//   watchDocker(lease, system)   starts the watch for a lease ({ id, what }): { stop() }. stop() ends both docker
-//                                processes (their own PIDs only), prints a summary still owed and is safe to repeat
+//   watchDocker(lease, system, scope)  starts the watch for a lease ({ id, what }): { stop() }. stop() ends both docker
+//                                processes (their own PIDs only), prints a summary still owed and is safe to repeat.
+//                                scope (optional, 1.9.5 story 116.6): { skips(event) }; a kept event for which skips
+//                                answers true (event { time, type, action, name, tags: { stack, project } }, tags the
+//                                saen.stack and com.docker.compose.project labels) is neither recorded nor printed: an
+//                                event of a pool stack a stack-bound holder does not use (broker-names.mjs STACK-BOUND)
 //   eventsOf(leaseId, system)    the events recorded for a lease, oldest first ([] when none or unreadable)
 //   statusLines(leases, system)  one line per lease with `quiet` holding docker: how many events and the last one,
 //                                for `broker.mjs status`
@@ -115,11 +119,12 @@ function eventOf(line, system) {
   const named = typeof attributes.name === 'string' && attributes.name !== '' ? attributes.name : String(event.Actor?.ID ?? '?').slice(0, 12)
   const ms = Number.isFinite(event.timeNano) ? Math.floor(event.timeNano / 1e6) : Number.isFinite(event.time) ? event.time * 1000 : system.wall()
   const time = attempt(() => new Date(ms).toISOString()) ?? new Date(system.wall()).toISOString()
-  return { time, type, action, name: named.slice(0, 256) }
+  const tag = (key) => (typeof attributes[key] === 'string' ? attributes[key].slice(0, 64) : undefined) // for scope.skips, never recorded
+  return { time, type, action, name: named.slice(0, 256), tags: { stack: tag('saen.stack'), project: tag('com.docker.compose.project') } }
 }
 
 /** Starts the watch of a quiet run. See the top of this file. */
-export function watchDocker(lease, given = SYSTEM) {
+export function watchDocker(lease, given = SYSTEM, scope = null) {
   const system = withDefaults(given)
   const what = safeText(String(lease?.what ?? '?'))
   const say = (text) => attempt(() => system.err(`${NAME}: ${text}\n`))
@@ -175,7 +180,9 @@ export function watchDocker(lease, given = SYSTEM) {
     if (pending.length > MAX_PENDING) pending = '' // never a real event
     for (const line of lines) {
       const event = line === '' ? null : eventOf(line, system)
-      if (event !== null) keep(event)
+      if (event === null || (typeof scope?.skips === 'function' && attempt(() => scope.skips(event) === true, false))) continue
+      const { tags: _tags, ...kept } = event
+      keep(kept)
     }
   }
   const failed = (error) => (error?.code === 'ENOENT' ? 'is off: docker is missing' : `is off: docker could not be started (${safeText(String(error?.code ?? 'an error'))})`)

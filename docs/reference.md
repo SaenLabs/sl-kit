@@ -285,7 +285,11 @@ own when every name in `layers` is one this package ships).
 - The final class's CPUs follow the computer: a `final` or `release` run without `--cpu` takes `classRange` of
   `broker.classCpu` (`docs/workflow/settings.md`). With c CPUs, r is the smallest of `broker.reserveCpu`, max(1, c/4)
   and c-1, and room = c - r: min = max(1, room/2) and max = max(min, 3*room/4, min(4, room)), so 4 CPUs get 1-3, 8
-  get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. `node .saen/full-check.mjs start` takes the same range and
+  get 3-4, 16 get 6-9, 32 get 14-21 and 64 get 30-45. Kit 1.9.5 (`half-3/4` only): the least is min(4, that min; for
+  a final with `commands.unitAll` set, the 1.9.2 least was `fullCheck.minShards x cpuPerShard`), so no least rises; the
+  max is unchanged. While another run waits behind it, such a run is granted its least from the booked room, never
+  lent room. The full check still waits for its own `minShards x cpuPerShard` minimum before it starts its shards; its
+  own lease has no scope and is not raised later. `node .saen/full-check.mjs start` takes the same range and
   starts where `optIn.agentLimits` or `checks.pr` is on. Test ports are leased like CPUs: `--ports <n>` (1 to
   `broker.portBlock`, 64 when not set, and at most 64; or `--ports block` on `broker.mjs run`, a whole block) on
   `broker.mjs run` or `full-check.mjs start` takes the n lowest free ports of `broker.ports` (`"20000-20999"` when
@@ -319,7 +323,8 @@ own when every name in `layers` is one this package ships).
   Lending counts a lease's CPUs at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18
   however little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
   (`--cpu 4-18`, or `broker.classCpu`) and the second one starts on lent room.
-  The 1.9.3 fix is complete only when every worktree on the computer and the installed watchman timer run kit 1.9.3.
+  The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer run kit
+  1.9.5 (it was built as 1.9.3, which was not released on its own).
 - The full check's memory limit inside an outer lease (kit 1.9.3, `fullCheck.memoryMaxGb` not set): when the outer
   lease asked for memory (a memory minimum over 1 GB or maximum over 4 GB, or `--mem` given with live caps on), the
   limit is the larger of the kit 1.9.2 figure (half the memory) and `grant - max(1 GB, 10% of the grant)`, never above
@@ -335,6 +340,10 @@ own when every name in `layers` is one this package ships).
   the first). A name in `broker.shared` (a service that is one by design, such as a GPU model server) is never a lock:
   a run's `--needs` of it waits for nothing, and the broker counts its users (`status`, the `grant` and `end` events).
   A `--quiet docker` run does not start while a pool stack starts or stops.
+- Stack-bound quiet holders (kit 1.9.5): a quiet docker holder whose stacks the pool granted (`--needs stack --stacks
+  n`) is stack-bound by default (one that names its stacks itself says `--own-stacks`): a `--changes docker --stack <n>`
+  run of another stack of the same repo's pool does not wait for it. A repo whose stacks share a network sets
+  `broker.stacks.sharedNetwork` to `true`, and every docker change waits as before.
 - `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
   `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
   started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never
@@ -1012,7 +1021,8 @@ What the repo's commands get, in environment variables (never in the command tex
 | `SAEN_SHARDS` | `verifyPr` | the CPUs granted divided by `fullCheck.cpuPerShard`, at least 1, fixed for the run |
 | `SAEN_KEEP_GOING` | `verifyPr` | `1`: go on after a red part, so one run finds every failure |
 | `SAEN_RUN_DIR` | `verifyPr`, `failureList` | an empty folder: `verifyPr` writes the results of every part there, `failureList` reads them |
-| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there |
+| `SAEN_MAP_DIR` | `verifyPr` | an empty folder: `verifyPr` saves its map of which checks run which app files there. Kit 1.9.5: not given, and an inherited one removed, when a saved map already stands for the same code (`map: kept from <commit>`): a command that writes to `$SAEN_MAP_DIR` first checks that it is set |
+| `SAEN_LIMIT_SECONDS` | `verifyPr` (kit 1.9.5) | the whole run's time limit in seconds from its start, smoke part included (the scaled `fullCheck.timeoutMinutes`); a caller's value is replaced. `SAEN_DEADLINE` stays as it was |
 | `SAEN_COMPLETE_FILE` | `verifyPr` | a file that is not there: `verifyPr` writes the one line `complete` to it when every part and shard ran |
 
 `commands.failureList` prints `name<TAB>text` lines for every failed check and exits non-zero when the run cannot be

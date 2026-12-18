@@ -210,6 +210,17 @@ exempt and the bug lane are not Ready) a run limit stops the run only until the 
   in the state folder holds a write of that path for this epic (`via` lock or watch, story 115.1), and the file is
   `.saen/process.json` or another JSON data record, never under `.claude/` or `.github/` and never the kit lock. Any
   other judge file still ends `report ready: judge files changed`; the PR report lists every change either way.
+- **What the lock allows after Ready** (kit 1.9.5, on the epic's branch, `optIn.judgeFromMain` on): writes to
+  `.saen/process.json` and the plain JSON data records `judgeFiles` names, each logged. `.claude/**`, `.github/**`,
+  every script a gate or the lock runs and the kit lock stay refused; a refused write says `added to the end list;
+  carry on without it`, and the run goes on without it.
+- **Owner entries go to the lead.** For a repo with a Ready epic the watchman types every `owner` entry `lead`, except
+  the owner's end list (`owner-only`, `hooks-missing`, `guard-layer-missing`, `session-idle`); a lead entry 30
+  minutes old is recorded as an open decision, never moved to the owner. The run never waits for an end-list item.
+- **The report brings it all once.** `release-report.mjs` prints "Owner's end list" (the merge, the publish, money,
+  secrets, refused writes, entries still typed `owner`), "Decisions taken in the owner's absence" (`rulings.md`, the
+  lead's answers, the open decisions), "Judge files changed on this branch" and the counts of guard overrides and
+  refusals.
 
 ## Judgement
 
