@@ -27,7 +27,8 @@
 // prints check names, one a line, and may print SHARED or FULL on a line (white space and letter case aside).
 // commands.runChecks gets the names in the file $SAEN_FILES, one a line. With SHARED or FULL, no map or an old one, or
 // an empty answer (code changed, or only tests and documents), the full chain never runs here: owed.mjs says what runs
-// and records the rest as OWED to the full run at the PR. A name with a leading dash or a control character is refused.
+// and records the rest as OWED to the full run at the PR; named checks for a change of code run keyChecks too (R3).
+// A name with a leading dash or a control character is refused.
 // SHARED HELPERS: it gets SAEN_READERS too; FULL when the map cannot tell or no `READERS: used` (batch-report.mjs).
 // NODE AND PLAN (owed.mjs). Before any part starts, a Node outside .nvmrc or engines.node refuses; then one line plans.
 //
@@ -174,7 +175,7 @@ export { parseAnswer } // batch-report.mjs's, for the tests
 /** What the screens part runs (owed.mjs screensPlan); throws when the repo's command fails. */
 async function choose(ctx) {
   const { top, base, head, settings, commands, system } = ctx
-  const plan = (rest, names = []) => screensPlan({ rest, names, keyChecks: commands.keyChecks })
+  const plan = (rest, names = [], code = false) => screensPlan({ rest, names, keyChecks: commands.keyChecks, code })
   const map = findMap({ top, base, head, maxCommits: settings.batchCheck.mapMaxCommits }, system)
   if (map.why !== undefined) return plan(map.why)
   const { file, blind } = await readersFor(ctx)
@@ -182,13 +183,12 @@ async function choose(ctx) {
   const { scope, names } = answer; if (scope === 'names' && names.length > 0 && blind(answer) !== null) return plan(blind(answer), names)
   if (scope === 'full') return plan('commands.checksForChange says FULL', names)
   const empty = scope === 'names' && names.length === 0
-  if (empty) {
-    const diff = system.git(top, ['diff', '--name-only', '--no-renames', '-z', base, head, '--'])
-    const isCode = (path) => !isDocument(path) && !isTestFile(path, settings.checks.testFiles)
-    if (diff.status !== 0) return plan('the changed files cannot be read')
-    if (diff.stdout.split('\0').filter(Boolean).some(isCode)) return plan('no check was named for changed code')
-  }
-  if (scope === 'names' && !empty) return plan(null, names)
+  const diff = scope === 'names' ? system.git(top, ['diff', '--name-only', '--no-renames', '-z', base, head, '--']) : null
+  const isCode = (path) => !isDocument(path) && !isTestFile(path, settings.checks.testFiles)
+  const code = diff?.status !== 0 || diff.stdout.split('\0').filter(Boolean).some(isCode) // R3: keyChecks for code
+  if (empty && diff.status !== 0) return plan('the changed files cannot be read')
+  if (empty && code) return plan('no check was named for changed code')
+  if (scope === 'names' && !empty) return plan(null, names, code)
   return plan(empty ? 'only tests and documents changed' : 'the change touches something every screen uses', names)
 }
 

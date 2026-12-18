@@ -231,7 +231,7 @@ describe('DW-4: the scope of the screens', () => {
   const keyChecks = 'echo key; echo "files ${SAEN_FILES-none}" > "$OUT/key"'
   const run = (lab) => lab.run(undefined, { SAEN_BROKER: 'off', OUT: lab.out })
   it('names only: commands.runChecks gets them, sorted and once each, with the base and the map handed on', () => {
-    const lab = new Lab({ answer: 'b c\na\nb c\n', commands: { keyChecks } })
+    const lab = new Lab({ answer: 'b c\na\nb c\n', change: 'src/app.test.js', commands: { keyChecks } }) // tests: no key (116.4)
     expect(run(lab).status).toBe(0)
     expect(lab.ran()).toBe('a\nb c\n')
     expect([lab.ran('base'), lab.ran('map'), lab.ran('key')]).toEqual([lab.base, '{}', null])
