@@ -209,7 +209,7 @@ describe('DW-3: install on Linux', () => {
     expect(W.install(ON, l.system)).toBe(0)
     expect(l.out[0]).toBe('watchman: kit 1.8.0 -> 1.9.0; the timer runs the 1.9.0 copy now')
     expect(unitText(l, 'service')).toContain(join(l.state, 'watchman', '1.9.0', 'watchman.mjs'))
-    expect(readdirSync(join(l.state, 'watchman'))).toEqual(['1.9.0'])
+    expect(readdirSync(join(l.state, 'watchman')).sort()).toEqual(['1.9.0', 'installed.json']) // 1.9.5: the record of the installed version
   })
 
   it('break-it: a state folder with a space, a %, a quote and a $ is quoted for systemd and read back the same', () => {

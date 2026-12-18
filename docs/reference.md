@@ -256,6 +256,8 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   .saen/watchman.mjs pass [--dry-run] [--quick]` runs one pass by hand: `--dry-run` prints what it would do and changes
   nothing, `--quick` skips the daily drift, the transcripts and the browsers, and the timer runs `pass --installed`.
   Where `watchman.enabled` is not `true` it prints `watchman: off in this repo (watchman.enabled)` and does nothing.
+  Once the watchman is installed, a pass from a copy of another kit version (no `--installed` or `--dry-run`) prints
+  one line naming both versions and writes nothing (kit 1.9.5).
 - Where the repo takes the `guard` layer, add the hook entries `node .saen/watchman.mjs hooks --print` prints: the
   command guard, the agent-start guard, the ask guard, the session guard, and the `SubagentStop` and `SessionEnd`
   entries that run `node .saen/agent-runs.mjs`. The repo's committed `.claude/settings.json` is the place for them;
