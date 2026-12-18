@@ -77,9 +77,9 @@ same lines (for a repo without the `guard` layer), until:
    No fix needed (a server was down)? The same re-run on the same code runs the whole list and clears it. A story built
    after the full run is refused unless it has an own-tests record on an ancestor of the full run, or the line `**Fixes
    full run**: <first 12 of the full run commit>` in a story file that is new since that commit. A new full run only
-   when the fix touches something every screen uses (`SHARED` or `FULL`) or the list is not complete (no `complete`
-   written: a whole new run, hours). Red and cut (1.9.5; paths, no `group:`): a `cut-rerun` of each cut file on its
-   commit, and every re-run after a fix runs them again; until then the run counts only the checks that ran.
+   when the fix touches something every screen uses (`SHARED` or `FULL`) or the list is not complete. A red run whose
+   command did not write `complete` is not complete: it starts no chain and needs a whole new full run, which costs
+   hours. Red and cut (1.9.5): `cut-rerun` each cut file on its commit; each re-run after a fix runs them again.
 4. Green: a later fix is covered by the same chain (`rerun.mjs --allow-empty`); a re-run with nothing to run counts when
    only documents or test files changed and the unit tests are green. The chain is unbroken from the full run to the
    head (documents aside), each link passing and clean, with the same three commands as on every default ref.
