@@ -143,14 +143,6 @@ describe('116.6: the block of --changes docker against --quiet docker is lifted 
     expect(take(changer({ changes: ['db'], stackIds: [2] }), holder({ quiet: ['db'] }))).toMatchObject({ ok: false, text: "db held by final 'H'" })
     expect(take(holder({ id: 'h2' }), holder())).toEqual({ ok: true }) // quiet runs share docker
   })
-
-  it('stackBound: the stacks of a bound holder, keyed by its repo; null otherwise', () => {
-    expect(names.stackBound(holder({ stack: 2, stacks: [2, 1] }))).toEqual({ repo: R, stacks: [1, 2] })
-    expect(names.stackBound(holder({ needs: [], stack: undefined, ownStacks: ['docker'], stackIds: [5] }))).toEqual({ repo: R, stacks: [5] })
-    for (const one of [holder({ stack: undefined }), holder({ machineWide: true }), holder({ pool: undefined }), holder({ quiet: [] }), holder({ repo: undefined })]) {
-      expect(names.stackBound(one)).toBeNull()
-    }
-  })
 })
 
 // ── parseNames and the arguments ─────────────────────────────────────────────
@@ -345,22 +337,6 @@ describe('116.6: a quiet pool holder on stack 1 (no flag); resets of stack 2, st
 // ── the docker watch ─────────────────────────────────────────────────────────
 
 describe("116.6: the holder's docker watch skips the events of stacks it does not use", () => {
-  const POOL = [{ n: 1, name: 't1' }, { n: 2, name: 't2' }, { n: 10, name: 't10' }, { n: 3 }]
-  it('stackOfEvent: a saen.stack label, a compose project, a name or a name prefix; never a digits-only name', () => {
-    const at = (name, tags = {}) => names.stackOfEvent({ name, tags }, POOL)
-    expect(at('x', { stack: '2' })).toBe(2)
-    expect(at('x', { project: 't10' })).toBe(10)
-    expect(at('t2')).toBe(2)
-    expect(at('t2_default')).toBe(2)
-    expect(at('t2-db-1')).toBe(2)
-    expect(at('t10-db-1')).toBe(10)
-    expect(at('t1-web-1')).toBe(1)
-    expect(at('t3-db-1')).toBeNull()
-    expect(at('3-db-1')).toBeNull()
-    expect(at('bridge')).toBeNull()
-    expect(at('x', { stack: '99' })).toBeNull()
-  })
-
   /** A fake docker events child and a system for watchDocker. */
   function watchLab(state) {
     const f = { lines: [], children: [] }
@@ -417,7 +393,7 @@ describe("116.6: the holder's docker watch skips the events of stacks it does no
   it("watchQuiet's skips: by the repo's pool file and the holder's lease as now noted; none while it is not bound", async () => {
     const l = lab()
     mkdirSync(join(l.state, 'stacks'), { recursive: true, mode: 0o700 })
-    const pool = { repo: R, stacks: [{ n: 1, name: 't1', state: 'busy' }, { n: 2, name: 't2', state: 'free' }] }
+    const pool = { repo: R, stacks: [{ n: 1, name: 't1', state: 'busy' }, { n: 2, name: 't2', state: 'free' }, { n: 10, name: 't10', state: 'free' }, { n: 3, state: 'free' }] }
     writeFileSync(join(l.state, 'stacks', `kit-repo-${'0'.repeat(16)}.json`), JSON.stringify(pool), { mode: 0o600 })
     writeFileSync(join(l.state, 'stacks', `other-${'1'.repeat(16)}.json`), JSON.stringify({ repo: 'x', stacks: [{ n: 1, name: 'u1' }] }), { mode: 0o600 })
     const held = writeLease(l.state, { needs: ['stack'], quiet: ['docker'], pool: true, repo: R, what: 'Q' }) // no stack yet
@@ -434,8 +410,29 @@ describe("116.6: the holder's docker watch skips the events of stacks it does no
     expect(skips('x', { stack: '1' })).toBe(false)
     expect(skips('u1-db-1')).toBe(false) // another repo's name is not a stack of this pool
     expect(skips('bridge')).toBe(false)
+    // a saen.stack label, a compose project, a name or a name prefix; never a digits-only name or a number past 64
+    expect(skips('t2')).toBe(true)
+    expect(skips('x', { project: 't10' })).toBe(true)
+    expect(skips('t10-db-1')).toBe(true)
+    expect(skips('t1-web-1')).toBe(false) // t1 is not t10's prefix match, and its own
+    expect(skips('x', { project: 't1' })).toBe(false)
+    expect(skips('3-db-1')).toBe(false)
+    expect(skips('t3-db-1')).toBe(false)
+    expect(skips('x', { stack: '99' })).toBe(false)
+    expect(skips('x', { stack: '3' })).toBe(true)
+    // its stacks as now noted: with stacks [1, 2] (N together) stack 2 is its own
+    writeFileSync(join(leasesDir(l.state), `${held.id}.json`), JSON.stringify({ ...held, stack: 1, stacks: [1, 2] }), { mode: 0o600 })
+    expect(skips('t2-db-1')).toBe(false)
+    expect(skips('t10-db-1')).toBe(true)
     writeFileSync(join(leasesDir(l.state), `${held.id}.json`), JSON.stringify({ ...held, stack: 1, machineWide: true }), { mode: 0o600 })
     expect(skips('t2-db-1')).toBe(false)
+    // a holder quiet on every stack (no pool, no --own-stacks): nothing is skipped
+    writeFileSync(join(leasesDir(l.state), `${held.id}.json`), JSON.stringify({ ...held, needs: [], pool: undefined, stack: 1 }), { mode: 0o600 })
+    expect(skips('t2-db-1')).toBe(false)
+    // --own-stacks naming stack 3, no pool stack: the events of 1 and 2 are skipped, 3's kept
+    writeFileSync(join(leasesDir(l.state), `${held.id}.json`), JSON.stringify({ ...held, needs: [], ownStacks: ['docker'], stackIds: [3] }), { mode: 0o600 })
+    expect(skips('t2-db-1')).toBe(true)
+    expect(skips('x', { stack: '3' })).toBe(false)
     w.stop()
   }, LONG)
 })

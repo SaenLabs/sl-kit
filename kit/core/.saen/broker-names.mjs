@@ -31,7 +31,9 @@
 // and the changer's has a pool (`pool`); and no stack the changer names or took is the holder's. In every other case the
 // block stays; when the changer named a stack its wait reason says which and why (`docker held by builder 'A' (stack 2:
 // the quiet run's own stack)`). The pool's own stack start and stop still wait for every quiet run (waitQuiet,
-// broker-stacks.mjs). The watch of a stack-bound holder skips the events of the repo's other pool stacks (stackOfEvent).
+// broker-stacks.mjs). The watch of a stack-bound holder skips the events of the repo's other pool stacks (watchQuiet):
+// an event belongs to stack n by its saen.stack label, else by a stack's own name (not all digits) that is its compose
+// project or its name, or begins its name before a _ or -.
 //
 // FOR THE OTHER KIT SCRIPTS.
 //   parseNames(args)          args { needs, quiet, changes, shared?, network?, broker?, stackIds?, ownStacks? }, each list
@@ -45,10 +47,6 @@
 //   stackArgs(args, parse, fail)  broker.mjs's parse: `--stack <n>` and `--own-stacks` before `--` of a `run` are taken
 //                             out (a second one stays, an unknown option to parse), parse(the rest) is called, and its
 //                             names get stackIds and ownStacks (parseNames); a bad one throws fail(message)
-//   stackBound(lease)         { repo, stacks } of a stack-bound holder that has its stacks, else null (STACK-BOUND)
-//   stackOfEvent(event, pool) the pool stack number (pool: [{ n, name }]) a docker event of broker-watch.mjs belongs to,
-//                             or null: its saen.stack label, else a stack name (not all digits) that is its compose
-//                             project or its name, or begins its name before a _ or -
 //   canTake(lease, snapshot)  { ok: true }, or { ok: false, name, holder, text } for the first live lease of
 //                             snapshot.leases (not lease itself) that holds a name lease cannot share; text is
 //                             `<name> held by <class> '<what>'` for --needs, --quiet and --changes alike, the reason
@@ -201,15 +199,18 @@ function stackWhy(holder, changer) {
   const own = targets.find((n) => stackBound(holder).stacks.includes(n))
   return own === undefined ? null : `stack ${own}: the quiet run's own stack`
 }
-/** The stacks of a stack-bound holder. See the top of this file. */
-export function stackBound(lease) {
+/** { repo, stacks } of a stack-bound holder that has its stacks, else null (STACK-BOUND). */
+function stackBound(lease) {
   if (!listOf(lease, 'quiet').includes(DOCKER) || lease.machineWide === true || typeof lease.repo !== 'string') return null
   const took = idsOf(lease, ['stack', 'stacks'])
   if (pooled(lease) ? took.length === 0 : !(Array.isArray(lease.ownStacks) && lease.ownStacks.includes(DOCKER))) return null
   return { repo: lease.repo, stacks: [...new Set([...idsOf(lease, ['stackIds']), ...took])].sort((a, b) => a - b) }
 }
-/** The pool stack a docker event belongs to. See the top of this file. */
-export function stackOfEvent(event, pool) {
+/**
+ * The pool stack number (pool: [{ n, name }]) a docker event of broker-watch.mjs belongs to, or null: its saen.stack
+ * label, else a stack name (not all digits) that is its compose project or its name, or begins its name before a _ or -.
+ */
+function stackOfEvent(event, pool) {
   const label = event?.tags?.stack
   if (typeof label === 'string' && STACK_ID.test(label) && Number(label) >= 1 && Number(label) <= MOST_STACKS) return Number(label)
   const name = typeof event?.name === 'string' ? event.name : ''

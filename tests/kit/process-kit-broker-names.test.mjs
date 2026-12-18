@@ -411,7 +411,7 @@ describe('DW-5: broker.mjs starts and stops watchDocker for --quiet docker; stat
       env: { ...BASE_ENV, SAEN_STATE_DIR: newState() },
       encoding: 'utf8',
     })
-    expect(r.stdout.trim()).toBe('SYSTEM,blockOf,canTake,longHolds,outerMissing,parseNames,statusOf,waitQuiet,watchQuiet,withLock')
+    expect(r.stdout.trim()).toBe('SYSTEM,blockOf,canTake,longHolds,outerMissing,parseNames,stackArgs,statusOf,waitQuiet,watchQuiet,withLock') // stackArgs: 116.6
     expect(r.stderr).toBe('')
   })
 })
