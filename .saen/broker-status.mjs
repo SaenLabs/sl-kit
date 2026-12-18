@@ -16,8 +16,8 @@
 //   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
 // THE FIGURE A RUN IS JUDGED BY (judgedRoom, story 114.1; broker.mjs starts it by this one rule too): the booked free
 // room; with lending on (look.lentRoom, broker-caps.mjs lendRoom) and a run that starts in a scope, each part (CPUs,
-// memory) whose minimum does not fit the booked figure is judged by the lent figure instead, and a run that borrows has
-// its memory within the lent figure too (the lent leases' memory limit, broker-caps.mjs). Every reason above uses it.
+// memory) whose minimum does not fit the booked figure is judged by the lent figure instead; memory whose minimum fits
+// the booked figure is judged by it alone (it borrows no memory: lentMem false). Every reason above uses it.
 // THE WAIT LINE (waitLine): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`; full-check.mjs reads the
 // ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
 //
@@ -25,6 +25,7 @@
 //                             blocked (canTake's answer), head (the head of the queue, or null), hold (holdNew's
 //                             reason, or null), stack (take's wait), ports (broker-ports.mjs shortOf, when too few) }
 //   judgedRoom(one, free, lentRoom)  { cpu, mem }: THE FIGURE A RUN IS JUDGED BY
+//   fitsIn(room, one), lendsTo(head, free, lent)  its minimum fits a room; the head fits only the lent room (broker.mjs)
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -70,8 +71,13 @@ export const mayPass = (head, now) => ['builder', 'nightly'].includes(head?.clas
 export function judgedRoom(one, free, lentRoom) {
   const [cpu, mem] = [one?.cpu?.min <= free.cpu, one?.mem?.min <= free.mem] // each part fits the booked room
   if (one?.scoped !== true || !lentRoom || (cpu && mem)) return free
-  return { cpu: cpu ? free.cpu : lentRoom.cpu, mem: Math.min(mem ? free.mem : lentRoom.mem, lentRoom.mem) }
+  return { cpu: cpu ? free.cpu : lentRoom.cpu, mem: mem ? free.mem : lentRoom.mem } // memory that fits: booked alone
 }
+
+/** Whether a run's minimum fits a room ({ cpu, mem }). */
+export const fitsIn = (room, one) => one.cpu.min <= room.cpu && one.mem.min <= room.mem
+/** True when the head fits only the lent room (judgedRoom): then broker.mjs's shift gives nothing back for it (114.1). */
+export const lendsTo = (head, free, lent) => head !== null && lent !== null && !fitsIn(free, head) && fitsIn(judgedRoom(head, free, lent), head)
 
 /** Why a waiting run waits. See the top of this file. */
 export function waitReason(look, system) {

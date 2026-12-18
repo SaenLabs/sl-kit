@@ -303,7 +303,7 @@ async function waits(ctx, idleHolder) {
     const step = ladder({
       stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5, lendFits: wait === head && lendFits(ctx, wait, ctx.repoSettings(wait.repo)),
       stackPool: typeof ctx.repoSettings(wait.repo).commands?.stackUp === 'string' || pool.some((one) => one?.repo === wait.repo), // none: nothing to start (113.5 DW-1)
-      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true && lowerable(snap.leases, head), idleHolder,
+      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true && lowerable(snap.leases, head, snap.free, (o) => attempt(() => ctx.sys(mods.caps).memoryUse(o) / GIB, 0)), idleHolder,
     })
     const sweep = async () => { const done = await ctx.sweepOnce(); return { ok: true, action: `sweep: ${done.map((a) => `${a.act} stack ${a.stack}`).join(', ') || 'nothing to do'}` } }
     if (step === 'stack-start' || step === 'stack-idle') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: sweep })

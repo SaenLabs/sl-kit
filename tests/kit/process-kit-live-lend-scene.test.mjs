@@ -4,7 +4,9 @@
  *
  * One `final` run books a fixed amount of memory as large as the computer holds beside the reserve, so no booked
  * memory is left, and sleeps holding a little of it. Once its lease is 60 s old, three builders of 1 CPU and 1 GB are
- * queued: all three must start within 2 minutes on lent memory (`lent` in their lease). Then a watchman pass runs.
+ * queued (the floors read again first): all three must start within 2 minutes on lent memory (`lent` in their lease).
+ * Then one quick watchman pass of that folder runs; it shows only that this pass opens no final-stuck, fix-failed or
+ * wait-queue for these leases, not how the watchman judges a long run (114.2's unit tests cover that).
  *
  * The state folder is a new one under the temporary folder (SAEN_STATE_DIR), never ~/.saen-kit, and no SAEN_* value of
  * this process reaches the programs. Every process and scope the scene starts is ended, also when it fails. It skips,
@@ -27,7 +29,10 @@ const GIB = 1024 ** 3
 const [RESERVE_CPU, RESERVE_MEM] = [4, 8] // the settings below; the broker takes at most a quarter of the computer
 const [OLD_MS, START_MS, TEST_MS] = [61_000, 120_000, 360_000]
 const BUILDERS = ['scene builder 1', 'scene builder 2', 'scene builder 3']
-const HOLD = 'const b = Buffer.alloc(200 * 1024 * 1024, 1); setInterval(() => b[0], 1000)' // the lender's little memory
+// the lender's little memory; it and the builders end by themselves after about 400 s, so a killed test leaves nothing
+const HOLD = 'const b = Buffer.alloc(200 * 1024 * 1024, 1); setInterval(() => b[0], 1000); setTimeout(() => process.exit(0), 400_000)'
+const BUILDER_SLEEP = '400'
+const STACKER = 'scene stack waiter'
 
 const scratch = []
 function temp(prefix) {
@@ -51,8 +56,9 @@ async function floors(env) {
   const reserveMem = Math.min(RESERVE_MEM, total / 4)
   const reserveCpu = Math.min(RESERVE_CPU, Math.max(1, Math.floor(count / 4)))
   const booking = Math.floor(total - reserveMem)
-  // the reserve, what the lender holds back (15%), the three builders held at their 1 GB each, and 1 GB to spare
-  const need = reserveMem + Math.max(1, 0.15 * booking) + 3 + 1
+  // the reserve, what the lender holds back (15%), the three builders and the stack waiter at 1 GB each, the first
+  // stack's assumed size (1.5 GB), and 1 GB to spare
+  const need = reserveMem + Math.max(1, 0.15 * booking) + 4 + 1.5 + 1
   const [free, load] = [available(), loadavg()[0]]
   const pressure = Number(/^some avg10=([\d.]+)/m.exec(readText('/proc/pressure/memory'))?.[1] ?? 0)
   say(`MemAvailable ${free.toFixed(1)} GB (floor ${need.toFixed(1)}), load ${load.toFixed(2)} on ${count} CPUs, memory pressure ${pressure}`)
@@ -71,7 +77,8 @@ function scene() {
     ...Object.fromEntries(kept.map((name) => [name, process.env[name]])),
     HOME: home, SAEN_STATE_DIR: state, GIT_CONFIG_NOSYSTEM: '1',
   }
-  const settings = { broker: { reserveCpu: RESERVE_CPU, reserveMemGb: RESERVE_MEM }, watchman: { enabled: true } }
+  // a trivial stack pool: a stack is a name only, so the stack waiter's take has a command to run and nothing to clean
+  const settings = { broker: { reserveCpu: RESERVE_CPU, reserveMemGb: RESERVE_MEM }, watchman: { enabled: true }, commands: { stackUp: 'true', stackDown: 'true' } }
   mkdirSync(join(dir, '.saen'))
   writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify(settings))
   const git = (...args) => {
@@ -139,7 +146,7 @@ afterAll(async () => {
 }, 120_000)
 
 describe('114.4: the incident on a real broker: a large booking that sits unused does not stop small builders', () => {
-  it('three 1 CPU, 1 GB builders start on lent memory within 2 minutes; the watchman opens no false incident', async (context) => {
+  it('three 1 CPU, 1 GB builders start on lent memory within 2 minutes; one quick watchman pass of that folder opens no final-stuck, fix-failed or wait-queue', async (context) => {
     const s = scene()
     const figures = await floors(s.env)
     if (figures.skip) {
@@ -157,15 +164,24 @@ describe('114.4: the incident on a real broker: a large booking that sits unused
       await sleep(Math.max(0, lender.since + OLD_MS - Date.now()))
       expect(active(`saen-${lender.id}.scope`, s.env)).toBe(true)
 
+      const again = await floors(s.env) // the floors again, now that the lender holds its booking
+      if (again.skip) {
+        say(`skipped: ${again.skip} (just before queuing the builders)`)
+        return context.skip()
+      }
       say(`queuing 3 builders; MemAvailable ${available().toFixed(1)} GB, load ${loadavg()[0].toFixed(2)}`)
       const queued = Date.now()
-      for (const what of BUILDERS) start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], ['sleep', '600'])
-      const started = () => entries(s).filter((one) => BUILDERS.includes(one.what) && !one.waiting)
-      const builders = await until(() => (started().length === BUILDERS.length ? started() : null), 'all three builders to start', START_MS, s)
-      say(`all 3 builders started after ${((Date.now() - queued) / 1000).toFixed(1)} s`)
+      for (const what of BUILDERS) start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--what', what], ['sleep', BUILDER_SLEEP])
+      // and a run that needs a pool stack, queued behind them: it borrows as they do, then takes its stack
+      start(s, ['--class', 'builder', '--cpu', '1-1', '--mem', '1-1G', '--needs', 'stack', '--stacks', '1', '--what', STACKER], ['sleep', BUILDER_SLEEP])
+      const started = () => entries(s).filter((one) => [...BUILDERS, STACKER].includes(one.what) && !one.waiting)
+      const ready = () => started().length === BUILDERS.length + 1 && started().some((one) => one.what === STACKER && Number.isInteger(one.stack))
+      const runs = await until(() => (ready() ? started() : null), 'all three builders and the stack waiter (with its stack) to start', START_MS, s)
+      say(`all 3 builders and the stack waiter started after ${((Date.now() - queued) / 1000).toFixed(1)} s`)
 
-      for (const one of builders) expect(one, one.what).toMatchObject({ lent: true, cpu: { grant: 1 }, mem: { grant: 1 } })
-      expect(builders.reduce((total, one) => total + one.mem.grant, 0)).toBeLessThanOrEqual(reserveMem) // the lent cap
+      for (const one of runs) expect(one, one.what).toMatchObject({ lent: true, lentMem: true, cpu: { grant: 1 }, mem: { grant: 1 } })
+      say(`the stack waiter holds stack ${runs.find((one) => one.what === STACKER).stack} on lent memory`)
+      expect(runs.reduce((total, one) => total + one.mem.grant, 0)).toBeLessThanOrEqual(reserveMem) // the lent cap
       const status = spawnSync(process.execPath, [BROKER, 'status'], { cwd: s.dir, env: s.env, encoding: 'utf8', timeout: 30_000 }).stdout
       say(`broker status:\n${status}`)
       expect(status).toMatch(/^free: \d+ CPUs and 0 GB booked, [\d.]+ GB lent/m) // no booked room: the start was lent

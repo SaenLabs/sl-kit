@@ -565,6 +565,18 @@ describe('114.2 the pure parts', () => {
     expect(R.lowerable([at('nightly', 3, null)], head)).toBe(false)
     expect(R.lowerable([at('nightly', 3)], null)).toBe(false)
   })
+  it('M2 lowerable with the free room: the lower runs must cover what the head lacks, counted as giveBack counts', () => {
+    const lower = (cpu, mem) => ({ class: 'nightly', scope: 's.scope', cpu: { min: 1, grant: cpu }, mem: { min: 1, grant: mem } })
+    const head = { class: 'builder', cpu: { min: 2 }, mem: { min: 4 } }
+    expect(R.lowerable([lower(3, 1)], head, { cpu: 0, mem: 0 })).toBe(false) // memory lacking, none to give (dfa6d69: true)
+    expect(R.lowerable([lower(3, 1)], head, { cpu: 0, mem: 5 })).toBe(true) // only CPUs lacking: 2 to give
+    expect(R.lowerable([lower(2, 1)], head, { cpu: 0, mem: 5 })).toBe(false) // 1 CPU to give, 2 lacking
+    expect(R.lowerable([lower(3, 1)], head, { cpu: 4, mem: 5 })).toBe(false) // nothing lacking: a give-back changes nothing
+    expect(R.lowerable([lower(3, 1)], head, { cpu: 2, mem: 5, short: { cpu: 1, mem: 0 } })).toBe(true) // short counts as lacking: 1 CPU
+    expect(R.lowerable([lower(1, 6)], head, { cpu: 2, mem: 0 })).toBe(true) // 5 GB to give, its use 0
+    expect(R.lowerable([lower(1, 6)], head, { cpu: 2, mem: 0 }, () => 2.4)).toBe(false) // 1.25 x 2.4 = 3: 3 GB to give, 4 lacking
+    expect(R.lowerable([lower(1, 6)], head, null)).toBe(true) // no free room known: as before
+  })
   it('DW-5 useReader: broker-caps.mjs used(lease, sys) when there; else cpuUsed and useOf as 1.9.2', () => {
     const sys = { s: 1 }
     const seen = []

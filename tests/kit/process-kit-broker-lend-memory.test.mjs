@@ -89,6 +89,20 @@ describe('114.1 DW-3: the memory grants of the live lent leases together never p
     expect(room([final, lent, lease('builder', 'c', [1, 4, 2], [1, 4, 2], { lent: true })], 40).mem).toBe(0)
     expect(room([final], 7).mem).toBe(0) // MemAvailable under the reserve
   })
+  it('M1: a borrower whose memory fit the booked room (lentMem false) does not count towards the limit', () => {
+    const final = lease('final', 'full run', [24, 24, 24], [24, 24, 24])
+    const room = (leases) => caps.lendRoom({ leases, held: 0, limits, load: 0, memory: { available: 60 * GIB } }, (one) => ({ cpu: 0, mem: (one.id === final.id ? 8.9 : one.mem.grant) * GIB }))
+    const cpuOnly = lease('final', 'cpu borrower', [1, 8, 8], [6, 6, 6], { lent: true, lentMem: false })
+    expect(room([final, cpuOnly]).mem).toBe(8) // 1.9.3 at dfa6d69: 8 - 6 = 2
+    expect(room([final, { ...cpuOnly, lentMem: true }]).mem).toBe(2)
+  })
+  it('M1: CPU take-back still lowers a borrower that borrowed CPUs only', () => {
+    const calls = []
+    const system = { platform: 'linux', env: () => ({ PATH: '/usr/bin:/bin' }), readFile: () => { throw new Error('no') }, memoryUse: () => 0, exec: (...call) => (calls.push(call), { status: 0, text: '' }), err: () => {} }
+    const cpuOnly = lease('final', 'cpu borrower', [1, 8, 8], [6, 6, 6], { lent: true, lentMem: false })
+    const changes = caps.takeBack([cpuOnly], { short: { cpu: 3 }, counted: [{ cpu: 8, mem: 0 }] }, system)
+    expect(changes.map((c) => c.lease.cpu.grant)).toEqual([5])
+  })
   /** A fake systemctl and scopes: scope files from files[what] ({ high, use } in GB). */
   function capsFake(files = {}) {
     const f = { calls: [], err: '', dirs: new Map() }
@@ -280,7 +294,15 @@ describe('114.1 DW-4, DW-5, DW-6: a run borrows memory a fixed booking leaves un
     final(l)
     l.lease('builder', 'lent before', [1, 1, 1], [5, 5, 5], { useGb: 4.9, cpuUse: 1, extra: { lent: true } })
     const got = await l.acquire({ class: 'builder', what: 'unit', cpu: { min: 1, max: 1 }, mem: { min: 1, max: 6 } })
-    expect(got).toMatchObject({ lent: true, mem: { grant: 3 } }) // 8 - 5
+    expect(got).toMatchObject({ lent: true, lentMem: true, mem: { grant: 3 } }) // 8 - 5
+  })
+  it('M1: a large run whose memory fits the booked room borrows idle CPUs even with the lent memory used up', async () => {
+    const l = lab({ availableGb: 60 }) // 52 GB booked free less the unused grants: memory is not short
+    l.lease('final', 'cpu heavy', [1, 6, 6], [2, 2, 2], { useGb: 1.9, cpuUse: 1 }) // booked 6 CPUs, uses 1
+    l.lease('builder', 'lent before', [1, 1, 1], [8, 8, 8], { useGb: 7.9, cpuUse: 1, extra: { lent: true, lentMem: true } }) // the lent memory cap is full
+    const got = await l.acquire({ class: 'final', what: 'large', cpu: { min: 3, max: 3 }, mem: { min: 12, max: 12 } }, 2_000)
+    expect(got).toMatchObject({ lent: true, lentMem: false, cpu: { grant: 3 }, mem: { grant: 12 } }) // 1.9.3 at dfa6d69 waited
+    await broker.release(got.id, l.system)
   })
   it('release: the shift gives nothing back for a head that fits only the lent room; with broker.lend off it gives as before', async () => {
     const shifted = async (lend) => {
@@ -322,7 +344,8 @@ describe('114.1 DW-9: status shows the lent memory beside the booked free figure
   it('judgedRoom: per part, the booked figure when it fits, else the lent one; a run not in a scope, or no lent room: booked', () => {
     const one = { scoped: true, cpu: { min: 2 }, mem: { min: 3 } }
     expect(status.judgedRoom(one, { cpu: 4, mem: 1 }, { cpu: 1, mem: 6 })).toEqual({ cpu: 4, mem: 6 })
-    expect(status.judgedRoom(one, { cpu: 1, mem: 5 }, { cpu: 3, mem: 4 })).toEqual({ cpu: 3, mem: 4 }) // memory within the lent figure
+    expect(status.judgedRoom(one, { cpu: 1, mem: 5 }, { cpu: 3, mem: 4 })).toEqual({ cpu: 3, mem: 5 }) // memory fits booked: booked alone (M1)
+    expect(status.judgedRoom(one, { cpu: 1, mem: 5 }, { cpu: 3, mem: 0 })).toEqual({ cpu: 3, mem: 5 }) // a full lent cap does not stop it
     expect(status.judgedRoom(one, { cpu: 4, mem: 5 }, { cpu: 0, mem: 0 })).toEqual({ cpu: 4, mem: 5 })
     expect(status.judgedRoom({ ...one, scoped: undefined }, { cpu: 4, mem: 1 }, { cpu: 1, mem: 6 })).toEqual({ cpu: 4, mem: 1 })
     expect(status.judgedRoom(one, { cpu: 4, mem: 1 }, null)).toEqual({ cpu: 4, mem: 1 })

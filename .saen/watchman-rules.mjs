@@ -255,22 +255,26 @@ export function measureFindings(look) {
   return found
 }
 
-// ── kit 1.9.3 (story 114.2): a busy run is not stalled; a give-back only when a lease can be lowered ───────────────────
+// ── kit 1.9.3 (114.2): a busy run is not stalled; a give-back only when it makes the room ──
 const [BUSY_CPU, BUSY_MEM, BUSY_MAX_MS, RANK] = [0.5, 100 * 1024 ** 2, 60 * MIN, ['release', 'final', 'builder', 'nightly']]
-/** Whether a run is busy, not silent. act: broker-caps.mjs activity(lease) ({ cpu, memDelta } over the kept 60 s).
- * 0.5 CPU or more, or memory moved by 100 MB or more (memDelta null: the CPU alone decides), while its progress is at
- * most 60 min old (ageMs). No CPU reading: false, so the 1.9.2 judgement stands. */
+/** Busy, not silent. act: broker-caps.mjs activity(lease) ({ cpu, memDelta } over 60 s): 0.5 CPU or more, or memory
+ * moved 100 MB or more (memDelta null: CPU alone), progress at most 60 min old (ageMs). No CPU reading: false (1.9.2). */
 export const busy = (act, ageMs) => Number.isFinite(act?.cpu) && ageMs <= BUSY_MAX_MS && (act.cpu >= BUSY_CPU || (Number.isFinite(act.memDelta) && act.memDelta >= BUSY_MEM))
 /** The ms a run shows no progress: 0 when busy (its age: since its progress file's time `at`, else since it started);
  * else as 1.9.2: the age of the file, or with none its whole run when it used (CPUs, `used`) under 0.05, else 0. */
 export const silence = (now, lease, at, used, act) => (busy(act, now - (Number.isFinite(at) ? at : lease.since)) ? 0
   : Number.isFinite(at) ? now - at : Number.isFinite(used) && used < 0.05 ? now - lease.since : 0)
-/** Whether a give-back can lower anything for the head: a capped lease (it has a scope) of a lower class than the
- * head's, granted above its minimum CPUs or memory. No head: false. */
-export const lowerable = (leases, head) => Boolean(head) && leases.some((one) => typeof one?.scope === 'string' && RANK.indexOf(one.class) > RANK.indexOf(head.class) &&
-  (Number(one.cpu?.grant) > Number(one.cpu?.min) || Number(one.mem?.grant) > Number(one.mem?.min)))
-/** The use reader of the lent room (lendRoom's `used`): broker-caps.mjs used(lease, sys), the one broker.mjs passes,
- * when there; else 1.9.2's: cpuUsed, and useOf when there. */
+/** A give-back can lower a capped lease of a lower class than the head above its minimum (no head: false); with free
+ * (booked { cpu, mem, short }) those leases must cover what the head lacks, as giveBack counts (gb: GB used). */
+export const lowerable = (leases, head, free, gb = () => 0) => {
+  const low = head ? leases.filter((o) => typeof o?.scope === 'string' && RANK.indexOf(o.class) > RANK.indexOf(head.class)) : []
+  const has = (k, at = (o) => o[k].min) => low.reduce((n, o) => n + Math.max(0, o[k].grant - at(o)), 0)
+  if (!(has('cpu') + has('mem') > 0)) return false
+  const need = (k) => head[k].min - free[k] + (free.short?.[k] ?? 0)
+  return !free || ((need('cpu') > 0 || need('mem') > 0) && has('cpu') >= need('cpu') &&
+    has('mem', (o) => Math.max(o.mem.min, Math.min(o.mem.grant, 1.25 * (+gb(o) || 0)))) >= need('mem'))
+}
+/** lendRoom's `used`: broker-caps.mjs used(lease, sys) when there; else 1.9.2's cpuUsed, and useOf if there. */
 export const useReader = (caps, sys) => (typeof caps.used === 'function' ? (one) => caps.used(one, sys)
   : (one) => ({ cpu: caps.cpuUsed(one, sys), mem: typeof caps.useOf === 'function' ? caps.useOf(one, sys) : null }))
 
