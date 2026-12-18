@@ -14,12 +14,17 @@
 //   `behind <class> '<what>'`                                 it fits, but waits behind the head of the queue: a final
 //                                                             or release head, or one that waited PASS_MS (mayPass)
 //   `<n> CPUs / <m> GB short`                                 what it lacks of its minimum
+// THE FIGURE A RUN IS JUDGED BY (judgedRoom, story 114.1; broker.mjs starts it by this one rule too): the booked free
+// room; with lending on (look.lentRoom, broker-caps.mjs lendRoom) and a run that starts in a scope, each part (CPUs,
+// memory) whose minimum does not fit the booked figure is judged by the lent figure instead, and a run that borrows has
+// its memory within the lent figure too (the lent leases' memory limit, broker-caps.mjs). Every reason above uses it.
 // THE WAIT LINE (waitLine): `broker: <class> '<what>' waits <m> min: <reason> (queue <k>)`; full-check.mjs reads the
 // ` (queue <k>)` tail. broker.mjs prints it when a run starts to wait, when the reason changes and every 10 minutes.
 //
-//   waitReason(look, system)  look: { me (the waiting entry), free ({ cpu, mem }), blocked (canTake's answer), head
-//                             (the head of the queue, or null), hold (holdNew's reason, or null), stack (take's wait),
-//                             ports (broker-ports.mjs shortOf, when too few are free) }
+//   waitReason(look, system)  look: { me (the waiting entry), free ({ cpu, mem }), lentRoom (lendRoom's, or absent),
+//                             blocked (canTake's answer), head (the head of the queue, or null), hold (holdNew's
+//                             reason, or null), stack (take's wait), ports (broker-ports.mjs shortOf, when too few) }
+//   judgedRoom(one, free, lentRoom)  { cpu, mem }: THE FIGURE A RUN IS JUDGED BY
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -32,7 +37,9 @@
 //                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
 //                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
 //                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
-//                             borrowed ends its line with `  lent`. A lease's line has `  stack <n>`, or `  stacks
+//                             borrowed ends its line with `  lent`. Lend on: the free line reads `free: <n> CPUs and
+//                             <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
+//                             by judgedRoom. A lease's line has `  stack <n>`, or `  stacks
 //                             <n>,<m>,...` for one that took several (--stacks); a shared name's users are in the names
 //                             lines (broker-names.mjs statusOf: `shared: <name> <k> users`)
 //   progressOf(id, system)    { line, ageS } of the lease's progress file: at most READ_MAX bytes of its first line,
@@ -59,9 +66,17 @@ const age = (ms) => `${minutes(ms)} min`
 /** THE PASS RULE. See the top of this file. */
 export const mayPass = (head, now) => ['builder', 'nightly'].includes(head?.class) && Number.isFinite(head.arrival) && now - head.arrival < PASS_MS
 
+/** THE FIGURE A RUN IS JUDGED BY. See the top of this file. */
+export function judgedRoom(one, free, lentRoom) {
+  const [cpu, mem] = [one?.cpu?.min <= free.cpu, one?.mem?.min <= free.mem] // each part fits the booked room
+  if (one?.scoped !== true || !lentRoom || (cpu && mem)) return free
+  return { cpu: cpu ? free.cpu : lentRoom.cpu, mem: Math.min(mem ? free.mem : lentRoom.mem, lentRoom.mem) }
+}
+
 /** Why a waiting run waits. See the top of this file. */
 export function waitReason(look, system) {
-  const { me, free, blocked, head, hold, stack } = look
+  const { me, blocked, head, hold, stack } = look
+  const free = judgedRoom(me, look.free, look.lentRoom)
   if (typeof stack === 'string') return stack
   if (blocked && blocked.ok === false) return blocked.text
   if (typeof look.ports === 'string') return look.ports
@@ -137,12 +152,13 @@ export function statusLines(snapshot, settings, system) {
   if (free !== null && limits !== null) {
     const load = system.loadavg()[0] / limits.cpus
     const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`
-    lines.push(`free: ${free.cpu} CPUs and ${gb(free.mem)} GB (of ${of}; load ${Number.isFinite(load) ? load.toFixed(2) : '?'} per CPU)`)
+    const lent = lend?.on === true && lend.room ? ` booked, ${gb(lend.room.mem)} GB lent` : ''
+    lines.push(`free: ${free.cpu} CPUs and ${gb(free.mem)} GB${lent} (of ${of}; load ${Number.isFinite(load) ? load.toFixed(2) : '?'} per CPU)`)
   }
   lines.push(`leases: ${leases.length}`, ...leases.flatMap((one) => leaseLines(one, system)))
   lines.push(`queue: ${queue.length}`)
   queue.forEach((one, at) => {
-    const reason = free === null ? '?' : waitReason({ me: one, free, blocked: canTake(one, { leases }), head, hold }, system)
+    const reason = free === null ? '?' : waitReason({ me: one, free, lentRoom: lend?.on === true ? lend.room : null, blocked: canTake(one, { leases }), head, hold }, system)
     lines.push(`  ${at + 1}. ${one.id}  ${one.class}  '${one.what}'  needs ${one.cpu.min} CPUs and ${gb(one.mem.min)} GB  for ${age(system.wall() - one.arrival)}: ${reason}`)
   })
   lines.push(...(snapshot.names ?? []), ...longHolds({ leases, queue, settings, now: system.wall() }))
