@@ -84,6 +84,8 @@ Fixed:
   60 minutes without progress. A give-back is tried only when the lower classes together can cover what the waiting
   run lacks; otherwise the wait is reported as `wait-queue`. One with nothing to give back no longer fails or opens
   `fix-failed`.
+- A browser started inside a lease stays in its scope and caps: its command gets no default session bus address,
+  and the broker moves back any of its processes that left the scope.
 
 The lent-memory fix is complete only when every worktree on the computer and the installed watchman timer are on this
 version (1.9.5).
