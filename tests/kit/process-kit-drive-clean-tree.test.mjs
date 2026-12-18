@@ -162,7 +162,11 @@ describe('1.9.5: the handoff of a build or fix names what Bash may run', () => {
       expect(text).toContain('(no node --check)')
       expect(text).toContain('A refused command does not end the step')
       expect(text).toContain('The driver makes the units record and runs story-ready at READY: run neither yourself.')
-      expect(text).toContain('its first line is exactly STATUS: done when the story is built')
+      expect(text).toContain('End your reply with exactly these five lines')
+      expect(text).toContain('COMMIT: <the full id git rev-parse HEAD prints>')
+      expect(text).toContain('--story <its file> --base feature/epic-12-live lists, the companion too')
+      expect(text).toContain('CHECKS: <record id> own-tests <exit>')
+      expect(text).toContain('Write no other file, no reply file')
       expect(text).not.toContain('approve')
     })
   }

@@ -268,7 +268,7 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     const allowed = (o) => (o.args.includes('--allowedTools') ? o.args.slice(o.args.indexOf('--allowedTools') + 1, o.args.indexOf('--disallowedTools')) : [])
     const steps = join(l.dir(), 'steps')
     expect(allowed(sessions.find((o) => o.id === 'build:1.1'))).toEqual(['Edit(./**)', 'Write(./**)', 'Bash(git status:*)', 'Bash(git add:*)', 'Bash(git commit:*)',
-      'Bash(date -u:*)', 'Bash(git merge:*)', 'Bash(node .saen/story-ready.mjs:*)', 'Bash(node .saen/builder-return.mjs:*)', // no node --check (L2)
+      'Bash(git rev-parse HEAD:*)', 'Bash(date -u:*)', 'Bash(git merge:*)', 'Bash(node .saen/story-ready.mjs:*)', 'Bash(node .saen/builder-return.mjs:*)', // no node --check (L2)
       'Bash(node .saen/story-scope.mjs:*)', 'Bash(node .saen/affected-tests.mjs:*)',
       'Bash(node .saen/broker.mjs run --record own-tests --story 1.1 --class builder --what 1.1-tests -- npx vitest run:*)', `Read(/${steps}/**)`])
     expect(allowed(sessions.find((o) => o.id === 'review:1.1'))).toEqual([`Read(/${steps}/**)`]) // a review: no Bash, no write

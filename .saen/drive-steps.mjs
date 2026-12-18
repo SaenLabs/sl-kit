@@ -5,7 +5,8 @@
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins only; it reads and
 // writes nothing and starts nothing. Importing it runs nothing; drive.mjs and the tests import it.
 //
-// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git merge` (builders), and
+// PERMISSIONS. A session may run, with Bash, only: `git status`, `git add`, `git commit`, `git rev-parse HEAD` (the
+// return block's COMMIT, 1.9.5), `git merge` (builders), and
 // `date -u`, the kit's read-only story scripts, and `node .saen/broker.mjs run --record own-tests --story <its story>
 // --class builder --what <its story>-tests -- <runner>` where <runner> is the first plain words of one of the repo's
 // own commands (commands.verifyChanged, unitAll, verifyCommit, typecheck: runnersOf), never an interpreter or a
@@ -40,7 +41,7 @@ const SAEN = ['Edit(.saen/**)', 'Write(.saen/**)']
 const SAEN_BUILDER = ['.saen/*.mjs', '.saen/*.js', '.saen/*.cjs', '.saen/*.ts', '.saen/*.sh', '.saen/*.md', '.saen/*.jsonl', '.saen/process-kit.lock.json',
   '.saen/.*', '.saen/*/**'].flatMap((p) => [`Edit(${p})`, `Write(${p})`])
 const FLAGS = ['-p', '--permission-mode', 'default', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|date -u'),
+const [FILES, GIT_WRITE, KIT_READ] = [['Edit(./**)', 'Write(./**)'], bash('git status|git add|git commit|git rev-parse HEAD|date -u'),
   bash('node .saen/story-ready.mjs|node .saen/builder-return.mjs|node .saen/story-scope.mjs|node .saen/affected-tests.mjs')]
 /** A program that runs any code it is given (M1): alone, or with one of SUBS, it is never a runner. */
 const [LAUNCHER, SUBS] = [/^(node|nodejs|deno|bunx?|npx|npm|pnpm|pnpx|yarn|python[0-9.]*|py|pipx?|uvx?|poetry|ruby|perl|php|java|go|cargo|dotnet|make)$/,
@@ -106,8 +107,10 @@ export function promptOf(s, id, step) {
   const [end, review] = ['\nBash runs only what docs/workflow/drive.md "Tools and allow rules" lists (git status, add, commit and merge, date -u, the ' +
     "kit's story scripts, the test line above), one plain command a call, no shell variables; the compile check is that test run (no node --check). " +
     'A refused command does not end the step: go on with the allowed ones. The driver makes the units record and runs story-ready at READY: ' +
-    'run neither yourself.\nEnd with the builder return block of docs/workflow/build.md ' +
-    '(STATUS, COMMIT, FILES, CHECKS, OPEN); its first line is exactly STATUS: done when the story is built.',
+    'run neither yourself.\nEnd your reply with exactly these five lines (the builder return block of docs/workflow/build.md): ' +
+    'STATUS: done (when the story is built); COMMIT: <the full id git rev-parse HEAD prints>; FILES: <every path node .saen/story-scope.mjs ' +
+    `--story <its file> --base ${s.branch} lists, the companion too, comma-separated>; CHECKS: <record id> own-tests <exit>, joined by "; " ` +
+    '(each id a broker run printed); OPEN: none, or one line. Write no other file, no reply file: the driver checks the block.',
     `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
     `at the merge, so do not write it; record its own tests as story ${step.fixId}.${end}`

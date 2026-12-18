@@ -119,7 +119,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   two paths) at the stop and when a keeper starts, so the merges find the tree clean.
 - **Tools and allow rules** (`drive-steps.mjs` allowOf). Builders and fixers: Read, Edit, Write, Glob, Grep and Bash.
   Edit and Write are allowed in the working folder only (`Edit(./**)`, `Write(./**)`). Bash is allowed only for
-  `git status`, `add`, `commit` and `merge`, `date -u`, the kit's read-only story scripts
+  `git status`, `add`, `commit`, `rev-parse HEAD` (the return block's full COMMIT) and `merge`, `date -u`, the kit's read-only story scripts
   (`story-ready.mjs`, `builder-return.mjs`, `story-scope.mjs`, `affected-tests.mjs`), and the story's test record with a
   **runner of the repo's own**: `node .saen/broker.mjs run --record own-tests --story <id> --class builder --what
   <id>-tests -- <runner> ...`, where a runner is the first plain words of `commands.verifyChanged`, `unitAll`,
@@ -132,7 +132,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   outside the work tree (`log`, `diff`, `show`, `-C`, `-c`, `config`): the keeper runs those itself. Reviews: Read,
   Glob and Grep, no Bash; the keeper writes the diff they read to `steps/<step>.diff`. Every session may read the
   driver's `steps/` folder (`Read(//<steps>/**)`) and a fixer the folder of its fix plan; nothing else outside its
-  work tree. The retro: Edit and Write in its work tree, `git status`/`add`/`commit`. The judgement has no tool at all
+  work tree. The retro: Edit and Write in its work tree, `git status`/`add`/`commit`/`rev-parse HEAD`. The judgement has no tool at all
   (`--tools ""`).
 - **Refused in every session** (`--disallowedTools`; a deny rule wins over any allow rule, also over the account's):
   `git push`, `git -C`, `git -c`, `git config`, `git log`, `git diff`, `git show`, `npm`/`pnpm`/`yarn publish`, any
