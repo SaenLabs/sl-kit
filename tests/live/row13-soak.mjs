@@ -6,7 +6,7 @@
  *
  * The repo (epic-repo.mjs): the kit of the copy under test synced in, settings on main (the approvals gate, the guard
  * layer, a pool of three stacks whose stackUp and stackDown are `true`, the watchman on, broker.idle reportMin 8 and
- * stopMin 16 so that an idle holder is found inside 10 minutes, reserve 4 CPUs and 8 GB), the kit's repo hook entries in
+ * stopMin 16 so that an idle holder is found inside 11 minutes, reserve 4 CPUs and 8 GB), the kit's repo hook entries in
  * .claude/settings.json, and epic 13 with a real Ready record on its own branch (the owner's words in a session log), so
  * that the watchman's after-Ready typing applies. Started together at the soak's start:
  *   (a) a fixed final booking, 12-12 CPUs and 12-12 GB, whose command uses about 2 CPUs and 2 GB;
@@ -29,7 +29,7 @@
  * while the measured free room covered the run, false stall alerts on (b) (`run-stalled` or `final-stuck`), when (c)
  * was found (an incident or a stop naming it) and how, owner-typed incidents (the owner's end list apart), the broker's
  * stop and reap events, the load and memory figures, and the watchman passes. PASS: no run waited over 2 minutes while
- * the free room covered it, no false stall alert on (b), (c) found within 10 minutes, no owner-typed incident outside
+ * the free room covered it, no false stall alert on (b), (c) found within 11 minutes, no owner-typed incident outside
  * the end list, no process stopped but (c) by the idle rule, (a) and (b) still running at the end, the load never over
  * the cap and MemAvailable never under the reserve.
  * DESKTOP NOTICES (story 115.8): a stub `notify-send` first on the PATH of the soak's runs and passes counts its calls
@@ -51,7 +51,7 @@ import { pathToFileURL } from 'node:url'
 import { kitIn, makeEpicRepo, ownerLog, planOnBranch, readme, rootOf, settingsOf, story } from './epic-repo.mjs'
 import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU, RESERVE_MEM, runScene, say, sleep, start, temp, waitFloors } from './scene.mjs'
 
-const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 10, 120]
+const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 11, 120] // FIND_MIN: reportMin 8 + one watchman pass (2) + 1 of slack
 const EPIC = '13-soak'
 const WORDS = 'Approve the plan and be ready to implement the soak'
 const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run', f: 'soak f range', head: 'soak f head' }
@@ -215,7 +215,8 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
   const notices = readText(noticeFile).split('\n').filter(Boolean)
   say(`desktop notices: ${notices.length}${notices.length === 0 ? '' : ` (first: ${notices[0].slice(0, 120)})`}`)
   const stops = evs.filter((one) => ['stop', 'reap'].includes(one.type))
-  const badStops = stops.filter((one) => one.lease !== ids.c)
+  // a `reap` is the broker's clean-up after a run ended by itself, not a stop: only a `stop` of another run is wrong
+  const badStops = stops.filter((one) => one.type === 'stop' && one.lease !== ids.c)
   const early = ['a', 'b'].filter((key) => runs[key].ended)
   const cSince = entries(s).find((one) => one.id === ids.c)?.since ?? evs.find((one) => one.type === 'grant' && one.what === LABEL.c)?.time
   const cMin = cFound === null || ids.c === undefined ? null : (cFound.at - (typeof cSince === 'number' ? cSince : Date.parse(cSince ?? '') || t0)) / MIN
