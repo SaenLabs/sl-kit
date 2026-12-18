@@ -139,8 +139,9 @@ describe('DW-1 to DW-3: batch-check.mjs', () => {
     ['documents and tests', ['docs/guide.md', 'src/app.test.js']],
   ])('%s with a fresh map and named checks: no key checks', (_name, changes) => {
     const lab = new Lab({ changes })
-    expect(lab.run().status).toBe(0)
-    expect([lab.ran(), lab.ran('key')]).toEqual(['a\nb\n', null])
+    const r = lab.run()
+    expect(r.status).toBe(0)
+    expect([lab.ran(), lab.ran('key')], r.stdout).toEqual(['a\nb\n', null])
     expect(lab.line()).toMatchObject({ scope: 'names', owed: 0 })
   })
   it('one code file among tests and documents is enough', () => {
