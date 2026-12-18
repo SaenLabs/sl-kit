@@ -251,8 +251,9 @@ const CLASSES = ['release', 'final', 'builder', 'nightly']
 const FLAGS = ['--class', '--cpu', '--mem', '--what', '--needs', '--quiet', '--changes', '--record', '--story', '--epic', '--stacks']
 const SUBCOMMANDS = ['run', 'status', 'release', 'cancel']
 // 1.8.0 (Epic 106, settings story 106.5) adds stacks, idle, maxWall, psi, commands and classCpu to the contract
-// 1.9.1 (story 112.43) adds lend; 1.9.2 (story 113.7, DW-5c and DW-5d) adds portBlock and shared
-const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'portBlock', 'shared']
+// 1.9.1 (story 112.43) adds lend; 1.9.2 (story 113.7, DW-5c and DW-5d) adds portBlock and shared; 1.9.5 (story 116.16,
+// the broker's aged grant) adds starveMinutes
+const BROKER_SETTINGS = ['reserveCpu', 'reserveMemGb', 'caps', 'stacks', 'idle', 'maxWall', 'psi', 'commands', 'classCpu', 'ports', 'stackHoldMinutes', 'lend', 'portBlock', 'shared', 'starveMinutes']
 const ENV_NAMES = ['SAEN_BROKER', 'SAEN_CPUS', 'SAEN_MEM_GB', 'SAEN_LEASE', 'SAEN_SERIAL']
 const MESSAGES = [
   "broker: <class> '<what>' waits <m> min: <reason> (queue <k>)",
