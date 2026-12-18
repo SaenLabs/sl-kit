@@ -32,13 +32,11 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, write
 import { join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { capOf, ceilingsOf, LIMITS } from './drive-steps.mjs'
+import { capOf, ceilingsOf, LIMIT_VALUE as VALUE, LIMITS } from './drive-steps.mjs'
 import { gitEnv, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 
 const load = async (name) => (existsSync(fileURLToPath(new URL(name, import.meta.url))) ? import(name).catch(() => null) : null)
 const [ROLES, SESSIONS] = [await load('./session-roles.mjs'), await load('./sessions.mjs')]
-const VALUE = { maxUsd: /^\d{1,6}(\.\d{1,2})?$/, maxHours: /^\d{1,6}(\.\d{1,2})?$/, workers: /^[1-8]$/, cpu: /^[1-9]\d{0,3}$/,
-  memory: /^[1-9]\d{0,5}[MG]$/ }
 const PREFIX = 'The driver ended: '
 
 /** `<key>=<value>` -> { key, value } or { why }. */

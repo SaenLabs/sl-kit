@@ -28,7 +28,8 @@
 //                               incident 30 minutes old or more is never moved to the owner and no desktop notice is
 //                               sent: it is recorded once as an open decision, a line { time, repo, id, rule, state:
 //                               open } in <state>/watchman/decisions.jsonl, which release-end-list.mjs prints. An END_LIST
-//                               incident stays the owner's and is printed in the report's end list; no notice either.
+//                               incident is never taken (false, Ready or not): it stays the owner's, escalate() counts
+//                               it for the hourly summary at 30 minutes, and the report's end list prints it.
 //                               system.ready(repo), when given, answers Ready (tests); else the check above
 //   readyOf(repo, look, check), foldersOf(stateDir, pairs), readyFolder(top, run, cache), readyEpics(top, mods)
 //                               the parts (each documented where it is)
@@ -109,10 +110,11 @@ const looks = new Map()
 export function afterReady(state, incident, openMin, system = {}) {
   const check = typeof system.ready === 'function' ? system.ready
     : (repo) => readyOf(repo, looks.get(state.path) ?? looks.set(state.path, foldersOf(state.path)).get(state.path))
-  if (attempt(() => check(incident.repo), false) !== true) return false
+  // an END_LIST rule is never taken here (security review M2): escalate() counts it for the owner's summary, Ready or not
+  if (END_LIST.includes(incident.rule) || attempt(() => check(incident.repo), false) !== true) return false
   const { repo, ...fields } = incident
   let level = incident.level
-  if (level === 'owner' && !END_LIST.includes(incident.rule)) {
+  if (level === 'owner') {
     appendLine(state, `incidents/${repo}.jsonl`, { ...fields, level: 'lead' })
     level = 'lead'
   }

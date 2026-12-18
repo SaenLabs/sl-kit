@@ -235,7 +235,7 @@ async function go(asked, system, h) {
     const extra = { ...(progress ? { SAEN_PROGRESS_FILE: progress } : {}), ...(stack === null ? {} : stackEnv(facts.stacks ?? [stack], settings)) }
     const leaseEnv = PORTS.withPorts({ ...env, SAEN_LEASE: lease.id, SAEN_CPUS: String(cpu.grant), SAEN_MEM_GB: gb(mem.grant), ...extra }, ports)
     own = await on('idle', 'watchOwn', stack === null ? lease : { ...lease, stack }, settings) // rule 6 on its own lease (R47), its stack's containers too (M4)
-    escape = lease.scope === undefined ? null : ESCAPE.watchEscapes(lease, () => facts.pgid, system) // 116.9: none leaves the scope
+    escape = lease.scope === undefined ? null : ESCAPE.watchEscapes(lease, () => ({ pid: facts.pgid, start: facts.pgidStart }), system) // 116.9: none leaves the scope; L6
     code = await command(CAPS.command(lease, asked.command), cpu.grant, lease.scope === undefined ? leaseEnv : ESCAPE.withoutBus(leaseEnv), system, (group) => note(group)) // the reap's group (M2)
   } catch (error) {
     code = report(error, system) // a stack that could not start
