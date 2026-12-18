@@ -182,7 +182,8 @@
         ".saen/pair-guard.mjs",
         ".saen/session-pair.mjs",
         ".saen/pair-files.mjs",
-        ".saen/lock-sync.mjs"
+        ".saen/lock-sync.mjs",
+        ".saen/agent-lock-ready.mjs"
       ]
     }
   },
