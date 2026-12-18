@@ -10,7 +10,7 @@
 // The folder is made (0755) when missing; a plist or a folder (the LaunchAgents folder or ~/Library) that is a link or
 // not this user's own is refused. The plist runs ProgramArguments [<the node that ran install>, <copy>/watchman.mjs,
 // pass, --installed]: absolute paths, no shell, no PATH lookup; EnvironmentVariables PATH is the node's folder, then
-// /usr/bin:/bin:/usr/sbin:/sbin, and SAEN_STATE_DIR only when the state folder is overridden (as the Linux unit);
+// /usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin, and SAEN_STATE_DIR only when the state folder is overridden (as the Linux unit);
 // StartInterval everyMin x 60 seconds, RunAtLoad true (a first pass at once and after each login), ProcessType
 // Background, AbandonProcessGroup true (a stack a pass starts outlives it, as KillMode=process on Linux),
 // StandardOutPath and StandardErrorPath <state folder>/watchman/launchd.log (not rotated). Every value is escaped for XML.
@@ -24,17 +24,20 @@
 //                               removeOld }. Checks the folders and the plist, then copied() (the copy and timer.json,
 //                               as on Linux), writes the plist, then `launchctl bootout gui/<uid>/<label>` (its failure
 //                               is "not loaded": fine), then `launchctl print gui/<uid>/<label>` every 250 ms until it
-//                               fails (bootout is not instant; at most 5 s), then `launchctl bootstrap gui/<uid>
-//                               <plist>`. Loaded: recorded() (installed.json) and the copies of other versions removed.
+//                               fails (bootout is not instant; at most 5 s: still loaded then, one line "still
+//                               unloading: run install again", exit 1, the plist and installed.json kept), then
+//                               `launchctl bootstrap gui/<uid> <plist>`. Loaded: recorded() (installed.json) and the copies of other versions removed.
 //                               A bootstrap that fails closes the install: the plist and installed.json removed, one
 //                               line (a label the user disabled, from `launchctl print-disabled gui/<uid>`: enable it;
 //                               no GUI session, over ssh or at the login screen: run install from Terminal in the
 //                               Mac's own desktop session; else launchctl's first line), exit 1
-//   agentUninstall(ctx, system) ctx: { removeCopies, installedPath }. bootout, the plist, the copies and installed.json
+//   agentUninstall(ctx, system) ctx: { removeCopies, installedPath }. bootout (always, a plist gone too), the plist, the copies and installed.json
 //                               removed. The machine has no watcher until install runs again. The exit code
 //   agentState(system)          { installed, on: loaded (`launchctl print gui/<uid>/<label>` exit 0), everyMin,
 //                               kitVersion, nodeDir, agent: 'loaded', 'not loaded' or 'disabled', runs, lastExit }
-//   agentLines(t, statePath)    status's lines for agentState t plus lastRun: the agent line; `node moved` when the
+//   agentNode(system)           { nodeDir } of the kit's plist (its ProgramArguments' node; null when unreadable), or
+//                               null when no kit plist is there: watchman-install.mjs checkNode's facts on macOS
+//   agentLines(t, statePath)   status's lines for agentState t plus lastRun: the agent line; `node moved` when the
 //                               plist's node is gone; one line when the pass log (its last 64 KiB) shows EPERM, which
 //                               a launchd-started node gets in ~/Documents, ~/Desktop and ~/Downloads (no consent)
 //
@@ -43,14 +46,14 @@
 // label cannot be bootstrapped again until bootout ends; a disabled label cannot be bootstrapped; `launchctl print`
 // shows `runs = N` and `last exit code = C`; StartInterval does not fire while the Mac sleeps (the next one runs
 // after wake); a launchd-started process has no privacy consent for ~/Documents, ~/Desktop or ~/Downloads.
-import { lstatSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 const NAME = 'watchman'
 export const LABEL = 'io.saenlabs.kit.watchman'
 export const LAUNCHCTL = '/bin/launchctl'
 export const MARK = '<!-- saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it) -->'
-const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+const SYSTEM_PATH = '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin' // docker and Homebrew's tools: Intel, Apple silicon
 const NO_GUI = /Domain does not support specified action|Could not find domain|Bootstrap failed: 125\b/i
 const SHOWN_MAX = 200
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -179,7 +182,9 @@ export function agentInstall({ everyMin, kitVersion, nodePath, copy, state, writ
   const path = plistPath(system, label)
   write(path, plistText({ node: nodePath, copy, state, everyMin, label }), 0o644)
   launchctl(['bootout', `${domain(system)}/${label}`], system) // fails when not loaded: that is fine
-  for (let i = 0; i < POLL_MAX && launchctl(['print', `${domain(system)}/${label}`], system).ok; i += 1) pause(system, POLL_MS)
+  let busy = true
+  for (let i = 0; i < POLL_MAX && (busy = launchctl(['print', `${domain(system)}/${label}`], system).ok); i += 1) pause(system, POLL_MS)
+  if (busy) return system.err(`${NAME}: the agent ${label} is still unloading after ${(POLL_MAX * POLL_MS) / 1000} s: run install again`), 1 // the plist and installed.json kept: the old job still runs; a retry is a clean install
   const loaded = launchctl(['bootstrap', domain(system), path], system)
   if (!loaded.ok) { // closed: no plist and no record of a watcher that does not run
     attempt(() => unlinkSync(path))
@@ -204,13 +209,12 @@ export function agentUninstall({ removeCopies, installedPath }, system) {
     return system.err(`${NAME}: ${plain(error.message)}; nothing removed`), 1
   }
   if (text !== null && !isOurs(text)) return system.err(`${NAME}: ~/Library/LaunchAgents/${label}.plist was not written by the kit; nothing removed`), 1
-  if (text !== null) {
-    launchctl(['bootout', `${domain(system)}/${label}`], system) // not loaded: nothing to stop
-    unlinkSync(plistPath(system, label))
-  }
+  // always: a job still loaded after its plist was deleted fails every interval; its failure is "not loaded": fine
+  const stopped = launchctl(['bootout', `${domain(system)}/${label}`], system).ok
+  if (text !== null) unlinkSync(plistPath(system, label))
   removeCopies()
   attempt(() => unlinkSync(installedPath))
-  system.out(text !== null ? `${NAME}: uninstalled: the agent is stopped, its plist and copies removed` : `${NAME}: nothing installed`)
+  system.out(text !== null || stopped ?`${NAME}: uninstalled: the agent is stopped, its plist and copies removed` : `${NAME}: nothing installed`)
   return 0
 }
 
@@ -227,16 +231,34 @@ export function agentState(system) {
   return { installed, on: shown.ok, ...facts, agent, runs: runs === undefined ? null : Number(runs), lastExit: lastExit === undefined ? null : plain(lastExit).slice(0, 40) }
 }
 
+/** See the top of this file. */
+export function agentNode(system) {
+  const text = attempt(() => readPlist(system, labelOf(system)))
+  return isOurs(text) ? { nodeDir: plistFacts(text).nodeDir } : null
+}
+
 const EPERM = /\bEPERM\b|Operation not permitted/
 const LOG_TAIL = 64 * 1024
+
+/** The last LOG_TAIL bytes of the pass log (it is not rotated: only its tail is read), as text. Throws when unread. */
+function logTail(path) {
+  const fd = openSync(path, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const buf = Buffer.alloc(Math.min(size, LOG_TAIL))
+    return buf.subarray(0, readSync(fd, buf, 0, buf.length, size - buf.length)).toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /** See the top of this file. */
 export function agentLines(t, statePath) {
   const extra = `${t.runs === null || t.runs === undefined ? '' : `; runs ${t.runs}`}${t.lastExit ? `; last exit code ${t.lastExit}` : ''}`
   const lines = [`${NAME}: LaunchAgent ${t.installed ? t.agent : 'not installed'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? plain(t.kitVersion) : '-'} copy; last pass ${t.lastRun ?? 'never'}${extra}`]
   if (t.installed && t.nodeDir !== null && !attempt(() => statSync(join(t.nodeDir, 'node')).isFile(), false)) lines.push(`${NAME}: node moved: ${plain(join(t.nodeDir, 'node'))} is gone; run node .saen/watchman.mjs install again`)
-  const log = attempt(() => readFileSync(join(statePath, NAME, 'launchd.log')), null)
-  if (t.installed && log !== null && EPERM.test(log.subarray(Math.max(0, log.length - LOG_TAIL)).toString('utf8'))) {
+  const log = t.installed ? attempt(() => logTail(join(statePath, NAME, 'launchd.log')), null) : null
+  if (log !== null && EPERM.test(log)) {
     lines.push(`${NAME}: the watcher cannot read repos in Documents/Desktop/Downloads: grant node access in System Settings > Privacy & Security > Files and Folders / Full Disk Access, or keep the repos elsewhere`)
   }
   return lines

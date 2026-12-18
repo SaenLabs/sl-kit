@@ -28,7 +28,9 @@
 //   watchSoft(lease, rootOf, system)   THE WATCH. On macOS (system.platform 'darwin') a sample every EVERY_MS. A sample
 //                                      whose group uses over its grant (lease.cpu.grant, the CPUs it was granted) +
 //                                      MARGIN starts or continues a streak over; one at or under it, or a sample that
-//                                      cannot be read or finds no member, ends it. Once the streak is OVER_MS long, each
+//                                      cannot be read or finds no member, ends it, and so does a gap of over two EVERY_MS
+//                                      (the Mac slept, the broker was suspended). The streak starts at its first sample
+//                                      over; once it is OVER_MS long from that sample, each
 //                                      member whose nice is below NICE is reniced to NICE (`/usr/bin/renice 10 -p
 //                                      <pid>`, one process at a time) and ONE `soft-limit` event is logged: { lease,
 //                                      class, what, repo, usedCpu, grant, overSince, overS, reniced, failed,
@@ -36,9 +38,9 @@
 //                                      the group later is reniced too, with no second event. Returns { stop() }; on
 //                                      another platform, or for a lease with no CPU grant, a no-op. Its timer never
 //                                      keeps the process alive; it is stopped with the lease (broker-run.mjs).
-// The watchman (watchman-rules.mjs measureFindings, rule `soft-limit`) lists a live lease whose `soft-limit` event says
-// it went over its grant 10 minutes ago or more, and that its readings do not show back under, as a lead item; it reads
-// the events through watchman-checks.mjs measures, and no watchman file imports this one.
+// The watchman (watchman-rules.mjs measureFindings, rule `soft-limit`) lists a live lease whose `soft-limit` event is
+// 10 minutes old or more as a lead item (reniced N min ago, what it used then, its grant), until the lease ends; it
+// reads the events through watchman-checks.mjs measures, and no watchman file imports this one.
 import { spawnSync } from 'node:child_process'
 import process from 'node:process'
 import { SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
@@ -142,8 +144,9 @@ export function watchSoft(lease, rootOf, given = SYSTEM) {
     if (members.length === 0) return void (since = null) // not running yet, ended, or unread: no event
     if (slowed) return void slow(members) // a process that joined the group later
     const used = members.reduce((sum, one) => sum + one.cpu, 0)
-    if (used <= grant + MARGIN) return void (since = null)
-    since ??= before
+    if (used <= grant + MARGIN || now - before > 2 * EVERY_MS) since = null // under, or a gap (sleep, a suspended broker): a new streak
+    if (used <= grant + MARGIN) return
+    since ??= now // the streak starts at its first sample over: OVER_MS counts from there
     if (now - since < OVER_MS) return
     slowed = true
     const { reniced, failed } = slow(members)

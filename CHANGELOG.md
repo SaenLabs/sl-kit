@@ -9,7 +9,7 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 A hotfix so that an epic runs on a Mac with the kit doing its job there. macOS has no cgroups, so there is no hard CPU
 or memory limit per run: what the kit gives there is measurement, a lower priority and a report, never a kill. Lending
 stays off on macOS, and the full check's memory limit stays Linux only. Each promise has a live scene for a Mac
-(`node tests/live/mac-proof.mjs`, rows `m1` to `m5` of `tests/live/prove.mjs`); M1 to M4 pass on 1.9.6 and fail on 1.9.5.
+(`node tests/live/mac-proof.mjs`, rows `m1` to `m5` of `tests/live/prove.mjs`); each is run on a Mac against 1.9.5.
 
 Added:
 

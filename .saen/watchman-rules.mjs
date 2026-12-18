@@ -138,7 +138,7 @@ export const RULES = Object.freeze([
   row('record-wait', 'lead', 'an agent only waits on a units record (queued 10 minutes) or on its merge turn (its records pass)', 'a `watch: ... close` line naming the agent; the watchman runs the record'),
   row('judge-lead', 'lead', 'the judgement agent answered tell-lead for a finding', 'report the finding id'),
   row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
-  row('soft-limit', 'lead', 'a lease over its CPU grant + 0.5 for 10 min, macOS', 'report'),
+  row('soft-limit', 'lead', 'a live lease reniced 10 min ago or more, macOS (until it ends)', 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
@@ -228,7 +228,7 @@ const label = (one) => `${one.class} '${one.what}'`
  * idle-wait: a run with no stack to wait for waits while the free CPUs and memory cover its minimum (the minutes of
  * the gap are added to its repo's figure; a finding once it waited 5 min); stack-wait: a run waits 5 min for a stack; booked-unused: a run 10 min old uses
  * under half of its CPU grant and 2 or more are spare; run-stalled: a run 15 min old with 15 min of no progress;
- * soft-limit: look.soft(lease) says over for 10 min, used() not under. */
+ * soft-limit: look.soft(lease) reniced it 10 min ago. */
 export function measureFindings(look) {
   const { now, free, idle } = look
   const found = []
@@ -249,8 +249,8 @@ export function measureFindings(look) {
     const [ranMin, used, grant, silent, target] = [(now - lease.since) / MIN, look.used(lease), Number(lease.cpu?.grant), look.silent(lease), { lease: lease.id }]
     if (ranMin >= 10 && Number.isFinite(used) && grant - used >= 2 && used < grant / 2) found.push({ rule: 'booked-unused', subject: lease.id, repo: lease.repo, target, nums: { bookedCpu: grant, usedCpu: used, ranMin }, action: `${label(lease)} booked ${grant} CPUs, uses ${Math.round(used * 10) / 10}` })
     if (ranMin >= 15 && silent >= 15 * MIN) found.push({ rule: 'run-stalled', subject: lease.id, repo: lease.repo, target, nums: { ranMin, silentMin: silent / MIN }, action: `${label(lease)} shows no progress for ${Math.floor(silent / MIN)} min` })
-    const soft = look.soft?.(lease), over = (now - Date.parse(soft?.overSince)) / MIN
-    if (over >= 10 && !(used <= grant + 0.5 && used != null)) found.push({ rule: 'soft-limit', subject: lease.id, repo: lease.repo, target, action: `${label(lease)} used ${soft.usedCpu} CPUs, grant ${grant}, ${Math.floor(over)} min; at nice 10` })
+    const soft = look.soft?.(lease), ago = (now - Date.parse(soft?.time ?? soft?.overSince)) / MIN
+    if (ago >= 10) found.push({ rule: 'soft-limit', subject: lease.id, repo: lease.repo, target, action: `${label(lease)} reniced ${Math.floor(ago)} min ago (it used ${soft.usedCpu} CPUs, grant ${grant})` })
   }
   return found
 }

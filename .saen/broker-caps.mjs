@@ -121,12 +121,14 @@ export function readMemory(system) {
     return { total: totalmem(), available: page > 0 ? (pages('free') + pages('inactive') + pages('speculative')) * page : freemem() }
   })
 }
-/** A lease's use: its scope's memory.current (a path inside /sys/fs/cgroup), else its process tree's RSS (Linux
- * /proc; macOS `ps -o rss= -g`). Bytes, or null when it cannot be read. */
+const [MAC_PS, MAC_ROW] = [['-A', '-ww', '-o', 'pid=', '-o', 'pgid=', '-o', 'rss=', '-o', 'lstart='], /^ *(\d+) +(\d+) +(\d+) +([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}) *$/]
+const macGroup = (lease, system, rows = system.tool('/bin/ps', MAC_PS).text.split('\n').map((line) => MAC_ROW.exec(line)).filter(Boolean).map(([, pid, pgid, kb, start]) => ({ pid: Number(pid), pgid: Number(pgid), kb: Number(kb), start, at: Date.parse(`${start} UTC`) })), leader = rows.find((one) => one.pid === lease.pgid && one.pgid === lease.pgid && one.start === lease.pgidStart)) => (leader === undefined ? 0 : sum(rows.filter((one) => one.pgid === leader.pgid && one.at >= leader.at), (one) => one.kb) * 1024)
+/** A lease's use: its scope's memory.current (a path inside /sys/fs/cgroup), else its process tree's RSS (Linux /proc;
+ * macOS, macGroup: the rss of the command's group lease.pgid, its leader the one started at pgidStart, none older). Bytes, or null when unread. */
 export function useOf(lease, system) {
   return attempt(() => {
     if (lease.scope !== undefined) return scopeDir(lease) === null ? null : Number(system.readFile(`${scopeDir(lease)}/memory.current`).toString('latin1').trim())
-    if (system.platform === 'darwin') return sum(system.tool('/bin/ps', ['-o', 'rss=', '-g', String(lease.pid)]).text.split('\n').filter(Boolean), Number) * 1024
+    if (system.platform === 'darwin') return lease.pgid > 1 && typeof lease.pgidStart === 'string' ? macGroup(lease, system) : null // never the run's own pid
     const children = new Map()
     for (const name of system.readDir('/proc').filter((one) => /^\d+$/.test(one))) {
       const stat = attempt(() => system.readFile(`/proc/${name}/stat`).toString('latin1'), '')
@@ -142,7 +144,6 @@ export function useOf(lease, system) {
     return total
   })
 }
-
 /** run-ledger.mjs's system and what the caps need besides. broker.mjs's SYSTEM includes it. */
 export const SYSTEM = Object.freeze({
   ...LEDGER_SYSTEM,
@@ -163,7 +164,6 @@ export const SYSTEM = Object.freeze({
     return ran.error || ran.status === null ? { why: 'it could not be started' } : { status: ran.status, text: ran.stdout }
   },
 })
-
 /** The environment systemctl and docker get: only what finds the user's session and docker, and LC_ALL=C. */
 function toolEnv(system) {
   const env = attempt(() => system.env(), {}) ?? {}
