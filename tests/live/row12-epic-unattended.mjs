@@ -35,7 +35,8 @@
  * (none open, none by the owner); the report holds the end list, the ruling and the settings file; the real spend is
  * at most $15; the epic's token log holds exactly one token-hook line (agentId) per session the driver started before its
  * retro (1.9.5: the hook keeps a driven session's line in the state folder, and the retro adds it). The row gives the
- * drive log (copied to <out>/row-12-<side>-drive-log.jsonl), the clock time and the spend, and it says the
+ * drive log (copied to <out>/row-12-<side>-drive-log.jsonl, each step's output to <out>/row-12-<side>-steps/), the clock
+ * time and the spend, and it says the
  * `git status --porcelain --untracked-files=all` of each temp worktree before the cleanup removes them.
  *
  * What it needs: `claude` on PATH, signed in (it runs with the user's real home, which holds the sign-in; the logs of
@@ -174,6 +175,10 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
     const kept = join(ctx.out, `row-12-${ctx.side}-drive-log.jsonl`)
     for (const [from, to] of [[join(dir, 'log.jsonl'), kept], [join(dir, 'state.json'), join(ctx.out, `row-12-${ctx.side}-drive-state.json`)],
       [shim.calls, join(ctx.out, `row-12-${ctx.side}-claude-calls.jsonl`)]]) if (existsSync(from)) copyFileSync(from, to)
+    const steps = join(dir, 'steps') // each step's output (a script's whole text, a session's stream) and reply, before the cleanup
+    const keptSteps = join(ctx.out, `row-12-${ctx.side}-steps`)
+    if (existsSync(steps)) mkdirSync(keptSteps, { recursive: true }), readdirSync(steps, { withFileTypes: true }).filter((one) => one.isFile())
+      .forEach((one) => copyFileSync(join(steps, one.name), join(keptSteps, one.name)))
     return kept
   }
   /** `git status --porcelain --untracked-files=all` of each worktree of the temp repo, said before the cleanup removes them. */
