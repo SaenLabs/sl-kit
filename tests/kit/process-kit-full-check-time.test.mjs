@@ -271,6 +271,27 @@ describe('DW-3: the command gets the time and the cut file', () => {
     expect(time.timeEnv({ A: 'b', SAEN_LOADED: '1' }, { ...at, scale: 1.2 })).toEqual({ A: 'b', SAEN_TIME_SCALE: '1.2', SAEN_DEADLINE: '1700000000000', SAEN_CUT_FILE: '/x/cut.txt' })
     expect(time.timeEnv({ SAEN_LOADED: '0' }, { ...at, scale: 1.21 }).SAEN_LOADED).toBe('1')
   })
+
+  it('116.3: the command gets SAEN_LIMIT_SECONDS, the run\'s limit (limitMinutes x 60), not the caller\'s', () => {
+    const lab = new Lab({}, { loadavg: [4, 4, 4], cpus: 4 }, { timeoutMinutes: 3 }) // scale 2: 6 minutes
+    const { id } = lab.startAndWait({ SAEN_LIMIT_SECONDS: '5' })
+    const { limitMinutes } = lab.file(id, 'started')
+    expect(limitMinutes).toBe(6)
+    expect(lab.seen().SAEN_LIMIT_SECONDS).toBe(String(limitMinutes * 60))
+    expect(lab.seen().SAEN_DEADLINE).toMatch(/^[1-9][0-9]+$/) // as it was
+  }, 60_000)
+
+  it('116.3 timeEnv: SAEN_LIMIT_SECONDS from limitMinutes; without it a caller\'s is removed; undefined keys go', () => {
+    const at = { deadline: 1_700_000_000_000, cutFile: '/x/cut.txt', scale: 1 }
+    const env = time.timeEnv({ SAEN_LIMIT_SECONDS: '5' }, { ...at, limitMinutes: 240, load: 0, grantCpus: 4 })
+    expect(env).toEqual({ SAEN_TIME_SCALE: '1', SAEN_DEADLINE: '1700000000000', SAEN_CUT_FILE: '/x/cut.txt',
+      SAEN_LIMIT_SECONDS: '14400' })
+    expect(Object.keys(time.timeEnv({ SAEN_LIMIT_SECONDS: '5' }, at))).not.toContain('SAEN_LIMIT_SECONDS')
+    const gone = time.timeEnv({ SAEN_MAP_DIR: undefined, SAEN_SHARDS: undefined, A: 'b' }, at)
+    expect(Object.keys(gone)).not.toContain('SAEN_MAP_DIR')
+    expect(Object.keys(gone)).not.toContain('SAEN_SHARDS')
+    expect(gone.A).toBe('b')
+  })
 })
 
 // ── DW-4, DW-5, DW-6: the cut list ──────────────────────────────────────────

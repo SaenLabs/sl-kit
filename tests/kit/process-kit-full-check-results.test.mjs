@@ -473,6 +473,8 @@ describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one',
     expect(lab.full().result.state).toBe('passed')
     const again = lab.run(['start'])
     expect([again.status, again.stderr]).toEqual([3, line({ ran: lab.head }, 'green')])
+    lab.commit('app.js') // R8 (116.2): new code, so the first run's map does not stand for the run with --again
+    lab.units()
     const started = lab.run(['start', '--again', 'a new screen for every product'])
     expect(started.status, started.stderr).toBe(0)
     expect(lab.wait().result.state).toBe('passed')
@@ -671,6 +673,68 @@ describe('DW-5: which run keeps its map', () => {
     expect(lab.map()).toHaveProperty('why')
     expect(existsSync(join(big.folder, 'map'))).toBe(false)
   }, 60_000)
+})
+
+describe('116.2: a map that stands for the run\'s own code is not built again', () => {
+  const SAW = 'echo "${SAEN_MAP_DIR-none}" > "$OUT/seen"'
+
+  it('a second full run on the same commit: no SAEN_MAP_DIR, not the caller\'s either; map: kept from <commit>', () => {
+    const lab = new Lab({ script: `${MAP}; ${SAW}` }).units()
+    const first = lab.full()
+    expect(lab.seen()[0]).toBe(`${first.folder}/map`)
+    expect(first.out).toContain('map: kept')
+    const second = lab.full({ SAEN_MAP_DIR: '/elsewhere' })
+    expect(second.result.state).toBe('passed')
+    expect(lab.seen()[0]).toBe('none')
+    expect(second.result.map).toBe(`kept from ${lab.head.slice(0, 12)}`)
+    expect(second.out).toContain(`map: kept from ${lab.head.slice(0, 12)}`)
+    expect(second.out.some((line) => line.startsWith('map: not kept'))).toBe(false)
+    expect(existsSync(join(second.folder, 'map'))).toBe(false)
+    expect(lab.map()).toMatchObject({ commit: lab.head, age: 0 }) // the first run's map still stands
+  }, 90_000)
+
+  it('after a commit of documents only, the map still stands for the code: kept from the older commit', () => {
+    const lab = new Lab({ script: `${MAP}; ${SAW}` }).units()
+    lab.full()
+    const mapped = lab.head
+    lab.commit(`docs/epics/${EPIC}/notes.md`)
+    lab.units()
+    const { result } = lab.full()
+    expect(lab.seen()[0]).toBe('none')
+    expect(result.map).toBe(`kept from ${mapped.slice(0, 12)}`)
+  }, 90_000)
+
+  it('a run on a newer commit of code still gets one, and keeps its own map', () => {
+    const lab = new Lab({ script: `${MAP}; ${SAW}` }).units()
+    lab.full()
+    lab.commit('app.js')
+    lab.units()
+    const { folder, out } = lab.full({ SAEN_MAP_DIR: '/elsewhere' })
+    expect(lab.seen()[0]).toBe(`${folder}/map`)
+    expect(out).toContain('map: kept')
+    expect(lab.map()).toMatchObject({ commit: lab.head, age: 0 })
+  }, 90_000)
+
+  it('a map kept for a red run\'s own chain is not reused by the next run', () => {
+    const lab = new Lab({ script: `${RED}; ${MAP}; ${COMPLETE}; ${SAW}; exit 1` }).units()
+    const first = lab.full()
+    expect(first.out).toContain('map: kept for the re-runs of this run only')
+    lab.script(`${MAP}; ${SAW}`)
+    const second = lab.full()
+    expect(lab.seen()[0]).toBe(`${second.folder}/map`)
+    expect(second.out).toContain('map: kept')
+  }, 90_000)
+
+  it('envOf: without the run\'s repo and commit, as before; without commands.unitAll, nothing', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-full-env-')))
+    scratch.push(dir)
+    const plan = { on: true, perShard: 2 }
+    const env = results.envOf(plan, dir, { cpu: { grant: 8 } })
+    expect(env).toMatchObject({ SAEN_SHARDS: '4', SAEN_MAP_DIR: join(dir, 'map'), SAEN_RUN_DIR: join(dir, 'out') })
+    expect(plan.reused).toBeUndefined()
+    expect(existsSync(join(dir, 'map'))).toBe(true)
+    expect(results.envOf({ on: false }, dir, null)).toEqual({})
+  })
 })
 
 describe('with the real broker and this computer', () => {
