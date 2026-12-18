@@ -1,0 +1,147 @@
+/**
+ * process-kit-broker-busy-room.test.mjs — R13e: the CPU use the leases leave unexplained is measured busy cores, not the
+ * one-minute load. `kit/core/.saen/broker-status.mjs` (freeOf, busyCores, cpuTicks) and `broker.mjs` (acquire).
+ *
+ * The machine of every test: 32 CPUs, reserve 4, workers.maxLoad 0.5, a one-minute load of 45 (runnable waiters and
+ * tasks in uninterruptible sleep, not CPU work), and, for acquire, a live `final` lease of this test process that books
+ * 27 CPUs: one CPU is left by the booking. Live caps are off: no systemctl, no scope, no command starts. Each state folder
+ * is a new folder under the temporary folder.
+ */
+import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
+const GIB = 1024 ** 3
+const LOAD = 45
+const scratch = []
+afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }) })
+function temp(prefix) {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  if (!d.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('refused: not a temporary folder')
+  scratch.push(d)
+  return d
+}
+let broker
+let status
+beforeAll(async () => {
+  ;[broker, status] = await Promise.all(['broker.mjs', 'broker-status.mjs'].map((name) => import(/* @vite-ignore */ pathToFileURL(join(CORE, name)).href)))
+})
+
+const SETTINGS = { commands: {}, workers: { max: 4, maxLoad: 0.5 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off' } }
+const LIMITS = { cpus: 32, reserveCpu: 4, reserveMemGb: 8, maxLoad: 0.5 }
+/** freeOf's system: the load of 45, the busy cores given (a function), 64 GB available. */
+const machine = (busyCores) => ({ loadavg: () => [LOAD, LOAD, LOAD], busyCores, memory: () => ({ total: 128 * GIB, available: 64 * GIB }), memoryUse: () => 0 })
+const booked = (cpu) => ({ cpu: { min: cpu, max: cpu, grant: cpu }, mem: { min: 1, max: 1, grant: 1 } })
+
+/** A broker system whose busy cores are `busy` (a function), with the holder lease of 27 CPUs written. */
+function lab(busy) {
+  const [state, here, home] = [temp('kit-busy-state-'), temp('kit-busy-here-'), temp('kit-busy-home-')]
+  const l = { state, err: '' }
+  l.system = {
+    ...broker.SYSTEM, cwd: () => home, stateDir: () => state, cpus: () => 32, loadavg: () => [LOAD, LOAD, LOAD], busyCores: busy,
+    memory: () => ({ total: 128 * GIB, available: 64 * GIB }), memoryUse: () => 0,
+    settings: () => ({ ok: true, errors: [], settings: SETTINGS }), env: () => ({ PATH: '/usr/bin:/bin', HOME: home }),
+    here: () => here, repo: () => ({}), loadWatch: () => null, out: () => {}, err: (text) => (l.err += text), onSignals: () => () => {}, every: () => () => {},
+  }
+  const me = broker.SYSTEM.identity(process.pid)
+  mkdirSync(join(state, 'leases'), { mode: 0o700 })
+  const holder = { id: randomUUID(), pid: process.pid, bootId: me.bootId, start: me.start, class: 'final', what: 'holder', ...booked(27), since: Date.now() }
+  writeFileSync(join(state, 'leases', `${holder.id}.json`), JSON.stringify(holder), { mode: 0o600 })
+  /** A 1-CPU, 1 GB builder: its lease, or the error once it waited `ms` (aborted). */
+  l.builder = async (ms) => {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), ms)
+    try { return await broker.acquire({ class: 'builder', what: 'one cpu', cpu: { min: 1, max: 1 }, mem: { min: 1, max: 1 }, abort: abort.signal }, l.system) } catch (error) { return error } finally { clearTimeout(timer) }
+  }
+  return l
+}
+
+describe('R13e (1): a high load with few busy cores gives room', () => {
+  it('load 45, 26.4 CPUs busy, 27 booked: the booking leaves 1 CPU and nothing is unexplained, so it is free', () => {
+    expect(status.freeOf([booked(27)], 0, LIMITS, machine(() => 26.4)).cpu).toBe(1)
+  })
+  it('a 1-CPU, 1 GB builder is granted at once', async () => {
+    const l = lab(() => 26.4)
+    const got = await l.builder(5_000)
+    expect(got instanceof Error ? got.message : got.cpu.grant).toBe(1)
+  })
+})
+
+describe('R13e (2): busy cores that pass the booking leave no room', () => {
+  it('31.5 CPUs busy beside the 27 booked and the reserve of 4: 1 unexplained, 0 free', () => {
+    expect(status.freeOf([booked(27)], 0, LIMITS, machine(() => 31.5)).cpu).toBe(0)
+  })
+  it('the 1-CPU builder is not granted: it still waits after 1.5 s', async () => {
+    const l = lab(() => 31.5)
+    const got = await l.builder(1_500)
+    expect(got).toBeInstanceOf(Error)
+    expect(got.message).toMatch(/stopped while it waited/)
+  })
+})
+
+describe('R13e (3): busy cores that cannot be read fall back to the load', () => {
+  it('null, a throw, NaN or no reader at all: the load of 45 leaves 14 unexplained (the cap), so 0 free', () => {
+    for (const busy of [() => null, () => { throw new Error('unread') }, () => Number.NaN, undefined]) {
+      expect(status.freeOf([booked(27)], 0, LIMITS, machine(busy)).cpu).toBe(0)
+    }
+  })
+  it('the 1-CPU builder waits on the load path', async () => {
+    const l = lab(() => null)
+    expect(await l.builder(1_500)).toBeInstanceOf(Error)
+  })
+  it('macOS (not Linux) reads no busy cores', () => {
+    expect(status.busyCores({ platform: 'darwin', readFile: () => { throw new Error('not read') }, wall: () => 0 })).toBe(null)
+  })
+  it('a /proc/stat that cannot be read or parsed gives null', () => {
+    const base = { platform: 'linux', wall: () => 1_000, stateDir: () => temp('kit-busy-state-'), uid: process.getuid(), pause: () => {} }
+    expect(status.busyCores({ ...base, readFile: () => { throw new Error('EACCES') } })).toBe(null)
+    expect(status.busyCores({ ...base, readFile: () => Buffer.from('intr 1 2 3\n') })).toBe(null)
+  })
+})
+
+describe('R13e (4): the unexplained part is at most half of the CPUs less the reserve', () => {
+  it('no lease, load 45: 31 busy leaves 27 unexplained, capped at 14 (28 - 14 = 14 free); 10 busy leaves 6 (22 free)', () => {
+    expect(status.freeOf([], 0, LIMITS, machine(() => 31)).cpu).toBe(14)
+    expect(status.freeOf([], 0, LIMITS, machine(() => 10)).cpu).toBe(22)
+  })
+  it('a load at or under maxLoad per CPU subtracts nothing, whatever the busy cores', () => {
+    const quiet = { ...machine(() => 31), loadavg: () => [16, 16, 16] }
+    expect(status.freeOf([], 0, LIMITS, quiet).cpu).toBe(28)
+  })
+})
+
+describe('busyCores: two samples of /proc/stat', () => {
+  // the `cpu` line: user nice system idle iowait irq softirq steal guest guest_nice; two cpu<n> lines
+  const stat = (busy, idle, iowait = 0) => Buffer.from(`cpu  ${busy - 30} 10 10 ${idle} ${iowait} 5 5 0 7 0\ncpu0 1 1 1 1 1 1 1 1 0 0\ncpu1 1 1 1 1 1 1 1 1 0 0\nintr 9\n`)
+  it('cpuTicks: user, nice, system, irq, softirq and steal are busy; idle and iowait are not; guest is not added again', () => {
+    expect(status.cpuTicks(stat(100, 300, 50))).toEqual({ busy: 100, total: 450, cpus: 2 })
+    expect(status.cpuTicks('cpu 1 2 3\n')).toBe(null)
+  })
+  it('cold: it samples twice, a short pause apart, and keeps the newer sample in use/machine.json (0600)', () => {
+    const state = temp('kit-busy-state-')
+    const texts = [stat(1_000, 1_000), stat(1_150, 1_050, 100)] // 150 busy of 300 ticks: half of 2 CPUs
+    let [at, pauses] = [10_000, []]
+    const system = { platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => at, readFile: () => texts.shift(), pause: (ms) => (pauses.push(ms), (at += ms)) }
+    expect(status.busyCores(system)).toBeCloseTo(1, 6)
+    expect(pauses).toEqual([500])
+    const kept = JSON.parse(readFileSync(join(state, 'use', 'machine.json'), 'utf8'))
+    expect(kept.samples).toEqual([{ at: 10_500, busy: 1_150, total: 2_300 }])
+  })
+  it('warm: a kept sample 1 to 30 s old pairs with no pause; one over 30 s old is not used', () => {
+    const state = temp('kit-busy-state-')
+    mkdirSync(join(state, 'use'), { mode: 0o700 })
+    writeFileSync(join(state, 'use', 'machine.json'), JSON.stringify({ samples: [{ at: 5_000, busy: 0, total: 1_000 }, { at: 18_000, busy: 1_000, total: 2_000 }] }), { mode: 0o600 })
+    let pauses = 0
+    const system = (at, text) => ({ platform: 'linux', uid: process.getuid(), stateDir: () => state, wall: () => at, readFile: () => text, pause: () => (pauses += 1) })
+    // 20 s: the 18 s sample pairs: 1,600 - 1,000 busy of 3,000 - 2,000 ticks on 2 CPUs (0.6 x 2)
+    expect(status.busyCores(system(20_000, stat(1_600, 1_400)))).toBeCloseTo(1.2, 6)
+    expect(pauses).toBe(0)
+    // 51 s: every kept sample is over 30 s old: a fresh pair (the same text twice: 0 busy of 0 ticks gives null)
+    expect(status.busyCores(system(51_000, stat(1_600, 1_400)))).toBe(null)
+    expect(pauses).toBe(1)
+  })
+})

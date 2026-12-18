@@ -98,7 +98,7 @@ const system = {
   ...(config.gib && { gib: config.gib }),
   ...(config.fastStart && args[0] === 'start' && { now: () => performance.now() * 10 }),
   ...(config.cpus && { cpus: () => config.cpus }),
-  ...(config.loadavg && { loadavg: () => config.loadavg }),
+  ...(config.loadavg && { loadavg: () => config.loadavg, busyCores: () => null }), // busy cores unread: the load stands (R13e)
   ...(config.inMemory && { inMemory: (path) => config.inMemory.includes(path) }),
   ...(config.memory && { memory: () => ({ total: config.memory.totalGb * 1024 ** 3, available: config.memory.availableGb * 1024 ** 3 }) }),
   readFile: (path) => {

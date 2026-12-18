@@ -51,7 +51,8 @@
 // each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
 // FREE CPU (broker-status.mjs freeOf): the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
 // live holds of holds.jsonl (each its `cpu`, or 1); with the one-minute load per CPU over workers.maxLoad, also less
-// the load that these leave unexplained, but by at most half of the CPUs less the reserve. FREE MEMORY: MemAvailable
+// the use that these leave unexplained, but by at most half of the CPUs less the reserve: the measured busy cores
+// (broker-status.mjs busyCores, Linux), the load only where they cannot be read (R13e). FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
 // THE QUEUE: class order (release, final, builder, nightly), then arrival. THE HEAD is the first waiting run that no
 // name blocks; it starts when its minimum fits (and broker-psi.mjs holdNew does not hold it) or, while no lease is live,
@@ -99,7 +100,7 @@ import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { parse as parseArgs, run, startedFrom } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
-import { fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
+import { busyCores, fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -134,6 +135,8 @@ export const SYSTEM = Object.freeze({
   wall: () => Date.now(),
   cpus: () => machineCpus(), // the machine's, never a scope's quota (R12)
   loadavg: () => loadavg(),
+  /** The CPUs busy now, measured (broker-status.mjs busyCores; its samples in this system's state folder), or null. */
+  busyCores() { return busyCores(this) },
   settings: (cwd) => readCommitSettings('HEAD', cwd),
   identity: (pid) => identity(pid, LEDGER_SYSTEM),
   leader: (pid) => startedIdentity(pid, LEDGER_SYSTEM), // the command's leader, even once it ended (CI, 7d65f92)

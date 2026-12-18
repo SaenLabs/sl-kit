@@ -27,6 +27,17 @@
 //   judgedRoom(one, free, lentRoom)  { cpu, mem }: THE FIGURE A RUN IS JUDGED BY
 //   fitsIn(room, one), lendsTo(head, free, lent)  its minimum fits a room; the head fits only the lent room (broker.mjs)
 //   freeOf(others, held, limits, system)  { cpu, mem, short }: broker.mjs's FREE CPU and FREE MEMORY (moved here, 1.9.5)
+//                             MEASURED USE (R13e): when the one-minute load per CPU passes workers.maxLoad, the use the
+//                             grants, holds and reserve leave unexplained is the busy cores (system.busyCores()), not
+//                             the load, which also counts runnable waiters and tasks in uninterruptible sleep (a load
+//                             of 45 on 32 CPUs with 26 busy); the load stays the figure only where busy cores cannot
+//                             be read (macOS, a failed read). The load stays the trigger: it is never below the busy
+//                             cores of its minute, so a low load leaves nothing unexplained either way
+//   busyCores(system)         Linux: the CPUs busy between two samples of /proc/stat's `cpu` line (user, nice, system,
+//                             irq, softirq and steal are busy; idle and iowait are not), or null. The earlier sample is
+//                             the newest one kept 1 to 30 s old in `use/machine.json` of the state folder (0600), which
+//                             each read adds to (one a second at most), so a waiting run's looks (one a second) pair
+//                             with no sleep; with none kept, it samples twice PAIR_MS apart (a short sleep, once)
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -51,7 +62,8 @@
 //   statusOf(look, limits, on, only, system)  a promise of statusLines for broker.mjs's view: it asks the modules
 //                             (broker-log.mjs modules' on) for holdNew, list and review, and counts the incidents
 //                             when watchman.mjs is beside broker.mjs
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
@@ -85,14 +97,60 @@ export function freeOf(others, held, limits, system) {
   const cpuGranted = sum(others, (lease) => lease.cpu.grant)
   let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
   const load = system.loadavg()[0]
-  const unexplained = Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu))
-  if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) cpu -= Math.min(unexplained, Math.floor((limits.cpus - limits.reserveCpu) / 2))
+  if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) {
+    const busy = attempt(() => system.busyCores?.() ?? null) // MEASURED USE; the load where it cannot be read
+    const unexplained = Math.max(0, Math.ceil((Number.isFinite(busy) && busy >= 0 ? busy : load) - cpuGranted - held - limits.reserveCpu))
+    cpu -= Math.min(unexplained, Math.floor((limits.cpus - limits.reserveCpu) / 2))
+  }
   const unused = (lease, used = system.memoryUse(lease)) => (Number.isFinite(used) ? Math.max(0, lease.mem.grant - used / GIB) : lease.mem.grant)
   const memory = system.memory()
   const mem = memory === null ? 0 : memory.available / GIB - limits.reserveMemGb - sum(others, unused)
   // short: what is missing below 0 (other work holds it), which a give-back must make too
   const raw = { cpu: Math.floor(cpu), mem: tenth(mem) }
   return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) } }
+}
+
+const [BUSY_MIN_MS, BUSY_KEEP_MS, PAIR_MS, KEPT_MAX] = [1_000, 30_000, 500, 40]
+/** /proc/stat's text: { busy, total } ticks of its `cpu` line and the CPUs it lists (`cpu<n>` lines), or null. Guest
+ * time is inside user and nice already. */
+export function cpuTicks(text) {
+  const fields = /^cpu +(\d+(?: +\d+){7,})/m.exec(String(text))?.[1].split(/ +/).map(Number)
+  if (fields === undefined) return null
+  const [user, nice, sys, idle, iowait, irq, softirq, steal] = fields
+  const busy = user + nice + sys + irq + softirq + steal
+  const cpus = (String(text).match(/^cpu\d+ /gm) ?? []).length
+  return Number.isSafeInteger(busy + idle + iowait) && cpus > 0 ? { busy, total: busy + idle + iowait, cpus } : null
+}
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+/** The samples kept in use/machine.json, oldest first, each at most BUSY_KEEP_MS old and not in the future. */
+function keptTicks(system, now) {
+  const kept = attempt(() => JSON.parse(openState(system).read('use/machine.json')?.toString() ?? 'null'))
+  const fine = (one) => Number.isFinite(one?.at) && one.at <= now && one.at >= now - BUSY_KEEP_MS && Number.isSafeInteger(one.busy) && Number.isSafeInteger(one.total)
+  return Array.isArray(kept?.samples) ? kept.samples.filter(fine).sort((a, b) => a.at - b.at) : []
+}
+function keepTicks(system, samples) {
+  const folder = join(openState(system).path, 'use')
+  attempt(() => mkdirSync(folder, { mode: 0o700 }))
+  const stat = lstatSync(folder)
+  if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) return // not this user's own folder
+  const draft = join(folder, `.${randomUUID()}`)
+  writeFileSync(draft, JSON.stringify({ samples: samples.slice(-KEPT_MAX) }), { flag: 'wx', mode: 0o600 })
+  renameSync(draft, join(folder, 'machine.json'))
+}
+/** The CPUs busy now, measured (Linux), or null. See the top of this file. */
+export function busyCores(system) {
+  if (system.platform !== 'linux') return null
+  const read = () => ({ at: system.wall(), ...cpuTicks(system.readFile('/proc/stat').toString('latin1')) })
+  return attempt(() => {
+    let now = read()
+    if (!(now.total > 0)) return null
+    const kept = keptTicks(system, now.at)
+    let base = kept.findLast((one) => one.at <= now.at - BUSY_MIN_MS)
+    if (base === undefined) [base, now] = [now, ((system.pause ?? pause)(PAIR_MS), read())]
+    if (!(kept.at(-1)?.at > now.at - BUSY_MIN_MS)) attempt(() => keepTicks(system, [...kept, { at: now.at, busy: now.busy, total: now.total }]))
+    const [busy, total] = [now.busy - base.busy, now.total - base.total]
+    return total > 0 && busy >= 0 && busy <= total ? (busy / total) * now.cpus : null
+  })
 }
 
 /** Why a waiting run waits. See the top of this file. */
