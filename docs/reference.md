@@ -192,7 +192,9 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   given), then of arrival, and starts when enough is free: nobody polls. The run sees its grant as `SAEN_CPUS` and
   `SAEN_MEM_GB`, and `{cpus}` in its arguments is replaced by it (`pytest -n {cpus}`, `vitest --maxWorkers={cpus}`).
   The full check takes its own `final` lease: start it with `node .saen/full-check.mjs start`, never through
-  `broker.mjs run`.
+  `broker.mjs run`. Its memory limit (kit 1.9.3, `fullCheck.memoryMaxGb` not set) inside an outer lease asked with
+  `--mem` is the larger of half the memory and `grant - max(1 GB, 10% of the grant)`, at most three quarters of the
+  computer's memory and any `memory.max` over the run; `start` prints the limit and its source.
 - The broker keeps `broker.reserveCpu` CPUs (4 when missing) and `broker.reserveMemGb` GB (8 when missing) for your own
   work, at most a quarter of the computer. On Linux with user systemd, each run starts in its own scope with a CPU limit, and with a memory limit only when
   it states `--mem` (never below 1.25 times what it uses), and a lower class gives CPU and memory back while it runs when
@@ -296,10 +298,16 @@ own when every name in `layers` is one this package ships).
   Each lease's own process measures its CPU use every 5 seconds (its scope's `cpu.stat` `usage_usec`, else its process
   tree's CPU time). When the waiting run at the head of the queue does not fit the booked room, the broker counts each
   running lease at what it uses: its CPUs over the last window of at least 10 seconds times 1.25, never below its
-  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking), and its
-  memory at the larger of its minimum and 1.25 times what it uses now. That room is capped by the machine: never more
-  CPUs than are idle by the one-minute load, never more memory than MemAvailable, less the reserve in both. A run that
-  `broker.mjs run` starts may start on it; its lease and its `status` line say `lent`, and no lender's limits change.
+  minimum and never above its grant (a lease with fewer than two samples 10 seconds apart counts its booking). Its
+  memory (kit 1.9.3) holds back `max(0, min(grant - used, margin))`, the margin the larger of 1 GB and 15% of the grant;
+  its minimum plays no part, so a fixed booking lends too. `used` is the highest memory reading of the last 60 seconds; a
+  lease younger than 60 seconds, or unreadable, holds back its whole grant, and one older with no samples (started by an
+  older kit) is read live. That room is capped by the machine: never more CPUs than are idle by the one-minute load,
+  never more memory than MemAvailable, less the reserve in both. The memory grants of the live `lent` leases together
+  never pass `broker.reserveMemGb`. A run that `broker.mjs run` starts may start on it; CPUs that fit the booked room are
+  judged by it and only memory by the lent room, and while another run waits behind it, it is granted its minimum CPUs
+  and memory. Its lease and its `status` line say `lent` (the free line reads `booked, <n> GB lent`), no lender's limits
+  change, and the broker's own give-back does nothing for a run that fits the lent room.
   Taking it back: when a lender's use rises so that the counted CPUs pass the room, the borrowers are lowered towards
   their minimum (CPUQuota, the newest borrower first) at the next measure, within 30 seconds, with the line
   `broker: took back <n> CPUs from <class> '<what>' (lent room short)` and a `take-back` event; no process is stopped.
@@ -307,7 +315,7 @@ own when every name in `layers` is one this package ships).
   `broker.lend` set to `off`,
   or with no live caps (macOS, no user systemd, `broker.caps` `off`), the broker books as kit 1.9.0 did, and `status`
   says `lend: off (<why>)` once. Set the key only once every worktree has kit 1.9.1: an older kit calls it unknown.
-  Lending counts a lease at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18 however
+  Lending counts a lease's CPUs at no less than its minimum: a `final` run booked with a minimum of 18 CPUs holds 18 however
   little it uses, so a second 18-CPU run beside it on 28 usable CPUs still waits. Give such runs a low minimum
   (`--cpu 4-18`, or `broker.classCpu`) and the second one starts on lent room.
 - Small runs pass a waiting builder (kit 1.9.2): when the head of the queue is a `builder` or `nightly` run that cannot
@@ -1086,7 +1094,9 @@ part that ran red is not run again without a new commit. A part still red in und
 Each pass it measures, per repo: the idle-wait minutes (a run with no stack to wait for, waiting while the free CPUs
 and memory cover its minimum; target 0; a wait for a name, or behind a `final` or `release` head, still counts),
 written to `<state folder>/watchman/idle-wait.json` as `{ "<repo id>": <minutes today> }`; a run using under half of
-the CPUs it booked (a final too); a run with no progress for 15 minutes; a run waiting 5 minutes for a stack. A full
+the CPUs it booked (a final too); a run with no progress for 15 minutes (kit 1.9.3: a run that used 0.5 CPU or more, or
+moved its memory by 100 MB or more, over the last 60 seconds is busy, and silent only after 60 minutes without
+progress); a run waiting 5 minutes for a stack. A full
 pass also reads each repo's epics with a batch record in the last 24 hours or a live run: on the newest record's
 commit, a part that ran red 10 minutes ago with no fix started (no newer `fix/` branch, `fix` run or branch holding
 that commit); at the tip of the branch that holds that commit (no such branch: nothing), the next batch with approved

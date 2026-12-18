@@ -37,10 +37,9 @@
 // missing, writing nothing; and, before any wait, for --ports over what broker.ports holds in HEAD's settings.
 // --ports N (1 to broker.portBlock, at most 64) or block (a whole block, as broker.mjs run): the final lease holds
 // those ports of broker.ports for the whole check (broker-ports.mjs), in SAEN_PORTS and SAEN_PORT. --port P: {port}.
-// SKIPPED TESTS (skipped-tests.mjs): the command gets SAEN_REPORT_DIR; a run that exited 0 asks commands.skipList for
-// its skipped tests, and a skip not allowed makes the result `failed` (its record's what `fail`, exit 1). wait and
-// status print the `skipped tests: ...` line (and the refused names after the other lines); the skip line names the
-// full-run record.
+// SKIPPED TESTS (skipped-tests.mjs): the command gets SAEN_REPORT_DIR; a run that exited 0 asks commands.skipList
+// for its skips; a skip not allowed makes it `failed` (record what `fail`, exit 1). wait and status print the
+// `skipped tests: ...` line (the refused names after the others); the skip line names the full-run record.
 //
 // THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
 // failed, incomplete, changed, cut, passed (kit 1.8.2 R13: `cut` only for a run that would otherwise have passed). Only the check's exit code says whether it passed: never its output.
@@ -57,11 +56,10 @@
 //                or groups a time limit cut. wait and status name them: `cut: <m> files (node .saen/full-check.mjs
 //                cut --run <id>)`
 // THE CHECK RECORD (kit 1.8.2, R14 M2): before it saves the result, the runner appends the run's `full-run` record to
-// the check-record store (full-check-results.mjs appendRunRecord): the only full-run evidence the PR rule
-// trusts. A cancelled or timed-out run's signal is SIGTERM, an over-memory one's SIGKILL, whatever the command's own
-// exit was (STOP_SIGNAL). Its epic is --epic, else the one HEAD's branch names through integrationBranch; with none, or a store that
-// refuses it, no record is written, the result keeps why as `recordNotWritten`, and wait and status print
-// `check record: not written (<why>)`. A refused run ran nothing and writes none.
+// the check-record store (full-check-results.mjs appendRunRecord), the only full-run evidence the PR rule trusts.
+// A cancelled or timed-out run's signal is SIGTERM, an over-memory one's SIGKILL (STOP_SIGNAL). Its epic is --epic,
+// else the one HEAD's branch names (integrationBranch); with none, or a store that refuses it, the result keeps why
+// as `recordNotWritten` (`check record: not written (<why>)`). A refused run writes none.
 // The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
 // the result as `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
 //
@@ -72,66 +70,59 @@
 // the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
 // checks are saved, and wait and status print each of them. Not set: none of this.
 //
-// KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node before anything starts,
-// and prints one `plan:` line (the planned time, the CPUs and the shards) before the runner starts; a failed run that
-// ended in under 10 s with exit 1 or 127 gets the line `hint: check \`node --version\``.
+// KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node first, and prints one
+// `plan:` line (planned time, CPUs, shards) before the runner starts; a failed run that ended in under 10 s with exit
+// 1 or 127 gets the line `hint: check \`node --version\``.
 //
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
 // The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_CUT_FILE (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
 //
-// CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file
-// in `git ls-files -v` has the tag H (so none is assume-unchanged or skip-worktree, as a sparse checkout is), and
-// every git command worked. git runs with no hooks, no file monitor and no untracked cache, and ignores any GIT_*
-// value from outside (opt-in.mjs's openRepo, SAFE_GIT and gitEnv). The kit's own token log is not counted
-// (work-state.mjs treeClean).
+// CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file in
+// `git ls-files -v` has the tag H (none assume-unchanged or skip-worktree), and every git command worked. git runs
+// with no hooks, file monitor or untracked cache, and ignores any GIT_* value from outside (opt-in.mjs openRepo,
+// SAFE_GIT, gitEnv). The kit's own token log is not counted (work-state.mjs treeClean).
 //
 // THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves its
-// record, checks this worktree's other runs and the total memory limit, takes a broker.mjs lease of class `final`
-// named by the run id (the CPUs of broker-caps.mjs classRange('final'), as `broker.mjs run` takes them, 2 GB up to a
-// quarter of the memory limit, see finalLease; it waits in the broker's line, saving `queued` with its place;
-// SAEN_BROKER=off means no lease, and a broker that refuses or fails means no lease with its reason saved as `noLease`
-// in `started` and printed by `start`; a SIGTERM while it waits leaves the line and saves `cancelled`, and a broker
-// cancel (exit 4) is a refusal, never a run outside; INSIDE A LEASE, SAEN_LEASE naming a live lease of this user, it
-// takes none and runs within that grant, as broker.mjs run does, and `start` says so in one line on stderr; when that
-// lease ends while the check runs (two failed reads of its grant, a second apart (N5); one alone is a read race), the
-// check is stopped as `cancelled`: start it outside `broker.mjs run`), checks again that the work tree is clean and
+// record, checks this worktree's other runs and the total memory limit, takes its `final` lease (finalLease; it waits
+// in the broker's line, saving `queued` with its place; `start` prints a `noLease` reason; a SIGTERM while it waits
+// saves `cancelled`; a broker cancel, exit 4, is a refusal, never a run outside; INSIDE A LEASE, SAEN_LEASE naming a
+// live lease of this user, it takes none, runs within that grant and `start` says so on stderr; when that lease ends
+// while the check runs (two failed reads of its grant a second apart, N5), the check is stopped as `cancelled`: start
+// it outside `broker.mjs run`), checks again that the work tree is clean and
 // on the same commit, saves `started` (with the lease id, or null; inside a lease, `within` with its id), and only
 // then runs the command with /bin/bash -c in the top folder, in its own group, with the environment `start` was
 // given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and SAEN_PROGRESS_FILE (<state>/progress/<lease>.txt, broker-log.mjs
-// progressFile), and no input. It frees its own lease once the group is stopped. PROGRESS: the runner writes one line
-// to that file, `full check <run id>: <state>`, only when the state changes: `queued` (the file of its waiting entry,
-// whose id the lease takes), `running`, then the result; never on a timer, so a hung check's line stops changing.
-// The environment is never saved. The check's output goes to the run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers
-// stops what is left in the group, the runner excepted: SIGTERM, up to 10 seconds, never a standing service, and
-// SIGKILL only over the memory limit (`force`).
+// progressFile), and no input. It frees its own lease once the group is stopped. PROGRESS: one line in that file,
+// `full check <run id>: <state>`, written only when the state changes (`queued`, in its waiting entry's file, whose id
+// the lease takes; `running`; the result), never on a timer. The environment is never saved; the output goes to the
+// run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers stops what is left in the group
+// but the runner: SIGTERM, up to 10 s, never a standing service, SIGKILL only over the memory limit (`force`).
 //
-// THE MEMORY LIMIT, for the group without the runner. M is the computer's memory or, on Linux, the smallest
-// memory.max on the runner's own cgroup path, whichever is smaller. The limit is fullCheck.memoryMaxGb, lowered
-// to three quarters of M when it is higher, or half of M when it is not set. A reading adds up RSS
-// (/proc/<pid>/statm; macOS /bin/ps). On Linux a reading over the limit is taken again as PSS (smaps_rollup),
-// and only that counts. THE TOTAL: the limits of every check that could still be going, for this user in any
-// repo, plus this one's, may not be more than three quarters of M. One whose limit is unknown counts as half of
-// M; one whose record is good but whose runner or group cannot be read, as the larger of its limit and half.
+// THE MEMORY LIMIT, for the group without the runner. M is the smaller of the computer's memory and (Linux) the
+// smallest memory.max on the runner's cgroup path. The limit is fullCheck.memoryMaxGb, at most three quarters of M,
+// or half of M when not set; then, inside an outer lease asked with --mem, at least leaseLimit's. start prints its
+// source; an over-memory stop's why names the booking and the free memory. A reading adds up RSS (/proc/<pid>/statm;
+// macOS /bin/ps); on Linux one over the limit is taken again as PSS (smaps_rollup), and only that counts. THE TOTAL:
+// the limits of every check that could still be going, for this user in any repo, plus this one's (counted at most
+// that), may not be more than three quarters of M. One whose limit is unknown counts as half of M; one
+// whose record is good but whose runner or group cannot be read, as the larger of its limit and half.
 //
-// WHERE: checks/<repo id>/<run id>/ in run-ledger.mjs's state folder (SAEN_STATE_DIR in tests only), with its
-// safe-file functions. The repo id is a hash of run-ledger.mjs's repoPath. A run id starts with a hash of the
-// worktree's top folder. Nothing here deletes a run.
+// WHERE: checks/<repo id>/<run id>/ in run-ledger.mjs's state folder (SAEN_STATE_DIR in tests only). The repo id is
+// a hash of run-ledger.mjs's repoPath; a run id starts with a hash of the worktree's top folder. Nothing deletes a run.
 //
-// THE TEMP FOLDER. When the temp folder the check would get ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory, so a
-// big suite can fill it or slow down), the check gets TMPDIR=saen-kit/tmp/<run id> in the user's cache folder
-// ($XDG_CACHE_HOME when it is a full path, else $HOME/.cache, else the user record's home/.cache; 0700), made just
-// before `started` is saved, which records it as `tmp`. Never in the kit's state folder: run-ledger.mjs refuses temp
-// paths inside it, so a suite run with TMPDIR there fails. Only when the cache folder is known to be on disk and is
-// not inside the state folder; else the check keeps its temp folder and `started` says why in `tmpKept`. The runner
-// removes that folder once the group is stopped, before the result is saved; a folder it cannot remove is named in
-// the result's why. parallel-suite.mjs's groups and its private folder follow TMPDIR, so they move with it.
+// THE TEMP FOLDER. When the check's temp folder ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory), the check gets
+// TMPDIR=saen-kit/tmp/<run id> in the user's cache folder ($XDG_CACHE_HOME when a full path, else $HOME/.cache, else
+// the user record's home/.cache; 0700), made just before `started`, which records it as `tmp`; only when that folder
+// is known to be on disk and is not inside the kit's state folder (run-ledger.mjs refuses temp paths there), else
+// `started` says why in `tmpKept`. The runner removes it once the group is stopped, before the result; one it cannot
+// remove is named in the result's why. parallel-suite.mjs's groups and private folder follow TMPDIR.
 //
-// The runner calls saveOnce, which reads the umask; node's manual says that sets it to 0 for a moment. So this
-// script uses only node's sync file functions, and starts nothing while one runs (run-ledger.mjs, checkUmask).
+// saveOnce reads the umask, which sets it to 0 for a moment: so this script uses only sync file functions and starts
+// nothing while one runs (run-ledger.mjs, checkUmask).
 //
-// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, decide, outerEnded, diskTemp, cacheFolder
-// and insideFolder, for its tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that
+// Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, leaseLimit, decide, outerEnded, diskTemp,
+// cacheFolder, insideFolder for its tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that
 // could still be going ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the
 // time in ms its runner saved (`started`, else its record), or null. It throws when the state folder or a list of
 // runs cannot be read.
@@ -407,6 +398,15 @@ export function memoryLimit(gb, computer, cgroup, gib = GIB) {
   if (gb === null) return { bytes: Math.floor(Math.min(computer, cgroup) / 2), lowered: false }
   return gb * gib > most ? { bytes: most, lowered: true } : { bytes: gb * gib, lowered: false }
 }
+
+/** 114.3: `base` raised to an outer lease's (`entry`) --mem grant less max(1 GB, 10%), at most 3/4 of computer, cgroup. */
+export function leaseLimit(base, entry, computer, cgroup) {
+  const [g, mem] = [(entry?.mem?.grant ?? 0) * GIB, entry?.mem ?? {}]
+  const up = Math.floor(Math.min(g - Math.max(GIB, g / 10), (computer * 3) / 4, cgroup))
+  const asked = entry?.memCap === true || mem.min > 1 || mem.max > 4 // else the 1-4 GB default
+  return asked && up > base.bytes ? { bytes: up, lowered: false, from: `lease grant (${mem.grant} GB of lease ${entry.id})` } : base
+}
+const gbOf = (bytes) => `${(bytes / GIB).toFixed(2)} GB`
 
 /** Linux: bytes per page, from this process's own two figures for the same memory; null when unclear. */
 function pageSize(system) {
@@ -690,13 +690,11 @@ function progressOf(runId) {
 // ── the runner ──
 
 /**
- * The runner's `final` lease, named by the run id. With L the memory limit in GB: the CPUs of classRange('final'), as
- * acquire() gives a spec without cpu (110.12: one rule with `broker.mjs run`), memory from 2 GB (L when less) up to a
- * quarter of L, at least 4 GB and at most L; `ports` test ports when asked; no scope (acquire() starts none). It waits
- * in the broker's line. null with SAEN_BROKER=off, and
- * { noLease: <why> } when the broker refuses or fails: the check then runs as before, and `started` says `lease: null`
- * (and `noLease`). Inside a live lease of this user (SAEN_LEASE): no second lease; the
- * outer one's id and grant, its memory at most the memory limit, marked `within` (never freed here).
+ * The runner's `final` lease, named by the run id. With L the memory limit in GB: the CPUs of classRange('final') (as
+ * acquire() gives a spec without cpu, 110.12), memory from 2 GB (L when less) up to a quarter of L, at least 4 GB and
+ * at most L; `ports` when asked; no scope. It waits in the broker's line. null with SAEN_BROKER=off; { noLease: <why> }
+ * when the broker refuses or fails (the check runs as before, `started` says `lease: null` and `noLease`). Inside a
+ * live lease of this user (SAEN_LEASE): the outer one's id and grant, memory at most L, marked `within`, never freed.
  */
 async function finalLease(runId, bytes, abort, onWait, ports, names, plan, system) {
   const env = system.env()
@@ -721,6 +719,13 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
     if (k !== undefined) onWait(Number(k), why === undefined ? undefined : safeText(why).slice(0, 200))
   }
   return acquire(spec, { ...system, err }).catch((error) => { if (error?.exit === 4) throw error; return { noLease: safeText(String(error?.message ?? error)).slice(0, 200) } }) // 4: cancelled (113.3): refused, never run outside
+}
+
+/** 114.3: an over-memory stop's why: the limit, its source, the booking behind it, the free memory now. */
+function overOf(limit, lease, system) {
+  const grant = lease?.within ? attemptOr(() => grantOf(lease.id, system).mem, null) : lease?.mem.grant
+  const free = attemptOr(() => system.memory().available, NaN)
+  return `over the memory limit of ${gbOf(limit.bytes)} (${limit.from}); booking: ${lease === null ? 'none' : `lease ${lease.id}, ${grant} GB`}; free memory: ${free >= 0 ? gbOf(free) : 'unknown'}`
 }
 
 /** The user's cache folder (THE TEMP FOLDER, top of this file), or null when no full path is known. */
@@ -832,7 +837,11 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const computer = computerMemory(system)
     const cgroup = cgroupMemory(system)
     if (computer === null || cgroup === null) refuse('the memory the check can use cannot be read')
-    limit = memoryLimit(settings.fullCheck.memoryMaxGb, computer, cgroup, system.gib)
+    const gb = settings.fullCheck.memoryMaxGb
+    limit = { ...memoryLimit(gb, computer, cgroup, system.gib), from: gb !== null ? 'setting' : `half the ${cgroup < computer ? 'cgroup' : 'computer'}` }
+    const { SAEN_BROKER: off, SAEN_LEASE: id } = system.env()
+    const live = off !== 'off' && gb === null && attemptOr(() => grantOf(id, system), null) !== null
+    limit = leaseLimit(limit, live ? attemptOr(() => brokerSnapshot(system).leases.find((one) => one.id === id), null) : null, computer, cgroup)
     plan = AROUND.planOf({ settings, top, commit, epicAsked, again }, system)
     if (plan.refused !== undefined) refuse(plan.refused)
     plan = FIRST.sized(plan, settings, system)
@@ -849,6 +858,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     timeoutMinutes: settings?.fullCheck.timeoutMinutes ?? 0,
     memoryLimit: limit?.bytes ?? null,
     lowered: limit?.lowered ?? false,
+    memoryFrom: limit?.from ?? null,
     runner: { pid: me.pid, bootId: me.bootId, start: me.start, group: me.group, uid: me.uid },
     at: system.wall(),
   }
@@ -888,7 +898,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     // the total, and the half that counts for a run whose limit is unknown, are of M, the same M as the limit
     const usable = Math.min(computer, cgroup)
     const half = Math.floor(usable / 2)
-    let total = limit.bytes
+    let total = Math.min(limit.bytes, Math.floor((usable * 3) / 4)) // 114.3: its own raised limit never refuses it
     const halves = []
     for (const one of listRuns(state, system)) {
       if (one.id === runId) continue
@@ -971,7 +981,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const page = system.platform === 'linux' ? pageSize(system) : 0
   let failures = 0
   let measuredOut = false
-  let lostLease = null
+  let [lostLease, overWhy] = [null, null]
   while (exit === null && stop === null) {
     if (system.now() >= deadline) {
       stop = 'timed-out'
@@ -991,7 +1001,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
       }
     } else {
       failures = 0
-      if (reading.bytes > limit.bytes) stop = 'over-memory'
+      if (reading.bytes > limit.bytes) [stop, overWhy] = ['over-memory', overOf(limit, lease, system)]
     }
     if (stop !== null) break
     await new Promise((done) => {
@@ -1028,7 +1038,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const ended = ok && result === 'failed'
   const kept = AROUND.closeRun(plan, { top, commit, epic: epicFound.epic, runId, dir: join(state.path, folder), result,
     ended, same, cut, left, loaded, record: hash }, system)
-  const reason = [stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
+  const reason = [overWhy, stoppedWhy, gitWhy, tempLeft, cutRead.bad].filter(Boolean).join('; ') || null
   const smoke = FIRST.readSmoke(join(state.path, folder, 'smoke.txt'))
   return finish({
     state: result,
@@ -1183,6 +1193,10 @@ function report(run, word, system, top, overridden) {
   return { lines: describe(run, shown, overridden, named(left)), code }
 }
 
+/** start's lines for the memory limit and (114.3) its source. */
+const limitLines = (record, system) => [`memory limit: ${(record.memoryLimit / system.gib).toFixed(2)} GB${record.lowered ? ' (memory limit lowered)' : ''}`,
+  `memory limit from: ${safeText(record.memoryFrom ?? 'unknown')}`]
+
 async function start(asked, { top, state, repoId, out, err, system }) {
   const node = nodeCheck(top) // kit 1.8.8: before anything starts
   if (node.refuse) refuse(node.refuse)
@@ -1249,17 +1263,16 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     if (record && run.started === 'missing' && run.queued !== null) {
       if (outerLease !== undefined) err(ignoredLease)
       out(`queued: ${runId} ${waitsFor(run.queued)}`)
-      out(`memory limit: ${(run.record.memoryLimit / system.gib).toFixed(2)} GB${run.record.lowered ? ' (memory limit lowered)' : ''}`)
+      limitLines(run.record, system).forEach(out)
       return 0
     }
     if (run.started !== 'missing' && run.started !== 'bad' && record) {
-      const gb = (run.record.memoryLimit / system.gib).toFixed(2)
       const { within, cpus, memGb } = run.started
       if (typeof within === 'string') err(`inside lease ${safeText(within)}, the check runs within its grant (${cpus} CPUs, ${memGb} GB); no second lease`)
       else if (outerLease !== undefined) err(ignoredLease)
       if (typeof run.started.noLease === 'string') err(`no broker lease (${safeText(run.started.noLease)}): the check runs outside the broker`)
       out(`started: ${runId}`)
-      out(`memory limit: ${gb} GB${run.record.lowered ? ' (memory limit lowered)' : ''}`)
+      limitLines(run.record, system).forEach(out)
       return 0
     }
     if (system.now() >= end) break
@@ -1398,10 +1411,8 @@ export async function main(args, system = SYSTEM) {
 }
 
 /**
- * How node started this script: 'file' from its file, also through a symbolic link; 'text' when node was given
- * its text, through stdin or with -e; 'search' when node had to look for it: for `node <folder>`, when the
- * folder's package.json (or index.js) leads to this script, and for `node x`, when x.js does; null when it was
- * not started but imported. (As in fix-lane-check.mjs.)
+ * How node started this script: 'file' from its file (also through a link); 'text' through stdin or -e; 'search'
+ * when node looked for it (`node <folder>` or `node x` leading here); null when imported. (As fix-lane-check.mjs.)
  */
 function startedFrom() {
   try {
