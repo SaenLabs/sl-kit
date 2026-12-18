@@ -2,7 +2,7 @@
  * process-kit-broker-soft.test.mjs — story 117.4: soft CPU limits on macOS (`kit/core/.saen/broker-soft.mjs`, started
  * from `kit/core/.saen/broker-run.mjs`; the watchman's `soft-limit` rule in watchman-rules.mjs and watchman-checks.mjs).
  *
- * macOS has no cgroups, so a lease over its CPU grant + 0.5 for 30 s gets its process group reniced to 10 (absolute
+ * macOS has no cgroups, so a lease over its CPU grant + 0.5 for 30 s (from its first sample over) gets its process group reniced to 10 (absolute
  * form, once a process, only below 10) and one `soft-limit` event (restored: false: an unprivileged user cannot lower a
  * nice value back). ps, renice, the clock and the timer are injected here: nothing is started and nothing is reniced.
  *
@@ -106,16 +106,18 @@ describe('117.4 the watch: over for 30 s, reniced once, one event', () => {
     expect(lab.err.join('')).toMatch(/used 2 CPUs for 30 s, over its grant of 1: 3 of its processes now run at nice 10 until it ends/)
   })
 
-  it('six samples over at the 5 s pace are 30 s; a sample under (grant + 0.5 or less) starts the count again', () => {
+  // 1.9.6 review (M2): the 30 s run from the first sample over (it ran from the sample before, 25 s observed), so the
+  // first over sample at 30 s fires at 60 s, not 55 s
+  it('30 s from the first sample over at the 5 s pace; a sample under (grant + 0.5 or less) starts the count again', () => {
     const lab = mac()
     watch(lab)
     for (const at of [5_000, 10_000, 15_000, 20_000]) lab.at(at)
     lab.rows = [...BROKER, ...BUSY.map((one) => ({ ...one, cpu: one.cpu === undefined ? 0 : 75 }))] // 1.5 cores: not over
     lab.at(25_000)
     lab.rows = [...BROKER, ...BUSY, ...OTHER]
-    for (const at of [30_000, 35_000, 40_000, 45_000, 50_000]) lab.at(at)
+    for (const at of [30_000, 35_000, 40_000, 45_000, 50_000, 55_000]) lab.at(at)
     expect(lab.renices).toEqual([])
-    lab.at(55_000)
+    lab.at(60_000)
     expect(lab.renices).toHaveLength(3)
     expect(lab.events).toHaveLength(1)
   })
@@ -250,18 +252,21 @@ describe('117.4 the event type and the watchman rule', () => {
   const look = (soft, used = null) => ({ queue: [], leases: [lease], free: null, now: NOW, gap: 0, idle: {}, used: () => used, silent: () => 0, soft: () => soft })
   const softOnly = (found) => found.filter((one) => one.rule === 'soft-limit')
 
-  it('the watchman lists a lease over its grant for 10 min as a lead item, and not before', () => {
+  // 1.9.6 review (M4): the item says what was measured (reniced N min ago, what it used then, its grant), not that the
+  // lease is over its grant for 10 min; it was "used 2 CPUs, grant 1, 10 min; at nice 10"
+  it('the watchman lists a lease reniced 10 min ago as a lead item, and not before', () => {
     expect(softOnly(R.measureFindings(look(event(9.9))))).toEqual([])
     const found = softOnly(R.measureFindings(look(event(10))))
-    expect(found).toEqual([{ rule: 'soft-limit', subject: LEASE.id, repo: 'repo-a', target: { lease: LEASE.id }, action: "builder 'busy loops' used 2 CPUs, grant 1, 10 min; at nice 10" }])
+    expect(found).toEqual([{ rule: 'soft-limit', subject: LEASE.id, repo: 'repo-a', target: { lease: LEASE.id }, action: "builder 'busy loops' reniced 10 min ago (it used 2 CPUs, grant 1)" }])
     expect(R.decide(found, {})).toEqual([{ rule: 'soft-limit', level: 'lead', subject: LEASE.id, act: 'report', repo: 'repo-a' }])
     expect(softOnly(R.measureFindings(look(undefined)))).toEqual([])
   })
 
-  it('a reading that shows the lease back under its grant + 0.5 clears it; no reading keeps it', () => {
-    expect(softOnly(R.measureFindings(look(event(12), 1.4)))).toEqual([])
-    expect(softOnly(R.measureFindings(look(event(12), 1.6)))).toHaveLength(1)
-    expect(softOnly(R.measureFindings(look(event(12), undefined)))).toHaveLength(1)
+  // 1.9.6 review (M4): a reading under the grant cleared it, but on macOS there is no reading (cpuUsed is Linux only),
+  // so the item stays while the lease lives, whatever the reading; it was cleared by a reading of 1.4
+  it('the item stays while the lease lives, whatever the reading, and goes with the lease', () => {
+    for (const used of [1.4, 1.6, undefined]) expect(softOnly(R.measureFindings(look(event(12), used)))).toHaveLength(1)
+    expect(softOnly(R.measureFindings({ ...look(event(12)), leases: [] }))).toEqual([])
   })
 
   it('watchman-checks.mjs measures reads the soft-limit events on macOS only, and checks the rule each pass', () => {

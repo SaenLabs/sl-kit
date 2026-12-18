@@ -139,7 +139,8 @@ describe('install on macOS', () => {
     expect(text).toContain('<key>ProcessType</key><string>Background</string>')
     expect(text).toContain('<key>AbandonProcessGroup</key><true/>')
     expect(text).toContain(`<key>WorkingDirectory</key><string>${copy}</string>`)
-    expect(text).toContain(`<key>PATH</key><string>${l.node}:/usr/bin:/bin:/usr/sbin:/sbin</string>`)
+    // 1.9.6 review (L1): /usr/local/bin and /opt/homebrew/bin added (docker on a Mac); it was <node>:/usr/bin:/bin:/usr/sbin:/sbin
+    expect(text).toContain(`<key>PATH</key><string>${l.node}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>`)
     expect(text).toContain(`<key>SAEN_STATE_DIR</key><string>${l.state}</string>`)
     const log = join(l.state, 'watchman', 'launchd.log')
     expect(text).toContain(`<key>StandardOutPath</key><string>${log}</string>`)
@@ -182,15 +183,22 @@ describe('install on macOS', () => {
     expect(l.calls.at(-1)).toBe(`${LAUNCHCTL} bootstrap gui/${uid} ${plist(l)}`)
   })
 
-  it('a bootout that never ends: at most 20 polls (5 s), then the bootstrap fails closed', () => {
+  // 1.9.6 review (L3): it went on to a bootstrap that failed and removed the plist and installed.json while the old job
+  // stayed loaded ("nothing installed"); now it stops before the bootstrap and keeps both
+  it('a bootout that never ends: at most 20 polls (5 s), then exit 1 "still unloading", no bootstrap, the plist and installed.json kept', () => {
     const l = lab()
     expect(W.install(ON, l.system)).toBe(0)
     l.mac.stuck = true
     l.err.length = 0
+    l.calls.length = 0
     expect(W.install(ON, l.system)).toBe(1)
     expect(l.sleeps).toHaveLength(20)
-    expect(l.err).toEqual([`watchman: launchctl bootstrap gui/${uid} failed: Bootstrap failed: 5: Input/output error; nothing installed`])
-    expect([existsSync(plist(l)), existsSync(installedJson(l))]).toEqual([false, false])
+    expect(l.err).toEqual([`watchman: the agent ${LABEL} is still unloading after 5 s: run install again`])
+    expect(l.calls.some((c) => c.includes(' bootstrap '))).toBe(false)
+    expect([existsSync(plist(l)), existsSync(installedJson(l))]).toEqual([true, true])
+    l.mac.stuck = false
+    l.mac.loaded.clear() // the bootout ended later: a retry is a clean install
+    expect(W.install(ON, l.system)).toBe(0)
   })
 
   it('no GUI session (ssh, the login screen): fails closed: the plist and installed.json removed, one line, exit 1', () => {
@@ -290,7 +298,8 @@ describe('uninstall and status on macOS', () => {
     l.calls.length = 0
     l.out.length = 0
     expect(W.uninstall(l.system)).toBe(0)
-    expect([l.out, l.calls]).toEqual([['watchman: nothing installed'], []])
+    // 1.9.6 review (L2): bootout runs with no plist too (a job left loaded); it ran nothing then
+    expect([l.out, l.calls]).toEqual([['watchman: nothing installed'], [`${LAUNCHCTL} bootout gui/${uid}/${LABEL}`]])
   })
 
   it('status loaded: print in gui/<uid> exits 0; the last pass time, the runs and the last exit code', () => {

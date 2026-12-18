@@ -34,7 +34,7 @@ const EXPECTED = {
   'run-lost': 'lead', 'guard-slow': 'lead', 'refusal-repeat': 'owner', 'owner-only': 'owner', // 112.6
   'part-never-ran': 'fixed', 'lend-wake': 'fixed', 'record-run': 'fixed', 'idle-wait': 'lead', 'booked-unused': 'lead', 'run-stalled': 'lead', // 113.5
   'stack-wait': 'lead', 'batch-red-nofix': 'lead', 'batch-no-builder': 'lead', 'slots-free': 'lead', 'record-wait': 'lead', 'judge-lead': 'lead', 'part-cancelled': 'lead',
-  'soft-limit': 'lead', // 117.4: a lease over its grant for 10 min on macOS
+  'soft-limit': 'lead', // 117.4: a live lease reniced 10 min ago on macOS (1.9.6 review M4)
 }
 
 describe('DW-5 the table', () => {
