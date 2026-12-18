@@ -2577,3 +2577,140 @@ describe('story 110.12: the final lease, its ports and the skip check', () => {
     expect(readJsonLines(join(lab.dir, 'full-run-records.jsonl'))).toEqual([expect.objectContaining({ what: 'pass', exit: 0 })])
   }, 60_000)
 })
+
+describe('story 114.3: the memory limit follows the outer lease', () => {
+  const G = 1024 ** 3
+  // no reserve and no live caps, so a real `broker.mjs run` gets its lease on any machine (as OWN_ROOM above)
+  const ROOM = { reserveCpu: 0, reserveMemGb: 0, caps: 'off' }
+  // test data: a 64 GB computer in a cgroup of 1.2 GB (half 0.60 GB, three quarters 0.90 GB)
+  const CGROUP = Math.floor(1.2 * G)
+  const files = {
+    '/proc/meminfo': `MemTotal:       ${64 * 1024 * 1024} kB\n`,
+    '/proc/self/cgroup': '0::/kit-test/inner\n',
+    '/sys/fs/cgroup/kit-test/memory.max': `${CGROUP}\n`,
+    '/sys/fs/cgroup/kit-test/inner/memory.max': 'max\n',
+  }
+  const limitLines = (run) => run.stdout.split('\n').filter((line) => line.startsWith('memory limit'))
+
+  /** A real `broker.mjs run` (with `mem`, the --mem option or none) that holds its lease until `go`: { lease, go }. */
+  const outerLease = async (lab, mem) => {
+    const go = join(lab.dir, `outer-go-${randomUUID()}`)
+    const child = spawn(process.execPath, [join(SCRIPT, '..', 'broker.mjs'), 'run', '--class', 'builder', '--cpu', '1-2', ...mem, '--what', 'outer', '--', '/bin/sh', '-c', `while [ ! -e '${go}' ]; do sleep 0.1; done`], {
+      cwd: lab.repo,
+      env: { ...ENV, SAEN_STATE_DIR: lab.state },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let stderr = ''
+    child.stderr.on('data', (data) => (stderr += data))
+    const done = new Promise((resolve) => child.on('exit', (code) => resolve({ code, stderr })))
+    const end = Date.now() + 30_000
+    while (!leasesOf(lab).some((one) => one.what === 'outer') && Date.now() < end) await sleep(50)
+    const lease = leasesOf(lab).find((one) => one.what === 'outer')
+    expect(lease, stderr).toMatchObject({ class: 'builder', what: 'outer' })
+    return { lease, go: async () => { writeFileSync(go, ''); const ended = await done; expect(ended.code, ended.stderr).toBe(0) } }
+  }
+
+  it('[fixture] DW-1, DW-2: the grant less the larger of 1 GB and 10%, capped by 3/4 of the computer and the cgroup; it only raises', () => {
+    const entry = (grant, more = {}) => ({ id: 'L', mem: { min: grant, max: grant, grant }, ...more })
+    const base = (computer, cgroup) => ({ ...api.memoryLimit(null, computer, cgroup), from: 'half' })
+    // the story's case: a 12 GB grant in a 15 GB cgroup gives 10.8 GB, not 7.5
+    expect(base(64 * G, 15 * G).bytes).toBe(7.5 * G)
+    expect(api.leaseLimit(base(64 * G, 15 * G), entry(12), 64 * G, 15 * G)).toEqual({ bytes: Math.floor(10.8 * G), lowered: false, from: 'lease grant (12 GB of lease L)' })
+    // the larger of 1 GB and 10%: 5 GB less 1 GB
+    expect(api.leaseLimit(base(64 * G, 6 * G), entry(5), 64 * G, 6 * G).bytes).toBe(4 * G)
+    // never above three quarters of the computer, nor above the cgroup's memory.max
+    expect(api.leaseLimit(base(12 * G, Infinity), entry(12), 12 * G, Infinity).bytes).toBe(9 * G)
+    expect(api.leaseLimit(base(64 * G, 10 * G), entry(12), 64 * G, 10 * G).bytes).toBe(10 * G)
+    // a small grant: the 1.9.2 figure, unchanged
+    const big = base(64 * G, Infinity)
+    expect(api.leaseLimit(big, entry(4), 64 * G, Infinity)).toBe(big)
+    // no --mem (the 1-4 GB default, no memCap): the 1.9.2 figure even where the grant would raise it
+    const small = base(4 * G, Infinity)
+    const fallback = { id: 'L', mem: { min: 1, max: 4, grant: 4 } }
+    expect(api.leaseLimit(small, fallback, 4 * G, Infinity)).toBe(small)
+    expect(api.leaseLimit(small, { ...fallback, memCap: true }, 4 * G, Infinity).bytes).toBe(3 * G)
+    // no outer lease
+    expect(api.leaseLimit(small, null, 4 * G, Infinity)).toBe(small)
+  })
+
+  it('[fixture] DW-4: memoryLimit keeps its exported signature, and nightly.mjs still imports it', () => {
+    expect(api.memoryLimit.length).toBe(3) // (gb, computer, cgroup, gib = GIB)
+    expect(api.memoryLimit(null, 8 * G, 4 * G)).toEqual({ bytes: 2 * G, lowered: false })
+    expect(api.memoryLimit(100, 8 * G, Infinity, MIB)).toEqual({ bytes: 100 * MIB, lowered: false })
+    expect(readFileSync(join(SCRIPT, '..', 'nightly.mjs'), 'utf8')).toMatch(/import \{[^}]*\bmemoryLimit\b[^}]*\} from '\.\/full-check\.mjs'/)
+  })
+
+  it.skipIf(!LINUX)('[real] DW-1, DW-3, DW-5: inside a --mem 2-2G lease the limit is 1 GB from the grant, start says so, the check is not refused by it, and the total counts it', async () => {
+    const a = labWith({ life: 8000 }, { broker: ROOM }, { files })
+    const outer = await outerLease(a, ['--mem', '2-2G']) // a minimum alone would range up to 4 GB
+    expect(outer.lease.mem).toMatchObject({ min: 2, max: 2, grant: 2 })
+    try {
+      const started = a.run(['start'], { SAEN_LEASE: outer.lease.id })
+      expect(started.status, started.stderr).toBe(0)
+      expect(limitLines(started)).toEqual(['memory limit: 1.00 GB', `memory limit from: lease grant (2 GB of lease ${outer.lease.id})`])
+      expect(a.one().files.record).toMatchObject({ memoryLimit: G, memoryFrom: `lease grant (2 GB of lease ${outer.lease.id})` })
+      expect(a.one().files.started).toMatchObject({ within: outer.lease.id, memGb: 1 })
+      await a.reported(1)
+      // another repo's check of 200 MB: with the 1.9.2 figure (0.60 GB) both fit 0.90 GB; with the record's 1 GB not
+      const b = labWith({ life: 100 }, { fullCheck: { memoryMaxGb: 200 } }, { files, gib: MIB })
+      b.state = a.state
+      const refused = b.run(['start'])
+      expect(refused.status, refused.stderr).toBe(3)
+      expect(refused.stderr).toMatch(/refused: the total memory limit would be too high/)
+      expect(word(a.run(['wait']))).toBe('passed')
+    } finally {
+      await outer.go()
+    }
+  }, 90_000)
+
+  it.skipIf(!LINUX)('[real] DW-2, DW-5: no --mem, memoryMaxGb set, the check\'s own lease and SAEN_BROKER=off keep the 1.9.2 figure and name its source', async () => {
+    const lab = labWith({ life: 300 }, { broker: ROOM }, { files })
+    const plain = await outerLease(lab, [])
+    try {
+      expect(plain.lease.mem).toMatchObject({ min: 1, max: 4 })
+      const { started } = startAndWait(lab)
+      expect(limitLines(started), 'own lease').toEqual(['memory limit: 0.60 GB', 'memory limit from: half the cgroup'])
+      const inside = lab.run(['start'], { SAEN_LEASE: plain.lease.id })
+      expect(inside.status, inside.stderr).toBe(0)
+      expect(limitLines(inside), 'no --mem').toEqual(['memory limit: 0.60 GB', 'memory limit from: half the cgroup'])
+      expect(word(lab.run(['wait']))).toBe('passed')
+    } finally {
+      await plain.go()
+    }
+    const set = labWith({ life: 300 }, { broker: ROOM, fullCheck: { memoryMaxGb: 1 } }, { files })
+    const off = labWith({ life: 300 }, { broker: ROOM }, { files })
+    const outer = await outerLease(set, ['--mem', '2-2G'])
+    try {
+      const started = set.run(['start'], { SAEN_LEASE: outer.lease.id })
+      expect(started.status, started.stderr).toBe(0)
+      expect(limitLines(started), 'memoryMaxGb set').toEqual(['memory limit: 0.90 GB (memory limit lowered)', 'memory limit from: setting'])
+      expect(word(set.run(['wait']))).toBe('passed')
+      off.state = set.state
+      const bypass = off.run(['start'], { SAEN_LEASE: outer.lease.id, SAEN_BROKER: 'off' })
+      expect(bypass.status, bypass.stderr).toBe(0)
+      expect(limitLines(bypass), 'SAEN_BROKER=off').toEqual(['memory limit: 0.60 GB', 'memory limit from: half the cgroup'])
+      expect(word(off.run(['wait']))).toBe('passed')
+    } finally {
+      await outer.go()
+    }
+  }, 120_000)
+
+  it('[real] DW-6: a check stopped over its limit says the booking behind the limit and the free memory then', async () => {
+    const LIMIT = { fullCheck: { memoryMaxGb: 100 }, broker: ROOM } // 100 MB in the test's unit
+    const grow = { life: 20_000, grow: 300, step: 32 }
+    const config = { gib: MIB, memory: { totalGb: 8, availableGb: 5 } }
+    const lab = labWith(grow, LIMIT, config)
+    const outer = await outerLease(lab, ['--mem', '2-2G'])
+    try {
+      expect(lab.run(['start'], { SAEN_LEASE: outer.lease.id }).status).toBe(0)
+      expect(word(lab.run(['wait']))).toBe('over-memory')
+      expect(lab.one().files.result.why).toMatch(new RegExp(`^over the memory limit of 0\\.10 GB \\(setting\\); booking: lease ${outer.lease.id}, 2 GB; free memory: 5\\.00 GB(;|$)`))
+    } finally {
+      await outer.go()
+    }
+    const none = labWith(grow, LIMIT, config)
+    expect(none.run(['start'], { SAEN_BROKER: 'off' }).status).toBe(0)
+    expect(word(none.run(['wait']))).toBe('over-memory')
+    expect(none.one().files.result.why).toMatch(/^over the memory limit of 0\.10 GB \(setting\); booking: none; free memory: 5\.00 GB(;|$)/)
+  }, 120_000)
+})
