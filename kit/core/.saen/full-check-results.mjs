@@ -29,7 +29,9 @@
 // THE COMMAND'S ENVIRONMENT (envOf), besides what full-check.mjs gives every run:
 //   SAEN_SHARDS         the CPUs granted / fullCheck.cpuPerShard, rounded down, at least 1; fixed for the whole run
 //   SAEN_KEEP_GOING     1: go on after a red part, so that one run finds every failure
-//   SAEN_MAP_DIR        an empty folder for the map of which checks a change touches (change-map.mjs)
+//   SAEN_MAP_DIR        an empty folder for the map of which checks a change touches (change-map.mjs); none, and an
+//                       inherited one removed, when a saved map stands for the run's own code (age 0): `map: kept
+//                       from <commit>`
 //   SAEN_RUN_DIR        an empty folder for the results of the parts; commands.failureList gets the same one. It stays
 //   SAEN_COMPLETE_FILE  a file that is not there: the command writes the one line `complete` in it after every part and
 //                       shard ran, red or green. Without it the run is not complete
@@ -76,7 +78,7 @@ import { roomNote } from './broker-full-only.mjs'
 import { grantOf } from './broker.mjs'
 import { batchCommands } from './chain-links.mjs'
 import { defaultRefCommits, noNewRun } from './check-chain.mjs'
-import { saveMap } from './change-map.mjs'
+import { findMap, saveMap } from './change-map.mjs'
 import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
@@ -305,13 +307,21 @@ export function planOf({ settings, top, commit, epicAsked, again }, system) {
 export const logAgain = (top, reason, state) => logOverride('full-check start --again', reason, { ...LEASE_SYSTEM,
   cwd: () => top, append: async (value) => appendLine(state, 'guard-overrides.jsonl', value) })
 
-/** What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. */
-export function envOf(plan, dir, lease) {
+/**
+ * What the command gets besides full-check.mjs's own variables; makes its folders in the run's folder `dir`. With
+ * `top`, `commit` and `system` (116.2): when the map a reader would choose (change-map.mjs findMap) stands for the
+ * same code as `commit` (age 0), SAEN_MAP_DIR is undefined, so that full-check-time.mjs timeEnv removes an inherited
+ * one, no map folder is made, and plan.reused is { map: 'kept from <commit 12>' } for the run's result.
+ */
+export function envOf(plan, dir, lease, top, commit, system) {
   if (!plan.on) return {}
-  for (const name of [FILES.map, FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
+  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 },
+    storesOf(top, system))
+  if (found.commit !== undefined) plan.reused = { map: `kept from ${short(found.commit)}` }
+  for (const name of [...(plan.reused ? [] : [FILES.map]), FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
   return { SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
-    SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: join(dir, FILES.map), SAEN_RUN_DIR: join(dir, FILES.out),
-    SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
+    SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: plan.reused ? undefined : join(dir, FILES.map),
+    SAEN_RUN_DIR: join(dir, FILES.out), SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
 }
 
 // ── after the run ────────────────────────────────────────────────────────────

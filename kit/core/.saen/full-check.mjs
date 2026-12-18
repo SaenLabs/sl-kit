@@ -9,7 +9,7 @@
 //   node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]
 //                                   [--changes N] [--again "<reason>"]
 //       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
-//       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, whatever the reason: room
+//       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, for any reason: room
 //       (`<n> CPUs / <m> GB short`), a name (`stack held by builder '<what>'`) or another; `status` shows the same line.
 //       --needs, --quiet, --changes: comma lists of names, as broker.mjs run takes them (broker-names.mjs parseNames);
 //       the final lease holds them for the whole check, and `started` records them as `names`. Inside a live lease
@@ -41,8 +41,9 @@
 // for its skips; a skip not allowed makes it `failed` (record what `fail`, exit 1). wait and status print the
 // `skipped tests: ...` line (the refused names after the others); the skip line names the full-run record.
 //
-// THE RESULTS, and the order that decides when more than one fits: refused, cancelled, timed-out, over-memory,
-// failed, incomplete, changed, cut, passed (kit 1.8.2 R13: `cut` only for a run that would otherwise have passed). Only the check's exit code says whether it passed: never its output.
+// THE RESULTS, in the order that decides when two fit: refused, cancelled, timed-out, over-memory, failed,
+// incomplete, changed, cut, passed (kit 1.8.2 R13: `cut` only for a run that would otherwise have passed). Only the
+// check's exit code says whether it passed, never its output.
 //   refused      nothing ran: another run could still be going, the total memory limit would be too high, the
 //                memory could not be read, or the work tree changed before the command started
 //   cancelled    `stop`, or another SIGTERM, reached the runner
@@ -60,15 +61,16 @@
 // A cancelled or timed-out run's signal is SIGTERM, an over-memory one's SIGKILL (STOP_SIGNAL). Its epic is --epic,
 // else the one HEAD's branch names (integrationBranch); with none, or a store that refuses it, the result keeps why
 // as `recordNotWritten` (`check record: not written (<why>)`). A refused run writes none.
-// The runner saves each result once (saveOnce), so a result is never replaced. A good cut file's lines are saved in
-// the result as `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
+// The runner saves each result once (saveOnce), never replaced. A good cut file's lines are saved in the result as
+// `cut: [<lines>]` whatever the result (a failed run keeps them), `cut: null` when the file was bad.
 //
 // WITH commands.unitAll SET (kit 1.8.5; full-check-results.mjs): start refuses until the unit parts of the batch check
 // are green on this commit, and inside a lease with too few CPUs; the run waits for fullCheck.minShards x cpuPerShard CPUs;
-// start also refuses while re-runs can carry the epic's newest full run to HEAD; `--again "<reason>"` (10 to 300 printable
-// characters) starts one all the same, with a line in the override log (require-lease.mjs);
-// the command gets SAEN_SHARDS, SAEN_KEEP_GOING, SAEN_MAP_DIR, SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed
-// checks are saved, and wait and status print each of them. Not set: none of this.
+// start also refuses while re-runs can carry the epic's newest full run to HEAD; `--again "<reason>"` (10 to 300
+// printable characters) starts one anyway, logged (require-lease.mjs); the command gets SAEN_SHARDS, SAEN_KEEP_GOING,
+// SAEN_MAP_DIR (none, an inherited one removed, if a saved map is of this code: `map: kept from <commit>`),
+// SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed checks are saved, and wait and status print each. Not set:
+// none of this.
 //
 // KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node first, and prints one
 // `plan:` line (planned time, CPUs, shards) before the runner starts; a failed run that ended in under 10 s with exit
@@ -76,11 +78,12 @@
 //
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
-// The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_CUT_FILE (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
+// The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_LIMIT_SECONDS (the whole limit, smoke included), SAEN_CUT_FILE
+// (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
 //
 // CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file in
 // `git ls-files -v` has the tag H (none assume-unchanged or skip-worktree), and every git command worked. git runs
-// with no hooks, file monitor or untracked cache, and ignores any GIT_* value from outside (opt-in.mjs openRepo,
+// with no hooks, file monitor or untracked cache, and ignores outside GIT_* values (opt-in.mjs openRepo,
 // SAFE_GIT, gitEnv). The kit's own token log is not counted (work-state.mjs treeClean).
 //
 // THE RUNNER is this script, started by `start` in a new session, so it leads its own process group. It saves its
@@ -89,15 +92,15 @@
 // saves `cancelled`; a broker cancel, exit 4, is a refusal, never a run outside; INSIDE A LEASE, SAEN_LEASE naming a
 // live lease of this user, it takes none, runs within that grant and `start` says so on stderr; when that lease ends
 // while the check runs (two failed reads of its grant a second apart, N5), the check is stopped as `cancelled`: start
-// it outside `broker.mjs run`), checks again that the work tree is clean and
-// on the same commit, saves `started` (with the lease id, or null; inside a lease, `within` with its id), and only
-// then runs the command with /bin/bash -c in the top folder, in its own group, with the environment `start` was
-// given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and SAEN_PROGRESS_FILE (<state>/progress/<lease>.txt, broker-log.mjs
-// progressFile), and no input. It frees its own lease once the group is stopped. PROGRESS: one line in that file,
-// `full check <run id>: <state>`, written only when the state changes (`queued`, in its waiting entry's file, whose id
-// the lease takes; `running`; the result), never on a timer. The environment is never saved; the output goes to the
-// run's log (0600), which no command prints. At the end, run-ledger.mjs's stopMembers stops what is left in the group
-// but the runner: SIGTERM, up to 10 s, never a standing service, SIGKILL only over the memory limit (`force`).
+// it outside `broker.mjs run`), checks again that the tree is clean and on the same commit, saves `started` (with
+// the lease id, or null; inside a lease, `within` with its id), and only then runs the command with /bin/bash -c in
+// the top folder, in its own group, with the environment `start` was given, SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and
+// SAEN_PROGRESS_FILE (<state>/progress/<lease>.txt, broker-log.mjs progressFile), and no input. It frees its
+// lease once the group is stopped. PROGRESS: one line in that file, `full check <run id>: <state>`, written only when
+// the state changes (`queued`, in its waiting entry's file, whose id the lease takes; `running`; the result), never
+// on a timer. The environment is never saved; the output goes to the run's log (0600), which no command prints. At
+// the end, run-ledger.mjs's stopMembers stops what is left in the group but the runner: SIGTERM, up to 10 s, never a
+// standing service, SIGKILL only over the memory limit (`force`).
 //
 // THE MEMORY LIMIT, for the group without the runner. M is the smaller of the computer's memory and (Linux) the
 // smallest memory.max on the runner's cgroup path. The limit is fullCheck.memoryMaxGb, at most three quarters of M,
@@ -105,27 +108,26 @@
 // source; an over-memory stop's why names the booking and the free memory. A reading adds up RSS (/proc/<pid>/statm;
 // macOS /bin/ps); on Linux one over the limit is taken again as PSS (smaps_rollup), and only that counts. THE TOTAL:
 // the limits of every check that could still be going, for this user in any repo, plus this one's (counted at most
-// that), may not be more than three quarters of M. One whose limit is unknown counts as half of M; one
-// whose record is good but whose runner or group cannot be read, as the larger of its limit and half.
+// that), may not be more than three quarters of M. One whose limit is unknown counts as half of M; one whose
+// record is good but whose runner or group cannot be read, as the larger of its limit and half.
 //
 // WHERE: checks/<repo id>/<run id>/ in run-ledger.mjs's state folder (SAEN_STATE_DIR in tests only). The repo id is
-// a hash of run-ledger.mjs's repoPath; a run id starts with a hash of the worktree's top folder. Nothing deletes a run.
+// a hash of run-ledger.mjs's repoPath; a run id starts with a hash of the worktree's top. Nothing deletes a run.
 //
 // THE TEMP FOLDER. When the check's temp folder ($TMPDIR, else /tmp) is on tmpfs or ramfs (memory), the check gets
 // TMPDIR=saen-kit/tmp/<run id> in the user's cache folder ($XDG_CACHE_HOME when a full path, else $HOME/.cache, else
 // the user record's home/.cache; 0700), made just before `started`, which records it as `tmp`; only when that folder
-// is known to be on disk and is not inside the kit's state folder (run-ledger.mjs refuses temp paths there), else
+// is known to be on disk and outside the kit's state folder (run-ledger.mjs refuses temp paths there), else
 // `started` says why in `tmpKept`. The runner removes it once the group is stopped, before the result; one it cannot
-// remove is named in the result's why. parallel-suite.mjs's groups and private folder follow TMPDIR.
+// remove is named in the result's why. parallel-suite.mjs's folders follow TMPDIR.
 //
-// saveOnce reads the umask, which sets it to 0 for a moment: so this script uses only sync file functions and starts
-// nothing while one runs (run-ledger.mjs, checkUmask).
+// saveOnce sets the umask to 0 for a moment: so this script uses only sync file functions and starts nothing
+// meanwhile (run-ledger.mjs checkUmask).
 //
 // Importing this file runs nothing. It exports SYSTEM, main, memoryLimit, leaseLimit, decide, outerEnded, diskTemp,
-// cacheFolder, insideFolder for its tests, and checksGoing(system), read-only, for workers.mjs: every run of every repo that
-// could still be going ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start is the
-// time in ms its runner saved (`started`, else its record), or null. It throws when the state folder or a list of
-// runs cannot be read.
+// cacheFolder, insideFolder for its tests, and checksGoing(system), read-only, for workers.mjs: each run of any repo
+// that could still be going ('yes') or cannot be read ('unreadable'), as { repoId, runId, start, going }; start: the
+// ms its runner saved (`started`, else its record), or null. It throws when the state folder or a run list is unread.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, rmSync, statfsSync, writeSync } from 'node:fs'
@@ -964,9 +966,9 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     makeCut(cutFile)
     const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
     const wallDeadline = system.wall() + (deadline - system.now())
-    const planEnv = AROUND.envOf(plan, join(state.path, folder), lease)
+    const planEnv = AROUND.envOf(plan, join(state.path, folder), lease, top, commit, system)
     const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv }, PORTS.portsOf(lease))
-    const env = timeEnv(given, { scale: time.scale, deadline: wallDeadline, cutFile })
+    const env = timeEnv(given, { ...time, deadline: wallDeadline, cutFile })
     loaded = env.SAEN_LOADED === '1'
     check = system.startCheck(FIRST.smoked(command, settings.commands?.keyChecks, join(state.path, folder, 'smoke.txt'), planEnv), top, log, env)
   } catch {
@@ -1050,7 +1052,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     left,
     cut,
     skipped: skipped.map((line) => safeText(line).slice(0, 400)),
-    ...kept,
+    ...kept, ...plan.reused,
     ...(notWritten === null ? {} : { recordNotWritten: safeText(notWritten).slice(0, 200) }),
   })
 }

@@ -12,7 +12,9 @@
 //
 // THE COMMAND'S ENVIRONMENT (timeEnv): SAEN_TIME_SCALE=<scale>, SAEN_DEADLINE=<epoch ms>, SAEN_CUT_FILE=<run
 // folder>/cut.txt (made empty, 0600), and SAEN_LOADED=1 only when the scale is over 1.2; a SAEN_LOADED the caller
-// set is replaced by this value or removed. A repo's own planner or time file must not save times when SAEN_LOADED=1
+// set is replaced by this value or removed. SAEN_LIMIT_SECONDS=<limit minutes x 60> (116.3): the whole run's limit
+// from its start, smoke included, given with limitMinutes; a caller's is removed. A key whose value is undefined is
+// removed (full-check-results.mjs envOf). A repo's own planner or time file must not save times when SAEN_LOADED=1
 // or the cut file holds a line, and writes its map data only for the files that did finish.
 //
 // THE CUT FILE. A runner writes one line per file or group it did not finish because of a time limit: a relative
@@ -79,12 +81,14 @@ export function limitOf(timeoutMinutes, scale) {
   return Math.min(MAX_LIMIT_MINUTES, Math.ceil(twoDecimals(timeoutMinutes * scale)))
 }
 
-/** The command's environment: `env` with the four variables set as THE COMMAND'S ENVIRONMENT says. A new object. */
-export function timeEnv(env, { scale, deadline, cutFile }) {
+/** The command's environment: `env` with the variables set as THE COMMAND'S ENVIRONMENT says. A new object. */
+export function timeEnv(env, { scale, deadline, cutFile, limitMinutes }) {
   const out = { ...env, SAEN_TIME_SCALE: String(scale), SAEN_DEADLINE: String(Math.round(deadline)) }
   out.SAEN_CUT_FILE = cutFile
-  delete out.SAEN_LOADED
+  for (const name of ['SAEN_LOADED', 'SAEN_LIMIT_SECONDS']) delete out[name]
+  for (const name of Object.keys(out)) if (out[name] === undefined) delete out[name]
   if (scale > LOADED_OVER) out.SAEN_LOADED = '1'
+  if (isNumber(limitMinutes) && limitMinutes > 0) out.SAEN_LIMIT_SECONDS = String(Math.round(limitMinutes * 60))
   return out
 }
 
