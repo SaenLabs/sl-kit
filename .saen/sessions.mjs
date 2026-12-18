@@ -50,7 +50,10 @@
 // (SAEN_DRIVE_SESSION, set by drive.mjs; a hook gets its session's environment). A driver session never counts as the
 // owner (approvals-transcript.mjs, override-first.mjs); in pair mode a listed session of the driver that holds the
 // worker role is the worker (pair-guard.mjs). A mistake guard like the rest: any process of this user can add a line.
-// Exports: SYSTEM, main(args, system), DRIVEN, driverOf(id, system), drivenHere(id, env). Importing runs nothing.
+// epicDriven(epic) is true only when the list holds a line of that epic (a session its driver started); false when it
+// holds none or cannot be read (story-ready-records.mjs: a READY's --driven counts only then).
+// Exports: SYSTEM, main(args, system), DRIVEN, driverOf(id, system), epicDriven(epic, system), drivenHere(id, env).
+// Importing runs nothing.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
@@ -360,9 +363,9 @@ function showRoles(system) {
 export const DRIVEN = 'drive/sessions.jsonl'
 const DRIVEN_MAX = 4 * 1024 * 1024
 
-/** { driver, epic } of a session a driver started, { why } when the list cannot be read, or null. */
-export function driverOf(id, system = SYSTEM) {
-  if (typeof id !== 'string' || !roles.ID.test(id)) return null
+/** The lines of the list that hold `word` (all, with no word), parsed; null when there is no list; { why } when it
+ * cannot be read (DRIVER SESSIONS above). */
+function drivenLines(word, system) {
   const given = (system.env ?? (() => process.env))().SAEN_STATE_DIR
   if (given !== undefined && !isAbsolute(given)) return { why: 'SAEN_STATE_DIR is not a full path' }
   const path = join(given ?? join(system.home(), '.saen-kit'), DRIVEN)
@@ -373,16 +376,37 @@ export function driverOf(id, system = SYSTEM) {
     if (!stat.isFile() || (uid !== null && stat.uid !== uid) || stat.size > DRIVEN_MAX) {
       return { why: `${DRIVEN} is not a plain file of this user under 4 MiB` }
     }
-    for (const line of readFileSync(path, 'utf8').split('\n')) {
-      if (!line.includes(id)) continue
-      const one = JSON.parse(line)
-      if (one?.session === id && typeof one.driver === 'string') return { driver: one.driver, epic: one.epic ?? null }
-    }
-    return null
+    const lines = readFileSync(path, 'utf8').split('\n').filter((line) => line.includes(word))
+    return { find: (fits) => { for (const line of lines) { const one = JSON.parse(line); if (fits(one)) return one } return null } }
   } catch (error) {
     // A state "folder" that is not a folder holds no list, so no driver ever wrote one there: the same as no file.
     if (error?.code === 'ENOTDIR') return null
     return { why: `${DRIVEN} cannot be read` }
+  }
+}
+
+/** { driver, epic } of a session a driver started, { why } when the list cannot be read, or null. */
+export function driverOf(id, system = SYSTEM) {
+  if (typeof id !== 'string' || !roles.ID.test(id)) return null
+  const lines = drivenLines(id, system)
+  if (lines === null || lines.why !== undefined) return lines
+  try {
+    const one = lines.find((v) => v?.session === id && typeof v.driver === 'string')
+    return one ? { driver: one.driver, epic: one.epic ?? null } : null
+  } catch {
+    return { why: `${DRIVEN} cannot be read` }
+  }
+}
+
+/** True only when the list holds a session a driver started for `epic`; false when it does not or cannot be read. */
+export function epicDriven(epic, system = SYSTEM) {
+  if (typeof epic !== 'string' || epic === '') return false
+  const lines = drivenLines(`"epic":${JSON.stringify(epic)}`, system)
+  if (lines === null || lines.why !== undefined) return false
+  try {
+    return lines.find((v) => v?.epic === epic && typeof v.driver === 'string' && roles.ID.test(v.session ?? '')) !== null
+  } catch {
+    return false
   }
 }
 

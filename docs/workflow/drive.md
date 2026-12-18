@@ -117,8 +117,9 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
   only for the final and the security review. Each session's line goes to the token log at the retro, so
   `model-check.mjs` checks the split. The token hook writes a driven session's own line to
   `<state folder>/drive/session-lines.jsonl`, never into a worktree, and the retro adds it to the epic's log; the
-  driver's READY (`story-ready.mjs --driven <epic>`, an argument only the driver passes; no environment variable
-  changes the check) leaves the token line to the retro. The epic's `ESCALATIONS.md` and `_evidence/rulings.md`, which
+  driver's READY (`story-ready.mjs --driven <epic>`; no environment variable changes the check) leaves the token line
+  to the retro, but only while the drive register (`<state folder>/drive/sessions.jsonl`) lists a session of that
+  epic; without one the token line is checked as usual. The epic's `ESCALATIONS.md` and `_evidence/rulings.md`, which
   a stop's escalation and the lead's answer write in the integration worktree, the driver commits there (only those
   two paths) at the stop and when a keeper starts, so the merges find the tree clean. The retro's token lines are
   copied once (a retry adds no line twice), and the retro ends ok when its `RETRO.md` is there and not blank: the

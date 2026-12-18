@@ -53,9 +53,11 @@
 //     the line is checked, token-collect.mjs runs for the epic first (usage.mjs collectTokens); when it fails one line
 //     says `story-ready: tokens not collected: <why>`, and the check goes on with the log as it is. Kit 1.9.5: a READY
 //     drive.mjs runs (story-ready.mjs's `--driven <epic folder>` argument, read from the command line only, naming the
-//     story's own epic folder; no environment variable) collects and checks nothing, so it writes nothing in the
-//     story's worktree: `story-ready: token line not checked: the epic driver adds its sessions' lines at the retro`.
-//     Without the argument, or naming another folder, the rule is as above.
+//     story's own epic folder; no environment variable), when the state folder's drive register (sessions.mjs
+//     epicDriven: drive/sessions.jsonl, where drive.mjs lists each session it starts) holds a line of that epic,
+//     collects and checks nothing, so it writes nothing in the story's worktree: `story-ready: token line not
+//     checked: the epic driver adds its sessions' lines at the retro`. Without the argument, naming another folder,
+//     or with no such register line (or a register that cannot be read), the rule is as above.
 //   - UNIT SUITES (1.9.0): a green record of the whole unit suite covering T: builder-return.mjs unitsCheck (its top).
 // Every printed value has its control characters and direction marks escaped.
 // Exports: SYSTEM, readySettings, readyFindings, requirementTexts, fixStories (release-report.mjs lists them).
@@ -69,6 +71,7 @@ import { collectTokens } from './usage.mjs'
 /** hooks.mjs and session-roles.mjs (kit 1.8.4), or null when one cannot be loaded (TOKEN LINE above). */
 const HOOKS = await import('./hooks.mjs').catch(() => null)
 const ROLES = await import('./session-roles.mjs').catch(() => null)
+const SESSIONS = await import('./sessions.mjs').catch(() => null) // the drive register; none: --driven never counts
 
 const NAME = 'story-ready'
 const MAX_STORY = 1024 * 1024
@@ -355,7 +358,8 @@ function buildLine(piece, id) {
 /** The TOKEN LINE rule for story `id` of epic folder `folder`: { lines, notes }. */
 function tokenFindings(top, folder, id, system, driven = null) {
   const notChecked = (why) => ({ lines: [], notes: [`${NAME}: token line not checked: ${why} (node .saen/hooks.mjs check)`] })
-  if (folder !== null && driven === folder) return { lines: [], notes: [`${NAME}: token line not checked: the epic driver adds its sessions' lines at the retro`] }
+  const registered = () => { try { return SESSIONS?.epicDriven(folder, system.sessions ?? SESSIONS.SYSTEM) === true } catch { return false } }
+  if (folder !== null && driven === folder && registered()) return { lines: [], notes: [`${NAME}: token line not checked: the epic driver adds its sessions' lines at the retro`] }
   if (HOOKS === null) return notChecked('hooks.mjs cannot be loaded')
   const hook = lstatSync(join(top, '.saen', 'agent-runs.mjs'), { throwIfNoEntry: false })
   if (hook?.isFile() !== true) return notChecked('the token hook is not set up')

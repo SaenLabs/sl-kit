@@ -8,7 +8,8 @@
 //
 //   node .saen/story-ready.mjs --story <story file> [--base <ref>] [--transcript <session log>] [--driven <epic folder>]
 //   node .saen/story-ready.mjs open-questions --epic <epic folder>
-// --driven: drive.mjs's READY call alone passes it (story-ready-records.mjs TOKEN LINE: the driver's retro adds the line)
+// --driven: drive.mjs's READY call passes it; it counts only while the drive register lists the epic
+// (story-ready-records.mjs TOKEN LINE: the driver's retro adds the line)
 //
 // The first prints one line per finding, in the order of the items, then nothing else; or, when there is none and the
 // approvals verdict (APPROVALS below) allows, `story-ready: ready (<n> items)`:
