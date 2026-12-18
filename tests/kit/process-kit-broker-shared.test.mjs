@@ -125,7 +125,7 @@ function writePool(state, stackState) {
 // ── DW-5d: broker.shared ──────────────────────────────────────────────────────────────────────────────────────────
 describe('113.7 DW-5d: a service that is one by design is never a lock; its users are counted', () => {
   it('parseNames moves a needed shared name to uses, never stack, and leaves the rest', () => {
-    expect(NAMES.parseNames({ needs: 'gpu,db', quiet: 'docker', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: ['docker'], changes: [], uses: ['gpu'] })
+    expect(NAMES.parseNames({ needs: 'gpu,db', quiet: 'docker', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: ['docker'], changes: [], uses: ['gpu'], machineWide: true }) // 116.6: docker named, a shared service
     expect(NAMES.parseNames({ needs: ['gpu'], shared: ['gpu'] })).toEqual({ needs: [], quiet: [], changes: [], uses: ['gpu'] })
     expect(NAMES.parseNames({ needs: 'stack', shared: ['stack'] })).toEqual({ needs: ['stack'], quiet: [], changes: [] })
     expect(NAMES.parseNames({ needs: 'db', shared: ['gpu'] })).toEqual({ needs: ['db'], quiet: [], changes: [] })

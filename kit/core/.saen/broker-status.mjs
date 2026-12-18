@@ -26,6 +26,7 @@
 //                             reason, or null), stack (take's wait), ports (broker-ports.mjs shortOf, when too few) }
 //   judgedRoom(one, free, lentRoom)  { cpu, mem }: THE FIGURE A RUN IS JUDGED BY
 //   fitsIn(room, one), lendsTo(head, free, lent)  its minimum fits a room; the head fits only the lent room (broker.mjs)
+//   freeOf(others, held, limits, system)  { cpu, mem, short }: broker.mjs's FREE CPU and FREE MEMORY (moved here, 1.9.5)
 //   waitLine(wait, system)    wait: { class, what, since (ms), reason, place }
 //   mayPass(head, now)        THE PASS RULE (story 113.3): true when a run behind this head may start before it: the
 //                             head is a builder or nightly run that has waited less than PASS_MS (10 min). broker.mjs
@@ -78,6 +79,21 @@ export function judgedRoom(one, free, lentRoom) {
 export const fitsIn = (room, one) => one.cpu.min <= room.cpu && one.mem.min <= room.mem
 /** True when the head fits only the lent room (judgedRoom): then broker.mjs's shift gives nothing back for it (114.1). */
 export const lendsTo = (head, free, lent) => head !== null && lent !== null && !fitsIn(free, head) && fitsIn(judgedRoom(head, free, lent), head)
+/** broker.mjs's FREE CPU and FREE MEMORY (see its top) beside the leases `others` and the `held` CPUs. */
+export function freeOf(others, held, limits, system) {
+  const [GIB, sum] = [1024 ** 3, (list, of) => list.reduce((total, one) => total + of(one), 0)]
+  const cpuGranted = sum(others, (lease) => lease.cpu.grant)
+  let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
+  const load = system.loadavg()[0]
+  const unexplained = Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu))
+  if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) cpu -= Math.min(unexplained, Math.floor((limits.cpus - limits.reserveCpu) / 2))
+  const unused = (lease, used = system.memoryUse(lease)) => (Number.isFinite(used) ? Math.max(0, lease.mem.grant - used / GIB) : lease.mem.grant)
+  const memory = system.memory()
+  const mem = memory === null ? 0 : memory.available / GIB - limits.reserveMemGb - sum(others, unused)
+  // short: what is missing below 0 (other work holds it), which a give-back must make too
+  const raw = { cpu: Math.floor(cpu), mem: tenth(mem) }
+  return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) } }
+}
 
 /** Why a waiting run waits. See the top of this file. */
 export function waitReason(look, system) {

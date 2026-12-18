@@ -1192,7 +1192,7 @@ node .saen/sessions.mjs claim worker --session <id> --epic <folder>
 node .saen/sessions.mjs release lead|worker
 node .saen/sessions.mjs pointer --epic <dir> --branch <branch> --handoff <path>
 node .saen/escalate.mjs add --epic <folder> --session <id> --stage <stage> --question <text> --option <text> ...
-node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")
+node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>" [--set k=v])
 node .saen/escalate.mjs withdraw|list --epic <folder> ...
 node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"
 ```
