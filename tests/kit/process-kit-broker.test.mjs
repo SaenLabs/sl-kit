@@ -145,7 +145,7 @@ describe('DW-1: run grants from free CPU and memory, runs the command, frees the
   it('runs the command without a shell with SAEN_LEASE, SAEN_CPUS, SAEN_MEM_GB and {cpus}, returns its code, removes the lease', async () => {
     const l = lab({ fake: false })
     const report = join(temp(), 'report.json')
-    const code = 'const fs = require("fs"); const [f, a, b] = process.argv.slice(1); const leaseFile = process.env.SAEN_STATE_DIR_FOR_TEST + "/leases/" + process.env.SAEN_LEASE + ".json"; fs.writeFileSync(f, JSON.stringify({ env: [process.env.SAEN_LEASE, process.env.SAEN_CPUS, process.env.SAEN_MEM_GB], a, b, mode: fs.statSync(leaseFile).mode & 0o777, lease: JSON.parse(fs.readFileSync(leaseFile, "utf8")) })); process.exit(7)'
+    const code = 'const fs = require("fs"); const [f, a, b] = process.argv.slice(1); const leaseFile = process.env.SAEN_STATE_DIR_FOR_TEST + "/leases/" + process.env.SAEN_LEASE + ".json"; for (let i = 0; i < 150 && !JSON.parse(fs.readFileSync(leaseFile, "utf8")).pgidStart; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); fs.writeFileSync(f, JSON.stringify({ env: [process.env.SAEN_LEASE, process.env.SAEN_CPUS, process.env.SAEN_MEM_GB], a, b, mode: fs.statSync(leaseFile).mode & 0o777, lease: JSON.parse(fs.readFileSync(leaseFile, "utf8")) })); process.exit(7)'
     l.system = { ...l.system, env: () => ({ ...BASE_ENV, SAEN_STATE_DIR_FOR_TEST: l.state }) }
     const exit = await l.run(['run', '--cpu', '2-6', '--mem', '1-4G', '--what', 'unit', '--', process.execPath, '-e', code, report, '{cpus}', '$(echo hi);x'])
     expect(exit).toBe(7)
