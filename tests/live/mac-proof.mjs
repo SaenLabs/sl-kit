@@ -85,29 +85,53 @@ export function whoHere() {
   return { homes: [...new Set([homedir(), userInfo().homedir, real(homedir())].map(strip))], tmps: [...new Set([real(tmpdir()), tmpdir()].map(strip))],
     user: userInfo().username, hosts: [...new Set([host, host.split('.')[0]])].filter(Boolean) }
 }
-/** The text with the homes, the temporary folders, the user name and the host names replaced (longest first). */
+/** The value of a JSON "signature" field (an opaque model-side value), also inside an escaped JSON string. */
+const SIGNATURE = /(\\*"signature\\*"\s*:\s*\\*")[^"\\]{20,}(?=\\*")/g
+/** The macOS temporary folder with '/' and '_' turned into '-', as in a project folder name (-private-var-folders-x8-<id>-T). */
+const DASHED_TMP = /-(?:private-)?var-folders-[A-Za-z0-9]{2}-[A-Za-z0-9-]+?-T(?![A-Za-z0-9])/g
+const dashed = (path) => path.replace(/[^A-Za-z0-9]/g, '-')
+/** The text with signature values, the homes, the temporary folders (also in their dashed form), the user name and the
+ * host names replaced (longest first). */
 export function scrub(text, who) {
-  let out = String(text)
+  let out = String(text).replace(SIGNATURE, '$1<SIGNATURE>')
   const paths = [...who.homes.map((one) => [one, '<HOME>']), ...who.tmps.map((one) => [one, '<TMP>'])].filter(([one]) => one.length > 1).sort((a, b) => b[0].length - a[0].length)
   for (const [path, mark] of paths) out = out.split(path).join(mark)
+  const dashes = paths.map(([path, mark]) => [dashed(path), mark]).filter(([one]) => one.length >= 3).sort((a, b) => b[0].length - a[0].length)
+  for (const [path, mark] of dashes) out = out.replace(word(path), mark)
+  out = out.replace(DASHED_TMP, '<TMP>')
   for (const host of [...who.hosts].sort((a, b) => b.length - a.length)) if (host.length >= 3) out = out.replace(word(host, 'gi'), '<HOST>')
   if (who.user.length >= 3) out = out.replace(word(who.user), '<USER>')
   return out
 }
-const SAFE_MAIL = /@(?:[a-z0-9-]+\.)*example\.(?:invalid|com|org|net)$|^git@github\.com$/i
-/** Real token shapes: a known prefix with its usual length, a private key block, a JWT, a bearer header, an assignment. */
+const SAFE_MAIL = /@(?:[a-z0-9-]+\.)*example\.(?:invalid|com|org|net)$|^git@github\.com$|^no-?reply@/i
+/** Real token shapes: a known prefix with its usual length, a private key block, a JWT, a bearer header, an assignment.
+ * A prefix counts after any character that is not a letter or digit, so a key inside a path or after `_` still flags. */
+const NOT_AFTER = '(?<![A-Za-z0-9])'
 export const TOKEN_SHAPES = Object.freeze([
-  /\bgh[pousr]_[A-Za-z0-9]{36,}/, /\bgithub_pat_[A-Za-z0-9_]{22,}/, /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/, /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, /\bnpm_[A-Za-z0-9]{36,}/, /\bAIza[A-Za-z0-9_-]{35}/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, /\bAuthorization:\s*Bearer\s+[A-Za-z0-9._~+/=-]{20,}/i,
-  /\b(?:token|password|secret)["']?\s*[=:]\s*["']?[A-Za-z0-9._~+/=-]{12,}/i,
+  RegExp(`${NOT_AFTER}gh[pousr]_[A-Za-z0-9]{36,}`), RegExp(`${NOT_AFTER}github_pat_[A-Za-z0-9_]{22,}`), RegExp(`${NOT_AFTER}sk-(?:ant-)?[A-Za-z0-9_-]{20,}`),
+  RegExp(`${NOT_AFTER}xox[abprs]-[A-Za-z0-9-]{10,}`), RegExp(`${NOT_AFTER}(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])`), /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  RegExp(`${NOT_AFTER}npm_[A-Za-z0-9]{36,}`), RegExp(`${NOT_AFTER}AIza[A-Za-z0-9_-]{35}`),
+  RegExp(`${NOT_AFTER}eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`), RegExp(`${NOT_AFTER}Authorization:\\s*Bearer\\s+[A-Za-z0-9._~+/=-]{20,}`, 'i'),
+  RegExp(`${NOT_AFTER}(?:token|password|secret)["']?\\s*[=:]\\s*["']?[A-Za-z0-9._~+/=-]{12,}`, 'i'),
 ])
 /** The script's own names and what is not a secret, taken out of a line before the entropy test: the log folder, the
- * temporary names, the proof branch, paths under <HOME>/<TMP>, git hashes (40 hex) and sha256 (64 hex). */
+ * temporary names, the proof branch, git hashes (40 hex) and sha256 (64 hex), UUIDs, API ids
+ * with a known non-secret prefix (a message, tool use, request, server or run id), stamps such as 20261218T202928Z,
+ * no-reply e-mail addresses and <PLACEHOLDER> marks. Never a real token shape: those are tested first, on the raw line. */
 const OWN_NAMES = Object.freeze([
   /mac-proof-logs-\d{8}T\d{6}Z/g, /\bkit-(?:live|mac-proof)(?:-[a-z]+)*-[A-Za-z0-9]{6}(?![A-Za-z0-9])/g, /proof\/kit-\d+\.\d+\.\d+-mac-\d{8}T\d{6}Z/g,
-  /<(?:HOME|TMP)>(?:\/[A-Za-z0-9._@+-]+)*/g, /(?<![A-Za-z0-9])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![A-Za-z0-9])/gi,
+  /(?<![A-Za-z0-9])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![A-Za-z0-9])/gi,
+  /(?<![A-Za-z0-9])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![A-Za-z0-9])/gi,
+  /(?<![A-Za-z0-9_-])(?:(?:toolu|msg|req|srv|tool_use|run)_|chatcmpl-)[A-Za-z0-9]{10,40}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])\d{8}T\d{6,9}Z(?![A-Za-z0-9])/g, /(?<![A-Za-z0-9._%+-])no-?reply@[A-Za-z0-9.-]+/gi, /<[A-Z][A-Z0-9_]*>/g,
 ])
+/** One part of an identifier: a number, an upper-case word, or lower-case and capitalised words with at most a short
+ * number between them (cacheCreationEphemeral5mInputTokens). A random string almost never splits this way. */
+const PART = /^(?:\d+|[A-Z]+|(?:[a-z]+|[A-Z][a-z]+)(?:[A-Z][a-z]+|\d{1,2}[a-z]?(?![a-z]))*)$/
+/** A camelCase, snake_case or kebab-case identifier whose parts are words (no mixed digit blob such as 9oOoSF). */
+const identifier = (one) => one.split(/[_-]/).filter(Boolean).every((part) => PART.test(part))
+/** A path: split on '/' with at least one segment that is a word or an identifier of 3+ characters (docs, 12-live). */
+const pathLike = (one) => one.includes('/') && one.split('/').some((seg) => seg.length >= 3 && /[A-Za-z]/.test(seg) && identifier(seg))
 /** Shannon entropy of a string, in bits per character. */
 export function entropy(text) {
   const counts = new Map()
@@ -119,12 +143,15 @@ export function entropy(text) {
 /** Whether a line looks like it holds a secret: a real token shape, or (the script's own names taken out) a string of
  * 32+ characters of [A-Za-z0-9+/_-] with entropy of at least 4.0 bits per character that mixes upper case, lower case
  * and digits, or holds 32+ letters and digits with no separator. Entropy alone is not enough: a lower-case path such as
- * tests/kit/process-kit-broker-mac-busy has 4.5 bits per character (the first real Mac run). */
+ * tests/kit/process-kit-broker-mac-busy has 4.5 bits per character (the first real Mac run). An identifier is not a
+ * candidate, and a path is tested one segment at a time (the second real Mac run: message and tool-use ids, UUIDs,
+ * long relative paths and cacheCreationInputTokens-style names). */
 export function secretLike(line) {
   if (TOKEN_SHAPES.some((shape) => shape.test(line))) return true
   const rest = OWN_NAMES.reduce((text, name) => text.replace(name, ' '), String(line))
   const mixed = (one) => (/[A-Z]/.test(one) && /[a-z]/.test(one) && /\d/.test(one)) || (one.match(/[A-Za-z0-9]{32,}/g) ?? []).some((run) => /[A-Za-z]/.test(run) && /\d/.test(run))
-  return (rest.match(/[A-Za-z0-9+/_-]{32,}/g) ?? []).some((one) => entropy(one) >= 4.0 && mixed(one))
+  const looks = (one) => one.length >= 32 && !identifier(one) && entropy(one) >= 4.0 && mixed(one)
+  return (rest.match(/[A-Za-z0-9+/_-]{32,}/g) ?? []).some((one) => (pathLike(one) ? one.split('/').some(looks) : looks(one)))
 }
 /** What must not leave the Mac, found in scrubbed text: [{ line, rule }] (never the text itself). */
 export function leaks(text, who) {

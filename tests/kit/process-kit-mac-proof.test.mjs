@@ -169,6 +169,63 @@ describe('mac-proof.mjs: arguments, scrub and the names check', () => {
     expect(secretLike(`said ${secret} here`)).toBe(true)
     expect(leaks(`said ${secret} here`, WHO).map((one) => one.rule)).toEqual(['token-like'])
   })
+  it.each(Object.entries(FAKE))('flags a %s inside a path and inside an identifier-like word', (_, secret) => {
+    for (const line of [`read docs/epics/${secret}/notes.md`, `read <TMP>/x/${secret}`, `set deploy_${secret}_value`, `set cache-${secret}-InputTokens`]) {
+      expect(secretLike(line), line).toBe(true)
+      expect(leaks(line, WHO).map((one) => one.rule), line).toEqual(['token-like'])
+    }
+  })
+  // The second real Mac run's scrubbed logs: its token check flagged these shapes, so it made no tarball and no push.
+  // Ids and the UUID are built from parts so this file holds no token-shaped string.
+  const MSG = ['msg', '_011Ci9prpWeVBf', 'P4wHNsUM7z'].join('')
+  const TOOLU = ['toolu', '_01Re3dunrj1hMFo', '7SHM56J3J'].join('')
+  const UUID = ['0AC36FA6', '506E', '4132', '9659', 'E68D149BF22C'].join('-')
+  const SECOND = [
+    MSG, TOOLU, ['req', '_011CTx9a8b7C6d5E4f3G2h1J'].join(''), ['srv', '_01AbCdEfGh2IjKlMnOp3QrStUv4Wx'].join(''),
+    ['tool_use', '_01Re3dunrj1hMFo7SHM56J3J'].join(''), ['run', '_8f7E6d5C4b3A2z1Y0x9W8v7U'].join(''), ['chat', 'cmpl-', '9Zx8Yw7Vu6Ts5Rq4Po3Nm2Lk1Ji'].join(''),
+    `${UUID}/Fri Dec 18 20:31:06 2026`, UUID.toLowerCase(), 'docs/epics/12-live/stories/STORY-12.1-sum.md', 'ndocs/epics/12-live/stories/STORY-12.2-product.md:21',
+    'a/docs/epics/12-live/stories/STORY-12.2-product.md b/docs/epics/12-live/stories/STORY-12.2-product.md',
+    '<TMP>/kit-live-state-9oOoSF/batch-logs/64be4e25d51f-12-live/20261218T203511465Z-dbevrb', 'kit-live-state-9oOoSF/batch-logs/64be4e25d51f-12-live/20261218T203511',
+    'test/product.test.mjs', 'cacheCreationInputTokens', 'cacheCreationEphemeral5mInputTokens', 'cacheCreationEphemeral1hInputTokens', 'cache_creation_input_tokens',
+    'ephemeral-five-minute-input-tokens-total', 'noreply@anthropic.com', 'author <no-reply@example.org>', '<HOME> <TMP> <USER> <HOST> <PROJECT>',
+    'mac-proof-logs-20261218T202928Z', '20261218T202928Z', 'Fri Dec 18 20:31:06 2026',
+  ]
+  it.each(SECOND)('passes a shape of the second real Mac run clean: %s', (line) => {
+    expect(secretLike(line)).toBe(false)
+    expect(leaks(line, WHO)).toEqual([])
+  })
+  it("scrubs the value of a JSON signature field (plain and escaped), keeping the key", () => {
+    const blob = ['CAQS4wUKEAgkGA', MIX, '/', MIX.slice(3), '+', MIX.slice(7), '=='].join('')
+    const plain = `{"type":"thinking","thinking":"","signature":"${blob}"}`
+    const escaped = `"text":"{\\"type\\":\\"thinking\\",\\"signature\\":\\"${blob}\\"}"`
+    expect(scrub(plain, WHO)).toBe('{"type":"thinking","thinking":"","signature":"<SIGNATURE>"}')
+    expect(scrub(escaped, WHO)).toBe('"text":"{\\"type\\":\\"thinking\\",\\"signature\\":\\"<SIGNATURE>\\"}"')
+    for (const line of [plain, escaped]) expect(leaks(scrub(line, WHO), WHO)).toEqual([])
+    expect(scrub('{"signature":"short-value"}', WHO)).toBe('{"signature":"short-value"}')
+  })
+  it('scrubs the dashed form of the temporary folder and of the home in a project folder name', () => {
+    const tmp = ['-private', '-var-folders', '-x8', '-py3psn311-n4zy6xq5hpg79m0000gn', '-T'].join('')
+    const slug = `<HOME>/.claude/projects/${tmp}-kit-live-epic-xUjfxA-repo/memory/`
+    expect(scrub(slug, WHO)).toBe('<HOME>/.claude/projects/<TMP>-kit-live-epic-xUjfxA-repo/memory/')
+    expect(scrub(`${tmp.replace('-private', '')}-kit-live-epic-HXY83q-repo/x`, WHO)).toBe('<TMP>-kit-live-epic-HXY83q-repo/x')
+    expect(scrub(['-private', '-var-folders', '-x1', '-abc-0000gn', '-T-kit-live-repo'].join(''), WHO)).toBe('<TMP>-kit-live-repo')
+    const home = ['-Users', '-jdoe', '-work-proj'].join('')
+    expect(scrub(`projects/${home}/a.jsonl`, WHO)).toBe('projects/<HOME>-work-proj/a.jsonl')
+    for (const line of [slug, `projects/${home}/a.jsonl`]) expect(leaks(scrub(line, WHO), WHO)).toEqual([])
+  })
+  it('finds nothing in sample log lines built from the shapes of the second real Mac run', () => {
+    const lines = [
+      `{"type":"assistant","message":{"id":"${MSG}","content":[{"type":"tool_use","id":"${TOOLU}","name":"Read","input":{"file_path":"<TMP>/kit-live-epic-xUjfxA/wt/12.1/docs/epics/12-live/stories/STORY-12.1-sum.md"}}]}}`,
+      `{"type":"user","message":{"content":[{"tool_use_id":"${TOOLU}","type":"tool_result","content":"docs/epics/12-live/stories/STORY-12.1-sum.md\\ndocs/epics/12-live/stories/STORY-12.2-product.md"}]}}`,
+      '"usage":{"cache_creation_input_tokens":1234,"cacheCreationInputTokens":1234,"cacheCreationEphemeral5mInputTokens":0,"cacheCreationEphemeral1hInputTokens":0}',
+      `session ${UUID}/Fri Dec 18 20:31:06 2026 lease ${UUID.toLowerCase()}`,
+      'diff --git a/docs/epics/12-live/stories/STORY-12.1-sum.md b/docs/epics/12-live/stories/STORY-12.1-sum.md',
+      'batch log <TMP>/kit-live-state-9oOoSF/batch-logs/64be4e25d51f-12-live/20261218T203511465Z-dbevrb; ran test/product.test.mjs',
+      'author <noreply@anthropic.com> as <USER> on <HOST> in <PROJECT> under <HOME>; logs in mac-proof-logs-20261218T202928Z',
+    ]
+    expect(lines.filter((line) => secretLike(line))).toEqual([])
+    expect(leaks(lines.join('\n'), WHO)).toEqual([])
+  })
   it('scrubs a folder in place, then finds nothing in it; a leak is named by file and line only', () => {
     const dir = temp()
     mkdirSync(join(dir, 'steps'))
