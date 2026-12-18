@@ -16,7 +16,8 @@
 //     line of each part counts (batch-records.mjs). This holds for an epic when the settings at the merge base of the
 //     commit and the default branch set commands.unitAll (no default branch: when the commit's own do); an epic that
 //     began before that keeps the older rule. When they do and the commit's own do not: merge the default branch. A line
-//     made with another command than the default refs set does not count
+//     made with another command than the default refs set does not count, unless its commit's own unit text only
+//     widens their stack list (batch-records.mjs ONE MATCHER, 1.9.4); the refusal names the difference
 //   - when the epic's newest full run in this history passed, or was red with its complete list, and re-runs can carry
 //     it to this commit (check-chain.mjs noNewRun): fix, then rerun.mjs. `--again "<reason>"` starts one all the same.
 //     What cannot be read never holds a full run back
@@ -69,7 +70,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { batchState, readBatches } from './batch-records.mjs'
+import { batchState, lineWhys, readBatches } from './batch-records.mjs'
 import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
 import { roomNote } from './broker-full-only.mjs'
 import { grantOf } from './broker.mjs'
@@ -239,14 +240,16 @@ function unitProblems(top, commit, epic, parts, stores) {
     return known.get(at)
   }
   const refs = defaultRefCommits((...args) => stores.git(top, args))
-  const { hashes, line: wrong } = refs.length === 0 ? {} : batchCommands(top, refs, stores)
-  if (wrong !== undefined) return [wrong.replace(/^checks: /, '')]
+  const commands = refs.length === 0 ? null : batchCommands(top, refs, stores)
+  if (commands?.line !== undefined) return [commands.line.replace(/^checks: /, '')]
+  const whyOf = commands === null ? () => null : lineWhys(commands, top, stores) // batch-records.mjs ONE MATCHER
   const lines = readBatches({}, stores)
   return parts.flatMap((part) => {
     const on = (one) => one.part === part && counts(one)
-    const line = lines.findLast((one) => on(one) && (hashes === undefined || one.command === hashes[part]))
+    const line = lines.findLast((one) => on(one) && whyOf(one) === null)
     if (line === undefined) {
-      return [`${part}: ${lines.some(on) ? 'ran other commands than the default branch sets' : 'no record'}`]
+      const newest = lines.findLast(on)
+      return [`${part}: ${newest === undefined ? 'no record' : whyOf(newest)}`]
     }
     const { state, why: red } = batchState([line], line.commit, [part]).parts[0]
     return state === 'green' ? [] : [`${part}: ${red} on ${short(line.commit)}`]

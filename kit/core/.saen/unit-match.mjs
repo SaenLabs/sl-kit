@@ -19,8 +19,14 @@
 // word, two of them, or one of more than 12 names, or when no default ref names a pool. A pool of more than 12 names
 // gives only parts of the setting's own list (in its order or the pool's). With the broker's own pool (story 113.7)
 // the command carries no stack list, so it is matched exactly.
+// WIDER LISTS (1.9.4, story 115.2): for a batch line (batch-records.mjs), which holds only the sha256 of the text it
+// ran, chain-links.mjs lineWhy finds that text in the line's commit's settings and asks widerWhy. That text counts
+// for the default refs' text when it equals it in every word but the default's one stack list (as STACK LISTS finds
+// it with the pool), and that word, with the same `<name>=` before it, lists every stack of the default's list and
+// adds only names of the stack-name shape that the commit's own broker.stacks.names holds, each once. A list that
+// drops a stack, any other change, and an empty pool (only the exact text counts) do not; the reason names the change.
 //
-// Exports: poolStacks(top, run), stackVariants(text, pool), unitArgvs(text, pool).
+// Exports: poolStacks(top, run), stackVariants(text, pool), unitArgvs(text, pool), widerWhy(base, text, pool, names).
 import { createHash } from 'node:crypto'
 import { readCommitSettings } from './opt-in.mjs'
 
@@ -28,6 +34,7 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const SHELLS = ['bash', '/bin/bash', 'sh', '/bin/sh']
 const MAX_LISTED = 12
 const LIST_WORD = /^((?:--?)?[A-Za-z_][A-Za-z0-9_-]*=)?([^\s,=]+(?:,[^\s,=]+)*)$/
+const STACK = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/ // a broker.stacks.names name, as opt-in.mjs reads it
 const cache = new Map()
 const argvOf = (words) => createHash('sha256').update(words.join('\0')).digest('hex')
 
@@ -52,17 +59,24 @@ export function poolStacks(top, run) {
 /** Every non-empty part of `order`, in its order. */
 const partsOf = (order) => Array.from({ length: 2 ** order.length - 1 }, (_, n) => order.filter((_, i) => ((n + 1) >> i) & 1))
 
-/** The other texts of `text` with its one stack list replaced (STACK LISTS); [] when only the exact text counts. */
-export function stackVariants(text, pool) {
-  const words = text.split(' ')
-  const lists = words.flatMap((word, at) => {
+/** The one word of `text` that lists pool stacks: { at, prefix, names }; null when it has none, two, or one of more than
+ * 12 names (STACK LISTS). */
+function listOf(text, pool) {
+  const lists = text.split(' ').flatMap((word, at) => {
     const [, prefix = '', list] = LIST_WORD.exec(word) ?? []
     const names = list?.split(',') ?? []
     return names.length > 0 && names.every((name) => pool.includes(name)) && new Set(names).size === names.length
       ? [{ at, prefix, names }] : []
   })
-  if (lists.length !== 1 || lists[0].names.length > MAX_LISTED) return []
-  const { at, prefix, names } = lists[0]
+  return lists.length !== 1 || lists[0].names.length > MAX_LISTED ? null : lists[0]
+}
+
+/** The other texts of `text` with its one stack list replaced (STACK LISTS); [] when only the exact text counts. */
+export function stackVariants(text, pool) {
+  const words = text.split(' ')
+  const list = listOf(text, pool)
+  if (list === null) return []
+  const { at, prefix, names } = list
   const inPool = pool.length <= MAX_LISTED ? pool : pool.filter((name) => names.includes(name))
   const out = new Set()
   for (const used of [...partsOf(names), ...partsOf(inPool)]) {
@@ -81,4 +95,29 @@ export function unitArgvs(text, pool = []) {
     cache.set(key, new Set([text, ...stackVariants(text, pool)].flatMap(forms).map(argvOf)))
   }
   return cache.get(key)
+}
+
+/** Why the unit text `text`, committed beside the stack names `names` (its commit's broker.stacks.names), does not
+ * count for the default refs' text `base` (WIDER LISTS); null when it counts. `pool`: poolStacks. */
+export function widerWhy(base, text, pool, names) {
+  if (text === base) return null
+  const list = pool.length === 0 ? null : listOf(base, pool)
+  if (list === null) return 'the default branch names no list of pool stacks in it, so only its exact command counts'
+  const [was, now] = [base.split(' '), text.split(' ')]
+  const other = now.findIndex((word, at) => at !== list.at && word !== was[at])
+  if (now.length !== was.length || other >= 0) {
+    return `it differs beyond the stack list (word ${now.length !== was.length ? 'count' : other + 1})`
+  }
+  const [, prefix = '', given] = LIST_WORD.exec(now[list.at]) ?? []
+  if (given === undefined || prefix !== list.prefix) {
+    return `its stack list word is ${JSON.stringify(now[list.at])}, not ${list.prefix}<stacks>`
+  }
+  const listed = given.split(',')
+  const dropped = list.names.filter((name) => !listed.includes(name))
+  const bad = listed.filter((name) => !list.names.includes(name) && !(STACK.test(name) && names.includes(name)))
+  if (dropped.length > 0) return `its stack list drops ${dropped.join(',')}`
+  if (new Set(listed).size !== listed.length) return 'its stack list names a stack twice'
+  if (bad.length > 0) return `its stack list adds ${bad.map((name) => JSON.stringify(name)).join(',')}, not a stack ` +
+    'name in broker.stacks.names on its commit'
+  return null
 }

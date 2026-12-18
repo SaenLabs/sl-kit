@@ -330,6 +330,58 @@ describe('kit 1.8.5 S6: unit lines made with another command than the default br
   })
 })
 
+describe('story 115.2 DW-1 and DW-4: a unit line whose commit only widens the stack list (one matcher)', () => {
+  const BASE = 'npm test -- --stacks=t1,t2'
+  const pool = (names) => ({ broker: { stacks: { names } } })
+  const five = ['t1', 't2', 't3', 't4', 't5']
+  const other = 'units: ran other commands than the default branch sets'
+  /** The default branch sets BASE (with `names`, or no pool); the epic sets `text` and five stacks, then a line. */
+  const widened = (text, { names = ['t1', 't2', 't3'], own = five, ran = text, unitShared } = {}) => {
+    const shared = unitShared === undefined ? {} : { unitShared: unitShared[0] }
+    const lab = new Lab({ settings: names === null ? {} : pool(names), commands: { unitAll: BASE, ...shared } })
+    lab.settings = { ...lab.settings, ...pool(own) }
+    lab.set({ unitAll: text, ...(unitShared === undefined ? {} : { unitShared: unitShared[1] }) })
+    return lab.units({ command: ran })
+  }
+
+  it('counts every default stack plus stacks of the checked commit, in units and units-shared', async () => {
+    expect(await widened('npm test -- --stacks=t1,t2,t4').gate()).toBe(null)
+    expect(await widened('npm test -- --stacks=t1,t2,t3,t4,t5').gate()).toBe(null)
+    const both = widened('npm test -- --stacks=t1,t2,t4', { unitShared: ['npm run shared t1', 'npm run shared t1,t5'] })
+    expect(await both.gate()).toBe(refusal(both, 'units-shared: no record', 'units,units-shared'))
+    both.units({ part: 'units-shared' })
+    expect(await both.gate()).toBe(null)
+  })
+
+  it('refuses a dropped stack, an added non-stack word, a stack the commit does not hold and a changed flag', async () => {
+    const said = async (text, more) => {
+      const lab = widened(text, more)
+      return [await lab.gate(), lab]
+    }
+    let [text, lab] = await said('npm test -- --stacks=t1,t4')
+    expect(text).toBe(refusal(lab, `${other}: its stack list drops t2`))
+    ;[text, lab] = await said('npm test -- --stacks=t1,t2,a.test.mjs')
+    expect(text).toBe(refusal(lab, `${other}: its stack list adds "a.test.mjs", not a stack name in ` +
+      'broker.stacks.names on its commit'))
+    ;[text, lab] = await said('npm test -- --stacks=t1,t2,t4', { own: ['t1', 't2', 't3'] })
+    expect(text).toContain('its stack list adds "t4"')
+    ;[text, lab] = await said('npm test -- --only=t1,t2,t4')
+    expect(text).toBe(refusal(lab, `${other}: its stack list word is "--only=t1,t2,t4", not --stacks=<stacks>`))
+    ;[text, lab] = await said('npm test -- --stacks=t1,t2,t4 a.test.mjs')
+    expect(text).toBe(refusal(lab, `${other}: it differs beyond the stack list (word count)`))
+  })
+
+  it('a default branch with no pool takes the exact command only; a line not of its commit\'s text is refused', async () => {
+    const none = widened('npm test -- --stacks=t1,t2,t4', { names: null })
+    expect(await none.gate()).toBe(refusal(none, other)) // as before 1.9.4
+    const nolist = widened('npm test -- --stacks=t1,t2,t4', { names: ['t1'] }) // a pool, but BASE's list has t2
+    expect(await nolist.gate()).toBe(refusal(nolist, `${other}: the default branch names no list of pool stacks in ` +
+      'it, so only its exact command counts'))
+    const ran = widened('npm test -- --stacks=t1,t2,t4', { ran: 'npm test -- --stacks=t1,t2,t5' })
+    expect(await ran.gate()).toBe(refusal(ran, other))
+  })
+})
+
 describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one', () => {
   const COMMANDS = { checksForChange: 'node t.mjs', runChecks: 'node r.mjs' }
   const at = (second) => new Date(Date.UTC(2026, 11, 10, 0, 0, second)).toISOString()
