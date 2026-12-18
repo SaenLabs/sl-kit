@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+/**
+ * mac-proof.mjs — the one script a Mac session runs for the kit 1.9.6 proof (Mac rows M1 to M5 of prove.mjs). It needs
+ * node 22 or later, git, and (for M5 only) claude on PATH; it installs nothing outside a temporary clone.
+ *
+ *   node mac-proof.mjs [--branch <name>] [--repo <url>] [--out <folder>] [--no-m5] [--push-to <owner/repo>] [--no-push]
+ *                      [--keep] [--help]
+ *
+ *   1. Checks: macOS, node >= 22, git, claude (unless --no-m5).
+ *   2. Clones --repo (default REPO_URL) at --branch (default BRANCH) into a new temporary folder, and extracts the
+ *      BASE_TAG tree beside it (`git archive` piped into `tar -x`) as the base side.
+ *   3. `npm ci --ignore-scripts` in the clone: the macOS-only unit tests run with vitest, a devDependency.
+ *   4. The macOS-only unit tests: the files of tests/kit whose names MAC_UNITS matches, listed at run time.
+ *   5. `node tests/live/prove.mjs --rows m1,m2,m3,m4[,m5] --mac-full --out <out>` (head), then the same rows but m5 with
+ *      `--base <the base tree>` (m5 makes no claim on the base). Not wrapped in a broker lease: M2 measures the busy
+ *      cores of the whole Mac, and the scenes use temporary state folders of their own.
+ *   6. SCRUB: in every text file of <out>, the home folder, the temporary folder, the user name and the host name become
+ *      <HOME>, <TMP>, <USER> and <HOST>.
+ *   7. NAMES: leaks() over <out> (a home path, the user or host name, an e-mail address, a token-like string), then the
+ *      clone's scripts/check-public-safe.mjs over a fresh git repo that holds only <out> (its index). Either one finding:
+ *      no tarball, no push, exit 1.
+ *   8. A tarball <out>.tgz beside <out>, its path printed. Only with --push-to <owner/repo>: `gh repo view` must say the
+ *      target is PRIVATE (else one line, no push); then the fresh repo (no history, no code: the log folder and the
+ *      tarball only) is committed and pushed as `proof/kit-1.9.6-mac-<UTC stamp>`. gh missing or not signed in, or a
+ *      failed push: one line, the tarball stays; not an error of the run.
+ *   9. One screen: each row's head and base result, the units, the tarball, the pushed branch.
+ *
+ * Every program runs from a list of arguments, never a shell. Exit: 0 when the units pass, every head row PASS and every
+ * base row FAIL; 1 otherwise; 2 bad arguments or a missing tool.
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, hostname, tmpdir, userInfo } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+export const REPO_URL = 'https://github.com/SaenLabs/sl-kit.git'
+export const BRANCH = 'feature/epic-117-kit-1.9.6'
+export const BASE_TAG = 'v1.9.5'
+export const MAC_UNITS = /^process-kit-[a-z0-9-]*(mac|launchd|soft)[a-z0-9-]*\.test\.mjs$/
+const TARGET = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/
+const USAGE = 'usage: node tests/live/mac-proof.mjs [--branch <name>] [--repo <url>] [--out <folder>] [--no-m5] [--push-to <owner/repo>] [--no-push] [--keep] [--help]'
+
+/** The UTC stamp of a date: 20261218T101500Z. */
+export const stamp = (date = new Date()) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+
+/** The command line: { repo, branch, out, m5, pushTo, keep, help }; throws on a bad one. */
+export function argsOf(argv, now = new Date()) {
+  const asked = { repo: REPO_URL, branch: BRANCH, out: resolve(`mac-proof-logs-${stamp(now)}`), m5: true, pushTo: null, keep: false, help: false }
+  for (let at = 0; at < argv.length; at += 1) {
+    const [option, value] = [argv[at], argv[at + 1]]
+    const flag = { '--no-m5': ['m5', false], '--no-push': ['pushTo', null], '--keep': ['keep', true], '--help': ['help', true], '-h': ['help', true] }[option]
+    if (flag) { asked[flag[0]] = flag[1]; continue }
+    if (value === undefined || value.startsWith('--')) throw new Error(`${option} needs a value`)
+    at += 1
+    if (option === '--repo' && /^(https:\/\/|git@|\/)\S+$/.test(value)) asked.repo = value
+    else if (option === '--branch' && /^[A-Za-z0-9._/-]{1,200}$/.test(value) && !value.includes('..')) asked.branch = value
+    else if (option === '--out') asked.out = resolve(value)
+    else if (option === '--push-to' && TARGET.test(value)) asked.pushTo = value
+    else throw new Error(`unknown or bad option ${option}`)
+  }
+  if (argv.includes('--no-push')) asked.pushTo = null
+  return asked
+}
+
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const word = (name, flags = 'g') => new RegExp(`(?<![A-Za-z0-9])${escape(name)}(?![A-Za-z0-9])`, flags)
+/** Who to hide: { homes, tmps, user, hosts } of this machine. */
+export function whoHere() {
+  const real = (path) => { try { return realpathSync(path) } catch { return path } }
+  const strip = (path) => path.replace(/\/+$/, '')
+  const host = hostname()
+  return { homes: [...new Set([homedir(), userInfo().homedir, real(homedir())].map(strip))], tmps: [...new Set([real(tmpdir()), tmpdir()].map(strip))],
+    user: userInfo().username, hosts: [...new Set([host, host.split('.')[0]])].filter(Boolean) }
+}
+/** The text with the homes, the temporary folders, the user name and the host names replaced (longest first). */
+export function scrub(text, who) {
+  let out = String(text)
+  const paths = [...who.homes.map((one) => [one, '<HOME>']), ...who.tmps.map((one) => [one, '<TMP>'])].filter(([one]) => one.length > 1).sort((a, b) => b[0].length - a[0].length)
+  for (const [path, mark] of paths) out = out.split(path).join(mark)
+  for (const host of [...who.hosts].sort((a, b) => b.length - a.length)) if (host.length >= 3) out = out.replace(word(host, 'gi'), '<HOST>')
+  if (who.user.length >= 3) out = out.replace(word(who.user), '<USER>')
+  return out
+}
+const SAFE_MAIL = /@(?:[a-z0-9-]+\.)*example\.(?:invalid|com|org|net)$|^git@github\.com$/i
+/** What must not leave the Mac, found in scrubbed text: [{ line, rule }] (never the text itself). */
+export function leaks(text, who) {
+  const found = []
+  String(text).split('\n').forEach((line, at) => {
+    const hit = (rule) => found.push({ line: at + 1, rule })
+    if (who.homes.some((home) => home.length > 1 && line.includes(home)) || /(?<![A-Za-z0-9._~<-])\/(?:home|Users)\/(?!Shared\b)[A-Za-z0-9_][A-Za-z0-9._-]*/.test(line)) hit('home-path')
+    if (who.user.length >= 3 && word(who.user, '').test(line)) hit('user-name')
+    if (who.hosts.some((host) => host.length >= 3 && word(host, 'i').test(line))) hit('host-name')
+    if ((line.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g) ?? []).some((mail) => !SAFE_MAIL.test(mail))) hit('e-mail')
+    if ((line.match(/[A-Za-z0-9_-]{30,}/g) ?? []).some((one) => /[A-Z]/.test(one) && /[a-z]/.test(one) && /[0-9]/.test(one))) hit('token-like')
+  })
+  return found
+}
+/** Every file under `dir` (relative paths). */
+const filesOf = (dir) => readdirSync(dir, { recursive: true }).map(String).filter((name) => statSync(join(dir, name)).isFile()).sort()
+const isText = (bytes) => !bytes.subarray(0, 8000).includes(0)
+/** Scrubs every text file of `dir` in place; -> the number of files changed. */
+export function scrubFolder(dir, who) {
+  let changed = 0
+  for (const name of filesOf(dir)) {
+    const bytes = readFileSync(join(dir, name))
+    if (!isText(bytes)) continue
+    const after = scrub(bytes.toString('utf8'), who)
+    if (after !== bytes.toString('utf8')) writeFileSync(join(dir, name), after), (changed += 1)
+  }
+  return changed
+}
+/** leaks() over every file of `dir` (a binary file by its path only): ['<file>:<line>: <rule>']. */
+export const leaksOfFolder = (dir, who) => filesOf(dir).flatMap((name) => {
+  const bytes = readFileSync(join(dir, name))
+  return [...leaks(name, who).map((one) => `${name}:0: ${one.rule} (in the file name)`), ...(isText(bytes) ? leaks(bytes.toString('utf8'), who).map((one) => `${name}:${one.line}: ${one.rule}`) : [])]
+})
+/** The macOS-only unit test files among `names`, sorted. */
+export const macUnits = (names) => names.filter((name) => MAC_UNITS.test(name)).sort()
+
+/** A program to its end: { status, out, err, missing }. */
+export function runSync(file, args, { cwd, env } = {}) {
+  const ran = spawnSync(file, args, { cwd, env, encoding: 'utf8', timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024 })
+  return { status: ran.status, out: ran.stdout ?? '', err: ran.stderr ?? '', missing: ran.error?.code === 'ENOENT' }
+}
+/** Whether `target` (owner/repo) is a PRIVATE repository, by `gh repo view`: { ok, why }. */
+export function privateTarget(target, run = runSync) {
+  if (!TARGET.test(String(target ?? ''))) return { ok: false, why: `--push-to ${target} is not owner/repo` }
+  const ran = run('gh', ['repo', 'view', target, '--json', 'visibility', '--jq', '.visibility'])
+  if (ran.missing) return { ok: false, why: 'gh is not installed: nothing pushed' }
+  if (ran.status !== 0) return { ok: false, why: /auth login|not logged|authenticat/i.test(`${ran.err}${ran.out}`) ? 'gh is not signed in (gh auth login): nothing pushed' : `gh repo view ${target} failed (exit ${ran.status}): nothing pushed` }
+  const seen = ran.out.trim().toUpperCase()
+  return seen === 'PRIVATE' ? { ok: true, why: `${target} is private` } : { ok: false, why: `refused: ${target} is ${seen || 'of unknown visibility'}, not PRIVATE: nothing pushed` }
+}
+/** A fresh git repo at `dir` holding only a copy of the log folder `logs` (staged); then `check` (the names check of the
+ * clone, run in `dir`): { ok, said }. */
+export function stageProof({ logs, dir, run = runSync, check }) {
+  mkdirSync(dir, { recursive: true })
+  cpSync(logs, join(dir, basename(logs)), { recursive: true })
+  for (const args of [['init', '-q', '-b', 'proof'], ['add', '-A']]) {
+    const ran = run('git', ['-C', dir, ...args])
+    if (ran.status !== 0) return { ok: false, said: `git ${args[0]} failed: ${ran.err.trim()}` }
+  }
+  const ran = check ? check(dir) : { status: 0, out: '', err: '' }
+  return { ok: ran.status === 0, said: `${ran.out}${ran.err}`.trim() }
+}
+/** The tarball into the staged repo, a commit, and a push of HEAD to <target> as `branch`, once the target is PRIVATE:
+ * { pushed, why }. */
+export function pushProof({ dir, tarball, target, branch, run = runSync }) {
+  const privacy = privateTarget(target, run)
+  if (!privacy.ok) return { pushed: false, why: privacy.why }
+  copyFileSync(tarball, join(dir, basename(tarball)))
+  const steps = [['add', '-A'], ['-c', 'user.name=mac-proof', '-c', 'user.email=mac-proof@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `proof: kit 1.9.6 on macOS, ${branch.split('-').at(-1)}`],
+    ['push', `https://github.com/${target}.git`, `HEAD:refs/heads/${branch}`]]
+  for (const args of steps) {
+    const ran = run('git', ['-C', dir, ...args])
+    if (ran.status !== 0) return { pushed: false, why: `git ${args.includes('push') ? 'push' : args.includes('commit') ? 'commit' : 'add'} failed (exit ${ran.status}): ${ran.err.trim().split('\n').at(-1) ?? ''}; the tarball stays` }
+  }
+  return { pushed: true, why: `pushed ${branch} to ${target}` }
+}
+/** `ROW <id>: <word> <figures>` lines of prove.mjs: Map id -> { word, figures }. */
+export function rowsSaid(text) {
+  const rows = new Map()
+  for (const m of String(text ?? '').matchAll(/^ROW (\w+): (PASS|FAIL|NOT MEASURED) ?(.*)$/gm)) rows.set(m[1], { word: m[2], figures: m[3].replace(/ \(log: .*\)$/, '') })
+  return rows
+}
+/** The one-screen summary lines. */
+export function summaryLines({ rows, head, base, units, tarball, pushed }) {
+  const cut = (text) => (text.length > 70 ? `${text.slice(0, 67)}...` : text)
+  return ['', '== kit 1.9.6 Mac proof ==', 'row  head             base', ...rows.map((id) => {
+    const [h, b] = [head.get(id), base.get(id)]
+    return `${id.padEnd(4)} ${(h?.word ?? 'not run').padEnd(16)} ${b?.word ?? (id === 'm5' ? 'no claim' : 'not run')}${h && h.word !== 'PASS' ? `  head: ${cut(h.figures)}` : ''}`
+  }), `macOS unit tests: ${units}`, `tarball: ${tarball ?? 'not written'}`, `push: ${pushed}`]
+}
+
+// -- the run
+
+const log = { path: null }
+const say = (text) => { process.stdout.write(`${text}\n`); if (log.path) appendFileSync(log.path, `${text}\n`) }
+/** A long program, its output shown and kept: -> { status, out }. */
+function stream(file, args, { cwd, env } = {}) {
+  say(`$ ${[file, ...args].join(' ')}${cwd ? `   (in ${cwd})` : ''}`)
+  return new Promise((done) => {
+    const child = spawn(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    const keep = (chunk) => { out += chunk; process.stdout.write(chunk); if (log.path) appendFileSync(log.path, chunk) }
+    child.stdout.on('data', keep), child.stderr.on('data', keep)
+    const pass = (name) => child.kill(name)
+    for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, pass) // prove.mjs passes it to its scenes, which clean up
+    child.on('error', (error) => (out += `${error.message}\n`))
+    child.on('close', (code) => { for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(name, pass); done({ status: code, out }) })
+  })
+}
+function step(title) { say(`\n== ${title} ==`) }
+const fail = (text, code = 2) => (say(`mac-proof: ${text}`), code)
+
+async function main(argv) {
+  let asked
+  try { asked = argsOf(argv) } catch (error) { process.stderr.write(`mac-proof: ${error.message}\n${USAGE}\n`); return 2 }
+  if (asked.help) { process.stdout.write(`${USAGE}\n\nSee the top of tests/live/mac-proof.mjs for each step.\n`); return 0 }
+  step('1. checks')
+  if (process.platform !== 'darwin') return fail(`this is ${process.platform}, not macOS: the Mac rows run on a Mac only`)
+  if (Number(process.versions.node.split('.')[0]) < 22) return fail(`node ${process.version}: 22 or later is needed`)
+  const gitV = runSync('git', ['--version'])
+  if (gitV.status !== 0) return fail('git is not on PATH')
+  const claude = asked.m5 ? runSync('claude', ['--version']) : null
+  if (asked.m5 && claude.status !== 0) return fail('claude is not on PATH (M5 runs real Claude sessions); run with --no-m5 to leave M5 out')
+  if (existsSync(asked.out)) return fail(`${asked.out} is there already; name a new --out`)
+  mkdirSync(asked.out, { recursive: true })
+  log.path = join(asked.out, 'mac-proof.log')
+  say(`macOS ${runSync('/usr/bin/sw_vers', ['-productVersion']).out.trim()}, node ${process.version}, ${gitV.out.trim()}${claude ? `, claude ${claude.out.trim()}` : ', M5 left out'}`)
+  say(`repo ${asked.repo}, branch ${asked.branch}, base ${BASE_TAG}, logs in ${asked.out}`)
+
+  step('2. clone and the base tree')
+  const top = realpathSync(mkdtempSync(join(tmpdir(), 'kit-mac-proof-')))
+  const [clone, baseRoot] = [join(top, 'sl-kit'), join(top, 'base')]
+  try {
+    if ((await stream('git', ['clone', '--quiet', '--branch', asked.branch, asked.repo, clone])).status !== 0) return fail('the clone failed', 1)
+    await stream('git', ['-C', clone, 'fetch', '--quiet', 'origin', `refs/tags/${BASE_TAG}:refs/tags/${BASE_TAG}`])
+    const head = runSync('git', ['-C', clone, 'rev-parse', 'HEAD']).out.trim()
+    const archived = await new Promise((done) => {
+      const archive = spawn('git', ['-C', clone, 'archive', '--format=tar', '--prefix=base/', BASE_TAG], { stdio: ['ignore', 'pipe', 'inherit'] })
+      const tar = spawn('tar', ['-x', '-C', top], { stdio: ['pipe', 'inherit', 'inherit'] })
+      archive.stdout.pipe(tar.stdin)
+      let codes = 0
+      const end = () => { codes += 1; if (codes === 2) done(archive.exitCode === 0 && tar.exitCode === 0) }
+      archive.on('close', end), tar.on('close', end)
+    })
+    if (!archived || !existsSync(join(baseRoot, 'kit', 'core', '.saen', 'broker.mjs'))) return fail(`the ${BASE_TAG} tree could not be extracted`, 1)
+    say(`head ${head} (${asked.branch}); base ${BASE_TAG} in ${baseRoot}`)
+
+    step('3. npm ci --ignore-scripts (vitest, for the macOS-only unit tests)')
+    if ((await stream('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: clone })).status !== 0) return fail('npm ci failed', 1)
+
+    step('4. the macOS-only unit tests')
+    const files = macUnits(readdirSync(join(clone, 'tests', 'kit'))).map((name) => join('tests', 'kit', name))
+    say(`files: ${files.join(', ') || 'NONE FOUND'}`)
+    const units = files.length === 0 ? { status: 1 } : await stream(join(clone, 'node_modules', '.bin', 'vitest'), ['run', ...files], { cwd: clone })
+    const unitsSaid = files.length === 0 ? 'no macOS unit test file found: FAIL' : `${files.length} files: ${units.status === 0 ? 'PASS' : `FAIL (exit ${units.status})`}`
+
+    step('5. the Mac rows, head then base')
+    const rows = ['m1', 'm2', 'm3', 'm4', ...(asked.m5 ? ['m5'] : [])]
+    const prove = join(clone, 'tests', 'live', 'prove.mjs')
+    const headRun = await stream(process.execPath, [prove, '--rows', rows.join(','), '--mac-full', '--out', asked.out], { cwd: clone })
+    const baseRows = rows.filter((id) => id !== 'm5') // m5 makes no claim on the base
+    const baseRun = await stream(process.execPath, [prove, '--rows', baseRows.join(','), '--mac-full', '--base', baseRoot, '--out', asked.out], { cwd: clone })
+    const [headRows, baseRowsSaid] = [rowsSaid(headRun.out), rowsSaid(baseRun.out)]
+    writeFileSync(join(asked.out, 'README.md'), [`# kit 1.9.6 Mac proof, ${stamp()}`, '', `Head ${head} (${asked.branch}); base ${BASE_TAG}.`, '', '## Commands', '',
+      `- node tests/live/prove.mjs --rows ${rows.join(',')} --mac-full --out <out>`, `- node tests/live/prove.mjs --rows ${baseRows.join(',')} --mac-full --base <the ${BASE_TAG} tree> --out <out>`,
+      `- vitest run ${files.join(' ')}`, '', '## Results', '', `- macOS unit tests: ${unitsSaid}`,
+      ...rows.map((id) => `- ${id}: head ${headRows.get(id)?.word ?? 'not run'} ${headRows.get(id)?.figures ?? ''}; base ${baseRowsSaid.get(id)?.word ?? (id === 'm5' ? 'no claim' : 'not run')} ${baseRowsSaid.get(id)?.figures ?? ''}`), ''].join('\n'))
+
+    step('6. scrub')
+    const who = whoHere()
+    say(`scrubbed ${scrubFolder(asked.out, who)} files (home, temporary folder, user and host names)`)
+    log.path = null // the log is scrubbed and checked from here on; the rest goes to the terminal only
+
+    step('7. names')
+    const found = leaksOfFolder(asked.out, who)
+    if (found.length > 0) return fail(`the scrubbed logs still hold something that must not leave this Mac; no tarball, no push:\n${found.join('\n')}\nthe folder: ${asked.out}`, 1)
+    const proof = join(top, 'proof')
+    const staged = stageProof({ logs: asked.out, dir: proof, check: (dir) => runSync(process.execPath, [join(clone, 'scripts', 'check-public-safe.mjs')], { cwd: dir }) })
+    say(staged.said || '(the public-safe check said nothing)')
+    if (!staged.ok) return fail(`the public-safe check of the logs failed; no tarball, no push; the folder: ${asked.out}`, 1)
+
+    step('8. the tarball, and the push when asked')
+    const tarball = `${asked.out}.tgz`
+    const tarred = runSync('tar', ['-czf', tarball, '-C', dirname(asked.out), basename(asked.out)])
+    say(tarred.status === 0 ? `tarball: ${tarball}` : `tar failed: ${tarred.err.trim()}`)
+    const branch = `proof/kit-1.9.6-mac-${stamp()}`
+    const pushed = asked.pushTo === null ? 'not asked (--push-to <owner/repo> pushes to a PRIVATE repository you name)'
+      : tarred.status !== 0 ? 'no tarball: nothing pushed' : pushProof({ dir: proof, tarball, target: asked.pushTo, branch }).why
+    say(pushed)
+
+    const lines = summaryLines({ rows, head: headRows, base: baseRowsSaid, units: unitsSaid, tarball: tarred.status === 0 ? tarball : null, pushed })
+    lines.push('', 'The real watcher is NOT installed by this proof (M1 used a test label and removed it);',
+      'run `node .saen/watchman.mjs install` in a repo to install it for real. A launchd-started node may not read repos',
+      'under ~/Documents, ~/Desktop or ~/Downloads (macOS privacy): keep repos elsewhere or give node that access.')
+    for (const line of lines) say(line)
+    const headOk = headRun.status === 0 && rows.every((id) => headRows.get(id)?.word === 'PASS')
+    const baseOk = baseRun.status === 0 && baseRows.every((id) => baseRowsSaid.get(id)?.word === 'FAIL')
+    return units.status === 0 && headOk && baseOk ? 0 : 1
+  } finally {
+    if (asked.keep) say(`kept: ${top}`)
+    else rmSync(top, { recursive: true, force: true })
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
