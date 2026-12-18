@@ -242,9 +242,10 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
 - Run `node .saen/process-kit-check.mjs` in CI and in a pre-push hook, so that an edited kit file is caught.
 - On Linux the broker's free CPUs subtract the measured busy cores (`/proc/stat`), not the load average, which also
   counts waiting tasks (kit 1.9.5); macOS, or a failed read, keeps the load average.
-- Nothing a scoped run starts leaves its scope (kit 1.9.5): its command gets no `DBUS_SESSION_BUS_ADDRESS` when that
-  is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own), and every 5 s the
-  broker moves any of the command's processes that left the scope back into it.
+- A browser a scoped run starts stays in its scope (kit 1.9.5): its command gets no `DBUS_SESSION_BUS_ADDRESS` when
+  that is the default `$XDG_RUNTIME_DIR/bus` (a browser uses it to ask systemd for a scope of its own); another bus
+  address is kept. Every 5 s the broker moves any of the command's processes that left the scope back into it: a
+  backstop, not a guarantee, since a process that leaves between two passes or after the command ended is not moved.
 - Kit files are checked by the kit lock, run as they are and never edited in your repo. If your repo limits file size,
   have that check skip the files `.saen/process-kit.lock.json` lists.
 - Kit 1.8.0 adds scripts that do nothing until a repo sets them: `node .saen/watchman.mjs install` (the watchman's

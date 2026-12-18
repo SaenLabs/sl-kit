@@ -257,6 +257,25 @@ describe('DW-23 stray-server', () => {
     expect(await listed(scope, [])).toBe(1)
     expect([await listed(`${scope}x`, [lease({ scope })]), await listed(null, [lease({ scope })]), await listed(scope, [lease()])]).toEqual([1, 1, 1])
   })
+  // lead's R14d (1.9.5 fix round): a full check's shard servers that left the lease's scope were called strays
+  it('R14d: a server whose cwd is in a live lease\'s run folder, or whose ancestor is the lease\'s process, is not stray with its cgroup elsewhere', async () => {
+    const id = '0123abcd-1111-4222-8333-444455556666'
+    const boot = R.identity(process.pid).bootId
+    const elsewhere = 'user.slice/user-1000.slice/user@1000.service/app.slice/app-x.scope'
+    const listed = async (cwd, leases, table) => {
+      const w = world({ trees: ['/nowhere/wt'], tmp: '/nowhere-tmp', scanned: [server({ cwd })], leases, ...(table ? { table } : {}) })
+      w.system.cgroupOf = () => `0::/${elsewhere}\n`
+      await w.run()
+      return w.lines().filter((l) => l.reason === 'stray-server').length
+    }
+    const scoped = lease({ id, scope: `user.slice/user-1000.slice/user@1000.service/app.slice/saen-${id}.scope` })
+    expect(await listed(`/nowhere/wt/tests/e2e/shots/verify-${id}/chain/shard-2/server`, [scoped])).toBe(0) // its run folder
+    expect(await listed(`/nowhere/wt/tests/e2e/shots/verify-${id}/chain/shard-2/server`, [])).toBe(1) // the lease ended
+    expect(await listed('/nowhere/wt/tests/e2e/shots/verify-other/chain/shard-2/server', [scoped])).toBe(1) // another run's folder
+    const chain = () => new Map([[77, { pid: 77, parent: 60, group: 77, tty: 0, start: 's77', name: 'node', exe: null }], [60, { pid: 60, parent: 1, group: 60, tty: 0, start: 's60', name: 'node', exe: null }]])
+    expect(await listed('/nowhere/wt/x', [lease({ id, pid: 60, start: 's60', bootId: boot })], chain)).toBe(0) // its ancestor is the lease's process
+    expect(await listed('/nowhere/wt/x', [lease({ id, pid: 60, start: 'another', bootId: boot })], chain)).toBe(1) // that PID is another process now
+  })
   it('a server in a story worktree goes to the story and its epic file, by folder name or by story branch', async () => {
     for (const [o, cwd] of [[{ trees: ['/nowhere/wt-12.1'] }, '/nowhere/wt-12.1/web'], [{ trees: ['/nowhere/wt'], branch: 'story/12.1-a' }, '/nowhere/wt/x']]) {
       const { w, found } = await stray({ scanned: [server({ cwd })], ...o })
