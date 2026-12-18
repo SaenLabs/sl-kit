@@ -255,7 +255,7 @@ describe('DW-6: a worktree on 1.8.4 beside this version', () => {
 
     const final = await broker.acquire({ class: 'final', what: 'F' }, now.system) // the new least room, read by 1.8.4
     expect(old.grantOf(final.id, before.system)).toEqual({ cpu: 21, mem: 4 })
-    expect(old.snapshot(before.system).leases[0].cpu).toEqual({ min: 12, max: 21, grant: 21 })
+    expect(old.snapshot(before.system).leases[0].cpu).toEqual({ min: 4, max: 21, grant: 21 }) // 116.5 (R4): a least of 4
   })
 })
 
