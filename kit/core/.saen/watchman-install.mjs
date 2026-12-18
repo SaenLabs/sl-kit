@@ -46,9 +46,10 @@
 //   COPIES                      the files install copies: the watchman's four, every .saen module they import, and the
 //                               scripts the drift check runs (watchman-checks.mjs SCRIPTS) with what they start
 //
+// macOS (kit 1.9.6): install, uninstall, timerState and status use a launchd LaunchAgent instead of the two units
+// (watchman-launchd.mjs); the copy, timer.json, settings.json and installed.json are the same as on Linux.
 // Exit codes: 0 done (also nothing to do); 1 refused (watchman.enabled off, no user systemd, a foreign unit file, a
-// missing file, a systemctl that failed); 2 usage (ack); 3 settings in error, or a system that is not Linux (macOS
-// waits for one recorded Mac run, R29). Incidents are `{ id, time, level, rule, subject, action, state, ackedAt? }`,
+// missing file, a systemctl that failed); 2 usage (ack); 3 settings in error, or a system neither Linux nor macOS. Incidents are `{ id, time, level, rule, subject, action, state, ackedAt? }`,
 // the newest line per id wins (BATCHES.md "State files"); only their last MAX_READ bytes are read.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -62,6 +63,7 @@ import { appendLine, openState, safeText } from './run-ledger.mjs'
 import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notify.mjs'
 import { afterReady } from './watchman-ready.mjs'
 import { INSTALLED, installedText } from './watchman-version.mjs'
+import { agentInstall, agentLines, agentState, agentUninstall } from './watchman-launchd.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -87,7 +89,7 @@ export const COPIES = Object.freeze([
   'quality-floor.mjs', 'require-lease.mjs',
   'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
   'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
-  'watchman-version.mjs', // 1.9.5: the installed version
+  'watchman-version.mjs', 'watchman-launchd.mjs', // 1.9.5: the installed version; 1.9.6: the macOS agent
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -101,7 +103,6 @@ const MAX_READ = 1024 * 1024
 const SHOWN_MAX = 200
 const NODE_RULE = 'timer-node-missing'
 const SAFE_PATH = /^\/[^\u0000-\u001f\u007f]*$/ // eslint-disable-line no-control-regex
-export const MAC = `${NAME}: macOS install waits for one recorded Mac run`
 const NO_SYSTEMD = `${NAME}: no user systemd here; the broker's pass on each lease change still runs`
 const lingerLine = (user) =>
   `${NAME}: lingering is off, so the timer stops when you log out; turn it on with: loginctl enable-linger ${user}`
@@ -268,10 +269,10 @@ function kitVersionOf(system) {
   return typeof lock?.kitVersion === 'string' && VERSION.test(lock.kitVersion) ? lock.kitVersion : null
 }
 
-/** The platform refusal (R29) as an exit code, or null on Linux. */
+/** The platform refusal (R29) as an exit code, or null on Linux and macOS (kit 1.9.6: the LaunchAgent). */
 function platformRefusal(system) {
-  if (system.platform === 'linux') return null
-  system.err(system.platform === 'darwin' ? MAC : `${NAME}: the timer runs on Linux only, not on ${safeText(String(system.platform))}`)
+  if (system.platform === 'linux' || system.platform === 'darwin') return null
+  system.err(`${NAME}: the timer runs on Linux and macOS only, not on ${safeText(String(system.platform))}`)
   return 3
 }
 
@@ -293,8 +294,9 @@ export function install(settings, system = SYSTEM) {
   for (const path of [nodeDir, state.path, system.home()]) {
     if (!SAFE_PATH.test(path)) return system.err(`${NAME}: ${safeText(path)} holds a control character; nothing installed`), 1
   }
-  if (!hasSystemd(system)) return system.err(NO_SYSTEMD), 1
-  const [service, timer] = [readText(unitPath(system, 'service')), readText(unitPath(system, 'timer'))]
+  const mac = system.platform === 'darwin'
+  if (!mac && !hasSystemd(system)) return system.err(NO_SYSTEMD), 1
+  const [service, timer] = mac ? [null, null] : [readText(unitPath(system, 'service')), readText(unitPath(system, 'timer'))]
   for (const [kind, text] of [['service', service], ['timer', timer]]) {
     if (text !== null && !isOurs(text)) {
       return system.err(`${NAME}: ~/.config/systemd/user/${UNIT}.${kind} was not written by the kit; nothing installed`), 1
@@ -307,19 +309,22 @@ export function install(settings, system = SYSTEM) {
     sources.set(file, bytes)
   }
   const copy = join(state.path, NAME, kitVersion)
+  const [resolved, repo] = [Buffer.from(`${JSON.stringify(settings)}\n`), attempt(() => system.top())]
+  const recorded = () => writeWhole(join(state.path, NAME, INSTALLED), installedText(kitVersion, system.now()), 0o600) // 1.9.5: watchman-version.mjs
+  const copied = () => {
+    for (const folder of [state.path, join(state.path, NAME), copy]) ownFolder(folder, state.uid)
+    for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
+    writeWhole(join(copy, 'timer.json'), `${JSON.stringify({ kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString(), repo })}\n`, 0o600)
+    writeWhole(join(copy, 'settings.json'), resolved, 0o600)
+  }
+  if (mac) return agentInstall({ everyMin, kitVersion, nodePath: system.execPath(), copy, state, write: writeWhole, copied, recorded, removeOld: () => removeCopies(state, system, kitVersion), installedPath: join(state.path, NAME, INSTALLED) }, system)
   const texts = { service: serviceText({ nodeDir, copy, state }), timer: timerText(everyMin) }
   const before = unitFacts(service, timer).kitVersion
-  const [resolved, repo] = [Buffer.from(`${JSON.stringify(settings)}\n`), attempt(() => system.top())]
   const same = attempt(() => JSON.parse(state.read(`${NAME}/${kitVersion}/timer.json`)).repo) === repo && service === texts.service && timer === texts.timer && attempt(() => state.read(`${NAME}/${kitVersion}/settings.json`))?.equals(resolved) && COPIES.every((file) => attempt(() => state.read(`${NAME}/${kitVersion}/${file}`))?.equals(sources.get(file)))
   const on = () => ['is-enabled', 'is-active'].every((verb) => attempt(() => system.run('systemctl', ['--user', verb, `${UNIT}.timer`]).code === 0, false))
-  const recorded = () => writeWhole(join(state.path, NAME, INSTALLED), installedText(kitVersion, system.now()), 0o600) // 1.9.5: watchman-version.mjs
   if (same && on()) return system.out(`${NAME}: the timer is installed already (kit ${kitVersion}, every ${everyMin} min); nothing to do`), recorded(), lingerSaid(system), 0
   if (same) return system.out(`${NAME}: the timer was installed but not on; enabled it again`), systemctl(['daemon-reload'], system) && systemctl(['enable', '--now', `${UNIT}.timer`], system) ? (recorded(), lingerSaid(system), 0) : 1
-  for (const folder of [state.path, join(state.path, NAME), copy]) ownFolder(folder, state.uid)
-  for (const [file, bytes] of sources) writeWhole(join(copy, file), bytes, 0o600)
-  const record = { kitVersion, everyMin, nodeDir, installedAt: new Date(system.now()).toISOString(), repo }
-  writeWhole(join(copy, 'timer.json'), `${JSON.stringify(record)}\n`, 0o600)
-  writeWhole(join(copy, 'settings.json'), resolved, 0o600)
+  copied()
   mkdirSync(unitDir(system), { recursive: true, mode: 0o700 })
   writeWhole(unitPath(system, 'service'), texts.service, 0o644)
   writeWhole(unitPath(system, 'timer'), texts.timer, 0o644)
@@ -351,6 +356,7 @@ function removeCopies(state, system, keep = null) {
 export function uninstall(system = SYSTEM) {
   const refused = platformRefusal(system)
   if (refused !== null) return refused
+  if (system.platform === 'darwin') return agentUninstall({ removeCopies: () => removeCopies(openState(system), system), installedPath: join(openState(system).path, NAME, INSTALLED) }, system)
   const paths = [unitPath(system, 'service'), unitPath(system, 'timer')]
   const texts = paths.map(readText)
   if (texts.some((text) => text !== null && !isOurs(text))) {
@@ -382,9 +388,9 @@ export function installedSettings(system = SYSTEM) {
 /** See the top of this file. */
 export function timerState(system = SYSTEM) {
   const [service, timer] = [readText(unitPath(system, 'service')), readText(unitPath(system, 'timer'))]
-  const installed = isOurs(service) && isOurs(timer)
-  const facts = installed ? unitFacts(service, timer) : { kitVersion: null, nodeDir: null, everyMin: null }
-  const on = installed && attempt(() => system.run('systemctl', ['--user', 'is-active', `${UNIT}.timer`]).text.trim() === 'active', false)
+  const unit = isOurs(service) && isOurs(timer)
+  const linux = () => ({ installed: unit, on: unit && attempt(() => system.run('systemctl', ['--user', 'is-active', `${UNIT}.timer`]).text.trim() === 'active', false), ...(unit ? unitFacts(service, timer) : { kitVersion: null, nodeDir: null, everyMin: null }) })
+  const { installed, on, ...facts } = system.platform === 'darwin' ? agentState(system) : linux() // 1.9.6: on is the agent loaded
   const state = attempt(() => openState(system))
   const last = state === null ? '' : attempt(() => state.read(`${NAME}/last-pass`)?.toString('utf8').trim(), '') ?? ''
   const lastRun = Number.isFinite(Date.parse(last)) ? new Date(Date.parse(last)).toISOString() : null
@@ -396,7 +402,7 @@ const word = (value, yes, no) => (value === true ? yes : value === false ? no : 
 
 /** See the top of this file. */
 export function status(system = SYSTEM) {
-  if (system.platform === 'darwin') system.out(MAC)
+  if (system.platform === 'darwin') for (const line of agentLines(timerState(system), attempt(() => openState(system).path, ''))) system.out(line) // 1.9.6
   else if (system.platform !== 'linux') system.out(`${NAME}: the timer runs on Linux only`)
   else {
     const t = timerState(system)
