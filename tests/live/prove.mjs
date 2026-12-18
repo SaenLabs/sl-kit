@@ -57,7 +57,7 @@ export const ROWS = Object.freeze([
   { n: 10, file: 'row10-final-least.mjs', promise: 'a final with no --cpu starts with 4 to 7 of 7 free CPUs and holds no builder; the full check waits for its own minimum (story 116.5)', together: false, baseFails: true, needs: '16 CPUs' },
   { n: 11, file: 'row11-stack-reset.mjs', promise: 'a reset of stack B does not wait behind a quiet holder of stack A, and its browser is not hurt (story 116.6, R5b)', together: false, baseFails: true, broker: ['--changes', 'docker'], needs: 'docker, a local busybox/python/node/nginx image, Chromium, Node 22; run inside --changes docker' },
   { n: 12, file: 'row12-epic-unattended.mjs', promise: 'an epic finishes unattended: the real driver, a cap the lead answers, a settings change (story 115.5)', together: false, baseFails: true, paid: true },
-  { n: 13, file: 'row13-soak.mjs', promise: 'a 20-minute broker and watchman soak under mixed load: no covered wait over 2 min, no false stall, the idle holder found, no owner entry (story 116.7)', together: false, baseFails: true, needs: 'a quiet machine, 24 CPUs, 30 GB; about 25 minutes' },
+  { n: 13, file: 'row13-soak.mjs', promise: 'a 20-minute broker and watchman soak under mixed load: no covered wait over 2 min, no false stall, the idle holder found, no owner entry, a final with no --cpu starts behind a range lease within 2 min (story 116.7)', together: false, baseFails: true, needs: 'a quiet machine, 24 CPUs, 30 GB; about 25 minutes' },
 ])
 /** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only). */
 export const rowsOf = (asked) => ROWS.filter((row) => (asked === null ? !row.paid : asked.includes(row.n)))

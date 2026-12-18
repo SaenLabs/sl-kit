@@ -13,7 +13,14 @@
  *   (b) a busy final, 4-4 CPUs, whose command uses all 4 and writes its progress file once, at its start;
  *   (c) an idle holder, a builder of 2 CPUs and 2 GB that sleeps;
  *   (d) 6 small builders (1 CPU, 1 GB, each busy for 4 minutes), one every 2 minutes from the start;
- *   (e) a `--needs stack --stacks 1` builder that sleeps 5 minutes.
+ *   (e) a `--needs stack --stacks 1` builder that sleeps 5 minutes;
+ *   (f) 3 minutes in (the lead's addition): a builder booked with a range, `--cpu <least>-<F>` where F is the booked
+ *       room then free (least 8, or F - 4 when F is under 12), so it is granted its maximum and no CPU is booked free;
+ *       its command uses 1 CPU. Then a final with no --cpu (`soak f head`, least 4) queues at the head. Measured: the
+ *       time until the head starts, and the range lease's grant before, at its lowest, and when the head started.
+ *       PASS for (f): the head starts within 2 minutes, by the broker or the watchman lowering the range lease towards
+ *       its least (CPUQuota only, never below its least or its use, never a stop) or on lent room (`lent` is printed);
+ *       1.9.2's final least is 12 with commands.unitAll set, so its head waits.
  * Every 10 s it samples the one-minute load against the broker's cap (the CPUs less the reserve) and MemAvailable
  * against the reserve, and for each waiting run whether the measured free room (idle CPUs beside the reserve, and
  * MemAvailable over the reserve) covers its minimum.
@@ -44,7 +51,8 @@ import { available, entries, incidents, incidentText, MIN, readText, RESERVE_CPU
 const [SOAK_MS, SAMPLE_MS, PASS_MS, BUILDERS, FIND_MIN, COVERED_S] = [20 * MIN, 10_000, 2 * MIN, 6, 10, 120]
 const EPIC = '13-soak'
 const WORDS = 'Approve the plan and be ready to implement the soak'
-const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run' }
+const LABEL = { a: 'soak a fixed final', b: 'soak b busy final', c: 'soak c idle holder', e: 'soak e stack run', f: 'soak f range', head: 'soak f head' }
+const [F_AT, HEAD_S] = [3 * 60_000, 120]
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
 // a command that uses `cpus` CPUs and `mb` MB for `seconds`, then ends; `progress`: writes SAEN_PROGRESS_FILE once
 const work = (cpus, mb, seconds, progress = false) => [
@@ -130,6 +138,30 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     if (named.length > 0 || stopped) cFound = { at, how: stopped ? `${stopped.type} event` : `incident ${[...new Set(named.map((one) => `${one.level} ${one.rule}`))].join(', ')}` }
   }
 
+  // (f): a range lease granted its maximum, then a final with no --cpu at the head
+  const f = { state: 'later', range: null, before: null, lowest: null, atHead: null, headWaitS: null, headLent: null, why: null }
+  const stepF = (now, all) => {
+    const lease = all.find((one) => one.what === LABEL.f && !one.waiting)
+    if (lease) f.lowest = Math.min(f.lowest ?? lease.cpu.grant, lease.cpu.grant)
+    if (f.state === 'later' && now >= t0 + F_AT) {
+      const free = cap - all.filter((one) => !one.waiting).reduce((sum, one) => sum + (one.cpu?.grant ?? 0), 0)
+      if (free < 5) return void Object.assign(f, { state: 'done', why: `only ${free} booked CPUs free at 3 min: under 5, not measured` })
+      f.range = { min: free >= 12 ? 8 : free - 4, max: free }
+      runs.f = start(s, ['--class', 'builder', '--cpu', `${f.range.min}-${f.range.max}`, '--mem', '1-1G', '--what', LABEL.f], [node, '-e', work(1, 256, lastS - 180)])
+      f.state = 'starting'
+      f.asked = now
+    } else if (f.state === 'starting' && lease) {
+      f.before = lease.cpu.grant
+      runs.head = start(s, ['--class', 'final', '--mem', '1-1G', '--what', LABEL.head], ['sleep', '300'])
+      Object.assign(f, { state: 'head', headAsked: now })
+    } else if (f.state === 'starting' && now - f.asked > 2 * MIN) {
+      Object.assign(f, { state: 'done', why: `the range lease did not start within 2 min (asked ${f.range.min}-${f.range.max})` })
+    } else if (f.state === 'head') {
+      const head = all.find((one) => one.what === LABEL.head && !one.waiting)
+      if (head) Object.assign(f, { state: 'done', atHead: lease?.cpu?.grant ?? null, headWaitS: Math.round((head.since - f.headAsked) / 1000), headLent: head.lent === true })
+    }
+  }
+
   for (let now = Date.now(); now < t0 + SOAK_MS; now = Date.now()) {
     if (smalls.length < BUILDERS && now >= t0 + smalls.length * PASS_MS) {
       const what = `soak d builder ${smalls.length + 1}`
@@ -146,6 +178,7 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
       if (idleCpu >= (one.cpu?.min ?? 1) && freeMem >= (one.mem?.min ?? 1)) covered.set(`${one.what} (${one.id})`, (covered.get(`${one.what} (${one.id})`) ?? 0) + SAMPLE_MS / 1000)
     }
     lookForC(now)
+    stepF(now, all)
     if (now >= nextPass && passing === null) {
       nextPass += PASS_MS
       passing = watchmanPass(s).then((got) => { passes.push(got); say(`watchman pass ${passes.length}: exit ${got.code}; ${got.out.trim().split('\n').slice(-3).join(' | ') || '(no lines)'}`); lookForC(got.at); passing = null })
@@ -177,8 +210,17 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
   const early = ['a', 'b'].filter((key) => runs[key].ended)
   const cSince = entries(s).find((one) => one.id === ids.c)?.since ?? evs.find((one) => one.type === 'grant' && one.what === LABEL.c)?.time
   const cMin = cFound === null || ids.c === undefined ? null : (cFound.at - (typeof cSince === 'number' ? cSince : Date.parse(cSince ?? '') || t0)) / MIN
+  if (f.state === 'head') { // the head still waits at the end
+    Object.assign(f, { headWaitS: Math.round((Date.now() - f.headAsked) / 1000), why: 'the head still waits at the soak\'s end' })
+  }
   const figures = {
     side: ctx.side,
+    fRange: f.range === null ? 'none' : `${f.range.min}-${f.range.max}`,
+    fGrantBefore: f.before ?? 'none',
+    fGrantLowest: f.lowest ?? 'none',
+    fGrantAtHeadStart: f.atHead ?? 'none',
+    headWaitS: f.headWaitS ?? 'none',
+    headStartedOn: f.state !== 'done' || f.why ? (f.why ?? 'not started') : f.headLent ? 'lent room' : 'booked room',
     ready: ready ? 'yes' : `no (approvals exit ${approved.status})`,
     longestWaitS: longest === null ? 0 : longest.waitedS,
     longestWaitRun: longest?.what ?? 'none',
@@ -215,11 +257,15 @@ await runScene('row 13: a 20-minute broker and watchman soak under mixed load', 
     ...(ownerOut.length > 0 ? [`owner-typed entries: ${incidentText(ownerOut)}`] : []),
     ...(badStops.length > 0 ? [`stopped: ${badStops.map((one) => one.what).join(', ')}`] : []),
     ...(early.length > 0 ? [`ended early: ${figures.endedEarly}`] : []),
+    ...(f.why !== null || !(f.headWaitS <= HEAD_S) ? [`(f): the head did not start within ${HEAD_S} s (${f.why ?? `${f.headWaitS} s`})`] : []),
+    ...(f.range !== null && f.lowest !== null && f.lowest < f.range.min ? [`(f): the range lease was lowered to ${f.lowest}, under its least ${f.range.min}`] : []),
+    ...(runs.f?.ended ? ['(f): the range lease ended early'] : []),
     ...(sampled.loadOver > 0 ? [`the load was over the cap in ${sampled.loadOver} samples`] : []),
     ...(sampled.memUnder > 0 ? [`MemAvailable was under the reserve in ${sampled.memUnder} samples`] : []),
     ...(passes.some((one) => one.code !== 0) ? ['a watchman pass did not exit 0'] : []),
   ]
-  const brief = (f) => `longest wait ${f.longestWaitS} s (${f.longestWaitRun}), covered wait ${f.coveredWaitMaxS} s, false stalls on (b) ${f.falseStallsOnB}, ` +
+  const brief = (f) => `(f) range ${f.fRange} granted ${f.fGrantBefore}, lowest ${f.fGrantLowest}, ${f.fGrantAtHeadStart} when the head started after ${f.headWaitS} s (${f.headStartedOn}); ` +
+    `longest wait ${f.longestWaitS} s (${f.longestWaitRun}), covered wait ${f.coveredWaitMaxS} s, false stalls on (b) ${f.falseStallsOnB}, ` +
     `(c) found ${f.cFoundMin} min (${f.cFoundHow}), owner entries ${f.ownerEntries}, stops ${f.stops}, load max ${f.loadMax}/${f.loadCap}, MemAvailable min ${f.memMinGb}/${f.memReserveGb} GB`
   const text = `${ctx.side}: ${brief(figures)}${other === null ? '' : ` || ${other.side}: ${brief(other)}`}`
   return { pass: problems.length === 0, figures: problems.length === 0 ? text : `${problems.join('; ')} | ${text}` }
