@@ -227,10 +227,7 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   story database hooks and container cleanup; a new quiet run waits while a `--changes docker` run goes. `node
   .saen/broker.mjs status` shows who holds each name and the Docker events recorded during a quiet run, which the
   broker also keeps in `<stateDir>/quiet/<lease id>.jsonl` (`<stateDir>` is `~/.saen-kit`): read them before calling a
-  browser failure new. Kit 1.9.5: a quiet docker holder whose stacks the pool granted (`--needs stack --stacks n`) is
-  stack-bound by default (one that names its stacks itself says `--own-stacks`): a `--changes docker --stack <n>` run
-  of another stack of the same repo's pool does not wait for it. A repo whose stacks share a network sets
-  `broker.stacks.sharedNetwork` to `true`, and every docker change waits as before.
+  browser failure new.
 - A builder may change a companion file without stopping: a test fixture, a snapshot, a `size-budget.json` row, a lock
   file or a manifest entry for a new file (the patterns are in `docs/workflow/build.md`, worker rules), and each is
   reported. Add your own with `story.companions` in `.saen/process.json`, 1 to 64 path patterns. At READY the
@@ -343,6 +340,10 @@ own when every name in `layers` is one this package ships).
   the first). A name in `broker.shared` (a service that is one by design, such as a GPU model server) is never a lock:
   a run's `--needs` of it waits for nothing, and the broker counts its users (`status`, the `grant` and `end` events).
   A `--quiet docker` run does not start while a pool stack starts or stops.
+- Stack-bound quiet holders (kit 1.9.5): a quiet docker holder whose stacks the pool granted (`--needs stack --stacks
+  n`) is stack-bound by default (one that names its stacks itself says `--own-stacks`): a `--changes docker --stack <n>`
+  run of another stack of the same repo's pool does not wait for it. A repo whose stacks share a network sets
+  `broker.stacks.sharedNetwork` to `true`, and every docker change waits as before.
 - `node .saen/broker.mjs cancel <id>` ends a waiting run for good: its `broker.mjs run` exits 4 with the one line
   `broker: <class> '<what>' was cancelled while it waited (broker.mjs cancel); it did not start`. Only the process that
   started the run, or one of that process's parents, may cancel it (checked by process id and start time), and never

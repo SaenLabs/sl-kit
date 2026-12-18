@@ -68,20 +68,18 @@ same lines (for a repo without the `guard` layer), until:
 1. The unit tests are green on that commit first: `node .saen/batch-check.mjs --epic <folder> --parts
    units,units-shared`. A full run is refused without them.
 2. ONE full browser run: `node .saen/full-check.mjs start --epic <folder>`. It waits until there is room for 6 shards
-   (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs; kit 1.9.5: also when its lease's least is 4), goes on after a
-   red part and lists every failure. It is refused inside a lease with fewer CPUs, and while re-runs can continue the
-   newest full run (green, or red with its complete list); `--again "<reason>"` (logged) starts one anyway. What the
-   repo's commands must do: `docs/reference.md`, "The batch check and the full run".
+   (`fullCheck.minShards` of `fullCheck.cpuPerShard` CPUs), goes on after a red part and lists every failure. It is
+   refused inside a lease with fewer CPUs, and while re-runs can continue the newest full run (green, or red with its
+   complete list); `--again "<reason>"` (logged) starts one anyway. What the repo's commands must do:
+   `docs/reference.md`, "The batch check and the full run".
 3. Red: fix all the listed failures together and commit. Then run the unit tests again (step 1) and `node
    .saen/rerun.mjs --run <dir> --since <full run commit>`, which runs the failed checks and the checks the fix touches.
    No fix needed (a server was down)? The same re-run on the same code runs the whole list and clears it. A story built
    after the full run is refused unless it has an own-tests record on an ancestor of the full run, or the line `**Fixes
    full run**: <first 12 of the full run commit>` in a story file that is new since that commit. A new full run only
-   when the fix touches something every screen uses (`SHARED` or `FULL`) or the list is not complete. A red run whose
-   command did not write `complete` is not complete: it starts no chain and needs a whole new full run, which costs
-   hours. A red run that was also cut (kit 1.9.5; cut paths, no `group:` line) starts a chain: clear each cut file with
-   a `cut-rerun` on its commit (`full-check.mjs cut --run <id>` lists them), and every re-run after a fix runs the cut
-   files again, so each is proven on the chain's last code. Until then the run counts only the checks that ran.
+   when the fix touches something every screen uses (`SHARED` or `FULL`) or the list is not complete (no `complete`
+   written: a whole new run, hours). Red and cut (1.9.5; paths, no `group:`): a `cut-rerun` of each cut file on its
+   commit, and every re-run after a fix runs them again; until then the run counts only the checks that ran.
 4. Green: a later fix is covered by the same chain (`rerun.mjs --allow-empty`); a re-run with nothing to run counts when
    only documents or test files changed and the unit tests are green. The chain is unbroken from the full run to the
    head (documents aside), each link passing and clean, with the same three commands as on every default ref.
