@@ -29,12 +29,11 @@
 //                               incident (subject and action escaped, each cut to 200 characters). The exit code (0)
 //   escalate(incidents, system) the node check (checkNode), then each incident `open`, of level `lead` or `owner`, not
 //                               acked, whose `time` is 30 minutes old or more: a new line with `level: owner` (same id)
-//                               unless it is the owner's already, and one desktop notification per repo and id
-//                               (notify-send on Linux when it is on PATH; those sent are kept in
-//                               watchman/notified.json; a key is dropped once its incident is `done`, so one that opens
-//                               again is notified again, R56 M5). No session is looked for. `incidents`: the newest line per id,
-//                               each with its `repo`; not an array: every incidents/<repo>.jsonl is read. Returns the
-//                               escalated [{ repo, id }]
+//                               unless it is the owner's already, and one desktop notification per repo and id (notify-
+//                               send on Linux when on PATH; those sent are kept in watchman/notified.json; a key is dropped
+//                               once its incident is `done`, so one that opens again is notified again, R56 M5). Ready
+//                               epic: watchman-ready.mjs afterReady (1.9.4). `incidents`: the newest line per id, each
+//                               with its `repo`; not an array: every incidents/<repo>.jsonl. Returns [{ repo, id }] moved
 //   ack(id, system)             an id open in any repo's incidents file gets a line with the same fields, `state: acked`
 //                               and `ackedAt`. The exit code: 0, 1 (no open incident of that id) or 2 (a bad id)
 //   checkNode(system)           when the service unit is the kit's: its PATH's first folder must hold an executable
@@ -58,6 +57,7 @@ import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { gitEnv, openRepo, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
+import { afterReady } from './watchman-ready.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -82,7 +82,8 @@ export const COPIES = Object.freeze([
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs',
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
+  'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -440,7 +441,7 @@ export function escalate(incidents, system = SYSTEM) {
     if (typeof repo !== 'string' || !FILE_ID.test(repo) || typeof id !== 'string' || !ID.test(id)) continue
     if (was !== 'open' || !LEVELS.includes(level)) continue // acked, done and the watchman's own fixes stay
     const openMin = Math.floor((system.now() - Date.parse(time)) / 60_000)
-    if (!(openMin >= OWNER_MIN)) continue
+    if (afterReady(state, incident, openMin, system) || !(openMin >= OWNER_MIN)) continue // kit 1.9.4: a Ready epic's repo
     if (level !== 'owner') appendLine(state, `incidents/${repo}.jsonl`, { ...lineOf(incident), level: 'owner' })
     moved.push({ repo, id })
     const key = `${repo}/${id}`
