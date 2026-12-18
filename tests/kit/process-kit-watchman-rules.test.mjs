@@ -528,3 +528,50 @@ describe('113.5 parsers', () => {
     expect(R.parseRefs(`story/9.2-x ${C} 1765000000\nbad line\n`)).toEqual([{ name: 'story/9.2-x', commit: C, time: 1765000000 }])
   })
 })
+
+// Story 114.2 (kit 1.9.3): a busy run is not stalled; a give-back only when a lease can be lowered; one use reader.
+describe('114.2 the pure parts', () => {
+  const MB = 1024 ** 2
+  const run = { id: 'r', since: NOW - 90 * MIN }
+  it('DW-1 busy: 0.5 CPU or more, or memory moved 100 MB or more; memDelta null: the CPU alone; no CPU reading: never busy', () => {
+    expect(R.busy({ cpu: 0.5, memDelta: 0 }, 20 * MIN)).toBe(true)
+    expect(R.busy({ cpu: 0.49, memDelta: 99 * MB }, 20 * MIN)).toBe(false)
+    expect(R.busy({ cpu: 0.1, memDelta: 100 * MB }, 20 * MIN)).toBe(true)
+    expect(R.busy({ cpu: 0.1, memDelta: null }, 20 * MIN)).toBe(false)
+    expect(R.busy({ cpu: 4, memDelta: null }, 20 * MIN)).toBe(true)
+    for (const none of [null, undefined, {}, { cpu: null, memDelta: 900 * MB }]) expect(R.busy(none, 20 * MIN)).toBe(false)
+  })
+  it('DW-2 busy with progress older than 60 minutes is no longer busy', () => {
+    expect(R.busy({ cpu: 8, memDelta: 900 * MB }, 60 * MIN)).toBe(true)
+    expect(R.busy({ cpu: 8, memDelta: 900 * MB }, 60 * MIN + 1)).toBe(false)
+  })
+  it('DW-1 silence: 0 for a busy run; else the 1.9.2 figure (file age; no file: the whole run when under 0.05 CPU, else 0)', () => {
+    expect(R.silence(NOW, run, NOW - 20 * MIN, 3, { cpu: 3, memDelta: null })).toBe(0)
+    expect(R.silence(NOW, run, NOW - 20 * MIN, 3, { cpu: 0.1, memDelta: 0 })).toBe(20 * MIN)
+    expect(R.silence(NOW, run, NOW - 20 * MIN, 3, null)).toBe(20 * MIN)
+    expect(R.silence(NOW, run, NOW - 70 * MIN, 3, { cpu: 3, memDelta: null })).toBe(70 * MIN)
+    expect(R.silence(NOW, run, undefined, 0.01, null)).toBe(90 * MIN)
+    expect(R.silence(NOW, run, undefined, 1, null)).toBe(0)
+    expect(R.silence(NOW, { since: NOW - 30 * MIN }, undefined, 0.01, { cpu: 2, memDelta: null })).toBe(0)
+  })
+  it('DW-4 lowerable: a capped lease of a lower class above its minimum; none, same class, uncapped or at its minimum: false', () => {
+    const at = (cls, grant, scope = 's.scope') => ({ class: cls, scope, cpu: { min: 1, grant }, mem: { min: 1, grant: 1 } })
+    const head = { class: 'builder' }
+    expect(R.lowerable([at('nightly', 3)], head)).toBe(true)
+    expect(R.lowerable([{ ...at('nightly', 1), mem: { min: 1, grant: 4 } }], head)).toBe(true)
+    expect(R.lowerable([], head)).toBe(false)
+    expect(R.lowerable([at('builder', 3), at('final', 3)], head)).toBe(false)
+    expect(R.lowerable([at('nightly', 1)], head)).toBe(false)
+    expect(R.lowerable([at('nightly', 3, null)], head)).toBe(false)
+    expect(R.lowerable([at('nightly', 3)], null)).toBe(false)
+  })
+  it('DW-5 useReader: broker-caps.mjs used(lease, sys) when there; else cpuUsed and useOf as 1.9.2', () => {
+    const sys = { s: 1 }
+    const seen = []
+    const caps = { used: (one, s) => (seen.push([one.id, s]), { cpu: 1, mem: 2 }), cpuUsed: () => 9, useOf: () => 9 }
+    expect(R.useReader(caps, sys)(run)).toEqual({ cpu: 1, mem: 2 })
+    expect(seen).toEqual([['r', sys]])
+    expect(R.useReader({ cpuUsed: () => 3, useOf: () => 5 }, sys)(run)).toEqual({ cpu: 3, mem: 5 })
+    expect(R.useReader({ cpuUsed: () => 3 }, sys)(run)).toEqual({ cpu: 3, mem: null })
+  })
+})

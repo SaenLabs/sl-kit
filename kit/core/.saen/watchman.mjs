@@ -59,7 +59,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readMemory } from './broker-caps.mjs'
-import { clip, decide, hookEntries, incidentId, ladder, queueText, silentAfterTool, update } from './watchman-rules.mjs'
+import { busy, clip, decide, hookEntries, incidentId, ladder, lowerable, queueText, silentAfterTool, update } from './watchman-rules.mjs'
 import { afterSettle, askJudge, browsers, drift, epicWork, findClaude, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
@@ -183,7 +183,7 @@ async function contextOf(system, settings, flags) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
-  const ctx = { system, settings, flags, mods, state, now: system.wall(), findings: [], checked: new Set(), sweep: null }
+  const ctx = { system, settings, flags, mods, state, now: system.wall(), findings: [], checked: new Set(), sweep: null, act: (lease) => attempt(() => mods.caps?.activity?.(lease, ctx.sys(mods.caps)) ?? null) } // act: 1.9.3 busy()
   const log = (event) => attempt(() => mods.log?.log?.(event, { ...mods.log.SYSTEM, stateDir: system.stateDir }))
   ctx.sys = (mod) => ({ ...(mod?.SYSTEM ?? {}), stateDir: system.stateDir, log })
   ctx.call = async (key, fn, ...args) => {
@@ -277,7 +277,7 @@ async function runs(ctx) {
     const ranS = (now - lease.since) / 1000
     if (!Number.isFinite(lease.expectedS) || !(ranS > 1.5 * lease.expectedS)) continue
     const mtime = system.lstat(join(ctx.state, 'progress', `${lease.id}.txt`))?.mtimeMs
-    const progress = Number.isFinite(mtime) && now - mtime < SILENT_MS
+    const progress = (Number.isFinite(mtime) && now - mtime < SILENT_MS) || busy(ctx.act(lease), now - (mtime ?? lease.since))
     const action = `${label(lease)} ran ${Math.floor(ranS / 60)} min, expected ${Math.round(lease.expectedS / 60)} min${progress ? ', with progress' : ', no progress'}`
     found.push({ rule: final(lease) && !progress ? 'final-stuck' : 'run-overtime', subject: lease.id, repo: lease.repo, action })
   }
@@ -303,7 +303,7 @@ async function waits(ctx, idleHolder) {
     const step = ladder({
       stackWait: Array.isArray(wait.needs) && wait.needs.includes('stack'), stackRoom: roomGb >= 1.5, lendFits: wait === head && lendFits(ctx, wait, ctx.repoSettings(wait.repo)),
       stackPool: typeof ctx.repoSettings(wait.repo).commands?.stackUp === 'string' || pool.some((one) => one?.repo === wait.repo), // none: nothing to start (113.5 DW-1)
-      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true, idleHolder,
+      idleStacks: pool.filter((one) => one?.state === 'free' && one.idleMin >= idleStopMin).length, capsOn: snap.caps?.on === true && lowerable(snap.leases, head), idleHolder,
     })
     const sweep = async () => { const done = await ctx.sweepOnce(); return { ok: true, action: `sweep: ${done.map((a) => `${a.act} stack ${a.stack}`).join(', ') || 'nothing to do'}` } }
     if (step === 'stack-start' || step === 'stack-idle') found.push({ rule: step, subject: `for ${wait.id}`, repo: wait.repo, action: label, fix: sweep })
@@ -329,7 +329,7 @@ async function giveBack(ctx, head) {
   const write = (made) => (made.forEach(({ lease }) => writeOwn(join(ctx.state, 'leases'), `${lease.id}.json`, JSON.stringify(lease))), made)
   const changes = await ctx.locked(() => write(caps.rebalance({ ...broker.snapshot(), head }, capsSystem)))
   attempt(() => log?.givebacks?.(changes, ctx.sys(log))), attempt(() => caps.settle(changes, capsSystem))
-  return changes.length > 0 ? { ok: true, action: `${changes.length} grants changed` } : { ok: false, action: 'nothing could be given back' }
+  return changes.length > 0 ? { ok: true, action: `${changes.length} grants changed` } : { ok: true, action: 'nothing to give back' } // no failure (1.9.3)
 }
 
 /** The pool: sweep() when it may act, else what list() shows, as reports. */
