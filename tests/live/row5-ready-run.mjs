@@ -8,7 +8,9 @@
  * approvals gate and judgeFromMain on, pushed to a bare origin. Epic 7 has its plan on `feature/epic-7-live` only, its
  * Plan and Ready records naming the owner's session, whose log holds the owner's words; epic 8 has its plan approved
  * but no Ready record. Each write is a real hook call of a builder's session, in a story worktree, to the worktree's
- * own agent-lock.mjs (PreToolUse, and the judge-file watch around the edit), with the builder's session log.
+ * own agent-lock.mjs (PreToolUse, and the judge-file watch around the edit), with the builder's session log. No
+ * story lists .saen/process.json in its Files: a story that does may write it with no Ready record and no log line (the
+ * lock's R13, kit 1.8.8), so only a write outside the Files shows the Ready rule.
  *
  *   1. Before Ready (epic 8's story): the same settings write is refused as in 1.9.3, and not put on the end list.
  *   2. After Ready (epic 7's story): commands.unitAll in .saen/process.json gets a wider stack list (t1,t2 -> t1,t2,t3):
@@ -40,12 +42,13 @@ await runScene('row 5: after Ready a run needs no owner prompt; refused writes g
   const root = rootOf(ctx)
   const repo = makeEpicRepo(root, env, settingsOf(), { '.claude/settings.json': '{}\n', 'test/sum.test.mjs': "import test from 'node:test'\ntest('sum', () => {})\n" })
   const [owner, lead] = [randomUUID(), randomUUID()]
-  const storyText = (id, title) => story({ id, title, goal: `${title}.`, doneWhen: [`${title}.`], files: ['.saen/process.json', 'src/a.mjs'] })
+  // the settings file is not in the story's Files: a story that lists it may write it without Ready (the lock's R13)
+  const storyText = (id, title) => story({ id, title, goal: `${title}.`, doneWhen: [`${title}.`], files: ['src/a.mjs'] })
   planOnBranch(repo, env, 'feature/epic-7-live', { [`docs/epics/${EPIC}/README.md`]: readme('Epic 7: the live work', WORDS.live, owner),
     [`docs/epics/${EPIC}/stories/STORY-7.1-own.md`]: storyText('7.1', 'A wider unit stack list') })
   planOnBranch(repo, env, 'feature/epic-8-wait', { [`docs/epics/${WAITING}/README.md`]: readme('Epic 8: the waiting work', WORDS.wait, owner, false),
     [`docs/epics/${WAITING}/stories/STORY-8.1-own.md`]: storyText('8.1', 'A wider unit stack list') })
-  const onMain = gitIn(repo.top, env, 'ls-tree', '--name-only', 'origin/main', '--', 'docs/epics/')
+  const onMain = gitIn(repo.top, env, 'ls-tree', '--name-only', 'origin/main', '--', `docs/epics/${EPIC}`, `docs/epics/${WAITING}`)
   const log = await ownerLog(s, repo, owner, [WORDS.live, WORDS.wait])
   const int7 = worktree(repo, env, '7-int', 'feature/epic-7-live')
   const story7 = worktree(repo, env, '7.1', 'story/7.1-own', 'feature/epic-7-live')

@@ -16,7 +16,9 @@
  * records naming the owner's session, whose log holds the owner's words; the repo's .claude/settings.json holds the
  * kit's repo hook entries. Before the driver starts, story 12.1's builder (a hook call of a builder session, as in row 5)
  * widens commands.unitAll in the story's worktree, where the driver then builds it: a driver session itself may not
- * edit `.saen/` (drive-steps.mjs DENY), so a builder before it does. The lead is the session SESSION-ACTIVE.md names
+ * edit `.saen/` (drive-steps.mjs DENY), so a builder before it does. The file is not in the story's Files: a listed
+ * one is written by the lock's R13 with no judge-write line, which the driver's gate and push need (lockAllowed). The
+ * lead is the session SESSION-ACTIVE.md names
  * (CLAUDE_CODE_SESSION_ID of the escalate call).
  *
  *   1. `drive.mjs start --epic 12-live --foreground --no-push --max-usd 21 --max-hours 3` in the main checkout: it
@@ -98,10 +100,10 @@ await runScene('row 12: the real driver takes a two-story epic to PR ready; the 
 
   const [owner, lead] = [randomUUID(), randomUUID()]
   const stories = {
-    [`docs/epics/${EPIC}/stories/STORY-12.1-sum.md`]: story({ id: '12.1', title: 'sum', goal: 'A function that adds two numbers.',
-      doneWhen: ['`src/sum.mjs` exports `sum(a, b)`, which returns a + b.', '`test/sum.test.mjs` checks with node:test that sum(2, 3) is 5.',
-        '`commands.unitAll` in `.saen/process.json` lists the stacks t1,t2,t3: already on this branch (written through the lock after Ready); keep it.'],
-      files: ['src/sum.mjs', 'test/sum.test.mjs', '.saen/process.json'] }),
+    [`docs/epics/${EPIC}/stories/STORY-12.1-sum.md`]: story({ id: '12.1', title: 'sum',
+      goal: 'A function that adds two numbers. This branch also holds a wider unit stack list in `.saen/process.json`, written through the lock after Ready before the build: keep it.',
+      doneWhen: ['`src/sum.mjs` exports `sum(a, b)`, which returns a + b.', '`test/sum.test.mjs` checks with node:test that sum(2, 3) is 5.'],
+      files: ['src/sum.mjs', 'test/sum.test.mjs'] }),
     [`docs/epics/${EPIC}/stories/STORY-12.2-product.md`]: story({ id: '12.2', title: 'product', goal: 'A function that multiplies two numbers.',
       doneWhen: ['`src/product.mjs` exports `product(a, b)`, which returns a * b.', '`test/product.test.mjs` checks with node:test that product(2, 3) is 6.'],
       files: ['src/product.mjs', 'test/product.test.mjs'] }),
