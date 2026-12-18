@@ -362,7 +362,7 @@ describe('sessions.md says what the code does (DW-1)', () => {
   it('the stage and escalation lines it quotes are the scripts\' own', () => {
     const doc = joined(read(F.SESSIONS))
     expect(usageOf('stage.mjs')).toContain('node .saen/stage.mjs --epic <folder> --session <id> <stage> <started|done|blocked|failed> "<text>"')
-    expect(usageOf('escalate.mjs')).toContain('node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>")')
+    expect(usageOf('escalate.mjs')).toContain('node .saen/escalate.mjs answer --epic <folder> --id E<n> (--owner "<words>" | --lead "<text>" [--set k=v])')
     expect(read(join(SAEN, 'stage.mjs'))).toContain('stage: refresh the handoff first: ')
     expect(read(join(SAEN, 'escalate.mjs'))).toContain('escalation E${')
     expect(doc).toContain('`stage: refresh the handoff first: docs/epics/<folder>/HANDOFF.md is older than the last stage line`')

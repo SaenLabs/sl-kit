@@ -5,8 +5,8 @@
 // It uses Node built-ins. It starts only git (to read the settings), the command it is given and, on macOS,
 // /bin/ps, /usr/sbin/sysctl and /usr/bin/vm_stat (and, through broker-caps.mjs, systemctl, systemd-run and docker;
 // through broker-log.mjs, a quick watchman pass), each from a list of arguments and never through a shell.
-// A SIGKILL of `broker.mjs run` leaves its command running (in its scope, if any): its lease is free once the
-// broker's process is gone, but nothing reaps the command (broker-idle.mjs reaps only at a lease end it sees).
+// A SIGKILL of `broker.mjs run` leaves its command running (in its scope when it has one): its lease is free once the
+// broker's process is gone, but nothing reaps the command (broker-idle.mjs reap runs only at a lease end it sees).
 // The command runs in a process group of its own (broker-log.mjs runCommand), recorded in the lease as `pgid`; a signal
 // to the broker is passed on to that group. It is not the terminal's foreground group: one that reads it stops (SIGTTIN).
 //
@@ -49,7 +49,7 @@
 // (no grants or since; `arrival`). Either is free, and removed, once its process's identity (run-ledger.mjs) no
 // longer matches. Each change there is made holding `leases/.lock` (broker-names.mjs withLock). broker-log.mjs logs
 // each wait, grant (both with booked and used), give-back and end in `leases/events.jsonl`, which wakes nobody.
-// FREE CPU: the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
+// FREE CPU (broker-status.mjs freeOf): the machine's CPUs (os.cpus(), never a scope's quota) less broker.reserveCpu, the other grants and the
 // live holds of holds.jsonl (each its `cpu`, or 1); with the one-minute load per CPU over workers.maxLoad, also less
 // the load that these leave unexplained, but by at most half of the CPUs less the reserve. FREE MEMORY: MemAvailable
 // (macOS: vm_stat) less broker.reserveMemGb and, per other lease, the unused part of its grant (useOf; all when unread).
@@ -99,7 +99,7 @@ import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { parse as parseArgs, run, startedFrom } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
-import { fitsIn, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
+import { fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -231,7 +231,7 @@ function folder(system, make) {
   if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new Error(`${dir} must be this user's own folder (mode 0700)`)
   return { state, dir }
 }
-/** True unless the entry's process is surely gone or another one now (identity as run-ledger.mjs). */
+/** True unless the entry's process is surely gone or another process now (identity as run-ledger.mjs). */
 function alive(entry, system) {
   const now = system.identity(entry.pid)
   return now.is === 'cannot read' || (now.is === 'running' && now.bootId === entry.bootId && now.start === entry.start)
@@ -246,7 +246,7 @@ function readEntries(where, system) {
   if (!existsSync(where.dir)) return found
   for (const name of readdirSync(where.dir)) {
     const match = ENTRY.exec(name)
-    if (match === null) continue // below: a file not this user's alone, or not JSON, is never counted
+    if (match === null) continue // below: a file that is not this user's alone, or not JSON, is never counted
     const value = attempt(() => JSON.parse(where.state.read(`leases/${name}`)?.toString() ?? 'null'))
     const granted = match[2] === 'json'
     if (!isEntry(value, match[1], granted)) continue
@@ -265,19 +265,6 @@ function heldCpus(where, system) {
     else if (UUID.test(value?.hold ?? '') && Number.isSafeInteger(value.pid) && value.pid > 0) holds.set(value.hold, value)
   }
   return sum([...holds.values()].filter((hold) => !released.has(hold.hold) && alive(hold, system)), (hold) => (Number.isFinite(hold.cpu) && hold.cpu > 0 ? hold.cpu : 1))
-}
-function freeOf(others, held, limits, system) {
-  const cpuGranted = sum(others, (lease) => lease.cpu.grant)
-  let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
-  const load = system.loadavg()[0]
-  const unexplained = Math.max(0, Math.ceil(load - cpuGranted - held - limits.reserveCpu))
-  if (Number.isFinite(load) && load / limits.cpus > limits.maxLoad) cpu -= Math.min(unexplained, Math.floor((limits.cpus - limits.reserveCpu) / 2))
-  const unused = (lease, used = system.memoryUse(lease)) => (Number.isFinite(used) ? Math.max(0, lease.mem.grant - used / GIB) : lease.mem.grant)
-  const memory = system.memory()
-  const mem = memory === null ? 0 : memory.available / GIB - limits.reserveMemGb - sum(others, unused)
-  // short: what is missing below 0 (other work holds it), which a give-back must make too
-  const raw = { cpu: Math.floor(cpu), mem: tenth(mem) }
-  return { cpu: Math.max(0, raw.cpu), mem: Math.max(0, raw.mem), short: { cpu: Math.max(0, -raw.cpu), mem: Math.max(0, -raw.mem) } }
 }
 /** The head: the first waiting run (class, then arrival) that no name blocks. Only it may start or be given room. */
 const headOf = (queue, leases) => queue.find((one) => NAMES.canTake(one, { leases }).ok) ?? null
