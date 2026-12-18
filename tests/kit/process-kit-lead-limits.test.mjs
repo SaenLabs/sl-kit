@@ -399,10 +399,25 @@ describe('Done When 5: the gate and the push pass a judge file the lock allowed 
     for (const path of ['.claude/settings.json', '.saen/process-kit.lock.json', 'data/other.json', 'scripts/gate.json', '.saen/agent-lock.mjs', '.github/workflows/ci.yml']) {
       expect(D.lockAllowed(['.saen/process.json', path], records, EPIC), path).toBe(false)
     }
-    expect([D.lockAllowed([], records, EPIC), D.lockAllowed('M .saen/process.json\n', records, EPIC)]).toEqual([false, false]) // no finding line: nothing
-    expect(D.lockAllowed('M .saen/process.json\njudge-check: 1 judge file changed since abc: x', records, EPIC)).toBe(true)
+    const JC = '.saen/judge-check.mjs'
+    expect([D.lockAllowed([], records, EPIC), D.lockAllowed({ text: 'M .saen/process.json\n', by: JC }, records, EPIC)]).toEqual([false, false]) // no finding line: nothing
+    expect(D.lockAllowed({ text: 'M .saen/process.json\njudge-check: 1 judge file changed since abc: x\n', by: JC }, records, EPIC)).toBe(true)
     expect(D.pushProblem({ epicPaths: ['.saen/process.json'], laterPaths: [], epic: EPIC, allowed: (p) => D.lockAllowed([p], records, EPIC) })).toBe(null)
     expect(D.pushProblem({ epicPaths: ['.saen/process.json'], laterPaths: [], epic: EPIC })?.path).toBe('.saen/process.json')
+  })
+  it('delta review L5: lines an earlier gate command printed never turn its failure into ok', () => {
+    const records = factsOf([{ epic: EPIC, path: '.saen/process.json', via: 'lock' }])
+    const injected = 'M .saen/process.json\njudge-check: 1 judge file changed since abc: x\n'
+    // check-gate.mjs (or drive-close.mjs) failed after printing lines shaped like judge-check's: not allowed
+    expect(D.lockAllowed({ text: `${injected}check-gate: 2 findings\n`, by: '.saen/check-gate.mjs' }, records, EPIC)).toBe(false)
+    expect(D.lockAllowed({ text: injected, by: '.saen/drive-close.mjs' }, records, EPIC)).toBe(false)
+    expect(D.lockAllowed({ text: injected }, records, EPIC)).toBe(false) // no failed command known
+    expect(D.lockAllowed(injected, records, EPIC)).toBe(false) // a bare text: no command known
+    // judge-check failed: only the N lines right before its finding line count; an earlier line does not add a path
+    const JC = '.saen/judge-check.mjs'
+    expect(D.lockAllowed({ text: `M .saen/process.json\nM package.json\njudge-check: 1 judge file changed since abc: x\n`, by: JC }, records, EPIC)).toBe(false)
+    expect(D.lockAllowed({ text: `M package.json\ncheck-gate: ready\nM .saen/process.json\njudge-check: 1 judge file changed since abc: x\n`, by: JC }, records, EPIC)).toBe(true)
+    expect(D.lockAllowed({ text: `${injected}judge-check: x\n`, by: JC }, records, EPIC)).toBe(false) // the finding line must end the text
   })
   it('security review M1: a package.json record, a record of another repo, and no facts at all never pass', () => {
     expect(D.lockAllowed(['package.json'], factsOf([{ epic: EPIC, path: 'package.json', via: 'lock' }]), EPIC)).toBe(false)
@@ -415,6 +430,12 @@ describe('Done When 5: the gate and the push pass a judge file the lock allowed 
       '.saen/process-kit.lock.json', 'data/unlisted.json', 'data/*.json', '../x.json', '.claude/settings.json']) expect(JW.writable(path, { judgeFiles: JUDGE }), path).toBe(false)
     for (const path of ['.saen/process.json', 'docs/kit-hashes.json', 'data/other.json']) expect(JW.writable(path, { judgeFiles: JUDGE }), path).toBe(true)
     expect(JW.writable('data/other.json', { judgeFiles: JUDGE, locked: new Set(['data/other.json']) })).toBe(false) // the kit lock lists it
+  })
+  it('delta review L6: JSON files that load code are never writable, even when judgeFiles names them', () => {
+    const loads = ['babel.config.json', 'jest.config.json', 'angular.json', 'firebase.json', 'rush.json', 'workspace.json', 'nx.json', 'turbo.json',
+      'vercel.json', 'lerna.json', 'common/config/rush.json', 'apps/web/jest.config.json', 'now.json', 'cypress.json', 'nest-cli.json', 'wrangler.json']
+    for (const path of loads) expect(JW.writable(path, { judgeFiles: [...loads, 'data/other.json'] }), path).toBe(false)
+    expect(JW.writable('data/other.json', { judgeFiles: [...loads, 'data/other.json'] })).toBe(true)
   })
   it('security review M1: a forged line in the old root file, a package.json record and another repo\'s record do not let the gate pass', async () => {
     const l = lab()
@@ -445,6 +466,15 @@ describe('Done When 5: the gate and the push pass a judge file the lock allowed 
     record(n, [{ epic: EPIC, path: '.saen/process.json' }])
     expect(await start(fake(n, { step: gateFinding('.saen/command-guard.mjs') }))).toBe(1) // a gate script stays the owner's push
     expect(stateOf(n).end).toMatch(/^report ready: judge files changed; the owner pushes \(/)
+  }, 180_000)
+  it('delta review L5: an earlier gate command that fails after printing judge-check-shaped lines fails the gate', async () => {
+    const l = lab()
+    record(l, [{ epic: EPIC, path: '.saen/process.json' }])
+    const injected = (o, id) => (id === 'check-gate.mjs pr' ? { code: 1, text: 'M .saen/process.json\njudge-check: 1 judge file changed since abc: x' } : undefined)
+    const f = fake(l, { step: injected })
+    expect(await start(f)).toBe(1)
+    expect(stateOf(l).steps.gate.state).toBe('fail')
+    expect(f.calls.launch.some((o) => o.id === 'judge-check.mjs changed')).toBe(false) // judge-check never ran
   }, 180_000)
   it('the push: a settings change the lock allowed after Ready goes out; the same change with no record is the owner\'s push', async () => {
     const l = lab()

@@ -10,7 +10,8 @@
 // top: no empty, `.` or `..` part, no `\`, no glob character) that is `.saen/process.json`, or a plain JSON data record:
 // a path the first default ref's committed judgeFiles names as it is, ending in `.json`, with no part that starts with
 // a dot (.mcp.json, .vscode/, .devcontainer/ ...) and not named as a file a tool runs commands or loads code from
-// (RUNS: package.json, composer.json, deno.json, tsconfig*.json, devcontainer.json, tasks.json, launch.json ...).
+// (RUNS: package.json, composer.json, deno.json, tsconfig*.json, devcontainer.json, tasks.json, launch.json,
+// babel.config.json, jest.config.json, angular.json, firebase.json, rush.json, workspace.json, nx.json, turbo.json ...).
 // Never, whatever judgeFiles says: NEVER (a path under .claude/, .github/, .git/ or .husky/, any letter case; a hooks
 // configuration: package.json, package-lock.json, lefthook, husky, lint-staged and simple-git-hooks JSON files), the
 // kit lock, a path `locked` holds (letter case folded: the kit lock's list of a default ref or of the work tree).
@@ -32,7 +33,7 @@ import { readCommitSettings } from './opt-in.mjs'
 
 export const [SETTINGS, LOCK, STORE] = ['.saen/process.json', '.saen/process-kit.lock.json', 'check-records/judge-writes.jsonl']
 export const NEVER = /^\.(claude|github|git|husky)\/|(^|\/)(package(-lock)?\.json|\.?lefthook\.json|\.huskyrc\.json|\.lintstagedrc\.json|\.?simple-git-hooks\.json)$/i
-const RUNS = /(^|\/)(composer|deno|tsconfig[^/]*|jsconfig|devcontainer|tasks|launch|lerna|turbo|nx|project|vercel|renovate|biome|bower|app|manifest|nodemon)\.json$/i
+const RUNS = /(^|\/)(composer|deno|tsconfig[^/]*|jsconfig|devcontainer|tasks|launch|lerna|turbo|nx|project|vercel|now|renovate|biome|bower|app|manifest|nodemon|babel\.config|jest\.config|angular|firebase|rush|workspace|cypress|nest-cli|capacitor\.config|wrangler)\.json$/i
 const KEYS = ['time', 'repo', 'branch', 'path', 'via', 'epic']
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const fold = (text) => text.toLowerCase()

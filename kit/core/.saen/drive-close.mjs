@@ -16,12 +16,15 @@
 //    fix is "a builder fix session (fix:<id>)" when one ended ok in between, else "the driver's retry"; the prevention
 //    is "none needed: the retry passed". A failure with no later pass, or no story, is left open: the check below
 //    refuses it, and nothing is invented for it.
-// 2. VERSION. The epic README's `Release: <version>` line, else `unreleased-<epic folder>`; a version that is not a
-//    safe file name (VERSION below) is refused, exit 1.
+// 2. VERSION. The epic README's `Release: <version>` line, as the commit of the branch the worktree is on (the
+//    integration branch) holds it, never the work tree's copy; else `unreleased-<epic folder>`; a version that is not
+//    a safe file name (VERSION below) is refused, exit 1, and so is a worktree on no branch.
 // 3. THE REPORT. `release-report.mjs --version <v> --epic <folder>` writes docs/releases/<v>.md unless it is there
-//    (its exit 1 with the file written is "some input could not be read", not a failure); the driver commits it and
-//    the epic's token log docs/epics/<folder>/_evidence/agent-runs.jsonl (writing the report collects token lines into
-//    it), those two paths only, in one pathspec commit (never anything else staged), so the worktree is clean after.
+//    (its exit 1 with the file written is "some input could not be read", not a failure). A report whose
+//    `**Epics in this release:**` line does not name the epic's folder in backticks (one written for another
+//    release, whoever wrote it) is refused, exit 1: the gate never judges another epic's report. The driver commits
+//    it and the epic's token log docs/epics/<folder>/_evidence/agent-runs.jsonl (writing the report collects token
+//    lines into it), those two paths only, in one pathspec commit (never anything else staged), so the worktree is clean after.
 // 4. THE CHECK. `release-report.mjs check --version <v> --epic <folder> --open-proposals-end-list`: the one caller of
 //    that flag (an unattended run's PR opens with the owner's proposal rows open; the check prints each and their count).
 // Prints what it did, one line each, then the check's own lines. Exit codes: the check's (0 ready, 1 not), 1 refused,
@@ -138,8 +141,11 @@ export function main(args, system = SYSTEM) {
     const ran = kit('failure-log.mjs', 'explain', failure.id, '--epic', opts.epic, '--cause', found.cause, '--fix', found.fix, '--prevent', found.prevent)
     say(ran.status === 0 ? `failure ${failure.id}: ${found.cause}` : `failure ${failure.id}: explain ended ${ran.status}: ${plain(`${ran.stdout}${ran.stderr}`)}`)
   }
-  // 2. the version
-  const got = versionOf(attempt(() => readFileSync(join(top, 'docs', 'epics', opts.epic, 'README.md'), 'utf8'), ''), opts.epic)
+  // 2. the version, from the README as the integration branch's commit holds it (never the work tree's copy)
+  const branch = String(system.git(['symbolic-ref', '-q', '--short', 'HEAD'], top).stdout ?? '').trim()
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch)) return say('refused: the integration worktree is on no branch'), 1
+  const readme = system.git(['show', `refs/heads/${branch}:docs/epics/${opts.epic}/README.md`], top)
+  const got = versionOf(readme.status === 0 ? readme.stdout : '', opts.epic)
   if (got.why) return say(`refused: ${got.why}`), 1
   // 3. the report, written once and committed alone
   const path = `docs/releases/${got.version}.md`
@@ -148,6 +154,9 @@ export function main(args, system = SYSTEM) {
     if (!attempt(() => lstatSync(join(top, path)).isFile(), false)) return say(`refused: release-report.mjs wrote no ${path} (exit ${wrote.status}): ${plain(`${wrote.stdout}${wrote.stderr}`, 300)}`), 1
     say(`wrote ${path}${wrote.status === 0 ? '' : ` (release-report.mjs exit ${wrote.status}: some input could not be read)`}`)
   }
+  // a report that is there already counts only when it is this epic's: its `Epics in this release` line names it
+  const epics = /^\*\*Epics in this release:\*\*(.*)$/m.exec(attempt(() => readFileSync(join(top, path), 'utf8'), '') ?? '')?.[1] ?? ''
+  if (!epics.includes(`\`${opts.epic}\``)) return say(`refused: ${path} does not name ${opts.epic} in its Epics in this release line`), 1
   // the report and the epic's token log (writing the report collects token lines into it): those two paths only
   const paths = [path, `docs/epics/${opts.epic}/_evidence/agent-runs.jsonl`]
     .filter((p) => String(system.git(['status', '--porcelain', '--untracked-files=all', '--', p], top).stdout ?? '').split('\n').some((l) => l.slice(3) === p))

@@ -204,12 +204,22 @@ export function resumeOf({ o, ceiling, old, ruled, now }) {
 }
 /** True when every path is writable after Ready (facts.writable: judge-writes.mjs WRITABLE, an allow-list) and the
  * lock's record (facts.records: judge-writes.mjs, in the guarded check-records folder) holds a write of it for this
- * epic in one of this repo's work trees (facts.trees). facts: judge-writes.mjs lockFacts. A gate's output (a text)
- * gives the paths judge-check.mjs changed lists, only after its finding line. */
+ * epic in one of this repo's work trees (facts.trees). facts: judge-writes.mjs lockFacts. A gate's output ({ text, by }:
+ * the text and the command that failed, drive.mjs's step.failed) gives paths only when that command was judge-check.mjs
+ * (the gate's last) and its finding line ends the text: the paths it names are the N lines right before that line, N
+ * the count the line gives, so no line an earlier command printed counts. */
 export function lockAllowed(paths, facts, epic) {
   const { records = [], trees = [], writable = () => false } = facts ?? {}
-  const list = typeof paths === 'string' ? (/^judge-check: \d+ judge files? changed since/m.test(paths) ? [...paths.matchAll(/^[ADMT] (.+)$/gm)].map((m) => m[1]) : []) : paths
+  const list = Array.isArray(paths) ? paths : judgeListed(paths)
   return list.length > 0 && list.every((p) => writable(p) && records.some((r) => r?.epic === epic && r.path === p && trees.includes(r.repo) && ['lock', 'watch'].includes(r.via)))
+}
+/** The paths judge-check.mjs listed in a failed gate's output (lockAllowed above), or []. */
+function judgeListed(gate) {
+  if (!/(^|\/)judge-check\.mjs$/.test(String(gate?.by ?? '')) || typeof gate.text !== 'string') return []
+  const lines = gate.text.replace(/\n+$/, '').split('\n')
+  const n = Number(/^judge-check: (\d{1,4}) judge files? changed since /.exec(lines.at(-1))?.[1] ?? 0)
+  const listed = n > 0 && n < lines.length ? lines.slice(-1 - n, -1) : []
+  return listed.every((line) => /^[ADMT] ./.test(line)) ? listed.map((line) => line.slice(2)) : []
 }
 /** The fix plan a red batch check wrote: the last `fix plan:` line's path, only in a saen-batch- folder of `tmp` (L5). */
 export const planPathOf = (text, tmp) => [...String(text).matchAll(/^batch-check: fix plan: [^\n]*: (\/[^\n]*\/saen-batch-[A-Za-z0-9]{6}\/fix-plan\.json)$/gm)]
@@ -238,9 +248,9 @@ export function ceilingsOf(git, read) {
   }
   return { drive }
 }
-/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1);
- * ready: READY's epic, as SAEN_READY_DRIVEN, so story-ready leaves the token line to the driver's retro (1.9.5). */
-export const scriptEnvOf = (env, stateDir, tokens, ready = false) => ({ ...(ready && { SAEN_READY_DRIVEN: ready }), ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
+/** A script step's environment: no parent session, override or lease; the publish tokens only for push and pr (L1).
+ * No variable marks a driven READY: drive.mjs passes story-ready.mjs `--driven <epic>` on its command line. */
+export const scriptEnvOf = (env, stateDir, tokens) => ({ ...Object.fromEntries(Object.entries(env).filter(([n]) => !/^(CLAUDE|SAEN_GUARD|SAEN_LEASE|SAEN_DRIVE|SAEN_READY)/.test(n) &&
   (tokens || !/^(NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/.test(n)))), SAEN_STATE_DIR: stateDir })
 /** Why `start` refuses, as [line, exit code], or null. ceiling: opt-in.mjs readDefaultDrive; o: the flags; old: the state
  * of a drive before; answered: ruledBy of old.escalation; guard: .saen/command-guard.mjs is there; hooks:

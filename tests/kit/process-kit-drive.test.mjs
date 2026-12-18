@@ -295,7 +295,9 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     const tree = join(l.base, 'wt', '1-int')
     expect(scripts.find((o) => o.id.startsWith('batch-check')).cwd).toBe(tree)
     const readies = scripts.filter((x) => x.id.startsWith('story-ready'))
-    expect(readies.length > 0 && readies.every((o) => o.args.slice(-2).join(' ') === '--base feature/epic-1-trial')).toBe(true) // checks.ready (1.9.5)
+    // checks.ready (1.9.5); the driver's mark is its command line, never a variable (delta review L2)
+    expect(readies.length > 0 && readies.every((o) => o.args.slice(-4).join(' ') === `--base feature/epic-1-trial --driven ${EPIC}`)).toBe(true)
+    expect(readies.every((o) => Object.keys(o.env).every((name) => !name.startsWith('SAEN_READY')))).toBe(true)
     const evidence = join(tree, 'docs', 'epics', EPIC, '_evidence')
     expect(readJsonLines(join(evidence, 'drive-log.jsonl')).some((e) => e.type === 'step-end' && e.usd === 0.25)).toBe(true)
     // the token lines model-check.mjs reads: every stage on its tier, nothing fails

@@ -92,7 +92,7 @@ const allowed = (ctx, paths) => lockAllowed(paths, lockFacts(ctx.top, (args) => 
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
 const books = (ctx) => commitBooks((...args) => git(ctx, args, ctx.tree), ctx.epic)
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
-const scriptEnv = (ctx, tokens = false, ready = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens, ready)
+const scriptEnv = (ctx, tokens = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens)
 const portFor = (ctx, state, story) => portOf(createHash('sha256').update(`${ctx.repo}/${ctx.epic}/${story}`).digest('hex'), (state.ports = Array.isArray(state.ports) ? state.ports : []))
 function treeOf(ctx, state, name, branch, story) {
   const path = join(state.root, name)
@@ -153,15 +153,15 @@ function commandsOf(ctx, state, id, s) {
   const runner = runnersOf(c)[0]
   const local = ctx.settings.optIn?.localGate && !isLight(state.branch, ctx.settings.localGate?.lightBranches) // L9: the push gate wants the pass record
   if (kind === 'failbefore' && !runner) throw fail('no test runner in the repo\'s commands for the fail-before run')
-  return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch)],
+  return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch, '--driven', e)],
     merge: [node('merge-story.mjs', '--epic', e, '--story', rest, '--reply', outFile(ctx, reply, 'reply'))],
     mergefix: [...(c.unitAll ? [[...record(fix?.fixId, c.unitAll), fix?.cwd]] : []), // H1: the units record of the fix tip, in its worktree
       node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(rest === 'final' ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],
     check: [node('batch-check.mjs', '--epic', e)], full: [node('full-check.mjs', 'start', '--epic', e), node('full-check.mjs', 'wait')],
-    units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))], // M5
+    units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))],
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
     tier: [node('review-tier.mjs', '--base', state.base, '--paths', outFile(ctx, 'tier', 'paths'))],
-    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', judgeBase((...a) => git(ctx, a), state.base))], // H6, M3
+    gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', judgeBase((...a) => git(ctx, a), state.base))],
     push: [...(local ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
     pr: [['gh', ['pr', 'create', '--head', state.branch, '--title', `Epic ${e}`, '--body-file', join('docs', 'epics', e, '_evidence', 'pr-body.md')]]] }[kind]
 }
@@ -202,10 +202,10 @@ function begin(ctx, state, id, running) {
   } else {
     proc.done = (async () => {
       for (const [file, args, cwd = step.cwd] of commandsOf(ctx, state, id, s)) {
-        const child = ctx.system.launch({ file, args, cwd, env: scriptEnv(ctx, ['push', 'pr'].includes(kind), kind === 'ready' && ctx.epic), out })
+        const child = ctx.system.launch({ file, args, cwd, env: scriptEnv(ctx, ['push', 'pr'].includes(kind)), out })
         Object.assign(step, { pid: child.pid, ident: ctx.system.ident(child.pid) })
         const code = await child.done
-        if (code !== 0) return code
+        if (code !== 0) return (step.failed = args[0], code)
       }
       return 0
     })()
@@ -253,9 +253,9 @@ function finish(ctx, state, id, code) {
     const ids = plan?.epic === ctx.epic ? (plan.stories ?? []).map((x) => x?.id).filter((x) => /^fix-\d{1,3}$/.test(x)) : []
     Object.assign(step, { state: 'red', planPath: ids.length ? path : null, plan: ids.length ? ids : ['fix-1'] })
   } else {
-    step.state = (code === 0 || (kind === 'gate' && allowed(ctx, text))) && !step.killed ? 'ok' : 'fail' // 115.3
-    if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // M1
-    const judged = kind === 'gate' && /^judge-check: \d+ judge files? changed since/m.test(text) // M3
+    step.state = (code === 0 || (kind === 'gate' && allowed(ctx, { text, by: step.failed }))) && !step.killed ? 'ok' : 'fail'
+    if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim()
+    const judged = kind === 'gate' && /^judge-check: \d+ judge files? changed since/m.test(text)
     if (['gate', 'pr'].includes(kind) && step.state === 'fail' && !step.killed) {
       state.end = judged ? `report ready: judge files changed; the owner pushes (${outFile(ctx, id)})` : `report ready: ${kind === 'gate' ? 'the PR gates' : 'gh pr create'} refused; nothing opened (${outFile(ctx, id)})`
     }
@@ -377,9 +377,9 @@ async function keep(ctx) {
   if (!state?.approved) throw fail('no driver state: run node .saen/drive.mjs start first')
   if (state.end) return ctx.system.out(`drive: ended: ${state.end}`), 0
   lock(ctx), books(ctx)
-  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 } // M2
+  const ceiling = ceilings(ctx).drive ?? { maxUsd: 0, maxHours: 0 }
   Object.assign(state, { maxUsd: Math.min(state.maxUsd, ceiling.maxUsd), maxHours: Math.min(state.maxHours, ceiling.maxHours) })
-  for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step) // H5
+  for (const step of Object.values(state.steps)) if (step.state === 'run') Object.assign(step, { state: 'want' }), stopStep(ctx, step)
   save(ctx, Object.assign(state, { keeper: { pid: process.pid, since: ctx.system.now() } }))
   const running = new Map()
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { halt(ctx, state, 'stopped: by drive.mjs stop'); process.exit(0) })
