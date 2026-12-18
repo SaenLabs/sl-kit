@@ -96,7 +96,20 @@ function epicTree(repo, branch, from, files) {
   g(repo, 'worktree', 'add', '-q', top, branch)
   return realpathSync(top)
 }
-const approved7 = { 'docs/epics/7-ready/README.md': readme(WORDS.lock), 'docs/epics/7-ready/stories/STORY-7.1-own.md': story('STORY-7.1: own') }
+/** A story whose ## Files lists judge files (R13: its worktree owns them). */
+const owning = (title) => `${story(title)}- Modify: \`eslint.config.js\`, \`scripts/kit-hashes.json\`\n`
+const approved7 = {
+  'docs/epics/7-ready/README.md': readme(WORDS.lock),
+  'docs/epics/7-ready/stories/STORY-7.1-own.md': story('STORY-7.1: own'),
+  'docs/epics/7-ready/stories/STORY-7.2-data.md': owning('STORY-7.2: data'),
+}
+/** A worktree of a new branch `branch` from `from`. */
+function storyTree(branch, from) {
+  g(MAIN, 'branch', branch, from)
+  const top = join(scratch('lock-ready-wt-'), 'story')
+  g(MAIN, 'worktree', 'add', '-q', top, branch)
+  return realpathSync(top)
+}
 
 /** The lock's answer to one PreToolUse call from `cwd`. */
 function lock(cwd, tool, input, { env = {}, script = join(cwd, '.saen', 'agent-lock.mjs'), transcript = LOG } = {}) {
@@ -183,7 +196,10 @@ beforeAll(() => {
   WT.noReady12 = epicTree(MAIN, 'feature/epic-12-waiting', 'main', {
     'docs/epics/12-waiting/README.md': readme(WORDS.waiting, false),
     'docs/epics/12-waiting/stories/STORY-12.1-own.md': story('STORY-12.1: own'),
+    'docs/epics/12-waiting/stories/STORY-12.2-data.md': owning('STORY-12.2: data'),
   })
+  WT.owns7 = storyTree('story/7.2-data', 'feature/epic-7-ready')
+  WT.owns12 = storyTree('story/12.2-data', 'feature/epic-12-waiting')
   WT.bug9 = epicTree(MAIN, 'feature/epic-9-bug', 'main', {
     'docs/epics/9-bug/README.md': readme(WORDS.bug, false),
     'docs/epics/9-bug/BATCHES.md': '# Batches\n\n## Batch 1\n\n- 9.1\n',
@@ -464,6 +480,46 @@ describe('115.1 DW-6: the judge-file watch judges a change by the same rule', ()
       putBack(r)
       expect(text(top, '.github/workflows/ci.yml')).toBe(was)
     })
+  }, 60_000)
+})
+
+describe('115.7: a judge file the story owns (R13), written after Ready, is logged; before Ready nothing changes', () => {
+  const ownLine = (top, branch, path) => ({ repo: top, branch, path, via: 'lock', epic: '7-ready' })
+
+  it('the lock allows an owned judge file after Ready and appends its guard-judge-writes.jsonl line', () => {
+    const before = [writes().length, ends().length]
+    expect(result(edit(WT.owns7, join(WT.owns7, 'eslint.config.js')))).toEqual(ALLOWED)
+    const logged = writes().slice(before[0])
+    expect(logged.length).toBe(1)
+    expect(Object.keys(logged[0])).toEqual(['time', 'repo', 'branch', 'path', 'via', 'epic'])
+    expect(logged[0]).toMatchObject(ownLine(WT.owns7, 'story/7.2-data', 'eslint.config.js'))
+    expect(typeof logged[0].time).toBe('number')
+    expect(ends().length).toBe(before[1])
+  }, 60_000)
+
+  it('the watch lets an owned judge file changed by a program stand after Ready, and logs it', () => {
+    inTree(WT.owns7, (top) => {
+      const before = writes().length
+      expect(result(watched(top, () => writeFileSync(join(top, 'eslint.config.js'), 'export default [1]\n'), 'node w.js'))).toEqual([0, ''])
+      expect(text(top, 'eslint.config.js')).toBe('export default [1]\n')
+      expect(writes().slice(before)).toEqual([expect.objectContaining(ownLine(top, 'story/7.2-data', 'eslint.config.js'))])
+    })
+  }, 60_000)
+
+  it('before Ready an owned judge file is still allowed, and nothing is logged', () => {
+    const before = [writes().length, ends().length]
+    expect(result(edit(WT.owns12, join(WT.owns12, 'eslint.config.js')))).toEqual(ALLOWED)
+    inTree(WT.owns12, (top) => {
+      expect(result(watched(top, () => writeFileSync(join(top, 'eslint.config.js'), 'export default [2]\n'), 'node w.js'))).toEqual([0, ''])
+      expect(text(top, 'eslint.config.js')).toBe('export default [2]\n')
+    })
+    expect([writes().length, ends().length]).toEqual(before)
+  }, 60_000)
+
+  it('a judge file the story does not list, in the same worktree, is refused as before and not logged as a write', () => {
+    const before = writes().length
+    expect(result(edit(WT.owns7, join(WT.owns7, '.claude/agents/data.json')))[0]).toBe(2)
+    expect(writes().length).toBe(before)
   }, 60_000)
 })
 

@@ -9,7 +9,8 @@
 // THE WINDOW. From the oldest commit, at HEAD, that adds a file in any of the epic folders, to the report's run (no
 // such commit: every line). Lines of the state folder (SAEN_STATE_DIR when a full path, else ~/.saen-kit) count
 // when their `time` is inside it and they are this repo's: `repo` is the repo id (broker-log.mjs repoOf) or the top
-// folder of one of its work trees (a removed one beside the others counts too).
+// folder of one of its work trees (a removed one beside the others counts too). A `time` is ms as a number (what
+// agent-lock-ready.mjs writes) or an ISO text; a number is printed as ISO.
 //
 // THE SECTIONS (endListParts gives their texts; withEndList puts each under its heading, HEADINGS):
 //   Owner's end list           the steps only the owner takes (merge to the default branch, npm publish, money,
@@ -124,8 +125,12 @@ export function windowOf(top, epics, now) {
   return { since: times.length === 0 ? -Infinity : Math.min(...times), until: now }
 }
 
+/** A line's `time` in ms: a number (agent-lock-ready.mjs writes Date.now()) or an ISO text; NaN for anything else. */
+const msOf = (time) => (typeof time === 'number' ? time : typeof time === 'string' ? Date.parse(time) : NaN)
+/** A line's `time` as printed: ISO for a number, the text as it is otherwise. */
+const shownTime = (time) => clean(typeof time === 'number' && Number.isFinite(time) ? new Date(time).toISOString() : time, 40)
 const inside = (window, time) => {
-  const at = Date.parse(time)
+  const at = msOf(time)
   return Number.isFinite(at) && at >= window.since && at <= window.until
 }
 
@@ -139,7 +144,7 @@ function ownerIncidents(state, file, unread) {
 function endText(ctx) {
   const { state, mine, window, unread, id } = ctx
   const writes = stateLines(state, ['guard-end-list.jsonl.1', 'guard-end-list.jsonl'], unread).filter((one) => mine(one.repo) && inside(window, one.time))
-    .map((one) => `- ${clean(one.time, 40)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\`: ${clean(one.change)}`)
+    .map((one) => `- ${shownTime(one.time)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\`: ${clean(one.change)}`)
   const incidents = [...(id ? [[id, '']] : []), ['machine', ' (machine)']].flatMap(([file, label]) =>
     ownerIncidents(state, file, unread).map((one) => `- incident \`${clean(one.id, 80)}\`, rule \`${clean(one.rule, 40)}\`, ${clean(one.state, 10)}${label}`))
   return [
@@ -213,7 +218,7 @@ function judgeText(ctx, epics) {
   const { state, unread, window, mine } = ctx
   const writes = stateLines(state, ['guard-judge-writes.jsonl.1', 'guard-judge-writes.jsonl'], unread)
     .filter((one) => mine(one.repo) && inside(window, one.time) && (one.epic === undefined || one.epic === null || epics.includes(one.epic)))
-    .map((one) => `- ${clean(one.time, 40)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\` (via ${clean(one.via, 10)}${one.epic ? `, epic ${clean(one.epic, 80)}` : ''})`)
+    .map((one) => `- ${shownTime(one.time)} \`${clean(one.path)}\` on \`${clean(one.branch, 100)}\` (via ${clean(one.via, 10)}${one.epic ? `, epic ${clean(one.epic, 80)}` : ''})`)
   return [
     'The settings writes the lock allowed after Ready (`guard-judge-writes.jsonl`), and the judge files this branch changes. The',
     "default branch still judges by its own copy; each change here counts once the owner merges.", '',

@@ -74,9 +74,11 @@ function world({ originRef = true } = {}) {
   git(top, 'commit', '-q', '--allow-empty', '-m', 'work on the branch')
   const state = temp('kit-end-list-state-')
   const id = repoOf(top).repo
-  const now = new Date().toISOString() // after the commits: inside the window, and never later than the report's run
+  const nowMs = Date.now() // after the commits: inside the window, and never later than the report's run
+  const now = new Date(nowMs).toISOString()
   const old = '2020-01-01T00:00:00.000Z'
-  return { top, state, id, now, old }
+  // agent-lock-ready.mjs writes `time: Date.now()` (a number) to guard-end-list.jsonl and guard-judge-writes.jsonl
+  return { top, state, id, now, old, nowMs, oldMs: Date.parse(old) }
 }
 
 /** Every fixture file of the shapes above, this repo's lines and others'. */
@@ -84,15 +86,16 @@ function fixtures(w) {
   put(join(w.top, 'docs', 'epics', EPIC, '_evidence', 'rulings.md'), RULINGS)
   put(join(w.top, 'docs', 'epics', EPIC, 'ESCALATIONS.md'), ESCALATIONS)
   put(join(w.state, 'guard-end-list.jsonl'), jsonl([
-    { time: w.now, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.github/workflows/ci.yml', change: 'add a job: units' },
-    { time: w.now, repo: w.top, branch: 'story/115.4-x', path: '.claude/settings.json', change: 'a hook entry' },
-    { time: w.now, repo: 'other-repo-0123456789ab', branch: 'main', path: 'x', change: 'not this repo' },
-    { time: w.old, repo: w.id, branch: 'main', path: 'old.json', change: 'before the window' },
+    { time: w.nowMs, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.github/workflows/ci.yml', change: 'add a job: units' },
+    { time: w.nowMs, repo: w.top, branch: 'story/115.4-x', path: '.claude/settings.json', change: 'a hook entry' },
+    { time: w.nowMs, repo: 'other-repo-0123456789ab', branch: 'main', path: 'x', change: 'not this repo' },
+    { time: w.oldMs, repo: w.id, branch: 'main', path: 'old.json', change: 'before the window' },
   ]))
   put(join(w.state, 'guard-judge-writes.jsonl'), jsonl([
-    { time: w.now, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.saen/process.json', via: 'lock', epic: EPIC },
-    { time: w.now, repo: w.top, branch: 'story/115.2-y', path: '.saen/kit-hashes.json', via: 'watch', epic: EPIC },
-    { time: w.now, repo: w.id, branch: 'feature/epic-999-z', path: '.saen/other.json', via: 'lock', epic: '999-z' },
+    { time: w.nowMs, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.saen/process.json', via: 'lock', epic: EPIC },
+    { time: w.nowMs, repo: w.top, branch: 'story/115.2-y', path: '.saen/kit-hashes.json', via: 'watch', epic: EPIC },
+    { time: w.nowMs, repo: w.id, branch: 'feature/epic-999-z', path: '.saen/other.json', via: 'lock', epic: '999-z' },
+    { time: w.oldMs, repo: w.id, branch: 'feature/epic-115-kit-x', path: '.saen/before.json', via: 'lock', epic: EPIC },
   ]))
   put(join(w.state, 'guard-overrides.jsonl'), jsonl([
     { time: w.now, repo: w.id, pattern: 'p1', reason: 'r' },
@@ -163,9 +166,26 @@ describe('DW-4: the four sections from fixture files', () => {
     expect(parts.judge).toContain(`- ${w.now} \`.saen/process.json\` on \`feature/epic-115-kit-x\` (via lock, epic ${EPIC})`)
     expect(parts.judge).toContain('`.saen/kit-hashes.json` on `story/115.2-y` (via watch, epic 115-kit-x)')
     expect(parts.judge).not.toContain('other.json') // another epic's
+    expect(parts.judge).not.toContain('before.json') // a number time before the window
     const base = git(w.top, 'rev-parse', 'refs/remotes/origin/main')
     expect(calls).toEqual([[[join(CORE, 'judge-check.mjs'), 'changed', '--base', base], w.top]])
     expect(parts.judge).toContain(`- \`judge-check changed --base ${base.slice(0, 12)}\` lists:\n  - M .saen/process.json\n  - A .saen/kit-hashes.json`)
+  })
+
+  it('story 115.7: a time as ms (the writer\'s shape) and as ISO text both count, printed as ISO; any other time is left out', () => {
+    const w = world()
+    put(join(w.state, 'guard-judge-writes.jsonl'), jsonl([
+      { time: w.nowMs, repo: w.id, branch: 'b', path: '.saen/ms.json', via: 'lock', epic: EPIC },
+      { time: w.now, repo: w.id, branch: 'b', path: '.saen/iso.json', via: 'watch', epic: EPIC },
+      { time: true, repo: w.id, branch: 'b', path: '.saen/bool.json', via: 'lock', epic: EPIC },
+      { repo: w.id, branch: 'b', path: '.saen/none.json', via: 'lock', epic: EPIC },
+    ]))
+    put(join(w.state, 'guard-end-list.jsonl'), jsonl([{ time: w.nowMs, repo: w.id, branch: 'b', path: '.github/x.yml', change: 'c' }]))
+    const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0 })), [])
+    expect(parts.judge).toContain(`- ${w.now} \`.saen/ms.json\` on \`b\` (via lock, epic ${EPIC})`)
+    expect(parts.judge).toContain(`- ${w.now} \`.saen/iso.json\` on \`b\` (via watch, epic ${EPIC})`)
+    expect(parts.judge).not.toMatch(/bool\.json|none\.json/)
+    expect(parts.end).toContain(`- ${w.now} \`.github/x.yml\` on \`b\`: c`)
   })
 
   it('judge-check: no judge file changed, a refusal, and no default ref are each said in one line', () => {
@@ -204,7 +224,7 @@ describe('DW-4: the four sections from fixture files', () => {
     const real = join(w.state, 'elsewhere.jsonl')
     put(real, jsonl([{ time: w.now, repo: w.id, pattern: 'p', reason: 'r' }]))
     symlinkSync(real, join(w.state, 'guard-overrides.jsonl'))
-    put(join(w.state, 'guard-end-list.jsonl'), jsonl([{ time: w.now, repo: w.id, branch: 'b', path: 'a`b|c', change: 'line\nnext <script> [x](y)' }]))
+    put(join(w.state, 'guard-end-list.jsonl'), jsonl([{ time: w.nowMs, repo: w.id, branch: 'b', path: 'a`b|c', change: 'line\nnext <script> [x](y)' }]))
     const unread = []
     const parts = E.endListParts(w.top, [EPIC], systemOf(w, () => ({ code: 0 })), unread)
     expect(unread).toEqual(["the state folder's guard-overrides.jsonl is a symbolic link"])

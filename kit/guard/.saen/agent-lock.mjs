@@ -2147,7 +2147,7 @@ function judgeVerdict(absolute, ctx) {
   const info = repoInfo(found.top)
   const rel = relative(found.top, path).split(sep).join('/')
   // AFTER READY (above); also a .saen/process.json in error, to mend it
-  const allowed = () => info.judged && ready(ctx, { mode: 'pre', top: found.top, rel }).write
+  const allowed = (mode = 'pre') => info.judged && ready(ctx, { mode, top: found.top, rel }).write
   if (info.error) return info.error === 'settings' && rel === SETTINGS_FILE && allowed() ? null : info.error
   if (rel.startsWith('../') || rel === '..') return 'unsure'
   if (isFolder(path)) {
@@ -2156,7 +2156,7 @@ function judgeVerdict(absolute, ctx) {
     return info.patterns.some((p) => mayHold(parts, p)) ? ((ctx.note.end = rel), 'judge') : null
   }
   if (!info.patterns.some((p) => kit.matchesPath(p, rel))) return null
-  if (storyOwns(rel, found.top, ctx) || allowed()) return null
+  if (storyOwns(rel, found.top, ctx) ? (allowed('own'), 1) : allowed()) return null
   return (ctx.note.end = rel), 'judge'
 }
 
@@ -2726,7 +2726,7 @@ function watchAfter(store, places, callId, tool, run) {
         continue
       }
       const story = (sync === 'story' || sync === 'owner') && rel === LOCK_FILE
-      const why = story ? null : place.owns(rel) ? 'its story owns it' : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
+      const why = story ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue
