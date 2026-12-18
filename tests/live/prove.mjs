@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+/**
+ * prove.mjs — the proof table of kit 1.9.4 (story 115.6): one live scene per promise, run on this machine's real user
+ * systemd scopes and cgroups, each in a temp state folder (SAEN_STATE_DIR), with no mocked reader and no injected clock.
+ * Not part of `npm test`: it is started on purpose, through the broker, e.g.
+ *
+ *   node .saen/broker.mjs run --class builder --what 115.6 --cpu 1-4 -- node tests/live/prove.mjs
+ *   node .saen/broker.mjs run --class builder --what 115.6 --cpu 1-4 -- node tests/live/prove.mjs --base <folder>
+ *
+ * Options: --base <folder>  run the same scenes against another copy of the kit (its top folder: <folder>/kit/core/.saen
+ *                           holds broker.mjs), e.g. the 1.9.2 tag extracted with `git archive`; rows 1 to 4 must FAIL
+ *          --rows <n,n>     only these rows (default: every row of ROWS)
+ *          --floor-wait <m> minutes a scene waits for its floors before it skips (default 20)
+ *          --out <folder>   where the logs go (default: <this repo>/../release-1.9.4/proof)
+ *          --serial         one row at a time (default: rows 1 to 4 together, then the others one at a time)
+ *
+ * Each row's scene is `node tests/live/<file> --kit <kit folder> --side head|base --floor-wait <m> --root <top folder>`;
+ * its whole output goes to <out>/row-<n>-<head|base>.log, and its last `RESULT: PASS|FAIL|SKIP <figures>` line gives
+ * `ROW <n>: PASS|FAIL <figures>`, or `ROW <n>: NOT MEASURED <why>` (a skip, a missing scene file or no RESULT line),
+ * which counts as a blocker. A row's file that is not there (row 5 is story 115.5's tests/live/row5-ready-run.mjs) is
+ * reported as NOT MEASURED and the others still run. Each scene ends every process and scope it started, also when it
+ * fails; a SIGTERM, SIGINT or SIGHUP to this program is passed to the scenes, which clean up before it exits.
+ *
+ * Exit: 0 when the side's rule holds (head: every row asked PASS; base: rows 1 to 4 FAIL), 1 otherwise, 2 bad arguments.
+ */
+import { spawn } from 'node:child_process'
+import { createWriteStream, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..', '..')
+/** One row per promise. `together`: may run beside the other `together` rows (their scenes share nothing). */
+export const ROWS = Object.freeze([
+  { n: 1, file: 'row1-lending.mjs', promise: 'memory lending: an idle fixed booking lends to 1 GB builders and a stack waiter', together: true, baseFails: true },
+  { n: 2, file: 'row2-full-check-limit.mjs', promise: "full-check's memory limit follows the outer lease grant", together: true, baseFails: true },
+  { n: 3, file: 'row3-stall.mjs', promise: 'a busy final run past its time is not stuck; an idle one is', together: true, baseFails: true },
+  { n: 4, file: 'row4-no-failed-giveback.mjs', promise: 'a waiter nothing can make room for: no failed give-back, no fix-failed', together: true, baseFails: true },
+  { n: 5, file: 'row5-ready-run.mjs', promise: 'no owner prompt after Ready (story 115.5)', together: false, baseFails: false },
+])
+
+function argsOf(argv) {
+  const asked = { base: null, rows: null, floorWait: '20', out: join(REPO, '..', 'release-1.9.4', 'proof'), serial: false }
+  for (let at = 0; at < argv.length; at += 1) {
+    const [option, value] = [argv[at], argv[at + 1]]
+    if (option === '--serial') { asked.serial = true; continue }
+    if (value === undefined) throw new Error(`${option} needs a value`)
+    at += 1
+    if (option === '--base') asked.base = realpathSync(value)
+    else if (option === '--rows' && /^\d(,\d)*$/.test(value)) asked.rows = value.split(',').map(Number)
+    else if (option === '--floor-wait' && /^\d{1,3}$/.test(value)) asked.floorWait = value
+    else if (option === '--out') asked.out = resolve(value)
+    else throw new Error(`unknown or bad option ${option}`)
+  }
+  return asked
+}
+
+const children = new Set()
+/** Runs one row's scene; resolves to { n, word, figures, log }. */
+function runRow(row, side, root, asked) {
+  const log = join(asked.out, `row-${row.n}-${side}.log`)
+  const script = join(HERE, row.file)
+  if (!existsSync(script)) return Promise.resolve({ n: row.n, word: 'NOT MEASURED', figures: `tests/live/${row.file} is not there`, log: null })
+  const kit = join(root, 'kit', 'core', '.saen')
+  const file = createWriteStream(log, { mode: 0o644 })
+  const args = [script, '--kit', kit, '--side', side, '--floor-wait', asked.floorWait, '--root', root]
+  file.write(`# row ${row.n}: ${row.promise}\n# side ${side}: ${root}\n# started ${new Date().toISOString()}, node ${process.version}\n# node ${args.join(' ')}\n`)
+  return new Promise((done) => {
+    let out = ''
+    const child = spawn(process.execPath, args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] })
+    children.add(child)
+    child.stdout.on('data', (chunk) => ((out += chunk), file.write(chunk)))
+    child.stderr.on('data', (chunk) => file.write(chunk))
+    child.on('close', (code, signal) => {
+      children.delete(child)
+      const result = /^RESULT: (PASS|FAIL|SKIP) (.*)$/m.exec(out.split('\n').filter((line) => line.startsWith('RESULT: ')).at(-1) ?? '')
+      const word = result === null ? 'NOT MEASURED' : result[1] === 'SKIP' ? 'NOT MEASURED' : result[1]
+      const figures = result === null ? `no RESULT line (exit ${code ?? signal})` : result[1] === 'SKIP' ? `skipped: ${result[2]}` : result[2]
+      file.end(`# ended ${new Date().toISOString()}, exit ${code ?? signal}\n# ROW ${row.n}: ${word} ${figures}\n`, () => done({ n: row.n, word, figures, log }))
+    })
+  })
+}
+
+async function main() {
+  let asked
+  try { asked = argsOf(process.argv.slice(2)) } catch (error) {
+    process.stderr.write(`prove: ${error.message}\nusage: node tests/live/prove.mjs [--base <folder>] [--rows <n,n>] [--floor-wait <min>] [--out <folder>] [--serial]\n`)
+    return 2
+  }
+  const [side, root] = asked.base === null ? ['head', REPO] : ['base', asked.base]
+  if (!existsSync(join(root, 'kit', 'core', '.saen', 'broker.mjs'))) return (process.stderr.write(`prove: ${root} has no kit/core/.saen/broker.mjs\n`), 2)
+  const rows = ROWS.filter((row) => asked.rows === null || asked.rows.includes(row.n))
+  mkdirSync(asked.out, { recursive: true })
+  for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, () => { for (const child of children) child.kill('SIGTERM') }) // the scenes clean up, then end
+  process.stdout.write(`prove: ${side} (${root}), rows ${rows.map((row) => row.n).join(',')}, logs in ${asked.out}, ${new Date().toISOString()}\n`)
+  const results = []
+  const report = (got) => (results.push(got), process.stdout.write(`ROW ${got.n}: ${got.word} ${got.figures}${got.log ? ` (log: ${got.log})` : ''}\n`))
+  const together = asked.serial ? [] : rows.filter((row) => row.together)
+  await Promise.all(together.map((row) => runRow(row, side, root, asked).then(report)))
+  for (const row of rows.filter((one) => !together.includes(one))) report(await runRow(row, side, root, asked))
+  results.sort((a, b) => a.n - b.n)
+  const failing = side === 'head'
+    ? results.filter((got) => got.word !== 'PASS')
+    : results.filter((got) => ROWS.find((row) => row.n === got.n)?.baseFails && got.word !== 'FAIL')
+  const rule = side === 'head' ? 'every row PASS' : 'rows 1 to 4 FAIL'
+  process.stdout.write(failing.length === 0 ? `prove: ${side}: ${rule}: met\n` : `prove: ${side}: ${rule}: NOT met for rows ${failing.map((got) => `${got.n} (${got.word})`).join(', ')}\n`)
+  return failing.length === 0 ? 0 : 1
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main()
