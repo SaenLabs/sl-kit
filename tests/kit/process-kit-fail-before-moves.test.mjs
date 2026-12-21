@@ -186,9 +186,11 @@ describe('DW-2: a moved test needs no proof', () => {
     const same = lab({ added: { 'tests/renamed.test.mjs': OLD }, gone: ['tests/math.test.mjs'] })
     expect([run(same, nodeRun).status, exits(same)]).toEqual([0, [['tests/renamed.test.mjs', 4]]])
   }, 90_000)
-  it('refused: a 50%-similar "rename" is a new file under the normal rule, and it passes on the base', () => {
+  it('refused: a 50%-similar "rename" is a new file under the normal rule, and it passes on the base', async () => {
     const half = OLD.replace("it('two', () => {\n    assert.equal(a + 1, 2)", "it('three', () => {\n    assert.ok(a)")
     const l = lab({ added: { 'tests/calc.test.mjs': half }, gone: ['tests/math.test.mjs'] })
+    const { bodyOf, covers, importOnly } = await moves() // why: no move, and the old 'two' lines are not found
+    expect([importOnly(OLD, half), covers(bodyOf(OLD).lines, [bodyOf(half).lines])]).toEqual([false, false])
     const r = run(l, nodeRun)
     expect(r.status).toBe(1)
     expect(r.out).toContain('fail-before: tests/calc.test.mjs: passed on the base\n')
@@ -215,8 +217,13 @@ describe('DW-3: a split test needs no proof when every old line is found in the 
     expect(r.out).toContain('fail-before: tests/math/two.test.mjs: a part of a split test file: no proof needed\n')
     expect(exits(l)).toEqual([['tests/math/one.test.mjs', 5], ['tests/math/two.test.mjs', 5]])
   }, 90_000)
-  it('refused: a gutted body (an assertion left out) is no split; both parts pass on the base', () => {
-    const l = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': part('two', '// gone') },
+  it('refused: a gutted body (an assertion left out) is no split; both parts pass on the base', async () => {
+    const gutted = part('two', '// gone')
+    const { bodyOf, covers } = await moves() // why: the old assertion is found in no part
+    const old = bodyOf(OLD).lines
+    expect([covers(old, [bodyOf(ONE).lines, bodyOf(TWO).lines]), covers(old, [bodyOf(ONE).lines,
+      bodyOf(gutted).lines])]).toEqual([true, false])
+    const l = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': gutted },
       gone: ['tests/math.test.mjs'] })
     const r = run(l, nodeRun)
     expect(r.status).toBe(1)
