@@ -71,14 +71,21 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    units on the fix tip in its worktree (`broker.mjs run --record own-tests --story <NN>.<n> --what <NN>.<n>-units --
    /bin/bash -c '<commands.unitAll>'`), then runs `merge-story.mjs --story <NN>.<n> --branch fix/... --reply <its
    reply>`; then the same complete check again. At most 3 fix rounds a batch.
-4. When every batch is green: the unit tests (`batch-check.mjs --parts units,units-shared`); the full run
-   (`full-check.mjs start`, then `wait`) beside the fail-before run (`fail-before.mjs run -- <runner> {file}`, run by the
-   keeper with the repo's first runner, below); the security review and the final review of the whole epic diff (two
-   Fable sessions); one fix round when the reviews found a High or a Medium or the checks were red: an Opus session on
+4. When every batch is green (1.9.7: the reviews and their fix come before the one full run): the unit tests
+   (`batch-check.mjs --parts units,units-shared`); the fail-before run (`fail-before.mjs run -- <runner> {file}`, run by
+   the keeper with the repo's first runner, below); the security review and the final review of the whole epic diff
+   (two Fable sessions, side by side). The keeper records each review (`drive-final.mjs`): `review-record.mjs start
+   --kind security|final` on the integration tip before its session starts, and `done --findings <ids|none>` with the
+   finding ids of its reply after it returns (with the guard layer on, `done` reads the token log, so the keeper first
+   adds the session's line with its stage to `<git common folder>/saen/agent-runs.jsonl`); a start or done that fails
+   fails the step. One fix round when the reviews found a High or a Medium or the units were red: an Opus session on
    the story branch `story/<NN>.<n>-final`, its story file (`STORY-<NN>.<n>-final.md`, the last batch, no Fixes line)
-   committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, then the unit tests
-   (the complete `batch-check.mjs`, no `--parts`, when the first were red) and the full run again, nothing re-reviewed;
-   `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus session); the owner's gates,
+   committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, its merge tip bound
+   to both reviews (`review-record.mjs fixed`), then the unit tests again (the complete `batch-check.mjs`, no
+   `--parts`, when the first were red). Then the one full run (`full-check.mjs start`, then `wait`), started only when
+   both reviews are done and each fix round is bound, so the review rule lets it start. A red full run gets one fix
+   round of its own (`finalfix:full`, merged and bound the same way), the unit tests and the full run again, never a
+   second review; `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus session); the owner's gates,
    `check-gate.mjs pr`, `drive-close.mjs` (it gives a failure the driver retried, whose later try passed, its cause
    from the driver's log, writes and commits `docs/releases/<v>.md`, v the README's `Release:` line, else
    `unreleased-<folder>`, and runs `release-report.mjs check --open-proposals-end-list`: the owner's proposal rows stay

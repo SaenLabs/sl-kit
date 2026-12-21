@@ -26,10 +26,11 @@ import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './r
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
 import { copyRetroLog, retroDone } from './drive-close.mjs'
+import { bindFixes, commitFix, fixStep, fullWhy, reviewDone, reviewStart } from './drive-final.mjs'
 import { awake } from './drive-mac.mjs'
 import { lockFacts } from './judge-writes.mjs'
 import { quoted } from './watchman-install.mjs'
-import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, fixStoryText, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
+import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
   promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
@@ -112,18 +113,8 @@ function treeOf(ctx, state, name, branch, story) {
   }
   return path
 }
-/** mergefix: the fix's story file, committed on the integration branch right before its merge (H1), once. */
-function commitFix(ctx, fix, rest) {
-  const text = fixStoryText({ fixId: fix.fixId, batch: fix.batch, commit: fix.commit, what: rest === 'final' ? 'the final gate' : `the red batch check on ${fix.commit}` })
-  const path = join(ctx.tree, fix.storyFile)
-  const clean = git(ctx, ['status', '--porcelain', '--', fix.storyFile], ctx.tree)
-  if (attempt(() => readFileSync(path, 'utf8')) === text && clean.code === 0 && clean.text.trim() === '') return
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, text)
-  for (const args of [['add', '--', fix.storyFile], ['commit', '-q', '-m', `docs(${ctx.epic}): story ${fix.fixId}, a fix of the epic driver`, '--', fix.storyFile]]) {
-    if (git(ctx, args, ctx.tree).code !== 0) throw fail(`git ${args[0]} of ${fix.storyFile} failed`)
-  }
-}
+/** drive-final.mjs's x. */
+const fin = (ctx) => ({ epic: ctx.epic, tree: ctx.tree, git: (...a) => git(ctx, a, ctx.tree), record: (...a) => ctx.system.run(...node('review-record.mjs', ...a), ctx.tree, scriptEnv(ctx)) })
 function prepare(ctx, state, id) {
   const [kind, rest, nn, step] = [kindOf(id), restOf(id), ctx.epic.split('-')[0], state.steps[id]]
   const s = state.stories.find((x) => x.id === storyOf(id))
@@ -131,17 +122,20 @@ function prepare(ctx, state, id) {
   else if (kind === 'fixer' || kind === 'finalfix') { // H1: a fixer's branch is fix/<name>; the final fix is a story branch
     const [check, final] = [state.steps[kind === 'fixer' ? `check:${storyOf(id)}` : state.steps['full:1']?.state === 'red' ? 'full:1' : 'units:1'], kind === 'finalfix']
     step.fixId ??= `${nn}.${Math.max(0, ...state.stories.map((x) => Number(x.id.split('.')[1]) || 0)) + (state.fixes = (state.fixes ?? 0) + 1)}`
-    const name = `${nn}-${final ? 'final' : rest.replace(/\./g, '-')}`
+    const name = `${nn}-${final ? `final${rest === 'full' ? '-full' : ''}` : rest.replace(/\./g, '-')}`
     Object.assign(step, { plan: check?.planPath ?? null, why: check ? outFile(ctx, check.id) : null, commit: final ? null : (check?.at ?? check?.commit ?? '').slice(0, 12) || null,
       branch: final ? `story/${step.fixId}-final` : `fix/${name}`, storyFile: `docs/epics/${ctx.epic}/stories/STORY-${step.fixId}-${final ? 'final' : 'fix'}.md`,
       batch: final ? Math.max(1, ...state.stories.map((x) => x.batch)) : Number(rest.split('.')[0]) })
     step.cwd = treeOf(ctx, state, name, step.branch, step.fixId)
-  } else if (kind === 'mergefix') commitFix(ctx, state.steps[rest === 'final' ? 'finalfix' : `fixer:${rest}`], rest), (step.cwd = ctx.tree)
+  } else if (kind === 'mergefix') commitFix(fin(ctx), state.steps[fixStep(rest)], rest), (step.cwd = ctx.tree)
   else step.cwd = ctx.tree
+  const waits = kind === 'full' && (bindFixes(fin(ctx), state) ?? fullWhy(state))
+  if (waits) throw fail(`the full run waits for the review records: ${waits}`)
   if (['check', 'units', 'full'].includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // a red check's commit
   if (['review', 'security', 'final'].includes(kind)) { // the keeper writes the diff a review reads: reviews have no git
     const range = kind === 'review' ? `${state.branch}...HEAD` : `${state.base}..HEAD`
     writeFileSync(outFile(ctx, id, 'diff'), git(ctx, ['-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--no-textconv', range], step.cwd).text, { mode: 0o600 })
+    if (kind !== 'review') step.review = reviewStart(fin(ctx), kind) // before its session
   }
   return s
 }
@@ -149,7 +143,7 @@ function prepare(ctx, state, id) {
  * own texts, never a session's. */
 function commandsOf(ctx, state, id, s) {
   const [kind, rest, e, c] = [kindOf(id), restOf(id), ctx.epic, ctx.settings.commands ?? {}]
-  const [fix, reply] = [state.steps[rest === 'final' ? 'finalfix' : `fixer:${rest}`], [`build:${rest}`, ...Object.keys(state.steps).filter((k) => k.startsWith(`fix:${rest}.`))].at(-1)]
+  const [fix, reply] = [state.steps[fixStep(rest)], [`build:${rest}`, ...Object.keys(state.steps).filter((k) => k.startsWith(`fix:${rest}.`))].at(-1)]
   const record = (story, text) => node('broker.mjs', 'run', '--record', 'own-tests', '--story', story, '--class', 'builder', '--what', `${story}-units`, '--', '/bin/bash', '-c', text)
   const runner = runnersOf(c)[0]
   const local = ctx.settings.optIn?.localGate && !isLight(state.branch, ctx.settings.localGate?.lightBranches) // L9: the push gate wants the pass record
@@ -157,7 +151,7 @@ function commandsOf(ctx, state, id, s) {
   return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch, '--driven', e)],
     merge: [node('merge-story.mjs', '--epic', e, '--story', rest, '--reply', outFile(ctx, reply, 'reply'))],
     mergefix: [...(c.unitAll ? [[...record(fix?.fixId, c.unitAll), fix?.cwd]] : []), // H1: the units record of the fix tip, in its worktree
-      node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(rest === 'final' ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],
+      node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(['final', 'full'].includes(rest) ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],
     check: [node('batch-check.mjs', '--epic', e)], full: [node('full-check.mjs', 'start', '--epic', e), node('full-check.mjs', 'wait')],
     units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))],
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
@@ -239,6 +233,8 @@ function finish(ctx, state, id, code) {
     if (review && r.findings !== null) step.findings = r.findings // the last line, or not done (M2)
     const done = kind === 'retro' ? retroDone({ tree: ctx.tree, epic: ctx.epic, git: (...a) => git(ctx, a, ctx.tree) }) : r.done // 1.9.5
     step.state = code === 0 && !step.killed && (review ? r.findings !== null : done) ? 'ok' : 'fail'
+    const unrecorded = step.state === 'ok' && kind !== 'review' && review && reviewDone(fin(ctx), kind, step, r.said)
+    if (unrecorded) step.state = 'fail', log(ctx, { type: 'review-record', step: id, why: safeText(unrecorded) })
     if (kind === 'review' && step.state === 'ok' && step.findings > 0 && !repair(state, rest, outFile(ctx, id, 'reply'))) step.state = 'fail'
   } else if (['merge', 'mergefix'].includes(kind) && code === 3 && /^merge-story: \S+: done; not checked: /m.test(text)) step.state = 'ok' // merged
   else if ((kind === 'ready' || kind === 'merge') && code !== 0 && !step.killed) {
@@ -262,6 +258,7 @@ function finish(ctx, state, id, code) {
     }
   }
   if (step.state === 'fail') step.tries = (step.tries ?? 0) + 1
+  else if (kind === 'mergefix' && ['final', 'full'].includes(rest)) bindFixes(fin(ctx), state) // its tip: a fix range
   log(ctx, { type: 'step-end', step: id, state: step.state, code, minutes: step.minutes, model: step.model ?? 'script', tokens: step.tokens ?? null, usd: step.usd ?? null })
 }
 

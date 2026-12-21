@@ -81,6 +81,7 @@ function fake(l, { approvals = 0, env = {}, step = () => undefined, crash = () =
       calls.run.push([file, ...args])
       if (file === 'git') return D.SYSTEM.run(file, args, cwd, GIT_ENV)
       if (file === '/bin/bash') return D.SYSTEM.run(file, args, cwd, env, timeout) // commands.worktreeSetup
+      if (String(args[0]).endsWith('review-record.mjs')) return D.SYSTEM.run(file, args, cwd, env) // 1.9.7: the real review records
       if (String(args[0]).endsWith('approvals.mjs')) return { code: approvals, text: approvals ? 'approvals: Ready to implement: words not found\n' : 'approvals: approved\n' }
       return { code: 0, text: '' }
     },
@@ -214,17 +215,29 @@ describe('DW-2: next, a pure function of the facts', () => {
     const four = { ...base, ...Object.fromEntries([1, 2, 3, 4].map((r) => [`check:1.${r}`, { state: 'red', plan: ['fix-1'] }])) }
     expect(next(four, m)).toEqual({ start: [], stop: 'batch 1 is still red after 3 fix rounds' })
   })
-  it('the final gate, in order, then done; with findings one fix round and the checks again', () => {
+  it('the final gate, in order (1.9.7: units, fail-before, the two reviews, their fix, one full run), then done', () => {
     const all = { ...ok(...['1.1', '1.2', '1.3'].flatMap((s) => [`build:${s}`, `review:${s}`, `ready:${s}`, `merge:${s}`]), 'check:1.1', 'check:2.1') }
     const m = { merged: ['1.1', '1.2', '1.3'] }
     expect(next(all, m).start).toEqual(['units:1'])
-    expect(next({ ...all, ...ok('units:1') }, m).start).toEqual(['full:1', 'failbefore'])
-    expect(next({ ...all, ...ok('units:1', 'full:1', 'failbefore') }, m).start).toEqual(['security', 'final'])
-    const reviewed = { ...all, ...ok('units:1', 'full:1', 'failbefore', 'security'), final: { state: 'ok', findings: 2 } }
+    expect(next({ ...all, ...ok('units:1') }, m).start).toEqual(['failbefore'])
+    expect(next({ ...all, ...ok('units:1', 'failbefore') }, m).start).toEqual(['security', 'final'])
+    expect(next({ ...all, ...ok('units:1', 'failbefore', 'security', 'final') }, m).start).toEqual(['full:1'])
+    expect(next({ ...all, ...ok('units:1', 'failbefore', 'security', 'final', 'full:1') }, m).start).toEqual(['tier'])
+    const reviewed = { ...all, ...ok('units:1', 'failbefore', 'security'), final: { state: 'ok', findings: 2 } }
     expect(next(reviewed, m).start).toEqual(['finalfix'])
     expect(next({ ...reviewed, ...ok('finalfix') }, m).start).toEqual(['mergefix:final'])
-    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final', 'units:2', 'full:2') }, m).start).toEqual(['tier'])
-    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final', 'units:2'), 'full:2': { state: 'red' } }, m).stop).toMatch(/still red/)
+    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final') }, m).start).toEqual(['units:2'])
+    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final', 'units:2') }, m).start).toEqual(['full:1'])
+    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final', 'units:2', 'full:1') }, m).start).toEqual(['tier'])
+    expect(next({ ...reviewed, ...ok('finalfix', 'mergefix:final'), 'units:2': { state: 'red' } }, m).stop).toMatch(/still red/)
+    // a red full run: its own fix round, the units and the full run again, never a second review
+    const redFull = { ...all, ...ok('units:1', 'failbefore', 'security', 'final'), 'full:1': { state: 'red' } }
+    expect(next(redFull, m).start).toEqual(['finalfix:full'])
+    expect(next({ ...redFull, ...ok('finalfix:full') }, m).start).toEqual(['mergefix:full'])
+    expect(next({ ...redFull, ...ok('finalfix:full', 'mergefix:full') }, m).start).toEqual(['units:3'])
+    expect(next({ ...redFull, ...ok('finalfix:full', 'mergefix:full', 'units:3') }, m).start).toEqual(['full:2'])
+    expect(next({ ...redFull, ...ok('finalfix:full', 'mergefix:full', 'units:3', 'full:2') }, m).start).toEqual(['tier'])
+    expect(next({ ...redFull, ...ok('finalfix:full', 'mergefix:full', 'units:3'), 'full:2': { state: 'red' } }, m).stop).toMatch(/still red/)
     const clean = { ...all, ...ok('units:1', 'full:1', 'failbefore', 'security', 'final', 'tier') }
     expect(next(clean, m).start).toEqual(['retro'])
     expect(next({ ...clean, ...ok('retro') }, m).start).toEqual(['gate']) // the owner's gates before any push (H6)
@@ -262,8 +275,8 @@ describe('DW-2, DW-3, DW-7: the keeper takes a fixture epic from Ready to PR-rea
     const order = f.steps()
     before(order, 'build:1.2', 'merge:1.1') // batch 2 builds while batch 1 merges
     for (const [a, b] of [['build:1.1', 'review:1.1'], ['review:1.1', 'ready:1.1'], ['ready:1.1', 'merge:1.1'], ['merge:1.1', 'check:1.1'],
-      ['check:1.1', 'merge:1.2'], ['merge:1.2', 'check:2.1'], ['check:2.1', 'units:1'], ['units:1', 'full:1'], ['full:1', 'security'], ['final', 'tier'],
-      ['tier', 'retro'], ['retro', 'gate']]) before(order, a, b)
+      ['check:1.1', 'merge:1.2'], ['merge:1.2', 'check:2.1'], ['check:2.1', 'units:1'], ['units:1', 'failbefore'], ['failbefore', 'security'],
+      ['failbefore', 'final'], ['security', 'full:1'], ['final', 'full:1'], ['full:1', 'tier'], ['final', 'tier'], ['tier', 'retro'], ['retro', 'gate']]) before(order, a, b)
     expect(order.filter((id) => id.startsWith('merge:'))).toEqual(['merge:1.1', 'merge:1.2'])
     const sessions = f.calls.launch.filter((o) => o.input !== undefined)
     const models = Object.fromEntries(sessions.map((o) => [o.id, o.args[o.args.indexOf('--model') + 1]]))
