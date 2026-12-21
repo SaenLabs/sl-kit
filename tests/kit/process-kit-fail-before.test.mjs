@@ -385,8 +385,8 @@ describe('break-it: refusals before anything is made', () => {
     const l = lab()
     const r = run(l, ['--help'])
     expect([r.status, r.out]).toEqual([0,
-      'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- <command with {file}> ' +
-      '[args]\n'])
+      'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] [--backfill <file> ' +
+      '--mutation <patch>]... -- <command with {file}> [args]\n']) // 118.4: --backfill
   }, 60_000)
 })
 
@@ -481,7 +481,8 @@ describe('111.10 DW-1: --base, the PR\'s base', () => {
     for (const words of [['--base'], ['--base', ''], ['--base', '--all'], ['--base', 'a', '--base', 'b']]) {
       const r = run(l, ['run', '--epic', EPIC, ...words, '--', 'node', '{file}'])
       expect([r.status, r.err.split('\n')[0]]).toEqual([2, 'fail-before: the options are --epic <folder name>, ' +
-        '--base <branch> and --all, each once, then --'])
+        '--base <branch> and --all, each once, and --backfill <file> --mutation <patch> for each backfilled file, ' +
+        'then --']) // 118.4: --backfill
     }
     expect(records(l)).toEqual([])
   }, 60_000)
@@ -521,14 +522,16 @@ describe('111.10 DW-2, DW-3, DW-4: a test that was only made stricter', () => {
     expect(records(l).map((x) => [x.files[0].path, x.exit])).toEqual([
       ['tests/old.test.mjs', 0], ['tests/z.test.mjs', 1]])
   }, 60_000)
-  it('listed, but new or moved to a new name: never counts', () => {
+  // 118.4 (DW moved, DW stricter pairs): a file moved to a new name needs no proof; a copy of it is still new
+  it('listed, but new: never counts; moved to a new name: no proof needed', () => {
     const l = lab({ added: { 'tests/new.test.mjs': PASSES, ...list(entry({ path: 'tests/new.test.mjs' }),
       entry({ path: 'tests/moved.test.mjs' })) } })
     git(l.repo, 'mv', 'tests/old.test.mjs', 'tests/moved.test.mjs')
     git(l.repo, 'commit', '-q', '-m', 'move')
     const r = run(l, nodeRun)
     expect(r.status).toBe(1)
-    expect(after(r).slice(1)).toEqual(['moved', 'new'].map((name) =>
+    expect(r.out).toContain('fail-before: tests/moved.test.mjs: moved: no proof needed\n')
+    expect(after(r).slice(1)).toEqual(['new'].map((name) =>
       `fail-before:   tests/${name}.test.mjs: may not be listed: a new test file must fail on the base`))
   }, 60_000)
   it('listed, but not proven on the base: the entry does not help', () => {
