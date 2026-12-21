@@ -230,7 +230,8 @@
       { "lines": 1777, "bytes": 79665, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
       { "lines": 2041, "bytes": 93093, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
       { "lines": 2205, "bytes": 101599, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
-      { "lines": 2894, "bytes": 138067, "reason": "changed in kit 1.9.0 by 112.4: the interpreter scan and the judge-file watch; one file, as 101.5 lets the lock import only opt-in.mjs" }
+      { "lines": 2894, "bytes": 138067, "reason": "changed in kit 1.9.0 by 112.4: the interpreter scan and the judge-file watch; one file, as 101.5 lets the lock import only opt-in.mjs" },
+      { "lines": 2981, "bytes": 145155, "reason": "kit 1.9.7 story 118.11: only the import of adopt-grant.mjs (watch mode) and its two calls (the machine files, a granted adopt)" }
     ],
     "guard/.saen/session-guard.mjs": [
       { "lines": 488, "bytes": 22855, "reason": "added in kit 1.5.0 by 101.17; the size at the batch 2 merge" },

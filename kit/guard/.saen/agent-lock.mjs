@@ -244,6 +244,7 @@ const NAME = '\x03' // NAME + name + NAME: "$name", in the form text only
 
 /** Set once opt-in.mjs is loaded: { SAFE_GIT, findTop, gitEnv, matchesPath, openRepo, pathPatternProblem, read… }. */
 let kit
+let grant // adopt-grant.mjs, in watch mode (118.11)
 
 // ── the trigger: text the reader cannot read is refused only when it holds one of these ──
 
@@ -2564,7 +2565,7 @@ const placeId = (top) => sha256(top).slice(0, 24)
 
 /** The places a call may change: ~/.claude's two settings files, the cwd's worktree and the repo's main checkout. */
 function watchPlaces(cwd) {
-  const places = [{ top: join(homedir(), '.claude'), files: ['settings.json', 'settings.local.json'], settings: () => true, owns: () => false, onBranch: () => false }]
+  const places = [{ top: join(homedir(), '.claude'), files: ['settings.json', 'settings.local.json'], settings: () => true, owns: () => false, onBranch: () => false }, ...grant.machinePlaces()]
   const found = cwd === null ? { ok: false } : kit.findTop(cwd)
   if (!found.ok) return places
   const tops = [found.top]
@@ -2716,7 +2717,7 @@ function watchAfter(store, places, callId, tool, run) {
       continue
     }
     const changed = keysOf(before.files, now).filter((rel) => (before.files[rel] ?? ABSENT).key !== (now[rel] ?? ABSENT).key)
-    const sync = run && changed.includes(LOCK_FILE) ? lockSync(store, place, before.files, now, changed, run) : ''
+    const sync = run && changed.includes(LOCK_FILE) ? grant.adopt(store, place, before.files, now, changed, run) ?? lockSync(store, place, before.files, now, changed, run) : ''
     for (const rel of changed) {
       const [was, is] = [before.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
       const change = { top: place.top, path: shown(rel), before: was.sha ?? was.key, after: is.sha ?? is.key, when: 'during a call', tool }
@@ -2744,8 +2745,8 @@ function watchAfter(store, places, callId, tool, run) {
   return refused
 }
 
-/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story`, `owner` or ''. Run, not imported, so
- * the lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. LOCK_SYNC_MS stays
+/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story`, `owner` or ''. Run, not imported
+ * (the lock imports opt-in.mjs, and adopt-grant.mjs to watch); any failure is '', which puts the lock back. LOCK_SYNC_MS stays
  * well under the hook's 10 s, so the watch still puts files back after a slow check. */
 const LOCK_SYNC_MS = 4000
 function lockSync(store, place, files, now, changed, run) {
@@ -2967,6 +2968,7 @@ else {
       // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
       kit = await import('./opt-in.mjs')
       if (MODE === 'watch') {
+        grant = await import('./adopt-grant.mjs')
         line = watchPayload(size > WATCH_INPUT ? null : Buffer.concat(chunks)) ?? undefined
         if (line) reason = 'judge'
       } else checkPayload(Buffer.concat(chunks))

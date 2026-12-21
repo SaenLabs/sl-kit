@@ -410,9 +410,10 @@ describe('the script and its settings entry', () => {
     expect(text()).toMatch(/WHAT IT CATCHES, AND WHAT IT DOES NOT/)
   })
 
-  it('DW-11: it imports only node modules and opt-in.mjs, spawns only lock-sync.mjs and agent-lock-ready.mjs (115.1), and decides in under a second', async () => {
+  it('DW-11: it imports only node modules, opt-in.mjs and adopt-grant.mjs (118.11, watch mode), spawns only lock-sync.mjs and agent-lock-ready.mjs (115.1), and decides in under a second', async () => {
     const imports = [...text().matchAll(/^import .* from '([^']+)'$|import\('([^']+)'\)/gm)].map((m) => m[1] ?? m[2])
-    expect(imports.every((m) => m.startsWith('node:') || m === './opt-in.mjs')).toBe(true)
+    expect(imports.every((m) => m.startsWith('node:') || m === './opt-in.mjs' || m === './adopt-grant.mjs')).toBe(true)
+    expect(imports.filter((m) => m === './adopt-grant.mjs')).toHaveLength(1)
     expect(imports).toContain('./opt-in.mjs')
     expect([...text().matchAll(/new URL\('\.\/([^']+)', import\.meta\.url\)/g)].map((m) => m[1]).sort()).toEqual(['agent-lock-ready.mjs', 'lock-sync.mjs'])
     for (const c of MERGES) {

@@ -195,7 +195,8 @@
         ".saen/session-pair.mjs",
         ".saen/pair-files.mjs",
         ".saen/lock-sync.mjs",
-        ".saen/agent-lock-ready.mjs"
+        ".saen/agent-lock-ready.mjs",
+        ".saen/adopt-grant.mjs"
       ]
     }
   },
