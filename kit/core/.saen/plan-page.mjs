@@ -369,7 +369,7 @@ function buildPage(epic, pageDir, now, lib) {
   const shown = (s) => `<h3>${inline(s.title, at)}</h3>\n${blocks(s.body, 1, at)}`
   const rest = `${blocks(secs[0].body, 1, at)}\n${secs.filter((s) => s.title !== null && !isBatch(s)).map(shown).join('\n')}`
   const plan = secs.some(isBatch) ? `${secs.filter(isBatch).map(shown).join('\n')}\n<details>\n<summary>The rest of the batches file (rulings, contracts, limits)</summary>\n${rest}\n</details>` : rest
-  const planned = (id) => batches.text.split('\n').filter((l) => l.startsWith('|') && new RegExp(`^(?:STORY-)?${id.replace('.', '\\.')}(?![\\d.])`).test(cells(l)[0])).map((l) => family(cells(l).slice(1).join(' '))).find(Boolean) ?? null
+  const planned = (id) => batches.text.split('\n').filter((l) => l.startsWith('|') && new RegExp(`^(?:STORY-)?${id.replace('.', '\\.')}(?![\\w.])`).test(cells(l)[0])).map((l) => family(cells(l).slice(1).join(' '))).find(Boolean) ?? null
   const differs = (s, p = planned(s.id), own = family(s.meta.model)) => (p !== null && own !== null && p !== own ? ` <span class="mism">BATCHES.md says ${p}</span>` : '')
   const table = stories.map((s) => `<tr><td><a href="#${s.anchor}">${s.id}</a></td><td>${inline(s.title, at)}</td><td>${esc(s.batch)}</td><td>${pill(s.meta.model ?? '', 40)}${differs(s)}</td></tr>`).join('\n')
   const mockups = kind(join(epic, '_evidence', 'mockups')) === 'folder' ? readdirSync(join(epic, '_evidence', 'mockups')).sort().slice(0, MAX_STORIES) : []
