@@ -103,6 +103,7 @@
         ".saen/broker-ports.mjs",
         ".saen/check-chain.mjs",
         ".saen/fail-before.mjs",
+        ".saen/fail-before-moves.mjs",
         ".saen/hooks.mjs",
         ".saen/mockup-links.mjs",
         ".saen/plan-page-mockups.mjs",

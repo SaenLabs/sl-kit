@@ -7,12 +7,15 @@
 // It uses Node built-ins. It starts git, `node broker.mjs run` (the broker beside this file) with the given command,
 // and /bin/bash with the default branch's commands.worktreeSetup; never a shell with any other text.
 //
-//   node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- <command with {file}> [args]
+//   node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] [--backfill <file> --mutation <patch>]...
+//       -- <command with {file}> [args]
 //   node .saen/fail-before.mjs --help
 //
-// Exit codes: 0 every file run failed on the base (or was skipped, or passed and is listed in stricter-tests.json), or
-// no test file added or changed; 1 another file passed on the base, was not proven, did not run or was not brought in,
-// the setup failed, a stop by a signal, or a refusal (nothing made); 2 usage; 3 settings in error.
+// Exit codes: 0 every file run was proven (failed on the base, moved, split or backfilled), skipped, or passed and is
+// listed in stricter-tests.json, or no test file added or changed; 1 another file passed on the base, was not proven,
+// did not run or was not brought in, the setup failed, a stop by a signal, or a refusal (nothing made); 2 usage; 3
+// settings in error. BACKFILL: each --backfill file (a test file added or changed) is run with its --mutation patch, a
+// file of docs/epics/<folder>/ at HEAD, brought into the base worktree (fail-before-moves.mjs BACKFILL).
 //
 // THE COMMAND. `{file}` stands in the command exactly once, as a word of its own; no other word holds it. The words
 // are started from a list, with no shell: `{file}` becomes the test file's full path in the base worktree (one word,
@@ -22,32 +25,36 @@
 // when pr-base.mjs takes it (another epic's integration branch on origin); else a first line says why not. The files
 // added or changed in base..HEAD that fit the kit's test-file rule (check-records.mjs isTestFile, with the default
 // refs' checks.testFiles) are brought in from HEAD's commit, never from the work tree: an added file is written, a
-// changed one is written over the base's copy (the epic's version of the test on the base's code). Source and helpers
-// are not. A file that is a symbolic link or a submodule in HEAD is not brought in, and is named. A test file with
-// uncommitted changes refuses the run before anything is made (exit 1).
+// changed one is written over the base's copy (the epic's version of the test on the base's code). Source is not, nor
+// a helper unless the probe finds it missing (below). A file that is a symbolic link or a submodule in HEAD is not
+// brought in, and is named. A test file with uncommitted changes refuses the run before anything is made (exit 1).
 // SKIPPED. A file whose newest fail-before record of the epic on the base names it alone (among its test files) with
 // its sha256 at HEAD, and is a proof (below), is skipped and said; `--all` runs it again.
 // MADE STRICTER. A changed test file that passes on the base counts when HEAD's stricter-tests.json lists it; a new one
 // never does, and a list in error refuses the run (stricter-tests.mjs). The last lines name each file that passed.
-// THE PROOF. The broker runs `node <this file> probe <path> -- <command>` (what PROBED, check-records.mjs), which runs
-// the command, passes its output on, and ends with exit 1 only when the command ended with exit 1 and its output
-// (colour codes left out) names the file (its path or its file name); exit 0 when the command passed; the command's
-// signal again; 127 when it could not start; else exit 3, `not proven`, with one line on stderr. The PR rule takes a
-// fail-before record as proof only when it is PROBED with exit 1.
+// THE PROOF. The broker runs `node <this file> probe <path> --head=<HEAD> ... -- <command>` (what PROBED,
+// check-records.mjs; fail-before-moves.mjs THE PROBE), which runs the command, passes its output on, and ends with
+// exit 1 only when the command ended with exit 1 and its output (colour codes left out) names the file (its path or
+// its file name) and no module it missed is a package, at neither commit or on the base; 4 moved and 5 a part of a
+// split (not run: no proof needed); 6 a backfill proven; 7 a helper missing; exit 0 when the command passed; the
+// command's signal again; 127 when it could not start; else exit 3, `not proven`, with one line on stderr. The PR rule
+// takes a PROBED record with exit 1, 4, 5 or 6 (with its patch) as proof (fail-before-moves.mjs provenBy).
 // THE RUN. A new private folder (mkdtemp in the temp folder, 0700) holds the base worktree (detached, no git hooks).
 // commands.worktreeSetup of the default ref's settings, when set, runs once there before the first file
 // (/bin/bash -c, no input); when it fails nothing is recorded, exit 1. Then each file in turn is copied in (and taken
 // out again after its run, so the base worktree holds only that one: 110.12) and run with
 // `node <this folder>/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- node <this
-// file> probe <path> -- <command>` in the worktree, the environment without GIT_*. The record the broker wrote
-// decides: a proof `failed on the base`; exit 0 `passed on the base`; no record, a signal or exit 126 and over `did
-// not run`; any other exit `not proven` (never a failing test). After each file the base worktree is put back to
-// the base commit (git reset --hard, git clean -fd: ignored files, such as what commands.worktreeSetup installed, are
-// kept), so what one file's run left behind never stops the next. One line a file, then a total.
+// file> probe <path> ... -- <command>` in the worktree, the environment without GIT_*. On exit 7 the helpers it names
+// are brought in from HEAD and the file is run again (at most 8 runs). The record the broker wrote last decides: a
+// proof `failed on the base` (or moved, split, backfill); exit 0 `passed on the base`; no record, a signal or exit
+// 126 and over `did not run`; any other exit `not proven` (never a failing test). After each run the base worktree is
+// put back to the base commit (git reset --hard, git clean -fd: ignored files, such as what commands.worktreeSetup
+// installed, are kept), so what one file's run left behind never stops the next. One line a file, then a total.
 // UNFINISHED WORK (work-state.mjs): in the caller's tree, before anything is made, a merge, rebase, am, cherry-pick
 // or revert not finished, or a tree not clean, refuses the run (exit 1): `fail-before: refused: <line>; finish it,
 // then run again`. In the base worktree the broker refuses the same, except that the one test file brought in may be
-// untracked or changed. No skip check runs here: a file skipped on the base exits 0, `passed on the base`.
+// untracked or changed, and its helpers and patch untracked (fail-before-moves.mjs broughtIn). No skip check runs
+// here: a file skipped on the base exits 0, `passed on the base`.
 // THE END. The worktree and the folder are removed: at the end, after a failure, and after SIGINT, SIGTERM or SIGHUP
 // (passed on to the run going, which ends first; no later file is run). Only the folder it made is removed; when it
 // cannot be, one line names it. The caller's work tree, index and branch are not changed.
@@ -62,6 +69,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
 import { isTestFile, PROBED, read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { EXITS, helpersFrom, probe as probeOf, probeWords, provenBy } from './fail-before-moves.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
@@ -69,15 +77,15 @@ import { entryOf, passedLines, stricterPaths } from './stricter-tests.mjs'
 import { workState } from './work-state.mjs'
 
 const NAME = 'fail-before'
-const USAGE = 'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] -- ' +
-  '<command with {file}> [args]'
+const USAGE = 'usage: node .saen/fail-before.mjs run --epic <folder> [--base <branch>] [--all] [--backfill <file> ' +
+  '--mutation <patch>]... -- <command with {file}> [args]'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FILE_WORD = '{file}'
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const NOT_PROVEN = 3
-// eslint-disable-next-line no-control-regex
-const COLOUR = /\u001b\[[0-9;]*[A-Za-z]/g
+const SAID = { 1: 'failed on the base (exit 1)', [EXITS.moved]: 'moved: no proof needed', [EXITS.split]: 'a part of ' +
+  'a split test file: no proof needed', [EXITS.backfill]: 'backfill: passes on the base, fails with its mutation' }
 const MAX_GIT_BYTES = 256 * 1024 * 1024
 const why = (error) => (error instanceof Error ? error.message : String(error))
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -148,7 +156,7 @@ function parse(args) {
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0])) return { help: true }
   const bad = (text) => new Stop(2, text)
   if (args[0] !== 'run') throw bad('the command must be run')
-  const asked = { epic: undefined, base: undefined, all: false, command: [] }
+  const asked = { epic: undefined, base: undefined, all: false, command: [], backfill: new Map() }
   let at = 1
   for (; at < args.length && args[at] !== '--'; at++) {
     if (args[at] === '--all' && !asked.all) asked.all = true
@@ -157,8 +165,13 @@ function parse(args) {
     }
     else if (args[at] === '--base' && asked.base === undefined && /^[^-]/.test(args[at + 1] ?? '')) {
       asked.base = args[++at]
+    } else if (args[at] === '--backfill' && args[at + 2] === '--mutation' && !asked.backfill.has(args[at + 1]) &&
+      [args[at + 1], args[at + 3]].every((word) => /^[^-]/.test(word ?? ''))) {
+      asked.backfill.set(args[at + 1], args[at + 3])
+      at += 3
     }
-    else throw bad('the options are --epic <folder name>, --base <branch> and --all, each once, then --')
+    else throw bad('the options are --epic <folder name>, --base <branch> and --all, each once, and --backfill ' +
+      '<file> --mutation <patch> for each backfilled file, then --')
   }
   if (asked.epic === undefined) throw bad('--epic <folder name> is needed')
   asked.command = args.slice(at + 1)
@@ -242,9 +255,18 @@ function plan(asked, system) {
     if (blob.status !== 0) throw new Stop(1, `git cannot read ${safeText(file.path)} in HEAD`)
     Object.assign(file, { bytes: blob.stdout, sha256: sha256(blob.stdout) })
   }
+  const mutations = new Map()
+  for (const [path, patch] of asked.backfill) {
+    const entry = patch.startsWith(`docs/epics/${asked.epic}/`) ? entryOf(git, head, patch) : null
+    const blob = /^1006[0-7]{2}$/.test(entry?.mode) ? system.git(top, ['cat-file', 'blob', entry.oid], true) : null
+    if (!files.some((f) => f.path === path)) throw new Stop(1, `--backfill ${safeText(path)}: not a test file run here`)
+    if (blob?.status !== 0) throw new Stop(1, `--mutation ${safeText(patch)}: not a file of docs/epics/${asked.epic}/`)
+    mutations.set(path, { path: patch, ...entry, bytes: blob.stdout, mutation: true })
+  }
   const stricter = stricterPaths({ top, head, base, epic: asked.epic, paths: files.map((f) => f.path) }, system)
   if (!stricter.ok) throw new Stop(1, `refused: ${stricter.why}`)
-  return { top, head, base, patterns, setup, files, left, stricter }
+  const ctx = { top, base, head, isTest: (path) => isTestFile(path, patterns) }
+  return { top, head, base, patterns, setup, files, left, stricter, mutations, ctx }
 }
 
 /** The record that names `path` alone among its test files, with `sum`, on `base`. */
@@ -252,7 +274,7 @@ const namesOnly = (record, { path, sha256: sum }, base, patterns) => {
   const files = record.files.filter((f) => isTestFile(f.path, patterns))
   return record.commit === base && files.length === 1 && files[0].path === path && files[0].sha256 === sum
 }
-const proof = (r) => r.what === PROBED && r.exit === 1 && r.signal === null && r.result === undefined
+const proof = (r, epic) => r.what === PROBED && provenBy(r, epic) && r.signal === null && r.result === undefined
 
 // ── the base worktree ────────────────────────────────────────────────────────
 /** Makes the private folder and the worktree of the base in it: { folder, tree, ino }; throws Stop. */
@@ -320,12 +342,13 @@ async function runAll(asked, facts, system) {
   } catch (error) {
     throw new Stop(1, `the check records cannot be read: ${why(error)}`)
   }
-  const counts = { failed: 0, passed: 0, unproven: 0, notRun: 0, skipped: 0, left: facts.left.length }
+  const counts = { failed: 0, kept: 0, passed: 0, unproven: 0, notRun: 0, skipped: 0, left: facts.left.length }
   const todo = []
   for (const file of facts.files) {
     const newest = records.filter((r) => namesOnly(r, file, base, patterns)).at(-1)
-    if (!asked.all && newest !== undefined && proof(newest)) {
-      say(`${safeText(file.path)}: skipped: it failed on the base at ${newest.time} with this content (--all runs it)`)
+    if (!asked.all && newest !== undefined && proof(newest, asked.epic)) {
+      say(`${safeText(file.path)}: skipped: it ${newest.exit === 1 ? 'failed' : 'was proven'} on the base at ` +
+        `${newest.time} with this content (--all runs it)`)
       counts.skipped++
     } else todo.push(file)
   }
@@ -356,29 +379,39 @@ async function runAll(asked, facts, system) {
           throw new Stop(1, `commands.worktreeSetup failed (${how}); nothing was recorded`)
         }
       }
+      const report = join(made.folder, 'helpers.json') // where the probe names the helpers it missed (exit 7)
       for (const file of todo) {
-        if (stopped !== null) break
-        try {
-          bringIn(made.tree, file)
-        } catch (error) {
-          throw new Stop(1, `${safeText(file.path)} cannot be brought in: ${why(error)}`)
+        const brought = [file, ...(facts.mutations.has(file.path) ? [facts.mutations.get(file.path)] : [])]
+        let [ran, record, more] = [null, null, []]
+        for (let round = 0; round < 8 && stopped === null && (round === 0 || more.length > 0); round++) {
+          try {
+            brought.push(...more)
+            brought.forEach((one) => bringIn(made.tree, one))
+          } catch (error) {
+            throw new Stop(1, `${safeText(file.path)} cannot be brought in: ${why(error)}`)
+          }
+          const before = listed().filter((r) => namesOnly(r, file, base, patterns)).length
+          const words = asked.command.map((word) => (word === FILE_WORD ? join(made.tree, file.path) : word))
+          const args = [system.broker, 'run', '--record', 'fail-before', '--epic', asked.epic, '--what', PROBED, '--',
+            process.execPath, fileURLToPath(import.meta.url), 'probe', file.path, ...probeWords({ head: facts.head,
+              brought, report }), '--', ...words]
+          rmSync(report, { force: true })
+          ran = await system.run(process.execPath, args, made.tree, env, track)
+          try {
+            putBack(made.tree, system) // the next file's run sees only its own (review L1)
+          } catch (error) {
+            throw new Stop(1, `the base worktree cannot be put back after ${safeText(file.path)}: ${why(error)}`)
+          }
+          const mine = attempt(() => listed().filter((r) => namesOnly(r, file, base, patterns)), [])
+          record = mine.length > before ? mine.at(-1) : null
+          more = record?.exit !== EXITS.helper ? [] : helpersFrom(report, facts.ctx, system)
+            .filter((one) => !brought.some((had) => had.path === one.path))
         }
-        const before = listed().filter((r) => namesOnly(r, file, base, patterns)).length
-        const words = asked.command.map((word) => (word === FILE_WORD ? join(made.tree, file.path) : word))
-        const args = [system.broker, 'run', '--record', 'fail-before', '--epic', asked.epic, '--what', PROBED, '--',
-          process.execPath, fileURLToPath(import.meta.url), 'probe', file.path, '--', ...words]
-        const ran = await system.run(process.execPath, args, made.tree, env, track)
-        try {
-          putBack(made.tree, system) // the next file's run sees only its own (review L1)
-        } catch (error) {
-          throw new Stop(1, `the base worktree cannot be put back after ${safeText(file.path)}: ${why(error)}`)
-        }
-        const mine = attempt(() => listed().filter((r) => namesOnly(r, file, base, patterns)), [])
-        const record = mine.length > before ? mine.at(-1) : null
+        if (ran === null) break
         const shown = safeText(file.path)
-        if (record !== null && proof(record)) {
-          counts.failed++
-          say(`${shown}: failed on the base (exit ${record.exit})`)
+        if (record !== null && proof(record, asked.epic)) {
+          counts[record.exit === 1 ? 'failed' : 'kept']++
+          say(`${shown}: ${SAID[record.exit]}`)
         } else if (record !== null && record.exit === 0 && record.signal === null) {
           counts.passed++
           passed.push(file.path)
@@ -399,11 +432,12 @@ async function runAll(asked, facts, system) {
       off()
     }
   }
-  const run = counts.failed + counts.passed + counts.unproven + counts.notRun
+  const run = counts.failed + counts.kept + counts.passed + counts.unproven + counts.notRun
   const notReached = todo.length - run
   say(`${facts.files.length + facts.left.length} test files on the base ${short(base)}: ${counts.failed} failed ` +
     `on the base, ${counts.passed} passed on the base, ${counts.unproven} not proven, ${counts.notRun} did not run, ` +
-    `${counts.skipped} skipped, ${counts.left} not brought in${notReached > 0 ? `, ${notReached} not reached` : ''}`)
+    `${counts.skipped} skipped, ${counts.left} not brought in${notReached > 0 ? `, ${notReached} not reached` : ''}` +
+    `${counts.kept > 0 ? `, ${counts.kept} moved, split or backfilled` : ''}`)
   if (stopped !== null) say(`stopped by ${stopped}; the base worktree is removed`)
   passedLines({ ...facts.stricter, passed, epic: asked.epic }).forEach(say)
   const uncounted = passed.filter((path) => !facts.stricter.counted.has(path)).length
@@ -411,30 +445,8 @@ async function runAll(asked, facts, system) {
   return bad === 0 && stopped === null ? 0 : 1
 }
 
-/** `probe <path> -- <command>`: runs the command and gives the proof's exit code (THE PROOF at the top). */
-export async function probe(args, system = SYSTEM) {
-  const [, path, dash, ...command] = args
-  if (typeof path !== 'string' || path === '' || dash !== '--' || command.length === 0) {
-    return system.err(`${NAME}: probe: usage: probe <path> -- <command>\n`), 2
-  }
-  const names = [...new Set([path, basename(path)])]
-  const longest = Math.max(...names.map((one) => one.length))
-  const tails = new Map()
-  let named = false
-  const look = (text, from) => {
-    const seen = `${tails.get(from) ?? ''}${text}`
-    if (names.some((one) => seen.replace(COLOUR, '').includes(one))) named = true
-    tails.set(from, seen.slice(-(longest + 64)))
-  }
-  const ran = await system.pipe(command[0], command.slice(1), look)
-  if (ran.error !== null) return system.err(`${NAME}: probe: the command cannot start: ${safeText(ran.error)}\n`), 127
-  if (ran.signal !== null) return system.kill(ran.signal), 129
-  if (ran.code === 0) return 0
-  if (ran.code === 1 && named) return 1
-  const said = ran.code === 1 ? 'its output does not name the file' : 'only exit 1 counts'
-  system.err(`${NAME}: probe: ${safeText(path)}: not proven: the command ended with exit ${ran.code}; ${said}\n`)
-  return NOT_PROVEN
-}
+/** `probe <path> [options] -- <command>`: the proof's exit code (THE PROOF at the top; fail-before-moves.mjs). */
+export const probe = (args, system = SYSTEM) => probeOf(args, system, isTestFile)
 
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, system = SYSTEM) {
