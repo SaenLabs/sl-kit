@@ -142,7 +142,8 @@
       { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
       { "lines": 350, "bytes": 22974, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
       { "lines": 365, "bytes": 24574, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
-      { "lines": 400, "bytes": 26685, "reason": "111.12: the 1.8.5 check rules" }
+      { "lines": 400, "bytes": 26685, "reason": "111.12: the 1.8.5 check rules" },
+      { "lines": 419, "bytes": 28692, "reason": "118.8: the new end order and the times rule" }
     ],
     "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
       { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
