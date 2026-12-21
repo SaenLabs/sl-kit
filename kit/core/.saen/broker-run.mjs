@@ -23,6 +23,10 @@
 // (broker-escape.mjs).
 // 1.9.6 (story 117.4): on macOS a lease's run starts the soft limit watch of broker-soft.mjs, loaded by name beside this
 // file (none there: no watch); it ends with the lease.
+// 1.9.7 (story 118.2): a command that is HEAD's commands.verifyPr, byte-equal, as `bash -c <text>`, meets the review rule
+// first (review-gate.mjs: on an epic's integration branch a commit no done final review covers is refused, exit 2; one
+// line says the rule, `off` elsewhere), and, when it exits 0, saves local-gate.mjs's pass record through verify's own
+// checks; one line says whether it was saved, and why not (a tree that was not clean, another folder than the top).
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -110,7 +114,19 @@ async function captured(asked, system, h) {
   return code
 }
 
-export const run = (asked, system, h) => (asked.record ? captured(asked, system, h) : go(asked, system, h))
+/** The command's run, with the review rule first and the pass record after when it is HEAD's commands.verifyPr
+ * (review-gate.mjs forBroker, loaded only for a `bash -c <text>` command, so no other run reads more). */
+export async function run(asked, system, h) {
+  const [program, flag] = asked.command
+  const verifyPr = asked.command.length === 3 && basename(program) === 'bash' && flag === '-c'
+    ? await (await import('./review-gate.mjs')).forBroker(asked.command, system) : null
+  if (verifyPr?.refused !== undefined) throw new h.Refused(2, verifyPr.refused)
+  if (verifyPr !== null) system.err(`${NAME}: ${safeText(verifyPr.line)}\n`)
+  const code = await (asked.record ? captured(asked, system, h) : go(asked, system, h))
+  const said = verifyPr?.after(code) ?? null
+  if (said !== null) system.err(`${NAME}: ${safeText(said)}\n`)
+  return code
+}
 
 const [STACKS_ARG, MOST_STACKS] = [/^\d{1,2}$/, 64] // --stacks, as broker-stacks.mjs take's stackCount
 const CPU_ARG = /^(\d{1,4})(?:-(\d{1,4}))?$/

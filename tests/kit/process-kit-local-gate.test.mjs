@@ -968,7 +968,8 @@ describe('verify reports its minutes, and warns past localGate.warnMinutes (DW-1
       env: ENV,
     })
     expect(r.status, r.stderr).toBe(0)
-    expect(r.stdout.trim()).toBe('HOOK_MARKER,SYSTEM,githubRepo,hookText,main,parsePushLines')
+    // story 118.2: passFor, verify's own checks and record for full-check.mjs and broker.mjs run
+    expect(r.stdout.trim()).toBe('HOOK_MARKER,SYSTEM,githubRepo,hookText,main,parsePushLines,passFor')
     expect(filesIn(lab.hooksDir()).filter((name) => !name.endsWith('.sample'))).toEqual([])
     expect(lab.ran()).toEqual([])
   })
@@ -1297,24 +1298,25 @@ describe('story 102.4, DW-15: the local gate holds the machine while commands.ve
     expect(holdLines(state)).toEqual([expect.objectContaining({ hold: id, what: 'local gate verify' }), { released: id }])
   })
 
-  it('the pre-push run for a branch that is not light writes the same hold', () => {
+  // story 118.2: with the broker on, the pre-push run takes a final lease instead; the hold is the broker-off way
+  it('the pre-push run for a branch that is not light writes the same hold (the broker off)', () => {
     const state = temp('kit-local-gate-state-')
     const lab = new Lab()
-    const r = lab.prePush(lab.line('refs/heads/main'), { SAEN_STATE_DIR: state })
+    const r = lab.prePush(lab.line('refs/heads/main'), { SAEN_STATE_DIR: state, SAEN_BROKER: 'off' })
     expect(r.status, r.all).toBe(0)
     expect(lab.ran()).toEqual(['verifyPr'])
     const id = holdId(r.stderr)
     expect(holdLines(state)).toEqual([expect.objectContaining({ hold: id, what: 'local gate verify' }), { released: id }])
   })
 
-  it('a real push through the installed hook writes the hold', () => {
+  it('a real push through the installed hook writes the hold (the broker off)', () => {
     const state = temp('kit-local-gate-state-')
     const lab = new Lab({ copyKit: true })
     const remote = join(lab.dir, 'remote.git')
     git(lab.dir, 'init', '-q', '--bare', remote)
     git(lab.repo, 'remote', 'add', 'origin', remote)
     expect(lab.run(['install']).status).toBe(0)
-    const pushed = gitWithHooks(lab.repo, ['push', '-q', 'origin', 'main'], { SAEN_STATE_DIR: state })
+    const pushed = gitWithHooks(lab.repo, ['push', '-q', 'origin', 'main'], { SAEN_STATE_DIR: state, SAEN_BROKER: 'off' })
     expect(pushed.status, pushed.stderr).toBe(0)
     expect(holdLines(state).map((line) => line.what ?? 'released')).toEqual(['local gate verify', 'released'])
   })

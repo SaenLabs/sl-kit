@@ -194,8 +194,17 @@ class Lab {
       signal: null, ranS: 1, command: sha256(part === 'units' ? command : this.commands.unitShared), checks: null, scope: 'full' }, this.system)
     return this
   }
+  /** 118.2: a done final review of HEAD, so that the review rule (review-gate.mjs) lets a start on the epic's
+   * integration branch go on to the rules these tests are about. */
+  review() {
+    const env = { PATH: process.env.PATH, HOME: join(this.dir, 'home'), SAEN_STATE_DIR: this.state }
+    const record = (...words) => spawnSync(process.execPath, [join(CORE, 'review-record.mjs'), ...words], { cwd: this.top, encoding: 'utf8', env })
+    const id = record('start', '--epic', EPIC, '--commit', this.git('rev-parse', 'HEAD'), '--kind', 'final').stdout.trim().split('\n').at(-1)
+    expect(record('done', '--id', id, '--findings', 'none').status).toBe(0)
+  }
   /** `start` with a runner that never starts: the refusal, or null when it would have started. */
   async gate(env = {}, computer = COMPUTER, args = []) {
+    this.review()
     let [text, started] = ['', false]
     const system = { ...fullCheck.SYSTEM, cwd: () => this.top, stateDir: () => this.state, out: () => {},
       err: (line) => (text += line), env: () => env, cpus: () => computer.cpus,
@@ -210,6 +219,7 @@ class Lab {
       OUT: this.dir, KIT_COMPUTER: JSON.stringify(computer), ...more }
   }
   run(args, env, computer, script = join(this.dir, 'driver.mjs')) {
+    if (args[0] === 'start') this.review()
     const r = spawnSync(process.execPath, [script, ...args], { cwd: this.top, encoding: 'utf8', timeout: 90_000,
       env: this.env(env, computer) })
     expect(r.error).toBeUndefined()
