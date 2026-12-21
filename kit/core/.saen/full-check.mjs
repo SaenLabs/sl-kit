@@ -152,6 +152,7 @@ import * as AROUND from './full-check-results.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { fullPlan, nodeCheck, nodeHint } from './owed.mjs'
+import { lessProd } from './prod-guard.mjs'
 import { groupMembers, identity, openState, repoPath, safeText, saveOnce, stopMembers } from './run-ledger.mjs'
 import { closeSkips, skipCheck } from './skipped-tests.mjs'
 import { treeClean, workState } from './work-state.mjs'
@@ -842,7 +843,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     command = readCommand(system, top, commit)
     if (command === null) refuse('commands.verifyPr is missing in HEAD')
     command = fill(command, { story, port })
-    const computer = computerMemory(system)
+    const computer = lessProd(computerMemory(system), system) // less prod-guard.mjs's prod memory reserve (118.12)
     const cgroup = cgroupMemory(system)
     if (computer === null || cgroup === null) refuse('the memory the check can use cannot be read')
     const gb = settings.fullCheck.memoryMaxGb

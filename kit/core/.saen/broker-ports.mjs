@@ -27,6 +27,17 @@
 // listed name's is live, take refuses; a stack whose own name's is live is neither handed out, started nor stopped.
 // markOld writes the broker's own lease file (exclusive create, only where the folder is there) while a lease holds
 // the stack, so the repo's script sees it held; clearOld unlinks it, only when it is that lease's.
+// PROTECTED PORTS (story 118.12): the ports of prod-guard.mjs's machine file are never a lease's, a port block's or a
+// pool stack's; while that file is missing or bad (once seen) no port is free.
+// THE FREE-PORT COMMAND (story 118.5, built in 118.12): `node .saen/broker.mjs port [--count <n>]` (n 1 to MOST; 1)
+// prints n ports, ascending, comma-separated: from FREE_FROM (10000) up, outside broker.ports (the default range when
+// it is not set or the settings cannot be read) and the OS's ephemeral range (ephemeralOf), not protected, not
+// listening (portsInUse, when it can be read) and free to listen on at 127.0.0.1 and at `::` (canBind, a bind that is
+// closed at once; `::` on a computer without IPv6 counts as free), and claimed by no other call in the last 60 s:
+// `<state folder>/ports/claims.json`, read and written under `ports/.lock` (broker-names.mjs withLock), so concurrent
+// calls get distinct ports. It takes no lease and reads none: it works inside and outside a lease and with
+// SAEN_BROKER=off. Exit 0 printed; 1 fewer free, or the state folder cannot be used; 2 bad arguments; 3 the machine file
+// is missing or bad.
 //
 //   rangeOf(value)                  { from, to, size } of a broker.ports value, or null when it is not one
 //   rangeIn(settings)               the range of the settings (DEFAULT_RANGE when not set), or null
@@ -50,10 +61,14 @@
 //   shortOf(n, free)                the wait reason
 //   insideOf(n, outer, id)          { ports } (the outer lease's first n) or { refused (the exit 2 text) }
 //   withPorts(env, ports)           the environment with SAEN_PORTS and SAEN_PORT for these ports, or neither
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
-import { openState, portsInUse } from './run-ledger.mjs'
+import { withLock } from './broker-names.mjs'
+import { isProtectedPort, machineOf, unsure } from './prod-guard.mjs'
+import { identity, openState, portsInUse, safeText } from './run-ledger.mjs'
 
 export const DEFAULT_RANGE = '20000-20999'
 export const MOST = 64 // a run's port block (1.9.2, story 113.7: was 16)
@@ -89,7 +104,9 @@ export function choose(n, range, leases, system) {
 function freeIn(range, held, system) {
   let listening = null
   try { listening = portsInUse(system) } catch { listening = null }
-  const taken = new Set(held)
+  const machine = machineOf(system) // PROTECTED PORTS (118.12): never a lease's or a stack's; none while it is unsure
+  const taken = new Set([...held, ...machine.protected.ports])
+  if (unsure(machine)) return { free: [], blind: !(listening instanceof Set) }
   const free = []
   for (let port = range.from; port <= range.to; port += 1) if (!taken.has(port) && !listening?.has(port)) free.push(port)
   return { free, blind: !(listening instanceof Set) }
@@ -199,4 +216,73 @@ export function withPorts(env, ports) {
   delete rest.SAEN_PORTS
   delete rest.SAEN_PORT
   return ports.length > 0 ? { ...rest, SAEN_PORTS: ports.join(','), SAEN_PORT: String(ports[0]) } : rest
+}
+
+// ── the free-port command (story 118.5, built in 118.12) ─────────────────────
+export const FREE_FROM = 10_000
+const CLAIM_MS = 60_000
+const EPHEMERAL_UNREAD = Object.freeze({ from: 32768, to: HIGHEST })
+/** The OS's ephemeral port range (Linux ip_local_port_range, macOS sysctl portrange); 32768-65535 when unread. */
+export function ephemeralOf(system) {
+  try {
+    const text = system.platform === 'darwin'
+      ? system.tool('/usr/sbin/sysctl', ['-n', 'net.inet.ip.portrange.first', 'net.inet.ip.portrange.last'])?.text
+      : system.readFile('/proc/sys/net/ipv4/ip_local_port_range').toString('latin1')
+    const [from, to] = String(text ?? '').trim().split(/\s+/).map(Number)
+    return Number.isInteger(from) && Number.isInteger(to) && from >= 1 && from <= to && to <= HIGHEST ? { from, to } : EPHEMERAL_UNREAD
+  } catch { return EPHEMERAL_UNREAD }
+}
+/** Whether a TCP server may listen on the port at host now (a host address this computer lacks, `::` without IPv6: yes). */
+export const canBind = (port, host) => new Promise((done) => {
+  const server = createServer()
+  server.once('error', (error) => done(host === '::' && ['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(error?.code)))
+  server.listen({ port, host, exclusive: true, ...(host === '::' ? { ipv6Only: true } : {}) }, () => server.close(() => done(true)))
+})
+/** n free ports, ascending, claimed for CLAIM_MS; null when fewer are free. See THE FREE-PORT COMMAND. */
+export async function freePorts(n, system) {
+  const machine = machineOf(system)
+  if (unsure(machine)) throw Object.assign(new Error(machine.reason), { exit: 3 })
+  let read = null
+  try { read = system.settings(system.cwd()) } catch { read = null }
+  const [range, ephemeral] = [rangeIn(read?.ok === true ? read.settings : {}) ?? rangeOf(DEFAULT_RANGE), ephemeralOf(system)]
+  let listening = null
+  try { listening = portsInUse(system) } catch { listening = null }
+  const state = openState(system)
+  const dir = join(state.path, 'ports')
+  for (const path of [state.path, dir]) try { mkdirSync(path, { mode: 0o700 }) } catch { /* there already: checked below */ }
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || stat.uid !== system.uid || (stat.mode & 0o077) !== 0) throw new Error(`${dir} must be this user's own folder (mode 0700)`)
+  const who = (pid) => (system.identity ?? ((one) => identity(one, system)))(pid)
+  const me = who(system.pid)
+  if (me.is !== 'running') throw new Error('this process cannot be read, so no claim can name it')
+  const alive = (holder) => { const now = who(holder.pid); return now.is === 'cannot read' || (now.is === 'running' && now.bootId === holder.bootId && now.start === holder.start) }
+  return withLock(dir, me, system, alive, async () => {
+    const now = system.wall()
+    let kept = []
+    try { kept = JSON.parse(state.read('ports/claims.json')?.toString() ?? '{}').claims } catch { kept = [] }
+    const claims = (Array.isArray(kept) ? kept : []).filter((one) => Number.isSafeInteger(one?.port) && Number.isFinite(one.at) && one.at <= now && now - one.at < CLAIM_MS)
+    const [claimed, bind, found] = [new Set(claims.map((one) => one.port)), system.canBind ?? canBind, []]
+    const within = (port, { from, to }) => port >= from && port <= to
+    for (let port = FREE_FROM; port <= HIGHEST && found.length < n; port += 1) {
+      if (within(port, range) || within(port, ephemeral) || isProtectedPort(port, machine) || claimed.has(port) || listening?.has(port)) continue
+      if ((await bind(port, '127.0.0.1')) && (await bind(port, '::'))) found.push(port)
+    }
+    if (found.length < n) return null
+    const draft = join(dir, `.${randomUUID()}`)
+    writeFileSync(draft, JSON.stringify({ claims: [...claims, ...found.map((port) => ({ port, at: now, pid: system.pid }))] }), { flag: 'wx', mode: 0o600 })
+    renameSync(draft, join(dir, 'claims.json'))
+    return found
+  })
+}
+/** `node .saen/broker.mjs port [--count <n>]`: the exit code. See THE FREE-PORT COMMAND. */
+export async function portMain(args, system) {
+  const count = args.length === 0 ? 1 : args.length === 2 && args[0] === '--count' ? countOf(args[1]) : null
+  if (count === null) return (system.err(`broker: usage: node .saen/broker.mjs port [--count <n>] (n: 1 to ${MOST})\n`), 2)
+  try {
+    const ports = await freePorts(count, system)
+    if (ports === null) return (system.err(`broker: fewer than ${count} free ports outside broker.ports and the ephemeral range\n`), 1)
+    return (system.out(`${ports.join(',')}\n`), 0)
+  } catch (error) {
+    return (system.err(`broker: port: ${safeText(String(error?.message ?? error))}\n`), error?.exit ?? 1)
+  }
 }

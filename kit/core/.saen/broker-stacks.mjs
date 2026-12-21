@@ -17,7 +17,8 @@
 // A STACK'S SIZE is the drop in MemAvailable across its stackUp (at least 0.1 GB), the median of the repo's last 3;
 // 1.5 GB before the first. ROOM FOR ONE MORE: fewer stacks than broker.stacks.max (a whole number; "auto": no count
 // limit), and free memory (MemAvailable less broker.reserveMemGb as broker.mjs caps it: at most a quarter of the memory,
-// broker-caps.mjs reserveOf; less the size of each stack still starting) at least the size.
+// broker-caps.mjs reserveOf, and prod-guard.mjs's prod reserve beside it; less the size of each stack still starting) at
+// least the size. PROD (118.12): no command runs for a stack named as a protected container, nor while the machine file is unsure.
 // ONE ALLOCATOR (1.9.2, story 113.7). broker.stacks.names adopts the repo's own stacks; names, OLD LEASES and stack ports
 // are broker-ports.mjs's. An entry keeps its `name`; its commands get `{stack}` and SAEN_STACK_NAME = it, SAEN_STACK_ID
 // = n. A listed name's live old lease: take throws; a stack's own: it is not handed out, started or stopped, and sweep
@@ -65,6 +66,7 @@ import process from 'node:process'
 import { reserveOf, SYSTEM as CAPS_SYSTEM } from './broker-caps.mjs'
 import { withLock } from './broker-names.mjs'
 import { clearOld, liveOldLeases, markOld, nameIn, nameOf, poolKeys, portsOf, shortOf, stackPortsFor, withPorts } from './broker-ports.mjs'
+import * as PROD from './prod-guard.mjs'
 import { identity, openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
 const [GIB, FIRST_SIZE_GB, LEAST_SIZE_GB, SIZES_KEPT] = [1024 ** 3, 1.5, 0.1, 3]
@@ -106,7 +108,6 @@ export const SYSTEM = Object.freeze({
   },
 })
 const osSignal = (name) => ({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 })[name] ?? 0
-
 class BadPool extends Error {} // a pool file that cannot be used: its message is printed
 
 // ── the pool files ───────────────────────────────────────────────────────────
@@ -198,7 +199,7 @@ const availableGb = (system) => { const memory = attempt(() => system.memory());
 const reserveGb = (limits, system) => {
   const total = attempt(() => system.memory()?.total) / GIB
   const set = { broker: limits.reserveMemGb === undefined ? {} : { reserveMemGb: limits.reserveMemGb } }
-  return Number.isFinite(total) && total > 0 ? reserveOf(set, 1, total).reserveMemGb : set.broker.reserveMemGb ?? 8
+  return (Number.isFinite(total) && total > 0 ? reserveOf(set, 1, total).reserveMemGb : set.broker.reserveMemGb ?? 8) + PROD.memGbOf(system) // prod's: a term beside it
 }
 export { nameOf }
 const adopted = (n, limits) => n <= (limits?.names?.length ?? 0)
@@ -232,7 +233,7 @@ async function command(name, pool, n, cwd, extra, system) {
   const label = stack ? nameIn(stack) : nameOf(n, pool.limits?.names) // the name it was started with
   Object.assign(env, extra, { SAEN_STACK_ID: String(n), SAEN_STACK_NAME: label })
   const limitMs = name === 'stackUp' ? system.startLimitMs : START_LIMIT_MS
-  if (!/^[A-Za-z0-9_-]{1,32}$/.test(label)) return 127 // never a shell word other than a name
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(label) || PROD.stackRefused(label, system)) return 127 // a name only; never prod's (118.12)
   const code = await Promise.resolve().then(() => system.run(text.replaceAll('{stack}', label), { cwd, env, limitMs })).catch(() => 127)
   return Number.isSafeInteger(code) ? code : 127
 }

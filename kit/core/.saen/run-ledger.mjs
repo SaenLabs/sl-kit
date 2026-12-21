@@ -116,6 +116,8 @@
 //                            'stopped', 'already gone', 'pid reused'    nothing of that group is left
 //                            'still running', 'leader gone', 'standing service', 'cannot check ports',
 //                            'cannot read', 'refused'                   something is, or may be, still there
+//                          prod-guard.mjs (118.12): its protected ports count as standing; a group that holds a
+//                          protected process, or a machine file that is missing or bad once seen, is 'refused'
 //   repoPath(cwd)          { is: 'read', path }, which every worktree of a repo shares, or { is: 'cannot read', why }.
 //                          `cwd` is any folder of the repo. Never go on without a path
 //   safeText(text)         the text with control and direction characters escaped, for printing
@@ -548,6 +550,11 @@ async function stopGroup(leader, { standingServices, force, ownGroup }, system) 
   if (!Array.isArray(standingServices) || !standingServices.every((service) => isPort(service?.port))) {
     return refuse('the list of standing services is missing or bad')
   }
+  // PROD (118.12): prod-guard.mjs's protected ports and processes join the standing ones. It is loaded by name, so a copy
+  // of this file without it beside it (an older layout) still loads and stops as 1.9.6 did
+  const PROD = await import('./prod-guard.mjs').catch(() => null)
+  const machine = PROD?.machineOf(system) ?? { protected: { ports: [] } }
+  if (PROD?.unsure(machine)) return refuse(machine.reason)
   const bootId = readBootId(system)
   if (bootId === null) return { ...unread('the boot id'), left: null }
   if (bootId !== leader.bootId) return { is: 'already gone', left: [] }
@@ -561,7 +568,7 @@ async function stopGroup(leader, { standingServices, force, ownGroup }, system) 
   const parents = readParents(system)
   if (parents === null) return { ...unread('the parents of this script'), left: null }
 
-  const standing = standingServices.map(({ port }) => port)
+  const standing = [...standingServices.map(({ port }) => port), ...machine.protected.ports]
   const known = [leader]
   let lost = now.is === 'gone'
 
@@ -577,6 +584,9 @@ async function stopGroup(leader, { standingServices, force, ownGroup }, system) 
       if (!lost) known.push(...members.filter((member) => !holds(known, member)))
       if (members.some(({ pid }) => parents.includes(pid) || (!ownGroup && pid === system.pid))) {
         return { is: 'refused', why: 'the group holds this script or one of its parents', members }
+      }
+      if (PROD !== null && members.some(({ pid }) => PROD.protectedPid(pid, machine, system))) {
+        return { is: 'refused', why: 'the group holds a protected process (the machine file)', members }
       }
       const unchecked = standing.length === 0 ? [] : members.filter((member) => !holds(checked, member))
       if (unchecked.length === 0) return { is: 'clear', members }
