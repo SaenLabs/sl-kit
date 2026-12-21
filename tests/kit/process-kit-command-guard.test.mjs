@@ -2003,7 +2003,8 @@ describe('optional layer', () => {
     synced(repo, kit)
     expect(walk(repo)).toEqual([...kitContents(kit, layers).keys(), LOCK, PROCESS_JSON, SETTINGS].sort())
     expect(existsSync(join(repo, PATH))).toBe(false)
-    expect(readFileSync(join(repo, LOCK), 'utf8')).not.toContain('guard')
+    // the core file prod-guard.mjs (118.12) is no guard-layer file: only its name is left out of the text looked at
+    expect(readFileSync(join(repo, LOCK), 'utf8').replaceAll('".saen/prod-guard.mjs"', '')).not.toContain('guard')
     passesCheck(repo, kit)
   })
   it.each([[], ...BASES].map((l) => [l.join(', ') || 'nothing else', l]))('a repo with guard and %s gets only that file more, and passes the check', (_name, layers) => {

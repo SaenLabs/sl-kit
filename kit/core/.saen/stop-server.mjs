@@ -23,6 +23,8 @@
 //                                       the signal it reads each listener again: the same pid, start time (this boot)
 //                                       and port, or nothing is signalled. Exit 1 also for a failed signal (saying what
 //                                       was stopped). A watchman alert is not permission to stop a process.
+//                                       Exit 1 too (118.12, prod-guard.mjs): a protected port or process of the
+//                                       machine file, or a machine file that is missing or bad once seen.
 //
 // FOR TESTS. Importing this file runs nothing; the system argument of main is for tests.
 import { spawnSync } from 'node:child_process'
@@ -31,6 +33,7 @@ import process from 'node:process'
 import { basename, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { processTable, guarded, standingOf } from './attention.mjs'
+import { isProtectedPort, isProtectedProcess, machineOf, protectedPid, unsure } from './prod-guard.mjs'
 import { identity, openState, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 
@@ -128,6 +131,9 @@ export function main(args, system = SYSTEM) {
   try { standing = system.standing(tree, system) } catch { standing = { unread: ['the state folder'] } }
   if (!(standing?.ports instanceof Set) || standing.unread?.length > 0) return no(`the settings of ${clean(String(standing?.unread?.[0] ?? 'this work tree')).slice(0, 120)} cannot be read: nothing stopped`)
   if (standing.ports.has(port)) return no(`port ${port} is a standing service: nothing stopped`)
+  const machine = machineOf(system) // PROD (118.12): prod-guard.mjs's machine file
+  if (unsure(machine)) return no(`${machine.reason}; nothing stopped`)
+  if (isProtectedPort(port, machine)) return no(`port ${port} is protected (the machine file): nothing stopped`)
   let table = null
   try { table = system.processes() } catch {}
   if (!(table instanceof Map)) return no('the process list cannot be read: nothing stopped')
@@ -135,6 +141,7 @@ export function main(args, system = SYSTEM) {
   for (const pid of pids) {
     if (guard.claude.has(pid)) return no(`port ${port}: pid ${pid} is a Claude program: nothing stopped`)
     if (guard.ancestors.has(pid)) return no(`port ${port}: pid ${pid} is an ancestor of a live Claude program: nothing stopped`)
+    if (isProtectedProcess({ ...table.get(pid), pid }, machine) || protectedPid(pid, machine, system)) return no(`port ${port}: pid ${pid} is a protected process (the machine file): nothing stopped`)
     const tty = table.get(pid)?.tty
     if (tty && !guard.ttys.has(tty)) return no(`port ${port}: pid ${pid} has a terminal no live Claude program holds (a person's server): nothing stopped`)
   }

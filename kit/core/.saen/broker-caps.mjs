@@ -47,7 +47,7 @@
 // 1.25, never below its minimum, never above its grant. Memory: it holds back max(0, min(grant - used, margin)), margin
 // the larger of 1 GB and 15% of its grant (its minimum plays no part: a fixed booking lends; unread holds its grant).
 // Capped by the machine: never more CPUs than idle by the one-minute load, never more memory than MemAvailable, less the
-// reserve in both; a load or memory that cannot be read lends nothing. The memory grants of the live leases that
+// reserve in both (broker.mjs's limits: prod-guard.mjs's prod reserve with it); a load or memory that cannot be read lends nothing. The memory grants of the live leases that
 // borrowed memory (`lent`, `lentMem` not false) together never pass reserveMemGb (the room is at most what they leave;
 // rebalance and squeeze raise such a lease's memory only within it, snapshot.lentCapGb). short.cpu: how far the counted CPUs pass the room (the holds of workers.mjs
 // counted). TAKE-BACK (takeBack): while short, runs that borrowed (`lent`) are lowered towards their minimum, newest
@@ -95,8 +95,8 @@ export function leastCpus(settings) {
  * than 1.9.2's least, which is half the room, at least 1, and for final with commands.unitAll set leastCpus, at most the
  * room (116.5, R4: the lease starts small; full-check-results.mjs still waits for leastCpus); max = the largest of 1.9.2's
  * least, three quarters of the room and a builder's maximum) or its `<min>[-<max>]`. Builder and nightly: 1-4, at most the room. Bounds: 1 <= min <= max <= room. */
-export function classRange(cls, settings, cpus) {
-  const room = cpus - reserveOf(settings, cpus, 0).reserveCpu
+export function classRange(cls, settings, cpus, prod = 0) { // prod: prod-guard.mjs's CPU reserve, a term of its own
+  const room = cpus - reserveOf(settings, cpus, 0).reserveCpu - prod
   const builder = { min: 1, max: Math.min(4, room) }
   const text = ['final', 'release'].includes(cls) ? String(settings?.broker?.classCpu?.[cls] ?? 'half-3/4') : ''
   const [match, old] = [/^(\d{1,4})(?:-(\d{1,4}))?$/.exec(text), cls === 'final' && leastCpus(settings) > 0 ? Math.min(room, leastCpus(settings)) : Math.max(1, Math.floor(room / 2))]
@@ -464,7 +464,7 @@ export function lendRoom({ leases, held = 0, limits, load, memory }, used) {
   const counted = leases.map((one) => countOf(one, attempt(() => used(one), {})))
   const cpuRaw = limits.cpus - limits.reserveCpu - held - sum(counted, (one) => one.cpu)
   const idle = Number.isFinite(load) && load >= 0 ? limits.cpus - load - limits.reserveCpu : -1
-  const mem = Number.isFinite(memory?.available) ? Math.min(memory.available / GIB - limits.reserveMemGb - sum(counted, (one) => one.mem), lentLeft(limits.reserveMemGb, leases)) : -1
+  const mem = Number.isFinite(memory?.available) ? Math.min(memory.available / GIB - limits.reserveMemGb - sum(counted, (one) => one.mem), lentLeft(limits.lentCapGb ?? limits.reserveMemGb, leases)) : -1 // lentCapGb: the broker's own reserve, never prod's
   return { cpu: Math.max(0, Math.floor(Math.min(cpuRaw, idle) + 1e-9)), mem: Math.max(0, tenth(mem)), short: { cpu: Math.max(0, -cpuRaw) }, counted }
 }
 /** Lowers the borrowers, newest first, while the lent room is short. room: lendRoom's for these leases. The changes

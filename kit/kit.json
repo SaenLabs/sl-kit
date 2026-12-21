@@ -122,6 +122,7 @@
         ".saen/broker-full-only.mjs",
         ".saen/broker-run.mjs",
         ".saen/broker-escape.mjs",
+        ".saen/prod-guard.mjs",
         ".saen/broker-soft.mjs",
         ".saen/broker-builder.mjs",
         ".saen/test-summary.mjs",

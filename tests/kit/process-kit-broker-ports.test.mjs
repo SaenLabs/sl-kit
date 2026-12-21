@@ -484,15 +484,15 @@ describe('DW-10: the size and shape of the scripts', () => {
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_960)
   })
 
-  it('broker-ports.mjs imports only node: modules and ./run-ledger.mjs, starts nothing, and importing it runs nothing', () => {
+  it('broker-ports.mjs imports only node: modules, ./run-ledger.mjs, ./prod-guard.mjs and ./broker-names.mjs (118.12), starts nothing, and importing it runs nothing', () => {
     const text = readFileSync(PORTS_SCRIPT, 'utf8')
-    for (const [, from] of text.matchAll(/^import .* from '([^']+)'$/gm)) expect(from).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
+    for (const [, from] of text.matchAll(/^import .* from '([^']+)'$/gm)) expect(from).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs|\.\/prod-guard\.mjs|\.\/broker-names\.mjs)$/)
     expect(text).not.toMatch(/child_process|shell: true|\/bin\/bash/)
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(PORTS_SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {
       cwd: HOME, env: { ...BASE_ENV, SAEN_STATE_DIR: temp('kit-broker-ports-state-') }, encoding: 'utf8',
     })
-    // story 113.7 adds the pool stacks' ports, names and old lease files
-    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,MOST,NAME,choose,clearOld,countOf,forStack,insideOf,liveOldLeases,markOld,nameIn,nameOf,oldPath,poolKeys,portsOf,rangeIn,rangeOf,shortOf,stackPorts,stackPortsFor,withPorts')
+    // story 113.7 adds the pool stacks' ports, names and old lease files; 118.12 the free-port command (118.5)
+    expect(r.stdout.trim()).toBe('BLIND,DEFAULT_RANGE,FREE_FROM,MOST,NAME,canBind,choose,clearOld,countOf,ephemeralOf,forStack,freePorts,insideOf,liveOldLeases,markOld,nameIn,nameOf,oldPath,poolKeys,portMain,portsOf,rangeIn,rangeOf,shortOf,stackPorts,stackPortsFor,withPorts')
     expect(r.stderr).toBe('')
   })
 
