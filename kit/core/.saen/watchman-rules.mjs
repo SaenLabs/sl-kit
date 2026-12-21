@@ -40,8 +40,8 @@
 // Parts that never ran, and no part ran red: the same complete check once per commit (`--parts` of the parts that
 // ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached, in a clean worktree at that
 // commit that is on no story/ or fix/ branch (rerunTrees; none: report only), never beside a running batch check;
-// still red 10 min after: `watch: … fix`. A part stopped by a signal:
-// `part-cancelled`, never restarted. Stories at the tip of the branch that holds the record's commit (none: nothing):
+// still red 10 min after: `watch: … fix`. A part stopped by a signal: `part-cancelled`, never restarted. Stories at
+// the tip of the branch that holds the record's commit (none: nothing):
 // storyPlan's `build` lines; `close` for an agent whose records pass on its tip, or whose units record waited 10 min
 // in the queue (when its wait is gone and no record of that commit was written since, the same record starts once,
 // in a worktree of `git worktree list`, through that worktree's own broker.mjs with the unit command of its HEAD
@@ -124,7 +124,7 @@ export const RULES = Object.freeze([
   row('refusal-repeat', 'owner', 'the same guard refusal 3 times within 15 minutes (guard-refusals.jsonl)', 'report the guard and the key'),
   row('owner-only', 'owner', 'a guard refusal that only the owner can pass (guard-refusals.jsonl, ownerOnly)', 'report the guard and the key'),
   row('timer-node-missing', 'owner', "the node folder recorded in the timer's timer.json is gone (watchman-install.mjs checkNode)", 'report'),
-  // kit 1.9.2 (story 113.5): what the watchman measures, what it does with no judgement, and the lead's `watch:` lines
+  // kit 1.9.2 (113.5): what the watchman measures, does with no judgement, and the lead's `watch:` lines
   row('part-never-ran', 'fixed', 'a batch check part that never ran (refused, under 1 s, a reboot) on a commit where no part ran red', 'the same complete batch check started again in a clean worktree at that commit, once per commit'),
   row('lend-wake', 'fixed', 'the head waits while the lent room of broker.lend fits its minimum', 'wake the waiting runs (a change in leases/), so the head lends'),
   row('record-run', 'fixed', 'the units record of an agent that was told to close while it waited for it', 'the same units record started in its clean worktree at the same commit'),
@@ -139,6 +139,8 @@ export const RULES = Object.freeze([
   row('judge-lead', 'lead', 'the judgement agent answered tell-lead for a finding', 'report the finding id'),
   row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
   row('soft-limit', 'lead', 'a live lease reniced 10 min ago or more, macOS (until it ends)', 'report'),
+  row('full-before-review', 'owner', 'a full run before its review (watchman-review.mjs)', 'report'),
+  row('prod-touched', 'owner', 'prod touched by a lease (watchman-prod.mjs)', 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
@@ -216,8 +218,7 @@ export function judgeAnswer(text, ids) {
   return { ok: true, action: got[1], id: got[2] }
 }
 
-/** The judgement agent's command line: print mode, Sonnet, no tool at all, no MCP server, safe mode (no user hooks,
- * CLAUDE.md, plugins or memory), no permission prompt, no session kept, a cost cap; the prompt is watchman.mjs's. */
+/** The judgement agent's command line (no tool, no MCP server, safe mode, no prompt or session kept, a cost cap). */
 export const judgeArgs = (prompt) => ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', '--safe-mode', '--permission-mode', 'dontAsk',
   '--no-session-persistence', '--output-format', 'text', '--max-budget-usd', '0.5', '--system-prompt', String(prompt)]
 
@@ -236,7 +237,7 @@ export function measureFindings(look) {
     const [waited, need, repo] = [now - (wait.arrival ?? now), Number(wait.cpu?.min ?? 1), typeof wait.repo === 'string' ? wait.repo : 'machine']
     const [minutes, target] = [Math.floor(waited / MIN), { wait: wait.id }]
     idle[repo] ??= 0
-    // a wait for memory or a stack is no idle-CPU wait (final review Low 6)
+    // a wait for memory or a stack is no idle-CPU wait
     const forStack = Array.isArray(wait.needs) && wait.needs.includes('stack')
     if (free && free.cpu >= need && Number(free.mem) >= Number(wait.mem?.min ?? 1) && !forStack && waited > 0) {
       idle[repo] += Math.min(look.gap, waited) / MIN
@@ -333,7 +334,7 @@ export function watchFinding(rule, repo, epic, subject, ids) {
  * [{ name, commit, time }]. */
 export const parseTrees = (text) => String(text).split('\n\n').map((block) => ({ path: /^worktree (\/.*)$/m.exec(block)?.[1],
   head: /^HEAD ([0-9a-f]{40,64})$/m.exec(block)?.[1], branch: /^branch (.+)$/m.exec(block)?.[1] ?? null })).filter((one) => one.path && one.head)
-/** The first story id of each merge subject: any subject, not only git's own "Merge branch" (final review Low 10). */
+/** The first story id of each merge subject: any subject, not only git's own "Merge branch". */
 export const mergedIds = (subjects) => new Set(String(subjects).split('\n').map((s) => /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?!\w)/.exec(s)?.[0]))
 /** The worktrees a re-run may use: never a builder's or a fixer's, on a story/ or fix/ branch (final review M3). */
 export const rerunTrees = (list) => list.filter((one) => !/^refs\/heads\/(story|fix)\//.test(String(one.branch)))
