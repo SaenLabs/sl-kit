@@ -269,6 +269,9 @@
       { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" },
       { "lines": 204, "bytes": 16318, "reason": "112.14: the 1.9.0 plan rules, a size row per R106" }
     ],
+    "core/docs/workflow/drive.md": [
+      { "lines": 335, "bytes": 31513, "reason": "kit 1.9.7 story 118.13: the final gate's new order and its review records" }
+    ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },
       { "lines": 210, "bytes": 16004, "reason": "changed in kit 1.7.0 (104.1: the broker texts); the size at the story's tip" },

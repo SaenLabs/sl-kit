@@ -327,7 +327,7 @@ function fake(l, { step = () => undefined, kit = [], crash = () => false } = {})
     run: (file, args, cwd, e, timeout) => {
       if (file === 'git') return D.SYSTEM.run(file, args, cwd, GIT_ENV)
       if (file === '/bin/bash') return D.SYSTEM.run(file, args, cwd, e, timeout)
-      if (kit.some((name) => String(args[0]).endsWith(name))) return D.SYSTEM.run(file, args, cwd, { ...GIT_ENV, HOME: l.base, SAEN_STATE_DIR: l.state })
+      if ([...kit, 'review-record.mjs'].some((name) => String(args[0]).endsWith(name))) return D.SYSTEM.run(file, args, cwd, { ...GIT_ENV, HOME: l.base, SAEN_STATE_DIR: l.state }) // 1.9.7
       return { code: 0, text: '' }
     },
     launch: (o) => {

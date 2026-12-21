@@ -150,6 +150,7 @@
         ".saen/drive-steps.mjs",
         ".saen/drive-close.mjs",
         ".saen/drive-mac.mjs",
+        ".saen/drive-final.mjs",
         ".saen/review-record.mjs",
         ".saen/review-gate.mjs",
         "docs/workflow/drive.md"

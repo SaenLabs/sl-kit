@@ -27,7 +27,8 @@
  *   2. The lead (the session SESSION-ACTIVE.md names): `escalate.mjs answer --epic 12-live --id E<n> --lead "<reason>"
  *      --set maxUsd=60`. On 1.9.2 it is refused: the scene ends, FAIL, nothing more spent.
  *   3. `drive.mjs start --epic 12-live --foreground --no-push` in the integration worktree: builders, their own tests,
- *      reviews, READY, merges, the batch check, the units and the full check, the reviews, the retro, the gates; it ends
+ *      reviews, READY, merges, the batch check, the units, the fail-before run, the two reviews (each recorded with
+ *      review-record.mjs), the one full check (1.9.7: after the reviews), the retro, the gates; it ends
  *      `PR ready (not pushed: --no-push)`.
  *   4. `release-report.mjs --print`: its owner's end list (printed), the decisions with the lead's ruling, the judge
  *      files with .saen/process.json.
