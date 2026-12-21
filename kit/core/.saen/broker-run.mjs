@@ -115,11 +115,14 @@ async function captured(asked, system, h) {
 }
 
 /** The command's run, with the review rule first and the pass record after when it is HEAD's commands.verifyPr
- * (review-gate.mjs forBroker, loaded only for a `bash -c <text>` command, so no other run reads more). */
+ * (review-gate.mjs forBroker). It is loaded by name, as broker-soft.mjs, only for a `bash -c <text>` command, so no other
+ * run reads more and the watchman's copy of the broker stays its own graph; not there: one line, no rule. */
 export async function run(asked, system, h) {
   const [program, flag] = asked.command
-  const verifyPr = asked.command.length === 3 && basename(program) === 'bash' && flag === '-c'
-    ? await (await import('./review-gate.mjs')).forBroker(asked.command, system) : null
+  const bash = asked.command.length === 3 && basename(program) === 'bash' && flag === '-c'
+  const gate = bash ? await LOG.optional('review-gate.mjs', system) : null
+  if (bash && gate === null) system.err(`${NAME}: review-gate.mjs is not beside broker.mjs: no review rule\n`)
+  const verifyPr = gate === null ? null : await gate.forBroker(asked.command, system)
   if (verifyPr?.refused !== undefined) throw new h.Refused(2, verifyPr.refused)
   if (verifyPr !== null) system.err(`${NAME}: ${safeText(verifyPr.line)}\n`)
   const code = await (asked.record ? captured(asked, system, h) : go(asked, system, h))

@@ -445,14 +445,14 @@ async function passAfter({ top, commit, result, dir }, system) {
   if (result !== 'passed') return {}
   try {
     const { passFor, SYSTEM: GATE_SYSTEM } = await import('./local-gate.mjs')
-    const pass = passFor(top, { ...GATE_SYSTEM, out: () => {}, err: () => {} })
+    const { commit: head, command: judged, save } = passFor(top, { ...GATE_SYSTEM, out: () => {}, err: () => {} })
     const shown = storesOf(top, system).git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
-    if (pass.commit !== commit) return { passRecord: `not saved: HEAD is not ${short(commit)}` }
-    if (pass.command !== attempt(() => JSON.parse(shown.stdout).commands.verifyPr)) {
+    if (head !== commit) return { passRecord: `not saved: HEAD is not ${short(commit)}` }
+    if (judged !== attempt(() => JSON.parse(shown.stdout).commands.verifyPr)) { // the text the run ran
       return { passRecord: "not saved: verify runs another commands.verifyPr (the merge base's, optIn.judgeFromMain)" }
     }
     const at = JSON.parse(readFileSync(join(dir, 'started'), 'utf8')).at
-    pass.save(Math.max(0, (system.wall() - at) / 60_000))
+    save(Math.max(0, (system.wall() - at) / 60_000))
     return { passRecord: 'saved' }
   } catch (error) {
     return { passRecord: `not saved: ${why(error)}` }
