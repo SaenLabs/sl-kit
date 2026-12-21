@@ -10,7 +10,7 @@ import { checkRepo, renderCheck } from '../process/check.mjs'
 import { findRepoRoot, loadProcessConfig, syncBlockers } from '../process/config.mjs'
 import { assertKitFiles, hasLayer, loadKit } from '../process/kit.mjs'
 import { readLock } from '../process/lock.mjs'
-import { applySync, downgradeRefusal, formatOp, lockChangeLine, planSync } from '../process/sync.mjs'
+import { applySync, downgradeRefusal, formatOp, lockChangeLine, planSync, tarballKit, tarballRefusal } from '../process/sync.mjs'
 import { statusRepos } from '../process/status.mjs'
 import { safeLines, safeText } from '../process/text.mjs'
 
@@ -39,6 +39,7 @@ const PROCESS_HELP = `saenlabs-kit — the shared process kit
 
 Usage:
   saenlabs-kit sync [--kit <dir>] [--dry-run] [--force]
+  saenlabs-kit sync --tarball <file.tgz> [--dry-run]
   saenlabs-kit check [--allow-version-mismatch]
   saenlabs-kit status [--repos <dir>…]
   saenlabs-kit set <key> <json value>
@@ -62,6 +63,10 @@ sync    Copy the kit layers named in .saen/process.json (minus "exclude") into
         the lock alone (a new kitVersion) is listed and counted too.
         --kit <dir>  a kit folder, the one that holds kit.json (default: the kit
                      bundled with saenlabs-kit)
+        --tarball <file.tgz>  the kit of a released tarball, read in memory
+                     (only package/kit/); prints its sha256. Refused with --kit,
+                     --force, no lock, or a kit not above the lock's. An agent's
+                     adopt needs the owner's grant: .saen/adopt-grant.mjs
 check   Exit 0 only when every locked file exists with the locked hash, the
         lock's layers equal the layers in .saen/process.json, every required
         key of .saen/process.json is present, and the lock's file list and
@@ -161,6 +166,7 @@ function loadCarriedKit(dir) {
 
 function runSync(argv, deps, out) {
   let kitFlag
+  let tarballFlag
   let dryRun = false
   let force = false
   for (let i = 0; i < argv.length; i++) {
@@ -168,6 +174,9 @@ function runSync(argv, deps, out) {
     if (t === '--kit') {
       kitFlag = argv[++i]
       if (kitFlag === undefined || kitFlag.startsWith('--')) throw new UsageError('error: --kit requires a folder')
+    } else if (t === '--tarball') {
+      tarballFlag = argv[++i]
+      if (tarballFlag === undefined || tarballFlag.startsWith('--')) throw new UsageError('error: --tarball requires a file')
     } else if (t === '--dry-run') {
       dryRun = true
     } else if (t === '--force') {
@@ -179,8 +188,15 @@ function runSync(argv, deps, out) {
     }
   }
   const cwd = deps.cwd ?? process.cwd()
-  const kit = loadKit(kitFlag !== undefined ? resolve(cwd, kitFlag) : (deps.kitDir ?? defaultKitDir()))
-  assertKitFiles(kit)
+  const stop = (line) => (out(line), out(dryRun ? 'dry run: nothing written' : 'nothing written'), 1)
+  // an adopt (story 118.11) takes the tarball's bytes only, and never writes over a local edit
+  if (tarballFlag !== undefined && (kitFlag !== undefined || force)) {
+    return stop(`refused: --tarball takes no ${kitFlag !== undefined ? '--kit' : '--force'}: the kit is the tarball's, and an adopt never writes over a local edit`)
+  }
+  const tarball = tarballFlag === undefined ? null : tarballKit(resolve(cwd, tarballFlag))
+  if (tarball?.why !== undefined) return stop(`refused: the tarball ${tarballFlag} ${tarball.why}`)
+  const kit = tarball?.kit ?? loadKit(kitFlag !== undefined ? resolve(cwd, kitFlag) : (deps.kitDir ?? defaultKitDir()))
+  if (tarball === null) assertKitFiles(kit)
 
   const root = findRepoRoot(cwd)
   const config = loadProcessConfig(root)
@@ -204,6 +220,9 @@ function runSync(argv, deps, out) {
     )
   }
 
+  const up = tarball === null ? null : tarballRefusal(kit, lockRead.state === 'ok' ? lockRead.lock : null)
+  if (up !== null) return stop(up)
+  if (tarball !== null) out(`tarball ${tarballFlag}: sha256 ${tarball.sha}, kit ${kit.kitVersion}`)
   const downgrade = downgradeRefusal(kit, lockRead.state === 'ok' ? lockRead.lock : null, force)
   if (downgrade !== null) {
     // nothing else is planned: every line would compare the repo with the wrong kit

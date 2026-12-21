@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { Buffer } from 'node:buffer'
 import { dirname } from 'node:path'
 import { lockHash } from './hash.mjs'
 import { compareSemver, kitPathLayers, layerPaths, readKitFile } from './kit.mjs'
+import { validateKitJson } from './kit-rules.mjs'
 import { LOCK_PATH, isExemptList, lockEntry as lockedHash, lockFiles, serializeLock } from './lock.mjs'
 import { absPath, entryExact, isRegularFile, pathClash, pruneEmptyParents, renameCaseOnly, symlinkOnPath } from './paths.mjs'
 import { planRetired, spellingBeforeRenames } from './retire.mjs'
@@ -61,6 +63,46 @@ function decide(
   return force ? 'overwritten' : 'edited'
 }
 
+/** The kit's tarball reader, loaded as this module loads: the bundled kit may be swapped (a test's) for one without it. */
+const READER = await import('../../kit/guard/.saen/adopt-grant.mjs').catch(() => null)
+
+/**
+ * The kit of a released tarball, for `saenlabs-kit sync --tarball <file>` (kit 1.9.7, story 118.11): the file, a
+ * regular file and no link, is read whole in memory by the kit's own reader (guard layer adopt-grant.mjs readTarball:
+ * a link, a special file or a path outside package/ refuses it, and only package/kit/ is read), and its kit.json is
+ * checked as loadKit checks one. Returns { kit, sha } (sha: the tarball's SHA-256) or { why }.
+ */
+export function tarballKit(path) {
+  if (READER === null) return { why: 'cannot be read: the kit this saenlabs-kit carries has no guard/.saen/adopt-grant.mjs' }
+  let bytes
+  try {
+    if (!lstatSync(path).isFile()) return { why: 'is not a regular file (a link or a folder is refused)' }
+    bytes = readFileSync(path)
+  } catch {
+    return { why: 'cannot be read' }
+  }
+  let read
+  try {
+    read = READER.readTarball(bytes)
+  } catch (error) {
+    return { why: error.message }
+  }
+  const checked = validateKitJson(read.raw)
+  if (checked.kit === undefined) return { why: `holds a broken kit.json: it ${checked.why}` }
+  const bytesOf = (layer, p) => read.files.get(`${layer}/${p}`)?.bytes
+  return { sha: read.sha, kit: { dir: path, ...checked.kit, bytesOf } }
+}
+
+/**
+ * `sync --tarball` moves a synced repo up only: a lock is needed, and the tarball's kit must be above its version.
+ * Returns the refusal line, or null.
+ */
+export function tarballRefusal(kit, lock) {
+  if (lock === null) return 'refused: --tarball moves a synced repo to a newer kit; this repo has no lock (the first sync is the owner\'s, with --kit)'
+  const order = compareSemver(kit.kitVersion, lock.kitVersion)
+  return order !== null && order > 0 ? null : `refused: the tarball holds kit ${kit.kitVersion}, not above the lock's ${lock.kitVersion}; --tarball only moves a repo up`
+}
+
 /** Where `saenlabs-kit sync` gets a newer kit. */
 export const NEWER_KIT_FOR_SYNC = 'upgrade saenlabs-kit, or pass --kit <dir>'
 
@@ -90,7 +132,9 @@ export function planSync(root, kit, cfg, lock, force) {
   const wanted = new Map()
   for (const p of layerPaths(kit, cfg.layers)) {
     if (excluded.has(p)) continue
-    const bytes = readKitFile(kit, kitPathLayer.get(p), p)
+    // a tarball's kit (tarballKit) is in memory: its bytes never come from a folder
+    const bytes = kit.bytesOf ? kit.bytesOf(kitPathLayer.get(p), p) : readKitFile(kit, kitPathLayer.get(p), p)
+    if (!Buffer.isBuffer(bytes)) throw new Error(`the kit holds no ${p}`)
     wanted.set(p, { bytes, hash: lockHash(bytes) })
   }
 
