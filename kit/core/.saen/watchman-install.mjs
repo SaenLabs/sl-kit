@@ -81,7 +81,7 @@ export const COPIES = Object.freeze([
   'broker-stacks.mjs',
   'broker-status.mjs',
   'broker-watch.mjs',
-  'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
+  'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'fail-before-moves.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
   'opt-in.mjs', 'run-ledger.mjs',
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
