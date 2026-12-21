@@ -401,6 +401,11 @@ class Real {
     return { status: r.status, out: r.stdout, all: r.stdout + r.stderr }
   }
   fullCheck(...args) {
+    if (['start', 'plan'].includes(args[0])) { // 118.2: the review rule comes first on the integration branch: a done final review of HEAD
+      const id = this.node(join(CORE, 'review-record.mjs'), ['start', '--epic', EPIC, '--commit', this.git('rev-parse', 'HEAD'),
+        '--kind', 'final']).out.trim().split('\n').at(-1)
+      expect(this.node(join(CORE, 'review-record.mjs'), ['done', '--id', id, '--findings', 'none']).status).toBe(0)
+    }
     return this.node(join(this.dir, 'driver.mjs'), args)
   }
   rerun(since) {

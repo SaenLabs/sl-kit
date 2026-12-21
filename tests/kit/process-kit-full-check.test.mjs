@@ -1184,7 +1184,8 @@ describe('short result', () => {
     lab.settings({}, lab.check({ life: 1500, says: `${marker}\nPASS\npassed\n`, child }))
     const started = lab.run(['start'])
     expect(started.status, started.stderr).toBe(0)
-    expect(started.stdout).toMatch(/^state folder: .*\nplan: .*\nstarted: w/) // 1.8.8 (112.3 DW-4): the plan line at the start
+    // 1.8.8 (112.3 DW-4): the plan line at the start; 1.9.7 (118.2): after the review rule's line, off on main
+    expect(started.stdout).toMatch(/^state folder: .*\nreview rule: off \(main is not an epic's integration branch\)\nplan: .*\nstarted: w/)
     const outputs = [started, lab.run(['status'])]
     const waited = lab.run(['wait'])
     expect(word(waited)).toBe('incomplete')
