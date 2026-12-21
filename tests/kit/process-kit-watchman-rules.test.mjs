@@ -35,6 +35,7 @@ const EXPECTED = {
   'part-never-ran': 'fixed', 'lend-wake': 'fixed', 'record-run': 'fixed', 'idle-wait': 'lead', 'booked-unused': 'lead', 'run-stalled': 'lead', // 113.5
   'stack-wait': 'lead', 'batch-red-nofix': 'lead', 'batch-no-builder': 'lead', 'slots-free': 'lead', 'record-wait': 'lead', 'judge-lead': 'lead', 'part-cancelled': 'lead',
   'soft-limit': 'lead', // 117.4: a live lease reniced 10 min ago on macOS (1.9.6 review M4)
+  'full-before-review': 'owner', 'prod-touched': 'owner', // 118.7: watchman-review.mjs and watchman-prod.mjs
 }
 
 describe('DW-5 the table', () => {
