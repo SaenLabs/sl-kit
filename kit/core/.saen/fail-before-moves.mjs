@@ -19,10 +19,12 @@
 //              different (the same number of lines; each other line is an import whose text is the same once its
 //              module name is left out). It needs no proof: the command is not run; the record says it by its exit.
 //   SPLIT (5)  the old file O is a test on the base that the epic deleted or changed. Its body lines are its lines
-//              with blank lines, comments, imports, wrappers (a describe/suite/context line that opens a block, a
-//              Python `class Test...:`) and lines of only closing marks left out, trimmed. Its names are the titles of
-//              its it/test/describe/suite/context calls and its Python `def test...` and `class Test...` names. The
-//              parts are the added or changed test files that hold a name of O. When every body line of O is found
+//              with blank lines, comments, imports, plain wrappers (a describe/suite/context line of a title and a
+//              callback of no parameters that opens a block, a Python `class Test...:`; one with a modifier such as
+//              .skip or with options is a body line) and lines of only closing marks left out, trimmed. Its names are
+//              the titles of its it/test/describe/suite/context calls and its Python `def test...` and `class Test...`
+//              names. The parts are the added or changed test files other than O that hold a name of O (a test changed
+//              in place is a changed file, never a part of itself). When every body line of O is found
 //              in the parts (counted as a multiset, no count or setting beyond that), a part all of whose names and
 //              body lines are O's needs no proof: the command is not run. A part with a name or a line beyond them
 //              is a changed file under the normal rule (it runs; stricter-tests.mjs counts it as changed).
@@ -108,7 +110,8 @@ const IMPORT = /^(?:import\b|export\b[^=]*\bfrom\s*['"]|\}\s*from\s*['"]|(?:cons
 const IMPORT_OPEN = /^(?:import|export)\s+(?:type\s+)?\{[^}]*$|^from\s+\S+\s+import\s*\($/
 const COMMENT = /^(?:\/\/|\/\*|\*|#)/
 const CLOSER = /^[\s})\];,]*$/
-const WRAPPER = /^(?:(?:describe|suite|context)(?:\.\w+)*\s*\(.*(?:=>|function\b[^{]*)\s*\{|class\s+Test\w*.*:)$/
+// a plain wrapper: a title and a callback of no parameters; one with a modifier (.skip, .only, ...) or options is a body line
+const WRAPPER = /^(?:(?:describe|suite|context)\s*\(\s*(['"`])(?:\\.|(?!\1)[^\\])*\1\s*,\s*(?:(?:async\s*)?\(\s*\)\s*=>|(?:async\s+)?function\s*\w*\s*\(\s*\))\s*\{|class\s+Test\w*.*:)$/
 const TITLE = /\b(?:it|test|describe|suite|context)(?:\.\w+)*\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g
 const PY_NAME = /^(?:async\s+)?def\s+(test\w*)|^class\s+(Test\w*)/
 /** An import line with its module name left out (QUOTED, or a Python module). */
@@ -192,7 +195,7 @@ export function pairsOf({ git, base, head, paths, gone }) {
   const bodies = new Map([...now].map(([path, one]) => [path, bodyOf(one)]))
   for (const [from, one] of [...was].filter(([old]) => !moved.has(old))) {
     const old = bodyOf(one)
-    const parts = [...bodies].filter(([path, body]) => pairs.get(path)?.kind !== 'moved' &&
+    const parts = [...bodies].filter(([path, body]) => path !== from && pairs.get(path)?.kind !== 'moved' &&
       [...body.names].some((name) => old.names.has(name)))
     if (parts.length === 0 || !covers(old.lines, parts.map(([, body]) => body.lines))) continue
     const lines = new Set(old.lines)

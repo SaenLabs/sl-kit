@@ -386,3 +386,38 @@ describe('DW-6: stricter-tests.mjs takes the moved and split pairs', () => {
     expect([...got.counted]).toEqual([['tests/math/two.test.mjs', '12.1']])
   }, 30_000)
 })
+
+/** prPairs of a lab's base..HEAD, as check-gate.mjs reads them. */
+async function pairsIn(l) {
+  const { prPairs } = await moves()
+  const gitOf = (...args) => {
+    const r = spawnSync('git', args, { cwd: l.repo, encoding: 'utf8' })
+    return { status: r.status, stdout: r.stdout }
+  }
+  return prPairs({ git: gitOf, base: l.base, head: git(l.repo, 'rev-parse', 'HEAD'), isTest: (p) => /\.test\.mjs$/.test(p) })
+}
+
+describe('118 final review #1: a test changed in place is no split of itself; a wrapper with a modifier is a body line', () => {
+  it('the import pointed at a stub and describe( made describe.skip(: no pair, and the test runs under the normal rule', async () => {
+    const changed = OLD.replace("'../src/a.mjs'", "'./stub.mjs'").replace("describe('math'", "describe.skip('math'")
+    const l = lab({ added: { 'tests/math.test.mjs': changed, 'tests/stub.mjs': 'export const a = 1\n' } })
+    expect((await pairsIn(l)).get('tests/math.test.mjs')).toBeUndefined() // before the fix: { kind: 'split', pure: true }
+    const r = run(l, nodeRun)
+    expect(exits(l).map(([, exit]) => exit)).not.toContain(5)
+    expect(r.status).toBe(1)
+  }, 90_000)
+  it('a split part whose describe( became describe.skip( (or took options) is not pure', async () => {
+    const { bodyOf } = await moves()
+    const skipped = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\n" +
+      "import { a } from '../../src/a.mjs'\n\ndescribe.skip('math', () => {\n  it('two', () => {\n" +
+      '    assert.equal(a + 1, 2)\n  })\n})\n'
+    expect(bodyOf(skipped).lines).toContain("describe.skip('math', () => {")
+    expect(bodyOf("describe('math', { skip: true }, () => {\n").lines).toEqual(["describe('math', { skip: true }, () => {"])
+    expect(bodyOf("describe('math', function () {\n").lines).toEqual([])
+    const l = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': skipped },
+      gone: ['tests/math.test.mjs'] })
+    const pairs = await pairsIn(l)
+    expect(pairs.get('tests/math/one.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: true })
+    expect(pairs.get('tests/math/two.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: false })
+  }, 30_000)
+})
