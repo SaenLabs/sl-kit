@@ -21,8 +21,8 @@
 // unit (`postgresql.service`), or its pid as text; a container entry is a container's name.
 // THE STATES (machineOf): `none` (no machine file was ever seen here: the kit works as 1.9.6, `broker.mjs status` says
 // "no prod reserve"), `ok`, `missing` (seen before, gone now) and `bad`. Once a machine file is seen (ok or bad) its
-// path is REMEMBERED in `<state folder>/check-records/prod-machine.json` (0600; the records guard refuses an agent's
-// write there). While the state is missing or bad every lease is refused with the reason (broker.mjs exit 3), every
+// path is REMEMBERED in `~/.saen-kit/check-records/prod-machine.json` (0600; the records guard refuses an agent's
+// write there), always: SAEN_STATE_DIR does not move it, so a run with another state folder still knows prod was seen. While the state is missing or bad every lease is refused with the reason (broker.mjs exit 3), every
 // stop path refuses (it cannot know what is protected), and the free-port command refuses, until the owner puts the
 // file back or fixes it, or removes the remembered file when this computer no longer hosts prod.
 // THE PROD RESERVE is a separate term beside the broker's own reserve (broker.reserveCpu and reserveMemGb, each at most a
@@ -55,7 +55,7 @@
 //   idleLeaves(me, free, limits), notBusy(busy, limits, system), ownCpu(machine, system), memGbOf(system),
 //   stackRefused(label, system), lessProd(bytes, system), statusLine(limits, caps), parseMachine(text)   see above
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -141,9 +141,15 @@ function ownFolder(path, uid) {
   const stat = attempt(() => lstatSync(path))
   return stat !== null && stat.isDirectory() && stat.uid === uid && (stat.mode & 0o077) === 0
 }
+/** The folder of the remembered machine file: ~/.saen-kit always, never moved by SAEN_STATE_DIR (final review #18), so
+ * a run with another state folder still knows that prod was seen on this computer. null without a full home path. */
+function memoryOf(system) {
+  const home = attempt(() => system.home(), null)
+  return typeof home === 'string' && isAbsolute(home) ? join(home, '.saen-kit') : null
+}
 /** The remembered machine file: { path, seenAt }, or null. */
 function recall(system) {
-  const state = stateOf(system)
+  const state = memoryOf(system)
   if (state === null) return null
   const file = join(state, ...MEMORY)
   const stat = attempt(() => lstatSync(file))
@@ -155,14 +161,18 @@ function recall(system) {
 function remember(path, system) {
   attempt(() => {
     if (recall(system)?.path === path) return
-    const state = stateOf(system)
+    const state = memoryOf(system)
     if (state === null || !ownFolder(state, system.uid) || !ownFolder(join(state, MEMORY[0]), system.uid)) return
     const draft = join(state, MEMORY[0], `.${randomUUID()}`)
-    writeFileSync(draft, `${JSON.stringify({ path, seenAt: new Date(system.wall()).toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
-    renameSync(draft, join(state, ...MEMORY))
+    try {
+      writeFileSync(draft, `${JSON.stringify({ path, seenAt: new Date(system.wall()).toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
+      renameSync(draft, join(state, ...MEMORY))
+    } finally {
+      attempt(() => rmSync(draft, { force: true }))
+    }
   })
 }
-const forgetHint = (system) => `${stateOf(system) ?? '<state folder>'}/${MEMORY.join('/')}`
+const forgetHint = (system) => `${memoryOf(system) ?? '~/.saen-kit'}/${MEMORY.join('/')}`
 
 /** One machine file that is there: ok or bad. first: the root-owned place. */
 function readOne(path, stat, first, system) {

@@ -18,7 +18,7 @@
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { userInfo } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const MARK = Symbol.for('saen-kit.tests.no-machine-file')
@@ -55,6 +55,18 @@ function install() {
         if (own.stand.has(path)) return original[name].call(this, own.stand.get(path), ...rest)
       }
       return original[name].call(this, target, ...rest)
+    }
+  }
+  // The remembered file is always under the real ~/.saen-kit (final review #18): a test whose system gives no home of
+  // its own never writes it, its draft beside it, or the two folders above it; the write fails, as an unwritable home.
+  const folder = join(home, '.saen-kit', 'check-records')
+  const real = (path) => path !== null && (path === join(home, '.saen-kit') || path === folder || (dirname(path) === folder && (basename(path) === 'prod-machine.json' || basename(path).startsWith('.'))))
+  for (const name of ['writeFileSync', 'renameSync', 'mkdirSync']) {
+    const before = fs[name]
+    fs[name] = function guarded(...args) {
+      const paths = (name === 'renameSync' ? args.slice(0, 2) : args.slice(0, 1)).map(pathOf)
+      if (paths.some(real)) throw Object.assign(new Error(`EACCES: a test does not write the real ${folder}, ${name.replace(/Sync$/, '')}`), { code: 'EACCES' })
+      return before.apply(this, args)
     }
   }
   syncBuiltinESMExports()
