@@ -7,10 +7,14 @@
 // Importing it runs nothing; it has no command line. The system argument of each function is for tests.
 //
 // WHERE IT APPLIES. full-check.mjs start (and its runner), `local-gate.mjs verify` (so the pre-push hook's own run too),
-// `broker.mjs run` of HEAD's commands.verifyPr text (byte-equal, as `bash -c <text>`) and nightly.mjs call reviewRule
-// when HEAD's branch (nightly: its branch) is an epic's integration branch: the branch is full-check-plan.mjs
-// integrationName of exactly one folder of docs/epics in the commit, by the commit's integrationBranch pattern. Off such
-// a branch no review rule applies, and the run says so in one line: `review rule: off (<why>)`.
+// `broker.mjs run` of HEAD's commands.verifyPr text (byte-equal, as `bash -c <text>`), nightly.mjs, the pre-push hook
+// (forPush: every pushed ref that is not light, with or without a pass record) and the watchman call reviewRule.
+// THE BRANCHES judged for a commit C (final review #3): the branch the caller names (nightly: its branch; the hook: the
+// pushed ref), else HEAD's, and always every local and remote-tracking branch whose tip is C (`git for-each-ref
+// --points-at`), so a detached HEAD or another branch name never takes C off the rule. Each that is an epic's
+// integration branch (full-check-plan.mjs integrationName of exactly one folder of docs/epics in C, by C's
+// integrationBranch pattern) applies the rule for its epic; one refusal refuses the run. A list git cannot give refuses
+// it too. With none, no review rule applies, and the run says so in one line: `review rule: off (<why>)`.
 //
 // THE RULE. A run on commit C passes when the epic has a `done` final review on a commit R, R is C or an ancestor of it,
 // and every path the change from B to C touches is
@@ -36,7 +40,7 @@
 // tree and the clean state before and after). The command must be the text verify runs and must run in the top
 // folder; else, and on a tree that was not clean, nothing is saved, and one line says why.
 //
-// Exports: SYSTEM, integrationName, reviewRule(asked, system), labelOf(rule, runId), forVerify(top, commit),
+// Exports: SYSTEM, integrationName, reviewRule(asked, system), labelOf(rule, runId), forVerify(top, commit), forPush,
 // leasedVerify(top, system), and two that return promises: forBroker(argv, system), inLease(env).
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
@@ -80,6 +84,15 @@ const storesOf = (top, system) => ({ ...SYSTEM, ...Object.fromEntries(['stateDir
 function branchOf(top, system) {
   const ran = system.git(top, ['symbolic-ref', '-q', '--short', 'HEAD'])
   return ran.status === 0 && ran.stdout.trim() !== '' ? ran.stdout.trim() : null
+}
+
+/** The local and remote-tracking branch names whose tip is `commit` (THE BRANCHES at the top of this file); null when
+ * git cannot list them. A remote-tracking name drops `refs/remotes/<remote>/`. */
+function branchesAt(top, commit, system) {
+  const ran = system.git(top, ['for-each-ref', '--points-at', commit, '--format=%(refname)', 'refs/heads/', 'refs/remotes/'])
+  if (ran.status !== 0) return null
+  return ran.stdout.split('\n').filter(Boolean)
+    .map((ref) => ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref.split('/').slice(3).join('/'))
 }
 
 /** The epic folder whose integration branch `branch` is, at `commit`; null when none, or more than one. */
@@ -131,17 +144,27 @@ function coverWhy(top, review, commit, patterns, system) {
 
 /**
  * The review rule for a run of commands.verifyPr on `commit` in the repo at `top` (THE RULE at the top of this file).
- * branch: the branch to judge (default: HEAD's); noReview: full-check.mjs's --no-review reason; run: the run's id, to
- * record a --no-review against it; via: 'full-check' adds the --no-review way to a refusal. Returns { off, line } off an
- * epic's integration branch, { epic, review, line } when a done final review covers the run, { epic, noReview, line }
- * when --no-review starts it anyway, else { epic, refused }.
+ * branch: the branch to judge besides the branches whose tip is `commit` (default: HEAD's; THE BRANCHES at the top of
+ * this file); noReview: full-check.mjs's --no-review reason; run: the run's id, to record a --no-review against it;
+ * via: 'full-check' adds the --no-review way to a refusal. Returns { off, line } when no judged branch is an epic's
+ * integration branch, { epic, review, line } when a done final review covers the run, { epic, noReview, line } when
+ * --no-review starts it anyway, else { epic, refused } (for each epic; the first refusal wins).
  */
 export function reviewRule({ top, commit, branch, noReview, run, via }, system = SYSTEM) {
   const own = storesOf(top, system)
-  const name = branch ?? branchOf(top, own)
-  if (name === null) return { off: 'no branch', line: 'review rule: off (HEAD is on no branch)' }
-  const epic = COMMIT.test(commit ?? '') ? epicOf(top, commit, name, own) : null
-  if (epic === null) return { off: name, line: `review rule: off (${safeText(name)} is not an epic's integration branch)` }
+  const good = COMMIT.test(commit ?? '')
+  const at = good ? branchesAt(top, commit, own) : []
+  if (at === null) return { refused:`git cannot list the branches whose tip is ${commit}, so the review rule cannot be judged` }
+  const names = [...new Set([branch ?? branchOf(top, own), ...at].filter((name) => typeof name === 'string'))]
+  if (names.length === 0) return { off: 'no branch', line: 'review rule: off (HEAD is on no branch)' }
+  const epics = good ? [...new Set(names.map((name) => epicOf(top, commit, name, own)).filter((epic) => epic !== null))] : []
+  if (epics.length === 0) return { off: names.join(', '), line: `review rule: off (${safeText(names.join(', '))} ${names.length === 1 ? 'is' : 'are'} not an epic's integration branch)` }
+  const rules = epics.map((epic) => epicRule({ top, commit, epic, noReview, run, via }, own))
+  return rules.find((one) => one.refused !== undefined) ?? rules[0]
+}
+
+/** reviewRule for one epic whose integration branch is judged. */
+function epicRule({ top, commit, epic, noReview, run, via }, own) {
   let found
   try {
     const checks = readDefaultChecks(top, (...args) => own.git(top, args))
@@ -183,6 +206,17 @@ export function labelOf(rule, runId) {
 export function forVerify(top, commit, system = SYSTEM) {
   const rule = reviewRule({ top, commit }, system)
   return rule.refused !== undefined ? { refused: rule.refused } : { line: rule.line }
+}
+
+/** For the pre-push hook (final review #3): the refusal lines of the pushed refs that are not light, `heavy` a list of
+ * { ref, commit }, each judged with its pushed branch (a ref under refs/heads/) besides the branches at its commit,
+ * whether or not it has a pass record; [] when none is refused. */
+export function forPush(top, heavy, system = SYSTEM) {
+  return heavy.flatMap(({ ref, commit }) => {
+    const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
+    const rule = reviewRule({ top, commit, branch }, system)
+    return rule.refused !== undefined ? [`${ref}: ${commit}: ${rule.refused}`] : []
+  })
 }
 
 /** A promise of true when SAEN_LEASE names a live lease of this user (broker.mjs grantOf) and the broker is on. */

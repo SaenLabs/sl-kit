@@ -125,7 +125,8 @@ export function integrationName(settingsText, epic) {
   return pattern.replace('{NN}', number).replace('{slug}', slug)
 }
 /** With review-gate.mjs missing or not loadable (118 fix, fail closed): the refusal of `bash -c <HEAD's
- * commands.verifyPr>` when HEAD's branch is an epic's integration branch (as review-gate.mjs judges it); else null. */
+ * commands.verifyPr>` when HEAD's branch, or a branch whose tip is HEAD (final review #3), is an epic's integration
+ * branch (as review-gate.mjs judges it); else null. */
 export function gateAbsent(argv, system) {
   const opened = attempt(() => openRepo(system.cwd()))
   if (opened?.ok !== true) return null
@@ -134,11 +135,14 @@ export function gateAbsent(argv, system) {
   const head = git('rev-parse', '--verify', 'HEAD^{commit}').stdout.trim()
   const shown = git('cat-file', 'blob', `${head}:.saen/process.json`)
   const text = shown.status === 0 ? String(shown.stdout) : ''
-  if (branch.status !== 0 || head === '' || argv[2] !== attempt(() => JSON.parse(text)?.commands?.verifyPr)) return null
+  if (head === '' || argv[2] !== attempt(() => JSON.parse(text)?.commands?.verifyPr)) return null
+  const at = git('for-each-ref', '--points-at', head, '--format=%(refname)', 'refs/heads/', 'refs/remotes/')
+  const names = [...(branch.status === 0 ? [String(branch.stdout).trim()] : []), ...String(at.stdout).split('\n').filter(Boolean)
+    .map((ref) => ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref.split('/').slice(3).join('/'))]
   const listed = git('ls-tree', '-d', '--name-only', `${head}:docs/epics`)
-  const name = String(branch.stdout).trim()
-  const fits = (listed.status === 0 ? String(listed.stdout).split('\n').filter(Boolean) : []).filter((folder) => integrationName(text, folder) === name)
-  if (fits.length !== 1) return null
+  const folders = listed.status === 0 ? String(listed.stdout).split('\n').filter(Boolean) : []
+  const fits = names.map((name) => folders.filter((folder) => integrationName(text, folder) === name)).find((one) => one.length === 1)
+  if (fits === undefined) return null
   return `review-gate.mjs is missing beside broker.mjs or cannot be loaded, so the review rule cannot be judged on ${safeText(fits[0])}'s integration branch: ` +
     'commands.verifyPr is refused; put the kit file back (saenlabs-kit process sync)'
 }

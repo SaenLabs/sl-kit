@@ -6,7 +6,9 @@
 // review-record.mjs, check-records.mjs, watchman-rules.mjs and watchman-version.mjs. It writes no file and starts no
 // program of its own: it reads the review store and the check records of each known repo, the broker's event log
 // (the pass's broker-log.mjs history), and git through the pass's read-only git (rev-parse, cat-file, merge-base) and
-// review-gate.mjs reviewRule (which only reads: symbolic-ref, cat-file, ls-tree, rev-parse, merge-base, diff).
+// review-gate.mjs reviewRule (which only reads: symbolic-ref, for-each-ref, cat-file, ls-tree, rev-parse, merge-base,
+// diff). A lease's run is judged with HEAD's branch and every branch whose tip is its commit (final review #3), so a
+// detached HEAD at an integration branch's tip is judged as that branch.
 //
 //   review(ctx, known, system)  the pass's check (full passes only): ctx.find('full-before-review', findings), at most
 //                       one finding a run; a store that cannot be read is a note (ctx.notes), not a finding

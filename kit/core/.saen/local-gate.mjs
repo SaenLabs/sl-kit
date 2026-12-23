@@ -88,7 +88,8 @@
 // fills it. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an epic's integration branch verify refuses, before the
 // run, a commit no done final review covers; it prints its `review rule:` line (off such a branch: `off`). passFor
 // gives full-check.mjs and `broker.mjs run` verify's own checks and record (passFacts, savePass) for a run of theirs.
-// THE PRE-PUSH HOOK'S OWN RUN, with the broker on, is verify in a `final` lease (review-gate.mjs leasedVerify).
+// THE PRE-PUSH HOOK'S OWN RUN, with the broker on, is verify in a `final` lease (review-gate.mjs leasedVerify). Each
+// pushed ref that is not light meets the rule first, pass record or not (review-gate.mjs forPush).
 //
 // THE MACHINE-WIDE HOLD. Around every run of commands.verifyPr (verify, and so the pre-push hook's run for a branch
 // that is not light) the gate writes a hold `local gate verify` to holds.jsonl in run-ledger.mjs's state folder, with
@@ -947,7 +948,7 @@ function hookPrePush(context) {
   let needVerify = false
   if (heavy.length > 0) {
     const { head, command, judge } = headCheck(context)
-    const refused = []
+    const refused = context.review.forPush(top, heavy) // the review rule for every pushed ref, pass record or not
     let clean = null
     for (const { ref, commit } of heavy) {
       const counts = recordCounts(context, commit, command, judge)

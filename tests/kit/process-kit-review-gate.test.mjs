@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -114,7 +115,8 @@ describe('DW-3: the rule decides', () => {
     const lab = new Lab()
     lab.git('checkout', '-q', 'main')
     expect(lab.rule({ commit: lab.git('rev-parse', 'HEAD') })).toEqual({ off: 'main', line: "review rule: off (main is not an epic's integration branch)" })
-    lab.git('checkout', '-q', '--detach', BRANCH)
+    lab.git('checkout', '-q', '--detach', 'main~0')
+    lab.commit('loose.js', 'no branch ends here\n')
     expect(lab.rule().line).toBe('review rule: off (HEAD is on no branch)')
   })
 
@@ -219,7 +221,7 @@ describe('DW-3: the rule decides', () => {
     expect(covered.review).toBe(id)
     expect(GATE.labelOf(covered, run)).toBe(`${run} review ${id}`)
     expect(REC.readLines(lab.system).filter((line) => line.op === 'no-review')).toHaveLength(1)
-    expect(GATE.labelOf(lab.rule({ branch: 'main' }), run)).toBeUndefined()
+    expect(GATE.labelOf(lab.rule({ branch: 'main', commit: lab.git('rev-parse', 'main') }), run)).toBeUndefined()
   })
 
   it('a review store that cannot be read refuses', async () => {
@@ -228,6 +230,66 @@ describe('DW-3: the rule decides', () => {
     const store = join(lab.state, 'check-records', `${REC.SYSTEM.repo(lab.top).repo}.reviews.jsonl`)
     writeFileSync(store, readFileSync(store, 'utf8').replace('"kind":"final"', '"kind":"security"'))
     expect(lab.rule().refused).toMatch(/^the review records cannot be read: the check records' chain is broken/)
+  })
+})
+
+// ── final review #3: the tip of an integration branch never leaves the rule ─
+describe('final review #3: the rule judges every branch whose tip is the commit, not only HEAD\'s name', () => {
+  /** A pass record for `commit` as verify writes it, made by hand: no run, no review. */
+  const handRecord = (lab, commit = lab.head) => {
+    const folder = join(lab.top, '.git', 'saen-local-gate', 'passed')
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    chmodSync(join(lab.top, '.git', 'saen-local-gate'), 0o700)
+    chmodSync(folder, 0o700)
+    const verifyPrSha256 = createHash('sha256').update(lab.verifyPr).digest('hex')
+    writeFileSync(join(folder, commit), `${JSON.stringify({ commit, tree: lab.git('rev-parse', `${commit}^{tree}`), verifyPrSha256,
+      minutes: 1, date: '2026-12-21T00:00:00.000Z' })}\n`, { mode: 0o600 })
+  }
+
+  it('a detached HEAD, another branch name, or only a remote-tracking branch at the tip: refused, as on the branch', async () => {
+    const lab = new Lab()
+    lab.git('checkout', '-q', '--detach', BRANCH)
+    expect(lab.rule().refused).toMatch(/^the final review comes before the full check on 7-demo's integration branch: no done final review/)
+    lab.git('checkout', '-q', '-b', 'story/7.1')
+    expect(lab.rule().refused).toMatch(/no done final review of 7-demo/)
+    expect(lab.rule({ branch: 'main' }).refused).toMatch(/no done final review of 7-demo/)
+    lab.git('update-ref', 'refs/remotes/origin/feature/epic-7-demo', lab.head)
+    lab.git('branch', '-q', '-D', BRANCH)
+    expect(lab.rule().refused).toMatch(/no done final review of 7-demo/)
+    const id = await lab.review()
+    expect(lab.rule().review).toBe(id)
+  })
+
+  it('local-gate.mjs verify and broker.mjs run on a detached HEAD at the tip: refused, nothing ran', () => {
+    const lab = new Lab()
+    lab.git('checkout', '-q', '--detach', BRANCH)
+    const verify = lab.script('local-gate.mjs', ['verify'])
+    expect(verify.status).toBe(1)
+    expect(verify.stderr).toMatch(/^local-gate: refused: the final review comes before the full check on 7-demo's integration branch/m)
+    const broker = lab.script('broker.mjs', ['run', '--', 'bash', '-c', lab.verifyPr])
+    expect(broker.status).toBe(2)
+    expect(broker.stderr).toMatch(/the final review comes before the full check on 7-demo's integration branch/)
+    expect(lab.runs()).toEqual([])
+    expect(lab.passRecord()).toBe(false)
+  })
+
+  it('the pre-push hook judges each pushed ref with a pass record too, whatever HEAD\'s branch', async () => {
+    const lab = new Lab()
+    const tip = lab.head
+    handRecord(lab, tip)
+    lab.git('checkout', '-q', 'main')
+    const push = (remote) => lab.script('local-gate.mjs', ['hook', 'pre-push', 'origin', 'https://example.invalid/r.git'],
+      { input: `refs/heads/x ${tip} refs/heads/${remote} ${'0'.repeat(40)}\n` })
+    for (const remote of [BRANCH, 'other']) {
+      const refused = push(remote)
+      expect(refused.status, remote).toBe(1)
+      expect(refused.stderr).toContain(`local-gate: refused: refs/heads/${remote}: ${tip}: the final review comes before the full check on 7-demo's integration branch`)
+    }
+    expect(lab.runs()).toEqual([])
+    await lab.review(tip)
+    const passed = push(BRANCH)
+    expect(passed.status, passed.stderr).toBe(0)
+    expect(lab.runs()).toEqual([])
   })
 })
 
