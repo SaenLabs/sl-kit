@@ -25,6 +25,7 @@
 //   fastStart               true: start's 30-second wait passes ten times as fast
 //   allowKill               true: SIGKILL may be sent (only over the memory limit)
 //   inMemory                a list of paths: inMemory (tmpfs or ramfs) is true for these and false for any other
+//   machine                 the text of the computer's machine file (prod-guard.mjs), as the root-owned one
 //   cpus, loadavg, memory   the broker's view of the computer: its CPUs, the load averages ([1, 5, 15] minutes) and
 //                           { totalGb, availableGb }, so what a lease can be granted does not follow the machine's load
 // THE RECORD STORE: the full run's check record (check-records.mjs append) goes to full-run-records.jsonl instead.
@@ -97,6 +98,11 @@ const system = {
   ...(config.minuteMs && { minuteMs: config.minuteMs }),
   ...(config.gib && { gib: config.gib }),
   ...(config.fastStart && args[0] === 'start' && { now: () => performance.now() * 10 }),
+  ...(config.machine && {
+    machinePaths: () => ['/fake/etc/saen-kit/machine.json'],
+    statMachine: () => ({ link: false, file: true, uid: 0, mode: 0o100644, size: Buffer.byteLength(config.machine) }),
+    readMachine: () => Buffer.from(config.machine),
+  }),
   ...(config.cpus && { cpus: () => config.cpus }),
   ...(config.loadavg && { loadavg: () => config.loadavg, busyCores: () => null }), // busy cores unread: the load stands (R13e)
   ...(config.inMemory && { inMemory: (path) => config.inMemory.includes(path) }),

@@ -10,6 +10,7 @@
  * tests: 32 CPUs, 128 GB with 64 GB available, the broker's reserve 4 CPUs and 8 GB, live caps off.
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,6 +18,7 @@ import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const CORE = join(__dirname, '..', '..', 'kit', 'core', '.saen')
+const WRAPPER = join(__dirname, '..', 'fixtures', 'kit', 'full-check', 'wrapper.mjs')
 const GIB = 1024 ** 3
 const ETC = '/fake/etc/saen-kit/machine.json'
 const USER = '/fake/home/.config/saen-kit/machine.json'
@@ -171,10 +173,30 @@ describe('118.12 the prod reserve is a term of its own on every booking path', (
   it('the full check\'s memory limit leaves the prod memory out; a missing or bad machine file stops it', () => {
     expect(PROD.lessProd(128 * GIB, guardSystem({ prod: { reserveMemGb: 16 } }).system)).toBe(112 * GIB)
     expect(PROD.lessProd(128 * GIB, guardSystem().system)).toBe(128 * GIB)
-    const text = readFileSync(join(CORE, 'full-check.mjs'), 'utf8')
-    expect(text).toMatch(/const computer = lessProd\(computerMemory\(system\), system\)/)
     expect(() => PROD.lessProd(128 * GIB, guardSystem({ prod: '{' }).system)).toThrow(/every lease is refused/)
   })
+  it('a full run\'s memory limit is half of what the computer has less prod\'s memory', () => {
+    const limit = (machine) => {
+      const dir = temp('kit-prod-full-')
+      const [repo, state, config] = [join(dir, 'repo'), join(dir, 'state'), join(dir, 'config.json')]
+      mkdirSync(join(repo, '.saen'), { recursive: true })
+      writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ optIn: { agentLimits: true }, commands: { verifyPr: 'true' } }))
+      const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: tmpdir(), SAEN_STATE_DIR: state, SAEN_BROKER: 'off', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+      for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'one']]) {
+        expect(spawnSync('git', args, { cwd: repo, env }).status).toBe(0)
+      }
+      // a computer of 8 GiB with no cgroup limit, on Linux and macOS alike
+      writeFileSync(config, JSON.stringify({ script: join(CORE, 'full-check.mjs'), token: 'kit-prod-full', machine,
+        files: { '/proc/meminfo': `MemTotal:       ${8 * 1024 * 1024} kB\n`, '/proc/self/cgroup': '0::/kit-test\n', '/sys/fs/cgroup/kit-test/memory.max': 'max\n' },
+        tools: { '/usr/sbin/sysctl -n hw.memsize': `${8 * GIB}\n` } }))
+      const run = (command) => spawnSync(process.execPath, [WRAPPER, config, 'kit-prod-full', command], { cwd: repo, env, encoding: 'utf8', timeout: 90_000 })
+      const started = run('start')
+      expect(run('wait').status, started.stdout + started.stderr).toBe(0)
+      return /memory limit: .*/.exec(started.stdout)?.[0]
+    }
+    expect(limit(undefined)).toBe('memory limit: 4.00 GB')
+    expect(limit(machineText({ reserveMemGb: 2 }))).toBe('memory limit: 3.00 GB')
+  }, 120_000)
   it('the stack pool: free memory less the prod memory reserve', async () => {
     const state = temp('kit-prod-stacks-')
     const worktree = temp('kit-prod-wt-')
