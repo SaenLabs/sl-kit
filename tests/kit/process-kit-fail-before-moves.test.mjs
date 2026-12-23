@@ -331,8 +331,11 @@ describe('DW-5: the PR rule takes the proofs; the base worktree allows the helpe
       }
       const pairs = prPairs({ git: gitOf, base: l.base, head, isTest })
       const sum = sha(git(l.repo, 'show', `${head}:${path}`) + '\n')
-      return perFileLines({ records: [{ what: 'fail-before probed', exit, signal: null, files: [{ path, sha256: sum }] }],
-        tests: [path], sums: new Map([[path, sum]]), epic: EPIC, patterns: [], pairs })
+      const of = (more) => perFileLines({ records: [{ what: 'fail-before probed', exit, signal: null, files: [{ path, sha256: sum }] }],
+        tests: [path], sums: new Map([[path, sum]]), epic: EPIC, patterns: [], ...more })
+      const lines = of({ range: { git: gitOf, base: l.base, head } }) // as check-gate.mjs calls it
+      expect(of({ pairs })).toEqual(lines)
+      return lines
     }
     // a real split: both parts hold every line of the old test
     const split = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': TWO }, gone: ['tests/math.test.mjs'] })
