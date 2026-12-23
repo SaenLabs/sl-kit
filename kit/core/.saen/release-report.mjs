@@ -182,6 +182,7 @@ import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
 import { readStricter } from './stricter-tests.mjs'
+import { noReviewText } from './review-record.mjs'
 import { collectTokens, failureRows } from './usage.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
@@ -1913,8 +1914,7 @@ export async function main(argv, system = SYSTEM) {
     const storyIds = new Set(entries.map((entry) => entry.story).filter((story) => story !== '-'))
     for (const epic of asked.epics) for (const story of storyFiles(top, epic)) storyIds.add(story.id)
     const perStory = perStoryPart([...storyIds].sort(storyOrder), entries, brokerEvents(system, unread), previousReport(top, asked.version))
-    const records = from === null ? [] : passRecords(top, gitDir, from, head, unread)
-    const runs = runsPart(entries, records, from)
+    const runs = runsPart(entries, from === null ? [] : passRecords(top, gitDir, from, head, unread), from)
     const ci = ciPart(system, top, asked.branches, unread)
     const known = registerEntries(top, head, unread)
     const verifyPr = verifyPrOf(top, head)
@@ -1930,7 +1930,7 @@ export async function main(argv, system = SYSTEM) {
       tokens: `${tokens.text}\n\n${costPart(lines, settings.tokenWeights ?? {})}`,
       'main-session': mains.text === null ? sessions.text : `${sessions.text}\n\n${mains.text}`,
       loops: loops.text,
-      runs: runs.text,
+      runs: `${runs.text}\n\n${noReviewText(top, asked.epics, system)}`,
       ci,
       'per-story': perStory,
       'known-failures': knownPart(known),

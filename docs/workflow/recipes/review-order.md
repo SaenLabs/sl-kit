@@ -35,7 +35,8 @@ the nightly run. Same code means the commits since the review differ only in its
 changed test files (never deleted or renamed) and documents (`*.md`, `docs/`).
 
 The logged escape is `node .saen/full-check.mjs start --no-review "<reason>"`, a reason of 10 to 300 characters. The
-reason goes in the run's record and in the release report, and the watchman lists it. A green full check saves the
+reason goes in the review store against the run's id (`node .saen/review-record.mjs status`) and in the release
+report's full runs section, and the watchman lists it. A green full check saves the
 pass record, so the push that follows runs nothing more.
 
 ## Times from full runs

@@ -43,7 +43,7 @@
 //   id: `r` and 12 hex digits; time: when it was written, ISO.
 //
 // Exports: SYSTEM, STALE_MS, ID, isLine, readLines(system), reviewsOf(lines, now), hasFindings, appendReview(line, system),
-// recordNoReview(facts, system), main(args, system).
+// recordNoReview(facts, system), noReviewText(top, epics, system) (release-report.mjs), main(args, system).
 import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -153,6 +153,25 @@ export function reviewsOf(lines, now) {
  * review's fixes then bind to the final review too): when review-gate.mjs's refusal names `fixed` (final review #5). */
 export const hasFindings = (review, reviews) => reviews.some((one) => one.state === 'done' && one.done.findings.length > 0 &&
   one.epic === review.epic && one.commit === review.commit)
+
+/** Text from the store for a Markdown report: escaped so it makes no link, code, cell or tag. */
+const md = (text) => safeText(text).replace(/[\\`|[\]]/g, '\\$&').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+
+/** For release-report.mjs's runs section (final review #9): the --no-review full runs of `epics` in the review store of
+ * the repo at `top`, each with its run, commit, time and reason, or `None.`; a store that cannot be read is said.
+ * Never throws. system: its stateDir is used. */
+export function noReviewText(top, epics, system = SYSTEM) {
+  const head = '#### Full runs started with --no-review\n\n'
+  let lines
+  try {
+    lines = readLines({ ...SYSTEM, stateDir: system.stateDir ?? SYSTEM.stateDir, cwd: () => top })
+  } catch (error) {
+    return `${head}The review store cannot be read: ${md(why(error))}`
+  }
+  const runs = lines.filter((one) => one.op === 'no-review' && epics.includes(one.epic))
+  if (runs.length === 0) return `${head}None.`
+  return head + runs.map((one) => `- \`${one.run}\` on \`${short(one.commit)}\` (${md(one.epic)}), ${one.time}: ${md(one.reason)}`).join('\n')
+}
 
 /** Adds the line of a full run started with --no-review (review-gate.mjs); throws why it cannot. */
 export const recordNoReview = ({ epic, commit, run, reason }, system = SYSTEM) =>

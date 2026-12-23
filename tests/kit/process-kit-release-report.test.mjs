@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -424,6 +424,24 @@ describe('DW-5: full runs from the log and from the pass records, shown apart', 
     expect(unread).toContain(`- the pass record of ${c3.slice(0, 12)} is a symbolic link: skipped`)
     expect(unread).toContain(`- the pass record of ${c4.slice(0, 12)} is not JSON with minutes: skipped`)
     expect(unread).toContain(`- the pass record of ${c5.slice(0, 12)} is not JSON with minutes: skipped`)
+  })
+
+  it('final review #9: the --no-review runs of the epics, with their reasons, from the review store', async () => {
+    const REC = await import(pathToFileURL(join(KIT_SAEN, 'review-record.mjs')).href)
+    const lab = new Lab()
+    lab.epic('101-alpha', [logLine()])
+    const state = temp('kit-release-report-state-')
+    chmodSync(state, 0o700)
+    const own = { ...REC.SYSTEM, stateDir: () => state, cwd: () => lab.repo }
+    const none = lab.run(['--version', '1.5.0', '--epic', '101-alpha', '--print'], { env: { SAEN_STATE_DIR: state } })
+    expect(none.stdout).toContain('#### Full runs started with --no-review\n\nNone.')
+    REC.recordNoReview({ epic: '101-alpha', commit: lab.head, run: 'w000000000000-20261221T000000000-00000000', reason: 'the reviewer is away | [x](y)' }, own)
+    REC.recordNoReview({ epic: '102-beta', commit: lab.head, run: 'w000000000000-20261221T000000000-00000001', reason: 'another epic, not asked' }, own)
+    const r = lab.run(['--version', '1.5.0', '--epic', '101-alpha'], { env: { SAEN_STATE_DIR: state } })
+    expect(r.status, r.stderr).toBe(0)
+    const runs = section(r.report, 'Full runs')
+    expect(runs).toMatch(new RegExp(`#### Full runs started with --no-review\\n\\n- \`w000000000000-20261221T000000000-00000000\` on \`${lab.head.slice(0, 12)}\` \\(101-alpha\\), \\S+Z: the reviewer is away \\\\\\| \\\\\\[x\\\\\\]\\(y\\)`))
+    expect(runs).not.toContain('another epic')
   })
 
   it('without --from the pass records are "Not asked"', () => {
@@ -905,7 +923,7 @@ describe('DW-12: the script conventions', () => {
   it('imports only Node built-ins and the kit scripts beside it (110.5; 111.11 adds usage.mjs, story-ready-records.mjs and chain-links.mjs; the check reads stricter-tests.mjs; 112.10 adds approvals-after-ready.mjs)', () => {
     const from = [...source().matchAll(/^import\s[^;]*?from\s+'([^']+)'/gms)].map((m) => m[1])
     expect(from.length).toBeGreaterThan(0)
-    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs|\.\/approvals-after-ready\.mjs|\.\/release-speed\.mjs|\.\/release-end-list\.mjs)$/) // 115.4 adds release-end-list.mjs
+    for (const name of from) expect(name, name).toMatch(/^(?:node:[a-z_/]+|\.\/opt-in\.mjs|\.\/local-gate\.mjs|\.\/usage-lines\.mjs|\.\/usage\.mjs|\.\/story-ready-records\.mjs|\.\/chain-links\.mjs|\.\/stricter-tests\.mjs|\.\/approvals-after-ready\.mjs|\.\/release-speed\.mjs|\.\/release-end-list\.mjs|\.\/review-record\.mjs)$/) // 115.4 adds release-end-list.mjs; 118 final review #9 review-record.mjs
     expect(source()).not.toMatch(/\bimport\(|\brequire\(/)
   })
 
