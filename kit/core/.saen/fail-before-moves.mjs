@@ -42,14 +42,16 @@
 // must pass on the base as it is, then end with exit 1 naming the file with the patch applied (git apply; taken out
 // again after), and that failure is not an import or syntax error (BROKEN lines that the first run did not print).
 // Then exit 6. The patch is a word of the command, so the record's files hold its path and sha256.
-// THE PR RULE (check-chain.mjs perFileLines, through provenBy): a PROBED record with exit 1, 4 or 5 proves the file,
-// and one with exit 6 when its files hold a file of the epic's folder (the patch); 7 and the rest never.
+// THE PR RULE (check-chain.mjs perFileLines, through provenBy): a PROBED record with exit 1 proves the file, and one
+// with exit 6 when its files hold a file of the epic's folder (the patch); 7 and the rest never. Exits 4 and 5 are not
+// taken on the record's word (a probe run by hand with a made-up --head): the rule judges MOVED and SPLIT again from
+// git at the PR's base and head (prPairs), and the record proves the file only when that gives the same kind, pure.
 // THE BASE WORKTREE (check-records.mjs, through broughtIn): a fail-before probe's --helper paths and its patch may be
 // untracked there, each only when HEAD (--head) has it with the bytes in the worktree, the base does not, and a
 // helper is a non-test file under a test folder and the patch a file of docs/epics/<folder>/.
 //
 // Exports: EXITS, MISSING, BROKEN, TEST_FOLDER, MAX_PATCH_LINES, importOnly, bodyOf, covers, pairsOf, testsBetween,
-// missingIn, judgeMissing, patchProblem, provenBy, broughtIn, helpersFrom, probeWords, probe.
+// missingIn, judgeMissing, patchProblem, prPairs, provenBy, claimedBy, broughtIn, helpersFrom, probeWords, probe.
 import { lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { openRepo, readDefaultChecks } from './opt-in.mjs'
@@ -280,8 +282,21 @@ export function patchProblem({ git, top, base, head, isTest }, path) {
 }
 
 // ── the PR rule, the base worktree, the run ──────────────────────────────────
-/** True when a PROBED record's exit proves its file (THE PR RULE at the top); the caller checks what and signal. */
-export function provenBy(record, epic) {
+/** pairsOf for the PR's base..head (prPairs): the move and split facts the PR rule re-checks from git; throws when
+ * git cannot say. git(...args) -> { status, stdout }. */
+export function prPairs({ git, base, head, isTest }) {
+  const text = (...args) => { const r = git(...args); return { status: r.status, stdout: String(r.stdout ?? '') } }
+  return pairsOf({ git: text, base, head, ...testsBetween(text, base, head, isTest) })
+}
+/** True when a PROBED record's exit proves its file (THE PR RULE at the top); the caller checks what and signal. An exit
+ * 4 or 5 holds only when `pair` (prPairs's for the file) is a pure move or a pure split part: never on its word. */
+export function provenBy(record, epic, pair) {
+  if (record.exit !== EXITS.moved && record.exit !== EXITS.split) return claimedBy(record, epic)
+  return pair?.pure === true && pair.kind === (record.exit === EXITS.moved ? 'moved' : 'split')
+}
+/** What a PROBED record claims by its own exit (1, 4, 5, or 6 with the epic's patch): for fail-before.mjs's own run,
+ * which wrote it; the PR rule takes provenBy. */
+export function claimedBy(record, epic) {
   if ([1, EXITS.moved, EXITS.split].includes(record.exit)) return true
   return record.exit === EXITS.backfill && Array.isArray(record.files) &&
     record.files.some((file) => String(file.path).startsWith(`docs/epics/${epic}/`))

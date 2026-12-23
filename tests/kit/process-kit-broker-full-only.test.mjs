@@ -219,6 +219,50 @@ describe('DW-5: a computer too small for 6 shards gives the most it has, and one
   })
 })
 
+describe('118 fix: the review labels of a full run, and the prod reserve in the room line', () => {
+  const REVIEW = 'r0123456789ab'
+  it("a going full check's lease labelled `<run> review <id>` or `<run> no-review` (118.2) is a full check", async () => {
+    for (const what of [`${RUN} review ${REVIEW}`, `${RUN} no-review`, RUN]) {
+      const state = temp('kit-full-only-state-')
+      writeCheck(state)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, { what }) } })
+      expect(await starts(l, '--', 'npm', 'run', 'e2e'), what).toBe(0)
+    }
+  })
+  it('a label whose rest is anything else, or whose run has ended, is not', async () => {
+    const labels = [`${RUN} review`, `${RUN} review ${REVIEW} x`, `${RUN} review R0123456789AB`, `${RUN} no-review x`, `${RUN}  no-review`,
+      `${RUN} gate`, `x${RUN} no-review`, `review ${REVIEW}`]
+    for (const what of labels) {
+      const state = temp('kit-full-only-state-')
+      writeCheck(state)
+      const l = lab({ state, env: { SAEN_LEASE: writeLease(state, { what }) } })
+      expect(await l.run('run', '--', 'npm', 'run', 'e2e'), what).toBe(2)
+      expect(l.spawned).toEqual([])
+    }
+    const ended = temp('kit-full-only-state-')
+    writeCheck(ended, { result: true })
+    expect(await lab({ state: ended, env: { SAEN_LEASE: writeLease(ended, { what: `${RUN} review ${REVIEW}` }) } }).run('run', '--', 'npm', 'run', 'e2e')).toBe(2)
+  })
+  it('roomNote counts the prod reserve (118.12): 16 CPUs, reserve 4 and prod 4 leave 8 of the 12 asked', async () => {
+    const full = await load(CORE, 'broker-full-only.mjs')
+    const settings = { commands: { unitAll: 'npm test' }, broker: { reserveCpu: 4 } }
+    expect(full.roomNote({ class: 'final' }, { settings, cpus: 16 })).toBeNull()
+    expect(full.roomNote({ class: 'final' }, { settings, cpus: 16, prod: { cpu: 0 } })).toBeNull()
+    expect(full.roomNote({ class: 'final' }, { settings, cpus: 16, prod: { cpu: 4 } })).toContain('this computer has 8 beside the reserve, so it gets 8')
+  })
+  it('through the broker: a machine file with a prod reserve of 4 CPUs gives the line on 16 CPUs', async () => {
+    const l = lab({ cpus: 16 })
+    const text = JSON.stringify({ prod: { reserveCpu: 4 } })
+    Object.assign(l.system, {
+      machinePaths: () => ['/machine.json'], readMachine: () => Buffer.from(text),
+      statMachine: () => ({ link: false, file: true, uid: 0, mode: 0o100644, size: Buffer.byteLength(text) }),
+    })
+    const lease = await broker.acquire({ class: 'final', what: 'x' }, l.system)
+    expect(lease.cpu.grant).toBe(8)
+    expect(l.err).toBe('broker: a full run asks for at least 12 CPUs (fullCheck.minShards x cpuPerShard); this computer has 8 beside the reserve, so it gets 8\n')
+  })
+})
+
 describe('DW-6: a worktree on 1.8.4 beside this version', () => {
   it('reads the leases and the queue of this version, waits for its names in the same line, and the other way round', async () => {
     const dir = temp('kit-full-only-1-8-4-')

@@ -38,7 +38,8 @@
 // its file name) and no module it missed is a package, at neither commit or on the base; 4 moved and 5 a part of a
 // split (not run: no proof needed); 6 a backfill proven; 7 a helper missing; exit 0 when the command passed; the
 // command's signal again; 127 when it could not start; else exit 3, `not proven`, with one line on stderr. The PR rule
-// takes a PROBED record with exit 1, 4, 5 or 6 (with its patch) as proof (fail-before-moves.mjs provenBy).
+// takes a PROBED record with exit 1 or 6 (with its patch) as proof, and 4 or 5 only when git at the PR's base and head
+// holds the move or split (fail-before-moves.mjs provenBy); this run takes the record's word (claimedBy).
 // THE RUN. A new private folder (mkdtemp in the temp folder, 0700) holds the base worktree (detached, no git hooks).
 // commands.worktreeSetup of the default ref's settings, when set, runs once there before the first file
 // (/bin/bash -c, no input); when it fails nothing is recorded, exit 1. Then each file in turn is copied in (and taken
@@ -69,7 +70,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
 import { isTestFile, PROBED, read as readRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { EXITS, helpersFrom, probe as probeOf, probeWords, provenBy } from './fail-before-moves.mjs'
+import { claimedBy, EXITS, helpersFrom, probe as probeOf, probeWords } from './fail-before-moves.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
@@ -274,7 +275,7 @@ const namesOnly = (record, { path, sha256: sum }, base, patterns) => {
   const files = record.files.filter((f) => isTestFile(f.path, patterns))
   return record.commit === base && files.length === 1 && files[0].path === path && files[0].sha256 === sum
 }
-const proof = (r, epic) => r.what === PROBED && provenBy(r, epic) && r.signal === null && r.result === undefined
+const proof = (r, epic) => r.what === PROBED && claimedBy(r, epic) && r.signal === null && r.result === undefined // the PR rule re-checks 4 and 5
 
 // ── the base worktree ────────────────────────────────────────────────────────
 /** Makes the private folder and the worktree of the base in it: { folder, tree, ino }; throws Stop. */

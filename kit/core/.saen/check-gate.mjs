@@ -309,8 +309,8 @@ function failBeforeLines({ git, top, epic, head, settings, base, rules }, system
   }))
   const stricter = stricterPaths({ top, head, base, epic, paths: tests }, withGit(system, git))
   if (!stricter.ok) return [`checks: ${safeText(stricter.why)}`]
-  return tests.flatMap((path) => {
-    const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles })
+  return tests.flatMap((path) => { // range: exits 4 and 5 are judged again from git there, never on a record's word
+    const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles, range: { git, base, head } })
     // a changed test that was only made stricter: it ran and passed on the base (the owner answers for it)
     return stricter.counted.has(path) && lines[0] === `checks: ${safeText(path)} passed on the base` ? [] : lines
   })
