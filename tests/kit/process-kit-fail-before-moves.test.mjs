@@ -421,3 +421,38 @@ describe('118 final review #1: a test changed in place is no split of itself; a 
     expect(pairs.get('tests/math/two.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: false })
   }, 30_000)
 })
+
+describe('118 final review #2: a move or a split part keeps what its imports name', () => {
+  const always = { 'tests/unit/fake/always3.js': 'export const a = 1\n' }
+  it('git mv with the import pointed at ./fake/always3.js: no move, and the test runs under the normal rule', async () => {
+    const l = lab({ added: { 'tests/unit/math.test.mjs': OLD.replace("'../src/a.mjs'", "'./fake/always3.js'"), ...always },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(l)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved') // before the fix: moved, pure
+    run(l, nodeRun)
+    expect(exits(l).map(([, exit]) => exit)).not.toContain(4)
+  }, 90_000)
+  it('the same blob one folder down names another file (here a fake one): no move', async () => {
+    const l = lab({ added: { 'tests/unit/math.test.mjs': OLD, 'tests/src/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(l)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved')
+  }, 30_000)
+  it('the same file by another specifier, or a module the epic only moved (git mv), still moves; a copy does not', async () => {
+    const to = (spec) => OLD.replace("'../src/a.mjs'", `'${spec}'`)
+    const same = lab({ added: { 'tests/unit/math.test.mjs': to('../../src/a') }, gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(same)).get('tests/unit/math.test.mjs')).toEqual({ kind: 'moved', from: 'tests/math.test.mjs',
+      pure: true })
+    const moved = lab({ added: { 'tests/unit/math.test.mjs': to('../../lib/a.mjs'), 'lib/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs', 'src/a.mjs'] })
+    expect((await pairsIn(moved)).get('tests/unit/math.test.mjs')?.kind).toBe('moved')
+    const copied = lab({ added: { 'tests/unit/math.test.mjs': to('../../lib/a.mjs'), 'lib/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(copied)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved')
+  }, 30_000)
+  it('a split part that imports a stub instead of the code is not pure', async () => {
+    const l = lab({ added: { 'tests/math/one.test.mjs': ONE.replace("'../../src/a.mjs'", "'./stub.mjs'"),
+      'tests/math/stub.mjs': 'export const a = 1\n', 'tests/math/two.test.mjs': TWO }, gone: ['tests/math.test.mjs'] })
+    const pairs = await pairsIn(l)
+    expect(pairs.get('tests/math/one.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: false })
+    expect(pairs.get('tests/math/two.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: true })
+  }, 30_000)
+})

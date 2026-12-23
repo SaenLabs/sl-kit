@@ -4,9 +4,9 @@
 // and a missing import is judged by what is missing, so nothing lets a test that never fails pass the gate.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's opt-in.mjs and run-ledger.mjs beside it (never check-records.mjs, which imports
-// it: the test-file rule is passed in). It starts git, from a list of arguments, and the probe's command, no shell.
-// Importing it runs nothing; it has no command line.
+// It uses Node built-ins and the kit's opt-in.mjs, run-ledger.mjs and fail-before-pairs.mjs beside it (never
+// check-records.mjs, which imports it: the test-file rule is passed in). It starts git, from a list of arguments, and
+// the probe's command, no shell. Importing it runs nothing; it has no command line.
 //
 // THE PROBE: `node fail-before.mjs probe <path> [--head=<commit>] [--helper=<path>]... [--mutation <patch>]
 // [--report=<file>] -- <command>`, run by the broker in the base worktree (fail-before.mjs THE RUN). Its exits, which
@@ -15,19 +15,12 @@
 // With --head (the epic's commit; fail-before.mjs always gives it) it first reads the test files added or changed
 // (A, M) and deleted (D) in <the worktree's HEAD>..<head> (the test-file rule with the default branch's
 // checks.testFiles) and, when the file there has the bytes it has at head, judges:
-//   MOVED (4)  a file added in place of a deleted test with the same blob, or with only import-specifier lines
-//              different (the same number of lines; each other line is an import whose text is the same once its
-//              module name is left out). It needs no proof: the command is not run; the record says it by its exit.
-//   SPLIT (5)  the old file O is a test on the base that the epic deleted or changed. Its body lines are its lines
-//              with blank lines, comments, imports, plain wrappers (a describe/suite/context line of a title and a
-//              callback of no parameters that opens a block, a Python `class Test...:`; one with a modifier such as
-//              .skip or with options is a body line) and lines of only closing marks left out, trimmed. Its names are
-//              the titles of its it/test/describe/suite/context calls and its Python `def test...` and `class Test...`
-//              names. The parts are the added or changed test files other than O that hold a name of O (a test changed
-//              in place is a changed file, never a part of itself). When every body line of O is found
-//              in the parts (counted as a multiset, no count or setting beyond that), a part all of whose names and
-//              body lines are O's needs no proof: the command is not run. A part with a name or a line beyond them
-//              is a changed file under the normal rule (it runs; stricter-tests.mjs counts it as changed).
+//   MOVED (4)  a file added in place of a deleted test with only import-specifier lines different, each naming the
+//              same modules (fail-before-pairs.mjs MOVED). It needs no proof: the command is not run; the record says
+//              it by its exit.
+//   SPLIT (5)  a pure part of a test on the base that the epic deleted or changed (fail-before-pairs.mjs SPLIT): it
+//              needs no proof, the command is not run. A part that is not pure is a changed file under the normal rule
+//              (it runs; stricter-tests.mjs counts it as changed).
 // MISSING IMPORTS. When the command ends with an exit other than 0 and its output (colour codes left out) has a
 // missing-module line of a runner (MISSING below: node, vitest, jest, pytest), each missing module is judged by
 // where it would be (a path relative to the importing file, else to the test; an absolute path in the worktree; a
@@ -52,12 +45,15 @@
 // untracked there, each only when HEAD (--head) has it with the bytes in the worktree, the base does not, and a
 // helper is a non-test file under a test folder and the patch a file of docs/epics/<folder>/.
 //
-// Exports: EXITS, MISSING, BROKEN, TEST_FOLDER, MAX_PATCH_LINES, importOnly, bodyOf, covers, pairsOf, testsBetween,
-// missingIn, judgeMissing, patchProblem, prPairs, provenBy, claimedBy, broughtIn, helpersFrom, probeWords, probe.
+// Exports: EXITS, MISSING, BROKEN, TEST_FOLDER, MAX_PATCH_LINES, importOnly, bodyOf, covers, pairsOf, testsBetween
+// (fail-before-pairs.mjs's), missingIn, judgeMissing, patchProblem, prPairs, provenBy, claimedBy, broughtIn,
+// helpersFrom, probeWords, probe.
 import { lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path'
+import { ENDINGS, entryAt, pairsOf, testsBetween } from './fail-before-pairs.mjs'
 import { openRepo, readDefaultChecks } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
+export { bodyOf, covers, importOnly, pairsOf, testsBetween } from './fail-before-pairs.mjs'
 
 const NAME = 'fail-before'
 export const EXITS = Object.freeze({ moved: 4, split: 5, backfill: 6, helper: 7 })
@@ -70,7 +66,6 @@ const EPIC_FILE = /^docs\/epics\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/./
 const REGULAR = /^1006[0-7]{2}$/
 // eslint-disable-next-line no-control-regex
 const COLOUR = /\u001b\[[0-9;]*[A-Za-z]/g
-const ENDINGS = ['.mjs', '.js', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.jsx', '.json']
 const MAX_FOUND = 50
 const short = (sha) => String(sha).slice(0, 12)
 const why = (error) => (error instanceof Error ? error.message : String(error))
@@ -104,107 +99,11 @@ export function missingIn(line) {
   return []
 }
 
-// ── moved and split ──────────────────────────────────────────────────────────
-const QUOTED = /(['"`])(?:\\.|(?!\1)[^\\])*\1/g
-const IMPORT = /^(?:import\b|export\b[^=]*\bfrom\s*['"]|\}\s*from\s*['"]|(?:const|let|var)\s[^=]*=\s*(?:await\s+)?(?:require|import)\s*\(\s*['"]|from\s+\S+\s+import\b)/
-const IMPORT_OPEN = /^(?:import|export)\s+(?:type\s+)?\{[^}]*$|^from\s+\S+\s+import\s*\($/
-const COMMENT = /^(?:\/\/|\/\*|\*|#)/
-const CLOSER = /^[\s})\];,]*$/
-// a plain wrapper: a title and a callback of no parameters; one with a modifier (.skip, .only, ...) or options is a body line
-const WRAPPER = /^(?:(?:describe|suite|context)\s*\(\s*(['"`])(?:\\.|(?!\1)[^\\])*\1\s*,\s*(?:(?:async\s*)?\(\s*\)\s*=>|(?:async\s+)?function\s*\w*\s*\(\s*\))\s*\{|class\s+Test\w*.*:)$/
-const TITLE = /\b(?:it|test|describe|suite|context)(?:\.\w+)*\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g
-const PY_NAME = /^(?:async\s+)?def\s+(test\w*)|^class\s+(Test\w*)/
-/** An import line with its module name left out (QUOTED, or a Python module). */
-const masked = (line) => {
-  const text = line.trim()
-  if (/['"`]/.test(text)) return text.replace(QUOTED, '""')
-  return text.replace(/^from\s+\S+/, 'from _').replace(/^import\s+\S+/, 'import _')
-}
-/** True when `a` and `b` are the same text, or differ only in import-specifier lines. */
-export function importOnly(a, b) {
-  if (a === b) return true
-  const [x, y] = [a.split('\n'), b.split('\n')]
-  return x.length === y.length && x.every((line, n) => line === y[n] ||
-    (IMPORT.test(line.trim()) && IMPORT.test(y[n].trim()) && masked(line) === masked(y[n])))
-}
-/** { lines, names } of a test file's text: its body lines (trimmed) and its test names. See SPLIT at the top. */
-export function bodyOf(text) {
-  const [lines, names] = [[], new Set()]
-  let open = null
-  for (const raw of text.split('\n')) {
-    const line = raw.trim()
-    if (open !== null) {
-      if (open.test(line)) open = null
-      continue
-    }
-    if (line === '' || COMMENT.test(line) || CLOSER.test(line)) continue
-    if (IMPORT_OPEN.test(line)) open = line.startsWith('from') ? /\)/ : /\bfrom\s*['"]/
-    if (open !== null || IMPORT.test(line)) continue
-    for (const match of line.matchAll(TITLE)) names.add(match[2])
-    const py = PY_NAME.exec(line)
-    if (py) names.add(py[1] ?? py[2])
-    if (!WRAPPER.test(line)) lines.push(line)
-  }
-  return { lines, names }
-}
-/** True when every line of `old` (a multiset) is found in the parts' lines. */
-export function covers(old, parts) {
-  const count = new Map()
-  for (const line of parts.flat()) count.set(line, (count.get(line) ?? 0) + 1)
-  return old.every((line) => {
-    const left = count.get(line) ?? 0
-    return left > 0 && count.set(line, left - 1)
-  })
-}
+// ── git ──────────────────────────────────────────────────────────────────────
 /** git(...args) -> { status, stdout: text }, in `top`. */
 const gitIn = (top, system) => (...args) => {
   const r = system.git(top, args)
   return { status: r.status, stdout: String(r.stdout ?? '') }
-}
-/** { mode, oid } of exactly `path` in `commit`, or null. */
-function entryAt(git, commit, path) {
-  const r = git('--literal-pathspecs', 'ls-tree', '-z', '--full-tree', commit, '--', path)
-  const match = r.status === 0 ? /^(\d{6}) blob ([0-9a-f]{40,64})\t([^\0]*)\0$/.exec(r.stdout) : null
-  return match && match[3] === path ? { mode: match[1], oid: match[2] } : null
-}
-/** { paths: test files added or changed, gone: test files deleted } in base..head; throws when git cannot say. */
-export function testsBetween(git, base, head, isTest) {
-  const list = (filter) => {
-    const r = git('diff', '--name-only', '--no-renames', `--diff-filter=${filter}`, '-z', base, head, '--')
-    if (r.status !== 0) throw new Error(`git cannot read the files changed since ${short(base)}`)
-    return r.stdout.split('\0').filter((path) => path !== '' && isTest(path))
-  }
-  return { paths: list('AM'), gone: list('D') }
-}
-/** Map path -> { kind: 'moved' | 'split', from, pure } for the files of `paths`. See MOVED and SPLIT at the top. */
-export function pairsOf({ git, base, head, paths, gone }) {
-  const text = (commit, path) => {
-    const entry = entryAt(git, commit, path)
-    const blob = entry && REGULAR.test(entry.mode) ? git('cat-file', 'blob', entry.oid) : null
-    return blob?.status === 0 ? blob.stdout : null
-  }
-  const onBase = new Set(paths.filter((path) => entryAt(git, base, path) !== null))
-  const now = new Map(paths.map((path) => [path, text(head, path)]).filter(([, one]) => one !== null))
-  const was = new Map([...gone, ...onBase].map((path) => [path, text(base, path)]).filter(([, one]) => one !== null))
-  const [pairs, moved] = [new Map(), new Set()] // an old file moves to one place; a copy of it is a new file
-  for (const [path, one] of now) {
-    const from = onBase.has(path) ? undefined : gone.find((old) => !moved.has(old) && was.has(old) &&
-      importOnly(was.get(old), one))
-    if (from !== undefined) pairs.set(path, { kind: 'moved', from, pure: true }) && moved.add(from)
-  }
-  const bodies = new Map([...now].map(([path, one]) => [path, bodyOf(one)]))
-  for (const [from, one] of [...was].filter(([old]) => !moved.has(old))) {
-    const old = bodyOf(one)
-    const parts = [...bodies].filter(([path, body]) => path !== from && pairs.get(path)?.kind !== 'moved' &&
-      [...body.names].some((name) => old.names.has(name)))
-    if (parts.length === 0 || !covers(old.lines, parts.map(([, body]) => body.lines))) continue
-    const lines = new Set(old.lines)
-    for (const [path, body] of parts) {
-      const pure = [...body.names].every((name) => old.names.has(name)) && body.lines.every((line) => lines.has(line))
-      if (!pairs.has(path) || (pure && !pairs.get(path).pure)) pairs.set(path, { kind: 'split', from, pure })
-    }
-  }
-  return pairs
 }
 
 // ── what is missing ──────────────────────────────────────────────────────────
