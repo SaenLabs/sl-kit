@@ -152,7 +152,7 @@ or the cut file holds a line, and the map data is written for the files that did
 3. The full run is from a clean build, with no build output or cache.
 4. Every fix is followed by all the unit tests, never only the touched ones, and by the browser tests that "The PR's
    checks" asks for.
-5. The reviews come first (security where it applies, then final); their findings are fixed with tests, once.
+5. The reviews come first (security if triggered or a guard changed, then final); findings are fixed with tests, once.
 6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never
    skipped, and a test is never weakened.
 7. **A timing failure is compared with the last release before it is called load.** A test that failed on time (a

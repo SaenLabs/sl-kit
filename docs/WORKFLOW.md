@@ -82,8 +82,8 @@ The model names in the kit are tiers. Use the closest model you have:
   screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). Builds overlap,
   merges wait; after a red check the fixes are built and the same check runs again. At the end, one fail-before run of
   the test files the epic added or changed against the base commit (only the tests checked out), the final review (and
-  security review) with fixes built once, then one full run, from a clean build, then the walk (§ 3; none per story or
-  per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
+  any security review), fixes built once, then one full run on the final commit from a clean build, then the walk (§ 3;
+  not per story or batch), units green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
   pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once
   per epic, only for guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4
   and 5). What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
@@ -112,7 +112,7 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
 - At the PR (§ 3), in this order: the fail-before run as a script; the security review on **Fable**, where triggered;
   the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`); then the full run as a
-  script; the walk on **Sonnet**. The tier sets the final review: on tier A, one **Fable** agent with a
+  script; the walk on **Sonnet**; the final review as the review tier sets it: on tier A, one **Fable** agent with a
   security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,
   and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
   **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.

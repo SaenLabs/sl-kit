@@ -188,7 +188,7 @@ export const KEY_LINES = [
   // the check order
   ['WORKFLOW.md', '**Check order:** builders write and commit their tests, run their own new or changed test and check files once (never the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times in the story evidence.'],
   ['WORKFLOW.md', 'Each batch merge gets one batch check: all unit tests and the browser tests of the changed screens, side by side; never a full browser run at a batch'],
-  ['WORKFLOW.md', 'At the end, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), the final review (and security review) with fixes built once, then one full run, from a clean build, then the walk'],
+  ['WORKFLOW.md', 'At the end, one fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), the final review (and any security review), fixes built once, then one full run on the final commit from a clean build, then the walk'],
   ['WORKFLOW.md', 'also for the fix pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once per epic, only for guard or hook changes.'],
   ['plan.md', 'prefer fewer, bigger batches, usually 2 or 3 per epic'],
   ['build.md', '- Write the tests and run your own new or changed test and check files once, through the broker: never the whole suite, and never zero runs.'],
@@ -205,7 +205,7 @@ export const KEY_LINES = [
   ['finish-and-release.md', '2. The fail-before run is a gate: a new test that passes on the base commit is fixed or replaced, never accepted.'],
   ['finish-and-release.md', '3. The full run is from a clean build, with no build output or cache.'],
   ['finish-and-release.md', '4. Every fix is followed by all the unit tests, never only the touched ones, and by the browser tests that "The PR\'s checks" asks for.'],
-  ['finish-and-release.md', '5. The reviews come first (security where it applies, then final); their findings are fixed with tests, once.'],
+  ['finish-and-release.md', '5. The reviews come first (security if triggered or a guard changed, then final); findings are fixed with tests, once.'],
   ['finish-and-release.md', '6. A failure that survives two fixes is escalated to a stronger model, then a different approach. It is never skipped, and a test is never weakened.'],
   // the exact lines a gate prints
   ['finish-and-release.md', '`story-ready: open question between <a> and <b>: <text>`'],
