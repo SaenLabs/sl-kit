@@ -65,7 +65,8 @@
 //       of docs/releases/ only is no batch commit here), its lines after the others;
 //   (4) under the 1.8.5 rules, kit 1.8.8: every check a batch check owed is covered by a full run, and nothing owed was
 //       dropped (owed.mjs owedLines), its lines between (2) and (3).
-// A store that cannot be read: `checks: check records cannot be read: <why>`.
+// A store that cannot be read: `checks: check records cannot be read: <why>`. `pr` also prints, on stderr, one
+// `check-gate: warning: split this: <file> ...` line for each file the newest full run named (file-times.mjs); never a stop.
 // THE RECORDS FOLDER GUARD, whatever the settings say (review A H1: no tool has a reason to write there). A Bash
 // write into `<state folder>/check-records/` (logs-guard.mjs scanFolders, as the logs are guarded: a path by its
 // value with `~`, `..`, links and an earlier `cd` followed; a glob or a value that can't be known when the text names
@@ -89,6 +90,7 @@ import { mergeProblem, newestRun, storyId } from './chain-links.mjs'
 import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { splitWarnings } from './file-times.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { owedLines } from './owed.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
@@ -102,10 +104,7 @@ const BRANCH_NAME = /^(?!.*\.\.)(?!-)[A-Za-z0-9._/-]{1,200}$/
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
-const MAX_MERGES = 20
-const MAX_COMMITS = 10_000
-const MAX_BLOB = 64 * 1024 * 1024
-const MAX_LINKS = 40
+const [MAX_MERGES, MAX_COMMITS, MAX_BLOB, MAX_LINKS] = [20, 10_000, 64 * 1024 * 1024, 40]
 const why = (error) => error?.message ?? String(error)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const short = (sha) => String(sha).slice(0, 12)
@@ -463,6 +462,7 @@ export async function main(args, system = SYSTEM) {
     .then((m) => m.prMockups(opened.top, epic, given.head), (e) => ({ ok: false, lines: [`checks: cannot check the mockup list: ${safeText(e.message)}`] }))
   if (gate.ok && gate.note) system.out(`${gate.note}\n`)
   for (const line of [...gate.lines, ...mockups.lines]) system.out(`${line}\n`)
+  if (command === 'pr') splitWarnings(opened.top, system).forEach((line) => system.err(`${NAME}: ${line}\n`)) // 118.6: never a stop
   return gate.ok && mockups.ok ? 0 : 1
 }
 /** How node started this script: 'file', 'text', 'search', or null when imported. As check-records.mjs. */

@@ -30,7 +30,8 @@
 // and records the rest as OWED to the full run at the PR; named checks for a change of code run keyChecks too (R3).
 // A name with a leading dash or a control character is refused.
 // SHARED HELPERS: it gets SAEN_READERS too; FULL when the map cannot tell or no `READERS: used` (batch-report.mjs).
-// NODE AND PLAN (owed.mjs). Before any part starts, a Node outside .nvmrc or engines.node refuses; then one line plans.
+// NODE AND PLAN (owed.mjs). Before any part starts, a Node outside .nvmrc or engines.node refuses; then one line plans;
+// a `warning: split this` line for each file the newest full run named (file-times.mjs splitWarnings), never a stop.
 //
 // SKIPPED TESTS. Each part's command gets a SAEN_REPORT_DIR of its own, and a part that passed asks commands.skipList
 // for the tests it skipped (skipped-tests.mjs, as a light check does): one that the epic's skips-allowed.json does not
@@ -47,8 +48,7 @@
 // unrun until the full run. Parts share one work tree: a command that leaves files in it makes the others not clean.
 // Importing this file runs nothing. It exports SYSTEM, main and parseAnswer, for its tests.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, writeFileSync,
-  writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, writeFileSync, writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { constants as osConstants, tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
@@ -60,6 +60,7 @@ import { grantOf, reserveOf } from './broker.mjs'
 import { appendPart, batchState, commandHash, commandsAt, PARTS, partsOf, readBatches,
   SYSTEM as RECORDS_SYSTEM } from './batch-records.mjs'
 import { findMap, isDocument } from './change-map.mjs'
+import { splitWarnings } from './file-times.mjs'
 import { headState, isTestFile } from './check-records.mjs'
 import { gitEnv, isCommitName, openRepo } from './opt-in.mjs'
 import { EPIC, epicOf } from './rerun-records.mjs'
@@ -75,8 +76,7 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const PASSED_IN = ['SAEN_BASE', 'SAEN_FILES', 'SAEN_MAP_DIR', 'SAEN_LEASE', 'SAEN_READERS', 'SAEN_REPORT_DIR', 'SAEN_SHARDS']
 const DEFAULT_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master',
   'refs/heads/main', 'refs/heads/master']
-const MAX_ANSWER = 16 * 1024 * 1024
-const READ_LOG = 1024 * 1024
+const [MAX_ANSWER, READ_LOG] = [16 * 1024 * 1024, 1024 * 1024]
 /**
  * What each lease runs: $1 a status file, $2 a file with a command, $3 a file with a second one (empty: none). Both run
  * unless a signal came; the first exit code that is not 0 counts. The status file says that the command started (its PID
@@ -416,7 +416,7 @@ async function check(asked, given) {
   say(`epic ${ctx.epic}, commit ${short(ctx.head)}, base ${short(ctx.base)} (${base.how}); parts: ${parts.join(', ')}; ` +
     `logs in ${ctx.folder}`)
   if (unset.length > 0) say(`not set, so not run: ${unset.join(', ')}`)
-  node.notes.forEach(say)
+  ;[...node.notes, ...splitWarnings(top, system)].forEach(say)
   say(batchPlan({ parts, share: ctx.share, shards: ctx.shards, lines: attempt(() => readBatches({}, system), []) }))
   return runAll(ctx, parts)
 }

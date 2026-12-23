@@ -287,6 +287,7 @@ describe('DW-7: shards', () => {
     const run = await lab.call(['plan'], { cpus: 32 })
     expect(run.status, run.out + run.err).toBe(0)
     expect(run.out).toContain('; up to 10 shards; 12 to 21 CPUs;')
+    expect(run.out).toContain('; 12 to 21 CPUs; SAEN_SHARDS 10; planned time') // 118.6: the plan line names SAEN_SHARDS
   })
 
   const oneShard = (final) => new Lab(settings({ settings: { fullCheck: { memoryMaxGb: 1, minShards: 1 },

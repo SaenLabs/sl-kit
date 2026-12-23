@@ -54,7 +54,7 @@
 //           file with a cut-rerun on the run's commit, then to fix and re-run (each re-run runs them again)
 //   maps    a run that passed while the computer was not loaded keeps its map for every reader; a red one with a
 //           complete list keeps it for its own chain only; no other run keeps one (a red and cut run's map is partial)
-// A run that was stopped, timed out or ended by a signal leaves neither.
+// A run that was stopped, timed out or ended by a signal leaves neither. Any run: its times and end report (file-times.mjs).
 //
 // THE SAVED LIST: `<state folder>/check-records/<repo id>.fullfails.jsonl`, beside the check records, with their folder
 // and file modes, lock, size limit (16 MiB, then `.1`, one kept) and `prev` chain (check-records.mjs THE CHAIN; a line
@@ -97,6 +97,7 @@ import { findMap, saveMap } from './change-map.mjs'
 import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
+import * as TIMES from './file-times.mjs'
 import { CUT_SUFFIX, cutNames, isCutList } from './red-cut.mjs'
 import { parseFailureList } from './rerun.mjs'
 import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
@@ -116,8 +117,7 @@ const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 // the full run's record (R14 M2): its `what` for each result; refused ran nothing and writes none
-const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail',
-  'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
+const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const STOP_SIGNAL = { cancelled: 'SIGTERM', 'timed-out': 'SIGTERM', 'over-memory': 'SIGKILL' }
 const REMOTE_REFS = ['origin/HEAD', 'origin/main', 'origin/master'].map((name) => `refs/remotes/${name}`)
 const LOCAL_REFS = ['refs/heads/main', 'refs/heads/master']
@@ -435,7 +435,7 @@ function saveFailures(facts, stores) {
  */
 export async function closeRun(plan, facts, system) {
   const review = plan.review == null ? {} : { review: plan.review }
-  return { ...closeUnits(plan, facts, system), ...review, ...(await passAfter(facts, system)) }
+  return { ...closeUnits(plan, facts, system), ...review, ...(await passAfter(facts, system)), ...TIMES.afterRun(facts, system) }
 }
 
 /** THE PASS RECORD: { passRecord: 'saved' | 'not saved: <why>' } for a run that passed or changed, else {}.
@@ -485,7 +485,7 @@ function closeUnits(plan, facts, system) {
 export function linesOf({ path, record, result }) {
   const lines = [...(typeof result?.review === 'string' ? [`review: ${result.review}`] : []),
     ...(typeof result?.passRecord === 'string' ? [`local-gate pass record: ${result.passRecord}`] : []),
-    ...(typeof result?.map === 'string' ? [`map: ${result.map}`] : [])]
+    ...(typeof result?.map === 'string' ? [`map: ${result.map}`] : []), ...TIMES.linesOf(result)]
   if (!Array.isArray(result?.failed)) return lines
   const rerun = `node .saen/rerun.mjs --run ${join(path, FILES.out)} --since ${short(record?.commit ?? '')}`
   const cut = `clear each of the ${result.cut?.length} cut files with a cut-rerun on ${short(record?.commit ?? '')} ` +

@@ -85,7 +85,7 @@
 // THE TIME LIMIT (full-check-time.mjs): once the lease is granted, the runner reads the load and the grant once and
 // saves `started` with `scale`, `limitMinutes`, `load`, `grantCpus` (and `scaleWhy` when a part counted as 1).
 // The command gets SAEN_TIME_SCALE, SAEN_DEADLINE, SAEN_LIMIT_SECONDS (the whole limit, smoke included), SAEN_CUT_FILE
-// (<run folder>/cut.txt) and, over 1.2, SAEN_LOADED=1.
+// (<run folder>/cut.txt), over 1.2 SAEN_LOADED=1, and SAEN_TIMES_FILE (file-times.mjs; closeRun saves the times).
 //
 // CLEAN: `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` prints nothing, every file in
 // `git ls-files -v` has the tag H (none assume-unchanged or skip-worktree), and every git command worked. git runs
@@ -147,6 +147,7 @@ import * as PORTS from './broker-ports.mjs'
 import { startedFrom } from './broker-run.mjs'
 import { acquire, grantOf, release, snapshot as brokerSnapshot, SYSTEM as BROKER_SYSTEM } from './broker.mjs'
 import { append as appendCheckRecord, read as readCheckRecords, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { timesEnv } from './file-times.mjs'
 import * as FIRST from './full-check-plan.mjs'
 import * as AROUND from './full-check-results.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
@@ -974,7 +975,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const tempEnv = temp.path === undefined ? {} : { TMPDIR: temp.path }
     const wallDeadline = system.wall() + (deadline - system.now())
     const planEnv = AROUND.envOf(plan, join(state.path, folder), lease, top, commit, system)
-    const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv }, PORTS.portsOf(lease))
+    const given = PORTS.withPorts({ ...system.env(), ...leaseEnv, ...tempEnv, ...skips.env(), ...planEnv, ...timesEnv(join(state.path, folder)) }, PORTS.portsOf(lease))
     const env = timeEnv(given, { ...time, deadline: wallDeadline, cutFile })
     loaded = env.SAEN_LOADED === '1'
     check = system.startCheck(FIRST.smoked(command, settings.commands?.keyChecks, join(state.path, folder, 'smoke.txt'), planEnv), top, log, env)

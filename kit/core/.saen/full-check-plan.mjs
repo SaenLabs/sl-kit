@@ -18,6 +18,7 @@
 // SHARDS: the largest count from fullCheck.minShards up that the free CPUs and the lease's class range fit, at most 16.
 // The lease is never raised. One shard while there is room for more is refused, except when the repo's own
 // broker.classCpu.final is the limit: then one warning line, and it passes.
+// The plan line names the SAEN_SHARDS of that count.
 // SMOKE: with commands.keyChecks set, the check runs it first in the same shell group and environment, and a red one
 // ends the check before commands.verifyPr starts. Its exit code and seconds go to smoke.txt in the run's folder. The
 // smoke's SAEN_COMPLETE_FILE is removed after it, green or red, so it never stands for the long chain's; after a green
@@ -269,7 +270,8 @@ function planLine(asked) {
   const max = plan.cpu?.max
   const shards = plan.shards === undefined ? 'no shards' : `up to ${plan.shards} shards`
   const cpus = plan.cpu === undefined ? 'CPUs as the broker grants' : `${plan.cpu.min}${max === undefined ? ' or more' : ` to ${max}`} CPUs`
-  return `plan: runs ${command}; order: ${order.join(', ')}; ${shards}; ${cpus}; ${asked.time}`
+  const given = plan.shards === undefined ? '' : `SAEN_SHARDS ${plan.shards}${asked.suggested ?? ''}; ` // 118.6
+  return `plan: runs ${command}; order: ${order.join(', ')}; ${shards}; ${cpus}; ${given}${asked.time}`
 }
 
 /**
