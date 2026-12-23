@@ -276,9 +276,65 @@ process.stdout.write(JSON.stringify(adopt({ root: store }, { top: repo }, before
       })
       return [r.stdout, records(state).length]
     }
-    inRepo(() => expect(judged(1)).toEqual(['""', 0]))
+    inRepo(() => expect(judged(1)).toEqual(['"refused"', 0]))
     inRepo(() => expect(judged(null)).toEqual(['"integration"', 5]))
   }, 120_000)
+})
+
+describe('a refused adopt puts every change back at once (final review #7)', () => {
+  /** One hook run in REPO; `ms`: killed (SIGKILL) after it, as Claude Code ends a hook past its time. */
+  const hook = (name, id, state, command, ms) => spawnSync(process.execPath, [join(REPO, '.saen', 'agent-lock.mjs'), 'watch'], {
+    cwd: REPO, env: { ...ENV, HOME, SAEN_STATE_DIR: state }, encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL',
+    input: JSON.stringify({ hook_event_name: name, tool_name: 'Bash', tool_input: { command }, cwd: REPO, tool_use_id: id, transcript_path: log([]) }),
+  })
+
+  it('before any per-path judging: with a judge of each path that never answers, the hook ends in time and nothing of the tarball stays, a call later too', () => {
+    inRepo(() => {
+      // the per-path judge (agent-lock-ready.mjs, run once a path when nothing else owns it) hangs: each try costs its 4 s
+      put(REPO, '.saen/agent-lock-ready.mjs', 'setTimeout(() => {}, 60_000)\n')
+      const state = scratch('adopt-state-')
+      const command = `npx saenlabs-kit sync --tarball ${TAR}`
+      expect(hook('PreToolUse', 'kill-1', state, command).status).toBe(0)
+      const before = bytesOf(REPO)
+      // the tarball's writes (no grant in the session log: refused); not the CLI, which refuses a sync over the edit above
+      for (const [path, from] of [[COPY, join(NEW, 'guard', COPY)], [DOC, join(NEW, 'core', DOC)], [SKILL, join(NEW, 'skills', SKILL)]]) writeFileSync(join(REPO, path), readFileSync(from))
+      rmSync(join(REPO, RETIRED))
+      appendFileSync(join(REPO, LOCK), '\n')
+      expect(bytesOf(REPO).filter((b, i) => b !== before[i])).toHaveLength(5)
+      const post = hook('PostToolUse', 'kill-1', state, command, 9000)
+      // the next call: its PreToolUse takes as good whatever the last one left
+      expect(hook('PreToolUse', 'kill-2', state, 'echo').status).toBe(0)
+      expect(hook('PostToolUse', 'kill-2', state, 'echo').status).toBe(0)
+      expect(bytesOf(REPO)).toEqual(before)
+      expect([post.status, post.signal]).toEqual([2, null])
+    })
+  }, 120_000)
+
+  it('a hook killed between the list and the put-back: the next PreToolUse puts the paths back first and logs each; a path changed since stays', async () => {
+    const { hold, resume } = await import(pathToFileURL(join(KIT, 'guard', '.saen', 'adopt-grant.mjs')).href)
+    const top = scratch('adopt-top-')
+    const store = { root: scratch('adopt-store-') }
+    mkdirSync(join(store.root, 'blobs'), { recursive: true })
+    const file = (rel, text) => (mkdirSync(join(top, rel, '..'), { recursive: true }), writeFileSync(join(top, rel), text))
+    const entryOf = (rel) => existsSync(join(top, rel)) ? { kind: 'file', sha: sha(readFileSync(join(top, rel))), mode: 0o644 } : { kind: 'absent' }
+    file('a.md', 'old a\n')
+    file('b.md', 'old b\n')
+    for (const text of ['old a\n', 'old b\n']) writeFileSync(join(store.root, 'blobs', sha(Buffer.from(text))), text)
+    const before = { 'a.md': entryOf('a.md'), 'b.md': entryOf('b.md'), 'new.md': entryOf('new.md') }
+    file('a.md', 'tarball a\n')
+    file('b.md', 'tarball b\n')
+    file('new/deep.md', 'tarball new\n')
+    const now = { 'a.md': entryOf('a.md'), 'b.md': entryOf('b.md'), 'new/deep.md': entryOf('new/deep.md') }
+    before['new/deep.md'] = { kind: 'absent' }
+    hold(store, { top }, before, now, ['a.md', 'b.md', 'new/deep.md']) // then the hook is killed
+    file('b.md', "the owner's b\n") // changed since: not put back
+    expect(resume(store, { top }).sort()).toEqual(['a.md', 'new/deep.md'])
+    expect([readFileSync(join(top, 'a.md'), 'utf8'), readFileSync(join(top, 'b.md'), 'utf8'), existsSync(join(top, 'new/deep.md'))]).toEqual(['old a\n', "the owner's b\n", false])
+    const logged = readFileSync(join(store.root, 'changes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    expect(logged.map((l) => [l.path, l.done])).toEqual([['a.md', 'put back: a refused adopt the hook did not finish'], ['new/deep.md', 'put back: a refused adopt the hook did not finish']])
+    expect(existsSync(join(store.root, 'adopt-pending'))).toBe(true)
+    expect(resume(store, { top })).toEqual([]) // the list is gone
+  })
 })
 
 describe('the grant is the owner\'s own answer (118.11)', () => {

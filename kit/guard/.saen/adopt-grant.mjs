@@ -10,8 +10,11 @@
  *                    and ~/.config/saen-kit/machine.json; a change made during an agent's call is put back.
  *   adopt(...)       for a call that changed the kit lock and whose command names `--tarball`: runs this file as a
  *                    script, with ADOPT_MS to answer, and gives 'integration' (every change stands, as for a sync of
- *                    the committed kit source) only when it prints `adopt`; '' (the watch puts the changes back) on a
- *                    refusal, a failure or a time-out; null for any other call (lock-sync.mjs judges it, as before).
+ *                    the committed kit source) only when it prints `adopt`; 'refused' on a refusal, a failure or a
+ *                    time-out, once it has put every changed path back (THE PUT-BACK); null for any other call
+ *                    (lock-sync.mjs judges it, as before).
+ *   resume(...)      in each PreToolUse of the watch, before a change is taken as good: the put-back of a refused adopt
+ *                    whose hook was killed mid-way (THE PUT-BACK).
  * The CLI (`saenlabs-kit sync --tarball <file>`) reads the tarball with readTarball, so both read it alike.
  *
  * THE BYTES RULE (the safety). The change stands only when it is what a sync of that one tarball writes, judged as
@@ -57,9 +60,9 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 
@@ -366,19 +369,92 @@ export async function decide(input, now = Date.now()) {
   return { ok: true }
 }
 
-/** For agent-lock.mjs's watch (see the top of this file): null, '' or 'integration'. */
+/** For agent-lock.mjs's watch (see the top of this file): null, 'refused' (every change was put back: THE PUT-BACK) or
+ * 'integration'. */
 export function adopt(store, place, files, now, changed, run, ms = ADOPT_MS) {
   if (typeof run?.command !== 'string' || !/--tarball/.test(run.command)) return null
+  let ok = false
   try {
     const old = readRegular(join(store.root, 'blobs', String(files[LOCK]?.sha)), FILE_MAX * 16)
-    if (old === null || sha256(old) !== files[LOCK].sha || now[LOCK]?.kind !== 'file') return ''
-    const pick = (e) => ({ kind: e?.kind ?? 'absent', sha: e?.sha ?? null })
-    const input = { top: place.top, transcript: run.transcript, command: run.command, cwd: run.cwd, oldLock: old.toString('utf8'), lock: now[LOCK].bytes.toString('utf8'), changed: changed.map((path) => ({ path, before: pick(files[path]), after: pick(now[path]) })) }
-    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify(input), encoding: 'utf8', timeout: ms })
-    return !r.error && r.status === 0 && r.stdout === 'adopt' ? 'integration' : ''
+    if (old !== null && sha256(old) === files[LOCK].sha && now[LOCK]?.kind === 'file') {
+      const pick = (e) => ({ kind: e?.kind ?? 'absent', sha: e?.sha ?? null })
+      const input = { top: place.top, transcript: run.transcript, command: run.command, cwd: run.cwd, oldLock: old.toString('utf8'), lock: now[LOCK].bytes.toString('utf8'), changed: changed.map((path) => ({ path, before: pick(files[path]), after: pick(now[path]) })) }
+      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify(input), encoding: 'utf8', timeout: ms })
+      ok = !r.error && r.status === 0 && r.stdout === 'adopt'
+    }
   } catch {
-    return ''
+    // a failure refuses
   }
+  if (ok) return 'integration'
+  try {
+    hold(store, place, files, now, changed)
+    resume(store, place, false)
+  } catch {
+    // no list could be written: the watch's own put-back of each path still runs
+  }
+  return 'refused'
+}
+
+// ── the put-back ────────────────────────────────────────────────────────────
+// THE PUT-BACK (final review #7). A refused adopt puts every path the call changed back at once, here, with no spawn
+// and no per-path judging, before the watch logs anything: the hook's 10 s are not spent one path at a time. First the
+// list goes to adopt-pending/<place>.json in the watch's store (hold): each path, what it held before the call (kind,
+// sha, mode; its bytes are the store's blob) and what the refused call left there. Then each path is put back, and the
+// list is removed (resume). A hook killed between the two leaves the list, and the next call's PreToolUse (agent-lock.mjs
+// watchBefore calls resume before it takes anything as good) puts the paths back first: the tarball's bytes are never
+// taken as good; there each path put back gets a changes.jsonl line. A path that no longer holds what the refused call
+// left (changed since) is left as it is.
+
+const pendingOf = (store, top) => join(store.root, 'adopt-pending', `${sha256(Buffer.from(String(top))).slice(0, 24)}.json`)
+const entry = (e) => ({ kind: e?.kind ?? 'absent', sha: typeof e?.sha === 'string' ? e.sha : null, mode: Number.isInteger(e?.mode) ? e.mode & 0o777 : 0o644 })
+function saveAs(path, data, mode) {
+  const draft = `${path}.${process.pid}.${Date.now()}.draft`
+  try {
+    writeFileSync(draft, data, { mode, flag: 'wx' })
+    chmodSync(draft, mode)
+    renameSync(draft, path)
+  } finally {
+    rmSync(draft, { force: true })
+  }
+}
+
+/** Writes the list of a refused call's paths (THE PUT-BACK) for `place`. files: before the call; now: after it. */
+export function hold(store, place, files, now, changed) {
+  const list = changed.map((path) => ({ path, before: entry(files[path]), after: entry(now[path]) }))
+  mkdirSync(join(store.root, 'adopt-pending'), { recursive: true, mode: 0o700 })
+  saveAs(pendingOf(store, place.top), JSON.stringify({ v: 1, top: place.top, list }), 0o600)
+}
+
+/** Puts back the paths of a held list for `place` (THE PUT-BACK) and removes the list: the paths put back. log: a
+ * changes.jsonl line for each (adopt's own put-back is logged by the watch). */
+export function resume(store, place, log = true) {
+  const file = pendingOf(store, place.top)
+  const held = json(readRegular(file, FILE_MAX * 16)?.toString('utf8') ?? 'null')
+  if (!isObject(held) || held.top !== place.top || !Array.isArray(held.list)) return []
+  const back = []
+  for (const { path, before, after } of held.list.filter((one) => isObject(one) && safeRel(one.path) && isObject(one.before) && isObject(one.after))) {
+    try {
+      const abs = join(place.top, path)
+      const stat = lstatSync(abs, { throwIfNoEntry: false })
+      const left = stat === undefined ? 'absent' : stat.isFile() ? sha256(readFileSync(abs)) : null
+      if (left === null || left !== (after.kind === 'file' ? after.sha : after.kind === 'absent' ? 'absent' : undefined)) continue
+      const bytes = before.kind === 'file' ? readRegular(join(store.root, 'blobs', String(before.sha)), TARBALL_MAX) : null
+      if (before.kind === 'file' ? bytes === null || sha256(bytes) !== before.sha : before.kind !== 'absent') continue
+      rmSync(abs, { force: true })
+      if (bytes !== null) mkdirSync(dirname(abs), { recursive: true }), saveAs(abs, bytes, before.mode)
+      back.push(path)
+      const line = { time: new Date().toISOString(), top: place.top, path, before: before.sha ?? before.kind, after: after.sha ?? after.kind, when: 'before a call', done: 'put back: a refused adopt the hook did not finish' }
+      if (log) appendFileSync(join(store.root, 'changes.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
+    } catch {
+      // a path that cannot be put back: the watch reports it
+    }
+  }
+  try {
+    rmSync(file, { force: true })
+  } catch {
+    // the list stays; a path put back no longer holds what the refused call left, so it is not put back again
+  }
+  return back
 }
 
 const isMain = () => {
