@@ -4,8 +4,8 @@
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Node built-ins and drive-steps.mjs
 // only; it starts nothing itself. drive.mjs passes x: { epic, tree (the integration worktree), git(...args) (git in that
-// tree), record(...args) (`node .saen/review-record.mjs <args>` there, with a script step's environment) }, each call
-// -> { code, text }. Importing it runs nothing; drive.mjs and the tests import it.
+// tree), record(...args) (`node .saen/review-record.mjs <args>` there, with a script step's environment), dir (the
+// driver's state folder of the epic) }, each call -> { code, text }. Importing it runs nothing; drive.mjs and the tests import it.
 //
 // THE RECORDS.
 //   start  before a security or final review session starts: `start --kind security|final` on the integration tip the
@@ -45,9 +45,9 @@ export function findingIds(said) {
   return (named.length > 0 ? named : made).slice(0, 200)
 }
 
-/** `start` for the review `kind` on the integration tip: { id, commit }; throws why not. */
-export function reviewStart(x, kind) {
-  const head = x.git('rev-parse', 'HEAD')
+/** `start` for the review `kind` on the integration tip (or on `at`, a 1.9.6 review's commit): { id, commit }; throws why not. */
+export function reviewStart(x, kind, at = null) {
+  const head = at === null ? x.git('rev-parse', 'HEAD') : { code: 0, text: at }
   const commit = String(head.text ?? '').trim()
   if (head.code !== 0 || !COMMIT.test(commit)) throw new Error('git rev-parse HEAD failed in the integration worktree')
   const ran = x.record('start', '--epic', x.epic, '--commit', commit, '--kind', kind)
@@ -57,12 +57,13 @@ export function reviewStart(x, kind) {
 }
 
 /** The keeper's token-log line for the review session of `step` (THE RECORDS, done); null, or why it cannot be written. */
-function tokenLine(x, kind, step) {
+function tokenLine(x, kind, step, now) {
   const common = x.git('rev-parse', '--path-format=absolute', '--git-common-dir')
   const dir = String(common.text ?? '').trim()
   if (common.code !== 0 || !isAbsolute(dir)) return 'git cannot name the common folder of the token log'
   const path = join(dir, 'saen', 'agent-runs.jsonl')
-  const line = { time: new Date(step.ended).toISOString(), agentId: step.session, agentType: 'drive', stage: STAGE[kind], epic: x.epic, model: step.model ?? null }
+  const ended = new Date(step.ended).toISOString()
+  const line = { time: now ?? ended, agentId: step.session, agentType: 'drive', stage: STAGE[kind], epic: x.epic, model: step.model ?? null, ...(now ? { ended } : {}) }
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) return `${path} is not a plain file`
@@ -73,10 +74,11 @@ function tokenLine(x, kind, step) {
   }
 }
 
-/** `done` for the review of `step` with the finding ids of its reply `said`; null, or why it was not recorded. */
-export function reviewDone(x, kind, step, said) {
+/** `done` for the review of `step` with the finding ids of its reply `said`; null, or why it was not recorded. now: the
+ * token line's time for a 1.9.6 review recorded late (oldReviews), with the session's own end beside it as `ended`. */
+export function reviewDone(x, kind, step, said, now = null) {
   if (!step.review) return `the ${kind} review has no start record`
-  const why = existsSync(join(x.tree, '.saen', 'agent-runs.mjs')) ? tokenLine(x, kind, step) : null
+  const why = existsSync(join(x.tree, '.saen', 'agent-runs.mjs')) ? tokenLine(x, kind, step, now) : null
   if (why) return why
   const ids = findingIds(said)
   const ran = x.record('done', '--id', step.review.id, '--findings', ids.length > 0 ? ids.join(',') : 'none')
@@ -85,9 +87,36 @@ export function reviewDone(x, kind, step, said) {
   return null
 }
 
+/** A driver resumed from kit 1.9.6 state (final review #6): 1.9.6 ran the reviews with no records, so each review step
+ * that is ok with no `review` gets its start and done now, on the commit the reviews read (units:1's `at`: nothing
+ * commits between it and the reviews), with the finding ids of its kept reply (x.dir/steps/<kind>.reply); its token
+ * line carries the time it is written. When the reviews or the checks asked for a fix, a full:1 that ran before the
+ * reviews (1.9.6's order), with no full:2 passed after them, is dropped, so the one full run comes after the fix.
+ * null, or why not. */
+function oldReviews(x, state) {
+  const old = KINDS.filter((kind) => state.steps[kind]?.state === 'ok' && !state.steps[kind].review)
+  const commit = String(state.steps['units:1']?.at ?? '')
+  if (old.length > 0 && !COMMIT.test(commit)) return `the ${old[0]} review ran with no records (kit 1.9.6), and the commit it read is not known`
+  for (const kind of old) {
+    const [step, said] = [state.steps[kind], attempt(() => readFileSync(join(x.dir, 'steps', `${kind}.reply`), 'utf8'))]
+    if (said === null) return `the ${kind} review ran with no records (kit 1.9.6), and its reply is gone`
+    const started = attempt(() => reviewStart(x, kind, commit), null)
+    if (started === null) return `review-record.mjs start of the ${kind} review (kit 1.9.6) failed`
+    step.review = started
+    const why = reviewDone(x, kind, step, said, new Date().toISOString())
+    if (why) return (delete step.review), why // a new start next time; this one goes stale
+  }
+  const [full, S] = [state.steps['full:1'], state.steps]
+  const fixed = full?.state === 'red' || S['units:1']?.state === 'red' || (S.security?.findings ?? 0) + (S.final?.findings ?? 0) > 0 // 1.9.6's fix
+  if (old.length > 0 && fixed && old.every((kind) => full?.started < S[kind].started) && S['full:2']?.state !== 'ok') delete S['full:1']
+  return null
+}
+
 /** `fixed` for each merged final fix round not yet bound to both reviews (a round's tip: the integration tip when it is
- * first seen, right after its merge); null, or why not. */
+ * first seen, right after its merge); null, or why not. The reviews of a 1.9.6 run are recorded first (oldReviews). */
 export function bindFixes(x, state) {
+  const old = oldReviews(x, state)
+  if (old) return old
   for (const round of ROUNDS.map((id) => state.steps[id]).filter((step) => step?.state === 'ok')) {
     round.head ??= String(x.git('rev-parse', 'HEAD').text ?? '').trim()
     if (!COMMIT.test(round.head)) return `the tip of ${round.id} cannot be read`

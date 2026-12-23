@@ -201,6 +201,35 @@ describe('the records come first', () => {
     expect(f.calls.launch.some((o) => o.id === 'full-check.mjs start')).toBe(false)
     expect((await reviews(l)).every((r) => r.state === 'open')).toBe(true)
   }, 60_000)
+  it('a drive resumed from 1.9.6 state at the final gate (reviews ran with no records, the full run before them): records on the reviewed commit, the fix bound, one full run after it, no review again (final review #6)', async () => {
+    const l = lab({ guard: true })
+    const said = { final: 'M1: the c file has no end line\nFINDINGS: 0 1 0' }
+    expect(await start(await fake(l, { said })), 'the first drive').toBe(0)
+    // 1.9.6's state: the same steps, the reviews with no records, its full:1 before them, nothing after the fix's units
+    const st = stateOf(l)
+    const order = started(l)
+    const merged = st.steps['mergefix:final'].head // the fix's merge
+    for (const id of order.slice(order.indexOf('full:1'))) delete st.steps[id]
+    for (const kind of ['security', 'final']) delete st.steps[kind].review
+    delete st.steps['mergefix:final'].head
+    delete st.steps['mergefix:final'].bound
+    st.steps['full:1'] = { id: 'full:1', state: 'ok', started: st.steps.failbefore.started, at: st.steps['units:1'].at }
+    Object.assign(st, { end: null, keeper: null })
+    writeFileSync(join(l.dir(), 'state.json'), `${JSON.stringify(st)}\n`)
+    rmSync(join(l.state, 'check-records'), { recursive: true, force: true }) // 1.9.6 kept no review records
+    const f = await fake(l, { said })
+    expect(await start(f), f.calls.err.join('\n')).toBe(0)
+    const after = stateOf(l)
+    const got = await reviews(l)
+    // the round's tip: the integration tip when the resumed driver first sees it (1.9.6 kept none), which the full run checks
+    const tip = after.steps['full:1'].at
+    expect([after.steps['mergefix:final'].head, git(l.int, 'merge-base', '--is-ancestor', merged, tip).status === 0]).toEqual([tip, true])
+    expect(got.map((r) => [r.kind, r.state, r.commit, r.done.findings, r.done.attested, r.fixes])).toEqual([
+      ['security', 'done', st.steps['units:1'].at, [], 'token-log', [tip]], ['final', 'done', st.steps['units:1'].at, ['M1'], 'token-log', [tip]]])
+    expect([sessions(f, 'security'), sessions(f, 'final'), sessions(f, 'finalfix')]).toEqual([0, 0, 0])
+    expect(f.seen.gate.map((g) => [g.review, g.refused])).toEqual([[got[1].id, undefined]])
+    expect([after.steps['full:1'].state, f.calls.launch.filter((o) => o.id === 'full-check.mjs start').length]).toEqual(['ok', 1]) // run again, after the fix
+  }, 60_000)
   it('fullWhy and bindFixes: no full run before both reviews are done and each merged fix round is bound to both', async () => {
     const F = await kitModule('drive-final.mjs')
     const done = (id) => ({ state: 'ok', review: { id, commit: 'a'.repeat(40), done: true } })
