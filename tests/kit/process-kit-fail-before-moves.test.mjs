@@ -422,6 +422,29 @@ describe('118 final review #1: a test changed in place is no split of itself; a 
   }, 30_000)
 })
 
+describe('118 final review #8: a mutation that only makes the module throw on load proves nothing', () => {
+  it('the runner says the suite failed to load (vitest Failed Suites): not proven (exit 3), not a backfill', () => {
+    const patch = diff('src/a.mjs', ['export const a = 1'], ['export const a = 1', "throw new Error('boom')"])
+    const l = lab({ added: { 'tests/b.test.mjs': checks('tests/b.test.mjs'), [PATCH]: patch } })
+    // a runner that, as vitest does, prints the file and "Failed Suites" when the test file cannot load
+    writeFileSync(join(l.dir, 'suite.mjs'), "import { resolve } from 'node:path'\nimport { pathToFileURL } from 'node:url'\n" +
+      'const file = process.argv[2]\ntry {\n  await import(pathToFileURL(resolve(file)).href)\n} catch (error) {\n' +
+      '  console.log(` FAIL  ${file} [ ${file} ]\\n${error}\\n Failed Suites 1`)\n  process.exit(1)\n}\n')
+    const r = run(l, ['--backfill', 'tests/b.test.mjs', '--mutation', PATCH, '--', 'node', join(l.dir, 'suite.mjs'),
+      '{file}'])
+    expect(r.err).toContain('not proven: with the mutation it fails by an import or syntax error')
+    expect([r.status, exits(l)]).toEqual([1, [['tests/b.test.mjs', 3]]]) // before the fix: [0, [[..., 6]]]
+  }, 90_000)
+  it('BROKEN holds the suite-level lines of vitest, jest and pytest', async () => {
+    const { BROKEN } = await moves()
+    for (const line of ['⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯', '  ● Test suite failed to run', '____ ERROR collecting tests/test_a.py ____',
+      '!!!! Interrupted: 1 error during collection !!!!']) {
+      expect(BROKEN.some((pattern) => pattern.test(line)), line).toBe(true)
+    }
+    expect(BROKEN.some((pattern) => pattern.test('AssertionError: expected 2 to be 1'))).toBe(false)
+  })
+})
+
 describe('118 final review #2: a move or a split part keeps what its imports name', () => {
   const always = { 'tests/unit/fake/always3.js': 'export const a = 1\n' }
   it('git mv with the import pointed at ./fake/always3.js: no move, and the test runs under the normal rule', async () => {

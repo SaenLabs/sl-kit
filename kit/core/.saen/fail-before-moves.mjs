@@ -35,7 +35,8 @@
 // docs/epics/<folder>/ with the bytes HEAD's commit has; it touches only non-test files outside test folders (git
 // apply --numstat), at most MAX_PATCH_LINES lines added and removed together, and applies to the base. The command
 // must pass on the base as it is, then end with exit 1 naming the file with the patch applied (git apply; taken out
-// again after), and that failure is not an import or syntax error (BROKEN lines that the first run did not print).
+// again after), and that failure is not an import or syntax error or a test file that did not load (BROKEN lines,
+// such as vitest's Failed Suites, that the first run did not print).
 // Then exit 6. The patch is a word of the command, so the record's files hold its path and sha256.
 // THE PR RULE (check-chain.mjs perFileLines, through provenBy): a PROBED record with exit 1 proves the file, and one
 // with exit 6 when its files hold a file of the epic's folder (the patch); 7 and the rest never. Exits 4 and 5 are not
@@ -84,11 +85,13 @@ export const MISSING = Object.freeze([
   ['vitest', /Failed to resolve import "([^"]+)" from "([^"]+)"/, (m) => ({ spec: m[1], from: m[2] })],
   ['pytest', /ModuleNotFoundError: No module named '([^']+)'/, (m) => ({ spec: m[1], from: null, python: true })],
 ])
-/** An import or syntax error: a mutation that only breaks loading or parsing proves nothing. */
+/** An import or syntax error, or a test file that did not load (a runner's suite-level failure: vitest, jest,
+ * pytest): a mutation that only breaks loading or parsing proves nothing. */
 export const BROKEN = Object.freeze([/SyntaxError\b/, /\bUnexpected token\b/, /Transform failed with \d+ error/,
   /\bParseError\b/, /\bIndentationError\b/, /\bTabError\b/, /ERR_INVALID_TYPESCRIPT_SYNTAX/,
   /does not provide an export named/, /\bImportError\b/, /\bModuleNotFoundError\b/, /ERR_MODULE_NOT_FOUND/,
-  /Cannot find (?:module|package) '/, /Failed to (?:load url|resolve import)/])
+  /Cannot find (?:module|package) '/, /Failed to (?:load url|resolve import)/, /\bFailed Suites\b/,
+  /Test suite failed to run/, /\bERROR collecting\b/, /\berrors? during collection\b/])
 
 /** The missing modules a line names (MISSING). */
 export function missingIn(line) {
