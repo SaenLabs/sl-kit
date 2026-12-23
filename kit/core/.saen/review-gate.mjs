@@ -25,7 +25,7 @@
 //       read them), git's rename detection on;
 //   (c) a document: change-map.mjs isDocument (`*.md`, `docs/`), any change.
 // Each done final review of the epic is tried, the newest first. Else the run is refused with the reason and the
-// commands that record a review or a fix. Records that cannot be read, or default settings in error, refuse it too.
+// commands that record a review, or a fix when a review has findings (review-record.mjs hasFindings). Records that cannot be read, or default settings in error, refuse it too.
 // --NO-REVIEW (full-check.mjs only): a reason of 10 to 300 printable characters starts the run anyway; the runner adds
 // a `no-review` line with its run id to the review store (review-record.mjs recordNoReview) before the run, and one
 // that cannot be written refuses it. With a review that covers the run, --no-review is not needed and not recorded.
@@ -51,7 +51,7 @@ import { fileURLToPath } from 'node:url'
 import { isDocument } from './change-map.mjs'
 import { isTestFile, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openRepo, readDefaultChecks } from './opt-in.mjs'
-import { readLines, recordNoReview, reviewsOf } from './review-record.mjs'
+import { hasFindings, readLines, recordNoReview, reviewsOf } from './review-record.mjs'
 import { safeText } from './run-ledger.mjs'
 // Never a static import of broker.mjs, local-gate.mjs or full-check-plan.mjs (which imports broker.mjs): those two load
 // this file while their own top-level await runs, and a cycle back to them would never settle. They are loaded when used.
@@ -171,8 +171,9 @@ function epicRule({ top, commit, epic, noReview, run, via }, own) {
     const checks = readDefaultChecks(top, (...args) => own.git(top, args))
     if (checks.error !== undefined) return { epic, refused: `the default branch's settings are in error: ${checks.error}` }
     const patterns = checks.checks.testFiles ?? []
-    const finals = reviewsOf(readLines(own), own.wall()).filter((one) => one.epic === epic && one.kind === 'final' && one.state === 'done')
-    found = finals.reverse().map((review) => ({ review, why: coverWhy(top, review, commit, patterns, own) }))
+    const reviews = reviewsOf(readLines(own), own.wall())
+    const finals = reviews.filter((one) => one.epic === epic && one.kind === 'final' && one.state === 'done')
+    found = finals.reverse().map((review) => ({ review, why: coverWhy(top, review, commit, patterns, own), fixable: hasFindings(review, reviews) }))
   } catch (error) {
     return { epic, refused: `the review records cannot be read: ${why(error)}` }
   }
@@ -192,7 +193,8 @@ function epicRule({ top, commit, epic, noReview, run, via }, own) {
     return { epic, noReview, line: `review rule: --no-review (${safeText(noReview)}), recorded against the run (${reason})` }
   }
   const record = `node .saen/review-record.mjs start --epic ${epic} --commit ${commit} --kind final, then done --id <id> --findings <ids|none>`
-  const fix = found.length > 0 ? `; for a fix after a review: node .saen/review-record.mjs fixed --id ${found[0].review.id} --commit ${commit}` : ''
+  const fixable = found.find((one) => one.fixable) // final review #5: the fix way only for a review with findings
+  const fix = fixable ? `; for a fix of its findings: node .saen/review-record.mjs fixed --id ${fixable.review.id} --commit ${commit}` : ''
   const anyway = via === 'full-check' ? '; or start it anyway: node .saen/full-check.mjs start --no-review "<reason>"' : ''
   return { epic, refused: `the final review comes before the full check on ${epic}'s integration branch: ${reason}; record the review: ${record}${fix}${anyway}` }
 }

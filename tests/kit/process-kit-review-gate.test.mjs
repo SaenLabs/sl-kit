@@ -79,10 +79,10 @@ class Lab {
       newId: () => `r${String((this.ids += 1)).padStart(12, '0')}` }
   }
   /** A review of `commit`: its id. done: record its end too. */
-  async review(commit = this.head, { done = true, kind = 'final' } = {}) {
+  async review(commit = this.head, { done = true, kind = 'final', findings = 'none' } = {}) {
     await REC.main(['start', '--epic', EPIC, '--commit', commit, '--kind', kind], this.system)
     const id = `r${String(this.ids).padStart(12, '0')}`
-    if (done) await REC.main(['done', '--id', id, '--findings', 'none'], this.system)
+    if (done) await REC.main(['done', '--id', id, '--findings', findings], this.system)
     return id
   }
   async fixed(id, commit = this.head) {
@@ -136,7 +136,7 @@ describe('DW-3: the rule decides', () => {
 
   it('after the review: test files added or changed and documents pass; an unrecorded code change is refused', async () => {
     const lab = new Lab()
-    const id = await lab.review()
+    const id = await lab.review(lab.head, { findings: 'M1' })
     lab.write('tests/new.test.mjs', 'new\n')
     lab.write('tests/old.test.mjs', 'changed\n')
     lab.write('docs/notes.txt', 'docs\n')
@@ -145,7 +145,24 @@ describe('DW-3: the rule decides', () => {
     lab.commit('app.js', 'three\n')
     const refused = lab.rule()
     expect(refused.refused).toMatch(new RegExp(`: code changed: app\\.js, after review ${id} on ${lab.git('rev-parse', 'HEAD~2').slice(0, 12)}, outside its fix ranges; `))
-    expect(refused.refused).toContain(`for a fix after a review: node .saen/review-record.mjs fixed --id ${id} --commit ${lab.head}`)
+    expect(refused.refused).toContain(`for a fix of its findings: node .saen/review-record.mjs fixed --id ${id} --commit ${lab.head}`)
+  })
+
+  it('final review #5: a review with no findings gets no fix command in the refusal; one with findings does', async () => {
+    const lab = new Lab()
+    await lab.review()
+    lab.commit('app.js', 'any later code\n')
+    const refused = lab.rule()
+    expect(refused.refused).toMatch(/code changed: app\.js/)
+    expect(refused.refused).not.toMatch(/review-record\.mjs fixed/)
+    // a security review of the same commit with findings: its fixes bind to the final review too
+    const other = new Lab()
+    const final = await other.review()
+    await other.review(other.head, { kind: 'security', findings: 'H1' })
+    other.commit('app.js', 'the security fix\n')
+    expect(other.rule().refused).toContain(`for a fix of its findings: node .saen/review-record.mjs fixed --id ${final} --commit ${other.head}`)
+    await other.fixed(final)
+    expect(other.rule().review).toBe(final)
   })
 
   it('a deleted test file and a renamed one are refused; never counted as test changes', async () => {
@@ -163,7 +180,7 @@ describe('DW-3: the rule decides', () => {
 
   it('a recorded fix range counts as reviewed; a code change after it does not', async () => {
     const lab = new Lab()
-    const id = await lab.review()
+    const id = await lab.review(lab.head, { findings: 'H1' })
     lab.commit('app.js', 'the fix\n')
     expect(lab.rule().refused).toBeDefined()
     await lab.fixed(id)

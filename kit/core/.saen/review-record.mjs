@@ -14,7 +14,9 @@
 //       records its end and its findings (a comma list of ids such as H1,M2, or none). A review whose start is over 3 h
 //       old with no end is stale: it counts as ended, and `done` refuses it (start a new one)
 //   node .saen/review-record.mjs fixed --id <id> --commit <sha>
-//       binds the fix range <review commit>..<sha> to that review (done first; <sha> must hold the review's commit)
+//       binds the fix range <review commit>..<sha> to that review (done first; <sha> must hold the review's commit).
+//       A review with no findings still takes one: the driver binds the fix of a red full run to both reviews
+//       (docs/workflow/drive.md); review-gate.mjs offers the command only for a review with findings (hasFindings)
 //   node .saen/review-record.mjs status [--epic <folder>]
 //       one line a review, oldest first: `<id> <kind> <epic> <commit 12> <state>`, the state `open since <time>`,
 //       `stale (started <time>, no done in 3 h)` or `done <time>, findings <ids|none>, <attested>`, then its fix
@@ -40,7 +42,7 @@
 //   { v: 1, time, op: 'no-review', epic, commit, run, reason }   a full run started with --no-review (review-gate.mjs)
 //   id: `r` and 12 hex digits; time: when it was written, ISO.
 //
-// Exports: SYSTEM, STALE_MS, ID, isLine, readLines(system), reviewsOf(lines, now), appendReview(line, system),
+// Exports: SYSTEM, STALE_MS, ID, isLine, readLines(system), reviewsOf(lines, now), hasFindings, appendReview(line, system),
 // recordNoReview(facts, system), main(args, system).
 import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
@@ -146,6 +148,11 @@ export function reviewsOf(lines, now) {
     state: one.done !== null ? 'done' : now - Date.parse(one.start) > STALE_MS ? 'stale' : 'open',
   }))
 }
+
+/** True when `review` (done) has findings, or a done review of the same epic on the same commit has (a security
+ * review's fixes then bind to the final review too): when review-gate.mjs's refusal names `fixed` (final review #5). */
+export const hasFindings = (review, reviews) => reviews.some((one) => one.state === 'done' && one.done.findings.length > 0 &&
+  one.epic === review.epic && one.commit === review.commit)
 
 /** Adds the line of a full run started with --no-review (review-gate.mjs); throws why it cannot. */
 export const recordNoReview = ({ epic, commit, run, reason }, system = SYSTEM) =>
