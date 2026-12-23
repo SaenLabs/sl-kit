@@ -369,8 +369,14 @@ describe('DW-5: the PR rule takes the proofs; the base worktree allows the helpe
       put(l.repo, { 'tests/helpers/h.mjs': 'changed\n' })
       expect(of(`--head=${head}`, '--helper=tests/helpers/h.mjs')).toEqual([])
       expect(of('--helper=tests/helpers/h.mjs')).toEqual([])
-      expect(broughtIn(['node', 'other.mjs', 'probe', 'x', `--head=${head}`, `--helper=${PATCH}`, '--', 'x'], l.repo,
-        isTest, SYSTEM)).toEqual([])
+      // 118 final review #21: words that fit (the patch, as above) and only the command differs: a script other than
+      // fail-before.mjs, a word other than probe, or no `--`, brings nothing in
+      const words = (script, word, ...end) => broughtIn(['node', script, word, 'tests/b.test.mjs', `--head=${head}`,
+        '--mutation', PATCH, ...end], l.repo, isTest, SYSTEM)
+      expect(words('/k/.saen/fail-before.mjs', 'probe', '--', 'x')).toEqual([PATCH])
+      expect(words('/k/.saen/other.mjs', 'probe', '--', 'x')).toEqual([])
+      expect(words('/k/.saen/fail-before.mjs', 'run', '--', 'x')).toEqual([])
+      expect(words('/k/.saen/fail-before.mjs', 'probe')).toEqual([])
     }, 30_000)
 })
 
