@@ -28,7 +28,7 @@ const SAEN = join(REPO, 'kit', 'core', '.saen')
 const OPT_IN = join(SAEN, 'opt-in.mjs')
 const RUN_LEDGER = join(SAEN, 'run-ledger.mjs')
 // kit 1.9.2 (story 113.7, DW-6): the stack pool handover note, moved here so settings.md keeps to its stage-file cap
-const FILES = ['story-database-supabase.md', 'playwright-progress.md', 'progress-reporter.mjs', 'stack-port-check.md', 'stack-pool.md']
+const FILES = ['story-database-supabase.md', 'playwright-progress.md', 'progress-reporter.mjs', 'stack-port-check.md', 'stack-pool.md', 'review-order.md']
 const MARKDOWN = FILES.filter((name) => name.endsWith('.md'))
 const BLOCKED = (port) => `port ${port}: a container cannot reach it on the host (a firewall may drop container traffic)`
 
@@ -82,8 +82,8 @@ function bin(programs) {
 }
 const lines = (path) => (existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split('\n') : [])
 
-describe('DW-4: the recipes are five files within the limits, with no product name', () => {
-  it('the folder holds the five files, each at most 350 lines, 30,720 bytes and 120 characters a line', () => {
+describe('DW-4: the recipes are six files within the limits, with no product name', () => {
+  it('the folder holds the six files, each at most 350 lines, 30,720 bytes and 120 characters a line', () => {
     expect(readdirSync(RECIPES).sort()).toEqual([...FILES].sort())
     for (const name of FILES) {
       const text = read(name)
@@ -103,7 +103,7 @@ describe('DW-4: the recipes are five files within the limits, with no product na
   it('every JSON value a recipe quotes passes opt-in.mjs check as written', () => {
     for (const name of MARKDOWN) {
       const found = blocks(read(name), 'json')
-      if (name !== 'playwright-progress.md') expect(found.length, `${name} quotes a value`).toBeGreaterThan(0)
+      if (name !== 'playwright-progress.md' && name !== 'review-order.md') expect(found.length, `${name} quotes a value`).toBeGreaterThan(0)
       for (const text of found) expect(check(JSON.parse(text)), `${name}: ${text.slice(0, 60)}`).toEqual(GOOD)
     }
   })

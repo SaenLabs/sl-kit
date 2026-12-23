@@ -1267,6 +1267,23 @@ server, browser or stack, has no port and is at most 12 hours old), nor the lead
 while the worker is active; the lead's prompt line about a silent worker uses the same test. The guards'
 refusal lines are word for word in `docs/workflow/sessions.md`, "What the guards refuse".
 
+### The review order, file times, ports and the machine file (kit 1.9.7)
+
+The final gate runs the units and the fail-before run, then the final review (and the security review where sign-in,
+data or money changed), then the fixes, built once, then one full check, then the walk. The commands are in
+`docs/workflow/recipes/review-order.md`.
+
+| Name | What it does |
+|---|---|
+| `node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final\|security` | Records that a review starts and prints its id. `done --id <id> --findings <ids\|none>` ends it; `fixed --id <id> --commit <sha>` binds a fix range to it; `status` lists the records. A start with no `done` in 3 h is stale. `done` is self-attested where the guard layer is off. |
+| `review-gate.mjs` | Refuses a full check, the local gate's `verify`, the pre-push run, `broker.mjs run` of the `commands.verifyPr` text and the nightly run on an epic's integration branch with no done final review on the same code. `full-check.mjs start --no-review "<reason>"` (10 to 300 characters) is the logged escape. |
+| `node .saen/broker.mjs port [--count <n>]` | Prints a free port, or `<n>` of them, outside `broker.ports` and the system's dynamic range, not protected, with a 60 s claim so two calls differ. |
+| `SAEN_TIMES_FILE` | The file a full run's command writes one JSON line per file to: `file`, `seconds`, `result`, `shard`, `plannedSeconds`, and `cpuSeconds` where known. |
+| `node .saen/file-times.mjs plan\|export\|import` | `plan --shards <n>` prints each file's time and a balanced split; `export` and `import` move a repo's times to a new machine. Times are kept per machine; a loaded run's times count with the load noted; a cut or killed file saves nothing. |
+| "plan stale", "split this", `fullCheck.splitMinutes` | The end report says "plan stale" when the shards differ by more than a fifth of the longest, and "split this" for a file over half the planned shard or 10 min, the lower. `fullCheck.splitMinutes` changes the limit. |
+| `SAEN_SHARDS_SUGGESTED` | The shard count that the last run's CPU pressure says the grant can feed. Not set where caps are off. |
+| `/etc/saen-kit/machine.json`, then `~/.config/saen-kit/machine.json` | The machine file: `prod.reserveCpu`, `prod.reserveMemGb` and `prod.protected` (`processes`, `containers`, `ports`). The home file is said to be "not protected from agents". Once seen, a missing or bad file refuses every lease until the owner clears it. |
+
 ## Switches
 
 Newer rules start switched off, so updating the kit never changes how a repo works by surprise. Turn one on in

@@ -42,6 +42,14 @@ idle figure. Report those lines; do not open a step's output or a session log to
 could not settle is an entry of `docs/epics/<folder>/ESCALATIONS.md`: show it to the owner with its options, and write
 the owner's answer with `node .saen/escalate.mjs answer --epic <folder> --id E<n> --owner "<their words>"`.
 
+## The order at the end
+
+When every batch is green the driver runs: the units and the fail-before run; the security review (where sign-in, data
+or money changed) and the final review; their fixes, built once; the units; one full check; the walk; the PR. The
+keeper writes each review's record (`node .saen/review-record.mjs start`, `done`, `fixed`); a full check with no done
+final review on the same code is refused. A red full run gets its own fix round and is never reviewed again.
+`node .saen/review-record.mjs status` shows the records.
+
 ## Stop or resume
 
 ```bash

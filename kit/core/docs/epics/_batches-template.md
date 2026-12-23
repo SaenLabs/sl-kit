@@ -27,8 +27,8 @@ Batches are as big as file independence allows: prefer fewer, bigger batches, us
 Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run their own new or changed test files
 once; each story passes the coordinator's READY check before its merge; each batch merge gets one batch check, run
 once by the merger (all unit tests and the browser tests of the changed screens), with no reviewer and no full browser
-run; at the end, the fail-before run, one full run on the final commit with the reviews beside it, and a fix pass that
-re-runs the unit tests and the checks it touches.
+run; at the end, the fail-before run, the reviews and their fixes (recorded with `review-record.mjs`), one full run on
+the final commit, and a fix pass that re-runs the unit tests and the checks it touches.
 
 ## Contracts fixed by this plan
 

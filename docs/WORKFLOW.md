@@ -81,9 +81,9 @@ The model names in the kit are tiers. Use the closest model you have:
   in the story evidence. Each batch merge gets one batch check: all unit tests and the browser tests of the changed
   screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). Builds overlap,
   merges wait; after a red check the fixes are built and the same check runs again. At the end, one fail-before run of
-  the test files the epic added or changed against the base commit (only the tests checked out), and one full run, from
-  a clean build, on the final commit, with the reviews and the walk on the frozen code beside it (§ 3; none per story or
-  per batch), the unit tests green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
+  the test files the epic added or changed against the base commit (only the tests checked out), the final review (and
+  any security review), fixes built once, then one full run on the final commit from a clean build, then the walk (§ 3;
+  not per story or batch), units green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
   pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once
   per epic, only for guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4
   and 5). What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
@@ -110,8 +110,9 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - Build: **Sonnet**; **Opus** for a risky story.
 - The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
-- At the PR (§ 3): the fail-before run and the full run as scripts; the walk on **Sonnet**; the security review on
-  **Fable**, where triggered; the final review as the review tier sets it: on tier A, one **Fable** agent with a
+- At the PR (§ 3), in this order: the fail-before run as a script; the security review on **Fable**, where triggered;
+  the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`); then the full run as a
+  script; the walk on **Sonnet**; the final review as the review tier sets it: on tier A, one **Fable** agent with a
   security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,
   and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
   **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.

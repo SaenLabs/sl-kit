@@ -12,12 +12,13 @@ sets: on tier A, a find stage split between one **Fable** agent with a security 
 **Opus** agent over the rest of the diff, then a disprove stage on **Opus** (`docs/WORKFLOW.md` § 3). Their brief carries
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. When it runs, it
-runs **last**, in that final gate, on the exact commit that will be pushed. Its job is to find what the automated PR
+runs in that final gate, after the units and the fail-before run and before the one full check, on the commit the full
+check will cover; the lead records it (`node .saen/review-record.mjs start`, `done`, `fixed`). Its job is to find what the automated PR
 reviewers would find, before they do, and to report only what survives `## Find, then disprove`.
 
 **Report-only.** It never edits files or commits. It returns a severity-ranked findings table and a
-verdict; the coordinator builds each fix once, with no re-review, and re-runs only the tests it touches
-(`docs/WORKFLOW.md` § 3, "After a final-gate finding").
+verdict; the coordinator builds each fix once, records it with `review-record.mjs fixed`, with no re-review, and
+re-runs only the tests it touches, before the one full check (`docs/WORKFLOW.md` § 3, "After a final-gate finding").
 
 ---
 
@@ -201,7 +202,9 @@ Skip it only when the diff is pure prose with no code, SQL or script, and say so
   extends the project's, never `tsc <file>` (which ignores `tsconfig.json`, its paths and its
   strictness).
 - **The repo's own gates**: the full check, `commands.verifyPr`, on the exact commit to be pushed (the block below).
-  This is the final gate's one `commands.verifyPr` run; do not run it a second time on the same commit. Where
+  This is the final gate's one `commands.verifyPr` run; do not run it a second time on the same commit. A full check
+  is refused until a final review is done on the same code (`review-gate.mjs`), so before the review is recorded this
+  step reads the record and prints what is missing; the one run follows the review and its fixes. Where
   `commands.unitAll` is set, the block reads the full run's record first and starts nothing when a full run and its
   re-runs cover the commit; with no full run it takes the steps of the PR rule (`docs/workflow/finish-and-release.md`,
   "The PR's checks"), so the run leaves its record. Anything else (a red run, a gap after a fix) is printed as a
@@ -347,7 +350,8 @@ finding").
    before this review, once; the fixes made after it are not reviewed again, and there is no
    second Phase 2 (`docs/WORKFLOW.md` § 3).
 5. **Build-and-run beats reading** for SQL and TS: run it.
-6. **Run it last, once, and only when the owner asks**, on the commit that will be pushed. There
-   are no earlier review rounds to replace: the reviews come last (`docs/WORKFLOW.md` § 3).
+6. **Run it once, and only when the owner asks**, before the one full check, on the commit the full check will
+   cover. There are no earlier review rounds to replace: the reviews come before the full check and once
+   (`docs/WORKFLOW.md` § 3).
 7. **No verdict without both passes.** The find pass and the disprove pass are two fresh agents, and the report
    carries both markers for the commit under review (`## Find, then disprove`).

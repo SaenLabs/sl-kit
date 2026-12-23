@@ -13,7 +13,7 @@ main ──► integration branch (the integrationBranch value, filled in)
             ├─► story/XX.2-slug  (worktree <worktreeRoot>/XX.2)   ├ one batch, in parallel
             └─► story/XX.3-slug  (worktree <worktreeRoot>/XX.3)   ┘
             ◄── READY check, merge --no-ff each story, then one batch check
-        final gate (once: fail-before run, full run, walk, reviews) ──► retro ──► one PR
+        final gate (once: units, fail-before, reviews, their fixes, one full run, walk) ──► retro ──► one PR
 ```
 
 Builds overlap, merges wait: the next batch builds while the last is checked, merges on green. Two groups of stories
@@ -332,10 +332,10 @@ suite, a build or a stress run started by hand) is started as
 A full check (`commands.verifyPr`, `full-check.mjs`, the local gate's `verify`, or CI on a pushed branch) never holds
 the coordinator. Before it starts one, it writes in the handoff's "Running now" list what waits on the result: only the
 steps that need the check to pass, such as the push, the PR, the release, or the merge of the fix the run checks. Then
-it starts every step that does not need the result: the next batch, the reviews and the walk of the same commit, the
-retro, the release notes, the adoption work in another repo. When the run fails, the fix goes to the story that
-caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch, with no
-re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.
+it starts every step that does not need the result: the next batch, the walk of the same commit, the retro, the
+release notes, the adoption work in another repo, not the earlier reviews. When the run fails, the fix goes to the
+story that caused it, and only what the fix changes is redone: the final-gate fixes re-run only the tests they touch,
+with no re-review (§ 3), and a later story merges the fix when it touches the same files. Nothing else is redone.
 
 The watchman is one script for the whole computer, `node .saen/watchman.mjs`. It is off until a repo sets
 `watchman.enabled` and runs the adoption step `node .saen/watchman.mjs install`, which sets up one user timer. It spends
