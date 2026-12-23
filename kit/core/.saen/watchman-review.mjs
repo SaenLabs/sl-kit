@@ -26,7 +26,7 @@
 //   1. it was started with --no-review (its label, or a no-review line of the store): the reason
 //   2. reviewRule refuses its commit (no done final review covers it, or the records cannot be read): the reason
 //   3. a review of its epic (final or security) started at or before the run's start, under 3 h before it, and had
-//      no done by then: that review
+//      no done by then, and no later review of the same kind and epic was done by then (an abandoned start): that review
 //   4. the review that covers it (reviewRule's) was done after the run started: that review
 // Subject: `run <id>`, `lease <id>` or `full run of <time>`; repo: the run's; the action names the run, its epic and
 // commit, and the reason or the review. The finding is open while the
@@ -87,7 +87,9 @@ function actionOf(run, rule, reviews) {
     return `${at} has no passing review decision (${reason})`
   }
   const open = reviews.find((one) => one.epic === rule.epic && Date.parse(one.start) <= run.start &&
-    run.start - Date.parse(one.start) <= STALE_MS && (one.done === null || Date.parse(one.done.time) > run.start))
+    run.start - Date.parse(one.start) <= STALE_MS && (one.done === null || Date.parse(one.done.time) > run.start) &&
+    !reviews.some((later) => later.epic === one.epic && later.kind === one.kind && Date.parse(later.start) > Date.parse(one.start) &&
+      later.done !== null && Date.parse(later.done.time) <= run.start)) // final review #17: an abandoned start a later review replaced
   if (open !== undefined) return `${at} started ${iso(run.start)} while ${open.kind} review ${open.id} was open (started ${open.start})`
   const covering = reviews.find((one) => one.id === rule.review)
   if (covering?.done && Date.parse(covering.done.time) > run.start) {
