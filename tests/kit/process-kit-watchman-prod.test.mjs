@@ -87,6 +87,18 @@ describe('the guard', () => {
     expect(loaded === null || typeof loaded.machineOf === 'function').toBe(true)
     expect(loaded === null).toBe(!existsSync(join(CORE, 'prod-guard.mjs')))
   })
+  it('118 fix: an installed copy (watchman-install.mjs COPIES) loads the real prod-guard.mjs beside it', async () => {
+    const here = temp('kit-wm-prod-installed-')
+    const { COPIES } = await import(join(CORE, 'watchman-install.mjs'))
+    expect(COPIES).toContain('prod-guard.mjs')
+    for (const file of COPIES) copyFileSync(join(CORE, file), join(here, file))
+    const copy = await import(pathToFileURL(join(here, 'watchman-prod.mjs')).href)
+    const guard = await copy.SYSTEM.guard()
+    expect(guard).not.toBeNull()
+    expect(Object.keys(guard).sort()).toEqual(Object.keys(await import(join(CORE, 'prod-guard.mjs'))).sort())
+    const machine = guard.machineOf({ machinePaths: () => [join(here, 'no-etc.json')], stateDir: () => temp('kit-wm-prod-installed-state-') })
+    expect(machine.state).toBe('none')
+  })
   it('machineOf gets its own SYSTEM with the pass\'s state folder and home', async () => {
     const l = lab({ guard: guardOf({ state: 'none', protected: { processes: [], containers: [], ports: [] } }) })
     l.guard.SYSTEM = { own: true }
