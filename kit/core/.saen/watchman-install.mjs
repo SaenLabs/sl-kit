@@ -95,7 +95,7 @@ export const COPIES = Object.freeze([
   'local-gate.mjs', 'workers.mjs', 'full-check.mjs', 'full-check-plan.mjs', 'full-check-results.mjs', 'full-check-time.mjs', 'chain-links.mjs',
   'check-chain.mjs', 'rerun.mjs', 'rerun-records.mjs', 'pr-base.mjs', 'red-cut.mjs', 'failure-log.mjs', 'kit-feedback.mjs', 'owed.mjs',
   'size-check.mjs', 'review-tier.mjs', 'story-ready.mjs', 'story-ready-records.mjs', 'builder-return.mjs', 'usage.mjs', 'usage-lines.mjs',
-  'token-collect.mjs', 'token-sessions.mjs',
+  'token-collect.mjs', 'token-sessions.mjs', 'file-times.mjs', 'shard-demand.mjs', // 1.9.7: full-check-results.mjs imports them (118.6, 118.10)
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'

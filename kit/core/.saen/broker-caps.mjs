@@ -61,8 +61,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { openState, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
-const NAME = 'broker'
-const GIB = 1024 ** 3
+const [NAME, GIB] = ['broker', 1024 ** 3]
 const CLASSES = ['release', 'final', 'builder', 'nightly']
 const TIMEOUT_MS = 10_000
 const LITERAL_FROM = 254 // systemd-run --expand-environment
@@ -376,6 +375,8 @@ function cpuSeconds(lease, system) {
 }
 /** The CPU-seconds of a lease's own work now (its scope's cpu.stat, else its process tree), or null. */
 export const cpuSecondsOf = (lease, system = SYSTEM, found = attempt(() => cpuSeconds(lease, system))) => (Number.isFinite(found) && found >= 0 ? found : null)
+/** A read helper (118.10; shard-demand.mjs reads cpu.pressure and cpu.stat there): a lease's cgroup folder, its scope's, else its process's own; or null. */
+export const cgroupOf = (lease, system = SYSTEM, path = lease?.scope !== undefined ? String(lease.scope).replace(/^\/+/, '') : lease?.pid > 1 ? attempt(() => /^0::\/(\S+)$/m.exec(system.readFile(`/proc/${lease.pid}/cgroup`).toString('latin1'))?.[1]) : undefined) => (typeof path === 'string' ? scopeDir({ scope: path }) : null)
 /** The parent of a process (Linux: its stat file; macOS: ps), or null when it cannot be read. */
 export function parentOf(pid, system = SYSTEM) {
   return attempt(() => {
