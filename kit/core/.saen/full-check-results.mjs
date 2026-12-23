@@ -54,7 +54,8 @@
 //           file with a cut-rerun on the run's commit, then to fix and re-run (each re-run runs them again)
 //   maps    a run that passed while the computer was not loaded keeps its map for every reader; a red one with a
 //           complete list keeps it for its own chain only; no other run keeps one (a red and cut run's map is partial)
-// A run that was stopped, timed out or ended by a signal leaves neither. Any run: its times and end report (file-times.mjs).
+// A run that was stopped, timed out or ended by a signal leaves neither. Any run: its times and end report (file-times.mjs)
+// and its CPU starvation (shard-demand.mjs; envOf starts the watch, closeRun ends it, SAEN_SHARDS_SUGGESTED in envOf).
 //
 // THE SAVED LIST: `<state folder>/check-records/<repo id>.fullfails.jsonl`, beside the check records, with their folder
 // and file modes, lock, size limit (16 MiB, then `.1`, one kept) and `prev` chain (check-records.mjs THE CHAIN; a line
@@ -99,6 +100,7 @@ import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
 import * as TIMES from './file-times.mjs'
 import { CUT_SUFFIX, cutNames, isCutList } from './red-cut.mjs'
+import * as DEMAND from './shard-demand.mjs'
 import { parseFailureList } from './rerun.mjs'
 import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
 import { labelOf, reviewRule } from './review-gate.mjs'
@@ -352,12 +354,12 @@ export const logAgain = (top, reason, state) => logOverride('full-check start --
  * one, no map folder is made, and plan.reused is { map: 'kept from <commit 12>' } for the run's result.
  */
 export function envOf(plan, dir, lease, top, commit, system) {
+  const suggested = DEMAND.watch(lease, dir, top, commit, system) // 118.10: the CPU watch; SAEN_SHARDS_SUGGESTED
   if (!plan.on) return {}
-  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 },
-    storesOf(top, system))
+  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 }, storesOf(top, system))
   if (found.commit !== undefined) plan.reused = { map: `kept from ${short(found.commit)}` }
   for (const name of [...(plan.reused ? [] : [FILES.map]), FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
-  return { SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
+  return { ...suggested, SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
     SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: plan.reused ? undefined : join(dir, FILES.map),
     SAEN_RUN_DIR: join(dir, FILES.out), SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
 }
@@ -435,7 +437,7 @@ function saveFailures(facts, stores) {
  */
 export async function closeRun(plan, facts, system) {
   const review = plan.review == null ? {} : { review: plan.review }
-  return { ...closeUnits(plan, facts, system), ...review, ...(await passAfter(facts, system)), ...TIMES.afterRun(facts, system) }
+  return { ...closeUnits(plan, facts, system), ...review, ...(await passAfter(facts, system)), ...TIMES.afterRun(facts, system), ...DEMAND.afterRun(facts, system) }
 }
 
 /** THE PASS RECORD: { passRecord: 'saved' | 'not saved: <why>' } for a run that passed or changed, else {}.
@@ -485,7 +487,7 @@ function closeUnits(plan, facts, system) {
 export function linesOf({ path, record, result }) {
   const lines = [...(typeof result?.review === 'string' ? [`review: ${result.review}`] : []),
     ...(typeof result?.passRecord === 'string' ? [`local-gate pass record: ${result.passRecord}`] : []),
-    ...(typeof result?.map === 'string' ? [`map: ${result.map}`] : []), ...TIMES.linesOf(result)]
+    ...(typeof result?.map === 'string' ? [`map: ${result.map}`] : []), ...TIMES.linesOf(result), ...DEMAND.linesOf(result)]
   if (!Array.isArray(result?.failed)) return lines
   const rerun = `node .saen/rerun.mjs --run ${join(path, FILES.out)} --since ${short(record?.commit ?? '')}`
   const cut = `clear each of the ${result.cut?.length} cut files with a cut-rerun on ${short(record?.commit ?? '')} ` +

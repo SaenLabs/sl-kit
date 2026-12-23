@@ -136,6 +136,7 @@
         ".saen/chain-links.mjs",
         ".saen/full-check-results.mjs",
         ".saen/file-times.mjs",
+        ".saen/shard-demand.mjs",
         ".saen/pr-base.mjs",
         ".saen/stricter-tests.mjs",
         ".saen/owed.mjs",
