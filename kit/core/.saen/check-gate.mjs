@@ -89,6 +89,7 @@ import { mergeProblem, newestRun, storyId } from './chain-links.mjs'
 import { advised, chainLines, FIX_NEXT, defaultCommands, Doubt, joinsFixes, lightLinks, linkCovers, newRules, newTipLines,
   perFileLines, startLines, tools, uncleared } from './check-chain.mjs'
 import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { prPairs } from './fail-before-moves.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { owedLines } from './owed.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
@@ -309,8 +310,10 @@ function failBeforeLines({ git, top, epic, head, settings, base, rules }, system
   }))
   const stricter = stricterPaths({ top, head, base, epic, paths: tests }, withGit(system, git))
   if (!stricter.ok) return [`checks: ${safeText(stricter.why)}`]
+  let pairs // the moves and splits judged again from git (fail-before-moves.mjs prPairs), never a record's word
+  try { pairs = prPairs({ git, base, head, isTest: (path) => isTestFile(path, settings.checks.testFiles) }) } catch (error) { return [`checks: ${safeText(error.message)}`] }
   return tests.flatMap((path) => {
-    const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles })
+    const lines = perFileLines({ records, tests: [path], sums, epic, patterns: settings.checks.testFiles, pairs })
     // a changed test that was only made stricter: it ran and passed on the base (the owner answers for it)
     return stricter.counted.has(path) && lines[0] === `checks: ${safeText(path)} passed on the base` ? [] : lines
   })

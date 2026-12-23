@@ -301,18 +301,50 @@ describe('DW-4: a backfilled test is proven by a mutation of the base', () => {
 })
 
 describe('DW-5: the PR rule takes the proofs; the base worktree allows the helpers and the patch', () => {
-  it('check-chain.mjs perFileLines: exits 4 and 5 prove; 6 only with the epic\'s patch; 7 never', async () => {
+  it('check-chain.mjs perFileLines: exits 4 and 5 prove only as git holds them; 6 only with the epic\'s patch; 7 never', async () => {
     const { perFileLines } = await import(pathToFileURL(join(CORE, 'check-chain.mjs')).href)
     const test = { path: 'tests/a.test.mjs', sha256: sha('a') }
-    const lines = (exit, files = [test]) => perFileLines({ records: [{ what: 'fail-before probed', exit, signal: null,
-      files }], tests: [test.path], sums: new Map([[test.path, test.sha256]]), epic: EPIC, patterns: [] })
-    expect([4, 5].map((exit) => lines(exit))).toEqual([[], []])
+    const lines = (exit, files = [test], pairs) => perFileLines({ records: [{ what: 'fail-before probed', exit, signal: null,
+      files }], tests: [test.path], sums: new Map([[test.path, test.sha256]]), epic: EPIC, patterns: [], pairs })
+    const pair = (kind, pure = true) => new Map([[test.path, { kind, from: 'tests/old.test.mjs', pure }]])
+    expect([lines(4, [test], pair('moved')), lines(5, [test], pair('split'))]).toEqual([[], []])
+    // 118 fix: never on the record's word: no pairs, the other kind, or a part that is not pure is refused
+    for (const [exit, pairs] of [[4, undefined], [5, undefined], [4, pair('split')], [5, pair('moved')], [5, pair('split', false)], [5, new Map()]]) {
+      expect(lines(exit, [test], pairs)[0], `${exit}`).toContain('which git at the PR\'s base and head does not hold')
+    }
     expect(lines(6, [test, { path: PATCH, sha256: sha('p') }])).toEqual([])
     for (const files of [[test], [test, { path: 'docs/epics/13-other/a.patch', sha256: sha('p') }]]) {
       expect(lines(6, files)[0]).toContain('is not proven (exit 6;')
     }
     expect(lines(7)[0]).toContain('is not proven (exit 7;')
     expect(lines(2)[0]).toContain('is not proven (exit 2;')
+  })
+  it('118 fix: the PR rule judges a split and a move again from git (prPairs): a forged exit 5 for a part that drops a line is refused', async () => {
+    const { prPairs } = await moves()
+    const { perFileLines } = await import(pathToFileURL(join(CORE, 'check-chain.mjs')).href)
+    const isTest = (path) => /\.test\.mjs$/.test(path)
+    const verdict = (l, path, exit) => {
+      const head = git(l.repo, 'rev-parse', 'HEAD')
+      const gitOf = (...args) => {
+        const r = spawnSync('git', args, { cwd: l.repo, encoding: 'utf8' })
+        return { status: r.status, stdout: r.stdout }
+      }
+      const pairs = prPairs({ git: gitOf, base: l.base, head, isTest })
+      const sum = sha(git(l.repo, 'show', `${head}:${path}`) + '\n')
+      return perFileLines({ records: [{ what: 'fail-before probed', exit, signal: null, files: [{ path, sha256: sum }] }],
+        tests: [path], sums: new Map([[path, sum]]), epic: EPIC, patterns: [], pairs })
+    }
+    // a real split: both parts hold every line of the old test
+    const split = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': TWO }, gone: ['tests/math.test.mjs'] })
+    expect(verdict(split, 'tests/math/one.test.mjs', 5)).toEqual([])
+    // a forged split: the epic keeps only `one` and drops the line of `two`; the record says exit 5 anyway
+    const dropped = lab({ added: { 'tests/math/one.test.mjs': ONE }, gone: ['tests/math.test.mjs'] })
+    expect(verdict(dropped, 'tests/math/one.test.mjs', 5)).toEqual([expect.stringContaining('says split, which git at the PR\'s base and head does not hold')])
+    // a real move, and a forged one (a line of the test body changed)
+    const moved = lab({ added: { 'tests/moved.test.mjs': OLD }, gone: ['tests/math.test.mjs'] })
+    expect(verdict(moved, 'tests/moved.test.mjs', 4)).toEqual([])
+    const changed = lab({ added: { 'tests/moved.test.mjs': OLD.replace('a + 1, 2', 'a + 1, 3') }, gone: ['tests/math.test.mjs'] })
+    expect(verdict(changed, 'tests/moved.test.mjs', 4)).toEqual([expect.stringContaining('says moved, which git')])
   })
   it('check-records.mjs: a probe\'s helper and patch may be untracked only when HEAD has them with those bytes',
     async () => {

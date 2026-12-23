@@ -54,8 +54,8 @@
 // THE FAIL-BEFORE RUNS. With test files added or changed since the base: for each, the newest fail-before record on
 // the base whose only test file is that path, with its sha256 at H, decides. Only a record fail-before.mjs's probe
 // wrote (what PROBED) with exit 1 and no signal proves the test fails on the base (the probe gives exit 1 only when
-// the command ended with exit 1 and its output named the file); as do its exits 4 (moved) and 5 (a part of a split),
-// and 6 (a backfill) with its patch, a file of docs/epics/<epic>/, among the record's files (fail-before-moves.mjs
+// the command ended with exit 1 and its output named the file); as do its exits 4 (moved) and 5 (a part of a split)
+// when git at the PR's base and head holds them (`pairs`, fail-before-moves.mjs prPairs), and 6 (a backfill) with its patch, a file of docs/epics/<epic>/, among the record's files (fail-before-moves.mjs
 // provenBy); exit 0 passed there; a signal or exit 126 and over did not run; anything else is not proven.
 //
 // Exports: Doubt, tools, defaultRefCommits, defaultCommands, chainLines, lightLinks, newRules, newTipLines, startLines,
@@ -471,7 +471,7 @@ export function touchedBy({ top, since, settings, chain, ask }, system) {
  * The fail-before lines for the test files added or changed (BATCHES "Fail-before records"). records: the fail-before
  * records on the base, oldest first; tests: those test files; sums: path -> sha256 at H (null when unreadable).
  */
-export function perFileLines({ records, tests, sums, epic, patterns }) {
+export function perFileLines({ records, tests, sums, epic, patterns, pairs }) { // pairs: prPairs's Map; none: 4/5 refused
   return tests.flatMap((path) => {
     const shown = safeText(path)
     const only = (r) => {
@@ -483,8 +483,10 @@ export function perFileLines({ records, tests, sums, epic, patterns }) {
     if (newest === undefined) {
       return [`checks: no fail-before run of ${shown}: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     }
-    if (newest.what === PROBED && provenBy(newest, epic) && newest.signal === null && newest.result === undefined) return []
+    if (newest.what === PROBED && provenBy(newest, epic, pairs?.get(path)) && newest.signal === null && newest.result === undefined) return []
     if (newest.exit === 0 && newest.signal === null) return [`checks: ${shown} passed on the base`]
+    if (newest.what === PROBED && [4, 5].includes(newest.exit) && newest.signal === null) return [`checks: the fail-before record of ${shown} says ` +
+      `${newest.exit === 4 ? 'moved' : 'split'}, which git at the PR's base and head does not hold: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     const ended = `exit ${newest.exit}${newest.signal ? ` (${newest.signal})` : ''}`
     if (newest.signal !== null || newest.exit >= 126) {
       return [`checks: the fail-before run of ${shown} ended with ${ended}: the test did not run`]
