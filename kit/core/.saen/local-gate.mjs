@@ -828,13 +828,13 @@ function savePass(context, { head, settings, command, judge, known }, minutes) {
 }
 
 /** 118.2, for review-gate.mjs and full-check-results.mjs: verify's own checks (passFacts, refusing as verify would before
- * its run) for a run of commands.verifyPr made in `top` outside verify: { commit, command, save(minutes) }; save is
- * verify's record after the run (savePass). */
+ * its run) for a run of commands.verifyPr made in `top` outside verify: { commit, command, judge, save(minutes) }; judge:
+ * the merge base verify gives as SAEN_JUDGE_BASE (null: none); save is verify's record after the run (savePass). */
 export function passFor(top, system = SYSTEM) {
   const context = openContext({ ...system, cwd: () => top })
   if (realpathSync(context.top) !== realpathSync(top)) refuse(`${top} is not the top folder of its repo`)
   const facts = passFacts(context)
-  return { commit: facts.head.commit, command: facts.command, save: (minutes) => savePass(context, facts, minutes) }
+  return { commit: facts.head.commit, command: facts.command, judge: facts.judge?.commit ?? null, save: (minutes) => savePass(context, facts, minutes) }
 }
 
 // ── the hooks ────────────────────────────────────────────────────────────────

@@ -103,7 +103,7 @@ import { CUT_SUFFIX, cutNames, isCutList } from './red-cut.mjs'
 import * as DEMAND from './shard-demand.mjs'
 import { parseFailureList } from './rerun.mjs'
 import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
-import { labelOf, reviewRule } from './review-gate.mjs'
+import { labelOf, passNot, reviewRule } from './review-gate.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
 
 export const MAX_NAMES = 5000
@@ -447,14 +447,13 @@ async function passAfter({ top, commit, result, dir }, system) {
   if (result !== 'passed') return {}
   try {
     const { passFor, SYSTEM: GATE_SYSTEM } = await import('./local-gate.mjs')
-    const { commit: head, command: judged, save } = passFor(top, { ...GATE_SYSTEM, out: () => {}, err: () => {} })
+    const pass = passFor(top, { ...GATE_SYSTEM, out: () => {}, err: () => {} })
     const shown = storesOf(top, system).git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
-    if (head !== commit) return { passRecord: `not saved: HEAD is not ${short(commit)}` }
-    if (judged !== attempt(() => JSON.parse(shown.stdout).commands.verifyPr)) { // the text the run ran
-      return { passRecord: "not saved: verify runs another commands.verifyPr (the merge base's, optIn.judgeFromMain)" }
-    }
+    if (pass.commit !== commit) return { passRecord: `not saved: HEAD is not ${short(commit)}` }
+    const not = passNot(pass, attempt(() => JSON.parse(shown.stdout).commands.verifyPr)) // the text the run ran
+    if (not !== null) return { passRecord: `not saved: ${not}` }
     const at = JSON.parse(readFileSync(join(dir, 'started'), 'utf8')).at
-    save(Math.max(0, (system.wall() - at) / 60_000))
+    pass.save(Math.max(0, (system.wall() - at) / 60_000))
     return { passRecord: 'saved' }
   } catch (error) {
     return { passRecord: `not saved: ${why(error)}` }

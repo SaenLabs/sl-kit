@@ -62,7 +62,7 @@ process.exitCode = code
 `
 
 class Lab {
-  constructor() {
+  constructor({ optIn = { agentLimits: true }, more = {} } = {}) {
     this.dir = temp('kit-review-full-')
     this.top = join(this.dir, 'repo')
     this.state = join(this.dir, 'state')
@@ -78,7 +78,7 @@ class Lab {
     this.ids = 0
     this.git('init', '-q', '-b', 'main')
     this.write(`docs/epics/${EPIC}/README.md`, '# epic\n')
-    this.write('.saen/process.json', JSON.stringify({ optIn: { agentLimits: true }, fullCheck: { memoryMaxGb: 1 },
+    this.write('.saen/process.json', JSON.stringify({ optIn, ...more, fullCheck: { memoryMaxGb: 1 },
       commands: { verifyPr: `/bin/bash '${this.dir}/check.sh'` } }))
     this.commit('app.js', 'one\n')
     this.git('checkout', '-q', '-b', BRANCH)
@@ -189,6 +189,18 @@ describe('DW-3, DW-4: full-check start meets the review rule on an epic\'s integ
     expect(status).toContain(`final  '${id}'`)
     expect(waited.stdout).not.toMatch(/^review: /m)
     expect(waited.stdout).toContain('\nlocal-gate pass record: saved\n')
+  }, 90_000)
+})
+
+describe('final review #4: a full run never got SAEN_JUDGE_BASE, so it saves no pass record under judgeFromMain', () => {
+  it('optIn.judgeFromMain on at the merge base: the run passes, the record is not saved, and it says why', async () => {
+    const lab = new Lab({ optIn: { agentLimits: true, judgeFromMain: true }, more: { judgeFiles: ['.saen/**'] } })
+    lab.git('update-ref', 'refs/remotes/origin/main', 'main')
+    await lab.review()
+    const { waited } = await lab.full()
+    expect(waited.status, waited.stdout).toBe(0)
+    expect(waited.stdout).toContain(`\nlocal-gate pass record: not saved: optIn.judgeFromMain is on: verify runs commands.verifyPr with SAEN_JUDGE_BASE=${lab.git('rev-parse', 'main')}, and this run had none\n`)
+    expect(existsSync(join(lab.top, '.git', 'saen-local-gate', 'passed', lab.head))).toBe(false)
   }, 90_000)
 })
 

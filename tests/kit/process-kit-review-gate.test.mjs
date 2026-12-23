@@ -398,6 +398,17 @@ describe('DW-4, DW-9: broker.mjs run of HEAD\'s commands.verifyPr (bash -c <text
     expect(lab.runs()).toEqual(['verifyPr', 'verifyPr'])
   })
 
+  it('final review #4: optIn.judgeFromMain on, the run had no SAEN_JUDGE_BASE: no pass record, said', async () => {
+    const lab = new Lab({ settings: { optIn: { agentLimits: true, localGate: true, judgeFromMain: true }, judgeFiles: ['.saen/**'] } })
+    lab.git('update-ref', 'refs/remotes/origin/main', 'main')
+    await lab.review()
+    const ran = run(lab)
+    expect(ran.status, ran.stderr).toBe(0)
+    expect(ran.stderr).toContain(`broker: pass record: not saved (optIn.judgeFromMain is on: verify runs commands.verifyPr with SAEN_JUDGE_BASE=${lab.git('rev-parse', 'main')}, and this run had none)\n`)
+    expect(lab.passRecord()).toBe(false)
+    expect(lab.runs()).toEqual(['verifyPr'])
+  })
+
   it('another bash -c text is not the verifyPr run: no rule, no record; off the branch the rule says off', () => {
     const lab = new Lab()
     const other = run(lab, `${lab.verifyPr} `)

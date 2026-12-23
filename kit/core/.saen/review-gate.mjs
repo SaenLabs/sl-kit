@@ -38,7 +38,8 @@
 // THE PASS RECORD after `broker.mjs run` of the verifyPr text (forBroker): when the command exits 0, local-gate.mjs's
 // passFor saves the pass record with verify's own checks (the judge base, known failures, the top folder, HEAD, its
 // tree and the clean state before and after). The command must be the text verify runs and must run in the top
-// folder; else, and on a tree that was not clean, nothing is saved, and one line says why.
+// folder; else, and on a tree that was not clean, nothing is saved, and one line says why. Under optIn.judgeFromMain
+// (verify gives the run SAEN_JUDGE_BASE; this run and full-check.mjs's had none) nothing is saved either (passNot).
 //
 // Exports: SYSTEM, integrationName, reviewRule(asked, system), labelOf(rule, runId), forVerify(top, commit), forPush,
 // leasedVerify(top, system), and two that return promises: forBroker(argv, system), inLease(env).
@@ -237,6 +238,13 @@ export function leasedVerify(top, system = SYSTEM) {
   return Number.isInteger(ran.status) ? ran.status : 1
 }
 
+/** Why a run of `ran` (the verifyPr text it ran, with no SAEN_JUDGE_BASE) may not save verify's pass record `pass`
+ * (local-gate.mjs passFor), or null when it may (final review #4: a record keeps judgeBase only for a run that had it). */
+export function passNot(pass, ran) {
+  if (pass.judge !== null) return `optIn.judgeFromMain is on: verify runs commands.verifyPr with SAEN_JUDGE_BASE=${pass.judge}, and this run had none`
+  return pass.command !== ran ? "verify runs another commands.verifyPr (the merge base's, optIn.judgeFromMain)" : null
+}
+
 /** The text of commands.verifyPr in `commit`'s committed settings, or null. */
 function verifyPrAt(top, commit, system) {
   const shown = system.git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
@@ -272,7 +280,7 @@ export async function forBroker(argv, system = SYSTEM) {
   const after = (code) => {
     if (code !== 0) return null
     const here = attempt(() => realpathSync(system.cwd()))
-    let not = passWhy ?? (pass.command !== argv[2] ? "verify runs another commands.verifyPr (the merge base's, optIn.judgeFromMain)" : null)
+    let not = passWhy ?? passNot(pass, argv[2])
     if (not === null && here !== attempt(() => realpathSync(top))) not = 'the command did not run in the top folder, as verify runs it'
     if (not === null) {
       try {
