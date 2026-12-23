@@ -42,7 +42,8 @@
 // of its files' plannedSeconds; real: the sum of their seconds), `times: over 1.5x the plan: <file> ...` for a file whose
 // seconds are over 1.5 x its plannedSeconds, `times: plan stale: ...` when the shards' spread (longest less shortest
 // real) is over 20% of the longest, and `times: split this: <file> ...` for each file whose time (its seconds over the
-// scale) is over the limit: half its shard's planned time or fullCheck.splitMinutes (10 when not set), the lower.
+// scale) is over the limit: half its shard's planned time or fullCheck.splitMinutes (10 when not set), the lower, and
+// never under 1 min.
 // The split files are saved with the run (`split`); splitWarnings gives batch-check.mjs and check-gate.mjs pr one
 // warning line for each one of the newest run that is still a file in the work tree.
 //
@@ -70,6 +71,7 @@ const MAX_SHARDS = 64
 const DEFAULT_SECONDS = 60
 const OWN_RUNS = 3
 const SPLIT_MINUTES = 10
+const SPLIT_FLOOR = 60 // a file of a minute or less is never "split this", however small the shard's plan
 const OVER = 1.5
 const STALE = 0.2
 const MAX_NAMED = 10
@@ -202,7 +204,7 @@ export function reportOf(lines, { scale = 1, splitMinutes } = {}) {
   const cap = (Number.isSafeInteger(splitMinutes) && splitMinutes > 0 ? splitMinutes : SPLIT_MINUTES) * 60
   const split = lines.map((one) => {
     const half = shards.get(one.shard).planned / 2
-    const limit = half > 0 ? Math.min(half, cap) : cap
+    const limit = half > 0 ? Math.max(SPLIT_FLOOR, Math.min(half, cap)) : cap
     return { file: one.file, seconds: one.seconds / scale, limit }
   }).filter((one) => one.seconds > one.limit)
   out.push(...named(split, (one) => `times: split this: ${one.file} ${min(one.seconds)} (limit ${min(one.limit)}: half the planned shard or fullCheck.splitMinutes, the lower)`)

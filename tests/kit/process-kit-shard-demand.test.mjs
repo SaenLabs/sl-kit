@@ -103,7 +103,7 @@ describe('the watch and the end report', () => {
     const { cpu } = run.end()
     expect(run.stopped).toBe(true)
     expect(cpu).toEqual([
-      `cpu: starved 50% of 1.7 min (pressure "some" of saen-${ID}.scope), throttled 500 of 1000 periods; grant 4 CPUs`,
+      `cpu: starved 50% of 1.7 min (pressure "some" of saen-${ID}.scope, one figure for all shards), throttled 500 of 1000 periods; grant 4 CPUs`,
       'cpu: oversubscribed: the shards waited for CPU over 20% of the run',
       'cpu: containers labelled saen.lease are not counted',
       'shards: suggested 4 (grant 4 CPUs / 1 CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED',
@@ -116,7 +116,7 @@ describe('the watch and the end report', () => {
     run.step(100, { cpus: 8, starved: 0 })
     run.times(8, 100, 100)
     expect(run.end().cpu).toEqual([
-      `cpu: starved 0% of 1.7 min (pressure "some" of saen-${ID}.scope), throttled 0 of 1000 periods; grant 8 CPUs`,
+      `cpu: starved 0% of 1.7 min (pressure "some" of saen-${ID}.scope, one figure for all shards), throttled 0 of 1000 periods; grant 8 CPUs`,
       'cpu: containers labelled saen.lease are not counted',
       'shards: suggested 8 (grant 8 CPUs / 1 CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED',
     ])
@@ -151,6 +151,24 @@ describe('the watch and the end report', () => {
     // each 5 s counts the grant read at its start: 11 x 5 s at 4 CPUs, then 9 x 5 s at 8, over 100 s
     expect(lines[0]).toMatch(/; grant 5\.8 CPUs$/)
     expect(lines.at(-1)).toMatch(/^shards: suggested 5 \(grant 5\.8 CPUs \/ 1 CPUs a shard\)/)
+  })
+
+  it('a grant that cannot be read keeps the last one read, else the lease\'s own', () => {
+    const unread = () => { throw new Error('the lease file is gone') }
+    const never = new Run()
+    never.system.leaseGrant = unread
+    never.start()
+    never.step(100, { cpus: 4, starved: 0.5 })
+    never.times(8, 100, 50)
+    expect(never.end().cpu.at(-1)).toMatch(/^shards: suggested 4 \(grant 4 CPUs /)
+    const lost = new Run()
+    lost.grant = 8
+    lost.start()
+    lost.step(50, { cpus: 8, starved: 0 })
+    lost.system.leaseGrant = unread
+    lost.step(50, { cpus: 8, starved: 0 })
+    lost.times(8, 100, 100)
+    expect(lost.end().cpu.at(-1)).toMatch(/^shards: suggested 8 \(grant 8 CPUs /)
   })
 
   it('caps off, macOS, no lease, an unread lease or cgroup: not measured, nothing guessed, no suggestion stored', () => {
@@ -222,9 +240,15 @@ describe('the suggestion', () => {
     expect(DEMAND.planNote(run.top, run.git('rev-parse', 'HEAD'), run.system)).toBe('')
   })
 
-  it('the plan line puts the suggestion beside SAEN_SHARDS', () => {
-    const source = (name) => spawnSync('cat', [join(CORE, name)], { encoding: 'utf8' }).stdout
-    expect(source('full-check-plan.mjs')).toContain('const given = plan.shards === undefined ? \'\' : `SAEN_SHARDS ${plan.shards}${asked.suggested ?? \'\'}; `')
-    expect(source('full-check-plan.mjs')).toContain('suggested: planNote(top, head, system)')
+  it('the plan line puts the suggestion beside SAEN_SHARDS', async () => {
+    const run = new Run()
+    const system = { ...(await import(join(CORE, 'full-check.mjs'))).SYSTEM, ...run.system } // its git reader
+    const line = async () => (await plan.check({ top: run.top, head: run.commit, settings: {}, plan: { on: false, shards: 8 }, command: 'npm run verify', runs: [] }, system)).line
+    expect(await line()).toContain('; SAEN_SHARDS 8; planned time: ') // nothing measured yet
+    run.start()
+    run.step(100, { cpus: 4, starved: 0.5 })
+    run.times(8, 100, 50)
+    run.end()
+    expect(await line()).toContain(`; SAEN_SHARDS 8, suggested 4 (shard-demand.mjs, measured on ${run.commit.slice(0, 12)}); planned time: `)
   })
 })

@@ -218,6 +218,12 @@ describe('the end report', () => {
     expect(TIMES.reportOf(shardLines([[1, 900, 3000]]), { scale: 2 }).split).toEqual([])
   })
 
+  it('never says "split this" for a file of 1 min or less, however small its shard\'s plan', () => {
+    expect(TIMES.reportOf(shardLines([[1, 45, 60]])).split).toEqual([])
+    expect(TIMES.reportOf(shardLines([[1, 60, 10]])).split).toEqual([])
+    expect(TIMES.reportOf(shardLines([[1, 61, 60]])).split).toEqual([{ file: 't/0.test.mjs', seconds: 61, limit: 60 }])
+  })
+
   it('saves the split files with the run; batch-check and check-gate pr warn while one is a file in the work tree', async () => {
     const repo = new Repo()
     repo.write('tests/long.test.mjs', 'x\n')
@@ -237,9 +243,25 @@ describe('the end report', () => {
     expect(err).not.toContain('split this')
     rmSync(join(repo.top, 'tests', 'long.test.mjs'))
     expect(TIMES.splitWarnings(repo.top, repo.system)).toEqual([])
-    const source = readFileSync(join(CORE, 'batch-check.mjs'), 'utf8')
-    expect(source).toContain("import { splitWarnings } from './file-times.mjs'")
-    expect(source).toContain(';[...node.notes, ...splitWarnings(top, system)].forEach(say)')
+  })
+
+  it('batch-check prints the warning before its parts run, and stays green', () => {
+    const repo = new Repo()
+    repo.system = { ...TIMES.SYSTEM, stateDir: () => repo.state } // this machine's own store, as the script reads it
+    repo.write('tests/long.test.mjs', 'x\n')
+    repo.write('docs/epics/1-x/README.md', '# x\n')
+    repo.write('.saen/process.json', JSON.stringify({ commands: { unitAll: 'echo units ran' } }))
+    repo.git('add', '-A')
+    repo.git('commit', '-q', '-m', 'one')
+    repo.git('checkout', '-q', '-b', 'feature/epic-1-x')
+    repo.write('app.js', 'x\n')
+    repo.git('add', '-A')
+    repo.git('commit', '-q', '-m', 'the batch')
+    repo.save([line('tests/long.test.mjs', 700)])
+    const env = { PATH: process.env.PATH, HOME: repo.dir, TMPDIR: repo.dir, LC_ALL: 'C', SAEN_STATE_DIR: repo.state, SAEN_BROKER: 'off' }
+    const r = spawnSync(process.execPath, [join(CORE, 'batch-check.mjs'), '--epic', '1-x'], { cwd: repo.top, env, encoding: 'utf8', timeout: 60_000 })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(r.stdout).toContain(`warning: split this: tests/long.test.mjs ran over the split limit in the full run on ${'a'.repeat(12)}`)
   })
 })
 
