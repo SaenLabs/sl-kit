@@ -3,7 +3,8 @@
  * adopt-grant.mjs — may an agent's sync of a released kit tarball stand, after the owner granted that adopt once?
  * (kit 1.9.7, story 118.11)
  *
- * Part of the process kit (guard layer): identical in every repo, not edited in a repo. Node built-ins and git; the
+ * Part of the process kit (guard layer): identical in every repo, not edited in a repo. Node built-ins, git and
+ * adopt-back.mjs beside it (THE PUT-BACK: hold and resume, given on from there; it imports no kit file); the
  * core layer's approvals-transcript.mjs, check-records.mjs and run-ledger.mjs (beside it in .saen/) are loaded only to
  * judge, so the CLI can import readTarball from the kit folder. Importing it runs nothing. agent-lock.mjs imports it in its judge-file watch (`watch` mode only) for two things:
  *   machinePlaces()  the machine files the watch keeps as judge files (for story 118.12): /etc/saen-kit/machine.json
@@ -14,7 +15,8 @@
  *                    time-out, once it has put every changed path back (THE PUT-BACK); null for any other call
  *                    (lock-sync.mjs judges it, as before).
  *   resume(...)      in each PreToolUse of the watch, before a change is taken as good: the put-back of a refused adopt
- *                    whose hook was killed mid-way (THE PUT-BACK).
+ *                    whose hook was killed mid-way (adopt-back.mjs: a list over 10 min old, or bytes HEAD's committed
+ *                    lock records for that kit version, are never put back).
  * The CLI (`saenlabs-kit sync --tarball <file>`) reads the tarball with readTarball, so both read it alike.
  *
  * THE BYTES RULE (the safety). The change stands only when it is what a sync of that one tarball writes, judged as
@@ -60,11 +62,12 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
+import { hold, resume } from './adopt-back.mjs'
 
 export const ADOPT_MS = 4000
 export const STORE = 'check-records/kit-adopt.jsonl'
@@ -395,67 +398,9 @@ export function adopt(store, place, files, now, changed, run, ms = ADOPT_MS) {
   return 'refused'
 }
 
-// ── the put-back ────────────────────────────────────────────────────────────
-// THE PUT-BACK (final review #7). A refused adopt puts every path the call changed back at once, here, with no spawn
-// and no per-path judging, before the watch logs anything: the hook's 10 s are not spent one path at a time. First the
-// list goes to adopt-pending/<place>.json in the watch's store (hold): each path, what it held before the call (kind,
-// sha, mode; its bytes are the store's blob) and what the refused call left there. Then each path is put back, and the
-// list is removed (resume). A hook killed between the two leaves the list, and the next call's PreToolUse (agent-lock.mjs
-// watchBefore calls resume before it takes anything as good) puts the paths back first: the tarball's bytes are never
-// taken as good; there each path put back gets a changes.jsonl line. A path that no longer holds what the refused call
-// left (changed since) is left as it is.
+// THE PUT-BACK (final review #7): hold and resume, in adopt-back.mjs beside this file.
+export { hold, PENDING_MS, resume } from './adopt-back.mjs'
 
-const pendingOf = (store, top) => join(store.root, 'adopt-pending', `${sha256(Buffer.from(String(top))).slice(0, 24)}.json`)
-const entry = (e) => ({ kind: e?.kind ?? 'absent', sha: typeof e?.sha === 'string' ? e.sha : null, mode: Number.isInteger(e?.mode) ? e.mode & 0o777 : 0o644 })
-function saveAs(path, data, mode) {
-  const draft = `${path}.${process.pid}.${Date.now()}.draft`
-  try {
-    writeFileSync(draft, data, { mode, flag: 'wx' })
-    chmodSync(draft, mode)
-    renameSync(draft, path)
-  } finally {
-    rmSync(draft, { force: true })
-  }
-}
-
-/** Writes the list of a refused call's paths (THE PUT-BACK) for `place`. files: before the call; now: after it. */
-export function hold(store, place, files, now, changed) {
-  const list = changed.map((path) => ({ path, before: entry(files[path]), after: entry(now[path]) }))
-  mkdirSync(join(store.root, 'adopt-pending'), { recursive: true, mode: 0o700 })
-  saveAs(pendingOf(store, place.top), JSON.stringify({ v: 1, top: place.top, list }), 0o600)
-}
-
-/** Puts back the paths of a held list for `place` (THE PUT-BACK) and removes the list: the paths put back. log: a
- * changes.jsonl line for each (adopt's own put-back is logged by the watch). */
-export function resume(store, place, log = true) {
-  const file = pendingOf(store, place.top)
-  const held = json(readRegular(file, FILE_MAX * 16)?.toString('utf8') ?? 'null')
-  if (!isObject(held) || held.top !== place.top || !Array.isArray(held.list)) return []
-  const back = []
-  for (const { path, before, after } of held.list.filter((one) => isObject(one) && safeRel(one.path) && isObject(one.before) && isObject(one.after))) {
-    try {
-      const abs = join(place.top, path)
-      const stat = lstatSync(abs, { throwIfNoEntry: false })
-      const left = stat === undefined ? 'absent' : stat.isFile() ? sha256(readFileSync(abs)) : null
-      if (left === null || left !== (after.kind === 'file' ? after.sha : after.kind === 'absent' ? 'absent' : undefined)) continue
-      const bytes = before.kind === 'file' ? readRegular(join(store.root, 'blobs', String(before.sha)), TARBALL_MAX) : null
-      if (before.kind === 'file' ? bytes === null || sha256(bytes) !== before.sha : before.kind !== 'absent') continue
-      rmSync(abs, { force: true })
-      if (bytes !== null) mkdirSync(dirname(abs), { recursive: true }), saveAs(abs, bytes, before.mode)
-      back.push(path)
-      const line = { time: new Date().toISOString(), top: place.top, path, before: before.sha ?? before.kind, after: after.sha ?? after.kind, when: 'before a call', done: 'put back: a refused adopt the hook did not finish' }
-      if (log) appendFileSync(join(store.root, 'changes.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600 })
-    } catch {
-      // a path that cannot be put back: the watch reports it
-    }
-  }
-  try {
-    rmSync(file, { force: true })
-  } catch {
-    // the list stays; a path put back no longer holds what the refused call left, so it is not put back again
-  }
-  return back
-}
 
 const isMain = () => {
   try {
