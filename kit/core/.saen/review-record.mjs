@@ -4,7 +4,7 @@
 // review-gate.mjs reads them before every run of commands.verifyPr on an epic's integration branch.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo.
-// It uses Node built-ins and the kit's check-records.mjs and run-ledger.mjs beside it. It starts only git, from a list of
+// It uses Node built-ins and the kit's batch-records.mjs, check-records.mjs and run-ledger.mjs beside it. It starts only git, from a list of
 // arguments and never through a shell. Importing it runs nothing; the system argument of each function is for tests.
 //
 //   node .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security
@@ -17,8 +17,9 @@
 //       binds the fix range <review commit>..<sha> to that review (done first; <sha> must hold the review's commit).
 //       Only when there is something to fix (final review #5): the review, or a done review of its epic on the same
 //       commit, has findings (hasFindings), or a red full run of the epic (a full-run check record, what fail or cut)
-//       is on a commit that holds the review's commit and that <sha> holds: the driver binds the fix of a red full run
-//       to both reviews (docs/workflow/drive.md). Else refused, with the reason
+//       or a red units part of its batch check (batch-records.mjs, units or units-shared, exit over 0 or a signal) is
+//       on a commit that holds the review's commit and that <sha> holds: the driver binds the fix of a red units:1 or
+//       a red full run to both reviews (docs/workflow/drive.md). Else refused, with the reason
 //   node .saen/review-record.mjs status [--epic <folder>]
 //       one line a review, oldest first: `<id> <kind> <epic> <commit 12> <state>`, the state `open since <time>`,
 //       `stale (started <time>, no done in 3 h)` or `done <time>, findings <ids|none>, <attested>`, then its fix
@@ -52,6 +53,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { readBatches } from './batch-records.mjs'
 import { appendChained, chained, read as readRecords, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openRepo } from './opt-in.mjs'
 import { openState, repoPath, safeText } from './run-ledger.mjs'
@@ -281,11 +283,14 @@ function done(asked, top, system) {
   return 0
 }
 
-/** True when a red full run of the review's epic (a full-run check record whose what is fail or cut) is on a commit
- * that holds the review's commit and that `commit` holds: the fix round of a red full run (final review #5). */
+/** True when a red full run of the review's epic (a full-run check record whose what is fail or cut), or a red units
+ * part of its batch check (a batch line of units or units-shared with an exit over 0 or a signal), is on a commit that
+ * holds the review's commit and that `commit` holds: the fix round of a red run (final review #5). */
 function redRunBetween(top, review, commit, system) {
-  return readRecords({ kind: 'full-run', epic: review.epic }, system).some((one) => ['fail', 'cut'].includes(one.what) &&
-    isText(one.commit, COMMIT) && holds(top, review.commit, one.commit, system) && holds(top, one.commit, commit, system))
+  const between = (one) => isText(one.commit, COMMIT) && holds(top, review.commit, one.commit, system) && holds(top, one.commit, commit, system)
+  return readRecords({ kind: 'full-run', epic: review.epic }, system).some((one) => ['fail', 'cut'].includes(one.what) && between(one)) ||
+    readBatches({ epic: review.epic }, system).some((one) => ['units', 'units-shared'].includes(one.part) &&
+      (one.exit !== 0 || one.signal !== null) && between(one))
 }
 
 function fixed(asked, top, system) {
@@ -296,7 +301,7 @@ function fixed(asked, top, system) {
     refuse(`${short(commit)} does not come after the review's commit ${short(review.commit)}: a fix range is <review commit>..<fix commit>`)
   }
   if (!hasFindings(review, reviewsOf(readLines(system), system.wall())) && !redRunBetween(top, review, commit, system)) {
-    refuse(`review ${review.id} found nothing (nor did a review of ${review.epic} on ${short(review.commit)}), and no red full run of ${review.epic} ` +
+    refuse(`review ${review.id} found nothing (nor did a review of ${review.epic} on ${short(review.commit)}), and no red full run or units part of ${review.epic} ` +
       `is on a commit from ${short(review.commit)} to ${short(commit)}: there is nothing to fix, so a later commit needs a new review`)
   }
   if (review.fixes.includes(commit)) refuse(`${short(review.commit)}..${short(commit)} is bound to review ${review.id} already`)

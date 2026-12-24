@@ -138,7 +138,7 @@ describe('DW-1: start, done, fixed and status', () => {
     // no findings, no red run: refused, nothing written
     const none = await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)
     expect(none.code).toBe(1)
-    expect(none.err).toMatch(/refused: review r000000000001 found nothing .*no red full run of 7-demo is on a commit from [0-9a-f]{12} to [0-9a-f]{12}: there is nothing to fix/)
+    expect(none.err).toMatch(/refused: review r000000000001 found nothing .*no red full run or units part of 7-demo is on a commit from [0-9a-f]{12} to [0-9a-f]{12}: there is nothing to fix/)
     // a red run on an older commit than the review: still refused
     redRun(lab.base)
     expect((await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)).code).toBe(1)
@@ -151,6 +151,22 @@ describe('DW-1: start, done, fixed and status', () => {
     const bound = await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)
     expect(bound.code, bound.err).toBe(0)
     expect(lab.lines().map((line) => line.op)).toEqual(['start', 'done', 'fixed'])
+  })
+
+  it('final review #5 (c): a red units part of the batch check between the review and the fix binds it; a green one does not', async () => {
+    const BR = await import(join(CORE, 'batch-records.mjs'))
+    const lab = new Lab()
+    const units = (commit, exit) => BR.appendPart({ v: 1, time: new Date(lab.now).toISOString(), epic: EPIC, commit, base: lab.base,
+      part: 'units', clean: true, exit, signal: null, ranS: 60, command: 'c'.repeat(64), checks: null, scope: 'full' }, lab.system)
+    await lab.run('start', '--epic', EPIC, '--commit', lab.head, '--kind', 'final')
+    await lab.run('done', '--id', 'r000000000001', '--findings', 'none')
+    const fix = lab.commit('app.js', 'the units fix\n')
+    units(lab.base, 1) // older than the review
+    units(lab.head, 0) // green
+    expect((await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)).err).toMatch(/no red full run or units part of 7-demo/)
+    units(lab.head, 1) // the red units:1 on the review's commit
+    const bound = await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)
+    expect(bound.code, bound.err).toBe(0)
   })
 
   it('bad arguments exit 2 and name no value', async () => {
