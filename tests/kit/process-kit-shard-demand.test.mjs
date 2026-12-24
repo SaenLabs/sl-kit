@@ -243,6 +243,16 @@ describe('the suggestion', () => {
     expect(DEMAND.demandOf({ ...measure, grant: 1 }, lines(8, 400)).suggested).toBe(1)
   })
 
+  it('a fit within 2% counts: a demand read up to 1.6% over 1 CPU a shard on a 4-CPU grant still suggests 4 (a live run gave 3)', () => {
+    const measure = { cgroup: 'x', wallS: 100, share: 0.5, throttled: 0, periods: 0, cpuS: 0, grant: 4 }
+    const lines = (cpu) => Array.from({ length: 8 }, (_, i) => ({ file: `t/${i}`, seconds: 100, result: 'passed', shard: String(i), plannedSeconds: null, cpuSeconds: cpu }))
+    for (const [cpu, suggested] of [[50, 4], [50.5, 4], [50.8, 4], [47.5, 4], [40, 5], [55, 3]]) {
+      expect(DEMAND.demandOf(measure, lines(cpu)).suggested, String(cpu)).toBe(suggested)
+    }
+    // on an 8-CPU grant, 8 unstarved shards of 0.97 to 1.02 CPUs a shard: 8
+    for (const cpu of [97, 100, 102]) expect(DEMAND.demandOf({ ...measure, share: 0, grant: 8 }, lines(cpu)).suggested, String(cpu)).toBe(8)
+  })
+
   it('is stored per repo, machine and commands.verifyPr; the next run gets SAEN_SHARDS_SUGGESTED and the plan line names it', () => {
     const run = new Run()
     run.start()

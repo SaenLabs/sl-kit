@@ -30,7 +30,8 @@
 // one shard a CPU and never more than that. DEMAND of a shard (from the runner's times file,
 // file-times.mjs): its cpuSeconds (the sum of its files'; when a shard's files have none, the run's CPU-seconds over the
 // shard count) over its unstarved time (its real time x (1 - the starved share)); suggested = floor(grant / the median
-// demand), from 1 to MAX_SHARDS (16, full-check-plan.mjs). A run starved over 95% of its time
+// demand x 1.02), from 1 to MAX_SHARDS (16, full-check-plan.mjs): a fit within 2% counts, the measure's own noise (the
+// scope's other processes, start-up; 8 shards on a 4-CPU quota read 1.00 to 1.01 CPUs a shard, and floor(4 / 1.005) is 3). A run starved over 95% of its time
 // gives no suggestion and says why.
 //
 // THE STORE: `shard-demand/<repo id>/<machine id>.jsonl` in the state folder (ids as file-times.mjs has them), one line a
@@ -53,6 +54,7 @@ export const MAX_SHARDS = 16 // full-check-plan.mjs's; a test holds them equal
 export const EVERY_MS = 5_000
 const OVER = 0.2
 const MOSTLY = 0.95
+const FIT = 1.02
 const NAME = 'shard-demand'
 const WATCHES = new Map() // the run folder -> its watch
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
@@ -148,7 +150,7 @@ export function demandOf(measure, lines) {
   }).filter((d) => d !== null && d > 0)
   if (demands.length === 0) return { why: 'no shard has a CPU time and a real time' }
   const demand = median(demands)
-  return { demand, suggested: Math.max(1, Math.min(MAX_SHARDS, Math.floor(measure.grant / demand + 1e-9))) }
+  return { demand, suggested: Math.max(1, Math.min(MAX_SHARDS, Math.floor((measure.grant / demand) * FIT + 1e-9))) }
 }
 
 const cpus = (n) => `${Math.round(n * 100) / 100} CPUs`
@@ -156,7 +158,7 @@ const cpus = (n) => `${Math.round(n * 100) / 100} CPUs`
 /** THE END REPORT's lines. */
 export function reportLines(measure, demand) {
   if (measure.why) return [`cpu: starvation not measured (${measure.why})`]
-  const source = measure.held > measure.pressure ? `throttled time of ${measure.cgroup}, beside pressure "some" ${Math.round(measure.pressure * 100)}%` : `pressure "some" of ${measure.cgroup}`
+  const source = Math.round(measure.held * 100) > Math.round(measure.pressure * 100) ? `throttled time of ${measure.cgroup}, beside pressure "some" ${Math.round(measure.pressure * 100)}%` : `pressure "some" of ${measure.cgroup}`
   const lines = [`cpu: starved ${Math.round(measure.share * 100)}% of ${min(measure.wallS)} (${source}, one figure for all shards), throttled ${measure.throttled ?? '?'} of ${measure.periods ?? '?'} periods; grant ${cpus(measure.grant)}`]
   if (measure.share > OVER) lines.push('cpu: oversubscribed: the shards waited for CPU over 20% of the run')
   lines.push('cpu: containers labelled saen.lease are not counted')
