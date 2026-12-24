@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BIN, cleanup, makeRepo, put, scratch, sha, sync, LOCK } from '../fixtures/cli/helpers.mjs'
@@ -334,6 +334,53 @@ describe('a refused adopt puts every change back at once (final review #7)', () 
     expect(logged.map((l) => [l.path, l.done])).toEqual([['a.md', 'put back: a refused adopt the hook did not finish'], ['new/deep.md', 'put back: a refused adopt the hook did not finish']])
     expect(existsSync(join(store.root, 'adopt-pending'))).toBe(true)
     expect(resume(store, { top })).toEqual([]) // the list is gone
+  })
+
+  /** A repo whose working tree holds what a killed refused adopt of kit `version` left (a.md, the lock), the list held
+   * at `at`, and HEAD's commit as `committed` says: { top, store, resume, log() }. */
+  async function killed({ at = Date.now(), committed = null } = {}) {
+    const { hold, resume } = await import(pathToFileURL(join(KIT, 'guard', '.saen', 'adopt-grant.mjs')).href)
+    const top = scratch('adopt-top-')
+    const store = { root: scratch('adopt-store-') }
+    mkdirSync(join(store.root, 'blobs'), { recursive: true })
+    mkdirSync(join(top, '.saen'), { recursive: true })
+    const lockOf = (version, a) => `${JSON.stringify({ kitVersion: version, layers: ['core'], files: { 'a.md': `sha256-${sha(Buffer.from(a))}` } }, null, 2)}\n`
+    const [oldLock, newLock] = [lockOf('5.0.0', 'old a\n'), lockOf('5.0.1', 'tarball a\n')]
+    for (const text of ['old a\n', oldLock]) writeFileSync(join(store.root, 'blobs', sha(Buffer.from(text))), text)
+    g(top, 'init', '-q', '-b', 'main')
+    writeFileSync(join(top, 'a.md'), committed === '5.0.1' ? 'tarball a\n' : 'old a\n')
+    writeFileSync(join(top, LOCK), committed === '5.0.1' ? newLock : oldLock)
+    g(top, 'add', '-A')
+    g(top, 'commit', '-q', '-m', 'kit')
+    const file = (text) => ({ kind: 'file', sha: sha(Buffer.from(text)), mode: 0o644, bytes: Buffer.from(text) })
+    const before = { 'a.md': file('old a\n'), [LOCK]: file(oldLock) }
+    const now = { 'a.md': file('tarball a\n'), [LOCK]: file(newLock) }
+    for (const [path, e] of Object.entries(now)) writeFileSync(join(top, path), e.bytes)
+    hold(store, { top }, before, now, ['a.md', LOCK], at) // then the hook is killed
+    const log = () => (existsSync(join(store.root, 'changes.jsonl')) ? readFileSync(join(store.root, 'changes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])
+    return { top, store, resume, log, bytes: () => [readFileSync(join(top, 'a.md'), 'utf8'), JSON.parse(readFileSync(join(top, LOCK), 'utf8')).kitVersion] }
+  }
+
+  it('a held list over 10 minutes old is not resumed: one line says it expired, the list is removed, nothing is put back', async () => {
+    const k = await killed({ at: Date.now() - 11 * 60_000 })
+    expect(k.resume(k.store, { top: k.top })).toEqual([])
+    expect(k.bytes()).toEqual(['tarball a\n', '5.0.1'])
+    expect(k.log().map((l) => l.done)).toEqual([expect.stringMatching(/^not put back: the list of a refused adopt expired \(older than 10 min\)/)])
+    expect(existsSync(join(k.store.root, 'adopt-pending')) && readdirSync(join(k.store.root, 'adopt-pending'))).toEqual([])
+    const fresh = await killed({ at: Date.now() - 9 * 60_000 }) // inside the 10 minutes: put back
+    expect(fresh.resume(fresh.store, { top: fresh.top }).sort()).toEqual(['.saen/process-kit.lock.json', 'a.md'])
+    expect(fresh.bytes()).toEqual(['old a\n', '5.0.0'])
+  })
+
+  it("a path whose bytes HEAD's committed lock records for the tarball's version (the owner synced and committed it) is left as it is", async () => {
+    const k = await killed({ committed: '5.0.1' })
+    expect(k.resume(k.store, { top: k.top })).toEqual([])
+    expect(k.bytes()).toEqual(['tarball a\n', '5.0.1'])
+    expect(k.log().map((l) => [l.path, l.done.split(' (')[0]])).toEqual([['a.md', "not put back: HEAD's committed lock records these bytes for the tarball's kit version"],
+      [LOCK, "not put back: HEAD's committed lock records these bytes for the tarball's kit version"]])
+    const working = await killed() // only the working tree holds the tarball's lock (a killed refused call): put back
+    expect(working.resume(working.store, { top: working.top }).sort()).toEqual(['.saen/process-kit.lock.json', 'a.md'])
+    expect(working.bytes()).toEqual(['old a\n', '5.0.0'])
   })
 })
 

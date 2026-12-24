@@ -83,9 +83,13 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, its merge tip bound
    to both reviews (`review-record.mjs fixed`), then the unit tests again (the complete `batch-check.mjs`, no
    `--parts`, when the first were red). Then the one full run (`full-check.mjs start`, then `wait`), started only when
-   both reviews are done and each fix round is bound, so the review rule lets it start. A red full run gets one fix
-   round of its own (`finalfix:full`, merged and bound the same way), the unit tests and the full run again, never a
-   second review; `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus session); the owner's gates,
+   both reviews are done and each fix round is bound, so the review rule lets it start. A drive resumed from kit 1.9.6
+   state, whose reviews ran with no records, gets them from the keeper: each review is recorded on `units:1`'s commit
+   with the finding ids of its kept reply, and the merged fix round is bound to both. A full run made before the
+   reviews (1.9.6's order) is dropped when a fix was asked for, so the one full run comes after it. A red full run
+   gets one fix round of its own (`finalfix:full`, merged and bound the same way), the unit tests and the full run
+   again, never a second review; `review-tier.mjs` (keeper); the retro and `_evidence/pr-body.md` (one Opus
+   session); the owner's gates,
    `check-gate.mjs pr`, `drive-close.mjs` (it gives a failure the driver retried, whose later try passed, its cause
    from the driver's log, writes and commits `docs/releases/<v>.md`, v the README's `Release:` line, else
    `unreleased-<folder>`, and runs `release-report.mjs check --open-proposals-end-list`: the owner's proposal rows stay

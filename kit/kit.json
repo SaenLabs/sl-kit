@@ -207,7 +207,8 @@
         ".saen/pair-files.mjs",
         ".saen/lock-sync.mjs",
         ".saen/agent-lock-ready.mjs",
-        ".saen/adopt-grant.mjs"
+        ".saen/adopt-grant.mjs",
+        ".saen/adopt-back.mjs"
       ]
     }
   },
