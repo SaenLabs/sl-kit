@@ -22,6 +22,12 @@
 //     it to this commit (check-chain.mjs noNewRun): fix, then rerun.mjs. `--again "<reason>"` starts one all the same.
 //     What cannot be read never holds a full run back
 //   - inside a live lease (SAEN_LEASE) with fewer CPUs than a full run needs.
+// THE REVIEW RULE (kit 1.9.7, after the rules above, with or without unitAll): review-gate.mjs reviewRule; `noReview`
+// (--no-review) starts a run anyway, recorded by the runner (`run`). start and plan print the `review rule:` line. The
+// plan keeps `review` (id, `no-review` or null; closeRun puts it in the result) and `label` (the lease's, labelOf).
+// THE PASS RECORD (kit 1.9.7): after a run that passed, closeRun saves local-gate.mjs's pass record through verify's own
+// checks (passFor) when verify runs the same commands.verifyPr; the result keeps `passRecord` (`saved`, or `not saved:
+// <why>`, also for a run that changed). wait and status print `review: <id>` and `local-gate pass record: <...>`.
 // THE ROOM. It needs fullCheck.minShards x fullCheck.cpuPerShard CPUs, or all beside the reserve on a smaller computer
 // (one line says so), and its own lease waits until it has them. With SAEN_BROKER=off, or a broker that refuses, there
 // is no grant: it runs without SAEN_SHARDS, as full-check.mjs says.
@@ -48,7 +54,8 @@
 //           file with a cut-rerun on the run's commit, then to fix and re-run (each re-run runs them again)
 //   maps    a run that passed while the computer was not loaded keeps its map for every reader; a red one with a
 //           complete list keeps it for its own chain only; no other run keeps one (a red and cut run's map is partial)
-// A run that was stopped, timed out or ended by a signal leaves neither.
+// A run that was stopped, timed out or ended by a signal leaves neither. Any run: its times and end report (file-times.mjs)
+// and its CPU starvation (shard-demand.mjs; envOf starts the watch, closeRun ends it, SAEN_SHARDS_SUGGESTED in envOf).
 //
 // THE SAVED LIST: `<state folder>/check-records/<repo id>.fullfails.jsonl`, beside the check records, with their folder
 // and file modes, lock, size limit (16 MiB, then `.1`, one kept) and `prev` chain (check-records.mjs THE CHAIN; a line
@@ -79,7 +86,7 @@
 //                                      read
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs'
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { batchState, lineWhys, readBatches } from './batch-records.mjs'
 import { classRange, leastCpus, reserveOf } from './broker-caps.mjs'
@@ -91,9 +98,12 @@ import { findMap, saveMap } from './change-map.mjs'
 import { appendChained, chained, covers, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { addFailure } from './failure-log.mjs'
 import { gitEnv, readCommitSettings } from './opt-in.mjs'
+import * as TIMES from './file-times.mjs'
 import { CUT_SUFFIX, cutNames, isCutList } from './red-cut.mjs'
+import * as DEMAND from './shard-demand.mjs'
 import { parseFailureList } from './rerun.mjs'
 import { logOverride, SYSTEM as LEASE_SYSTEM } from './require-lease.mjs'
+import { labelOf, passNot, reviewRule } from './review-gate.mjs'
 import { appendLine, openState, safeText } from './run-ledger.mjs'
 
 export const MAX_NAMES = 5000
@@ -109,8 +119,7 @@ const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 const LEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INTEGRATION = 'feature/epic-{NN}-{slug}'
 // the full run's record (R14 M2): its `what` for each result; refused ran nothing and writes none
-const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail',
-  'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
+const RECORD_WHAT = { passed: 'pass', cut: 'cut', changed: 'changed', incomplete: 'incomplete', failed: 'fail', 'timed-out': 'fail', 'over-memory': 'fail', cancelled: 'fail' }
 const STOP_SIGNAL = { cancelled: 'SIGTERM', 'timed-out': 'SIGTERM', 'over-memory': 'SIGKILL' }
 const REMOTE_REFS = ['origin/HEAD', 'origin/main', 'origin/master'].map((name) => `refs/remotes/${name}`)
 const LOCAL_REFS = ['refs/heads/main', 'refs/heads/master']
@@ -284,7 +293,18 @@ function unitProblems(top, commit, epic, parts, stores) {
  * computer too small for it, or null. `settings`: the commit's; again: the reason for a run that is not needed. See
  * BEFORE THE RUN at the top of this file.
  */
-export function planOf({ settings, top, commit, epicAsked, again }, system) {
+export function planOf(asked, system) {
+  const plan = unitPlan(asked, system)
+  if (plan.refused !== undefined) return plan
+  const { top, commit, noReview, run } = asked
+  const rule = reviewRule({ top, commit, noReview, run, via: 'full-check' }, storesOf(top, system))
+  if (rule.refused !== undefined) return { refused: rule.refused }
+  if (run === undefined) attempt(() => system.out(`${rule.line}\n`)) // start and plan say it; the runner does not
+  return { ...plan, review: rule.review ?? (rule.noReview === undefined ? null : 'no-review'), label: labelOf(rule, run) }
+}
+
+/** planOf without THE REVIEW RULE. */
+function unitPlan({ settings, top, commit, epicAsked, again }, system) {
   const { unitAll, unitShared } = settings.commands ?? {}
   const on = typeof unitAll === 'string'
   const stores = storesOf(top, system)
@@ -334,12 +354,12 @@ export const logAgain = (top, reason, state) => logOverride('full-check start --
  * one, no map folder is made, and plan.reused is { map: 'kept from <commit 12>' } for the run's result.
  */
 export function envOf(plan, dir, lease, top, commit, system) {
+  const suggested = DEMAND.watch(lease, dir, top, commit, system) // 118.10: the CPU watch; SAEN_SHARDS_SUGGESTED
   if (!plan.on) return {}
-  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 },
-    storesOf(top, system))
+  const found = top === undefined ? {} : findMap({ top, base: commit, head: commit, maxCommits: 0 }, storesOf(top, system))
   if (found.commit !== undefined) plan.reused = { map: `kept from ${short(found.commit)}` }
   for (const name of [...(plan.reused ? [] : [FILES.map]), FILES.out]) mkdirSync(join(dir, name), { mode: 0o700 })
-  return { SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
+  return { ...suggested, SAEN_SHARDS: lease === null ? undefined : String(Math.max(1, Math.floor(lease.cpu.grant / plan.perShard))),
     SAEN_KEEP_GOING: '1', SAEN_MAP_DIR: plan.reused ? undefined : join(dir, FILES.map),
     SAEN_RUN_DIR: join(dir, FILES.out), SAEN_COMPLETE_FILE: join(dir, FILES.complete) }
 }
@@ -415,7 +435,33 @@ function saveFailures(facts, stores) {
  * to keep). `facts`: { top, commit, epic, runId, dir, result, ended (it ended by itself and failed), same, cut, left,
  * loaded, record }. Never throws. See AFTER THE RUN at the top of this file.
  */
-export function closeRun(plan, facts, system) {
+export async function closeRun(plan, facts, system) {
+  const review = plan.review == null ? {} : { review: plan.review }
+  return { ...closeUnits(plan, facts, system), ...review, ...(await passAfter(facts, system)), ...TIMES.afterRun(facts, system), ...DEMAND.afterRun(facts, system) }
+}
+
+/** THE PASS RECORD: { passRecord: 'saved' | 'not saved: <why>' } for a run that passed or changed, else {}.
+ * local-gate.mjs is loaded here, never at the top: its own top-level await loads workers.mjs, which loads this file. */
+async function passAfter({ top, commit, result, dir }, system) {
+  if (result === 'changed') return { passRecord: 'not saved: HEAD, its tree or the clean state changed during the run' }
+  if (result !== 'passed') return {}
+  try {
+    const { passFor, SYSTEM: GATE_SYSTEM } = await import('./local-gate.mjs')
+    const pass = passFor(top, { ...GATE_SYSTEM, out: () => {}, err: () => {} })
+    const shown = storesOf(top, system).git(top, ['cat-file', 'blob', `${commit}:.saen/process.json`])
+    if (pass.commit !== commit) return { passRecord: `not saved: HEAD is not ${short(commit)}` }
+    const not = passNot(pass, attempt(() => JSON.parse(shown.stdout).commands.verifyPr)) // the text the run ran
+    if (not !== null) return { passRecord: `not saved: ${not}` }
+    const at = JSON.parse(readFileSync(join(dir, 'started'), 'utf8')).at
+    pass.save(Math.max(0, (system.wall() - at) / 60_000))
+    return { passRecord: 'saved' }
+  } catch (error) {
+    return { passRecord: `not saved: ${why(error)}` }
+  }
+}
+
+/** closeRun's part for the unit parts (AFTER THE RUN). */
+function closeUnits(plan, facts, system) {
   if (!plan.on) return {}
   const { top, commit, dir, result, ended, loaded } = facts
   const stores = storesOf(top, system)
@@ -438,7 +484,9 @@ export function closeRun(plan, facts, system) {
 
 /** The lines that wait and status print after a run's others: every failed check, never only the first. */
 export function linesOf({ path, record, result }) {
-  const lines = typeof result?.map === 'string' ? [`map: ${result.map}`] : []
+  const lines = [...(typeof result?.review === 'string' ? [`review: ${result.review}`] : []),
+    ...(typeof result?.passRecord === 'string' ? [`local-gate pass record: ${result.passRecord}`] : []),
+    ...(typeof result?.map === 'string' ? [`map: ${result.map}`] : []), ...TIMES.linesOf(result), ...DEMAND.linesOf(result)]
   if (!Array.isArray(result?.failed)) return lines
   const rerun = `node .saen/rerun.mjs --run ${join(path, FILES.out)} --since ${short(record?.commit ?? '')}`
   const cut = `clear each of the ${result.cut?.length} cut files with a cut-rerun on ${short(record?.commit ?? '')} ` +

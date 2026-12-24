@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kitVersion": "1.9.6",
+  "kitVersion": "1.9.7",
   "layers": {
     "core": {
       "files": [
@@ -66,6 +66,7 @@
         "docs/workflow/recipes/playwright-progress.md",
         "docs/workflow/recipes/progress-reporter.mjs",
         "docs/workflow/recipes/stack-port-check.md",
+        "docs/workflow/recipes/review-order.md",
         "docs/workflow/recipes/stack-pool.md",
         "docs/workflow/recipes/story-database-supabase.md",
         ".saen/size-check.mjs",
@@ -77,6 +78,8 @@
         ".saen/watchman-notify.mjs",
         ".saen/watchman-version.mjs",
         ".saen/watchman-launchd.mjs",
+        ".saen/watchman-review.mjs",
+        ".saen/watchman-prod.mjs",
         ".saen/approvals-transcript.mjs",
         ".saen/approvals-records.mjs",
         ".saen/approvals.mjs",
@@ -103,6 +106,8 @@
         ".saen/broker-ports.mjs",
         ".saen/check-chain.mjs",
         ".saen/fail-before.mjs",
+        ".saen/fail-before-moves.mjs",
+        ".saen/fail-before-pairs.mjs",
         ".saen/hooks.mjs",
         ".saen/mockup-links.mjs",
         ".saen/plan-page-mockups.mjs",
@@ -119,6 +124,7 @@
         ".saen/broker-full-only.mjs",
         ".saen/broker-run.mjs",
         ".saen/broker-escape.mjs",
+        ".saen/prod-guard.mjs",
         ".saen/broker-soft.mjs",
         ".saen/broker-builder.mjs",
         ".saen/test-summary.mjs",
@@ -131,6 +137,8 @@
         ".saen/token-sessions.mjs",
         ".saen/chain-links.mjs",
         ".saen/full-check-results.mjs",
+        ".saen/file-times.mjs",
+        ".saen/shard-demand.mjs",
         ".saen/pr-base.mjs",
         ".saen/stricter-tests.mjs",
         ".saen/owed.mjs",
@@ -149,6 +157,9 @@
         ".saen/drive-steps.mjs",
         ".saen/drive-close.mjs",
         ".saen/drive-mac.mjs",
+        ".saen/drive-final.mjs",
+        ".saen/review-record.mjs",
+        ".saen/review-gate.mjs",
         "docs/workflow/drive.md"
       ]
     },
@@ -195,7 +206,10 @@
         ".saen/session-pair.mjs",
         ".saen/pair-files.mjs",
         ".saen/lock-sync.mjs",
-        ".saen/agent-lock-ready.mjs"
+        ".saen/agent-lock-ready.mjs",
+        ".saen/adopt-grant.mjs",
+        ".saen/adopt-back.mjs",
+        ".saen/agent-lock-launch.mjs"
       ]
     }
   },

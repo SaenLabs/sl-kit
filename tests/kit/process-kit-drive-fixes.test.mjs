@@ -91,7 +91,7 @@ function fake(l, { step = () => undefined, real = null, kit = [], env = {}, cras
       calls.run.push([file, ...args])
       if (file === 'git') return D.SYSTEM.run(file, args, cwd, GIT_ENV)
       if (file === '/bin/bash') return D.SYSTEM.run(file, args, cwd, e, timeout)
-      if (kit.some((name) => String(args[0]).endsWith(name))) return D.SYSTEM.run(file, args, cwd, { ...GIT_ENV, HOME: l.base, SAEN_STATE_DIR: l.state })
+      if ([...kit, 'review-record.mjs'].some((name) => String(args[0]).endsWith(name))) return D.SYSTEM.run(file, args, cwd, { ...GIT_ENV, HOME: l.base, SAEN_STATE_DIR: l.state }) // 1.9.7: the real review records
       return step({ file, args, cwd }, `run ${String(args[0]).replace(/^.*\//, '')} ${args[1] ?? ''}`) ?? { code: 0, text: '' }
     },
     launch: (o) => {
@@ -160,7 +160,10 @@ describe('final review M5, Low 1: what a red check is, and the check after a red
   it('M5: after a red units:1 the second is the complete check (no --parts), so sameCheck never refuses it', async () => {
     const l = lab()
     let first = true
-    const f = fake(l, { step: (o, id) => (id === 'batch-check.mjs --epic' && o.args.includes('--parts') && first ? ((first = false), { code: 1, text: 'batch-check: red: units' }) : undefined) })
+    // the red units line the real batch-check.mjs writes (final review #5: what `fixed` reads)
+    const BR = await import(join(KIT, 'core', '.saen', 'batch-records.mjs'))
+    const red = (o) => { const head = out(o.cwd, 'rev-parse', 'HEAD'); BR.appendPart({ v: 1, time: new Date().toISOString(), epic: EPIC, commit: head, base: head, part: 'units', clean: true, exit: 1, signal: null, ranS: 60, command: 'c'.repeat(64), checks: null, scope: 'full' }, { ...BR.SYSTEM, stateDir: () => l.state, cwd: () => o.cwd }) }
+    const f = fake(l, { step: (o, id) => (id === 'batch-check.mjs --epic' && o.args.includes('--parts') && first ? ((first = false), red(o), { code: 1, text: 'batch-check: red: units' }) : undefined) })
     expect(await start(f, '--no-push')).toBe(0)
     const checks = f.calls.launch.filter((o) => o.id === 'batch-check.mjs --epic').map((o) => o.args.includes('--parts'))
     expect(checks).toEqual([false, true, false]) // check:1.1, units:1 (red), units:2 complete

@@ -10,9 +10,10 @@
 //   { "v": 1, "tests": [{ "path": "tests/a.test.mjs", "story": "12.1", "reason": "one more case of the same rule" }] }
 // Exactly these keys. path: a path in the repo, each once. story: a story of this epic. reason: one line of at most 500
 // characters. A link, a file over 256 KiB or any entry in error refuses the whole file, so nothing counts by half.
-// WHAT AN ENTRY DOES. It counts only for a test file that is also on the base (a changed one). A new test file, and a
-// file moved to a new name is new, must fail on the base. An entry for a file that is not among the changed test files
-// is refused.
+// WHAT AN ENTRY DOES. It counts only for a test file that is also on the base (a changed one), or that was moved or
+// split from a test on the base (the pairs fail-before-moves.mjs pairsOf finds, with the default branch's
+// checks.testFiles; a part with a name or a line beyond the old file's is such a changed file). A new test file must
+// fail on the base. An entry for a file that is not among the changed test files is refused.
 //
 // Exports:
 //   SYSTEM                            check-records.mjs's; only `git(top, args)` -> { status, stdout } is used
@@ -21,14 +22,16 @@
 //                                     { ok: false, why }, one line. It never throws
 //   entryOf(git, commit, path)        { mode, oid } of exactly this path in the commit, or null.
 //                                     git: (...args) -> { status, stdout }
-//   stricterPaths({ top, head, base, epic, paths }, system)
-//                                     for fail-before.mjs. paths: the test files added or changed. { ok: true, counted:
-//                                     Map path -> story, changed: Set of the paths on the base } or { ok: false, why }
+//   stricterPaths({ top, head, base, epic, paths, pairs }, system)
+//                                     for fail-before.mjs. paths: the test files added or changed; pairs: pairsOf's
+//                                     map (found here when not given). { ok: true, counted: Map path -> story, changed:
+//                                     Set of the paths on the base, or paired with one } or { ok: false, why }
 //   passedLines({ passed, counted, changed, epic })
 //                                     the last lines of a run: each file that passed on the base, and whether it
 //                                     counts, may be listed or may not
-import { SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
-import { isCommitName } from './opt-in.mjs'
+import { isTestFile, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { pairsOf, testsBetween } from './fail-before-moves.mjs'
+import { isCommitName, readDefaultChecks } from './opt-in.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const MAX_BYTES = 256 * 1024
@@ -120,13 +123,19 @@ export function readStricter(top, commit, epic, system = SYSTEM) {
   }
 }
 
-export function stricterPaths({ top, head, base, epic, paths }, system = SYSTEM) {
+export function stricterPaths({ top, head, base, epic, paths, pairs }, system = SYSTEM) {
   const read = readStricter(top, head, epic, system)
   if (!read.ok) return read
   const changed = new Set()
   try {
     const git = gitOf(top, system)
-    for (const path of paths) if (REGULAR.test(findEntry(git, base, path)?.mode ?? '')) changed.add(path)
+    const patterns = readDefaultChecks(top, git).checks?.testFiles ?? []
+    const isTest = (path) => isTestFile(path, patterns)
+    const paired = pairs ?? pairsOf({ git, base, head, paths, gone: testsBetween(git, base, head, isTest).gone })
+    for (const path of paths) {
+      const was = paired.get(path)?.from ?? path // a file moved or split from a test on the base is a changed one
+      if (REGULAR.test(findEntry(git, base, was)?.mode ?? '')) changed.add(path)
+    }
   } catch (error) {
     return { ok: false, why: safeText(error instanceof Error ? error.message : String(error)).slice(0, 300) }
   }

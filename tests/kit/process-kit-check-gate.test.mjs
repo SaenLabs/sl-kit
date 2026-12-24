@@ -374,6 +374,22 @@ describe('DW-4: the PR rule', () => {
     lab.fullRun(lab.head(), 'pass')
     expect(lab.pr()).toEqual({ ok: true, lines: [] })
   })
+  it('118 final review #13: the moved and split facts are read from git once for the PR, not once per test file', () => {
+    const lab = new Lab()
+    const tests = ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs']
+    for (const path of tests) lab.write(path, `${path}\n`)
+    lab.commit('code and tests', 'src/a.js')
+    lab.record()
+    for (const path of tests) {
+      lab.record({ kind: 'fail-before', commit: lab.base, files: [{ path, sha256: sha256(`${path}\n`) }], exit: 5,
+        clean: false, what: PROBED })
+    }
+    let reads = 0 // each pairs reading lists the deleted test files once (fail-before-pairs.mjs testsBetween)
+    const system = { ...lab.system, git: (top, args) => (args.includes('--diff-filter=D') && reads++, SYSTEM.git(top, args)) }
+    const lines = prChecks({ repo: lab.repo, epic: EPIC }, system).lines
+    expect(lines.filter((line) => line.includes('which git at the PR\'s base and head does not hold'))).toHaveLength(3)
+    expect(reads).toBe(2) // stricter-tests.mjs's once and the PR rule's once; before the fix 4, the PR rule's per file
+  })
   it('the newest covering run decides: a pass after a failure passes, a failure after a pass does not', () => {
     const lab = prLab()
     failBefore(lab)

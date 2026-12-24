@@ -112,7 +112,8 @@ export function promptOf(s, id, step) {
     'STATUS: done (when the story is built); COMMIT: <the full id git rev-parse HEAD prints>; FILES: <every path node .saen/story-scope.mjs ' +
     `--story <its file> --base ${s.branch} lists, the companion too, comma-separated>; CHECKS: <record id> own-tests <exit>, joined by "; " ` +
     '(each id a broker run printed); OPEN: none, or one line. Write no other file, no reply file: the driver checks the block.',
-    `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, then the last line exactly: FINDINGS: <high> <medium> <low>`]
+    `\nThe diff is in ${s.out(id, 'diff')}. Write nothing. End with one line per finding, each starting with its id (H1, H2 for a High, M1 for a ` +
+    'Medium, L1 for a Low), then the last line exactly: FINDINGS: <high> <medium> <low>']
   const fixStory = `as story ${step.fixId} on this branch: the keeper commits its story file (${step.storyFile}) on the integration branch ` +
     `at the merge, so do not write it; record its own tests as story ${step.fixId}.${end}`
   const gate = '(docs/workflow/finish-and-release.md, "Final gate")'
@@ -123,7 +124,8 @@ export function promptOf(s, id, step) {
       fix: `Fix story ${file}: what to fix is in ${step.why} (its review's High and Medium findings, or a refusal: merge the integration branch in when it says so); its records again.${end}`,
       review: `Review story ${file} for correctness, security and scope.${review}`,
       fixer: `Fix group ${rest.split('.')[2]} of the fix plan ${step.plan ?? '(none: every failure)'}; the run's output is ${step.why}. Change only the group's files, ${fixStory}`,
-      finalfix: `Fix the High and Medium findings in ${s.out('security', 'reply')} and ${s.out('final', 'reply')} and the failures in ${step.why}, ${fixStory}`,
+      finalfix: rest === 'full' ? `Fix the failures of the full run in ${step.why}, ${fixStory}`
+        : `Fix the High and Medium findings in ${s.out('security', 'reply')} and ${s.out('final', 'reply')} and the failures in ${step.why}, ${fixStory}`,
       security: `The security review of the whole epic diff ${s.base}..HEAD ${gate}.${review}`,
       final: `The final review of the whole epic diff ${s.base}..HEAD, every changed line read once; keep only findings you cannot disprove ${gate}.${review}`,
       retro: `Write the retro (docs/epics/_retro-template.md) and _evidence/pr-body.md (docs/epics/_pr-template.md; its tier line from ${s.out('tier')}); commit them ` +
@@ -322,10 +324,11 @@ export function next(f) {
     if (ok(`merge:${s.id}`)) return { start: [], stop: `merge:${s.id} ended 0, but no merge of it is on the branch` }
     if (step || batches.filter((b) => b < s.batch).every(green)) want(step ?? `merge:${s.id}`)
   }
-  if (f.stories.length > 0 && batches.every(green)) { // the final gate, then the PR
-    const fix = st('units:1') === 'red' || st('full:1') === 'red' || (S.security?.findings ?? 0) + (S.final?.findings ?? 0) > 0
-    if (['units:2', 'full:2'].some((id) => st(id) === 'red')) return { start: [], stop: 'still red after the final gate\'s one fix round' }
-    const phases = [['units:1'], ['full:1', 'failbefore'], ['security', 'final'], ...(fix ? [['finalfix'], ['mergefix:final'], ['units:2'], ['full:2']] : []),
+  if (f.stories.length > 0 && batches.every(green)) { // the final gate (1.9.7: the reviews and their fix before the one full run), then the PR
+    const fix = st('units:1') === 'red' || (S.security?.findings ?? 0) + (S.final?.findings ?? 0) > 0
+    if (['units:2', 'units:3', 'full:2'].some((id) => st(id) === 'red')) return { start: [], stop: 'still red after the final gate\'s one fix round' }
+    const phases = [['units:1'], ['failbefore'], ['security', 'final'], ...(fix ? [['finalfix'], ['mergefix:final'], ['units:2']] : []), ['full:1'],
+      ...(st('full:1') === 'red' ? [['finalfix:full'], ['mergefix:full'], ['units:3'], ['full:2']] : []), // a red full run: its fix, never a second review
       ['tier'], ['retro'], ...(f.screens ? [] : [['gate'], ...(f.noPush ? [] : [['push'], ['pr']])])]
     const left = phases.map((p) => p.filter((id) => !(ok(id) || (['units:1', 'full:1'].includes(id) && st(id) === 'red')))).find((p) => p.length > 0)
     if (!left) return { start: [], done: true, walk: Boolean(f.screens) }

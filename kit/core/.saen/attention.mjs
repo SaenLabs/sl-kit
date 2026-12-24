@@ -30,7 +30,8 @@
 //                   is its process or command leader, with its start). Never listed (kit 1.9.1): a Claude program (named `claude`, or an executable under
 //                   a `claude/versions/` folder), an ancestor of a live Claude program, a port in standingServices of
 //                   ANY known repo (or of the pass's settings), and a listener with a terminal of its own (one that no
-//                   live Claude program holds). When the process list cannot be read, nothing is checked; when a known
+//                   live Claude program holds), nor (118.12) a protected port or process of prod-guard.mjs's machine
+//                   file. When the process list cannot be read, nothing is checked; when a known
 //                   repo's settings cannot be read (at HEAD of each of its folders that exists), none is listed. Its
 //                   story is the worktree's (watchman-status.mjs storyOf), so its item goes to the story's epic file.
 //                   The item says "look at it", with port, pid, program, folder and age. It names
@@ -57,10 +58,10 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync, writeSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
+import { isProtectedProcess, machineOf } from './prod-guard.mjs'
 import { identity, openState, safeText, appendLine } from './run-ledger.mjs'
 import { clip, incidentId } from './watchman-rules.mjs'
 import { agentsOf, epicOf, statusText, storyOf as storyAt } from './watchman-status.mjs'
-
 const MIN = 60_000
 const [IDLE_CPUS, HEAVY_SHARE, HEAVY_MS, SERVER_S, STORE_MAX, GAP_MS, PAGE_MAX] = [8, 0.25, 60 * MIN, 30 * 60, 4 * 1024 * 1024, 60 * MIN, 8 * 1024]
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -116,7 +117,6 @@ function fromLsof(run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', 
 
 /** See the top of this file. */
 export const listeners = (system) => (system.platform === 'linux' ? fromProc() : system.platform === 'darwin' ? fromLsof() : null)
-
 const CLAUDE_EXE = /(?:^|\/)claude\/versions\//
 const MAC_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/
 
@@ -246,11 +246,11 @@ function folder(state, repo, make) {
 
 /** The listening servers that are strays of a known repo, as found items; false when they could not be checked. */
 function strays(ctx, known, scanned, item) {
-  const { snap, system } = ctx
+  const [{ snap, system }, prod] = [ctx, machineOf(ctx.system)] // PROD (118.12): a protected port or process is no stray
   const table = attempt(() => (system.processTable ?? (() => processTable(system)))())
   if (!(table instanceof Map)) return (system.out('watchman: stray servers not checked (the process list cannot be read)\n'), false)
   const all = attempt(() => standingOf(known, (at) => system.settings(at), system.exists ?? existsSync), { ports: new Set(), unread: ['all'] })
-  for (const service of ctx.settings?.standingServices ?? []) if (Number.isInteger(service?.port)) all.ports.add(service.port)
+  for (const service of [...(ctx.settings?.standingServices ?? []), ...prod.protected.ports.map((port) => ({ port }))]) if (Number.isInteger(service?.port)) all.ports.add(service.port)
   if (all.unread.length > 0) return (system.out(`watchman: stray servers: the settings of ${all.unread.length} known repo(s) cannot be read, so none is listed\n`), true)
   const guard = guarded(table)
   const [started, live] = [startedBy(ctx, table, true), startedBy(ctx, table, false)]
@@ -273,7 +273,7 @@ function strays(ctx, known, scanned, item) {
   for (const one of scanned) {
     if (!(one.ageS > SERVER_S) || typeof one.cwd !== 'string' || one.pid === system.pid) continue
     const proc = table.get(one.pid)
-    if (proc === undefined || guard.claude.has(one.pid) || guard.ancestors.has(one.pid) || all.ports.has(one.port)) continue
+    if (proc === undefined || guard.claude.has(one.pid) || guard.ancestors.has(one.pid) || all.ports.has(one.port) || isProtectedProcess({ ...proc, pid: one.pid }, prod)) continue
     if (proc.tty && !guard.ttys.has(proc.tty)) continue // a terminal of its own: a person's server
     for (const [repo, paths] of known) {
       const tree = treesOf(repo, paths).find((path) => within(one.cwd, path))

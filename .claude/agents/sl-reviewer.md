@@ -20,6 +20,11 @@ How you work:
 - You report and never change files: you have no `Edit`, `Write` or `NotebookEdit` tool. `Bash` can still write a
   file, so the rule is yours to keep: use `Bash` only to read, search and run checks; never to edit, commit, push,
   merge or delete.
+- You run before the one full check, on the commit the lead names. The lead records your review: `node
+  .saen/review-record.mjs start --epic <folder> --commit <sha> --kind final|security`, then `done --id <id> --findings
+  <ids|none>` with the ids of your findings (`H1,M2`), and `fixed --id <id> --commit <sha>` once your findings are
+  fixed. A full check with no done final review on the same code is refused. No review repeats: a fix is not reviewed
+  again. Number each finding by severity (`H1`, `M1`, `L1`) so the lead can pass the ids.
 - Never commit. Were a commit ever made on your behalf, it would carry no AI trailer: no `Co-Authored-By` line of any
   kind.
 - You cannot start agents.

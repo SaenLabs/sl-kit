@@ -27,8 +27,8 @@ Batches are as big as file independence allows: prefer fewer, bigger batches, us
 Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run their own new or changed test files
 once; each story passes the coordinator's READY check before its merge; each batch merge gets one batch check, run
 once by the merger (all unit tests and the browser tests of the changed screens), with no reviewer and no full browser
-run; at the end, the fail-before run, one full run on the final commit with the reviews beside it, and a fix pass that
-re-runs the unit tests and the checks it touches.
+run; at the end, the fail-before run, the reviews and their fixes (recorded with `review-record.mjs`), one full run on
+the final commit, and a fix pass that re-runs the unit tests and the checks it touches.
 
 ## Contracts fixed by this plan
 
@@ -77,17 +77,17 @@ story that changes one names that test in its Done When.
 **Batch gate:** the batch check, as in batch 1; no reviewer.
 
 **Final gate (once, before the PR; `docs/WORKFLOW.md` § 3):** the fail-before run of the test files the epic added or
-changed against the base commit; the one full run on the final commit, from a clean build ("The PR's checks",
-`docs/workflow/finish-and-release.md`); one walk of
-every screen the epic touched, each persona, as one journey; one security review on **Fable** where the epic changes
-sign-in, user data or money, or publishes something or makes it public [or: none, and why]; the final review the PR's
+changed against the base commit; one security review on **Fable** where the epic changes sign-in, user data or money,
+or publishes something or makes it public [or: none, and why]; the final review the PR's
 review tier sets (tier A: two stages, the first finds, split between one **Fable** agent with a security lens over the
 risky stories and shared files and one **Opus** agent over the rest, so every changed line is read once, the second
 tries to disprove each finding on **Opus**; tier B: one narrow review on **Sonnet**; tier C: none), its brief carrying
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list; each fix built once,
-with no re-review, and the unit tests and the checks it touches re-run; then the retro
-and one PR. A later release re-runs only what changed (`docs/WORKFLOW.md` § 4).
+with no re-review, and the unit tests and the checks it touches re-run; then the one full run on the final commit, from
+a clean build ("The PR's checks", `docs/workflow/finish-and-release.md`); one walk of every screen the epic touched,
+each persona, as one journey; then the retro and one PR. A later release re-runs only what changed
+(`docs/WORKFLOW.md` § 4).
 
 ## Checked mechanically
 

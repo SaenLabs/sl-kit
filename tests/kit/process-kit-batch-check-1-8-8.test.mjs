@@ -203,6 +203,11 @@ describe('DW-4: one line at the start says the plan', () => {
   })
   it('full-check start: the plan line before the runner starts', async () => {
     const lab = new Lab({ settings: { optIn: { agentLimits: true } }, commands: { verifyPr: 'echo all', unitAll: null } })
+    // 118.2: on the epic's integration branch the review rule comes first: a done final review of HEAD
+    const record = (...words) => spawnSync(process.execPath, [join(CORE, 'review-record.mjs'), ...words], { cwd: lab.repo,
+      encoding: 'utf8', env: { PATH: process.env.PATH, SAEN_STATE_DIR: lab.state } })
+    const id = record('start', '--epic', EPIC, '--commit', lab.git('rev-parse', 'HEAD'), '--kind', 'final').stdout.trim().split('\n').at(-1)
+    expect(record('done', '--id', id, '--findings', 'none').status).toBe(0)
     let [out, err] = ['', '']
     const status = await FULL_CHECK.main(['start'], { ...FULL_CHECK.SYSTEM, cwd: () => lab.repo, stateDir: () => lab.state,
       out: (text) => (out += text), err: (text) => (err += text), startRunner: () => undefined })

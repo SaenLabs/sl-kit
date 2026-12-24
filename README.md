@@ -29,8 +29,9 @@ flowchart TB
     end
     subgraph FINISH["3. Finish and ship"]
         direction LR
-        I["Fail-before run and<br/>one full browser run, once"] --> J["Final review<br/>find, then disprove"]
-        J --> L["Fixes"] --> M["One pull<br/>request"] --> N{{"Owner merges"}} --> O(["Release"])
+        I["Fail-before run,<br/>once"] --> J["Final review<br/>find, then disprove"]
+        J --> L["Fixes"] --> R["One full browser run,<br/>once, then the walk"]
+        R --> M["One pull<br/>request"] --> N{{"Owner merges"}} --> O(["Release"])
         I -.-> K["Security review<br/>sign-in, data, money,<br/>publishing only"] -.-> L
     end
     PLAN --> BUILD --> FINISH
@@ -39,7 +40,7 @@ flowchart TB
     classDef check fill:#e6f4ec,stroke:#16794a,color:#000
     classDef box fill:#f8f9fb,stroke:#c7cdd6
     class C,D,E,N owner
-    class G,H,I,J,K check
+    class G,H,I,J,K,R check
     class PLAN,BUILD,FINISH box
 ```
 

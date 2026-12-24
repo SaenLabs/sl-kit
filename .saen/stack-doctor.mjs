@@ -18,6 +18,9 @@
 // and -, when broker-stacks.mjs's pool has one: story 113.7), and SAEN_STACK_ID=<n> in its environment. Without
 // --stack the environment has no SAEN_STACK_ID (an inherited one is removed), and a hook text that holds `{stack}`
 // is exit 2: `commands.stackDoctor uses {stack}; give --stack <n>`.
+// PROD (118.12, prod-guard.mjs): with a machine file, the hook gets SAEN_PROTECTED_PORTS and SAEN_PROTECTED_CONTAINERS
+// (comma lists of its protected ports and containers; never inherited), so what it stops can leave them alone. It is not run, exit 1 with one line, for a
+// stack whose name is a protected container, or while the machine file is missing or bad once seen.
 //
 // THE LIMITS. The hook leads its own process group. After 300 s the group gets SIGTERM, and SIGKILL 10 s later (also
 // when the leader is gone and a member is not); the line then says `timed out after 300 s`. A SIGINT, SIGTERM or
@@ -45,6 +48,7 @@ import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { list as poolStacks } from './broker-stacks.mjs'
 import { openRepo, readCommitSettings } from './opt-in.mjs'
+import { isProtectedContainer, machineOf, unsure } from './prod-guard.mjs'
 import { safeText } from './run-ledger.mjs'
 
 const NAME = 'stack-doctor'
@@ -213,6 +217,12 @@ async function doctor(system, asked) {
   // `{stack}` is the pool's own name of the stack when it has one (t3), as in the stack commands (story 113.7 M4)
   const named = asked.stack === null ? null : attempt(() => system.stackName?.(repo.top, asked.stack) ?? null)
   const label = typeof named === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(named) ? named : asked.stack
+  // PROD (118.12): never for a protected container's stack, nor while the machine file is unsure; the hook gets the lists
+  const machine = machineOf(system)
+  if (unsure(machine)) throw new Refused(1, `${machine.reason}; commands.stackDoctor was not run`)
+  if (label !== null && isProtectedContainer(label, machine)) throw new Refused(1, `stack ${label} is a protected container (the machine file); commands.stackDoctor was not run`)
+  delete env.SAEN_PROTECTED_PORTS, delete env.SAEN_PROTECTED_CONTAINERS // only the machine file sets them
+  if (machine.state === 'ok') Object.assign(env, { SAEN_PROTECTED_PORTS: machine.protected.ports.join(','), SAEN_PROTECTED_CONTAINERS: machine.protected.containers.join(',') })
   const text = asked.stack === null ? hook : hook.replaceAll('{stack}', label)
   const ran = await runHook(text, repo.top, env, system)
   if (ran.code === 0 && !ran.timedOut && ran.signal === null) {

@@ -14,7 +14,7 @@
  * Fixtures are created in temporary folders; no fixture file is committed.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, rmSync, utimesSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, renameSync, rmSync, utimesSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, dirname, delimiter } from 'node:path'
@@ -743,12 +743,9 @@ describe('story 97.15: every value a PR-mode block takes is read or checked (DW-
 
   /** Each full-check block, with a fixture whose base runs `verifyPr`; HEAD is the base, BASE_REF=origin/main. */
   const fullCheckRepo = (name, verifyPr) => {
-    if (name === 'sl-final-PR-check') {
-      return commitAll(makeRepo({ ...BASE_PROCESS, commands: { ...BASE_PROCESS.commands, verifyPr }, layers: ['core', 'checkpoint', 'skills'] }))
-    }
     return makePrRepo(BASE_SETTINGS('echo VERIFY_COMMIT_RAN', verifyPr), { 'src/a.ts': 'a\n' }).repo
   }
-  const FULL_CHECKS = ['sl-pr-review', 'sl-epic-review', 'sl-final-PR-check']
+  const FULL_CHECKS = ['sl-pr-review', 'sl-epic-review']
 
   shellIt('DW-5: STORY_ID and PORT are checked before the sed; a valid pair fills the command; unset still runs', (shell) => {
     const bad = [
@@ -791,8 +788,6 @@ describe('story 97.15: every value a PR-mode block takes is read or checked (DW-
       const at = `${name} STORY_ID="-x" in ${repo}`
       expect(r.status, `${at}: ${r.stdout}${r.stderr}`).toBe(1)
       expect(r.stderr, at).toMatch(/^STOP: STORY_ID /m)
-      // sl-final-PR-check's Step 0 prints the root, so the folder's `-x` is in its output
-      if (name === 'sl-final-PR-check') expect(r.stdout + r.stderr, at).toContain(`${realpathSync(repo)}`)
       expectNotPrinted(r.stdout + r.stderr, '-x', at)
       // as strict as before: the value printed outside the folder's name fails
       expect(() => expectNotPrinted(`${r.stdout}${r.stderr}STOP: STORY_ID -x\n`, '-x', at)).toThrow()

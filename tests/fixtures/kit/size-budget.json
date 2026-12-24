@@ -142,12 +142,14 @@
       { "lines": 336, "bytes": 21503, "reason": "changed in kit 1.7.0 (104.9: the texts for named resources and the quiet window); the size at the story's tip" },
       { "lines": 350, "bytes": 22974, "reason": "kit 1.8.1 batch 3 (Epic 107)" },
       { "lines": 365, "bytes": 24574, "reason": "kit 1.8.2 batch 2 (Epic 108)" },
-      { "lines": 400, "bytes": 26685, "reason": "111.12: the 1.8.5 check rules" }
+      { "lines": 400, "bytes": 26685, "reason": "111.12: the 1.8.5 check rules" },
+      { "lines": 419, "bytes": 28692, "reason": "118.8: the new end order and the times rule" }
     ],
     "skills/.claude/skills/sl-final-PR-check/SKILL.md": [
       { "lines": 284, "bytes": 17950, "reason": "the size at kit 1.4.0 (4b1a12f)" },
       { "lines": 328, "bytes": 21005, "reason": "grown in kit 1.5.0 by 101.12; the size at the batch 2 merge" },
-      { "lines": 353, "bytes": 23458, "reason": "1.8.5: the final review's fixes" }
+      { "lines": 353, "bytes": 23458, "reason": "1.8.5: the final review's fixes" },
+      { "lines": 324, "bytes": 20886, "reason": "118 final review #10: the full-check block is gone" }
     ],
     "skills/.claude/skills/sl-next/SKILL.md": [
       { "lines": 174, "bytes": 8916, "reason": "the size at kit 1.4.0 (4b1a12f)" }
@@ -230,7 +232,8 @@
       { "lines": 1777, "bytes": 79665, "reason": "changed by the kit 1.5.0 PR fix round (review findings); the size at the fix merge" },
       { "lines": 2041, "bytes": 93093, "reason": "changed by the kit 1.5.0 last fix pass (fix-diff review N1-N10)" },
       { "lines": 2205, "bytes": 101599, "reason": "changed in kit 1.6.0 (Epic 102); the size at the batch 2 merge" },
-      { "lines": 2894, "bytes": 138067, "reason": "changed in kit 1.9.0 by 112.4: the interpreter scan and the judge-file watch; one file, as 101.5 lets the lock import only opt-in.mjs" }
+      { "lines": 2894, "bytes": 138067, "reason": "changed in kit 1.9.0 by 112.4: the interpreter scan and the judge-file watch; one file, as 101.5 lets the lock import only opt-in.mjs" },
+      { "lines": 2981, "bytes": 145155, "reason": "kit 1.9.7 story 118.11: only the import of adopt-grant.mjs (watch mode) and its two calls (the machine files, a granted adopt)" }
     ],
     "guard/.saen/session-guard.mjs": [
       { "lines": 488, "bytes": 22855, "reason": "added in kit 1.5.0 by 101.17; the size at the batch 2 merge" },
@@ -267,6 +270,9 @@
       { "lines": 168, "bytes": 12947, "reason": "kit 1.8.1 review fixes (Epic 107)" },
       { "lines": 188, "bytes": 14689, "reason": "110 batch 2 merge" },
       { "lines": 204, "bytes": 16318, "reason": "112.14: the 1.9.0 plan rules, a size row per R106" }
+    ],
+    "core/docs/workflow/drive.md": [
+      { "lines": 335, "bytes": 31513, "reason": "kit 1.9.7 story 118.13: the final gate's new order and its review records" }
     ],
     "core/docs/workflow/build.md": [
       { "lines": 195, "bytes": 14415, "reason": "added in kit 1.6.0 (102.10); the size at the batch 2 merge" },

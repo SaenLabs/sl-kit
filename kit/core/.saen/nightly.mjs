@@ -20,7 +20,8 @@
 // worktree, and one with a `.git` part is refused (exit 3). A folder that is a link, another user's or usable by group
 // or others is refused (exit 1). From here every outcome writes a report.
 // 3. saen-nightly/lock holds the run's PID, boot id and start time: a second run while that process lives is refused;
-// the lock of a process that is gone (SIGKILL) is taken over.
+// the lock of a process that is gone (SIGKILL) is taken over. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an
+// epic's integration branch a commit no done final review covers is refused (exit 1); one line says the rule (`off`).
 // 4. Outside nightly.window (local time, may cross midnight), or with the one-minute load per CPU at or over
 // nightly.maxLoad: `skipped: <why>`, exit 0.
 // 5. The turn: `turn.mjs run <nightly.turn> -- /bin/sh -c 'echo held; read -r line'` holds it while that sh waits on
@@ -51,6 +52,7 @@ import { fileURLToPath } from 'node:url'
 import { decide, memoryLimit } from './full-check.mjs'
 import { checkRegister, isLive, parseFailureList } from './known-failures.mjs'
 import { branchPatternProblem, gitEnv, openRepo, readCommitSettings, SAFE_GIT } from './opt-in.mjs'
+import { reviewRule } from './review-gate.mjs'
 import { groupMembers, identity, safeText, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 
 const [NAME, USAGE, SCRIPT] = ['nightly', 'usage: node .saen/nightly.mjs run|schedule', fileURLToPath(import.meta.url)]
@@ -337,6 +339,8 @@ async function held(ctx) {
   const { system, settings } = ctx
   const setup = commandOf(ctx, 'worktreeSetup', false)
   const verify = commandOf(ctx, 'verifyPr', true)
+  const rule = reviewRule({ top: ctx.top, commit: ctx.commit, branch: ctx.branch }, system) // THE RUN, step 3
+  ctx.out(`${NAME}: ${rule.refused === undefined ? rule.line : fail(1, `${rule.refused}; nothing ran`)}`)
   const why = windowWhy(settings.nightly.window, ctx.startedAt) ?? loadWhy(system, settings.nightly.maxLoad)
   if (why !== null) return { result: `skipped: ${why}` }
   const { computer, cgroup } = system.memory()
@@ -424,11 +428,7 @@ async function run(ctx) {
     facts = { result: 'refused', why: error instanceof Stop ? error.message : `an error: ${error?.message ?? error}` }
   }
   if (ctx.stopped && facts.result !== 'cancelled' && !facts.result.startsWith('skipped')) facts.result = 'cancelled'
-  try {
-    if (lstatSync(ctx.worktree, { throwIfNoEntry: false })) facts.removed = removeWorktree(ctx)
-  } catch {
-    facts.removed = false
-  }
+  try { if (lstatSync(ctx.worktree, { throwIfNoEntry: false })) facts.removed = removeWorktree(ctx) } catch { facts.removed = false } // prettier-ignore
   if (ctx.turn) await giveTurn(ctx)
   try {
     writeReport(ctx, facts)

@@ -23,13 +23,12 @@
 //                       First (1.9.5), with neither --installed nor --dry-run: watchman-version.mjs otherCopy (another kit version installed: one line, exit 0, nothing written).
 //   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
 //                       subject and action are printed), the last full pass's notes (`watchman: note: <text>`, from
-//                       <state>/watchman/notes.json), then the timer from watchman-install.mjs timerState
+//                       <state>/watchman/notes.json; 1.9.7: watchman-review.mjs olderWatcher's), then the timer from watchman-install.mjs timerState
 //   node .saen/watchman.mjs ack <id>     watchman-install.mjs ack(id, system) (R16)
 //   node .saen/watchman.mjs install | uninstall   watchman-install.mjs install(settings, system) | uninstall(system)
 //   node .saen/watchman.mjs hooks --print   the .claude/settings.json hook entries the kit expects, as JSON (R27)
 // install, uninstall, ack and the timer part of status need .saen/watchman-install.mjs beside this file; without it:
-// exit 2 and `watchman: <command> needs .saen/watchman-install.mjs`. Exit 0 done; 1 a refusal; 2 usage; 3 settings in
-// error, or a system other than Linux and macOS.
+// exit 2 and `watchman: <command> needs .saen/watchman-install.mjs`. Exit 0 done; 1 a refusal; 2 usage; 3 settings in error, or a system other than Linux and macOS.
 //
 // THE CHECKS (each reads kit state and kit settings only): dead lease and wait files (run-ledger.mjs identity); waits
 // over 10 minutes and their reason, and the ladder of watchman-rules.mjs for them; leases past 1.5 x expectedS;
@@ -43,7 +42,7 @@
 // RULE 6 AND THE FIX MODE OF A LEASE are its own repo's: broker.idle and watchman.fix read at HEAD of the lease's
 // worktree (with no watchman setting there it acts on the kit-owned rows; watchman.fix off: report only; settings that
 // cannot be read: the pass's, R56 M4). Kit 1.9.2: the measures, epicWork and afterSettle of watchman-checks.mjs. KNOWN REPOS: the repo and worktree of live leases and waits, the repos of events.jsonl and the pools, and
-// the folders seen before (<state>/watchman/repos.json).
+// the folders seen before (<state>/watchman/repos.json). Kit 1.9.7: `prod-touched` each pass (watchman-prod.mjs), `full-before-review` on full passes (watchman-review.mjs).
 // INCIDENTS: `<state>/incidents/<repo>.jsonl` (run-ledger.mjs appendLine: 0600), as watchman-rules.mjs update() says.
 // A finding of no one repo (memory, disk, a browser, a dead lease with no repo) goes to `incidents/machine.jsonl`.
 //
@@ -60,6 +59,8 @@ import { appendLine, identity, openState, repoPath, safeText, SYSTEM as LEDGER_S
 import { readMemory } from './broker-caps.mjs'
 import { busy, clip, decide, hookEntries, incidentId, ladder, lowerable, queueText, silentAfterTool, update } from './watchman-rules.mjs'
 import { otherCopy } from './watchman-version.mjs'
+import { olderWatcher, review } from './watchman-review.mjs'
+import { prod } from './watchman-prod.mjs'
 import { afterSettle, askJudge, browsers, drift, epicWork, findClaude, guardRecords, installStale, leftoverBrowsers, lendFits, measures, runLost, startDetached, wake } from './watchman-checks.mjs'
 
 const [NAME, MIN, GIB, TAIL_BYTES] = ['watchman', 60_000, 1024 ** 3, 256 * 1024]
@@ -126,7 +127,7 @@ export const SYSTEM = Object.freeze({
   },
 })
 
-// ── own files ────────────────────────────────────────────────────────────────
+// ── own files ──
 /** <state>/<name>, made 0700 when `make`; null when missing; throws unless it is this user's own. */
 function ownDir(system, name, make) {
   const state = openState(system)
@@ -163,7 +164,7 @@ function takeLock(system) {
   return { holder: '?' }
 }
 
-// ── incidents ────────────────────────────────────────────────────────────────
+// ── incidents ──
 function incidentLines(system, repo) {
   const text = attempt(() => openState(system).read(`incidents/${fileId(repo)}.jsonl`)?.toString() ?? '', '')
   return text.split('\n').map((line) => attempt(() => JSON.parse(line))).filter((one) => ID.test(one?.id ?? '') && typeof one.state === 'string')
@@ -173,7 +174,7 @@ const incidentRepos = (system) => attempt(() => readdirSync(ownDir(system, 'inci
 const openIncidents = (system) => incidentRepos(system).flatMap((repo) =>
   [...new Map(incidentLines(system, repo).map((one) => [one.id, one])).values()].filter((one) => one.state === 'open' || one.state === 'acked').map((one) => ({ ...one, repo })))
 
-// ── the pass ─────────────────────────────────────────────────────────────────
+// ── the pass ──
 /** The pass's context: the modules, the state folder, the findings and the rules whose check ran. */
 async function contextOf(system, settings, flags) {
   const mods = {}
@@ -440,9 +441,9 @@ async function pass(flags, system) {
   if (lock.holder !== undefined) return (system.out(`${NAME}: a pass is running (pid ${lock.holder})\n`), 0)
   try {
     const ctx = await contextOf(system, settings, flags)
-    deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), measures(ctx), await stacks(ctx), await machine(ctx), installStale(ctx)
+    deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), measures(ctx), await stacks(ctx), await machine(ctx), installStale(ctx), await prod(ctx)
     const known = knownRepos(ctx)
-    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known), epicWork(ctx, known))
+    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known), epicWork(ctx, known), review(ctx, known))
     ctx.opened = []
     await settle(ctx, known)
     await Promise.resolve().then(() => afterSettle(ctx, ctx.opened, JUDGE_PROMPT)).catch((error) => system.err(`${NAME}: judgement failed (${safeText(why(error))})\n`))
@@ -458,7 +459,7 @@ async function pass(flags, system) {
   }
 }
 
-// ── the other commands ───────────────────────────────────────────────────────
+// ── the other commands ──
 const say = (system, code, text) => (system.err(`${NAME}: ${text}\n`), code)
 const forInstall = (install, system) => ({ ...install?.SYSTEM, ...system, now: () => system.wall(), out: (line) => system.out(`${line}\n`), err: (line) => system.err(`${line}\n`) }) // its SYSTEM under ours, the wall clock, its line out (R54 D1, D3)
 async function withInstall(system, command, use, install = attempt(() => system.module(INSTALL).catch(() => null))) {
@@ -472,8 +473,7 @@ async function status(system) {
   for (const one of openIncidents(system)) system.out(`${safeText(`${one.repo}  ${one.id}  ${one.level}  ${one.rule}  ${one.state}  ${one.time}  ${cut(one.subject)}: ${cut(one.action)}`)}\n`)
   const dir = attempt(() => ownDir(system, 'watchman', false))
   const notes = dir === null ? [] : readJson(join(dir, 'notes.json'), [])
-  const shown = Array.isArray(notes) ? notes.slice(0, 50) : []
-  for (const note of shown) system.out(`${NAME}: note: ${cut(safeText(note))}\n`)
+  for (const note of [...(Array.isArray(notes) ? notes.slice(0, 50) : []), ...olderWatcher(system)]) system.out(`${NAME}: note: ${cut(safeText(note))}\n`)
   return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
     system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, ${timer.agent ?? `linger ${timer.linger ? 'on' : 'off'}`}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
   })

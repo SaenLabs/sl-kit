@@ -85,14 +85,18 @@
 // prints the minutes the run took. Only when it exits 0 and HEAD, its tree and the clean state are what they were
 // before the run does it save the pass record. With localGate.warnMinutes set and passed, it prints a warning that
 // names the `sl-fast-checks` skill; it never refuses for time. A command with {story} or {port} is refused: nothing
-// fills it.
+// fills it. THE REVIEW RULE (kit 1.9.7, review-gate.mjs): on an epic's integration branch verify refuses, before the
+// run, a commit no done final review covers; it prints its `review rule:` line (off such a branch: `off`). passFor
+// gives full-check.mjs and `broker.mjs run` verify's own checks and record (passFacts, savePass) for a run of theirs.
+// THE PRE-PUSH HOOK'S OWN RUN, with the broker on, is verify in a `final` lease (review-gate.mjs leasedVerify). Each
+// pushed ref that is not light meets the rule first, pass record or not (review-gate.mjs forPush).
 //
 // THE MACHINE-WIDE HOLD. Around every run of commands.verifyPr (verify, and so the pre-push hook's run for a branch
 // that is not light) the gate writes a hold `local gate verify` to holds.jsonl in run-ledger.mjs's state folder, with
 // workers.mjs's addHold, prints its id on stderr (`local-gate: machine-wide hold <id>`, for `workers.mjs may-start
 // --own <id>`), and writes its release when the run ends, passed or failed. So another session's `workers.mjs
-// may-start` sees the run from any repo. Its runs of commands.verifyCommit (the pre-commit hook, a light push) write no
-// hold. The gate runs the command with spawnSync and sets no signal handler, so a signal that ends the gate leaves no
+// may-start` sees the run from any repo; none inside a live lease, which books the room. Its runs of
+// commands.verifyCommit (the pre-commit hook, a light push) write no hold. The gate runs the command with spawnSync and sets no signal handler, so a signal that ends the gate leaves no
 // release: the hold is then stale by its process's identity and no longer counts. A hold that cannot be written (the
 // state folder not writable, workers.mjs missing) never changes the run or the push: one line on stderr says so
 // (`local-gate: the machine-wide hold could not be written: <why>`). workers.mjs is loaded only for verify and the
@@ -166,8 +170,8 @@
 //     saved, so the next push passes.
 //   - It runs on Linux and macOS only: it needs /bin/bash and POSIX file modes.
 //
-// Importing this file runs nothing. It exports SYSTEM, main, HOOK_MARKER, hookText, parsePushLines and githubRepo,
-// for its tests; a test passes its own system to main, nothing else can swap it.
+// Importing this file runs nothing. It exports SYSTEM, main, HOOK_MARKER, hookText, parsePushLines, githubRepo and
+// passFor, for its tests and review-gate.mjs; a test passes its own system to main, nothing else can swap it.
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -747,8 +751,8 @@ function saveRecord(context, record) {
 
 // ── verify ───────────────────────────────────────────────────────────────────
 
-/** verify: see VERIFY at the top of this file. Returns the exit code. */
-function verify(context) {
+/** verify's checks before a run of commands.verifyPr: { head, settings, command, judge, known }. Refuses. */
+function passFacts(context) {
   const { system, top } = context
   const { head, settings, command, judge } = headCheck(context)
   const before = cleanState(top)
@@ -766,9 +770,20 @@ function verify(context) {
     }
     system.out(`${NAME}: optIn.judgeFromMain is on at the merge base ${judge.commit}: its commands.verifyPr runs\n`)
   }
+  return { head, settings, command, judge, known }
+}
+
+/** verify: see VERIFY at the top of this file. Returns the exit code. */
+function verify(context) {
+  const { system, top } = context
+  const facts = passFacts(context)
+  const { head, command, judge } = facts
+  const rule = context.review.forVerify(top, head.commit)
+  if (rule.refused !== undefined) refuse(rule.refused)
+  system.out(`${NAME}: ${safeText(rule.line)}\n`)
   system.out(`${NAME}: running commands.verifyPr for ${head.commit}: ${safeText(command)}\n`)
   const start = system.now()
-  const hold = takeHold(context)
+  const hold = context.inLease ? null : takeHold(context) // in a live lease, the lease books the room
   let passed
   try {
     passed = runCommand(context, command, 'commands.verifyPr', judge === null ? undefined : { SAEN_JUDGE_BASE: judge.commit })
@@ -781,6 +796,12 @@ function verify(context) {
     system.err(`${NAME}: no pass record was saved\n`)
     return 1
   }
+  return savePass(context, facts, minutes)
+}
+
+/** verify's record after a run that passed: HEAD, its tree and the clean state must be as before. */
+function savePass(context, { head, settings, command, judge, known }, minutes) {
+  const { system, top } = context
   const after = snapshot(top)
   if (after === null || after.commit !== head.commit || after.tree !== head.tree || !after.clean) {
     refuse('HEAD, its tree or the clean state changed during the run, so no pass record was saved')
@@ -804,6 +825,16 @@ function verify(context) {
   if (known.length > 0) system.out(`${NAME}: ${holds(known)}\n`)
   system.out(`${NAME}: passed: the pass record for ${head.commit} is saved\n`)
   return 0
+}
+
+/** 118.2, for review-gate.mjs and full-check-results.mjs: verify's own checks (passFacts, refusing as verify would before
+ * its run) for a run of commands.verifyPr made in `top` outside verify: { commit, command, judge, save(minutes) }; judge:
+ * the merge base verify gives as SAEN_JUDGE_BASE (null: none); save is verify's record after the run (savePass). */
+export function passFor(top, system = SYSTEM) {
+  const context = openContext({ ...system, cwd: () => top })
+  if (realpathSync(context.top) !== realpathSync(top)) refuse(`${top} is not the top folder of its repo`)
+  const facts = passFacts(context)
+  return { commit: facts.head.commit, command: facts.command, judge: facts.judge?.commit ?? null, save: (minutes) => savePass(context, facts, minutes) }
 }
 
 // ── the hooks ────────────────────────────────────────────────────────────────
@@ -917,7 +948,7 @@ function hookPrePush(context) {
   let needVerify = false
   if (heavy.length > 0) {
     const { head, command, judge } = headCheck(context)
-    const refused = []
+    const refused = context.review.forPush(top, heavy) // the review rule for every pushed ref, pass record or not
     let clean = null
     for (const { ref, commit } of heavy) {
       const counts = recordCounts(context, commit, command, judge)
@@ -952,7 +983,7 @@ function hookPrePush(context) {
     }
   }
   if (needVerify) {
-    if (verify(context) !== 0) {
+    if ((context.review.leasedVerify(top, { env: system.env }) ?? verify(context)) !== 0) { // the broker on: verify in a final lease
       system.err(`${NAME}: the push is refused\n`)
       return 1
     }
@@ -1269,7 +1300,10 @@ export async function main(args, system = SYSTEM) {
       }
     }
     const context = openContext(system)
-    if (command === 'verify' || (command === 'hook' && rest[0] === 'pre-push')) context.holdWriters = await loadHolds()
+    if (command === 'verify' || (command === 'hook' && rest[0] === 'pre-push')) {
+      ;[context.holdWriters, context.review] = [await loadHolds(), await import('./review-gate.mjs')]
+      context.inLease = await context.review.inLease(system.env())
+    }
     if (command === 'hook' && rest[0] === 'pre-push') context.sizeCheck = await loadSizeCheck()
     if (command === 'install') return install(context)
     if (command === 'hook') return rest[0] === 'pre-commit' ? hookPreCommit(context) : hookPrePush(context)

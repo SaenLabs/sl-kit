@@ -14,8 +14,10 @@
 // folder>/cut.txt (made empty, 0600), and SAEN_LOADED=1 only when the scale is over 1.2; a SAEN_LOADED the caller
 // set is replaced by this value or removed. SAEN_LIMIT_SECONDS=<limit minutes x 60> (116.3): the whole run's limit
 // from its start, smoke included, given with limitMinutes; a caller's is removed. A key whose value is undefined is
-// removed (full-check-results.mjs envOf). A repo's own planner or time file must not save times when SAEN_LOADED=1
-// or the cut file holds a line, and writes its map data only for the files that did finish.
+// removed (full-check-results.mjs envOf). A repo's own check map must not save times when SAEN_LOADED=1 or the cut
+// file holds a line, and writes its map data only for the files that did finish. Times for plans are kept apart: a
+// loaded run saves its times with the load noted, a cut or killed file saves nothing (file-times.mjs, 118.6). The
+// final gate's order is units, fail-before, the reviews (review-record.mjs), their fixes, then this one full run.
 //
 // THE CUT FILE. A runner writes one line per file or group it did not finish because of a time limit: a relative
 // path, or `group:<name>` (name: 1 to 64 of A-Z a-z 0-9 . _ -). readCut reads at most 1 MiB and 10,000 lines, never

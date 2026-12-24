@@ -78,7 +78,8 @@
 //                             After the names, a `long hold:` line per name held long (broker-names.mjs longHolds).
 //                             With snapshot.lend (broker.lend, story 112.43), one line after `caps:`: `lend: on
 //                             (counted by use: <n> CPUs and <m> GB free)` or `lend: off (<why>)`; a lease that
-//                             borrowed ends its line with `  lent`, one granted by age with `  aged grant`. The free line
+//                             borrowed ends its line with `  lent`, one granted by age with `  aged grant`. With limits
+//                             from broker.mjs, prod-guard.mjs's `prod:` line follows (118.12). The free line
 //                             ends `; busy cores, measured` (measured, not Linux) or `; load average` (the load path).
 //                             Lend on:
 //                             the free line reads `free: <n> CPUs and <m> GB booked, <l> GB lent (of ...)` (114.1), and each waiting run's reason is judged
@@ -89,6 +90,8 @@
 //                             cut to SHOWN_MAX characters and escaped; null when it is missing, a link or not this
 //                             user's own
 //   openIncidents(repo, system)  how many incidents of `incidents/<repo>.jsonl` are open (the last line of each id)
+//   withProd, idleLeaves, notBusy  prod-guard.mjs's (story 118.12), passed on to broker.mjs: the prod reserve beside
+//                             the broker's, the empty-machine grant that leaves it, the busy cores less prod's own use
 //   statusOf(look, limits, on, only, system)  a promise of statusLines for broker.mjs's view: it asks the modules
 //                             (broker-log.mjs modules' on) for holdNew, list and review, and counts the incidents
 //                             when watchman.mjs is beside broker.mjs
@@ -98,7 +101,9 @@ import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { canTake, longHolds, statusOf as namesStatus } from './broker-names.mjs'
 import { openState, safeText } from './run-ledger.mjs'
+import { notBusy, statusLine as prodLine } from './prod-guard.mjs'
 
+export { idleLeaves, notBusy, withProd } from './prod-guard.mjs' // for broker.mjs (story 118.12), through its one import of this file
 const PASS_MS = 10 * 60_000
 const READ_MAX = 4096
 const SHOWN_MAX = 200
@@ -131,7 +136,9 @@ export function freeOf(others, held, limits, system, wait = false) {
   const cpuGranted = sum(others, (lease) => lease.cpu.grant)
   let cpu = limits.cpus - limits.reserveCpu - cpuGranted - held
   const load = system.loadavg()[0]
-  const busy = attempt(() => system.busyCores?.(wait) ?? null) // MEASURED USE, whatever the load; the load where unread
+  // MEASURED USE, whatever the load; the load where unread; the protected processes' own use of the prod reserve is
+  // not busy (prod-guard.mjs notBusy: the reserve holds it)
+  const busy = notBusy(attempt(() => system.busyCores?.(wait) ?? null), limits, system)
   const source = Number.isFinite(busy) && busy >= 0 ? 'busy' : 'load'
   if (source === 'busy') {
     // free <= CPUs - reserve - busy: the busy cores less what the leases use (each at most its grant; its grant when
@@ -310,6 +317,8 @@ export function statusLines(snapshot, settings, system) {
   const lend = snapshot.lend
   if (lend?.on === true && lend.room) lines.push(`lend: on (counted by use: ${lend.room.cpu} CPUs and ${gb(lend.room.mem)} GB free)`)
   else if (lend?.on === false) lines.push(`lend: off (${lend.reason})`)
+  const prod = prodLine(limits, caps) // prod-guard.mjs: `prod: no prod reserve`, the reserve, or `... prod reserve not enforced (caps off)`
+  if (prod !== null) lines.push(prod)
   if (free !== null && limits !== null) {
     const load = system.loadavg()[0] / limits.cpus
     const of = `${limits.cpus} CPUs and ${gb(limits.totalGb)} GB; reserve ${limits.reserveCpu} CPUs and ${gb(limits.reserveMemGb)} GB`

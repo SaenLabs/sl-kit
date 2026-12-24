@@ -40,8 +40,8 @@
 // Parts that never ran, and no part ran red: the same complete check once per commit (`--parts` of the parts that
 // ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached, in a clean worktree at that
 // commit that is on no story/ or fix/ branch (rerunTrees; none: report only), never beside a running batch check;
-// still red 10 min after: `watch: … fix`. A part stopped by a signal:
-// `part-cancelled`, never restarted. Stories at the tip of the branch that holds the record's commit (none: nothing):
+// still red 10 min after: `watch: … fix`. A part stopped by a signal: `part-cancelled`, never restarted. Stories at
+// the tip of the branch that holds the record's commit (none: nothing):
 // storyPlan's `build` lines; `close` for an agent whose records pass on its tip, or whose units record waited 10 min
 // in the queue (when its wait is gone and no record of that commit was written since, the same record starts once,
 // in a worktree of `git worktree list`, through that worktree's own broker.mjs with the unit command of its HEAD
@@ -60,11 +60,11 @@
 //   isRule(id)                  whether id is a row of RULES
 //   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
 //     onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer
-//     that ships the script; file: `repo` (the repo's .claude/settings.json) or `user` (the user's
-//     ~/.claude/settings.json, the agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
+//     that ships the script; file: `repo` or `user` (the agent lock's), as HOOK_FILES names them. hooks.mjs reads it
+//     whole; every hook script of a layer has a row
 //   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
 //   entryOf(row)                the settings entry of a row: { matcher?, hooks: [{ type, command, timeout,
-//     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27)
+//     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27); the launcher's rows run LAUNCHER
 //   HOOK_EVENTS, hookEntries()  the guard layer's rows of the repo file, as [event, script, timeout, matcher?], and
 //     their entries grouped by event (an event can have more than one): what watchman.mjs hooks --print prints and its
 //     drift check reads. ask-guard.mjs's, agent-start-guard.mjs's and the command guard's whole matcher are asked for
@@ -124,7 +124,7 @@ export const RULES = Object.freeze([
   row('refusal-repeat', 'owner', 'the same guard refusal 3 times within 15 minutes (guard-refusals.jsonl)', 'report the guard and the key'),
   row('owner-only', 'owner', 'a guard refusal that only the owner can pass (guard-refusals.jsonl, ownerOnly)', 'report the guard and the key'),
   row('timer-node-missing', 'owner', "the node folder recorded in the timer's timer.json is gone (watchman-install.mjs checkNode)", 'report'),
-  // kit 1.9.2 (story 113.5): what the watchman measures, what it does with no judgement, and the lead's `watch:` lines
+  // kit 1.9.2 (113.5): what the watchman measures, does with no judgement, and the lead's `watch:` lines
   row('part-never-ran', 'fixed', 'a batch check part that never ran (refused, under 1 s, a reboot) on a commit where no part ran red', 'the same complete batch check started again in a clean worktree at that commit, once per commit'),
   row('lend-wake', 'fixed', 'the head waits while the lent room of broker.lend fits its minimum', 'wake the waiting runs (a change in leases/), so the head lends'),
   row('record-run', 'fixed', 'the units record of an agent that was told to close while it waited for it', 'the same units record started in its clean worktree at the same commit'),
@@ -139,6 +139,8 @@ export const RULES = Object.freeze([
   row('judge-lead', 'lead', 'the judgement agent answered tell-lead for a finding', 'report the finding id'),
   row('part-cancelled', 'lead', 'a batch check part stopped by a signal before it ran', 'report; never started again by the watchman'),
   row('soft-limit', 'lead', 'a live lease reniced 10 min ago or more, macOS (until it ends)', 'report'),
+  row('full-before-review', 'owner', 'a full run before its review (watchman-review.mjs)', 'report'),
+  row('prod-touched', 'owner', 'prod touched by a lease (watchman-prod.mjs)', 'report'),
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
@@ -216,8 +218,7 @@ export function judgeAnswer(text, ids) {
   return { ok: true, action: got[1], id: got[2] }
 }
 
-/** The judgement agent's command line: print mode, Sonnet, no tool at all, no MCP server, safe mode (no user hooks,
- * CLAUDE.md, plugins or memory), no permission prompt, no session kept, a cost cap; the prompt is watchman.mjs's. */
+/** The judgement agent's command line (no tool, no MCP server, safe mode, no prompt or session kept, a cost cap). */
 export const judgeArgs = (prompt) => ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', '--safe-mode', '--permission-mode', 'dontAsk',
   '--no-session-persistence', '--output-format', 'text', '--max-budget-usd', '0.5', '--system-prompt', String(prompt)]
 
@@ -236,7 +237,7 @@ export function measureFindings(look) {
     const [waited, need, repo] = [now - (wait.arrival ?? now), Number(wait.cpu?.min ?? 1), typeof wait.repo === 'string' ? wait.repo : 'machine']
     const [minutes, target] = [Math.floor(waited / MIN), { wait: wait.id }]
     idle[repo] ??= 0
-    // a wait for memory or a stack is no idle-CPU wait (final review Low 6)
+    // a wait for memory or a stack is no idle-CPU wait
     const forStack = Array.isArray(wait.needs) && wait.needs.includes('stack')
     if (free && free.cpu >= need && Number(free.mem) >= Number(wait.mem?.min ?? 1) && !forStack && waited > 0) {
       idle[repo] += Math.min(look.gap, waited) / MIN
@@ -333,7 +334,7 @@ export function watchFinding(rule, repo, epic, subject, ids) {
  * [{ name, commit, time }]. */
 export const parseTrees = (text) => String(text).split('\n\n').map((block) => ({ path: /^worktree (\/.*)$/m.exec(block)?.[1],
   head: /^HEAD ([0-9a-f]{40,64})$/m.exec(block)?.[1], branch: /^branch (.+)$/m.exec(block)?.[1] ?? null })).filter((one) => one.path && one.head)
-/** The first story id of each merge subject: any subject, not only git's own "Merge branch" (final review Low 10). */
+/** The first story id of each merge subject: any subject, not only git's own "Merge branch". */
 export const mergedIds = (subjects) => new Set(String(subjects).split('\n').map((s) => /(?<![\d.])\d{1,4}\.\d{1,3}[a-z]?(?!\w)/.exec(s)?.[0]))
 /** The worktrees a re-run may use: never a builder's or a fixer's, on a story/ or fix/ branch (final review M3). */
 export const rerunTrees = (list) => list.filter((one) => !/^refs\/heads\/(story|fix)\//.test(String(one.branch)))
@@ -413,6 +414,7 @@ export function update(lines, outcomes, checked, nowMs) {
   return added
 }
 
+const LAUNCH = 'agent-lock-launch.mjs'
 const hook = (event, script, matcher, layer, file = 'repo', extra = {}) =>
   Object.freeze({ event, script, timeout: extra.timeout ?? 10, ...(matcher ? { matcher } : {}), ...extra, layer, file })
 export const HOOKS = Object.freeze([
@@ -427,35 +429,32 @@ export const HOOKS = Object.freeze([
     { onFailure: 'block' }),
   hook('PostToolUse', 'context-watch.mjs', 'Bash|AskUserQuestion', 'checkpoint'),
   hook('PreCompact', 'context-watch.mjs', null, 'checkpoint'),
-  // 112.4's judge-file watch: the same script, run with `watch` after every tool call and before the guarded ones
-  ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) =>
-    hook(event, 'agent-lock.mjs', '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
+  // the judge-file watch (112.4) around every tool call, and the reload guard (1.9.7)
+  ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => hook(event, LAUNCH, '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
+  hook('ConfigChange', LAUNCH, 'user_settings|project_settings|local_settings', 'guard', 'user', { onFailure: 'block', args: 'config' }),
   hook('PostToolUse', 'brief-warning.mjs', 'Write|Edit|MultiEdit', 'core'),
 ])
 export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
 export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'guard' && one.file === 'repo')
   .map((one) => Object.freeze([one.event, one.script, one.timeout, ...(one.matcher ? [one.matcher] : [])])))
 
-/** The settings entry of a row of HOOKS. See the top of this file. A `watch` row also tests for lock-sync.mjs, a file
- * only a guard layer with the watch has, so a repo or worktree still on an older kit runs nothing and prints nothing. */
+export const LAUNCHER = `"\${SAEN_STATE_DIR:-$HOME/.saen-kit}/guard/.saen/${LAUNCH}"`
+const has = (file) => ` test -f ${file} || exit 0;`
+
+/** The settings entry of a row of HOOKS. See the top of this file. */
 export function entryOf(row) {
-  const file = `"$d/.saen/${row.script}"`
-  const needs = row.args === 'watch' ? ' test -f "$d/.saen/lock-sync.mjs" || exit 0;' : ''
-  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0;${needs} exec node ${file}${row.args ? ` ${row.args}` : ''}`
+  const file = row.script === LAUNCH ? LAUNCHER : `"$d/.saen/${row.script}"`
+  const test = row.script === LAUNCH ? ` test -f ${file} || {${has('"$d/.saen/agent-lock.mjs"')} echo 'agent-lock: no launcher: run node .saen/hooks.mjs add' >&2; exit 2; };` : has(file)
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}";${test} exec node ${file}${row.args ? ` ${row.args}` : ''}`
   const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
   return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
 }
 
-/** The hook entries of HOOK_EVENTS, grouped by event. See the top of this file. */
-export function hookEntries() {
-  const entries = {}
-  for (const [event, script, timeout, matcher] of HOOK_EVENTS) {
-    entries[event] = [...(entries[event] ?? []), entryOf({ script, timeout, matcher })]
-  }
-  return entries
-}
+/** HOOK_EVENTS's entries by event. */
+export const hookEntries = () =>
+  HOOK_EVENTS.reduce((all, [event, script, timeout, matcher]) => ({ ...all, [event]: [...(all[event] ?? []), entryOf({ script, timeout, matcher })] }), {})
 
-/** Whether an agent's transcript ends on a tool call with no result. See the top of this file. */
+/** See the top of this file. */
 export function silentAfterTool(text) {
   const parse = (line) => { try { return JSON.parse(line) } catch { return null } }
   const lines = String(text).split('\n').map(parse).filter((one) => one !== null && typeof one === 'object')
@@ -472,12 +471,9 @@ const older = (a, b) => { for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) retu
 /** The newest `x.y.z` of a list, or null. */
 export const newest = (versions) => versions.map(semver).filter(Boolean).reduce((a, b) => (a === null || older(a, b) ? b : a), null)?.join('.') ?? null
 /** Whether a version is older than the newest of a list. */
-export function behind(version, versions) {
-  const [mine, top] = [semver(version), semver(newest(versions))]
-  return mine !== null && top !== null && older(mine, top)
-}
+export const behind = (version, versions, [mine, top] = [semver(version), semver(newest(versions))]) => mine !== null && top !== null && older(mine, top)
 
-/** The files and npm scripts a commands.* value names. See the top of this file. */
+/** See the top of this file. */
 export function commandRefs(text) {
   const files = [...String(text).matchAll(/(?:^|[\s;&|(])node\s+([A-Za-z0-9_./-]+\.[cm]?js)\b/g)].map((m) => m[1]).filter((f) => !f.startsWith('/'))
   const scripts = [...String(text).matchAll(/\bnpm\s+run\s+([A-Za-z0-9_:.-]+)/g)].map((m) => m[1])

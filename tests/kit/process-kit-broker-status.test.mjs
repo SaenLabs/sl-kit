@@ -164,11 +164,11 @@ describe('DW-9: open incidents', () => {
 
 describe('DW-10: the shape of broker-status.mjs', () => {
   const text = () => readFileSync(SCRIPT, 'utf8')
-  it('at most 500 lines and 40,960 bytes; starts nothing; imports only node:, ./broker-names.mjs and ./run-ledger.mjs', () => {
+  it('at most 500 lines and 40,960 bytes; starts nothing; imports only node:, ./broker-names.mjs, ./run-ledger.mjs and ./prod-guard.mjs (118.12)', () => {
     expect(text().split('\n').length - 1).toBeLessThanOrEqual(500)
     expect(Buffer.byteLength(text())).toBeLessThanOrEqual(40_960)
     expect(text()).not.toMatch(/child_process|shell: true|\/bin\/bash/)
-    for (const [, from] of text().matchAll(/^import .* from '([^']+)'$/gm)) expect(from).toMatch(/^(?:node:[a-z_/]+|\.\/broker-names\.mjs|\.\/run-ledger\.mjs)$/)
+    for (const [, from] of text().matchAll(/^(?:import|export) .* from '([^']+)'(?: \/\/.*)?$/gm)) expect(from).toMatch(/^(?:node:[a-z_/]+|\.\/broker-names\.mjs|\.\/run-ledger\.mjs|\.\/prod-guard\.mjs)$/)
   })
   it('importing it runs nothing; it exports waitReason, waitLine and statusLines', () => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {

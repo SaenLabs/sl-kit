@@ -35,6 +35,7 @@ const EXPECTED = {
   'part-never-ran': 'fixed', 'lend-wake': 'fixed', 'record-run': 'fixed', 'idle-wait': 'lead', 'booked-unused': 'lead', 'run-stalled': 'lead', // 113.5
   'stack-wait': 'lead', 'batch-red-nofix': 'lead', 'batch-no-builder': 'lead', 'slots-free': 'lead', 'record-wait': 'lead', 'judge-lead': 'lead', 'part-cancelled': 'lead',
   'soft-limit': 'lead', // 117.4: a live lease reniced 10 min ago on macOS (1.9.6 review M4)
+  'full-before-review': 'owner', 'prod-touched': 'owner', // 118.7: watchman-review.mjs and watchman-prod.mjs
 }
 
 describe('DW-5 the table', () => {
@@ -321,16 +322,20 @@ describe('110.6 DW-2 HOOKS: the one list of wanted hook entries', () => {
     expect(R.HOOK_FILES).toEqual({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
   })
   it('the agent lock\'s entry is in the list, marked as the user\'s, with the text its header gives', () => {
-    // 112.8 DW-6: beside the lock's own row are the three `watch` rows of the judge-file watch
+    // 112.8 DW-6: beside the lock's own row are the three `watch` rows of the judge-file watch; 1.9.7 (the P8 fix): they
+    // run the launcher, the owner's copy outside the repo, and so does the ConfigChange row
     const rows = R.HOOKS.filter((row) => row.script === 'agent-lock.mjs')
-    expect(rows.filter((row) => row.args === 'watch').map((row) => row.event)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
+    const launched = R.HOOKS.filter((row) => row.script === 'agent-lock-launch.mjs')
+    expect(launched.filter((row) => row.args === 'watch').map((row) => row.event)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
+    expect(launched.filter((row) => row.args === 'config')).toMatchObject([{ event: 'ConfigChange', matcher: 'user_settings|project_settings|local_settings', file: 'user', onFailure: 'block' }])
+    for (const row of launched) expect(R.entryOf(row).hooks[0].command).toMatch(/exec node "\$\{SAEN_STATE_DIR:-\$HOME\/\.saen-kit\}\/guard\/\.saen\/agent-lock-launch\.mjs" (watch|config)$/)
     const lock = rows.filter((row) => row.args === undefined)
     expect(lock).toHaveLength(1)
     expect(lock[0]).toMatchObject({ event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', file: 'user' })
     const header = readFileSync(join(KIT, 'guard', '.saen', 'agent-lock.mjs'), 'utf8')
     const shown = /\*   (\{ "matcher"[\s\S]*?\}\] \})/.exec(header)[1].replace(/\n \*\s+/g, ' ')
     expect(R.entryOf(lock[0])).toEqual(JSON.parse(shown))
-    expect(R.HOOKS.filter((row) => row.file === 'user').map((row) => row.script)).toEqual(Array(4).fill('agent-lock.mjs'))
+    expect(R.HOOKS.filter((row) => row.file === 'user').map((row) => row.script)).toEqual(['agent-lock.mjs', ...Array(4).fill('agent-lock-launch.mjs')])
   })
   it('HOOK_EVENTS and `watchman.mjs hooks --print` are the guard layer\'s repo rows of HOOKS', () => {
     const rows = R.HOOKS.filter((row) => row.layer === 'guard' && row.file === 'repo')

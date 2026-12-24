@@ -54,8 +54,9 @@
 // THE FAIL-BEFORE RUNS. With test files added or changed since the base: for each, the newest fail-before record on
 // the base whose only test file is that path, with its sha256 at H, decides. Only a record fail-before.mjs's probe
 // wrote (what PROBED) with exit 1 and no signal proves the test fails on the base (the probe gives exit 1 only when
-// the command ended with exit 1 and its output named the file); exit 0 passed there; a signal or exit 126 and over
-// did not run; anything else is not proven.
+// the command ended with exit 1 and its output named the file); as do its exits 4 (moved) and 5 (a part of a split)
+// when git at the PR's base and head holds them (`range`, fail-before-moves.mjs prPairs), and 6 (a backfill) with its patch, a file of docs/epics/<epic>/, among the record's files (fail-before-moves.mjs
+// provenBy); exit 0 passed there; a signal or exit 126 and over did not run; anything else is not proven.
 //
 // Exports: Doubt, tools, defaultRefCommits, defaultCommands, chainLines, lightLinks, newRules, newTipLines, startLines,
 // advised, linkCovers, joinsFixes, perFileLines, uncleared; for rerun.mjs rerunFacts, touchedBy; for
@@ -65,6 +66,7 @@ import { batchFacts, batchLines, builtBefore, Doubt, FIXES_FULL, fixProblem, lat
   newStory, onlyTests, readLinks, redRuns, redStart, rulesOf, unitsLines } from './chain-links.mjs'
 import { findMap, isDocument } from './change-map.mjs'
 import { isTestFile, PROBED, read as readRecords } from './check-records.mjs'
+import { prPairs, provenBy } from './fail-before-moves.mjs'
 import { readDefaultChecks } from './opt-in.mjs'
 import { defaultCommit } from './pr-base.mjs'
 import { cutLeft, uncleared } from './red-cut.mjs'
@@ -469,7 +471,10 @@ export function touchedBy({ top, since, settings, chain, ask }, system) {
  * The fail-before lines for the test files added or changed (BATCHES "Fail-before records"). records: the fail-before
  * records on the base, oldest first; tests: those test files; sums: path -> sha256 at H (null when unreadable).
  */
-export function perFileLines({ records, tests, sums, epic, patterns }) {
+const PAIRS = new WeakMap() // range -> its prPairs (undefined when git cannot say): read once, however many files ask
+export function perFileLines({ records, tests, sums, epic, patterns, pairs, range }) { // pairs, or range { git, base, head }: prPairs's; none: 4/5 refused
+  const read = () => { try { return prPairs({ ...range, isTest: (path) => isTestFile(path, patterns) }) } catch { return undefined } }
+  const judged = () => pairs ?? (range && (PAIRS.has(range) ? PAIRS.get(range) : PAIRS.set(range, read()).get(range)))
   return tests.flatMap((path) => {
     const shown = safeText(path)
     const only = (r) => {
@@ -481,8 +486,10 @@ export function perFileLines({ records, tests, sums, epic, patterns }) {
     if (newest === undefined) {
       return [`checks: no fail-before run of ${shown}: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     }
-    if (newest.what === PROBED && newest.exit === 1 && newest.signal === null && newest.result === undefined) return []
+    if (newest.what === PROBED && provenBy(newest, epic, [4, 5].includes(newest.exit) ? judged()?.get(path) : undefined) && newest.signal === null && newest.result === undefined) return []
     if (newest.exit === 0 && newest.signal === null) return [`checks: ${shown} passed on the base`]
+    if (newest.what === PROBED && [4, 5].includes(newest.exit) && newest.signal === null) return [`checks: the fail-before record of ${shown} says ` +
+      `${newest.exit === 4 ? 'moved' : 'split'}, which git at the PR's base and head does not hold: run node .saen/fail-before.mjs run --epic ${epic} -- <command>`]
     const ended = `exit ${newest.exit}${newest.signal ? ` (${newest.signal})` : ''}`
     if (newest.signal !== null || newest.exit >= 126) {
       return [`checks: the fail-before run of ${shown} ended with ${ended}: the test did not run`]

@@ -42,7 +42,7 @@
 // outside the chain, or this process cannot be read; 2 bad arguments, an unknown class, a minimum above what the computer
 // has beside the reserve, not started from its file, or a command of fullCheck.only outside a full check (broker-full-only.mjs);
 // 3 the settings at HEAD are in error, its CPUs or memory cannot be read, or the system is neither Linux nor macOS; 4 (run)
-// cancelled while it waited. THE RESERVE (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory.
+// cancelled while it waited. THE RESERVE (reserveOf): at most a quarter of the CPUs (1 to all but 1) and of the memory; prod-guard.mjs's prod reserve (withProd) is a term beside it (a missing or bad machine file: exit 3). `port`: broker-ports.mjs portMain.
 // NO DAEMON: every `run` is its own broker. A lease is `leases/<id>.json` in run-ledger.mjs's state folder, mode 0600:
 // { id, pid, bootId, start, class, what, cpu: { min, max, grant }, mem: { min, max, grant }, since, scope?, memCap?,
 // literal?, repo?, worktree?, expectedS?, pool?, stack?, ports?, lent?, stackIds?, ownStacks?, machineWide?, pgid? and pgidStart? (its command's group, leader start) }; a waiting run has `leases/<id>.wait`
@@ -101,7 +101,7 @@ import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import { parse as parseArgs, run, startedFrom } from './broker-run.mjs'
 import * as RECORDS from './check-records.mjs'
-import { agedOf, busyCores, fitsIn, freeOf, judgedRoom, lendsTo, mayPass, statusOf } from './broker-status.mjs'
+import { agedOf, busyCores, fitsIn, freeOf, idleLeaves, judgedRoom, lendsTo, mayPass, notBusy, statusOf, withProd } from './broker-status.mjs'
 import { readCommitSettings } from './opt-in.mjs'
 import { identity, openState, startedIdentity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
@@ -119,7 +119,7 @@ const BAD_CLASS = 'the class must be release, final, builder or nightly'
 const USAGE = [
   'usage: node .saen/broker.mjs run [--class release|final|builder|nightly] [--cpu <min>[-<max>]] [--mem <min>[-<max>]G] [--what <label>] [--needs <name>[,<name>]] [--quiet <name>] [--changes <name>] -- <command> [args]',
   '       (and [--record <kind> [--story <id>] [--epic <folder>]] [--ports <n>] [--stacks <n>] [--stack <n>] [--own-stacks] before --; --ports block: a whole block)',
-  '       node .saen/broker.mjs status [<lease>] | release <id> | cancel <id>',
+  '       node .saen/broker.mjs status [<lease>] | release <id> | cancel <id> | port [--count <n>]',
 ].join('\n')
 class Refused extends Error { constructor(exit, message) { super(message); this.exit = exit } } // safe to print, with its exit code
 /** What fn returns, or `otherwise` when it throws. */
@@ -169,7 +169,7 @@ const LEND_MS = 5_000
 const SAMPLERS = new Map() // lease id -> the function that stops its sampler
 const LEND = Object.freeze({
   state: (limits, caps) => (limits?.settings?.broker?.lend === 'off' ? { on: false, reason: 'broker.lend is off' } : caps.on ? { on: true } : { on: false, reason: `no use is measured: live caps are off, ${caps.reason}` }),
-  room: (leases, held, limits, system) => lendRoom({ leases, held, limits, load: attempt(() => system.busyCores?.(false)) ?? system.loadavg()[0], memory: system.memory() }, (one) => used(one, system)),
+  room: (leases, held, limits, system) => lendRoom({ leases, held, limits, load: notBusy(attempt(() => system.busyCores?.(false)) ?? system.loadavg()[0], limits, system), memory: system.memory() }, (one) => used(one, system)),
 })
 /** Each LEND_MS while the lease lives: a use sample of it and, when a run has borrowed, the take-back under the lock. */
 function sampler(lease, limits, where, system) {
@@ -206,11 +206,11 @@ function limitsOf(system) {
   if (!Number.isInteger(broker.reserveCpu) || broker.reserveCpu < 0) throw new Refused(3, 'broker.reserveCpu must be a whole number, 0 or more')
   if (!Number.isFinite(broker.reserveMemGb) || broker.reserveMemGb < 0) throw new Refused(3, 'broker.reserveMemGb must be a number, 0 or more')
   const totalGb = memory.total / GIB
-  return { cpus, totalGb, ...reserveOf(read.settings, cpus, totalGb), caps: broker.caps, maxLoad: read.settings.workers.maxLoad, settings: read.settings }
+  return { cpus, totalGb, ...withProd(reserveOf(read.settings, cpus, totalGb), system, (exit, m) => new Refused(exit, m)), caps: broker.caps, maxLoad: read.settings.workers.maxLoad, settings: read.settings }
 }
 /** The ranges of a spec, checked against the room beside the reserve; without --cpu, classRange's (one rule). */
 function rangesOf(given, limits) {
-  const spec = { ...given, cpu: given.cpu ?? classRange(given.class, limits.settings, limits.cpus) }
+  const spec = { ...given, cpu: given.cpu ?? classRange(given.class, limits.settings, limits.cpus, limits.prod.cpu) }
   const room = { cpu: limits.cpus - limits.reserveCpu, mem: tenth(limits.totalGb - limits.reserveMemGb) }
   const ranges = {}
   for (const part of ['cpu', 'mem']) {
@@ -283,7 +283,6 @@ function writeEntry(dir, name, value) {
   renameSync(draft, join(dir, name))
 }
 const remove = (dir, name) => { try { return unlinkSync(join(dir, name)), true } catch (error) { if (error.code === 'ENOENT') return false; throw error } }
-
 /** Runs work() (synchronous) holding leases/.lock (broker-names.mjs withLock), and returns what it returns. */
 const locked = (where, me, system, work) => NAMES.withLock(where.dir, me, system, (holder) => alive(holder, system), work)
 
@@ -313,7 +312,7 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
   const behind = small && queue.at(-1) !== me // SMALL LEAST (116.5): its CPU minimum, from the booked room only
   const borrow = mine && !pass && !behind && !hold && leases.length > 0 && !fits(free) && lentRoom !== null && me.scoped === true && fits(judged())
   const aged = agedOf(me, head, leases, free, limits, system.wall()) && mine && !pass && !hold && !fits(free) && !borrow // AGED GRANT
-  if (mine && ((fits(free) && !hold) || leases.length === 0 || borrow || aged)) {
+  if (mine && ((fits(free) && !hold) || (leases.length === 0 && idleLeaves(me, free, limits)) || borrow || aged)) {
     const { arrival, memCap, scoped, wantPorts, forMin, stilled: _held, small: _small, headSince: _head, ...rest } = me
     const [since, room, least] = [system.wall(), borrow ? judged() : free, pass || (borrow && queue.length > 1)] // lent, with others waiting: its minimum
     const grant = (part) => ({ ...me[part], grant: Math.max(me[part].min, Math.min(least || ((behind || aged) && part === 'cpu') ? me[part].min : me[part].max, room[part])) })
@@ -327,7 +326,7 @@ function step(me, limits, caps, where, system, hold, lend = { on: false }, movin
   const [kept, mark] = [waits.find((one) => one.id === me.id), (me.stilled = could ? (me.stilled ?? system.wall()) : undefined)]
   if (kept === undefined || kept.stilled !== mark) writeEntry(where.dir, `${me.id}.wait`, me)
   const short = { ...(ports?.ports === null ? { ports: PORTS.shortOf(me.wantPorts, ports.free) } : {}), ...(stilled(me) ? { stack: `stack ${still.name} is ${still.state}; a --quiet ${quiet} run starts after it` } : {}) }
-  const look = { leases, queue, free, caps, head, lentCapGb: limits.reserveMemGb, lends: lendsTo(head, free, lentRoom, queue) }
+  const look = { leases, queue, free, caps, head, lentCapGb: limits.lentCapGb, lends: lendsTo(head, free, lentRoom, queue) }
   return { leases, place: queue.indexOf(me) + 1, blocked: NAMES.blockOf(me, { leases, queue, settings: limits.settings, now: system.wall() }), free, lentRoom, head, ...short, changes: CAPS.shift(look, where, system) }
 }
 /** Wakes a waiting run when the lease folder changes, or after WAKE_MS. */
@@ -425,7 +424,7 @@ function view(system, limits, caps = CAPS.state(limits, system), wait = false) {
   const [held, queue] = [heldCpus(where, system), ordered(waits)]
   const [free, head] = [limits === null ? null : freeOf(leases, held, limits, system, wait), headOf(queue, leases)]
   const lent = free !== null && head?.scoped === true && !fitsIn(free, head) && leases.length > 0 && LEND.state(limits, caps).on ? LEND.room(leases, held, limits, system) : null
-  return { leases, queue, free, caps, head, lentCapGb: limits?.reserveMemGb, lends: lendsTo(head, free, lent, queue) }
+  return { leases, queue, free, caps, head, lentCapGb: limits?.lentCapGb, lends: lendsTo(head, free, lent, queue) }
 }
 /** What runs, what waits and what is free. See the top of this file. */
 export function snapshot(system = SYSTEM) {
@@ -451,6 +450,7 @@ const parse = (args) => NAMES.stackArgs(args, (rest) => parseArgs(rest, { Refuse
 const HELPERS = { acquire, release, grantOf, limitsOf, folder, locked, writeEntry, report, Refused, CAPS, BLIND }
 /** Returns the exit code. A test passes its own system. */
 export async function main(args, system = SYSTEM) {
+  if (args[0] === 'port') return PORTS.portMain(args.slice(1), system) // 118.5
   let asked
   try { asked = parse(args) } catch (error) { return system.err(`${NAME}: ${error.message}\n${USAGE}\n`), 2 } // never a value
   if (system.platform !== 'linux' && system.platform !== 'darwin') return report(new Refused(3, 'this runs on Linux and macOS only'), system)

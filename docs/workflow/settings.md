@@ -6,26 +6,24 @@ name, and what each holds.
 <!-- /workflow:index -->
 
 **The watchman.** Turn `watchman.enabled` on: without it, leases past their end, idle agents and queued runs on idle
-CPUs are not checked; `settings-advice.mjs` says so until it is on. `settingsSilenced["broker.commands"]` with a reason
-of 10 to 300 characters also silences the watchman's empty-commands note. Installed, the watchman acts on the kit-owned
-rows for every repo that does not set `watchman.fix` to `off` (kit 1.9.2), whatever its `watchman.enabled`.
+CPUs are not checked; `settings-advice.mjs` says so until it is on. `settingsSilenced["broker.commands"]` also silences
+the watchman's empty-commands note. Installed, the watchman acts on the kit-owned rows for every repo that does not
+set `watchman.fix` to `off`, whatever its `watchman.enabled`.
 
 **What the owner can set.** `saenlabs-kit set <key> <json value>`, in a terminal and never in a Claude session, changes
 only `watchman.enabled`, `watchman.everyMin`, `watchman.fix`, `watchman.sessionIdleMinutes` and `checks.batch`, after a
 typed yes.
 
 **A test database for each worktree.** The repo sets `commands.storyDbUp` and `commands.storyDbDown`, its test setup
-reads `SAEN_TEST_DB`, and its unit commands run under `node .saen/test-db.mjs run -- <command>`, which creates the
-database once for the story (else the folder) and sets the variable; `run-ledger.mjs finish --story <key>` drops it. The
-repo also drops the shared database's name (the broker's needs flag) from its unit commands, or they still queue on it.
-Without `commands.storyDbUp`, or with `optIn.runLedger` off (db-up keeps its record in the run ledger), the command
-runs on the shared database and says so.
+reads `SAEN_TEST_DB`, and its unit commands run under `node .saen/test-db.mjs run -- <command>`: one database per story
+(else folder), in that variable; `run-ledger.mjs finish --story <key>` drops it. The repo drops the shared database's
+name (the broker's needs flag) from its unit commands, or they still queue on it. Without `commands.storyDbUp`, or with
+`optIn.runLedger` off (db-up's record is there), it runs on the shared database and says so.
 
-**Handing a repo's own stack pool to the broker (kit 1.9.2).** The broker is the one allocator of test stacks: a repo
-that hands out its own moves them into the pool in one change, as `docs/workflow/recipes/stack-pool.md` shows.
+**A repo's own stack pool** moves into the broker's in one change: `docs/workflow/recipes/stack-pool.md`.
 
-**Per-merge units.** A `commands.unitAll` naming `SAEN_FILES` runs at each story merge on the files listed there;
-others wait for the batch check.
+**Per-merge units.** A `commands.unitAll` naming `SAEN_FILES` runs at each story merge on those files; others wait for
+the batch check.
 
 | Key | What it holds |
 |---|---|
@@ -116,6 +114,7 @@ others wait for the batch check.
 | `alerts.ownerPush` | optional: `true` or `false`; `true` when missing: an owner-only refusal also asks for one push to the owner; the kit's: read from 1.9.1, when it comes |
 | `broker.lend` | optional: `"on"` or `"off"`; `"on"` when missing: a waiting run may start on room that a running lease booked but does not use; lent CPUs are taken back when the lender's use rises; no process is stopped (`docs/reference.md`, "Lent room"). `"off"` keeps the booking rule of kit 1.9.0. Set it only once every worktree has kit 1.9.1: an older kit calls the key unknown |
 | `broker.starveMinutes` | optional (kit 1.9.5): 1 to 60; 2 when missing: the minutes the queue's head waits before it gets its CPU minimum while the booking holds it but measured use leaves no room (`docs/reference.md`); an older kit calls it unknown |
+| `fullCheck.splitMinutes` | optional: 1 to 720; 10 when missing: a file over it or half its planned shard is `split this` (`file-times.mjs`). Times: loaded runs count, load noted; cut or killed files do not; the check map takes nothing from a loaded or cut run |
 | `unitsBeforeReady` | optional: `false` allows READY without a unit record (`docs/workflow/build.md`, worker rules); top-level, read from the default branch |
 | `drift.allow` | optional: 0 to 100 texts `"<path>:<rule id>"`, `[]` when missing, where the rule id is `builder-suite`, `builder-none`, `batch-full`, `approval-per-step`, `ai-trailer` or `attribution`: a line of the repo's instruction file that the owner accepts, so `saenlabs-kit check` prints `note: drift allowed: <path>:<rule id>` in its place and exits 0 when nothing else is wrong: harmless until set |
 | `sessions.mode` | optional: `single` or `pair`; `single` when missing. `pair` splits an epic between a lead session and a worker session (`docs/workflow/sessions.md`); the guards enforce it with the `guard` layer. Read from the committed settings of every default ref, `pair` when any says so, so a branch cannot turn it off; a bad value or another key under `sessions` is settings in error, which the build guards refuse, never `single` |

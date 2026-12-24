@@ -12,12 +12,13 @@ sets: on tier A, a find stage split between one **Fable** agent with a security 
 **Opus** agent over the rest of the diff, then a disprove stage on **Opus** (`docs/WORKFLOW.md` § 3). Their brief carries
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. When it runs, it
-runs **last**, in that final gate, on the exact commit that will be pushed. Its job is to find what the automated PR
+runs in that final gate, after the units and the fail-before run and before the one full check, on the commit the full
+check will cover; the lead records it (`node .saen/review-record.mjs start`, `done`, `fixed`). Its job is to find what the automated PR
 reviewers would find, before they do, and to report only what survives `## Find, then disprove`.
 
 **Report-only.** It never edits files or commits. It returns a severity-ranked findings table and a
-verdict; the coordinator builds each fix once, with no re-review, and re-runs only the tests it touches
-(`docs/WORKFLOW.md` § 3, "After a final-gate finding").
+verdict; the coordinator builds each fix once, records it with `review-record.mjs fixed`, with no re-review, and
+re-runs only the tests it touches, before the one full check (`docs/WORKFLOW.md` § 3, "After a final-gate finding").
 
 ---
 
@@ -200,13 +201,11 @@ Skip it only when the diff is pure prose with no code, SQL or script, and say so
   inside the repo (this skill is report-only), and check it with `tsc -p` against a config that
   extends the project's, never `tsc <file>` (which ignores `tsconfig.json`, its paths and its
   strictness).
-- **The repo's own gates**: the full check, `commands.verifyPr`, on the exact commit to be pushed (the block below).
-  This is the final gate's one `commands.verifyPr` run; do not run it a second time on the same commit. Where
-  `commands.unitAll` is set, the block reads the full run's record first and starts nothing when a full run and its
-  re-runs cover the commit; with no full run it takes the steps of the PR rule (`docs/workflow/finish-and-release.md`,
-  "The PR's checks"), so the run leaves its record. Anything else (a red run, a gap after a fix) is printed as a
-  finding, and the PR rule says what to run. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0` in the branch's
-  commits, scripts or CI: a branch that only passes because a gate was bypassed is not clean.
+- **The repo's own gates**: this skill runs no full check. The final gate's one full run follows the review and its
+  fixes (`docs/workflow/finish-and-release.md`, "Final gate"), and `review-gate.mjs` refuses one before a final review
+  is done. Read what the records already hold with `check-gate.mjs pr` (the block below) and put its lines in the
+  report; a missing full run is expected here and is no finding. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0`
+  in the branch's commits, scripts or CI: a branch that only passes because a gate was bypassed is not clean.
 
 A cited TS block, type-checked with the project's own config (`APP` is the folder holding the
 `tsconfig.json`: `$ROOT/$APP_ROOT` with an extra layer, else the package the block belongs to):
@@ -225,41 +224,12 @@ JSON
 node "$APP/node_modules/typescript/bin/tsc" -p "$T/tsconfig.json"; rm -rf "$T"
 ```
 
-The full check, from the repo root, in the same call as Step 0, with `EPIC` set to the epic folder's name where
-`commands.unitAll` is set. A run can take long: start the call in the background and wait for it once.
+The records, from the repo root, in the same call as Step 0, with `EPIC` set to the epic folder's name. It only reads.
 
 ```bash
-# With commands.unitAll set: the record first, then the PR rule's own steps, never commands.verifyPr by hand.
-UNIT_ALL="$(node "$ROOT/.saen/read-process.mjs" commands.unitAll 2>/dev/null)" || UNIT_ALL=""
-if [ -n "$UNIT_ALL" ] && [ "$UNIT_ALL" != null ]; then
-  case "${EPIC:-}" in ''|-*|*[!A-Za-z0-9._-]*) echo "STOP: set EPIC to the epic folder's name under docs/epics/ (the value given is not shown)" >&2; exit 1 ;; esac
-  SAID="$(node "$ROOT/.saen/check-gate.mjs" pr --epic "$EPIC")"; rc=$?
-  [ "$rc" -le 1 ] || { echo "full check: the record cannot be read (check-gate.mjs exit $rc)" >&2; exit "$rc"; }
-  # the lines about the fail-before runs and the batch checks are not about the full run; every other line is
-  LEFT="$(printf '%s\n' "$SAID" | grep -vE '^$|^checks: (no fail-before (run|record) |the fail-before run of |no test file added or changed since |batch |… and |the unit tests are not green on )|^checks: .* passed on the base$')"
-  if [ -z "$LEFT" ]; then echo "full check: its record covers $(git rev-parse HEAD); nothing was run"; exit 0; fi
-  case "$LEFT" in
-    'checks: no full run '*) ;;
-    *) printf '%s\n' "$LEFT"; echo "full check: not covered; docs/workflow/finish-and-release.md, The PR's checks, says what to run"; exit 1 ;;
-  esac
-  set -- start --epic "$EPIC"
-  [ -z "${STORY_ID:-}" ] || set -- "$@" --story "$STORY_ID"
-  [ -z "${PORT:-}" ] || set -- "$@" --port "$PORT"
-  node "$ROOT/.saen/full-check.mjs" "$@" || exit $?
-  node "$ROOT/.saen/full-check.mjs" wait; rc=$?; echo "full check exit: $rc"; exit $rc
-fi
-VERIFY_PR="$(node "$ROOT/.saen/read-process.mjs" commands.verifyPr)" || exit 1
-# The command may hold {story} and {port}, which the coordinator fills in (docs/WORKFLOW.md):
-# pass them as STORY_ID and PORT. An unfilled placeholder stops here, not inside a broken command.
-# Each is checked before the sed puts it into the command, when it is set: a ; $( ) / & or a line
-# break in it would run, or break the sed.
-if [ -n "${STORY_ID:-}" ]; then case "$STORY_ID" in -*|*[!A-Za-z0-9._-]*) echo "STOP: STORY_ID may hold only letters, digits and . _ -, not starting with - (the value given is not shown)" >&2; exit 1 ;; esac; fi
-if [ -n "${PORT:-}" ]; then case "$PORT" in *[!0-9]*) echo "STOP: PORT may hold only digits (the value given is not shown)" >&2; exit 1 ;; esac; fi
-case "$VERIFY_PR" in *'{story}'*) [ -n "${STORY_ID:-}" ] || { echo "ERROR: commands.verifyPr holds {story}; set STORY_ID" >&2; exit 1; } ;; esac
-case "$VERIFY_PR" in *'{port}'*) [ -n "${PORT:-}" ] || { echo "ERROR: commands.verifyPr holds {port}; set PORT" >&2; exit 1; } ;; esac
-VERIFY_PR="$(printf '%s' "$VERIFY_PR" | sed "s/{story}/${STORY_ID:-}/g; s/{port}/${PORT:-}/g")"
-echo "full check on $(git rev-parse HEAD): $VERIFY_PR (from $ROOT)"
-bash -c "$VERIFY_PR"; rc=$?; echo "full check exit: $rc"; exit $rc
+case "${EPIC:-}" in ''|-*|*[!A-Za-z0-9._-]*) echo "STOP: set EPIC to the epic folder's name under docs/epics/ (the value given is not shown)" >&2; exit 1 ;; esac
+node "$ROOT/.saen/check-gate.mjs" pr --epic "$EPIC"; rc=$?
+[ "$rc" -le 1 ] || { echo "check-gate: the records cannot be read (exit $rc)" >&2; exit "$rc"; }
 ```
 
 ## Find, then disprove
@@ -271,8 +241,8 @@ The find pass and the disprove pass are two fresh agents, and the second is neve
   failure joins the list with its command, the commit and the output.
 - **Disprove.** The disprove pass is a second fresh **Fable** agent. It gets only the candidate list, as claims to
   test, never as facts. For each candidate it opens the code itself and keeps it only when it can state the input, the
-  path and the result. It may drop or keep. A finding it adds is marked `(origin: disprove)`. It does not run
-  `commands.verifyPr` again.
+  path and the result. It may drop or keep. A finding it adds is marked `(origin: disprove)`. It runs no full
+  check.
 - **Report.** Only kept findings reach Phase 4's report.
 
 Both passes follow these rules; the lines are fixed wording:
@@ -315,7 +285,7 @@ which.
 <findings, or "clean">
 
 ## Build-and-run (Phase 3)
-<pass / fail per block, exact errors; the commands.verifyPr result on <sha>>
+<pass / fail per block, exact errors; the check-gate.mjs pr lines on <sha>>
 
 ## What this pre-empted
 <count and class of the findings that are the kind the PR bots usually catch>
@@ -347,7 +317,8 @@ finding").
    before this review, once; the fixes made after it are not reviewed again, and there is no
    second Phase 2 (`docs/WORKFLOW.md` § 3).
 5. **Build-and-run beats reading** for SQL and TS: run it.
-6. **Run it last, once, and only when the owner asks**, on the commit that will be pushed. There
-   are no earlier review rounds to replace: the reviews come last (`docs/WORKFLOW.md` § 3).
+6. **Run it once, and only when the owner asks**, before the one full check, on the commit the full check will
+   cover. There are no earlier review rounds to replace: the reviews come before the full check and once
+   (`docs/WORKFLOW.md` § 3).
 7. **No verdict without both passes.** The find pass and the disprove pass are two fresh agents, and the report
    carries both markers for the commit under review (`## Find, then disprove`).

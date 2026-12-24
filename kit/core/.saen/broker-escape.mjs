@@ -19,7 +19,9 @@
 //                                      must still match, this user's: a PID used again by another process is no root).
 //                                      The processes of `root` and its descendants that are not
 //                                      in the lease's scope (nor below it) and not in another lease's scope
-//                                      (`saen-<id>.scope`: a run of its own, never moved), as [{ pid, start, from }]
+//                                      (`saen-<id>.scope`: a run of its own, never moved), and not a protected process
+//                                      of prod-guard.mjs's machine file (none while that file is missing or bad, 118.12),
+//                                      as [{ pid, start, from }]
 //                                      (from: the control group it is in). Linux /proc; [] when it cannot be read or
 //                                      the scope's cgroup.procs cannot be read (it has ended).
 //   moveBack(lease, found, system)     Writes each one's PID, after it was identified again (this user's, same start),
@@ -34,6 +36,7 @@
 // over a bus it finds itself): what leaves between two passes, or after the command ended (its parent is then the user's
 // systemd, no longer in the tree), is not moved.
 import { writeFileSync } from 'node:fs'
+import { machineOf, protectedPid, unsure } from './prod-guard.mjs'
 import { identity, SYSTEM as LEDGER_SYSTEM, safeText } from './run-ledger.mjs'
 
 const NAME = 'broker'
@@ -110,11 +113,12 @@ export function escapes(lease, named, given = SYSTEM) {
   if (attempt(() => system.readFile(`${scopeDir(lease)}/cgroup.procs`)) === null) return [] // no such scope (now)
   const scope = bare(lease.scope)
   const table = attempt(() => parents(system))
-  if (table === null) return []
+  const machine = machineOf(system) // PROD (118.12): a protected process is never moved; none while the file is unsure
+  if (table === null || unsure(machine)) return []
   const found = []
   for (const pid of treeOf(table, root)) {
     const from = groupOf(pid, system)
-    if (from === null || from === scope || from.startsWith(`${scope}/`) || LEASE_SCOPE.test(`/${from}`)) continue
+    if (from === null || from === scope || from.startsWith(`${scope}/`) || LEASE_SCOPE.test(`/${from}`) || protectedPid(pid, machine, system)) continue
     const one = attempt(() => system.identity(pid))
     if (one?.is === 'running' && one.uid === system.uid) found.push({ pid, start: one.start, from })
   }
@@ -124,11 +128,12 @@ export function escapes(lease, named, given = SYSTEM) {
 /** Moves the processes escapes() found back into the lease's scope. See the top of this file. */
 export function moveBack(lease, found, given = SYSTEM) {
   const system = full(given)
-  const folder = scopeDir(lease)
+  const [folder, machine] = [scopeDir(lease), machineOf(system)]
   let [moved, failed] = [0, 0]
-  for (const one of folder === null ? [] : found) {
+  for (const one of folder === null || unsure(machine) ? [] : found) {
     const again = attempt(() => system.identity(one.pid))
     if (again?.is !== 'running' || again.uid !== system.uid || again.start !== one.start) continue // gone or another one
+    if (protectedPid(one.pid, machine, system)) continue // PROD (118.12): checked again, just before the move
     if (attempt(() => (system.moveTo(folder, one.pid), true), false)) moved += 1
     else failed += 1
   }

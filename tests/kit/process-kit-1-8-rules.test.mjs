@@ -445,7 +445,7 @@ describe('the commands, messages and settings are the epic\'s contract (DW-1)', 
   it('names no flag, subcommand or class the broker does not have', () => {
     const all = [...corpus().values()].map(joined).join('\n')
     // 1.9.2 (story 113.3, DW-2) adds cancel
-    for (const m of all.matchAll(/broker\.mjs ([a-z]+)/g)) expect(['run', 'status', 'release', 'cancel'],`broker.mjs ${m[1]}`).toContain(m[1])
+    for (const m of all.matchAll(/broker\.mjs ([a-z]+)/g)) expect(['run', 'status', 'release', 'cancel', 'port'],`broker.mjs ${m[1]}`).toContain(m[1])
     for (const m of all.matchAll(/watchman\.mjs ([a-z]+)/g)) expect(['install', 'uninstall', 'pass', 'status', 'ack', 'hooks'], `watchman.mjs ${m[1]}`).toContain(m[1])
   })
 })

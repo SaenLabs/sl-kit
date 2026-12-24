@@ -662,8 +662,9 @@ describe('DW-5: broker-caps.mjs and broker.mjs within the size limit; caps impor
     const from = [...text.matchAll(/^import .* from '([^']+)'$/gm)].map((m) => m[1])
     for (const name of from) expect(name).toMatch(/^(?:node:[a-z_/]+|\.\/run-ledger\.mjs)$/)
     expect(text).not.toMatch(/shell: true|\/bin\/bash|execSync/)
-    // 112.43 adds the lending exports: cpuUsed, dropUse, lendRoom, sampleCpu, takeBack; 114.1 adds activity and used
-    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'activity', 'apply', 'capsAvailable', 'classRange', 'containers', 'cpuSecondsOf', 'cpuUsed', 'dropUse', 'inChain', 'leastCpus', 'lendRoom', 'machineCpus', 'parentOf', 'readMemory', 'rebalance', 'reserveOf', 'sampleCpu', 'scopeOf', 'settle', 'squeeze', 'squeezed', 'startArgs', 'takeBack', 'useOf', 'used'])
+    // 112.43 adds the lending exports: cpuUsed, dropUse, lendRoom, sampleCpu, takeBack; 114.1 adds activity and used;
+    // 118.10 adds cgroupOf, a read helper for shard-demand.mjs
+    expect(Object.keys(caps).sort()).toEqual(['SYSTEM', 'activity', 'apply', 'capsAvailable', 'cgroupOf', 'classRange', 'containers', 'cpuSecondsOf', 'cpuUsed', 'dropUse', 'inChain', 'leastCpus', 'lendRoom', 'machineCpus', 'parentOf', 'readMemory', 'rebalance', 'reserveOf', 'sampleCpu', 'scopeOf', 'settle', 'squeeze', 'squeezed', 'startArgs', 'takeBack', 'useOf', 'used'])
   })
 })
 

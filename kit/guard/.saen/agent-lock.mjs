@@ -43,13 +43,12 @@
  * THE JUDGE-FILE WATCH (kit 1.8.8, story 112.4; design attack R12). `node .saen/agent-lock.mjs watch` is a second
  * mode of this script, for three more entries in the same user-level settings, each with matcher "*" (every tool):
  *
- *   "PreToolUse", "PostToolUse" and "PostToolUseFailure" each get, beside what is there:
- *   { "matcher": "*", "hooks": [{ "type": "command",
- *     "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; test -f \"$d/.saen/lock-sync.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\" watch",
- *     "timeout": 10, "onFailure": "block" }] }
+ *   "PreToolUse", "PostToolUse" and "PostToolUseFailure": since 1.9.7 they run agent-lock-launch.mjs from the state
+ *   folder (hooks.mjs add copies it there), never a file of the repo; it runs this script with `watch`, and after a
+ *   call that changed the guard code it runs the copy from before the call instead (its header says how). The
+ *   entries before 1.9.7 ran this file from the repo, so a sync's PostToolUse was judged by the file it wrote.
  *
- * lock-sync.mjs came with the watch, so a repo or worktree still on an older kit (whose lock has no `watch`) runs
- * nothing and prints nothing. Sync every repo and worktree before adding these entries.
+ * The launcher runs nothing where lock-sync.mjs (it came with the watch) is missing: a repo on an older kit.
  *
  * (Checked against code.claude.com/docs/en/hooks on 2026-12-15: "*" matches every tool; PostToolUse runs only after a
  * call that succeeded, PostToolUseFailure after one that failed, so both are needed; a hook's input holds tool_use_id.)
@@ -244,6 +243,7 @@ const NAME = '\x03' // NAME + name + NAME: "$name", in the form text only
 
 /** Set once opt-in.mjs is loaded: { SAFE_GIT, findTop, gitEnv, matchesPath, openRepo, pathPatternProblem, read… }. */
 let kit
+let grant // adopt-grant.mjs, in watch mode (118.11)
 
 // ── the trigger: text the reader cannot read is refused only when it holds one of these ──
 
@@ -2564,7 +2564,7 @@ const placeId = (top) => sha256(top).slice(0, 24)
 
 /** The places a call may change: ~/.claude's two settings files, the cwd's worktree and the repo's main checkout. */
 function watchPlaces(cwd) {
-  const places = [{ top: join(homedir(), '.claude'), files: ['settings.json', 'settings.local.json'], settings: () => true, owns: () => false, onBranch: () => false }]
+  const places = [{ top: join(homedir(), '.claude'), files: ['settings.json', 'settings.local.json'], settings: () => true, owns: () => false, onBranch: () => false }, ...grant.machinePlaces()]
   const found = cwd === null ? { ok: false } : kit.findTop(cwd)
   if (!found.ok) return places
   const tops = [found.top]
@@ -2689,6 +2689,7 @@ function takeAsGood(store, place, now, tool, when) {
 function watchBefore(store, places, callId, tool) {
   const snapshot = {}
   for (const place of places) {
+    grant.resume(store, place)
     const now = currentOf(place)
     for (const entry of Object.values(now)) keepBlob(store, entry)
     takeAsGood(store, place, now, tool, 'between calls')
@@ -2716,7 +2717,7 @@ function watchAfter(store, places, callId, tool, run) {
       continue
     }
     const changed = keysOf(before.files, now).filter((rel) => (before.files[rel] ?? ABSENT).key !== (now[rel] ?? ABSENT).key)
-    const sync = run && changed.includes(LOCK_FILE) ? lockSync(store, place, before.files, now, changed, run) : ''
+    const sync = run && changed.includes(LOCK_FILE) ? grant.adopt(store, place, before.files, now, changed, run) ?? lockSync(store, place, before.files, now, changed, run) : ''
     for (const rel of changed) {
       const [was, is] = [before.files[rel] ?? ABSENT, now[rel] ?? ABSENT]
       const change = { top: place.top, path: shown(rel), before: was.sha ?? was.key, after: is.sha ?? is.key, when: 'during a call', tool }
@@ -2726,7 +2727,7 @@ function watchAfter(store, places, callId, tool, run) {
         continue
       }
       const story = (sync === 'story' || sync === 'owner') && rel === LOCK_FILE
-      const why = story ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
+      const why = story || sync === 'refused' ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue
@@ -2744,8 +2745,8 @@ function watchAfter(store, places, callId, tool, run) {
   return refused
 }
 
-/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story`, `owner` or ''. Run, not imported, so
- * the lock still imports opt-in.mjs only; any failure is '', which puts the lock back as before. LOCK_SYNC_MS stays
+/** lock-sync.mjs's word for a call that changed the lock: `integration`, `story`, `owner` or ''. Run, not imported
+ * (the lock imports opt-in.mjs, and adopt-grant.mjs to watch); any failure is '', which puts the lock back. LOCK_SYNC_MS stays
  * well under the hook's 10 s, so the watch still puts files back after a slow check. */
 const LOCK_SYNC_MS = 4000
 function lockSync(store, place, files, now, changed, run) {
@@ -2967,6 +2968,7 @@ else {
       // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
       kit = await import('./opt-in.mjs')
       if (MODE === 'watch') {
+        grant = await import('./adopt-grant.mjs')
         line = watchPayload(size > WATCH_INPUT ? null : Buffer.concat(chunks)) ?? undefined
         if (line) reason = 'judge'
       } else checkPayload(Buffer.concat(chunks))

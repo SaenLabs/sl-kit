@@ -85,6 +85,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
 import { isOptionalOk, keeper, logPrefix, OPTIONAL, readBoth, writeRecord } from './check-records-next.mjs'
+import { broughtIn } from './fail-before-moves.mjs'
 import { gitEnv, isCommitName, matchesPath, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { appendLine, openState, safeText, saveOnce, SYSTEM as LEDGER_SYSTEM } from './run-ledger.mjs'
 import { closeSkips, skipCheck, skipStates } from './skipped-tests.mjs'
@@ -399,7 +400,7 @@ function untrackedAllowed(asked, top, system) {
   const patterns = attempt(() => readDefaultChecks(top).checks?.testFiles, []) ?? []
   const tests = (attempt(() => filesOf(asked.command, system.cwd(), top), []) ?? [])
     .filter((file) => isTestFile(file.path, patterns))
-  return tests.length === 1 ? [tests[0].path] : []
+  return tests.length === 1 ? [tests[0].path, ...broughtIn(asked.command, top, (p) => isTestFile(p, patterns), system)] : []
 }
 function unitBelowTop(argv, cwd, top) { // top, when argv is a unit command in a form unit-match.mjs counts, run below it
   const read = attempt(() => realpathSync(cwd) !== realpathSync(top)) ? readCommitSettings('HEAD', top) : null

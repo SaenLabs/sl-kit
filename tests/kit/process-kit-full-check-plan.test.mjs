@@ -78,8 +78,18 @@ class Lab {
     this.git('commit', '-q', '--allow-empty', '-m', message)
     return (this.head = this.git('rev-parse', 'HEAD'))
   }
+  /** 118.2: a done final review of HEAD, so that the review rule (review-gate.mjs) lets start and plan on the epic's
+   * integration branch go on to the rules these tests are about. */
+  review(args) {
+    if (!['start', 'plan'].includes(args[0])) return
+    const env = { PATH: process.env.PATH, HOME: join(this.dir, 'home'), SAEN_STATE_DIR: this.state }
+    const record = (...words) => spawnSync(process.execPath, [join(CORE, 'review-record.mjs'), ...words], { cwd: this.top, encoding: 'utf8', env })
+    const id = record('start', '--epic', EPIC, '--commit', this.git('rev-parse', 'HEAD'), '--kind', 'final').stdout.trim().split('\n').at(-1)
+    expect(record('done', '--id', id, '--findings', 'none').status).toBe(0)
+  }
   /** `args` in this process; the runner never starts. */
   async call(args, { cpus = 32, extra = {} } = {}) {
+    this.review(args)
     let [out, err, started] = ['', '', 0]
     const system = { ...fullCheck.SYSTEM, cwd: () => this.top, stateDir: () => this.state, env: () => ({ PATH: process.env.PATH }),
       cpus: () => cpus, loadavg: () => [0, 0, 0], busyCores: () => null, memory: () => ({ total: 64 * GIB, available: 64 * GIB }),
@@ -88,6 +98,7 @@ class Lab {
     return { status, out, err, started }
   }
   real(args) {
+    this.review(args)
     const r = spawnSync(process.execPath, [join(this.dir, 'driver.mjs'), ...args], { cwd: this.top, encoding: 'utf8',
       timeout: 90_000, env: { PATH: process.env.PATH, HOME: join(this.dir, 'home'), TMPDIR: tmpdir(),
         SAEN_STATE_DIR: this.state, OUT: this.dir } })
@@ -136,7 +147,7 @@ describe('DW-3: plan', () => {
     const lab = new Lab({ verifyPr: 'npm run verify' })
     const run = await lab.call(['plan'])
     expect(run.status, run.err).toBe(0)
-    expect(run.out).toMatch(/^state folder: .*\nnode: ok\ntree: ok\nintegration tip: ok\nstack doctor: ok\nplan: runs npm run verify; order: units \(not required here\), smoke skipped \(commands\.keyChecks is not set\), the long chain; no shards; .*planned time: not measured\n$/)
+    expect(run.out).toMatch(/^state folder: .*\nreview rule: final review r[0-9a-f]{12} on [0-9a-f]{12} covers [0-9a-f]{12}\nnode: ok\ntree: ok\nintegration tip: ok\nstack doctor: ok\nplan: runs npm run verify; order: units \(not required here\), smoke skipped \(commands\.keyChecks is not set\), the long chain; no shards; .*planned time: not measured\n$/)
     expect(run.started).toBe(0)
     for (const name of ['checks', 'leases', 'guard-overrides.jsonl']) expect(lab.wrote(name), name).toBe(false)
   })
@@ -276,6 +287,7 @@ describe('DW-7: shards', () => {
     const run = await lab.call(['plan'], { cpus: 32 })
     expect(run.status, run.out + run.err).toBe(0)
     expect(run.out).toContain('; up to 10 shards; 12 to 21 CPUs;')
+    expect(run.out).toContain('; 12 to 21 CPUs; SAEN_SHARDS 10; planned time') // 118.6: the plan line names SAEN_SHARDS
   })
 
   const oneShard = (final) => new Lab(settings({ settings: { fullCheck: { memoryMaxGb: 1, minShards: 1 },
