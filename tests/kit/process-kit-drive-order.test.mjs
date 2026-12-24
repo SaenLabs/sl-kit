@@ -73,6 +73,7 @@ async function reviews(l) {
 async function fake(l, { said = {}, full = () => 0, run = () => undefined, crash = () => false } = {}) {
   // loaded first, as the keeper's loop never waits on I/O; a kit without them (1.9.6) runs on, and the tests fail on what it does
   const [GATE, REC] = [await kitModule('review-gate.mjs').catch(() => null), await kitModule('review-record.mjs').catch(() => null)]
+  const CR = await kitModule('check-records.mjs')
   const records = () => (REC ? REC.reviewsOf(REC.readLines({ ...REC.SYSTEM, stateDir: () => l.state, cwd: () => l.root }), Date.now()) : [])
   const calls = { run: [], launch: [], out: [], err: [] }
   const seen = { gate: [], atLaunch: {} }
@@ -100,6 +101,9 @@ async function fake(l, { said = {}, full = () => 0, run = () => undefined, crash
         seen.gate.push(rule)
         code = rule.refused ? 1 : full(++fulls)
         text = rule.refused ? `full-check: refused: ${rule.refused}` : code ? 'full-check: failed: 1 test' : 'ok'
+        // the full-run record the real runner writes for a red run (final review #5: what `fixed` reads)
+        if (!rule.refused && code) CR.append({ v: 1, time: new Date(clock).toISOString(), kind: 'full-run', story: null, epic: EPIC, commit: out(o.cwd, 'rev-parse', 'HEAD'),
+          clean: true, files: [], exit: code, signal: null, ranS: 60, lease: null, what: 'fail', argv: 'c'.repeat(64) }, { ...CR.SYSTEM, stateDir: () => l.state, cwd: () => o.cwd })
       }
       if (id === 'merge-story.mjs --epic') {
         const s = o.args[o.args.indexOf('--story') + 1]

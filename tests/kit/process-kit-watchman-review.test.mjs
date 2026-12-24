@@ -99,6 +99,18 @@ describe('the rule full-before-review: live final leases', () => {
     expect(l.found).toEqual([expect.objectContaining({ subject: `run ${RUN}`,
       action: `run ${RUN} (${EPIC}, ${C1.slice(0, 12)}) started ${iso(NOW - 20 * MIN)} while security review r000000000002 was open (started ${iso(NOW - 30 * MIN)})` })])
   })
+  it('final review #17: an abandoned start that a later review of the same kind replaced before the run: no finding', () => {
+    const lines = [start('r000000000003', NOW - 60 * MIN), start('r000000000001', NOW - 50 * MIN), done('r000000000001', NOW - 40 * MIN)]
+    const l = lab({ leases: [lease()], lines })
+    l.run()
+    expect(l.found).toEqual([])
+    // the later review done only after the run started does not clear the open one
+    const after = lab({ leases: [lease()], lines: [start('r000000000003', NOW - 60 * MIN), start('r000000000002', NOW - 50 * MIN, 'security'),
+      start('r000000000001', NOW - 25 * MIN), done('r000000000001', NOW - 10 * MIN)] })
+    after.run()
+    expect(after.found).toEqual([expect.objectContaining({ action: expect.stringContaining('while final review r000000000003 was open') })])
+  })
+
   it('a review that started over 3 h before the run with no done is stale then: no finding', () => {
     const lines = [start('r000000000001', NOW - 300 * MIN), done('r000000000001', NOW - 290 * MIN), start('r000000000002', NOW - 201 * MIN)] // 3 h 1 min before the run
     const l = lab({ leases: [lease()], lines })
