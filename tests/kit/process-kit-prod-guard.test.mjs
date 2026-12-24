@@ -204,6 +204,8 @@ describe('118.12 the prod reserve is a term of its own on every booking path', (
       const run = (command) => spawnSync(process.execPath, [WRAPPER, config, 'kit-prod-full', command], { cwd: repo, env, encoding: 'utf8', timeout: 90_000 })
       const started = run('start')
       expect(run('wait').status, started.stdout + started.stderr).toBe(0)
+      // the remembered machine file is the test's own (its home is the test folder), never the real ~/.saen-kit's
+      if (machine) expect(existsSync(join(dir, '.saen-kit', 'check-records', 'prod-machine.json'))).toBe(true)
       return /memory limit: .*/.exec(started.stdout)?.[0]
     }
     expect(limit(undefined)).toBe('memory limit: 4.00 GB')
