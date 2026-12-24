@@ -43,10 +43,10 @@ class Run {
     this.git('add', '-A')
     this.git('commit', '-q', '-m', 'one')
     this.commit = this.git('rev-parse', 'HEAD')
-    Object.assign(this, { now: Date.parse('2026-12-21T12:00:00Z'), someUs: 1_000_000, throttled: 10, periods: 100, usageUs: 5_000_000, grant: lease?.cpu?.grant ?? 4, ticks: [], lease })
+    Object.assign(this, { now: Date.parse('2026-12-21T12:00:00Z'), someUs: 1_000_000, throttled: 10, periods: 100, usageUs: 5_000_000, throttledUs: 0, grant: lease?.cpu?.grant ?? 4, ticks: [], lease })
     const files = () => ({
       [`${DIR}/cpu.pressure`]: `some avg10=0.00 avg60=0.00 avg300=0.00 total=${this.someUs}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`,
-      [`${DIR}/cpu.stat`]: `usage_usec ${this.usageUs}\nuser_usec 0\nsystem_usec 0\nnr_periods ${this.periods}\nnr_throttled ${this.throttled}\nthrottled_usec 0\n`,
+      [`${DIR}/cpu.stat`]: `usage_usec ${this.usageUs}\nuser_usec 0\nsystem_usec 0\nnr_periods ${this.periods}\nnr_throttled ${this.throttled}\nthrottled_usec ${this.throttledUs}\n`,
     })
     this.system = { ...TIMES.SYSTEM, platform, stateDir: () => join(this.dir, 'state'), cpuModel: () => 'Test CPU', cpuCount: () => 8,
       wall: () => this.now, readFile: (path) => { const text = files()[path]; if (text === undefined) throw new Error(`ENOENT ${path}`); return Buffer.from(text) },
@@ -61,12 +61,14 @@ class Run {
   start() {
     return DEMAND.watch(this.lease, this.run, this.top, this.commit, this.system)
   }
-  /** 5 s of a run with `cpus` used and the pressure "some" time going up by `starved` of each second. */
-  step(seconds, { cpus, starved, throttledShare = starved }) {
+  /** 5 s of a run with `cpus` used and the pressure "some" time going up by `starved` of each second (and throttled_usec
+   * by `held` CPU-seconds a second: the throttled time of each CPU, summed). */
+  step(seconds, { cpus, starved, throttledShare = starved, held = 0 }) {
     for (let done = 0; done < seconds; done += 5) {
       this.now += 5000
       this.usageUs += cpus * 5 * 1e6
       this.someUs += starved * 5 * 1e6
+      this.throttledUs += held * 5 * 1e6
       this.periods += 50
       this.throttled += Math.round(50 * throttledShare)
       for (const [, fn] of this.ticks) fn()
@@ -108,6 +110,28 @@ describe('the watch and the end report', () => {
       'cpu: containers labelled saen.lease are not counted',
       'shards: suggested 4 (grant 4 CPUs / 1 CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED',
     ])
+  })
+
+  it('P7 under a CPU quota: "some" counts only part of the throttled time, so the larger cpu.stat share is used: 4', () => {
+    // the readings of the live row on a 4-CPU quota (8 busy loops over 8 s, measured through the broker on 2026-12-23):
+    // usage_usec +32.10 s, throttled_usec +32.00 s, nr_throttled 80 of 81 periods, "some" +2.40 s (30% of the wall
+    // time); another live run read 38%. With "some" alone the shards look 30% starved and 5 are suggested.
+    for (const starved of [0.3, 0.38]) {
+      const run = new Run()
+      run.start()
+      run.step(100, { cpus: 4, starved, throttledShare: 0.99, held: 4 })
+      run.times(8, 100, 50)
+      const { cpu } = run.end()
+      expect(cpu[0], String(starved)).toBe(`cpu: starved 50% of 1.7 min (throttled time of saen-${ID}.scope, beside pressure "some" ${starved * 100}%, one figure for all shards), throttled 1000 of 1000 periods; grant 4 CPUs`)
+      expect(cpu.at(-1), String(starved)).toBe('shards: suggested 4 (grant 4 CPUs / 1 CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED')
+    }
+    // the throttled share is the throttled time over the CPU time wanted; when "some" is the larger it stays the figure
+    const measure = (some, usage, held) => DEMAND.measureOf({ readings: [{ at: 0, cgroup: 'x', someUs: 0, usageUs: 0, throttledUs: 0 }, { at: 10_000, cgroup: 'x', someUs: some, usageUs: usage, throttledUs: held }], grantS: 0 })
+    expect(measure(3e6, 40e6, 40e6)).toMatchObject({ share: 0.5, pressure: 0.3, held: 0.5 })
+    expect(measure(6e6, 40e6, 10e6)).toMatchObject({ share: 0.6, pressure: 0.6, held: 0.2 })
+    expect(measure(1e6, 0, 0)).toMatchObject({ share: 0.1, held: 0 })
+    // a cpu.stat with no throttled_usec (no quota on the cgroup): "some" alone, as before
+    expect(measure(2e6, Number.NaN, Number.NaN)).toMatchObject({ share: 0.2, held: 0 })
   })
 
   it('P7: the same run on an 8-CPU grant is not starved and suggests 8', () => {
