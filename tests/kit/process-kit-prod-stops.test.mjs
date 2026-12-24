@@ -94,6 +94,24 @@ describe('118.12 run-ledger.mjs stop rule refuses a group that holds a protected
     const other = await group()
     expect((await R.stopMembers(other.leader, { standingServices: [] }, system)).is).toBe('stopped')
   })
+  it.skipIf(process.platform !== 'linux')('a prod-guard.mjs that is there but fails to load: refused, and it still runs; none beside it: stopped as 1.9.6 (final review #19)', async () => {
+    const copy = (guard) => {
+      const dir = temp('kit-prod-stops-layout-')
+      for (const name of ['run-ledger.mjs', 'opt-in.mjs']) writeFileSync(join(dir, name), readFileSync(join(CORE, name)))
+      if (guard !== undefined) writeFileSync(join(dir, 'prod-guard.mjs'), guard)
+      return import(pathToFileURL(join(dir, 'run-ledger.mjs')).href)
+    }
+    for (const broken of ['export const machineOf = (\n', "throw new Error('half written')\n"]) {
+      const kept = await group()
+      const L = await copy(broken)
+      const got = await L.stopMembers(kept.leader, { standingServices: [] }, { ...L.SYSTEM, stateDir: () => temp() })
+      expect(got).toMatchObject({ is: 'refused', why: expect.stringContaining('prod-guard.mjs is there and cannot be loaded') })
+      expect(R.identity(kept.child.pid).is).toBe('running')
+    }
+    const other = await group()
+    const old = await copy()
+    expect((await old.stopMembers(other.leader, { standingServices: [] }, { ...old.SYSTEM, stateDir: () => temp() })).is).toBe('stopped')
+  })
   it('a missing or bad machine file once seen: refused', async () => {
     const leader = { pid: 2 ** 22 - 3, bootId: 'b', start: 's', group: 2 ** 22 - 3 }
     const got = await R.stopMembers(leader, { standingServices: [] }, { ...R.SYSTEM, stateDir: () => temp(), ...machine('[]') })
