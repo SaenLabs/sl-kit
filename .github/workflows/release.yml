@@ -21,7 +21,8 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # the rest group runs about 18 minutes on a hosted runner (CI allows 20); 15 cancelled the 1.9.7 release run
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
