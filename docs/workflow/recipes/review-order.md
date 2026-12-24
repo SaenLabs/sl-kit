@@ -48,7 +48,7 @@ A runner that keeps its own plan can read and write the times the kit keeps:
   run's time scale. A loaded run saves its times with the load noted, and a planner counts it. A cut or killed file
   saves nothing. The check map keeps its rule: nothing from a loaded or cut run.
 - `node .saen/file-times.mjs plan --shards <n> [--files <list>]` prints each file's time and a balanced split.
-  `export` and `import` move a repo's times to a new machine. They count as from another machine until three runs
+  `export` and `import <file>` move a repo's times to a new machine. They count as from another machine until three runs
   on the new one exist, and the plan says so.
 - The end report names each shard's planned and real time and the files far over their plan. It says "plan stale"
   when the shards differ by more than a fifth of the longest, and "split this" for a file over the limit: half the

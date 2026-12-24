@@ -240,7 +240,7 @@ export function commitAll(repo) {
 }
 
 /** The skills whose full-check block runs commands.verifyPr. */
-export const FULL_CHECK_SKILLS = ['sl-pr-review', 'sl-final-PR-check', 'sl-epic-review']
+export const FULL_CHECK_SKILLS = ['sl-pr-review', 'sl-epic-review']
 /** The skills that check out a PR and run its full check (PR mode). */
 export const PR_SKILLS = ['sl-pr-review', 'sl-epic-review']
 

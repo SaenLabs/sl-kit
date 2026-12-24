@@ -129,8 +129,9 @@ const PINS = [
   ['T5', F.FINISH, 'final', 'A run that exits 0 with lines in that file has result `cut`, not `passed`:'],
   ['T6', F.FINISH, 'final', 'every cut file is cleared by a `cut-rerun` record: run it as `node .saen/broker.mjs run --record cut-rerun --epic <epic folder> --class final --what <label> -- <command>`'],
   // Changed by kit 1.9.7 (story 118.6): times are saved from a loaded run, with the load noted; a cut or killed file
-  // saves nothing; the check map keeps the old rule. The pin moves to settings.md (118.8 rewrites the Final gate text).
+  // saves nothing; the check map keeps the old rule. settings.md and the Final gate text are both pinned.
   ['T7', F.SETTINGS, 'whole', 'Times: loaded runs count, load noted; cut or killed files do not; the check map takes nothing from a loaded or cut run |'],
+  ['T7b', F.FINISH, 'final', 'A check map takes nothing from a loaded or cut run (`SAEN_LOADED=1`, or a line in the cut file);'],
   ['T8', F.FINISH, 'report', 'The report\'s `## Usage by stage` section holds, for each epic, the tables `node .saen/usage.mjs <epic folder>` prints'],
   // DW-4: the story template. DW-7: the check order's sentence
   ['S1', F.STORY, 'header', '**Live service**: none | <name>'],
@@ -310,7 +311,7 @@ describe('each 1.8.2 key line is in its file and section, once (DW-1 to DW-8)', 
       expect(found(body.replace(raw, (m) => `${m}\n\n${m}`)), `${id} twice`).toBe(true)
       if (where !== 'whole') expect(found(`${body.replace(raw, '')}\n## Somewhere else\n\n${raw}\n`), `${id} moved`).toBe(true)
     }
-    for (const [id, from, to] of [['B1', '--record own-tests', '--record own-test'], ['F4', 'is its record', 'is not its record'], ['T7', 'the check map takes nothing from a loaded', 'the check map takes times from a loaded'], ['T7', 'cut or killed files do not', 'cut or killed files count']]) {
+    for (const [id, from, to] of [['B1', '--record own-tests', '--record own-test'], ['F4', 'is its record', 'is not its record'], ['T7', 'the check map takes nothing from a loaded', 'the check map takes times from a loaded'], ['T7', 'cut or killed files do not', 'cut or killed files count'], ['T7b', 'takes nothing from a loaded', 'takes times from a loaded']]) {
       const [, file, , text] = pin(id)
       expect(placedProblems(corpus({ [file]: read(file).replace(rawOf(file, text), (m) => m.replace(from, to)) })).some((p) => p.startsWith(`${id}:`)), id).toBe(true)
     }

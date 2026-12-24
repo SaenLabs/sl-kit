@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BASE_PROCESS, KIT, cleanScratch, commitAll, fullCheck, makeRepo, run, skillText, tempDir } from '../fixtures/kit/skills-harness.mjs'
+import { BASE_PROCESS, KIT, bashBlocks, cleanScratch, commitAll, firstBlockWith, makeRepo, run, skillText, stepZero, tempDir } from '../fixtures/kit/skills-harness.mjs'
 
 afterAll(cleanScratch)
 
@@ -275,42 +275,25 @@ describe('C5, C6: the examples in sl-fast-checks, run as they stand', () => {
 // ── the review skills ────────────────────────────────────────────────────────
 
 describe('C8: the review skills read the full run\'s record before they run anything', () => {
-  /** sl-final-PR-check's full-check block in a repo with commands.unitAll, check-gate.mjs and full-check.mjs as stubs. */
+  /** sl-final-PR-check's records block in a repo with check-gate.mjs and full-check.mjs as stubs. */
   function final(lines, code, env = { EPIC: '12-x' }) {
-    const settings = { ...BASE_PROCESS, layers: ['core', 'skills'], commands: { ...BASE_PROCESS.commands, unitAll: 'echo UNITS' } }
+    const settings = { ...BASE_PROCESS, layers: ['core', 'skills'] }
     const repo = makeRepo(settings)
     put(repo, { '.saen/check-gate.mjs': `console.log(${JSON.stringify(lines)})\nprocess.exitCode = ${code}\n`,
       '.saen/full-check.mjs': "console.log('FULL-CHECK ' + process.argv.slice(2).join(' '))\n" })
     commitAll(repo)
-    const r = run(repo, fullCheck('sl-final-PR-check'), env)
-    expect(r.stdout).not.toContain('VERIFY_PR_RAN')
-    return r
+    return run(repo, `${stepZero('sl-final-PR-check')}\n${firstBlockWith('sl-final-PR-check', 'check-gate.mjs')}\n`, env)
   }
-  const OTHERS = ['checks: no fail-before run of tests/a.test.js: run node .saen/fail-before.mjs run --epic 12-x -- <command>',
-    'checks: tests/b.test.js passed on the base', 'checks: the unit tests are not green on aaaaaaaaaaaa (units: no record)']
-  it('a covered commit starts nothing, whatever other checks are open', () => {
-    for (const [lines, code] of [['', 0], [OTHERS.join('\n'), 1]]) {
-      const r = final(lines, code)
-      expect(r.status, r.stderr).toBe(0)
-      expect(r.stdout).toContain('its record covers')
-      expect(r.stdout).not.toContain('FULL-CHECK')
-    }
+  it('sl-final-PR-check runs no full check: it holds no commands.verifyPr block and starts none', () => {
+    const blocks = bashBlocks(skillText('sl-final-PR-check')).map((b) => b.body).join('\n')
+    for (const gone of ['commands.verifyPr', 'full-check.mjs']) expect(blocks).not.toContain(gone)
+    expect(skillText('sl-final-PR-check')).not.toContain('the commands.verifyPr result')
+    const r = final('checks: no full run covering aaaaaaaaaaaa (node .saen/full-check.mjs start)', 1)
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('checks: no full run covering aaaaaaaaaaaa')
+    expect(r.stdout).not.toContain('FULL-CHECK ')
   })
-  it('no full run: the PR rule\'s start and wait, never commands.verifyPr by hand', () => {
-    const r = final([...OTHERS, 'checks: no full run covering aaaaaaaaaaaa (node .saen/full-check.mjs start)'].join('\n'), 1, { EPIC: '12-x', PORT: '3001' })
-    expect(r.stdout).toContain('FULL-CHECK start --epic 12-x --port 3001\nFULL-CHECK wait\nfull check exit: 0')
-    expect(r.status).toBe(0)
-  })
-  it('a red run, a cut file, a gap or a record that cannot be read: printed, exit 1, nothing started', () => {
-    for (const line of ['checks: the full run on aaaaaaaaaaaa is fail', 'checks: cut file not cleared: tests/a.test.js',
-      'checks: no passing re-run continues the chain from aaaaaaaaaaaa to bbbbbbbbbbbb: run the full check', 'checks: check records cannot be read: x']) {
-      const r = final(line, 1)
-      expect(r.status, line).toBe(1)
-      expect(r.stdout).toContain(line)
-      expect(r.stdout).not.toContain('FULL-CHECK')
-    }
-  })
-  it('settings in error, and no epic folder, stop it', () => {
+  it('a record that cannot be read, and no epic folder, stop it', () => {
     expect(final('', 3).status).toBe(3)
     const none = final('', 0, {})
     expect(none.status).toBe(1)

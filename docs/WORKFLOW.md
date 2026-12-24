@@ -111,10 +111,10 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
 - At the PR (§ 3), in this order: the fail-before run as a script; the security review on **Fable**, where triggered;
-  the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`); then the full run as a
-  script; the walk on **Sonnet**; the final review as the review tier sets it: on tier A, one **Fable** agent with a
-  security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once,
-  and the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
+  the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`), then the full run as a
+  script; the walk on **Sonnet**. In the final review as the review tier sets it: on tier A, one **Fable** agent with a
+  security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and
+  the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
   **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
 - At a release (§ 4): a re-run of what changed since the final run, as a script, with the harder tests for risky
   code where the repo has the tools.

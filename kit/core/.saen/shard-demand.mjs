@@ -17,7 +17,8 @@
 //
 // THE END REPORT (afterRun, its `cpu` lines in the run's result, printed by wait and status), for a run whose runner
 // wrote its times file (its shards); a run with none gets no report:
-//   cpu: starved <p>% of <m> min (pressure "some" of <cgroup>), throttled <t> of <n> periods; grant <g> CPUs
+//   cpu: starved <p>% of <m> min (pressure "some" of <cgroup>, one figure for all shards), throttled <t> of <n>
+//     periods; grant <g> CPUs
 //   cpu: oversubscribed: the shards waited for CPU over 20% of the run     when the starved share is over 20%
 //   cpu: containers labelled saen.lease are not counted                     (their CPU is outside the cgroup)
 //   shards: suggested <k> (grant <g> CPUs / <d> CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED
@@ -87,7 +88,8 @@ export function watch(lease, dir, top, commit, system) {
     else if (entry === null) own.why = `the lease ${lease.id} cannot be read`
     else {
       own.tick = () => {
-        const grant = attempt(() => (system.leaseGrant ?? grantOf)(lease.id, system)?.cpu) // leaseGrant: a test's ?? own.readings.at(-1)?.grant ?? lease.cpu?.grant ?? null
+        // leaseGrant: a test's. A grant that cannot be read keeps the last one read, else the lease's
+        const grant = attempt(() => (system.leaseGrant ?? grantOf)(lease.id, system)?.cpu) ?? own.readings.at(-1)?.grant ?? lease.cpu?.grant ?? null
         const reading = readingOf(entry, grant, system)
         if (reading === null) return
         const last = own.readings.at(-1)
@@ -145,7 +147,7 @@ const cpus = (n) => `${Math.round(n * 100) / 100} CPUs`
 /** THE END REPORT's lines. */
 export function reportLines(measure, demand) {
   if (measure.why) return [`cpu: starvation not measured (${measure.why})`]
-  const lines = [`cpu: starved ${Math.round(measure.share * 100)}% of ${min(measure.wallS)} (pressure "some" of ${measure.cgroup}), throttled ${measure.throttled ?? '?'} of ${measure.periods ?? '?'} periods; grant ${cpus(measure.grant)}`]
+  const lines = [`cpu: starved ${Math.round(measure.share * 100)}% of ${min(measure.wallS)} (pressure "some" of ${measure.cgroup}, one figure for all shards), throttled ${measure.throttled ?? '?'} of ${measure.periods ?? '?'} periods; grant ${cpus(measure.grant)}`]
   if (measure.share > OVER) lines.push('cpu: oversubscribed: the shards waited for CPU over 20% of the run')
   lines.push('cpu: containers labelled saen.lease are not counted')
   lines.push(demand.why ? `shards: no suggestion (${demand.why})`
