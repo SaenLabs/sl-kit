@@ -126,6 +126,33 @@ describe('DW-1: start, done, fixed and status', () => {
     expect(lab.lines().map((line) => line.op)).toEqual(['start', 'done'])
   })
 
+  it('final review #5: fixed needs findings or a red full run between the review and the fix', async () => {
+    const CR = await import(join(CORE, 'check-records.mjs'))
+    const redRun = (commit, what = 'fail') => CR.append({ v: 1, time: new Date(lab.now).toISOString(), kind: 'full-run', story: null,
+      epic: EPIC, commit, clean: true, files: [], exit: what === 'fail' ? 1 : 0, signal: null, ranS: 60, lease: null, what,
+      argv: 'c'.repeat(64) }, lab.system)
+    const lab = new Lab()
+    await lab.run('start', '--epic', EPIC, '--commit', lab.head, '--kind', 'final')
+    await lab.run('done', '--id', 'r000000000001', '--findings', 'none')
+    const fix = lab.commit('app.js', 'any later code\n')
+    // no findings, no red run: refused, nothing written
+    const none = await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)
+    expect(none.code).toBe(1)
+    expect(none.err).toMatch(/refused: review r000000000001 found nothing .*no red full run of 7-demo is on a commit from [0-9a-f]{12} to [0-9a-f]{12}: there is nothing to fix/)
+    // a red run on an older commit than the review: still refused
+    redRun(lab.base)
+    expect((await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)).code).toBe(1)
+    // a green run between them does not count either
+    redRun(lab.head, 'pass')
+    expect((await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)).code).toBe(1)
+    expect(lab.lines().map((line) => line.op)).toEqual(['start', 'done'])
+    // a red (cut) full run on the review's commit: the fix round of that run is bound
+    redRun(lab.head, 'cut')
+    const bound = await lab.run('fixed', '--id', 'r000000000001', '--commit', fix)
+    expect(bound.code, bound.err).toBe(0)
+    expect(lab.lines().map((line) => line.op)).toEqual(['start', 'done', 'fixed'])
+  })
+
   it('bad arguments exit 2 and name no value', async () => {
     const lab = new Lab()
     for (const args of [[], ['start', '--epic', EPIC, '--commit', lab.head], ['start', '--epic', EPIC, '--commit', lab.head, '--kind', 'other'],

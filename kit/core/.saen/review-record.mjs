@@ -15,8 +15,10 @@
 //       old with no end is stale: it counts as ended, and `done` refuses it (start a new one)
 //   node .saen/review-record.mjs fixed --id <id> --commit <sha>
 //       binds the fix range <review commit>..<sha> to that review (done first; <sha> must hold the review's commit).
-//       A review with no findings still takes one: the driver binds the fix of a red full run to both reviews
-//       (docs/workflow/drive.md); review-gate.mjs offers the command only for a review with findings (hasFindings)
+//       Only when there is something to fix (final review #5): the review, or a done review of its epic on the same
+//       commit, has findings (hasFindings), or a red full run of the epic (a full-run check record, what fail or cut)
+//       is on a commit that holds the review's commit and that <sha> holds: the driver binds the fix of a red full run
+//       to both reviews (docs/workflow/drive.md). Else refused, with the reason
 //   node .saen/review-record.mjs status [--epic <folder>]
 //       one line a review, oldest first: `<id> <kind> <epic> <commit 12> <state>`, the state `open since <time>`,
 //       `stale (started <time>, no done in 3 h)` or `done <time>, findings <ids|none>, <attested>`, then its fix
@@ -50,7 +52,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { appendChained, chained, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
+import { appendChained, chained, read as readRecords, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openRepo } from './opt-in.mjs'
 import { openState, repoPath, safeText } from './run-ledger.mjs'
 
@@ -279,12 +281,23 @@ function done(asked, top, system) {
   return 0
 }
 
+/** True when a red full run of the review's epic (a full-run check record whose what is fail or cut) is on a commit
+ * that holds the review's commit and that `commit` holds: the fix round of a red full run (final review #5). */
+function redRunBetween(top, review, commit, system) {
+  return readRecords({ kind: 'full-run', epic: review.epic }, system).some((one) => ['fail', 'cut'].includes(one.what) &&
+    isText(one.commit, COMMIT) && holds(top, review.commit, one.commit, system) && holds(top, one.commit, commit, system))
+}
+
 function fixed(asked, top, system) {
   const review = reviewOf(asked.id, system)
   if (review.state !== 'done') refuse(`review ${review.id} is not done: record its end first (done --id ${review.id} --findings <ids|none>)`)
   const commit = commitOf(top, asked.commit, system)
   if (commit === review.commit || !holds(top, review.commit, commit, system)) {
     refuse(`${short(commit)} does not come after the review's commit ${short(review.commit)}: a fix range is <review commit>..<fix commit>`)
+  }
+  if (!hasFindings(review, reviewsOf(readLines(system), system.wall())) && !redRunBetween(top, review, commit, system)) {
+    refuse(`review ${review.id} found nothing (nor did a review of ${review.epic} on ${short(review.commit)}), and no red full run of ${review.epic} ` +
+      `is on a commit from ${short(review.commit)} to ${short(commit)}: there is nothing to fix, so a later commit needs a new review`)
   }
   if (review.fixes.includes(commit)) refuse(`${short(review.commit)}..${short(commit)} is bound to review ${review.id} already`)
   appendReview({ v: 1, time: new Date(system.wall()).toISOString(), op: 'fixed', id: review.id, commit }, system)
