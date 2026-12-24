@@ -369,8 +369,14 @@ describe('DW-5: the PR rule takes the proofs; the base worktree allows the helpe
       put(l.repo, { 'tests/helpers/h.mjs': 'changed\n' })
       expect(of(`--head=${head}`, '--helper=tests/helpers/h.mjs')).toEqual([])
       expect(of('--helper=tests/helpers/h.mjs')).toEqual([])
-      expect(broughtIn(['node', 'other.mjs', 'probe', 'x', `--head=${head}`, `--helper=${PATCH}`, '--', 'x'], l.repo,
-        isTest, SYSTEM)).toEqual([])
+      // 118 final review #21: words that fit (the patch, as above) and only the command differs: a script other than
+      // fail-before.mjs, a word other than probe, or no `--`, brings nothing in
+      const words = (script, word, ...end) => broughtIn(['node', script, word, 'tests/b.test.mjs', `--head=${head}`,
+        '--mutation', PATCH, ...end], l.repo, isTest, SYSTEM)
+      expect(words('/k/.saen/fail-before.mjs', 'probe', '--', 'x')).toEqual([PATCH])
+      expect(words('/k/.saen/other.mjs', 'probe', '--', 'x')).toEqual([])
+      expect(words('/k/.saen/fail-before.mjs', 'run', '--', 'x')).toEqual([])
+      expect(words('/k/.saen/fail-before.mjs', 'probe')).toEqual([])
     }, 30_000)
 })
 
@@ -384,5 +390,98 @@ describe('DW-6: stricter-tests.mjs takes the moved and split pairs', () => {
     const got = stricterPaths({ top: l.repo, head: git(l.repo, 'rev-parse', 'HEAD'), base: l.base, epic: EPIC, paths })
     expect([...got.changed].sort()).toEqual(['tests/math/one.test.mjs', 'tests/math/two.test.mjs'])
     expect([...got.counted]).toEqual([['tests/math/two.test.mjs', '12.1']])
+  }, 30_000)
+})
+
+/** prPairs of a lab's base..HEAD, as check-gate.mjs reads them. */
+async function pairsIn(l) {
+  const { prPairs } = await moves()
+  const gitOf = (...args) => {
+    const r = spawnSync('git', args, { cwd: l.repo, encoding: 'utf8' })
+    return { status: r.status, stdout: r.stdout }
+  }
+  return prPairs({ git: gitOf, base: l.base, head: git(l.repo, 'rev-parse', 'HEAD'), isTest: (p) => /\.test\.mjs$/.test(p) })
+}
+
+describe('118 final review #1: a test changed in place is no split of itself; a wrapper with a modifier is a body line', () => {
+  it('the import pointed at a stub and describe( made describe.skip(: no pair, and the test runs under the normal rule', async () => {
+    const changed = OLD.replace("'../src/a.mjs'", "'./stub.mjs'").replace("describe('math'", "describe.skip('math'")
+    const l = lab({ added: { 'tests/math.test.mjs': changed, 'tests/stub.mjs': 'export const a = 1\n' } })
+    expect((await pairsIn(l)).get('tests/math.test.mjs')).toBeUndefined() // before the fix: { kind: 'split', pure: true }
+    const r = run(l, nodeRun)
+    expect(exits(l).map(([, exit]) => exit)).not.toContain(5)
+    expect(r.status).toBe(1)
+  }, 90_000)
+  it('a split part whose describe( became describe.skip( (or took options) is not pure', async () => {
+    const { bodyOf } = await moves()
+    const skipped = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\n" +
+      "import { a } from '../../src/a.mjs'\n\ndescribe.skip('math', () => {\n  it('two', () => {\n" +
+      '    assert.equal(a + 1, 2)\n  })\n})\n'
+    expect(bodyOf(skipped).lines).toContain("describe.skip('math', () => {")
+    expect(bodyOf("describe('math', { skip: true }, () => {\n").lines).toEqual(["describe('math', { skip: true }, () => {"])
+    expect(bodyOf("describe('math', function () {\n").lines).toEqual([])
+    const l = lab({ added: { 'tests/math/one.test.mjs': ONE, 'tests/math/two.test.mjs': skipped },
+      gone: ['tests/math.test.mjs'] })
+    const pairs = await pairsIn(l)
+    expect(pairs.get('tests/math/one.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: true })
+    expect(pairs.get('tests/math/two.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: false })
+  }, 30_000)
+})
+
+describe('118 final review #8: a mutation that only makes the module throw on load proves nothing', () => {
+  it('the runner says the suite failed to load (vitest Failed Suites): not proven (exit 3), not a backfill', () => {
+    const patch = diff('src/a.mjs', ['export const a = 1'], ['export const a = 1', "throw new Error('boom')"])
+    const l = lab({ added: { 'tests/b.test.mjs': checks('tests/b.test.mjs'), [PATCH]: patch } })
+    // a runner that, as vitest does, prints the file and "Failed Suites" when the test file cannot load
+    writeFileSync(join(l.dir, 'suite.mjs'), "import { resolve } from 'node:path'\nimport { pathToFileURL } from 'node:url'\n" +
+      'const file = process.argv[2]\ntry {\n  await import(pathToFileURL(resolve(file)).href)\n} catch (error) {\n' +
+      '  console.log(` FAIL  ${file} [ ${file} ]\\n${error}\\n Failed Suites 1`)\n  process.exit(1)\n}\n')
+    const r = run(l, ['--backfill', 'tests/b.test.mjs', '--mutation', PATCH, '--', 'node', join(l.dir, 'suite.mjs'),
+      '{file}'])
+    expect(r.err).toContain('not proven: with the mutation it fails by an import or syntax error')
+    expect([r.status, exits(l)]).toEqual([1, [['tests/b.test.mjs', 3]]]) // before the fix: [0, [[..., 6]]]
+  }, 90_000)
+  it('BROKEN holds the suite-level lines of vitest, jest and pytest', async () => {
+    const { BROKEN } = await moves()
+    for (const line of ['⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯', '  ● Test suite failed to run', '____ ERROR collecting tests/test_a.py ____',
+      '!!!! Interrupted: 1 error during collection !!!!']) {
+      expect(BROKEN.some((pattern) => pattern.test(line)), line).toBe(true)
+    }
+    expect(BROKEN.some((pattern) => pattern.test('AssertionError: expected 2 to be 1'))).toBe(false)
+  })
+})
+
+describe('118 final review #2: a move or a split part keeps what its imports name', () => {
+  const always = { 'tests/unit/fake/always3.js': 'export const a = 1\n' }
+  it('git mv with the import pointed at ./fake/always3.js: no move, and the test runs under the normal rule', async () => {
+    const l = lab({ added: { 'tests/unit/math.test.mjs': OLD.replace("'../src/a.mjs'", "'./fake/always3.js'"), ...always },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(l)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved') // before the fix: moved, pure
+    run(l, nodeRun)
+    expect(exits(l).map(([, exit]) => exit)).not.toContain(4)
+  }, 90_000)
+  it('the same blob one folder down names another file (here a fake one): no move', async () => {
+    const l = lab({ added: { 'tests/unit/math.test.mjs': OLD, 'tests/src/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(l)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved')
+  }, 30_000)
+  it('the same file by another specifier, or a module the epic only moved (git mv), still moves; a copy does not', async () => {
+    const to = (spec) => OLD.replace("'../src/a.mjs'", `'${spec}'`)
+    const same = lab({ added: { 'tests/unit/math.test.mjs': to('../../src/a') }, gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(same)).get('tests/unit/math.test.mjs')).toEqual({ kind: 'moved', from: 'tests/math.test.mjs',
+      pure: true })
+    const moved = lab({ added: { 'tests/unit/math.test.mjs': to('../../lib/a.mjs'), 'lib/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs', 'src/a.mjs'] })
+    expect((await pairsIn(moved)).get('tests/unit/math.test.mjs')?.kind).toBe('moved')
+    const copied = lab({ added: { 'tests/unit/math.test.mjs': to('../../lib/a.mjs'), 'lib/a.mjs': 'export const a = 1\n' },
+      gone: ['tests/math.test.mjs'] })
+    expect((await pairsIn(copied)).get('tests/unit/math.test.mjs')?.kind).not.toBe('moved')
+  }, 30_000)
+  it('a split part that imports a stub instead of the code is not pure', async () => {
+    const l = lab({ added: { 'tests/math/one.test.mjs': ONE.replace("'../../src/a.mjs'", "'./stub.mjs'"),
+      'tests/math/stub.mjs': 'export const a = 1\n', 'tests/math/two.test.mjs': TWO }, gone: ['tests/math.test.mjs'] })
+    const pairs = await pairsIn(l)
+    expect(pairs.get('tests/math/one.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: false })
+    expect(pairs.get('tests/math/two.test.mjs')).toEqual({ kind: 'split', from: 'tests/math.test.mjs', pure: true })
   }, 30_000)
 })

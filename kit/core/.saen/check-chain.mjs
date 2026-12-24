@@ -471,8 +471,10 @@ export function touchedBy({ top, since, settings, chain, ask }, system) {
  * The fail-before lines for the test files added or changed (BATCHES "Fail-before records"). records: the fail-before
  * records on the base, oldest first; tests: those test files; sums: path -> sha256 at H (null when unreadable).
  */
+const PAIRS = new WeakMap() // range -> its prPairs (undefined when git cannot say): read once, however many files ask
 export function perFileLines({ records, tests, sums, epic, patterns, pairs, range }) { // pairs, or range { git, base, head }: prPairs's; none: 4/5 refused
-  const judged = () => { try { return pairs ?? (range && prPairs({ ...range, isTest: (path) => isTestFile(path, patterns) })) } catch { return undefined } }
+  const read = () => { try { return prPairs({ ...range, isTest: (path) => isTestFile(path, patterns) }) } catch { return undefined } }
+  const judged = () => pairs ?? (range && (PAIRS.has(range) ? PAIRS.get(range) : PAIRS.set(range, read()).get(range)))
   return tests.flatMap((path) => {
     const shown = safeText(path)
     const only = (r) => {
