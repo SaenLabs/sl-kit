@@ -41,6 +41,7 @@ const BUDGETS = Object.freeze({
   'pair-guard.mjs': { limitMs: 8000, budgetMs: 2000 },
   'ask-guard.mjs': { limitMs: 3000, budgetMs: 1000 },
   'agent-lock.mjs': { limitMs: 3000, budgetMs: 1000 },
+  'agent-lock-launch.mjs': { limitMs: 3000, budgetMs: 1000 }, // 1.9.7: the watch's entries run it (it runs agent-lock.mjs)
   'brief-warning.mjs': { limitMs: 3000, budgetMs: 1000 },
   'context-watch.mjs': { limitMs: 3000, budgetMs: 1000 }, // 112.8's PostToolUse hook
 })
@@ -226,6 +227,7 @@ const CALLS = {
     mode: 'single', input: (lab) => payload(lab, 'AskUserQuestion', { questions: [{ question: 'Which one?', options: [] }] }),
   },
   'agent-lock.mjs': { mode: 'single', input: (lab) => payload(lab, 'Bash', { command: 'git status --short' }) },
+  'agent-lock-launch.mjs': { mode: 'single', args: ['watch'], input: (lab) => JSON.stringify({ ...JSON.parse(payload(lab, 'Bash', { command: 'git status --short' }, 'PostToolUse')), tool_use_id: 'toolu_budget' }) },
   'context-watch.mjs': {
     mode: 'single', input: (lab) => payload(lab, 'Bash', { command: 'git status --short' }, 'PostToolUse'),
   },
@@ -237,7 +239,7 @@ const CALLS = {
 /** One run of a budgeted hook in `lab`: the result of the started process. */
 function hookRun(name, lab) {
   const call = CALLS[name]
-  return spawnSync(process.execPath, [join(lab.repo, '.saen', call.script ?? name)], {
+  return spawnSync(process.execPath, [join(lab.repo, '.saen', call.script ?? name), ...(call.args ?? [])], {
     cwd: lab.repo, input: call.input(lab), encoding: 'utf8', timeout: 30_000,
     env: { ...CLEAN, GIT_CONFIG_GLOBAL: '/dev/null', HOME: lab.base, SAEN_STATE_DIR: lab.state },
   })
@@ -264,7 +266,7 @@ describe('DW-3 each per-command guard check has a budget, at most half its limit
       expect(row.budgetMs).toBeGreaterThan(0)
     }
     expect(Object.keys(BUDGETS).sort()).toEqual(
-      ['agent-lock.mjs', 'agent-start-guard.mjs', 'ask-guard.mjs', 'brief-warning.mjs', 'command-guard.mjs', 'context-watch.mjs', 'pair-guard.mjs'])
+      ['agent-lock-launch.mjs', 'agent-lock.mjs', 'agent-start-guard.mjs', 'ask-guard.mjs', 'brief-warning.mjs', 'command-guard.mjs', 'context-watch.mjs', 'pair-guard.mjs'])
   })
 
   it.each(RUNNABLE)('%s runs within its budget (median of 3 runs, after one warm-up run)', (name) => {

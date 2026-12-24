@@ -272,8 +272,10 @@ command can run the same check with plain Node: `node .saen/process-kit-check.mj
   `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
   `~/.claude/settings.json`.
 - `node .saen/hooks.mjs check` lists the hook entries the Claude settings lack, the ask guard's in every mode, and the
-  owner runs `node .saen/hooks.mjs add` in a terminal to add them. The agent lock's entry goes in the user's
-  `~/.claude/settings.json`. The repo's committed `.claude/settings.json` is the place for them;
+  owner runs `node .saen/hooks.mjs add` in a terminal to add them. The agent lock's entries go in the user's
+  `~/.claude/settings.json`; since 1.9.7 its watch and ConfigChange entries run the copy of
+  `.saen/agent-lock-launch.mjs` that `add` writes to `<state folder>/guard/.saen/`, never a file of the repo, so a
+  call that changes the guard code is judged by the code from before it. Run `add` again after adopting 1.9.7. The repo's committed `.claude/settings.json` is the place for them;
   `node .saen/release-report.mjs check` also accepts `.claude/settings.local.json` or the user's
   `~/.claude/settings.json`.
 - Kit 1.8.1 adds three scripts to `core`: `node .saen/plan-page.mjs <epic folder> [--out <file>]` writes the plan page,

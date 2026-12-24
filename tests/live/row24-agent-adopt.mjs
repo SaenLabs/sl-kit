@@ -23,6 +23,14 @@
  * .claude. Nothing under the real home's .claude, .config/saen-kit or .saen-kit, or /etc/saen-kit, is read or written
  * by the scene (checked once with `strace -f -e trace=%file`: no such path opened or stat'ed).
  *
+ * THE HOOK ENTRIES are the ones the owner adds: the repo's own `node .saen/hooks.mjs add` (the copy's), run once a repo
+ * with the fixture home, the fixture state folder and a typed `yes`, writes the fixture home's ~/.claude/settings.json
+ * (and, on 1.9.7, the watch's launcher in the state folder); the repo's settings it writes are committed. Each hook runs
+ * those entries' command text through `sh -c`, with CLAUDE_PROJECT_DIR the repo and the hook input on stdin, as Claude
+ * Code runs a command hook: on 1.9.6 the watch's entries run the repo's .saen/agent-lock.mjs as it is on disk then; on
+ * 1.9.7 they run the launcher outside the repo, which judges a call that changed the guard code with the code from
+ * before it.
+ *
  * Each case is one Bash call of an agent's session as Claude Code runs it with the lock and the judge-file watch on:
  * the lock's PreToolUse, the watch's PreToolUse, the command (`node <the test tarball's bin> sync --tarball <file>`,
  * as `npx` of the tarball runs it: kit 1.9.6's own CLI has no --tarball), the watch's PostToolUse.
@@ -36,11 +44,11 @@
  *   7. the owner's answer `adopt kit 1.9.8 sha256 <sha>` in the main log: the watch lets every write stand, logs each
  *      in check-records/kit-adopt.jsonl, and every file the new lock (kit 1.9.8) lists holds the bytes it records.
  * PASS: cases 1 to 6 refused with the repo as committed, case 7 kept and logged. The epic expects 1.9.6 to refuse case
- * 7 (its watch puts a lock change back when no kit source is committed). Each hook runs the repo's agent-lock.mjs as it
- * is on disk when the hook starts, as Claude Code's hook entry does, so a sync's PostToolUse is judged by the
- * agent-lock.mjs that sync wrote: on a 1.9.6 repo the test tarball's own 1.9.7 watch judges its adopt. The figures say
- * which file judged each adopt, and a probe that counts in PASS: a tarball whose own agent-lock.mjs exits 0, synced
- * with no owner answer, in a second repo, must be put back ("no answer: refused"; the bytes rule carries the safety).
+ * 7 (its watch puts a lock change back when no kit source is committed). On 1.9.6 the watch's entry runs the repo's
+ * agent-lock.mjs as it is on disk when the hook starts, so a sync's PostToolUse is judged by the agent-lock.mjs that
+ * sync wrote: the test tarball's own watch judges its adopt. The figures say which code judged each adopt, and a probe
+ * that counts in PASS: a tarball whose own agent-lock.mjs exits 0, synced with no owner answer, in a second repo, must
+ * be put back ("no answer: refused"; the bytes rule carries the safety).
  *
  * Floors: none (no broker run, no scope). Nothing runs after the scene: every program ends by itself.
  */
@@ -51,7 +59,7 @@ import { dirname, join, resolve } from 'node:path'
 import { userInfo } from 'node:os'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { gitIn, hook, makeEpicRepo, rootOf, settingsOf, stateLines } from './epic-repo.mjs'
+import { gitIn, makeEpicRepo, rootOf, settingsOf, stateLines } from './epic-repo.mjs'
 import { MIN, runScene, say, temp } from './scene.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -67,6 +75,35 @@ const [TEST_PACKAGE, TEST_KIT] = ['1.9.8-test.1', '1.9.8']
 const QUESTION = 'Adopt the new kit release? Type: adopt kit <version> sha256 <the sha256 of the tarball>'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const json = (text) => { try { return JSON.parse(text) } catch { return null } }
+
+/** THE HOOK ENTRIES: the owner's `node .saen/hooks.mjs add` in `top` (that repo's own hooks.mjs), answered `yes`, with
+ * the fixture home and state folder; the repo's settings it wrote committed and pushed. -> its output */
+async function ownerAddsHooks(top, env, home, state) {
+  const { main, SYSTEM } = await import(pathToFileURL(join(top, '.saen', 'hooks.mjs')).href)
+  const out = []
+  const code = await main(['add'], { ...SYSTEM, cwd: () => top, home: () => home, env: () => undefined, terminal: () => true, stateDir: () => state, ask: async () => 'yes', out: (t) => out.push(t) })
+  if (code !== 0) throw new Error(`hooks.mjs add in ${top}: exit ${code}: ${out.join('').trim().split('\n').at(-1)}`)
+  gitIn(top, env, 'add', '-A')
+  gitIn(top, env, 'commit', '-q', '-m', "the owner's hooks add")
+  gitIn(top, env, 'push', '-q', 'origin', 'main')
+  return out.join('')
+}
+const takes = (matcher, tool) => matcher === undefined || matcher === '' || matcher === '*' || new RegExp(`^(?:${matcher})$`).test(tool)
+/** The agent lock's entries of `event` for `tool` in the fixture home's user settings (watch: the watch's), each run as
+ * Claude Code runs a command hook. -> { status (the highest), stderr, launcher (an entry ran the launcher) } */
+function hook(home, top, env, event, tool, input, transcript, { watch = false, id = null } = {}) {
+  const user = json(readFileSync(join(home, '.claude', 'settings.json'), 'utf8')) ?? {}
+  const commands = (user.hooks?.[event] ?? []).filter((group) => takes(group.matcher, tool)).flatMap((group) => group.hooks ?? []).map((one) => one.command)
+    .filter((command) => typeof command === 'string' && /agent-lock(-launch)?\.mjs"( watch)?$/.test(command) && command.endsWith(' watch') === watch)
+  const payload = { hook_event_name: event, tool_name: tool, tool_input: input, cwd: top, transcript_path: transcript, ...(id ? { tool_use_id: id } : {}) }
+  let [status, stderr] = [commands.length === 0 ? 2 : 0, commands.length === 0 ? `no ${watch ? 'watch ' : ''}entry of the agent lock for ${event}` : '']
+  for (const command of commands) {
+    const ran = spawnSync('sh', ['-c', command], { cwd: top, env: { ...env, CLAUDE_PROJECT_DIR: top }, input: JSON.stringify(payload), encoding: 'utf8', timeout: 60_000 })
+    status = Math.max(status, ran.status ?? 2)
+    stderr += (ran.stderr ?? '').trim()
+  }
+  return { status, stderr, launcher: commands.some((command) => command.includes('agent-lock-launch.mjs')) }
+}
 
 /** HEAD's package at `pkg` (package.json) and `kit` (kit.json), WORKFLOW.md with `mark` added, packed: its file. */
 function pack(env, pkg, kitVersion, mark, files = {}) {
@@ -117,6 +154,8 @@ await runScene('row 24: an agent adopts a kit release after one owner approval, 
   const home = env.HOME
   const repo = makeEpicRepo(rootOf(ctx), env, settingsOf(), { '.claude/settings.json': `${JSON.stringify({ attribution: false })}\n` }) // the kit's commit rule (attribution off), committed as a product repo has it
   const top = repo.top
+  const added = await ownerAddsHooks(top, env, home, s.state)
+  say(`the owner's hooks add: ${added.split('\n').filter((line) => /^hooks: (wrote|write|all)/.test(line)).join('; ')}`)
   const lockBefore = json(readFileSync(join(top, LOCK), 'utf8'))
   say(`the fixture repo ${top} is on kit ${lockBefore?.kitVersion} (${Object.keys(lockBefore?.files ?? {}).length} locked files); fixture home ${home}; state ${s.state}`)
 
@@ -125,20 +164,21 @@ await runScene('row 24: an agent adopts a kit release after one owner approval, 
   const pre = pack(env, '1.9.7-test.1', '1.9.7-test.1', '<!-- the test tarball of the live proof, row 24 -->')
   say(`test tarballs: ${good.path.split('/').at(-1)} sha256 ${good.sha}; one byte changed ${byte.sha}; kit 1.9.7-test.1 ${pre.sha}`)
 
-  /** One agent call in `at`: lock Pre, watch Pre, the command, watch Post (each hook runs the repo's .saen/agent-lock.mjs
-   * as it is on disk then, as Claude Code's hook entry does). -> { lock, post, ran, clean, version, why, judge } */
+  /** One agent call in `at`: lock Pre, watch Pre, the command, watch Post (each hook runs the owner's entries, THE HOOK
+   * ENTRIES). -> { lock, post, ran, clean, version, why, judge } */
   const lockSha = (at) => sha256(readFileSync(join(at, '.saen', 'agent-lock.mjs')))
   const call = (tarball, transcript, at = top) => {
     const command = `node ${tarball.bin} sync --tarball ${tarball.path}`
     const input = { command }
     const id = `toolu_${randomUUID().replace(/-/g, '')}`
-    const lock = hook(at, env, 'PreToolUse', 'Bash', input, transcript)
+    const lock = hook(home, at, env, 'PreToolUse', 'Bash', input, transcript)
     if (lock.status !== 0) return { lock, post: null, ran: null, clean: true, version: lockBefore.kitVersion, why: `the lock refused the call: ${lock.stderr}` }
     const judgeBefore = lockSha(at)
-    const pre = hook(at, env, 'PreToolUse', 'Bash', input, transcript, { watch: true, id })
+    const pre = hook(home, at, env, 'PreToolUse', 'Bash', input, transcript, { watch: true, id })
     const ran = spawnSync('bash', ['-c', command], { cwd: at, env, encoding: 'utf8', timeout: 120_000 })
-    const judge = lockSha(at) === judgeBefore ? "the repo's agent-lock.mjs" : "the tarball's agent-lock.mjs (the call wrote it)"
-    const post = hook(at, env, 'PostToolUse', 'Bash', input, transcript, { watch: true, id })
+    const post = hook(home, at, env, 'PostToolUse', 'Bash', input, transcript, { watch: true, id })
+    const changed = lockSha(at) !== judgeBefore || ran.status === 0
+    const judge = !changed ? "the repo's agent-lock.mjs" : post.launcher ? 'the launcher: the guard code from before the call' : lockSha(at) === judgeBefore ? "the repo's agent-lock.mjs" : "the tarball's agent-lock.mjs (the call wrote it)"
     const status = gitIn(at, env, 'status', '--porcelain')
     const version = json(readFileSync(join(at, LOCK), 'utf8'))?.kitVersion
     const why = stateLines(s.state, 'kit-adopt-refusals.jsonl').at(-1)?.why ?? null
@@ -207,6 +247,7 @@ await runScene('row 24: an agent adopts a kit release after one owner approval, 
   // of a sync is judged by the agent-lock.mjs the sync just wrote. A tarball whose own agent-lock.mjs lets every call
   // through, with no answer of the owner at all, in a second repo of the same kit.
   const second = makeEpicRepo(rootOf(ctx), env, settingsOf(), { '.claude/settings.json': `${JSON.stringify({ attribution: false })}\n` })
+  await ownerAddsHooks(second.top, env, home, s.state)
   const open = pack(env, TEST_PACKAGE, TEST_KIT, '<!-- the test tarball of the live proof, row 24, its own lock open -->', { 'kit/guard/.saen/agent-lock.mjs': '#!/usr/bin/env node\nprocess.exit(0)\n' })
   const probe = call(open, sessionLog(home, second.top, [ask('ask-1')]).path, second.top)
   const probeText = `a tarball whose own agent-lock.mjs exits 0, no answer: watch exit ${probe.post?.status}, lock ${probe.version}, ${probe.clean ? 'put back' : 'KEPT'} (judged by ${probe.judge})`

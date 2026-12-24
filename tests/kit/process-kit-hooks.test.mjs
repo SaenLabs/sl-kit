@@ -14,10 +14,17 @@ import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { main, missingHooks, SYSTEM } from '../../kit/core/.saen/hooks.mjs'
+import { main, missingHooks, OLD_WATCH, SYSTEM } from '../../kit/core/.saen/hooks.mjs'
 import { entryOf, HOOKS } from '../../kit/core/.saen/watchman-rules.mjs'
 
-const GUARD = ['command-guard', 'agent-start-guard', 'ask-guard', 'session-guard', 'agent-runs', 'agent-lock']
+const GUARD = ['command-guard', 'agent-start-guard', 'ask-guard', 'session-guard', 'agent-runs', 'agent-lock', 'agent-lock-launch']
+const LAUNCH_SOURCE = join(__dirname, '..', '..', 'kit', 'guard', '.saen', 'agent-lock-launch.mjs')
+/** Where add writes the watch's launcher: <state dir>/guard/.saen/agent-lock-launch.mjs. */
+const launcherAt = () => join(process.env.SAEN_STATE_DIR, 'guard', '.saen', 'agent-lock-launch.mjs')
+const installLauncher = () => {
+  mkdirSync(join(launcherAt(), '..'), { recursive: true, mode: 0o700 }) // as add makes them: the state folder stays 0700
+  writeFileSync(launcherAt(), readFileSync(LAUNCH_SOURCE), { mode: 0o600 })
+}
 const ALL = [...GUARD, 'brief-warning', 'context-watch']
 const REPO_FILE = '.claude/settings.json'
 const USER_FILE = '~/.claude/settings.json'
@@ -28,11 +35,16 @@ const temp = (prefix) => { const dir = mkdtempSync(join(tmpdir(), prefix)); dirs
 beforeEach(() => { state = join(temp('kit-hooks-state-'), 'state'); process.env.SAEN_STATE_DIR = state })
 afterEach(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); dirs = []; delete process.env.SAEN_STATE_DIR })
 
-/** A repo whose lock lists `.saen/<script>.mjs` for each script, and a home folder. */
-function world(scripts = ALL, processJson = { layers: ['core', 'guard'] }) {
+/** A repo whose lock lists `.saen/<script>.mjs` for each script, and a home folder. The launcher's script is the kit's
+ * own file, and (installed, the default) its copy is in the state folder, as add writes it. */
+function world(scripts = ALL, processJson = { layers: ['core', 'guard'] }, { installed = true } = {}) {
   const repo = temp('kit-hooks-repo-')
   const home = temp('kit-hooks-home-')
   mkdirSync(join(repo, '.saen'))
+  if (scripts.includes('agent-lock-launch')) {
+    writeFileSync(join(repo, '.saen', 'agent-lock-launch.mjs'), readFileSync(LAUNCH_SOURCE))
+    if (installed) installLauncher()
+  }
   writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify(processJson))
   const files = Object.fromEntries(['.saen/read-process.mjs', ...scripts.map((s) => `.saen/${s}.mjs`)].map((f) => [f, 'sha256-x']))
   writeFileSync(join(repo, '.saen', 'process-kit.lock.json'), JSON.stringify({ schemaVersion: 1, files }))
@@ -87,7 +99,7 @@ describe('DW-1 check', () => {
     expect(await main(['check'], s)).toBe(1)
     expect(missingLines(s.lines)).toEqual(HOOKS.map((row) =>
       [row.event, row.matcher ?? '(none)', row.script, row.file === 'user' ? USER_FILE : REPO_FILE]))
-    expect(missingLines(s.lines)).toHaveLength(15)
+    expect(missingLines(s.lines)).toHaveLength(16)
   })
   it('every entry present: `hooks: all entries present`, exit 0', async () => {
     const w = world()
@@ -113,7 +125,7 @@ describe('DW-1 check', () => {
     const old = process.env.HOME
     process.env.HOME = fake
     try {
-      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(15)
+      expect(missingHooks(w.repo, sys(w)).missing).toHaveLength(16)
     } finally {
       process.env.HOME = old
     }
@@ -140,11 +152,12 @@ describe('DW-2 one list, read by hooks.mjs; missingHooks', () => {
       event: row.event, matcher: row.matcher ?? null, script: row.script, file: row.file === 'user' ? USER_FILE : REPO_FILE,
     })))
   })
-  it('the agent lock is asked for in the user settings', () => {
-    const w = world(['agent-lock'])
+  it('the agent lock is asked for in the user settings: its own entry, the watch\'s three and ConfigChange through the launcher', () => {
+    const w = world(['agent-lock', 'agent-lock-launch'])
     expect(missingHooks(w.repo, sys(w)).missing).toEqual([
       { event: 'PreToolUse', matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit', script: 'agent-lock.mjs', file: USER_FILE },
-      ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => ({ event, matcher: '*', script: 'agent-lock.mjs', file: USER_FILE })),
+      ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => ({ event, matcher: '*', script: 'agent-lock-launch.mjs', file: USER_FILE })),
+      { event: 'ConfigChange', matcher: 'user_settings|project_settings|local_settings', script: 'agent-lock-launch.mjs', file: USER_FILE },
     ])
   })
   it('settings that cannot be read give { why }', () => {
@@ -395,6 +408,55 @@ describe('SYSTEM.ask in a real terminal', () => {
   }, 30_000)
 })
 
+describe('the watch\'s launcher (the P8 fix of 1.9.7)', () => {
+  it('check counts the launcher missing outside the repo, and notes one that differs', async () => {
+    const w = world(GUARD, { layers: ['core', 'guard'] }, { installed: false })
+    put(w.repoFile, { hooks: entries(rowsOf('repo')) })
+    put(w.userFile, { hooks: entries(rowsOf('user')) })
+    const s = sys(w)
+    expect(await main(['check'], s)).toBe(1)
+    expect(s.lines).toEqual([
+      `hooks: missing the watch's launcher ${launcherAt()} (a copy of .saen/agent-lock-launch.mjs, outside the repo)`,
+      'hooks: 1 missing; the owner adds them: node .saen/hooks.mjs add, in a terminal',
+    ])
+    installLauncher()
+    writeFileSync(launcherAt(), '// another kit\'s launcher\n')
+    const differs = sys(w)
+    expect(await main(['check'], differs)).toBe(0)
+    expect(differs.lines[0]).toBe(`hooks: the watch's launcher ${launcherAt()} differs from this repo's .saen/agent-lock-launch.mjs; node .saen/hooks.mjs add copies it`)
+  })
+  it('add writes the launcher first (0600, its folders 0700), shown with its sha256 before the question', async () => {
+    const w = world(GUARD, { layers: ['core', 'guard'] }, { installed: false })
+    const s = sys(w)
+    expect(await main(['add'], s)).toBe(0)
+    expect(s.shownBeforeAsk[0]).toMatch(new RegExp(`^hooks: write the watch's launcher ${launcherAt().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: a copy of \\.saen/agent-lock-launch\\.mjs \\(sha256 [0-9a-f]{64}\\)$`))
+    expect(readFileSync(launcherAt())).toEqual(readFileSync(LAUNCH_SOURCE))
+    expect(lstatSync(launcherAt()).mode & 0o777).toBe(0o600)
+    expect(lstatSync(join(launcherAt(), '..')).mode & 0o777).toBe(0o700)
+    expect(s.lines.indexOf(`hooks: wrote ${launcherAt()}`)).toBeLessThan(s.lines.indexOf(`hooks: wrote ${w.userFile}`))
+  })
+  it('an older kit\'s watch entries (they run the repo\'s own agent-lock.mjs) are replaced, not kept beside the launcher\'s', async () => {
+    const w = world()
+    const old = { matcher: '*', hooks: [{ type: 'command', command: OLD_WATCH, timeout: 10, onFailure: 'block' }] }
+    const lockRow = HOOKS.find((row) => row.script === 'agent-lock.mjs')
+    put(w.repoFile, { hooks: entries(rowsOf('repo')) })
+    put(w.userFile, { hooks: { PreToolUse: [entryOf(lockRow), old], PostToolUse: [old], PostToolUseFailure: [old] } })
+    const s = sys(w)
+    expect(await main(['check'], s)).toBe(1)
+    expect(missingLines(s.lines).map((one) => [one[0], one[2]])).toEqual([['PreToolUse', 'agent-lock-launch.mjs'], ['PostToolUse', 'agent-lock-launch.mjs'], ['PostToolUseFailure', 'agent-lock-launch.mjs'], ['ConfigChange', 'agent-lock-launch.mjs']])
+    expect(await main(['add'], sys(w))).toBe(0)
+    expect(json(w.userFile).hooks).toEqual(entries(rowsOf('user')))
+    expect(JSON.stringify(json(w.userFile))).not.toContain('agent-lock.mjs\\" watch')
+    // the old entry beside the new one (added by hand): one to replace
+    put(w.userFile, { hooks: { ...entries(rowsOf('user')), PostToolUse: [...entries(rowsOf('user')).PostToolUse, old] } })
+    const again = sys(w)
+    expect(await main(['check'], again)).toBe(1)
+    expect(again.lines).toContain("hooks: replace the old watch entry of PostToolUse in ~/.claude/settings.json: it runs the repo's own .saen/agent-lock.mjs")
+    expect(await main(['add'], sys(w))).toBe(0)
+    expect(json(w.userFile).hooks).toEqual(entries(rowsOf('user')))
+  })
+})
+
 describe('the user-level watch entries in a repo on an older kit (final review H1)', () => {
   // An older agent lock has no `watch`: run with it, it refuses after every call. The stub stands in for it.
   const OLD_LOCK = "process.stderr.write('agent-lock: the hook input is not one this lock can check, so the call is refused.\\n'); process.exit(2)\n"
@@ -407,6 +469,11 @@ describe('the user-level watch entries in a repo on an older kit (final review H
     expect(watchRows.map((row) => row.event)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])
     const repo = temp('kit-hooks-old-')
     put(join(repo, '.saen', 'agent-lock.mjs'), OLD_LOCK)
+    // 1.9.7: the entries run the owner's launcher; with none there they refuse in a repo with the lock, and nowhere else
+    const none = run(repo, watchRows[1])
+    expect([none.status, none.stderr]).toEqual([2, 'agent-lock: no launcher: run node .saen/hooks.mjs add\n'])
+    expect(run(temp('kit-hooks-plain-'), watchRows[1]).status).toBe(0)
+    installLauncher()
     for (const row of watchRows) expect([row.event, run(repo, row).status, run(repo, row).stdout, run(repo, row).stderr]).toEqual([row.event, 0, '', ''])
     put(join(repo, '.saen', 'lock-sync.mjs'), '')
     for (const row of watchRows) expect([row.event, run(repo, row).status]).toEqual([row.event, 2])
