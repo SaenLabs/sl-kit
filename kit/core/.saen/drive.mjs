@@ -114,7 +114,7 @@ function treeOf(ctx, state, name, branch, story) {
   return path
 }
 /** drive-final.mjs's x. */
-const fin = (ctx) => ({ epic: ctx.epic, tree: ctx.tree, git: (...a) => git(ctx, a, ctx.tree), record: (...a) => ctx.system.run(...node('review-record.mjs', ...a), ctx.tree, scriptEnv(ctx)) })
+const fin = (ctx) => ({ epic: ctx.epic, tree: ctx.tree, dir: ctx.dir, git: (...a) => git(ctx, a, ctx.tree), record: (...a) => ctx.system.run(...node('review-record.mjs', ...a), ctx.tree, scriptEnv(ctx)) })
 function prepare(ctx, state, id) {
   const [kind, rest, nn, step] = [kindOf(id), restOf(id), ctx.epic.split('-')[0], state.steps[id]]
   const s = state.stories.find((x) => x.id === storyOf(id))
@@ -129,8 +129,8 @@ function prepare(ctx, state, id) {
     step.cwd = treeOf(ctx, state, name, step.branch, step.fixId)
   } else if (kind === 'mergefix') commitFix(fin(ctx), state.steps[fixStep(rest)], rest), (step.cwd = ctx.tree)
   else step.cwd = ctx.tree
-  const waits = kind === 'full' && (bindFixes(fin(ctx), state) ?? fullWhy(state))
-  if (waits) throw fail(`the full run waits for the review records: ${waits}`)
+  const waits = bindFixes(fin(ctx), state) ?? fullWhy(state)
+  if (waits && kind === 'full') throw fail(`the full run waits for the review records: ${waits}`)
   if (['check', 'units', 'full'].includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // a red check's commit
   if (['review', 'security', 'final'].includes(kind)) { // the keeper writes the diff a review reads: reviews have no git
     const range = kind === 'review' ? `${state.branch}...HEAD` : `${state.base}..HEAD`

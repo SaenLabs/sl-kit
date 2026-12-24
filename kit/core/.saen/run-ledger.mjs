@@ -551,8 +551,14 @@ async function stopGroup(leader, { standingServices, force, ownGroup }, system) 
     return refuse('the list of standing services is missing or bad')
   }
   // PROD (118.12): prod-guard.mjs's protected ports and processes join the standing ones. It is loaded by name, so a copy
-  // of this file without it beside it (an older layout) still loads and stops as 1.9.6 did
-  const PROD = await import('./prod-guard.mjs').catch(() => null)
+  // of this file without it beside it (an older layout) still loads and stops as 1.9.6 did. Only that file not being
+  // there is "no prod guard": one that is there and fails to load refuses, as an unreadable machine file does
+  const guard = new URL('./prod-guard.mjs', import.meta.url)
+  let there = true // a folder that cannot be looked at: the import below says
+  try { there = lstatSync(fileURLToPath(guard), { throwIfNoEntry: false }) !== undefined } catch {}
+  const loaded = there ? await import(guard.href).then((module) => ({ module }), (error) => ({ error })) : {}
+  if (loaded.error) return refuse(`prod-guard.mjs is there and cannot be loaded (${safeText(loaded.error?.message ?? loaded.error).slice(0, 120)}), so what is protected is not known`)
+  const PROD = loaded.module ?? null
   const machine = PROD?.machineOf(system) ?? { protected: { ports: [] } }
   if (PROD?.unsure(machine)) return refuse(machine.reason)
   const bootId = readBootId(system)

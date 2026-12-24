@@ -2690,6 +2690,7 @@ function takeAsGood(store, place, now, tool, when) {
 function watchBefore(store, places, callId, tool) {
   const snapshot = {}
   for (const place of places) {
+    grant.resume(store, place)
     const now = currentOf(place)
     for (const entry of Object.values(now)) keepBlob(store, entry)
     takeAsGood(store, place, now, tool, 'between calls')
@@ -2727,7 +2728,7 @@ function watchAfter(store, places, callId, tool, run) {
         continue
       }
       const story = (sync === 'story' || sync === 'owner') && rel === LOCK_FILE
-      const why = story ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
+      const why = story || sync === 'refused' ? null : place.owns(rel) ? (run && ready(run, { mode: 'own', top: place.top, rel }), 'its story owns it') : place.onBranch(rel, is) ? 'it is committed on the default or an integration branch' : run && ready(run, { mode: 'watch', top: place.top, rel }).write ? 'written after Ready (logged)' : null
       if (why) {
         logChange(store, { ...change, done: `taken as good: ${why}` })
         continue

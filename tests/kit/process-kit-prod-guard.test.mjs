@@ -46,6 +46,8 @@ function machineFiles(files) {
   }
 }
 const machineText = (prod) => JSON.stringify({ prod })
+/** The remembered machine file of a test home: always under <home>/.saen-kit (final review #18). */
+const memoryIn = (home) => join(home, '.saen-kit', 'check-records', 'prod-machine.json')
 const PROD_8 = { reserveCpu: 8, reserveMemGb: 16, protected: { processes: ['/usr/bin/postgres', 'nginx.service'], containers: ['prod-db'], ports: [5432, 443] } }
 /** A system with a state folder and the machine file `prod` at `where` (ETC root-owned, USER this user's), or none. */
 function guardSystem({ prod, where = ETC, files } = {}) {
@@ -58,14 +60,14 @@ describe('118.12 the machine file: where, whose, what', () => {
   it('none anywhere and never seen: state none, numbers 0, lists empty, nothing remembered (as 1.9.6)', () => {
     const g = guardSystem()
     expect(PROD.machineOf(g.system)).toEqual({ state: 'none', path: null, fromAgentsProtected: false, reserveCpu: 0, reserveMemGb: 0, protected: { processes: [], containers: [], ports: [] }, reason: null })
-    expect(existsSync(join(g.state, 'check-records'))).toBe(false)
+    expect([existsSync(join(g.state, 'check-records')), existsSync(join(g.state, '.saen-kit'))]).toEqual([false, false])
   })
   it('/etc/saen-kit/machine.json (root-owned) first: ok, protected from agents, its keys read, and remembered', () => {
     const g = guardSystem({ prod: PROD_8, files: { [ETC]: { text: machineText(PROD_8) }, [USER]: { text: machineText({ reserveCpu: 1 }), uid: process.getuid() } } })
     const m = PROD.machineOf(g.system)
     expect(m).toMatchObject({ state: 'ok', path: ETC, fromAgentsProtected: true, reserveCpu: 8, reserveMemGb: 16, reason: null })
     expect(m.protected).toEqual({ processes: ['/usr/bin/postgres', 'nginx.service'], containers: ['prod-db'], ports: [5432, 443] })
-    expect(JSON.parse(readFileSync(join(g.state, 'check-records', 'prod-machine.json'), 'utf8')).path).toBe(ETC)
+    expect(JSON.parse(readFileSync(memoryIn(g.state), 'utf8')).path).toBe(ETC)
   })
   it('else ~/.config/saen-kit/machine.json: ok, said not protected from agents', () => {
     const g = guardSystem({ prod: { reserveCpu: 2 }, where: USER })
@@ -113,8 +115,18 @@ describe('118.12 the machine file: where, whose, what', () => {
     expect(m).toMatchObject({ state: 'missing', path: ETC, reserveCpu: 0 })
     expect(m.reason).toContain('is missing now: every lease is refused until the owner puts it back')
     expect(PROD.unsure(m)).toBe(true)
-    rmSync(join(g.state, 'check-records', 'prod-machine.json')) // the owner clears it
+    rmSync(memoryIn(g.state)) // the owner clears it
     expect(PROD.machineOf(g.system).state).toBe('none')
+  })
+  it('the remembered file stays under ~/.saen-kit: a run with another SAEN_STATE_DIR still finds a seen file missing (final review #18)', () => {
+    const g = guardSystem({ prod: PROD_8 })
+    const other = temp('kit-prod-other-state-')
+    expect(PROD.machineOf(g.system).state).toBe('ok')
+    delete g.files[ETC]
+    const m = PROD.machineOf({ ...g.system, stateDir: () => other })
+    expect(m).toMatchObject({ state: 'missing', path: ETC })
+    expect(m.reason).toContain(memoryIn(g.state))
+    expect([existsSync(join(g.state, 'check-records')), existsSync(join(other, 'check-records'))]).toEqual([false, false])
   })
   it('the interface: protected port, process (path, file name, unit, pid), container; never when not ok', () => {
     const m = PROD.machineOf(guardSystem({ prod: { protected: { processes: ['/usr/bin/postgres', 'redis-server', 'nginx.service', '4242'], containers: ['/prod-db'], ports: [5432] } } }).system)
@@ -222,7 +234,7 @@ function brokerLab({ busy = 0, prod, files } = {}) {
   const settings = { commands: {}, workers: { max: 4, maxLoad: 0.9 }, broker: { reserveCpu: 4, reserveMemGb: 8, caps: 'off', lend: 'off' } }
   const l = { state: g.state, files: g.files, out: '', err: '', busy }
   l.system = {
-    ...broker.SYSTEM, cwd: () => home, stateDir: () => g.state, cpus: () => 32, loadavg: () => [l.busy, l.busy, l.busy], busyCores: () => l.busy,
+    ...broker.SYSTEM, cwd: () => home, stateDir: () => g.state, home: () => g.state, cpus: () => 32, loadavg: () => [l.busy, l.busy, l.busy], busyCores: () => l.busy,
     cpuUse: () => 0, memory: () => ({ total: 128 * GIB, available: 64 * GIB }), memoryUse: () => 0,
     settings: () => ({ ok: true, errors: [], settings }), env: () => ({ PATH: '/usr/bin:/bin', HOME: home }),
     here: () => here, repo: () => ({}), loadWatch: () => null, out: (text) => (l.out += text), err: (text) => (l.err += text),
@@ -267,7 +279,7 @@ describe('118.12 the broker: leases beside prod', () => {
     await expect(l.acquire({ cpu: { min: 1, max: 1 } })).rejects.toMatchObject({ exit: 3, message: expect.stringContaining('is missing now: every lease is refused') })
     expect(await broker.main(['status'], l.system)).toBe(3)
     expect(l.err).toContain('is missing now')
-    rmSync(join(l.state, 'check-records', 'prod-machine.json'))
+    rmSync(memoryIn(l.state))
     const again = await l.acquire({ cpu: { min: 1, max: 1 } })
     await broker.release(again.id, l.system)
   })
