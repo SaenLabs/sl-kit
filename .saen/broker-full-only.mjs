@@ -15,7 +15,7 @@
 // Any other quoted argument is one word and never a command: `git commit -m "fix npm run e2e"` runs. It does not see
 // what a script file or another program starts.
 // IN A FULL CHECK the command runs: the lease it is in belongs to a full check that is going (class final, named by
-// its run id, whose folder in the state folder has `started` and no `result`); or, for a check with no lease of its
+// its run id, or `<run id> review <id>` / `<run id> no-review` on an epic's integration branch, whose folder in the state folder has `started` and no `result`); or, for a check with no lease of its
 // own (within another lease, or the broker refused it), its SAEN_CUT_FILE is in the folder of such a run.
 // With SAEN_BROKER=off broker.mjs reads no settings, so it does not ask here.
 //
@@ -126,12 +126,20 @@ function going(state, runId) {
     return has('started') && !has('result')
   })
 }
+/** The run id of a final lease's label: the label itself, or its first word when the rest is exactly `review <review
+ * id>` or `no-review` (review-gate.mjs labelOf, 118.2); else null. */
+export function runOfLabel(what) {
+  if (typeof what !== 'string') return null
+  if (RUN_ID.test(what)) return what
+  const [run, ...rest] = what.split(' ')
+  return RUN_ID.test(run) && /^(?:review r[0-9a-f]{12}|no-review)$/.test(rest.join(' ')) ? run : null // review-record.mjs ID
+}
 /** Whether the caller runs in a full check. See the top of this file. */
 export function inFullCheck(lease, system) {
   const state = attempt(() => openState(system))
   if (state === null) return false
   const held = lease === null ? null : attempt(() => JSON.parse(state.read(`leases/${lease}.json`)?.toString() ?? 'null'))
-  if (held?.class === 'final' && going(state, held.what)) return true
+  if (held?.class === 'final' && going(state, runOfLabel(held.what))) return true
   const cut = system.env().SAEN_CUT_FILE
   if (typeof cut !== 'string' || !resolve(cut).startsWith(`${join(state.path, 'checks')}/`)) return false
   return going(state, basename(resolve(cut, '..')))
@@ -153,7 +161,7 @@ export async function refusal(command, lease, system) {
 /** The line for a computer too small for a full run's least room, or null. See the top of this file. */
 export function roomNote(spec, limits) {
   if (spec.class !== 'final' || spec.cpu !== undefined || (limits.settings.broker?.classCpu?.final ?? 'half-3/4') !== 'half-3/4') return null
-  const [asked, { max }] = [leastCpus(limits.settings), classRange('final', limits.settings, limits.cpus)]
+  const [asked, { max }] = [leastCpus(limits.settings), classRange('final', limits.settings, limits.cpus, limits.prod?.cpu ?? 0)] // prod-guard.mjs's reserve (118.12)
   if (max >= asked) return null
   return `a full run asks for at least ${asked} CPUs (fullCheck.minShards x cpuPerShard); this computer has ${max} beside the reserve, so it gets ${max}`
 }

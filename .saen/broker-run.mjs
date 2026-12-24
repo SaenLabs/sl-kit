@@ -23,6 +23,12 @@
 // (broker-escape.mjs).
 // 1.9.6 (story 117.4): on macOS a lease's run starts the soft limit watch of broker-soft.mjs, loaded by name beside this
 // file (none there: no watch); it ends with the lease.
+// 1.9.7 (story 118.2): a command that is HEAD's commands.verifyPr, byte-equal, as `bash -c <text>`, meets the review rule
+// first (review-gate.mjs: on an epic's integration branch a commit no done final review covers is refused, exit 2; one
+// line says the rule, `off` elsewhere), and, when it exits 0, saves local-gate.mjs's pass record through verify's own
+// checks; one line says whether it was saved, and why not (a tree that was not clean, another folder than the top).
+// With review-gate.mjs missing or not loadable, that run is refused (exit 2) on an epic's integration branch (fail
+// closed, gateAbsent); elsewhere one line says there is no review rule.
 import { randomBytes } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -37,6 +43,7 @@ import * as LOG from './broker-log.mjs'
 import * as NAMES from './broker-names.mjs'
 import * as PORTS from './broker-ports.mjs'
 import * as RECORDS from './check-records.mjs'
+import { openRepo } from './opt-in.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { openLog, pruneLogs, readLog, summarize } from './test-summary.mjs'
 
@@ -110,7 +117,54 @@ async function captured(asked, system, h) {
   return code
 }
 
-export const run = (asked, system, h) => (asked.record ? captured(asked, system, h) : go(asked, system, h))
+/** review-gate.mjs integrationName, the same steps (a test pins the two equal). */
+export function integrationName(settingsText, epic) {
+  const [, number, slug] = /^(\d+)-(.*)$/.exec(epic) ?? [null, '', '']
+  const set = attempt(() => JSON.parse(settingsText)?.integrationBranch)
+  const pattern = typeof set === 'string' && set.includes('{NN}') ? set : 'feature/epic-{NN}-{slug}'
+  return pattern.replace('{NN}', number).replace('{slug}', slug)
+}
+/** With review-gate.mjs missing or not loadable (118 fix, fail closed): the refusal of `bash -c <HEAD's
+ * commands.verifyPr>` when HEAD's branch, or a branch whose tip is HEAD (final review #3), is an epic's integration
+ * branch (as review-gate.mjs judges it); else null. */
+export function gateAbsent(argv, system) {
+  const opened = attempt(() => openRepo(system.cwd()))
+  if (opened?.ok !== true) return null
+  const git = (...args) => attempt(() => ({ ...RECORDS.SYSTEM, ...system }).git(opened.top, args), { status: 1, stdout: '' })
+  const branch = git('symbolic-ref', '-q', '--short', 'HEAD')
+  const head = git('rev-parse', '--verify', 'HEAD^{commit}').stdout.trim()
+  const shown = git('cat-file', 'blob', `${head}:.saen/process.json`)
+  const text = shown.status === 0 ? String(shown.stdout) : ''
+  if (head === '' || argv[2] !== attempt(() => JSON.parse(text)?.commands?.verifyPr)) return null
+  const at = git('for-each-ref', '--points-at', head, '--format=%(refname)', 'refs/heads/', 'refs/remotes/')
+  const names = [...(branch.status === 0 ? [String(branch.stdout).trim()] : []), ...String(at.stdout).split('\n').filter(Boolean)
+    .map((ref) => ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref.split('/').slice(3).join('/'))]
+  const listed = git('ls-tree', '-d', '--name-only', `${head}:docs/epics`)
+  const folders = listed.status === 0 ? String(listed.stdout).split('\n').filter(Boolean) : []
+  const fits = names.map((name) => folders.filter((folder) => integrationName(text, folder) === name)).find((one) => one.length === 1)
+  if (fits === undefined) return null
+  return `review-gate.mjs is missing beside broker.mjs or cannot be loaded, so the review rule cannot be judged on ${safeText(fits[0])}'s integration branch: ` +
+    'commands.verifyPr is refused; put the kit file back (saenlabs-kit process sync)'
+}
+
+/** The command's run, with the review rule first and the pass record after when it is HEAD's commands.verifyPr
+ * (review-gate.mjs forBroker). It is loaded by name, as broker-soft.mjs, only for a `bash -c <text>` command, so no other
+ * run reads more and the watchman's copy of the broker stays its own graph; not there: one line, no rule. */
+export async function run(asked, system, h) {
+  const [program, flag] = asked.command
+  const bash = asked.command.length === 3 && basename(program) === 'bash' && flag === '-c'
+  const gate = bash ? await LOG.optional('review-gate.mjs', system) : null
+  const closed = bash && gate === null ? gateAbsent(asked.command, system) : null // fail closed on an epic's branch
+  if (closed !== null) throw new h.Refused(2, closed)
+  if (bash && gate === null) system.err(`${NAME}: review-gate.mjs is not beside broker.mjs: no review rule\n`)
+  const verifyPr = gate === null ? null : await gate.forBroker(asked.command, system)
+  if (verifyPr?.refused !== undefined) throw new h.Refused(2, verifyPr.refused)
+  if (verifyPr !== null) system.err(`${NAME}: ${safeText(verifyPr.line)}\n`)
+  const code = await (asked.record ? captured(asked, system, h) : go(asked, system, h))
+  const said = verifyPr?.after(code) ?? null
+  if (said !== null) system.err(`${NAME}: ${safeText(said)}\n`)
+  return code
+}
 
 const [STACKS_ARG, MOST_STACKS] = [/^\d{1,2}$/, 64] // --stacks, as broker-stacks.mjs take's stackCount
 const CPU_ARG = /^(\d{1,4})(?:-(\d{1,4}))?$/

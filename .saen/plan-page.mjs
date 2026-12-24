@@ -34,7 +34,7 @@ const MAX_STORIES = 200
 const MAX_PAGE = 4 * 1024 * 1024
 const WINDOW = 2000
 const MARK = `<!DOCTYPE html>\n<!-- ${NAME}: written by the process kit -->`
-const STORY_FILE = /^STORY-(\d{1,4})\.(\d{1,3})(?:-[A-Za-z0-9._-]{0,100})?\.md$/
+const STORY_FILE = /^STORY-(\d{1,4})\.(\d{1,3})([a-z]?)(?:-[A-Za-z0-9._-]{0,100})?\.md$/
 // the sections of a story the owner reads: [start of the heading, the heading shown]
 const SHOWN = [['goal', 'Goal'], ['screens and flow', 'Screens and flow'], ['done when', 'Done When'], ['files', 'Files'], ['break-it list', 'Break-it list']]
 
@@ -304,19 +304,18 @@ const input = (epic, path) => {
 }
 
 function readStory(epic, name) {
-  const file = input(epic, `stories/${name}`)
-  const [, epicNo, n] = STORY_FILE.exec(name)
+  const file = input(epic, `stories/${name}`) ?? refuse(`stories/${name} cannot be read`)
+  const [, epicNo, num, letter] = STORY_FILE.exec(name) ?? refuse(`stories/${name} is not a story file name (STORY-<epic>.<n>[a-z]-<name>.md)`), n = num + letter
   const { title: heading, rest } = takeTitle(file.text)
-  const parts = sections(rest)
-  const meta = {}
+  const parts = sections(rest), meta = {}
   for (const line of parts[0].body.split('\n')) {
     const m = /^\*\*([^*:]{1,30})\*\*: *(.*)$/.exec(line)
     if (m !== null) meta[m[1].toLowerCase()] = m[2].trim()
   }
-  const title = (heading ?? '').replace(/^(?:Story +)?\d{1,4}\.\d{1,3}\s*(?:[:\u2014\u2013-]\s*)?/i, '').trim() || name.replace(/^STORY-[\d.]+-?|\.md$/g, '').replace(/-/g, ' ') || `${epicNo}.${n}`
+  const title = (heading ?? '').replace(/^(?:Story +)?\d{1,4}\.\d{1,3}[a-z]?\s*(?:[:\u2014\u2013-]\s*)?/i, '').trim() || name.replace(/^STORY-[\d.]+[a-z]?-?|\.md$/g, '').replace(/-/g, ' ') || `${epicNo}.${n}`
   const body = new Map(SHOWN.map(([key]) => [key, parts.find((p) => p.title?.toLowerCase().replace(/\s+/g, ' ').startsWith(key) && p.body !== '')?.body]))
   const batch = /^(\d{1,4})\b/.exec(meta.batch ?? '')
-  return { file, id: `${epicNo}.${n}`, anchor: `s-${epicNo}-${n}`, order: [batch === null ? Infinity : Number(batch[1]), Number(epicNo), Number(n), name], title, meta, batch: batch === null ? clip(meta.batch ?? '', 40) : batch[1], body }
+  return { file, id: `${epicNo}.${n}`, anchor: `s-${epicNo}-${n}`, order: [batch === null ? Infinity : Number(batch[1]), Number(epicNo), Number(num), letter, name], title, meta, batch: batch === null ? clip(meta.batch ?? '', 40) : batch[1], body }
 }
 const byOrder = (a, b) => {
   const k = a.order.findIndex((v, j) => v !== b.order[j])
@@ -355,7 +354,7 @@ function storySection(s, ctx) {
 function buildPage(epic, pageDir, now, lib) {
   const brief = input(epic, 'BRIEF.md')
   const batches = input(epic, 'BATCHES.md') ?? refuse(brief === null ? 'BRIEF.md is missing' : 'BATCHES.md is missing')
-  const names = kind(join(epic, 'stories')) === 'folder' ? readdirSync(join(epic, 'stories')).filter((n) => STORY_FILE.test(n)).sort() : []
+  const names = kind(join(epic, 'stories')) === 'folder' ? readdirSync(join(epic, 'stories')).filter((n) => /^STORY-.*\.md$/.test(n)).sort() : []
   if (names.length === 0) refuse(brief === null ? 'BRIEF.md is missing' : 'no story file in stories/ (STORY-<epic>.<n>-<name>.md)')
   if (names.length > MAX_STORIES) refuse(`${names.length} story files; the most is ${MAX_STORIES}`)
   const stories = names.map((n) => readStory(epic, n)).sort(byOrder)
@@ -370,7 +369,7 @@ function buildPage(epic, pageDir, now, lib) {
   const shown = (s) => `<h3>${inline(s.title, at)}</h3>\n${blocks(s.body, 1, at)}`
   const rest = `${blocks(secs[0].body, 1, at)}\n${secs.filter((s) => s.title !== null && !isBatch(s)).map(shown).join('\n')}`
   const plan = secs.some(isBatch) ? `${secs.filter(isBatch).map(shown).join('\n')}\n<details>\n<summary>The rest of the batches file (rulings, contracts, limits)</summary>\n${rest}\n</details>` : rest
-  const planned = (id) => batches.text.split('\n').filter((l) => l.startsWith('|') && new RegExp(`^(?:STORY-)?${id.replace('.', '\\.')}(?![\\d.])`).test(cells(l)[0])).map((l) => family(cells(l).slice(1).join(' '))).find(Boolean) ?? null
+  const planned = (id) => batches.text.split('\n').filter((l) => l.startsWith('|') && new RegExp(`^(?:STORY-)?${id.replace('.', '\\.')}(?![\\w.])`).test(cells(l)[0])).map((l) => family(cells(l).slice(1).join(' '))).find(Boolean) ?? null
   const differs = (s, p = planned(s.id), own = family(s.meta.model)) => (p !== null && own !== null && p !== own ? ` <span class="mism">BATCHES.md says ${p}</span>` : '')
   const table = stories.map((s) => `<tr><td><a href="#${s.anchor}">${s.id}</a></td><td>${inline(s.title, at)}</td><td>${esc(s.batch)}</td><td>${pill(s.meta.model ?? '', 40)}${differs(s)}</td></tr>`).join('\n')
   const mockups = kind(join(epic, '_evidence', 'mockups')) === 'folder' ? readdirSync(join(epic, '_evidence', 'mockups')).sort().slice(0, MAX_STORIES) : []

@@ -39,14 +39,18 @@ write the numbers down so the next run can be compared.
   screens, side by side, about 10 minutes (`docs/workflow/build.md`, "Batch gate", has the rule). Never a full browser
   run at a batch. Prefer fewer, bigger batches (usually 2 or 3).
 - **End of the epic:** the fail-before run, once: the test files the epic added or changed against the base commit, with
-  only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then one full run on
-  the final commit, from a clean build, with the reviews on the same frozen code beside it (the unit tests first,
-  and the rule after a red run: `docs/workflow/finish-and-release.md`, "The PR's checks").
+  only the tests checked out; a new test that passes there is fixed or replaced, never accepted. Then the final review
+  (and the security review where sign-in, data or money changed), recorded with `node .saen/review-record.mjs start`,
+  `done` and `fixed`; its fixes built once; then one full run on the final commit, from a clean build (the unit tests
+  first, and the rule after a red run: `docs/workflow/finish-and-release.md`, "The PR's checks"). A full check with
+  no done review on the same code is refused (`full-check.mjs start --no-review "<reason>"` is the logged escape).
+  The walk follows. A late fix runs only the checks it touches; no review repeats.
 - **A loaded machine cuts files, it does not pass them.** The full run's time limit grows with the load (the command
   gets `SAEN_TIME_SCALE`, `SAEN_DEADLINE` and, over 1.2, `SAEN_LOADED=1`). A file or group the limit cuts goes to
   `SAEN_CUT_FILE`; the run is then result `cut`, and each cut file is re-run with `--record cut-rerun` before the PR
-  (`docs/workflow/finish-and-release.md`, "Final gate"). A planner that saves times or a check map saves nothing from a
-  loaded or cut run, and writes its map for the files that did finish.
+  (`docs/workflow/finish-and-release.md`, "Final gate"). Times from a loaded run are saved with the load noted; a cut or
+  killed file saves nothing. A check map saves nothing from a loaded or cut run, and writes its map for the files that
+  did finish.
 - **Fix pass:** the unit tests again, then `node .saen/rerun.mjs --since <full run>` (the failed checks and the ones the
   fix touches); no re-review. A new full run only as "The PR's checks" says.
 - **Later re-vendor or release:** re-runs only what changed since the full run. The live-session gate runs once per
@@ -194,8 +198,12 @@ Start every heavy run (a test suite, a build, a browser run) as
 - Each changed check file passes 3 times in a row. The sharded chain passes 3 times in a row. This is the speed story's
   own proof, run inside that story; for all other work the full chain still runs once per epic, on the final commit.
 - The full chain still runs once per epic: faster, never skipped.
-- Record per-file times (for example in a committed `chain-times.json`), so slow files are visible. Any file over 5
-  minutes is split.
+- Keep per-file times from full runs, so slow files are visible: the command gets `SAEN_TIMES_FILE`, and the kit saves
+  each file that ran to its end, per machine (`node .saen/file-times.mjs plan|export|import`). A loaded run's times
+  count (the load is noted); a cut or killed file saves nothing. The check map's rule is unchanged: nothing from a
+  loaded or cut run. A file over the limit (half the planned shard or 10 minutes, the lower; `fullCheck.splitMinutes`)
+  gets the warning "split this" in the end report, the batch check and the PR check; "plan stale" says the shards
+  differed by more than a fifth. A split keeps every line: each line of the old file's tests is found in the parts.
 
 ## When the full run is red
 

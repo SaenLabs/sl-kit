@@ -81,8 +81,8 @@ export const COPIES = Object.freeze([
   'broker-stacks.mjs',
   'broker-status.mjs',
   'broker-watch.mjs',
-  'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
-  'opt-in.mjs', 'run-ledger.mjs',
+  'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'fail-before-moves.mjs', 'fail-before-pairs.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
+  'opt-in.mjs', 'run-ledger.mjs', 'prod-guard.mjs', // prod-guard.mjs: the broker's modules and attention.mjs import it (118.12)
   'session-roles.mjs', 'skipped-tests.mjs',
   'stage.mjs',
   'process-kit-check.mjs',
@@ -90,6 +90,12 @@ export const COPIES = Object.freeze([
   'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
   'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
   'watchman-version.mjs', 'watchman-launchd.mjs', // 1.9.5: the installed version; 1.9.6: the macOS agent
+  'watchman-review.mjs', 'watchman-prod.mjs', 'review-gate.mjs', 'review-record.mjs', 'change-map.mjs', // 1.9.7: full-before-review, prod-touched
+  // 1.9.7: what review-gate.mjs loads by import() for the pre-push run and the pass record (never in a pass)
+  'local-gate.mjs', 'workers.mjs', 'full-check.mjs', 'full-check-plan.mjs', 'full-check-results.mjs', 'full-check-time.mjs', 'chain-links.mjs',
+  'check-chain.mjs', 'rerun.mjs', 'rerun-records.mjs', 'pr-base.mjs', 'red-cut.mjs', 'failure-log.mjs', 'kit-feedback.mjs', 'owed.mjs',
+  'size-check.mjs', 'review-tier.mjs', 'story-ready.mjs', 'story-ready-records.mjs', 'builder-return.mjs', 'usage.mjs', 'usage-lines.mjs',
+  'token-collect.mjs', 'token-sessions.mjs', 'file-times.mjs', 'shard-demand.mjs', // 1.9.7: full-check-results.mjs imports them (118.6, 118.10)
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'

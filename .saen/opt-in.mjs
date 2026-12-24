@@ -210,6 +210,9 @@
 // The key of kit 1.9.5 (story 116.16), as watchman.notify:
 //   broker.starveMinutes        a whole number from 1 to 60; 2. The minutes the queue's head waits before broker.mjs
 //                               grants it its CPU minimum by the booking alone (AGED GRANT)
+// The key of kit 1.9.7 (story 118.6), as watchman.notify:
+//   fullCheck.splitMinutes      a whole number from 1 to 720; 10. A file whose full-run time is over the lower of this
+//                               and half its planned shard is named "split this" (file-times.mjs)
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -343,7 +346,8 @@
 //                 sessions: { mode },                            "single" or "pair"
 //                 commands also has { unitAll, unitShared, keyChecks }: texts, null when not set
 //                 batchCheck: { targetMinutes, mapMaxCommits },  whole numbers
-//                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none
+//                 fullCheck also has { minShards, cpuPerShard, only }: whole numbers; a list of patterns, [] when none;
+//                         from 1.9.7, splitMinutes (a whole number) when set, else absent
 //                 broker also has { stackHoldMinutes }:          a whole number
 //                 checks also has { batchWorkers }; guard: { warnAt }; context: { remindAt }; alerts: { ownerPush }
 //                 drive: { maxUsd, maxHours }                    whole numbers, each only when set; absent when neither is
@@ -410,7 +414,7 @@ const WARN_MINUTES = 720
 /** The groups whose every key is known: any other key in one is an error. */
 const GROUPS = {
   optIn: SWITCHES,
-  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only'],
+  fullCheck: [...Object.keys(LIMITS), 'timeScale', 'maxScale', 'minShards', 'cpuPerShard', 'only', 'splitMinutes'],
   fixLane: ['riskPaths'],
   localGate: ['lightBranches', 'warnMinutes'],
   ci: ['expectedChecks'],
@@ -1435,7 +1439,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify', 'broker.starveMinutes'].includes(name)), // 1.9.1, 1.9.2, 1.9.5: an older reader calls them unknown
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify', 'broker.starveMinutes', 'fullCheck.splitMinutes'].includes(name)), // 1.9.1, 1.9.2, 1.9.5, 1.9.7: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1469,6 +1473,7 @@ function readKeys185(file, groups, settings, wrong) {
   readWhole(batchCheck, 'batchCheck', ['targetMinutes'], [1, MAX_TARGET_MINUTES], settings.batchCheck, wrong)
   readWhole(batchCheck, 'batchCheck', ['mapMaxCommits'], [1, MAX_MAP_COMMITS], settings.batchCheck, wrong)
   readWhole(fullCheck, 'fullCheck', ['minShards', 'cpuPerShard'], [1, MAX_SHARDS], settings.fullCheck, wrong)
+  readWhole(fullCheck, 'fullCheck', ['splitMinutes'], [1, MAX_TARGET_MINUTES], settings.fullCheck, wrong) // 1.9.7: only when set
   readWhole(broker, 'broker', ['stackHoldMinutes'], [1, MAX_MINUTES], settings.broker, wrong)
   if (has(fullCheck, 'only')) {
     const value = fullCheck.only
@@ -1538,6 +1543,7 @@ function lines185(settings) {
     ...['minShards', 'cpuPerShard', 'only'].flatMap((key) => one('fullCheck', key)),
     ...one('broker', 'stackHoldMinutes'),
     ...one('broker', 'starveMinutes'), // kit 1.9.5: only when set
+    ...one('fullCheck', 'splitMinutes'), // kit 1.9.7: only when set
     ...one('checks', 'batchWorkers').map((line) => line.slice(7)),
     ...one('checks', 'unitsBeforeReady'),
     ...[['guard', 'warnAt'], ['context', 'remindAt'], ['alerts', 'ownerPush'], ['watchman', 'notify']]

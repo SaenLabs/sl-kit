@@ -4,6 +4,122 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.7
+
+The final review now comes before the full check, and the tools enforce that order; full checks waste less of the
+machine; an agent can adopt a kit release the owner approved once; and a computer can host prod beside the work of
+agents. Each promise has a live scene (rows 17 to 25 of `node tests/live/prove.mjs --list`), run on a 64-CPU Linux
+machine against this version and against the 1.9.6 tarball (the table below). Each fails on 1.9.6; P8 fails on this
+version too (see Known limits).
+
+The incidents behind it, all in one week: a final review found Medium items after a full check had started, twice
+(about 2 hours of the machine each time); the plan page left split story files off the page the owner approves; a
+green brokered full check left no pass record, so the push ran the whole check again, outside the broker (about 20
+minutes); fail-before refused moved, split and backfilled test files (451 files on one pull request) and counted a
+crash on a missing test helper as proof (17 of 36 files); a unit test inside a full run took a fixed port that the
+run's own lease held; shard plans came from old single-file times, so a run planned at 92 to 110 minutes took 140,
+with a 53-minute spread between shards, and every shard ran 1.1 to 1.9 times its plan with nothing said; every kit
+adopt waited days for an owner-run script; and nothing kept dev runs off the CPU, memory, processes, containers or
+ports of a prod service on the same computer.
+
+Added:
+
+- The review gate (`review-record.mjs`, `review-gate.mjs`). Review records live in a store of their own
+  (`check-records/<repo id>.reviews.jsonl`; 1.9.6 readers keep reading the old stores): `start`, `done --findings`,
+  `fixed --commit` (binds a fix range to a review that has something to fix) and `status`. On an epic's integration
+  branch every run of `commands.verifyPr` needs a done final review of the same code: `full-check.mjs start`,
+  `local-gate.mjs verify`, the pre-push hook (every pushed ref, with or without a pass record), `broker.mjs run` of
+  the verifyPr text and `nightly.mjs`. "Same code": the review's commit, plus its recorded fix ranges, plus test files
+  added or changed and documents. A refusal names the record command. `full-check.mjs start --no-review "<reason>"`
+  (10 to 300 characters) starts a run anyway; the reason goes in the review store, `review-record.mjs status` and the
+  release report, and it is always a watchman item. A review start with no end in 3 hours counts as ended (stale).
+  With the guard layer on, `done` needs the review agent's run in the token log; without it the record says
+  `self-attested`. The final lease's label is `<run id> review <id>` (or `no-review`), so `broker.mjs status` shows it.
+- One full gate per commit: a green `full-check.mjs` run saves the pass record through `verify`'s own checks, so the
+  push accepts it and runs nothing; the pre-push hook's own run of verify takes a broker lease (`--class final`).
+- The driver runs the new order: units, fail-before, the security and the final review (their records written by the
+  keeper, `drive-final.mjs`), the fixes, units again, then one full check. A red full run is fixed and run again, never
+  reviewed again. A driver resumed from 1.9.6 state at the final gate writes the review records it needs.
+- Honest fail-before (`fail-before-moves.mjs`, `fail-before-pairs.mjs`). A moved test (only import lines differ, each
+  naming the same module) and a pure split (every line of the old test bodies found in the parts) need no proof; a
+  backfilled test is proven by a mutation patch committed in the epic folder (it must pass on the base, then fail
+  with the patch, and not by an import, syntax or load error); a missing import is judged by what is missing: a new
+  test helper is brought in and the real base result counts, code the epic adds still counts as failed. A split
+  that drops a line, a body that was gutted, a changed import target and a parse-breaking mutation are refused. The
+  PR rule judges moves and splits again from git.
+- File times (`file-times.mjs`). A full run's runner writes per-file times to `SAEN_TIMES_FILE`; they are kept per
+  machine (CPU model and count) in the state folder, a loaded run's with the load noted, nothing from a cut or killed
+  file. `file-times.mjs plan --shards <n>` plans from the median of the last 3 runs; `export` and `import <file>` move
+  times between machines, and a new machine says it plans from another's until 3 own runs exist. The end report gives
+  each shard's planned and real time, the files over 1.5 times their plan, `plan stale` when the shards' spread is
+  over 20%, and `split this` for a file over half its shard's plan or `fullCheck.splitMinutes` (10 when not set, 1
+  minute at least); the batch check warns while such a file exists.
+- Starved shards (`shard-demand.mjs`). The full run reads its cgroup's CPU pressure every 5 s and the end report gives
+  the share of the run its shards waited for CPU (one figure for all shards), the throttled periods, the grant, and a
+  suggested shard count from each shard's demand; the next run gets `SAEN_SHARDS_SUGGESTED`.
+- An agent adopt after one owner approval (guard layer, `adopt-grant.mjs`, `adopt-back.mjs`;
+  `saenlabs-kit sync --tarball <file>`). The owner answers a question box with `adopt kit X.Y.Z` and the tarball's
+  sha256; the agent's sync then stands only when every changed byte is what a sync of that one tarball writes. One
+  repo, one version, one sha256, once, within 24 hours; the grant is logged. Any other change, a changed byte, another
+  version, no answer, or an answer from assistant text or a subagent is refused, and every changed file is put back.
+- Prod on a shared computer (`prod-guard.mjs`, `watchman-prod.mjs`). A machine file, `/etc/saen-kit/machine.json`
+  (root-owned) first, else `~/.config/saen-kit/machine.json` (status says "not protected from agents"), names a prod
+  reserve (`reserveCpu`, `reserveMemGb`) and protected processes, containers and ports. The reserve is a separate term
+  on every booking path (class ranges, the free room, lending, the aged grant, the empty-machine grant, the stack
+  pool, the full check's memory limit), never granted, lent or borrowed. Stops (`stop-server.mjs`, the ledger's stop
+  rule, stray servers), stack commands, the stack doctor and the escape check leave protected items alone; no lease,
+  stack or free port gets a protected port. Once a machine file has been seen, a missing or bad one refuses every lease
+  and raises a watchman alarm until the owner restores or clears it; with none ever seen the kit works as 1.9.6. The
+  watchman's `prod-touched` rule reports a protected item gone or restarted while leases ran, and a lease listening on
+  a protected port.
+- `broker.mjs port`: a free port for a test inside a lease, outside every live lease block, `broker.ports`, the
+  ephemeral range and the protected ports, and not listening, with a claim file so concurrent calls never share one.
+- The watchman's `full-before-review` rule: a full run on an integration branch with no done review covering it, one
+  started while a review was open, or one started with `--no-review`. `watchman.mjs status` says when the installed
+  watcher is older than these rules.
+
+Changed:
+
+- The plan page reads split story files (`STORY-1.2a-<name>.md`) and fails, naming the file, on any story file it
+  cannot read; before, it listed fewer stories and said nothing.
+- The docs and skills give the new order (review, fixes, units, one full check) everywhere they state it, and
+  `sl-final-PR-check` no longer runs the full check inside the review.
+
+Known limits:
+
+- Adopting 1.9.7 itself is still an owner step (`saenlabs-kit sync` run by the owner, as for 1.9.6): the installed
+  1.9.6 lock judges that sync, and it knows no adopt grant. The first agent adopt is of the release after this one.
+- The adopt grant is a mistake guard, not a boundary: it is read from the session log, which is the user's own file.
+  The bytes rule carries the safety: only the bytes of the tarball whose sha256 the owner typed can stand.
+- Not met in the live proof (P8): each hook runs the repo's `.saen/agent-lock.mjs` as it is on disk, so a sync's
+  last hook is judged by the lock file that sync just wrote. A tarball that ships a lock file letting every call through
+  is kept with no owner answer, on this version and on 1.9.6. Until that is fixed the bytes rule does not hold against
+  a tarball the owner never granted.
+- Prod protection covers brokered runs under live caps. With caps off the reserve is still booked but nothing holds a
+  run to its grant, and `broker.mjs status` says "prod reserve not enforced (caps off)". A program started outside the
+  broker is not held at all.
+- On a computer that hosts prod, run `node .saen/watchman.mjs install` after the adopt: it is a required step. An
+  installed 1.9.6 watcher applies none of the prod protection and does not know the new rules.
+- The machine file on a real prod computer (`/etc/saen-kit/machine.json`, root-owned) is written by the owner after
+  the release; a user-level file can be changed by an agent of that user.
+
+Proof (rows 17 to 25 of `tests/live/prove.mjs`, P1 to P9 of the release plan):
+
+| Row | Promise | 1.9.7 | 1.9.6 |
+|---|---|---|---|
+| P1 | No full check before the final review | PASS: refused with no record (exit 3), verify and pre-push 1; started after review, fix, test change; lease `<run> review <id>`; 1 watchman item | FAIL: starts with no record |
+| P2 | The plan page shows every story | PASS: 3 stories; an unreadable or misnamed file fails the page and is named | FAIL: 1 story, says nothing |
+| P3 | One full gate per commit | PASS: push 0.5 s, 0 runs; no record: 1 run, a broker lease | FAIL: push 6.5 s, runs again outside the broker |
+| P4 | Fail-before is honest | PASS: 4 of 4 counted; helper brought in; 3 refused | FAIL: 0 of 4; the helper crash counted |
+| P5 | A test never takes a held port | PASS: 50 of 50 distinct, 0 held, reserved, ephemeral, listening or protected | FAIL: no such command |
+| P6 | Plans from real times | PASS: loaded run saved (load 8.35); median of 3; plan vs real, 1.5x, plan stale, split this; batch-check warns | FAIL: nothing saved, no report |
+| P7 | Starved shards are reported | PASS: 4-CPU grant starved 38%, suggests 4; 8-CPU grant suggests 8 (an earlier run suggested 5) | FAIL: says nothing |
+| P8 | An agent adopt after one approval | FAIL: 6 of 6 refused, the granted adopt kept; a self-judging tarball with no answer kept | FAIL: the adopt judged by the tarball's own lock |
+| P9 | Prod is kept safe from dev | PASS: p95 27.9 ms idle, 46.1 ms loaded (1.65x); 52 of 52 dev CPUs, reserve not booked; stops, doctor, watchman, ports refuse | FAIL: p95 29.7 / 86.5 ms (2.91x); 60 CPUs booked; prod stopped |
+
+Tarball (`npm pack` of this tree): `saenlabs-kit-1.9.7.tgz`, sha256
+`582ba13058a91e57b4d0b677021b1f623133bd0c8c38134dcdba64fab479a8cc`, 213 files.
+
 ## 1.9.6
 
 A hotfix so that an epic runs on a Mac with the kit doing its job there. macOS has no cgroups, so there is no hard CPU
