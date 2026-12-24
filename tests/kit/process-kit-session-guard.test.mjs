@@ -22,7 +22,7 @@ const TEMPLATE = join(KIT, 'core', 'docs', 'epics', '_handoff-template.md')
 const HOLD = 'Refresh the handoff with /sl-sync-it before ending this turn'
 const HANDOFF = 'docs/epics/01-one/HANDOFF.md'
 
-afterAll(cleanup)
+afterAll(cleanup, 60_000) // removing the ~100 synced repos took over the 10 s default on a CI runner
 
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
 
