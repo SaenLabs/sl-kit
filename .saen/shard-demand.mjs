@@ -10,7 +10,7 @@
 // THE WATCH (watch): from when the command starts, every 5 s (and once at the end) the runner reads the run's cgroup
 // (broker-caps.mjs cgroupOf: the lease's scope; a full run inside a `broker.mjs run` lease is in that lease's scope;
 // its own lease has none, and then it is the runner's own cgroup, whose name the report gives): `cpu.pressure` "some"
-// total, `cpu.stat` nr_throttled and nr_periods, the CPU-seconds of the lease's work (cpuSecondsOf) and the lease's
+// total, `cpu.stat` nr_throttled, nr_periods, usage_usec and throttled_usec, the CPU-seconds of the lease's work (cpuSecondsOf) and the lease's
 // grant now (broker.mjs grantOf: a give-back or take-back is followed; the grant counted is its mean over the run).
 // NOT MEASURED, with the reason and nothing guessed: not Linux (macOS), no lease, live caps off (broker.mjs status), a
 // cgroup that cannot be read, or fewer than two readings a second or more apart.
@@ -22,10 +22,16 @@
 //   cpu: oversubscribed: the shards waited for CPU over 20% of the run     when the starved share is over 20%
 //   cpu: containers labelled saen.lease are not counted                     (their CPU is outside the cgroup)
 //   shards: suggested <k> (grant <g> CPUs / <d> CPUs a shard); the next full run gets SAEN_SHARDS_SUGGESTED
-// starved share = the pressure "some" time over the wall time. DEMAND of a shard (from the runner's times file,
+//   (the parenthesis reads `throttled time of <cgroup>, beside pressure "some" <q>%, ...` when the throttled share is the larger)
+// starved share = the larger of two: the pressure "some" time over the wall time, and the throttled time over the CPU
+// time the shards wanted (throttled_usec / (usage_usec + throttled_usec), both of cpu.stat). Under a CPU quota "some"
+// counts only part of the throttled time (8 busy loops on a 4-CPU quota: "some" 30% of the wall time, throttled_usec
+// as much as usage_usec, so a share of 50%); throttled_usec sums each CPU's throttled time, so it is the waiting of
+// one shard a CPU and never more than that. DEMAND of a shard (from the runner's times file,
 // file-times.mjs): its cpuSeconds (the sum of its files'; when a shard's files have none, the run's CPU-seconds over the
 // shard count) over its unstarved time (its real time x (1 - the starved share)); suggested = floor(grant / the median
-// demand), from 1 to MAX_SHARDS (16, full-check-plan.mjs). A run starved over 95% of its time
+// demand x 1.02), from 1 to MAX_SHARDS (16, full-check-plan.mjs): a fit within 2% counts, the measure's own noise (the
+// scope's other processes, start-up; 8 shards on a 4-CPU quota read 1.00 to 1.01 CPUs a shard, and floor(4 / 1.005) is 3). A run starved over 95% of its time
 // gives no suggestion and says why.
 //
 // THE STORE: `shard-demand/<repo id>/<machine id>.jsonl` in the state folder (ids as file-times.mjs has them), one line a
@@ -48,6 +54,7 @@ export const MAX_SHARDS = 16 // full-check-plan.mjs's; a test holds them equal
 export const EVERY_MS = 5_000
 const OVER = 0.2
 const MOSTLY = 0.95
+const FIT = 1.02
 const NAME = 'shard-demand'
 const WATCHES = new Map() // the run folder -> its watch
 const sha256 = (text) => createHash('sha256').update(text).digest('hex')
@@ -60,7 +67,7 @@ const median = (list) => {
   return sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2
 }
 
-/** One reading of the lease's cgroup: { at, cgroup, someUs, throttled, periods, cpuS, grant }, or null. */
+/** One reading of the lease's cgroup: { at, cgroup, someUs, throttled, periods, usageUs, throttledUs, cpuS, grant }, or null. */
 export function readingOf(entry, grant, system) {
   const dir = cgroupOf(entry, system)
   if (dir === null) return null
@@ -68,7 +75,8 @@ export function readingOf(entry, grant, system) {
   const field = (key) => Number(new RegExp(`^${key} (\\d+)$`, 'm').exec(stat)?.[1] ?? Number.NaN)
   const someUs = Number(/^some\b.*\btotal=(\d+)\s*$/m.exec(psi)?.[1] ?? Number.NaN)
   if (!isNumber(someUs)) return null
-  return { at: system.wall(), cgroup: dir.split('/').at(-1), someUs, throttled: field('nr_throttled'), periods: field('nr_periods'), cpuS: cpuSecondsOf(entry, system), grant }
+  return { at: system.wall(), cgroup: dir.split('/').at(-1), someUs, throttled: field('nr_throttled'), periods: field('nr_periods'),
+    usageUs: field('usage_usec'), throttledUs: field('throttled_usec'), cpuS: cpuSecondsOf(entry, system), grant }
 }
 
 /**
@@ -104,7 +112,8 @@ export function watch(lease, dir, top, commit, system) {
   return found === null ? {} : { SAEN_SHARDS_SUGGESTED: String(found.suggested) }
 }
 
-/** The run's measure from the first and the newest reading: { cgroup, wallS, share, throttled, periods, cpuS, grant } or { why }. */
+/** The run's measure from the first and the newest reading: { cgroup, wallS, share, pressure, held, throttled, periods, cpuS,
+ * grant } or { why }. share: the larger of pressure (the "some" share) and held (the throttled share); see the top. */
 export function measureOf(own) {
   if (own.why) return { why: own.why }
   const [first, last] = [own.readings[0], own.readings.at(-1)]
@@ -112,8 +121,10 @@ export function measureOf(own) {
   const wallS = (last.at - first.at) / 1000
   if (own.readings.length < 2 || wallS < 1) return { why: 'fewer than two readings a second apart' }
   const delta = (key) => (isNumber(first[key]) && isNumber(last[key]) && last[key] >= first[key] ? last[key] - first[key] : null)
-  const starved = delta('someUs') / 1e6
-  return { cgroup: last.cgroup, wallS, share: Math.min(1, starved / wallS), throttled: delta('throttled'), periods: delta('periods'),
+  const pressure = Math.min(1, delta('someUs') / 1e6 / wallS)
+  const [usage, waited] = [delta('usageUs'), delta('throttledUs')]
+  const held = isNumber(usage) && isNumber(waited) && usage + waited > 0 ? waited / (usage + waited) : 0
+  return { cgroup: last.cgroup, wallS, share: Math.max(pressure, held), pressure, held, throttled: delta('throttled'), periods: delta('periods'),
     cpuS: delta('cpuS'), grant: own.grantS > 0 ? own.grantS / wallS : last.grant }
 }
 
@@ -139,7 +150,7 @@ export function demandOf(measure, lines) {
   }).filter((d) => d !== null && d > 0)
   if (demands.length === 0) return { why: 'no shard has a CPU time and a real time' }
   const demand = median(demands)
-  return { demand, suggested: Math.max(1, Math.min(MAX_SHARDS, Math.floor(measure.grant / demand + 1e-9))) }
+  return { demand, suggested: Math.max(1, Math.min(MAX_SHARDS, Math.floor((measure.grant / demand) * FIT + 1e-9))) }
 }
 
 const cpus = (n) => `${Math.round(n * 100) / 100} CPUs`
@@ -147,7 +158,8 @@ const cpus = (n) => `${Math.round(n * 100) / 100} CPUs`
 /** THE END REPORT's lines. */
 export function reportLines(measure, demand) {
   if (measure.why) return [`cpu: starvation not measured (${measure.why})`]
-  const lines = [`cpu: starved ${Math.round(measure.share * 100)}% of ${min(measure.wallS)} (pressure "some" of ${measure.cgroup}, one figure for all shards), throttled ${measure.throttled ?? '?'} of ${measure.periods ?? '?'} periods; grant ${cpus(measure.grant)}`]
+  const source = Math.round(measure.held * 100) > Math.round(measure.pressure * 100) ? `throttled time of ${measure.cgroup}, beside pressure "some" ${Math.round(measure.pressure * 100)}%` : `pressure "some" of ${measure.cgroup}`
+  const lines = [`cpu: starved ${Math.round(measure.share * 100)}% of ${min(measure.wallS)} (${source}, one figure for all shards), throttled ${measure.throttled ?? '?'} of ${measure.periods ?? '?'} periods; grant ${cpus(measure.grant)}`]
   if (measure.share > OVER) lines.push('cpu: oversubscribed: the shards waited for CPU over 20% of the run')
   lines.push('cpu: containers labelled saen.lease are not counted')
   lines.push(demand.why ? `shards: no suggestion (${demand.why})`

@@ -39,10 +39,18 @@
 // the old mode (0644 for a new repo file, 0600 for a new user file) and renamed over the old one. Every other key and
 // entry is kept as it was. A crash between two files leaves the first complete; a second run adds the rest. A
 // refusal at the second file names the first as written.
+//
+// THE LAUNCHER (kit 1.9.7, the P8 fix). The judge-file watch's entries and the ConfigChange entry run
+// agent-lock-launch.mjs from <state dir>/guard/.saen/ (the state dir: SAEN_STATE_DIR when a full path, else
+// <home>/.saen-kit), never from the repo. check counts it missing when that file is not there, and notes when it differs
+// from the repo's .saen/agent-lock-launch.mjs; a watch entry of an older kit (OLD_WATCH: it runs the repo's
+// agent-lock.mjs) counts as one to replace. add shows the copy with the entries, and after `yes` writes it first (its
+// folders 0700, the file 0600, through a temporary file), then the settings, where it drops the old watch entries of
+// those events. Running sessions keep the hooks they run (the ConfigChange entry blocks the reload): restart them.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { userInfo } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
@@ -53,6 +61,9 @@ const USAGE = 'usage: node .saen/hooks.mjs check | add'
 const MAX_BYTES = 1024 * 1024
 const LOCK = join('.saen', 'process-kit.lock.json')
 const STATUS = 'statusline-context.mjs'
+const LAUNCH = 'agent-lock-launch.mjs'
+/** The judge-file watch's command before 1.9.7: it runs the repo's own agent-lock.mjs. add replaces it. */
+export const OLD_WATCH = 'd="${CLAUDE_PROJECT_DIR:-$PWD}"; test -f "$d/.saen/agent-lock.mjs" || exit 0; test -f "$d/.saen/lock-sync.mjs" || exit 0; exec node "$d/.saen/agent-lock.mjs" watch'
 
 /** Everything this script asks of the system. A test passes its own; nothing else can swap it. */
 export const SYSTEM = Object.freeze({
@@ -131,6 +142,20 @@ function statusOf(files) {
 }
 const statusEntry = () => ({ type: 'command', command: entryOf({ script: STATUS }).hooks[0].command })
 
+/** THE LAUNCHER of the wanted rows: { path, state: ok | missing | differs | unreadable, bytes } or null (no row of it). */
+function launcherOf(top, rows, system) {
+  if (!rows.some((row) => row.script === LAUNCH)) return null
+  const given = system.stateDir()
+  const state = typeof given === 'string' && isAbsolute(given) ? resolve(given) : join(system.home(), '.saen-kit')
+  const path = join(state, 'guard', '.saen', LAUNCH)
+  const regular = (file) => attempt(() => (lstatSync(file).isFile() ? readFileSync(file) : null))
+  const bytes = regular(join(top, '.saen', LAUNCH))
+  const there = regular(path)
+  const now = bytes === null ? 'unreadable' : there === null ? 'missing' : Buffer.compare(there, bytes) === 0 ? 'ok' : 'differs'
+  return { path, state: now, bytes }
+}
+const isOld = (group) => isObject(group) && Array.isArray(group.hooks) && group.hooks.length > 0 && group.hooks.every((one) => isObject(one) && one.command === OLD_WATCH)
+
 /** The three settings files, and what of the rows they lack. */
 function survey(top, system) {
   const wanted = wantedRows(top)
@@ -152,9 +177,12 @@ function survey(top, system) {
     if (runs.length === 0 || unseen.length > 0) {
       const matcher = runs.length === 0 ? row.matcher ?? null : unseen.join('|')
       missing.push({ event: row.event, matcher, script: row.script, file: HOOK_FILES[row.file], row, none: runs.length === 0 })
+    } else if (row.script === LAUNCH && (files.user.value.hooks?.[row.event] ?? []).some(isOld)) {
+      missing.push({ event: row.event, matcher: row.matcher ?? null, script: row.script, file: HOOK_FILES[row.file], row, none: false, replaceOnly: true })
     }
   }
-  return { missing, files, status: wanted.status ? statusOf(files) : 'ok' }
+  // the watchman's drift check passes a system of its own, with no stateDir: it asks for the entries only
+  return { missing, files, status: wanted.status ? statusOf(files) : 'ok', launcher: attempt(() => launcherOf(top, wanted.rows, system)) }
 }
 
 /** What of the kit's hook entries the settings lack. See the top of this file. */
@@ -171,8 +199,11 @@ export function missingHooksDetail(top, system = SYSTEM) {
   return { missing: got.missing.map(({ event, matcher, script, file, none }) => ({ event, matcher, script, file, none })) }
 }
 
-const line = (one) =>
-  `${NAME}: missing ${one.event}, matcher ${one.matcher ?? '(none)'}, .saen/${one.script}, in ${one.file}`
+const line = (one) => (one.replaceOnly
+  ? `${NAME}: replace the old watch entry of ${one.event} in ${one.file}: it runs the repo's own .saen/agent-lock.mjs`
+  : `${NAME}: missing ${one.event}, matcher ${one.matcher ?? '(none)'}, .saen/${one.script}, in ${one.file}`)
+const launcherLine = (one) => (one.state === 'missing' ? `${NAME}: missing the watch's launcher ${one.path} (a copy of .saen/${LAUNCH}, outside the repo)`
+  : one.state === 'unreadable' ? `${NAME}: .saen/${LAUNCH} cannot be read: the watch's launcher cannot be added` : `${NAME}: the watch's launcher ${one.path} differs from this repo's .saen/${LAUNCH}`)
 const entryFor = (one) => entryOf({ ...one.row, ...(one.matcher === null ? {} : { matcher: one.matcher }) })
 
 /** The status line's part of a check: how many are missing (0 or 1) and the line to print for the owner's own status line. */
@@ -184,14 +215,18 @@ function statusNote(top, system) {
 }
 
 function check(top, system) {
-  const got = missingHooks(top, system)
+  const got = survey(top, system)
   if (got.why !== undefined) return (system.out(`${NAME}: ${got.why}\n`), 1)
   const status = statusNote(top, system)
-  if (got.missing.length === 0 && status.missing === 0) return (system.out(`${NAME}: all entries present\n${status.text}`), 0)
+  const launcher = got.launcher && got.launcher.state !== 'ok' ? got.launcher : null
+  const off = launcher !== null && launcher.state !== 'differs' ? 1 : 0
+  if (launcher?.state === 'differs') system.out(`${launcherLine(launcher)}; node .saen/hooks.mjs add copies it\n`)
+  if (got.missing.length === 0 && status.missing === 0 && off === 0) return (system.out(`${NAME}: all entries present\n${status.text}`), 0)
   if (status.missing > 0) system.out(`${NAME}: missing statusLine, .saen/${STATUS}, in ${HOOK_FILES.repo}\n`)
   system.out(status.text)
   for (const one of got.missing) system.out(`${line(one)}\n`)
-  system.out(`${NAME}: ${got.missing.length + status.missing} missing; the owner adds them: node .saen/hooks.mjs add, in a terminal\n`)
+  if (off) system.out(`${launcherLine(launcher)}\n`)
+  system.out(`${NAME}: ${got.missing.length + status.missing + off} missing; the owner adds them: node .saen/hooks.mjs add, in a terminal\n`)
   return 1
 }
 
@@ -205,7 +240,8 @@ function plan(file, adds, system, withStatus = false) {
   if (file.exists && file.stat.uid !== system.uid) return { why: `${file.path} belongs to another user` }
   const next = structuredClone(file.value)
   next.hooks = isObject(next.hooks) ? next.hooks : {}
-  for (const one of adds) next.hooks[one.event] = [...(next.hooks[one.event] ?? []), entryFor(one)]
+  for (const one of adds) if (one.row.script === LAUNCH) next.hooks[one.event] = (next.hooks[one.event] ?? []).filter((group) => !isOld(group))
+  for (const one of adds) if (!one.replaceOnly) next.hooks[one.event] = [...(next.hooks[one.event] ?? []), entryFor(one)]
   if (withStatus && next.statusLine === undefined) next.statusLine = statusEntry()
   return { next, text: `${JSON.stringify(next, null, 2)}\n` }
 }
@@ -246,6 +282,23 @@ async function writeOne(key, file, text, system) {
   return null
 }
 
+/** Writes the launcher (THE LAUNCHER): an error text, or null. */
+function writeLauncher({ path, bytes }, system) {
+  const temp = join(dirname(path), `.${randomUUID()}.tmp`)
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const folder = lstatSync(dirname(path))
+    if (!folder.isDirectory() || folder.uid !== system.uid) return `${dirname(path)} is not a folder of this user`
+    writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 })
+    chmodSync(temp, 0o600)
+    renameSync(temp, path)
+    return null
+  } catch (error) {
+    attempt(() => unlinkSync(temp))
+    return `${path} could not be written (${error?.message ?? error})`
+  }
+}
+
 async function add(top, system) {
   const refuse = (why, tail = 'nothing written') => (system.out(`${NAME}: refused: ${why}; ${tail}\n`), 1)
   if (system.env('CLAUDECODE') !== undefined || system.env('CLAUDE_CODE_SESSION_ID') !== undefined) {
@@ -279,16 +332,25 @@ async function add(top, system) {
   }
   if (got.why !== undefined) return refuse(got.why)
   const userLine = () => refuse(`${userRefused}; its entries are printed above to add by hand`, 'not written')
-  if (plans.length === 0) return userRefused === null ? (system.out(`${NAME}: all entries present; nothing to add\n`), 0) : userLine()
+  const launcher = got.launcher && ['missing', 'differs'].includes(got.launcher.state) ? got.launcher : null
+  if (got.launcher?.state === 'unreadable') return refuse(`.saen/${LAUNCH} cannot be read`)
+  if (plans.length === 0 && launcher === null) return userRefused === null ? (system.out(`${NAME}: all entries present; nothing to add\n`), 0) : userLine()
+  if (launcher !== null) system.out(`${NAME}: write the watch's launcher ${launcher.path}: a copy of .saen/${LAUNCH} (sha256 ${createHash('sha256').update(launcher.bytes).digest('hex')})\n`)
   for (const { file, adds } of plans) {
     system.out(`${NAME}: ${file.path}${file.exists ? '' : ' (a new file)'}: add under "hooks"\n`)
-    for (const one of adds) system.out(`  ${one.event}: ${JSON.stringify(entryFor(one))}\n`)
+    for (const one of adds) system.out(one.replaceOnly ? `  ${one.event}: drop the old watch entry (it runs the repo's own .saen/agent-lock.mjs)\n` : `  ${one.event}: ${JSON.stringify(entryFor(one))}\n`)
     if (file.path === got.files.repo.path && got.status === 'none') system.out(`  statusLine: ${JSON.stringify(statusEntry())}\n`)
   }
   if (got.status === 'other') system.out(`${NAME}: your own status line is kept; to feed the context reminder, pipe it through: node .saen/${STATUS} --quiet\n`)
   const answer = String(await system.ask(`${NAME}: type yes to write these changes: `) ?? '').trim()
   if (answer !== 'yes') return refuse('the answer was not yes')
   const written = []
+  if (launcher !== null) {
+    const why = writeLauncher(launcher, system)
+    if (why !== null) return refuse(why)
+    written.push(launcher.path)
+    system.out(`${NAME}: wrote ${launcher.path}\n`)
+  }
   for (const { key, file, text } of plans) {
     const why = await writeOne(key, file, text, system)
     if (why !== null) return refuse(why, written.length === 0 ? 'nothing written' : `only ${written.join(', ')} written`)
