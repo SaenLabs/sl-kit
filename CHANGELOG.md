@@ -97,7 +97,7 @@ Changed:
 
 Known limits:
 
-- Adopting 1.9.7 itself is an owner step: `saenlabs-kit sync` in the owner's own terminal, then
+- Adopting 1.9.7 itself is still an owner step: `saenlabs-kit sync` in the owner's own terminal, then
   `node .saen/hooks.mjs add` once (it writes the launcher and replaces the old watch entries). 1.9.6's watch entries
   run the repo's own `.saen/agent-lock.mjs`, so an agent's sync on 1.9.6 is judged by the lock that sync writes, not
   by 1.9.6's: on 1.9.6 the adopt grant and the bytes rule do not hold, and until `add` has run they do not hold on
