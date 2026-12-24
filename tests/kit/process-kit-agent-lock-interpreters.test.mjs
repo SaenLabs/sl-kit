@@ -216,8 +216,10 @@ describe('the interpreter scan', () => {
     expect(header).toContain('a name built at run time from parts that are not literals')
     expect(header).toContain('a change made, used and put back inside one call')
     expect(header).toContain('a program left running that changes a file between two calls')
-    expect(header).toMatch(/"PreToolUse", "PostToolUse" and "PostToolUseFailure" each get/)
-    expect(header).toContain('exec node \\"$d/.saen/agent-lock.mjs\\" watch')
+    // 1.9.7 (the P8 fix): the watch's entries run the launcher from the state folder, never a file of the repo
+    expect(header).toContain('"PreToolUse", "PostToolUse" and "PostToolUseFailure": since 1.9.7 they run agent-lock-launch.mjs from the state folder')
+    expect(header).toContain('never a file of the repo')
+    expect(header).not.toContain('exec node \\"$d/.saen/agent-lock.mjs\\" watch')
   })
 })
 

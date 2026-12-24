@@ -43,13 +43,12 @@
  * THE JUDGE-FILE WATCH (kit 1.8.8, story 112.4; design attack R12). `node .saen/agent-lock.mjs watch` is a second
  * mode of this script, for three more entries in the same user-level settings, each with matcher "*" (every tool):
  *
- *   "PreToolUse", "PostToolUse" and "PostToolUseFailure" each get, beside what is there:
- *   { "matcher": "*", "hooks": [{ "type": "command",
- *     "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-lock.mjs\" || exit 0; test -f \"$d/.saen/lock-sync.mjs\" || exit 0; exec node \"$d/.saen/agent-lock.mjs\" watch",
- *     "timeout": 10, "onFailure": "block" }] }
+ *   "PreToolUse", "PostToolUse" and "PostToolUseFailure": since 1.9.7 they run agent-lock-launch.mjs from the state
+ *   folder (hooks.mjs add copies it there), never a file of the repo; it runs this script with `watch`, and after a
+ *   call that changed the guard code it runs the copy from before the call instead (its header says how). The
+ *   entries before 1.9.7 ran this file from the repo, so a sync's PostToolUse was judged by the file it wrote.
  *
- * lock-sync.mjs came with the watch, so a repo or worktree still on an older kit (whose lock has no `watch`) runs
- * nothing and prints nothing. Sync every repo and worktree before adding these entries.
+ * The launcher runs nothing where lock-sync.mjs (it came with the watch) is missing: a repo on an older kit.
  *
  * (Checked against code.claude.com/docs/en/hooks on 2026-12-15: "*" matches every tool; PostToolUse runs only after a
  * call that succeeded, PostToolUseFailure after one that failed, so both are needed; a hook's input holds tool_use_id.)

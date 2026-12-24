@@ -60,11 +60,11 @@
 //   isRule(id)                  whether id is a row of RULES
 //   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
 //     onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer
-//     that ships the script; file: `repo` (the repo's .claude/settings.json) or `user` (the user's
-//     ~/.claude/settings.json, the agent lock's). hooks.mjs reads it whole; every hook script of a layer has a row
+//     that ships the script; file: `repo` or `user` (the agent lock's), as HOOK_FILES names them. hooks.mjs reads it
+//     whole; every hook script of a layer has a row
 //   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
 //   entryOf(row)                the settings entry of a row: { matcher?, hooks: [{ type, command, timeout,
-//     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27)
+//     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27); the launcher's rows run LAUNCHER
 //   HOOK_EVENTS, hookEntries()  the guard layer's rows of the repo file, as [event, script, timeout, matcher?], and
 //     their entries grouped by event (an event can have more than one): what watchman.mjs hooks --print prints and its
 //     drift check reads. ask-guard.mjs's, agent-start-guard.mjs's and the command guard's whole matcher are asked for
@@ -414,6 +414,7 @@ export function update(lines, outcomes, checked, nowMs) {
   return added
 }
 
+const LAUNCH = 'agent-lock-launch.mjs'
 const hook = (event, script, matcher, layer, file = 'repo', extra = {}) =>
   Object.freeze({ event, script, timeout: extra.timeout ?? 10, ...(matcher ? { matcher } : {}), ...extra, layer, file })
 export const HOOKS = Object.freeze([
@@ -428,35 +429,32 @@ export const HOOKS = Object.freeze([
     { onFailure: 'block' }),
   hook('PostToolUse', 'context-watch.mjs', 'Bash|AskUserQuestion', 'checkpoint'),
   hook('PreCompact', 'context-watch.mjs', null, 'checkpoint'),
-  // 112.4's judge-file watch: the same script, run with `watch` after every tool call and before the guarded ones
-  ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) =>
-    hook(event, 'agent-lock.mjs', '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
+  // the judge-file watch (112.4) around every tool call, and the reload guard (1.9.7)
+  ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => hook(event, LAUNCH, '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
+  hook('ConfigChange', LAUNCH, 'user_settings|project_settings|local_settings', 'guard', 'user', { onFailure: 'block', args: 'config' }),
   hook('PostToolUse', 'brief-warning.mjs', 'Write|Edit|MultiEdit', 'core'),
 ])
 export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
 export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'guard' && one.file === 'repo')
   .map((one) => Object.freeze([one.event, one.script, one.timeout, ...(one.matcher ? [one.matcher] : [])])))
 
-/** The settings entry of a row of HOOKS. See the top of this file. A `watch` row also tests for lock-sync.mjs, a file
- * only a guard layer with the watch has, so a repo or worktree still on an older kit runs nothing and prints nothing. */
+export const LAUNCHER = `"\${SAEN_STATE_DIR:-$HOME/.saen-kit}/guard/.saen/${LAUNCH}"`
+const has = (file) => ` test -f ${file} || exit 0;`
+
+/** The settings entry of a row of HOOKS. See the top of this file. */
 export function entryOf(row) {
-  const file = `"$d/.saen/${row.script}"`
-  const needs = row.args === 'watch' ? ' test -f "$d/.saen/lock-sync.mjs" || exit 0;' : ''
-  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}"; test -f ${file} || exit 0;${needs} exec node ${file}${row.args ? ` ${row.args}` : ''}`
+  const file = row.script === LAUNCH ? LAUNCHER : `"$d/.saen/${row.script}"`
+  const test = row.script === LAUNCH ? ` test -f ${file} || {${has('"$d/.saen/agent-lock.mjs"')} echo 'agent-lock: no launcher: run node .saen/hooks.mjs add' >&2; exit 2; };` : has(file)
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}";${test} exec node ${file}${row.args ? ` ${row.args}` : ''}`
   const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
   return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
 }
 
-/** The hook entries of HOOK_EVENTS, grouped by event. See the top of this file. */
-export function hookEntries() {
-  const entries = {}
-  for (const [event, script, timeout, matcher] of HOOK_EVENTS) {
-    entries[event] = [...(entries[event] ?? []), entryOf({ script, timeout, matcher })]
-  }
-  return entries
-}
+/** HOOK_EVENTS's entries by event. */
+export const hookEntries = () =>
+  HOOK_EVENTS.reduce((all, [event, script, timeout, matcher]) => ({ ...all, [event]: [...(all[event] ?? []), entryOf({ script, timeout, matcher })] }), {})
 
-/** Whether an agent's transcript ends on a tool call with no result. See the top of this file. */
+/** See the top of this file. */
 export function silentAfterTool(text) {
   const parse = (line) => { try { return JSON.parse(line) } catch { return null } }
   const lines = String(text).split('\n').map(parse).filter((one) => one !== null && typeof one === 'object')
@@ -473,12 +471,9 @@ const older = (a, b) => { for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) retu
 /** The newest `x.y.z` of a list, or null. */
 export const newest = (versions) => versions.map(semver).filter(Boolean).reduce((a, b) => (a === null || older(a, b) ? b : a), null)?.join('.') ?? null
 /** Whether a version is older than the newest of a list. */
-export function behind(version, versions) {
-  const [mine, top] = [semver(version), semver(newest(versions))]
-  return mine !== null && top !== null && older(mine, top)
-}
+export const behind = (version, versions, [mine, top] = [semver(version), semver(newest(versions))]) => mine !== null && top !== null && older(mine, top)
 
-/** The files and npm scripts a commands.* value names. See the top of this file. */
+/** See the top of this file. */
 export function commandRefs(text) {
   const files = [...String(text).matchAll(/(?:^|[\s;&|(])node\s+([A-Za-z0-9_./-]+\.[cm]?js)\b/g)].map((m) => m[1]).filter((f) => !f.startsWith('/'))
   const scripts = [...String(text).matchAll(/\bnpm\s+run\s+([A-Za-z0-9_:.-]+)/g)].map((m) => m[1])
