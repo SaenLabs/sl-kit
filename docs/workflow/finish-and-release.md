@@ -140,8 +140,8 @@ folder> --class final --what <label> -- <command>`, with the cut file named in t
 that is no safe path) makes the result `incomplete`.
 
 **A repo's own planner follows the same signals.** A loaded run saves its times with the load noted; a cut or killed
-file saves nothing. A check map must not save times from a loaded or cut run: no times are saved when `SAEN_LOADED=1`
-or the cut file holds a line, and the map data is written for the files that did finish.
+file saves nothing. A check map takes nothing from a loaded or cut run (`SAEN_LOADED=1`, or a line in the cut file);
+it writes map data only for the files that did finish.
 
 **What still guards quality** when builders run only their own tests:
 

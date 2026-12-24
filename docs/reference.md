@@ -969,8 +969,9 @@ reads the load and the lease grant once and scales the time limit by them, at mo
 `SAEN_TIME_SCALE`, `SAEN_DEADLINE`, `SAEN_LOADED=1` when the scale is over 1.2, and `SAEN_CUT_FILE`, a file in the run
 folder where a runner writes one line (a relative path, or `group:<name>`) for each file or group the time limit cut. A
 run that exits 0 with cut lines has result `cut`, never `passed`; `node .saen/full-check.mjs cut [--run ID]` prints each
-line, then `cut: <m> files on <commit 12>`, and exits 1 with any. A repo's own planner or time file saves no times from
-a loaded or cut run. `docs/workflow/finish-and-release.md`, "Final gate", has the rest.
+line, then `cut: <m> files on <commit 12>`, and exits 1 with any. A repo's own planner saves a loaded run's times with
+the load noted and nothing for a cut or killed file; its check map takes nothing from a loaded or cut run.
+`docs/workflow/finish-and-release.md`, "Final gate", has the rest.
 
 ### The batch check and the full run (kit 1.8.5)
 
@@ -1279,8 +1280,8 @@ data or money changed), then the fixes, built once, then one full check, then th
 | `review-gate.mjs` | Refuses a full check, the local gate's `verify`, the pre-push run, `broker.mjs run` of the `commands.verifyPr` text and the nightly run on an epic's integration branch with no done final review on the same code. `full-check.mjs start --no-review "<reason>"` (10 to 300 characters) is the logged escape. |
 | `node .saen/broker.mjs port [--count <n>]` | Prints a free port, or `<n>` of them, outside `broker.ports` and the system's dynamic range, not protected, with a 60 s claim so two calls differ. |
 | `SAEN_TIMES_FILE` | The file a full run's command writes one JSON line per file to: `file`, `seconds`, `result`, `shard`, `plannedSeconds`, and `cpuSeconds` where known. |
-| `node .saen/file-times.mjs plan\|export\|import` | `plan --shards <n>` prints each file's time and a balanced split; `export` and `import` move a repo's times to a new machine. Times are kept per machine; a loaded run's times count with the load noted; a cut or killed file saves nothing. |
-| "plan stale", "split this", `fullCheck.splitMinutes` | The end report says "plan stale" when the shards differ by more than a fifth of the longest, and "split this" for a file over half the planned shard or 10 min, the lower. `fullCheck.splitMinutes` changes the limit. |
+| `node .saen/file-times.mjs plan\|export\|import <file>` | `plan --shards <n>` prints each file's time and a balanced split; `export` and `import` move a repo's times to a new machine. Times are kept per machine; a loaded run's times count with the load noted; a cut or killed file saves nothing. |
+| "plan stale", "split this", `fullCheck.splitMinutes` | The end report says "plan stale" when the shards differ by more than a fifth of the longest, and "split this" for a file over half the planned shard or 10 min, the lower, and never one of 1 min or less. `fullCheck.splitMinutes` changes the 10 min. |
 | `SAEN_SHARDS_SUGGESTED` | The shard count that the last run's CPU pressure says the grant can feed. Not set where caps are off. |
 | `/etc/saen-kit/machine.json`, then `~/.config/saen-kit/machine.json` | The machine file: `prod.reserveCpu`, `prod.reserveMemGb` and `prod.protected` (`processes`, `containers`, `ports`). The home file is said to be "not protected from agents". Once seen, a missing or bad file refuses every lease until the owner clears it. |
 
