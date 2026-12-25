@@ -126,7 +126,7 @@ await runScene('row 40: two machines and shells (carried approvals, fail-before 
     say(`home B: accept under script ${JSON.stringify(extra)}: exit ${r.status}: ${both(r).trim()}`)
     return r
   }
-  const stored = () => { const d = join(stateB, 'approvals-carried'); return existsSync(d) ? readdirSync(d).flatMap((n) => readFileSync(join(d, n), 'utf8').split('\n').filter(Boolean)) : [] }
+  const stored = () => { const d = join(stateB, 'check-records', 'approvals-carried'); return existsSync(d) ? readdirSync(d).flatMap((n) => readFileSync(join(d, n), 'utf8').split('\n').filter(Boolean)) : [] }
   const none197 = { status: null, stdout: '1.9.7 has no approvals-carry.mjs: no accept to run', stderr: '' }
   const inClaude = has('approvals-carry.mjs') ? accept({ CLAUDECODE: '1' }) : none197
   const refusedInClaude = inClaude.status === 1 && /not a Claude Code session/.test(both(inClaude)) && stored().length === 0

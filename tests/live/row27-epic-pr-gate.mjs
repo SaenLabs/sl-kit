@@ -12,9 +12,9 @@
  *   1. C1 changes app/billing/pay.js and adds a test file: the batch check's unit part and the fail-before run, then
  *      `check-gate.mjs pr --epic 12-x`: refused, `epic 12-x registered no release check`.
  *   2. `release-checks.mjs add` of route:/home only, committed, units: pr refused naming route:/billing.
- *   3. `release-checks.mjs add` of route:/billing, committed, units: pr passes (exit 0), with no full-run record.
- *   4. The final review of the head (review-record.mjs start, done; no guard layer: self-attested). On the integration
- *      branch `full-check.mjs start` is refused naming the touched check (`batch-check.mjs --epic 12-x`); with
+ *   3. `release-checks.mjs add` of route:/billing, committed, units, the final review of the head (review-record.mjs
+ *      start, done; no guard layer: self-attested): pr passes (exit 0), with no full-run record.
+ *   4. On the integration branch `full-check.mjs start` is refused naming the touched check (`batch-check.mjs --epic 12-x`); with
  *      `--owner-ruling` quoting the first owner message it starts, its lease label `<run id> rv <8 hex> ruling <8 hex>`
  *      (lead rulings R22, R24).
  *   5. A scratch branch with an empty commit: start refused; with `--epic 12-x --owner-ruling` quoting the second
@@ -115,16 +115,18 @@ await runScene('row 27: the epic PR gate takes release entries and a green batch
   const billing = kit(s, 'release-checks.mjs', ['add', '--epic', EPIC, '--what', 'the billing page', '--verify', 'route:/billing', '--evidence', 'test'])
   commit(s, 'the billing entry')
   units(s)
-  const covered = pr(s, 'covering entry')
-  const runsAtPr = (await fullRuns(s)).length
-  want(billing.status === 0 && covered.status === 0 && runsAtPr === 0, `pr with a covering entry: add exit ${billing.status}, pr exit ${covered.status}, full-run records ${runsAtPr}`)
-
-  // 4. the final review; the integration branch: refused with no ruling, started with one
+  // the final review of the head comes before the epic PR (the PR fix pass; lead ruling R40); no guard layer here, so
+  // its done is self-attested, as step 4 said before
   const head = git(s, 'rev-parse', 'HEAD').trim()
   const review = kit(s, 'review-record.mjs', ['start', '--epic', EPIC, '--commit', head, '--kind', 'final'])
   const rid = /^(r[0-9a-f]{12})$/m.exec(review.said)?.[1] ?? null
   const done = rid === null ? { status: null } : kit(s, 'review-record.mjs', ['done', '--id', rid, '--findings', 'none'])
   want(rid !== null && done.status === 0, `the final review: start exit ${review.status}, done exit ${done.status}`)
+  const covered = pr(s, 'covering entry')
+  const runsAtPr = (await fullRuns(s)).length
+  want(billing.status === 0 && covered.status === 0 && runsAtPr === 0, `pr with a covering entry: add exit ${billing.status}, pr exit ${covered.status}, full-run records ${runsAtPr}`)
+
+  // 4. the integration branch (its final review done in step 3): refused with no ruling, started with one
   const onEpic = startAndWait(s, [])
   want(onEpic.id === null && onEpic.status === 3 && onEpic.said.includes(`node .saen/batch-check.mjs --epic ${EPIC}`), `full-check start on ${BRANCH} with no ruling: ${onEpic.id ? `STARTED (${onEpic.state})` : `exit ${onEpic.status}`}, not refused naming the touched check`)
   const ruled = startAndWait(s, ['--owner-ruling', Q1])

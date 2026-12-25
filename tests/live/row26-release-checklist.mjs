@@ -45,7 +45,7 @@ const [A, B] = ['12-alpha', '13-beta']
 const CHECK = ['#!/bin/bash', '# the proof scene\'s full check: green in 2 s', 'sleep 2',
   'if [ -n "${SAEN_COMPLETE_FILE:-}" ]; then echo complete > "$SAEN_COMPLETE_FILE"; fi', 'echo full green', ''].join('\n')
 const NEXT = 'docs/releases/checks/next'
-const OWNER_WORDS = 'I checked it myself: the phone checkout works end to end on my phone'
+const OWNER_WORDS = 'I checked 13-1 myself: the phone checkout works end to end on my phone' // the quote names the entry (R40)
 const RUN_ID = `w${'0123456789ab'}-20261225T100000000-0123abcd` // the shape full-check.mjs names a run
 const both = (ran) => `${ran.stdout ?? ''}${ran.stderr ?? ''}`.trim()
 const first = (text) => String(text ?? '').split('\n')[0].slice(0, 220)
@@ -154,7 +154,7 @@ await runScene('row 26: the release checklist (R1)', 20 * MIN, async (ctx) => {
   want(tickRoute.status === 0 && /^ticked: 12-1$/m.test(tickRoute.said), `tick 12-1 exit ${tickRoute.status}: ${first(tickRoute.said)}`)
   await new Promise((done) => setTimeout(done, 1100)) // the owner's message is newer than the start row
   const session = ownerSays(s, OWNER_WORDS)
-  const tickManual = rc(s, ['tick', '--id', '13-1', '--evidence', 'quote:the phone checkout works end to end'], { CLAUDE_CODE_SESSION_ID: session })
+  const tickManual = rc(s, ['tick', '--id', '13-1', '--evidence', 'quote:13-1 myself: the phone checkout works end to end'], { CLAUDE_CODE_SESSION_ID: session })
   want(tickManual.status === 0 && /^ticked: 13-1$/m.test(tickManual.said), `tick 13-1 exit ${tickManual.status}: ${first(tickManual.said)}`)
   const ticked = rc(s, ['status'])
   want(/^entries: 0 open, 2 ticked$/m.test(ticked.said), `status after the ticks: ${ticked.said.split('\n').at(-1)}`)

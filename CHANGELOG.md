@@ -230,7 +230,7 @@ the v1.9.7 git tree, since the tarball holds neither; m6 to m9 on a Mac through 
 | m9 | R15 on the Mac: zsh, stop-server, a carried approval | PASS: <ROW-m9-HEAD> | FAIL: <ROW-m9-BASE> |
 
 Tarball (`npm pack` of this tree): `saenlabs-kit-1.9.8.tgz`, sha256
-`d29ccdab26323b996415b993d4b526de641cb06ee1aa159758c6d4200337350a`, 248 files.
+`252ec3b151f4f70425955813d142199c26a76510c2df86edc535f0f551c3632b`, 248 files.
 
 ## 1.9.7
 

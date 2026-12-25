@@ -133,7 +133,7 @@ if (macOnly()) {
     commitAt(top, s.env, '2026-12-08T10:20:00Z', {}, 'the carried approvals, written on the Linux machine')
     const check = (label) => { const r = spawnSync(process.execPath, [join(ctx.kit, 'approvals.mjs'), 'check', EPIC], { cwd: top, env: s.env, encoding: 'utf8', timeout: 120_000 }); say(`check ${label}: exit ${r.status}: ${both(r).trim()}`); return r }
     const before = check('before accept')
-    const stored = () => { const d = join(s.state, 'approvals-carried'); return existsSync(d) ? readdirSync(d).flatMap((n) => readFileSync(join(d, n), 'utf8').split('\n').filter(Boolean)) : [] }
+    const stored = () => { const d = join(s.state, 'check-records', 'approvals-carried'); return existsSync(d) ? readdirSync(d).flatMap((n) => readFileSync(join(d, n), 'utf8').split('\n').filter(Boolean)) : [] }
     let carried = { ok: false, skip: null, text: '' }
     if (!has('approvals-carry.mjs')) {
       carried = { ok: false, skip: null, text: `1.9.7 has no approvals-carry.mjs; check exit ${before.status} '${first(before)}'` }
