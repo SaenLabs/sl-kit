@@ -16,7 +16,21 @@ Only the maintainer releases. A release is a version tag pushed to a commit on `
 - It publishes with npm trusted publishing: npm checks the OIDC token against the trusted publisher set on
   npmjs.com (this repo, this workflow file and the `npm` environment), so there is no npm token in the repo, in its
   secrets or in the workflow. npm adds provenance to each version published this way from a public repo.
+- Just before publishing, it asks npm whether this version is already there, because the maintainer may publish a
+  version by hand from their own terminal (with a security key) before or after pushing its tag. If npm has this
+  version and its tarball is exactly the tarball of the tagged checkout (the same integrity as
+  `npm pack --dry-run --json --ignore-scripts`), the job skips the publish, prints a notice and passes. If npm has
+  this version with another tarball, the job fails: the tag and the published version differ, so look into it. If npm
+  does not have the version, the job publishes as before. Any other npm error fails the job. The check only reads the
+  registry and runs no script of this repo.
 - `tests/workflows.test.mjs` checks every one of these rules and fails if one is broken.
+
+**Trusted publishing does not work yet (owner step).** npm's trusted publisher for the package still names the old
+repository name `saenlabs-kit`, while the repo is now `sl-kit`, so npm rejects the workflow's OIDC token and a run
+that reaches `npm publish` fails with `ENEEDAUTH` (the 1.9.7, 1.9.8 and 1.9.9 tags did). Until the owner changes the
+repository of the trusted publisher to `sl-kit` on npmjs.com (step 2 below), publish each version by hand from a
+terminal, `npm pack` then `npm publish saenlabs-kit-<x.y.z>.tgz`, from the commit you tag; the tag's run then finds
+the version on npm and passes.
 
 ## The first release, once, in this order
 
@@ -107,7 +121,8 @@ README that tells them to run it.
 
 7. In the repo's Actions tab, open the Release run, check that every `verify` group and `checks` passed, and approve
    the `publish` job in the `npm` environment. When it passes, `npm view saenlabs-kit version` prints the new version
-   and npmjs.com shows its provenance.
+   and npmjs.com shows its provenance. If you published the version by hand, the run's notice says npm already has
+   it with the same tarball, and that version has no provenance.
 
 If the workflow stops before publishing (a failed test, a tag not on `main`, a tag that does not match
 `package.json`, a rejected approval), nothing was published. Fix the cause on a branch, delete the tag
