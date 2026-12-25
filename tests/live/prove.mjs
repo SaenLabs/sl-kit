@@ -117,6 +117,8 @@ export const ROWS = Object.freeze([
   { n: 39, file: 'row39-session-notice.mjs', promise: "R14, the session notice and the watchman's alive line: the notice prints in the home and not in a kit repo; status says alive at 4 min and NOT alive at 45 min; a story worktree's SubagentStop leaves it clean and story-ready finds the build token line with models (story 119.18)", together: false, baseFails: true },
   { n: 40, file: 'row40-two-machines.mjs', promise: "R15, two machines and shells: a carried approval counts on home B only after accept typed under a terminal (refused under CLAUDECODE, refused when its quote is edited); fail-before says it ran no file and refuses the zsh-mangled argv naming '{file}'; stop-server stops a gone temp repo's server; the guard takes the lsof kill form (story 119.19)", together: false, baseFails: true, needs: 'script(1) for a pseudo-terminal, lsof' },
   { n: 41, file: 'row41-rereview.mjs', promise: 'R16, a fix pass is re-reviewed: new lines in an untrusted-input path after the final review refuse the PR; a fix-review partly on Sonnet refused, on a Fable-tier model passes; one more line refused and a second start with no ruling refused (story 119.20)', together: false, baseFails: true },
+  // kit 1.9.9: its base is the 1.9.8 tarball
+  { n: 42, file: 'row42-wip-same-command.mjs', promise: 'a push of an integration or release branch runs as its own command: a text that commits wip and pushes feature/epic-12-x is refused; the same chain pushing a story branch passes; split, the push alone is refused naming the commit (base: the 1.9.8 tarball)', together: false, baseFails: true },
   // the Mac rows of kit 1.9.8: the `mac` parts of R11, R12, R14 and R15; ids stay one digit (rowIds reads `m\d`), so m9
   // is the last Mac row; a SKIP of any kind is NOT MEASURED, never a PASS, and the release waits for a PASS
   { n: 'm6', file: 'mac6-python-first.mjs', promise: 'R11 on the Mac: a stub python3 first on PATH prints an older version; with tools.python unset only a note, with tools.python naming the stub a refusal naming its path and version; no Homebrew Python needed (story 119.15)', together: false, baseFails: true, mac: true, needs: 'macOS; a python3 that answers --version within 20 s; npm (the fixture worktree is set up with npm ci)' },
@@ -143,7 +145,7 @@ export function fixtureEnv(env) {
 }
 export const realHomeCalls = (homes) => homes.reduce((sum, home) => sum + (existsSync(join(home, 'row25-guard.log'))
   ? readFileSync(join(home, 'row25-guard.log'), 'utf8').split('\n').filter((line) => line.includes('REFUSED-REAL-HOME')).length : 0), 0)
-/** The rows that must print `real home calls: <n>`: the 1.9.8 rows. */
+/** The rows that must print `real home calls: <n>`: the rows of 1.9.8 and later. */
 export const homeRow = (n) => (typeof n === 'number' && n >= 26) || ['m6', 'm7', 'm8', 'm9'].includes(n)
 /** The rows a run takes: the ones asked, else every row but a paid one (real Claude sessions: named with --rows only),
  * and of those the Mac rows on macOS, the others elsewhere. */
