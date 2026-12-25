@@ -33,6 +33,17 @@
 // the agent's own SAEN_GUARD_OVERRIDE never passes it. A push to the default branch keeps 1.9.7's refusal (`main`). Git
 // that cannot answer is a refusal.
 //
+// THE SAME-TEXT RULE (kit 1.9.9, story 120.1, A-H1; key `push`, a hard key: no override, not even the owner's words,
+// passes it, and it carries no owner-away words): the hook runs before the text, so the wip rule sees only commits that
+// already exist. A push the wip rule judges (its dst guarded as above) is refused when any OTHER git command of the
+// text that runs before it (the reader's scan.found order, $(…), subshells and sh -c texts included; in any folder or
+// repo) is not read-only: global options other than -C, -c, --config-env and --no-pager, or a verb other than status,
+// log, diff, show, add, rev-parse and fetch (fetch: no word holding `:`), refuse; so does a verb that is not literal.
+// When the text holds a function or a loop (command-guard.mjs ANY_ORDER) or runs a command in the background or in a
+// pipe (`&`, `|`), text order is not run order (A-M2): a git command anywhere in the text counts as before the push.
+// Known limits (A-L1): a git run by a program that is not a wrapper (`flock … git …`), a shell text held in a variable,
+// a script file.
+//
 // THE RE-REVIEW RULE (kit 1.9.8, story 119.20, A2-M18; key `wip-push`, owner-only as above): a push whose dst is the
 // integration branch of an epic folder under docs/epics/ at the pushed commit (integrationBranch's {NN} and {slug}
 // filled) is refused while rereview-gate.mjs rereviewLines(top, epic, pushed commit, system, { push: true }) prints a
@@ -71,17 +82,24 @@ const jsonOf = (text) => {
 
 // ── the pushes ───────────────────────────────────────────────────────────────
 
-/** The pushes of a text (see the top of this file): [{ dir, remote, src, dst, override }], or null when a push's folder
- * or the text cannot be read. */
-export function pushesOf(parser, command, cwd) {
+/** The pushes of a text (see the top of this file): [{ dir, remote, src, dst, override, at }], or null when a push's
+ * folder or the text cannot be read. */
+export const pushesOf = (parser, command, cwd) => readText(parser, command, cwd)?.pushes ?? null
+
+/** The git commands of a text in the reader's scan.found order, its pushes (`at`: the push's index in gits) and whether
+ * text order may not be run order (anyOrder: THE SAME-TEXT RULE); null when a push's folder or the text cannot be read. */
+function readText(parser, command, cwd) {
   const scan = { table: [{ words: ['git'] }], found: [], scripts: [], cwd, budget: { work: 0 }, holds: (text) => /git/i.test(text), strictCd: true }
+  let anyOrder
   try {
-    parser.brokerList(new parser.Reader(command, 0, scan.budget).list(), null, scan)
+    const list = new parser.Reader(command, 0, scan.budget).list()
+    parser.brokerList(list, null, scan)
+    anyOrder = [command, parser.withoutSubstitutions(command)].some((t) => parser.ANY_ORDER.test(parser.plain(t))) || concurrent(parser, list, scan.budget)
   } catch {
     return null
   }
   const pushes = []
-  for (const { words, cwd: at, override } of scan.found) {
+  for (const [index, { words, cwd: at, override }] of scan.found.entries()) {
     const args = words.slice(1).map((w) => w.value)
     let dir = at
     let j = 0
@@ -102,10 +120,59 @@ export function pushesOf(parser, command, cwd) {
       const parts = ref.split(':')
       const src = parts[0]
       if (src === '') continue
-      pushes.push({ dir: resolve(cwd, dir), remote, src, dst: parts.at(-1).replace(/^(?:refs\/)?heads\//, ''), override })
+      pushes.push({ dir: resolve(cwd, dir), remote, src, dst: parts.at(-1).replace(/^(?:refs\/)?heads\//, ''), override, at: index })
     }
   }
-  return pushes
+  return { pushes, gits: scan.found, anyOrder }
+}
+
+const MAX_DEPTH = 16
+/** True when a list, a list nested in it or a text a shell in it runs sends a command to the background (`&`) or pipes
+ * it (`|`, `|&`): its commands may run in any order (A-M2). */
+function concurrent(parser, list, budget, depth = 0) {
+  if (depth > MAX_DEPTH) return true
+  for (const cmd of parser.cutCommands(list)) {
+    if (cmd.after === '&' || cmd.pipedTo) return true
+    if (parser.allNested(cmd).some((n) => concurrent(parser, n, budget, depth + 1))) return true
+    const shown = new Set()
+    const flags = { flag: -1, seen: new Set() }
+    cmd.words.forEach((w, i) => parser.SHELLS.has(parser.programName(w)) && parser.findShellText(cmd.words, i, shown, flags))
+    const texts = [...shown].map((i) => cmd.words[i].value)
+    const evalAt = cmd.words.findIndex((w) => parser.programName(w) === 'eval')
+    if (evalAt >= 0) texts.push(cmd.words.slice(evalAt + 1).map((w) => w.value).join(' '))
+    const program = cmd.words[0] ? parser.programName(cmd.words[0]) : ''
+    for (const { heredoc } of cmd.redirects) {
+      if (heredoc?.nested.some((n) => concurrent(parser, n, budget, depth + 1))) return true
+      if (heredoc && parser.HEREDOC_SHELLS.has(program)) texts.push(heredoc.body)
+    }
+    const read = (text) => concurrent(parser, new parser.Reader(text, 1, budget).list(), budget, depth + 1)
+    if (texts.some((text) => text !== parser.VAR && /[&|]/.test(text) && read(text))) return true
+  }
+  return false
+}
+
+// ── the same-text rule ───────────────────────────────────────────────────────
+
+const READ_ONLY = new Set(['status', 'log', 'diff', 'show', 'add', 'rev-parse', 'fetch'])
+const SAME_TEXT = 'this text runs git commands before its push of an integration or release branch, so the wip check cannot see their commits: run the push as its own command.'
+/** True when a git command of the scan cannot make or move a commit: global options -C, -c, --config-env and
+ * --no-pager only, then a literal verb of READ_ONLY (fetch: no word holding `:` and every word literal). */
+function readOnly(parser, { words }) {
+  const args = words.slice(1)
+  let j = 0
+  for (; j < args.length && args[j].value.startsWith('-'); j++) {
+    if (/^(-C|-c|--config-env)$/.test(args[j].value)) j++
+    else if (!/^(--no-pager|--config-env=.*)$/.test(args[j].value)) return false
+  }
+  const verb = args[j]
+  if (!parser.isLiteral(verb) || !READ_ONLY.has(verb.value)) return false
+  return verb.value !== 'fetch' || args.slice(j + 1).every((w) => parser.isLiteral(w) && !w.value.includes(':'))
+}
+/** THE SAME-TEXT RULE's line for a push (120.1, see the top of this file), or null. */
+async function sameTextJudge(push, ctx) {
+  if (!safely(() => guarded(push, ctx), true)) return null
+  const { gits, anyOrder } = ctx.read
+  return gits.every((git, i) => i === push.at || (!anyOrder && i > push.at) || readOnly(ctx.parser, git)) ? null : SAME_TEXT
 }
 
 // ── the wip rule ─────────────────────────────────────────────────────────────
@@ -190,22 +257,24 @@ async function rereviewJudge(push, ctx) {
 }
 
 /** THE EXTENSION POINT (see the top of this file): each push rule, in order. THE RE-REVIEW RULE keeps the key
- * `wip-push` (owner-only), as the guard refusal keys and override-first.mjs's lists stay as 119.5 set them. */
-export const RULES = [{ key: 'wip-push', judge: wipJudge }, { key: 'wip-push', judge: rereviewJudge }]
+ * `wip-push` (owner-only), as the guard refusal keys and override-first.mjs's lists stay as 119.5 set them. THE SAME-TEXT
+ * RULE (1.9.9) comes first, with the hard key `push`: no owner-away words (`owner` unset). */
+export const RULES = [{ key: 'push', judge: sameTextJudge }, { key: 'wip-push', owner: true, judge: wipJudge }, { key: 'wip-push', owner: true, judge: rereviewJudge }]
 
 /** The guard's one call for a push (see the top of this file). */
 export async function wipPush({ command, input, cwd, parser, helper }) {
   if (typeof command !== 'string' || !command.toLowerCase().replace(/['"\\]/g, '').includes('push')) return null
-  const pushes = pushesOf(parser, command, cwd)
+  const read = readText(parser, command, cwd)
   const away = (await helper?.kitModule('./require-lease.mjs'))?.OWNER_AWAY ?? OWNER_AWAY
-  if (pushes === null) return { key: 'wip-push', text: `the folder or the text of this push cannot be read, so it is refused.\n${away}` }
+  if (read === null) return { key: 'wip-push', text: `the folder or the text of this push cannot be read, so it is refused.\n${away}` }
   const first = await helper?.kitModule('./override-first.mjs')
-  for (const push of pushes) {
+  for (const push of read.pushes) {
     const top = git(push.dir, 'rev-parse', '--show-toplevel')
     if (!top.ok) continue // not a repo: git refuses the push itself
     for (const rule of RULES) {
-      const line = await rule.judge(push, { top: top.out.trim(), input, helper })
+      const line = await rule.judge(push, { top: top.out.trim(), input, helper, parser, read })
       if (line === null) continue
+      if (!rule.owner) return { key: rule.key, text: line } // a hard key: no override passes it (override-first.mjs HARD_KEYS)
       if (await first?.ownerKey?.(helper, rule.key, input, push.override)) continue
       return { key: rule.key, text: `${line}\n${away}` }
     }
