@@ -39,10 +39,12 @@
 // text that runs before it (the reader's scan.found order, $(…), subshells and sh -c texts included; in any folder or
 // repo) is not read-only: global options other than -C, -c, --config-env and --no-pager, or a verb other than status,
 // log, diff, show, add, rev-parse and fetch (fetch: no word holding `:`), refuse; so does a verb that is not literal.
-// When the text holds a function or a loop (command-guard.mjs ANY_ORDER) or runs a command in the background or in a
-// pipe (`&`, `|`), text order is not run order (A-M2): a git command anywhere in the text counts as before the push.
-// Known limits (A-L1): a git run by a program that is not a wrapper (`flock … git …`), a shell text held in a variable,
-// a script file.
+// A fetch before the push passes only when the push's src is HEAD or a local branch (refs/heads/<src> resolves): a
+// fetch sets FETCH_HEAD and remote-tracking refs. When the text holds a function or a loop (command-guard.mjs
+// ANY_ORDER), runs a command in the background or in a pipe (`&`, `|`), or holds a heredoc with a $(…) (expanded
+// before its command, read after it), text order is not run order (A-M2): a git command anywhere counts as before the
+// push. Known limits (A-L1): a git run by a program that is not a wrapper (`flock … git …`), a shell text held in a
+// variable, a script file, a trap text, a git setting that runs a program (e.g. core.fsmonitor).
 //
 // THE RE-REVIEW RULE (kit 1.9.8, story 119.20, A2-M18; key `wip-push`, owner-only as above): a push whose dst is the
 // integration branch of an epic folder under docs/epics/ at the pushed commit (integrationBranch's {NN} and {slug}
@@ -142,7 +144,7 @@ function concurrent(parser, list, budget, depth = 0) {
     if (evalAt >= 0) texts.push(cmd.words.slice(evalAt + 1).map((w) => w.value).join(' '))
     const program = cmd.words[0] ? parser.programName(cmd.words[0]) : ''
     for (const { heredoc } of cmd.redirects) {
-      if (heredoc?.nested.some((n) => concurrent(parser, n, budget, depth + 1))) return true
+      if (heredoc?.nested.length > 0) return true // expanded before its command runs, read after it (R-L1)
       if (heredoc && parser.HEREDOC_SHELLS.has(program)) texts.push(heredoc.body)
     }
     const read = (text) => concurrent(parser, new parser.Reader(text, 1, budget).list(), budget, depth + 1)
@@ -155,24 +157,33 @@ function concurrent(parser, list, budget, depth = 0) {
 
 const READ_ONLY = new Set(['status', 'log', 'diff', 'show', 'add', 'rev-parse', 'fetch'])
 const SAME_TEXT = 'this text runs git commands before its push of an integration or release branch, so the wip check cannot see their commits: run the push as its own command.'
-/** True when a git command of the scan cannot make or move a commit: global options -C, -c, --config-env and
- * --no-pager only, then a literal verb of READ_ONLY (fetch: no word holding `:` and every word literal). */
+/** The verb of a git command of the scan that cannot make or move a commit (global options -C, -c, --config-env and
+ * --no-pager only, then a literal verb of READ_ONLY; fetch: no word holding `:` and every word literal), else null. */
 function readOnly(parser, { words }) {
   const args = words.slice(1)
   let j = 0
   for (; j < args.length && args[j].value.startsWith('-'); j++) {
     if (/^(-C|-c|--config-env)$/.test(args[j].value)) j++
-    else if (!/^(--no-pager|--config-env=.*)$/.test(args[j].value)) return false
+    else if (!/^(--no-pager|--config-env=.*)$/.test(args[j].value)) return null
   }
   const verb = args[j]
-  if (!parser.isLiteral(verb) || !READ_ONLY.has(verb.value)) return false
-  return verb.value !== 'fetch' || args.slice(j + 1).every((w) => parser.isLiteral(w) && !w.value.includes(':'))
+  if (!parser.isLiteral(verb) || !READ_ONLY.has(verb.value)) return null
+  return verb.value !== 'fetch' || args.slice(j + 1).every((w) => parser.isLiteral(w) && !w.value.includes(':')) ? verb.value : null
+}
+/** True when the push's src is HEAD or a local branch (refs/heads/<src> resolves): a fetch cannot move it. FETCH_HEAD,
+ * a remote-tracking ref, a tag or a commit can be set by a fetch before the push (R-M1). */
+function localSrc(push, ctx) {
+  if (push.src === 'HEAD') return true
+  const name = push.src.replace(/^(?:refs\/)?heads\//, '')
+  return name !== '' && git(ctx.top, 'rev-parse', '--verify', '-q', `refs/heads/${name}^{commit}`).ok
 }
 /** THE SAME-TEXT RULE's line for a push (120.1, see the top of this file), or null. */
 async function sameTextJudge(push, ctx) {
   if (!safely(() => guarded(push, ctx), true)) return null
   const { gits, anyOrder } = ctx.read
-  return gits.every((git, i) => i === push.at || (!anyOrder && i > push.at) || readOnly(ctx.parser, git)) ? null : SAME_TEXT
+  const before = gits.filter((git, i) => i !== push.at && (anyOrder || i < push.at)).map((git) => readOnly(ctx.parser, git))
+  if (before.includes(null)) return SAME_TEXT
+  return before.includes('fetch') && !localSrc(push, ctx) ? SAME_TEXT : null
 }
 
 // ── the wip rule ─────────────────────────────────────────────────────────────

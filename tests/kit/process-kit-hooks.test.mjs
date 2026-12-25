@@ -282,7 +282,7 @@ describe('DW-5 the copy before a write', () => {
     const old = bytes(w.repoFile)
     const s = sys(w)
     expect(await main(['add'], s)).toBe(1)
-    expect(s.lines.at(-1)).toBe(`hooks: refused: the copy of ${w.repoFile} could not be made (${state} has a looser mode than 700: chmod 700 ${state}); nothing written`)
+    expect(s.lines.at(-1)).toBe(`hooks: refused: the copy of ${w.repoFile} could not be made (${state} has a looser mode than 700: chmod 700 '${state}'); nothing written`)
     expect(bytes(w.repoFile).equals(old)).toBe(true)
   })
 })

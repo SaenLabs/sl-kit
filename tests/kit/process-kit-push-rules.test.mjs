@@ -169,6 +169,21 @@ describe('120.1 DW-1 (A-H1): before a guarded push, only status, log, diff, show
     expect(await split.guard('git commit -m x && git push origin fix/x')).toEqual(SAME_TEXT)
     expect(await split.guard('git push origin fix/x')).toEqual(PASS)
   }, 120_000)
+  it('R-M1: a fetch before a push of FETCH_HEAD or a remote-tracking ref: refused; of HEAD or a local branch: passes', async () => {
+    const lab = cleanLab()
+    lab.git('push', '-q', 'origin', 'story/12.1-x')
+    await each(lab, [`git fetch . story/12.1-x && git push origin FETCH_HEAD:${BRANCH}`,
+      `git fetch origin && git push origin origin/story/12.1-x:${BRANCH}`,
+      `git fetch origin && git push origin refs/remotes/origin/story/12.1-x:${BRANCH}`, `${PUSH} & git fetch; git push origin FETCH_HEAD:${BRANCH}`], SAME_TEXT)
+    await each(lab, [`git fetch && ${PUSH}`, `git fetch origin && git push origin HEAD:${BRANCH}`,
+      `git fetch origin && git push origin refs/heads/${BRANCH}:${BRANCH}`, `git status && git push origin FETCH_HEAD:${BRANCH}`], PASS)
+  }, 120_000)
+  it('R-L1: a heredoc holding $(git commit …) on the push (expanded before it, read after it): refused', async () => {
+    const lab = cleanLab()
+    await each(lab, [`${PUSH} <<EOF\n$(git commit --allow-empty -m "wip: save")\nEOF`,
+      `${PUSH} <<EOF\n\`git commit --allow-empty -m "wip: save"\`\nEOF`], SAME_TEXT)
+    await each(lab, [`${PUSH} <<EOF\nplain text\nEOF`], PASS)
+  }, 60_000)
   it('an alias set by -c and a verb that is not literal stay refused by the guard\'s own git checks', async () => {
     const lab = cleanLab()
     for (const command of [`git -c alias.st=commit st && ${PUSH}`, `git $VERB && ${PUSH}`]) expect((await lab.guard(command)).status, command).toBe(2)
