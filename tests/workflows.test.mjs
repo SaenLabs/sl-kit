@@ -38,6 +38,10 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
 const INSTALL_NPM = /^npm install --global npm@(\d+\.\d+\.\d+)$/;
 // The steps that must run before the publish, in the publish job, by name. The tests further down run each script.
 const GUARDS = ['Install npm', 'Check the tools', 'Check the tag is on main', 'Check the tag matches package.json'];
+// The step that looks on npm for this version first, and the only `if` the publish step may have: a version the
+// maintainer already published by hand with this exact tarball is skipped, and the run passes.
+const ON_NPM = { name: 'Check whether npm already has this version', id: 'on_npm' };
+const PUBLISH_IF = "steps.on_npm.outputs.published != 'true'";
 // The test step of the job that runs one test group per matrix job, and what that step's env must hold: the group
 // name comes from the workflow's own matrix, never from event data.
 const TEST_RUN = 'node scripts/test-group.mjs "$TEST_GROUP"';
@@ -136,6 +140,14 @@ function checkRelease(workflow, text, add) {
   }
   for (const name of GUARDS) {
     if (!before.some((step) => step.name === name && typeof step.run === 'string')) add('release-guards', `${jobName}: ${name}`);
+  }
+
+  // The publish is skipped only on the output of the npm check, which runs before it and always counts.
+  const onNpm = before.find((step) => step.name === ON_NPM.name);
+  const publishStep = steps.find(publishes);
+  if (onNpm?.id !== ON_NPM.id || typeof onNpm.run !== 'string' || !counts(onNpm) || publishStep.if !== PUBLISH_IF
+    || publishStep['continue-on-error'] !== undefined) {
+    add('release-skip-published', `${jobName}: ${String(publishStep.if)}`);
   }
 
   const node = before.find((step) => isAction(step, 'actions/setup-node'))?.with?.['node-version'];
@@ -773,6 +785,35 @@ describe('each release rule fails on a broken copy of release.yml', () => {
     expect(releaseRulesOf(text)).toEqual(['release-guards']);
   });
 
+  it('the npm check removed, so a version published by hand fails the run', () => {
+    const text = brokenRelease((w) => { withoutStep(w, ON_NPM.name); });
+    expect(releaseRulesOf(text)).toEqual(['release-skip-published']);
+  });
+
+  it('the npm check moved after the publish', () => {
+    const text = brokenRelease((w) => {
+      const step = stepNamed(w, ON_NPM.name);
+      withoutStep(w, step.name);
+      publishSteps(w).push(step);
+    });
+    expect(releaseRulesOf(text)).toEqual(['release-skip-published']);
+  });
+
+  it('the npm check allowed to fail', () => {
+    const text = brokenRelease((w) => { stepNamed(w, ON_NPM.name)['continue-on-error'] = true; });
+    expect(releaseRulesOf(text)).toEqual(['release-skip-published']);
+  });
+
+  it('the publish not gated on the npm check', () => {
+    const text = brokenRelease((w) => { delete stepNamed(w, 'Publish').if; });
+    expect(releaseRulesOf(text)).toEqual(['release-skip-published']);
+  });
+
+  it('the publish gated on something else', () => {
+    const text = brokenRelease((w) => { stepNamed(w, 'Publish').if = 'always()'; });
+    expect(releaseRulesOf(text)).toEqual(['release-skip-published']);
+  });
+
   it('the check of the tools removed', () => {
     const text = brokenRelease((w) => { withoutStep(w, 'Check the tools'); });
     expect(releaseRulesOf(text)).toEqual(['release-guards']);
@@ -1262,6 +1303,76 @@ describe('the release guards, run', () => {
       expect(r.code).toBe(1);
       expect(r.out).toContain(message);
     });
+  });
+});
+
+// The npm check, run with a stand-in npm on the PATH that answers `npm view` and `npm pack` as the registry would.
+describe('the npm check, run', () => {
+  const made = [];
+  afterAll(() => {
+    while (made.length) rmSync(made.pop(), { recursive: true, force: true });
+  });
+  const LOCAL = 'sha512-local';
+  // view: what `npm view` prints and its exit code; stderr: what it prints there.
+  const run = ({ view = '', viewCode = 0, stderr = '' }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'saenlabs-kit-on-npm-'));
+    made.push(dir);
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(dir, 'package.json'), '{ "name": "saenlabs-kit", "version": "1.4.0" }\n');
+    writeFileSync(join(dir, 'view.out'), view);
+    writeFileSync(join(dir, 'view.err'), stderr);
+    writeFileSync(join(bin, 'npm'), [
+      '#!/bin/sh',
+      `echo "$*" >> '${join(dir, 'calls')}'`,
+      'case "$1" in',
+      `  view) cat '${join(dir, 'view.out')}'; cat '${join(dir, 'view.err')}' >&2; exit ${viewCode} ;;`,
+      `  pack) echo '[{"name":"saenlabs-kit","integrity":"${LOCAL}"}]' ;;`,
+      '  *) exit 9 ;;',
+      'esac',
+      '',
+    ].join('\n'));
+    chmodSync(join(bin, 'npm'), 0o755);
+    const output = join(dir, 'output');
+    writeFileSync(output, '');
+    const script = stepNamed(parse(readWorkflow(RELEASE)), ON_NPM.name).run;
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: dir,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_OUTPUT: output },
+      encoding: 'utf8',
+    });
+    const calls = (() => { try { return readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n'); } catch { return []; } })();
+    return { code: r.status, out: `${r.stdout}${r.stderr}`, output: readFileSync(output, 'utf8'), calls };
+  };
+
+  it('the same tarball on npm: published=true, a notice, and the run passes', () => {
+    const r = run({ view: `${LOCAL}\n` });
+    expect(r.code).toBe(0);
+    expect(r.output).toBe('published=true\n');
+    expect(r.out).toContain('::notice::saenlabs-kit@1.4.0 is already on npm with the same tarball');
+    expect(r.calls).toEqual(['view saenlabs-kit@1.4.0 dist.integrity', 'pack --dry-run --json --ignore-scripts']);
+  });
+
+  it('another tarball on npm for this version: the run stops (break-it)', () => {
+    const r = run({ view: 'sha512-other\n' });
+    expect(r.code).toBe(1);
+    expect(r.output).toBe('');
+    expect(r.out).toContain('::error::saenlabs-kit@1.4.0 is already on npm with another tarball');
+  });
+
+  it('the version not on npm (E404): published=false, and the publish runs', () => {
+    const r = run({ viewCode: 1, stderr: 'npm error code E404\nnpm error 404 No match found for version 1.4.0\n' });
+    expect(r.code).toBe(0);
+    expect(r.output).toBe('published=false\n');
+    expect(r.calls).toEqual(['view saenlabs-kit@1.4.0 dist.integrity']);
+  });
+
+  it('any other npm error: the run stops', () => {
+    const r = run({ viewCode: 1, stderr: 'npm error code ETIMEDOUT\n' });
+    expect(r.code).toBe(1);
+    expect(r.output).toBe('');
+    expect(r.out).toContain('ETIMEDOUT');
+    expect(r.out).toContain('::error::could not ask npm whether saenlabs-kit@1.4.0 exists');
   });
 });
 

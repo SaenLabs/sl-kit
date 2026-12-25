@@ -3,7 +3,9 @@
 # npm adds provenance on its own. Only the publish job gets an OIDC token; it runs in the `npm` environment, which
 # waits for the maintainer's approval, and it stops before publishing unless the tagged commit is on main and the tag
 # equals the version in package.json. The publish waits for `verify`, which runs the same test groups as ci.yml, one
-# job per group side by side (scripts/test-group.mjs), and for `checks`, which runs the other checks once.
+# job per group side by side (scripts/test-group.mjs), and for `checks`, which runs the other checks once. When the
+# maintainer has already published this version by hand, the job skips the publish and passes if npm holds exactly
+# the tarball of this checkout, and fails if npm holds another tarball for this version.
 # RELEASING.md lists the maintainer's steps; tests/workflows.test.mjs enforces each rule of this file.
 name: Release
 
@@ -104,5 +106,35 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME does not match the version in package.json ($version)"
             exit 1
           fi
+      # The maintainer may publish a version by hand from their own terminal before or after tagging it. Then there is
+      # nothing to publish: this step reads the registry only (no repo code runs) and lets the run pass when npm has
+      # this version with exactly the tarball of this checkout, and stops it when npm has this version with another
+      # tarball. Any npm error other than "not found" stops it too.
+      - name: Check whether npm already has this version
+        id: on_npm
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if registry="$(npm view "$name@$version" dist.integrity 2>"$RUNNER_TEMP/npm-view.err")"; then
+            :
+          elif grep -q 'E404' "$RUNNER_TEMP/npm-view.err"; then
+            registry=""
+          else
+            cat "$RUNNER_TEMP/npm-view.err"
+            echo "::error::could not ask npm whether $name@$version exists"
+            exit 1
+          fi
+          if [ -z "$registry" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          local_integrity="$(npm pack --dry-run --json --ignore-scripts | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8'))[0].integrity")"
+          if [ "$registry" != "$local_integrity" ]; then
+            echo "::error::$name@$version is already on npm with another tarball ($registry, this checkout packs $local_integrity)"
+            exit 1
+          fi
+          echo "::notice::$name@$version is already on npm with the same tarball, so this run has nothing to do"
+          echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Publish
+        if: steps.on_npm.outputs.published != 'true'
         run: npm publish
