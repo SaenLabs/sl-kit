@@ -15,7 +15,7 @@
  *
  *   1. A repo with the copy's core and guard layers synced in by its own CLI (epic-repo.mjs), `watchman.enabled`,
  *      `everyMin` 1, committed on main; the fixture home and the scene's state folder.
- *   2. The owner runs `hooks.mjs add` in the repo in a terminal (`script` on Linux, `expect` on macOS gives it one; the typed answer is `yes`):
+ *   2. The owner runs `hooks.mjs add` in the repo in a terminal (`script` on Linux, python3's pty module on macOS gives it one; the typed answer is `yes`):
  *      the launcher copy and the fixture home's ~/.claude/settings.json entries. Every SessionStart entry there runs
  *      as Claude Code runs it (bash -c, CLAUDE_PROJECT_DIR and working folder the session's cwd, the SessionStart
  *      JSON on stdin) with cwd the fixture home (the Mac's home folder as the kit sees it).
@@ -50,24 +50,51 @@ const print = (uid, label) => runText('/bin/launchctl', ['print', `gui/${uid}/${
 const realState = (uid) => ({ loaded: print(uid, REAL_LABEL).status === 0, plist: readText(join(realAgents(), `${REAL_LABEL}.plist`)) })
 /** The hook commands of one event in a settings file ([] when none). */
 const entriesOf = (file, event) => (json(existsSync(file) ? readFileSync(file, 'utf8') : 'null')?.hooks?.[event] ?? []).flatMap((group) => group.hooks ?? []).filter((one) => one.type === 'command')
-/** The expect script that types `yes` at `hooks.mjs add` in a pseudo terminal; argv 0 is node, the exit is add's. */
-const EXPECT = [
-  'set timeout 60',
-  'spawn -noecho [lindex $argv 0] .saen/hooks.mjs add',
-  'expect { -re {type yes} { send "yes\\r"; exp_continue } eof }',
-  'lassign [wait] pid id os code',
-  'exit $code',
-].join('\n')
+/**
+ * A Python driver that runs `node .saen/hooks.mjs add` in a pseudo terminal (pty.fork), types `yes` once the question
+ * is printed, and exits with add's exit code. It has its own limit: past 60 s it kills add's whole group and exits 124,
+ * so the scene never waits for ever (the expect version of 2026-12-25 hung 9 h on the Mac: no yes was typed and
+ * spawnSync's SIGTERM did not end expect). argv 1 is node.
+ */
+const PTY = `import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], '.saen/hooks.mjs', 'add'])
+seen, sent, end = b'', False, time.time() + 60
+while True:
+    if time.time() > end:
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        sys.stdout.write('\\npty: hooks.mjs add over 60 s; killed\\n')
+        sys.exit(124)
+    ready, _, _ = select.select([fd], [], [], 0.5)
+    if fd in ready:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            data = b''
+        if not data:
+            break
+        seen += data
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        if not sent and b'type yes' in seen:
+            os.write(fd, b'yes\\r')
+            sent = True
+_, status = os.waitpid(pid, 0)
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
+`
 /**
  * `hooks.mjs add` in a terminal. util-linux: `script -qec <cmd> /dev/null` with the answer on stdin. macOS: BSD
  * `script` refuses a stdin that is not a terminal ("tcgetattr/ioctl: Operation not supported on socket", the Mac run
- * of 2026-12-25), so the system's /usr/bin/expect opens the terminal and types the answer.
+ * of 2026-12-25), so python3's pty module opens the terminal and types the answer (PTY above). SAEN_M8_PTY=python
+ * takes the Python route on Linux too, to test it there.
  */
 function addInTerminal(top, env, home) {
-  if (process.platform !== 'darwin') return spawnSync('script', ['-qec', `'${process.execPath}' .saen/hooks.mjs add`, '/dev/null'], { cwd: top, env, input: 'yes\n', encoding: 'utf8', timeout: 60_000 })
-  const file = join(home, 'hooks-add.exp')
-  writeFileSync(file, `${EXPECT}\n`)
-  return spawnSync('/usr/bin/expect', [file, process.execPath], { cwd: top, env, encoding: 'utf8', timeout: 90_000 })
+  if (process.platform !== 'darwin' && process.env.SAEN_M8_PTY !== 'python') return spawnSync('script', ['-qec', `'${process.execPath}' .saen/hooks.mjs add`, '/dev/null'], { cwd: top, env, input: 'yes\n', encoding: 'utf8', timeout: 60_000 })
+  const file = join(home, 'hooks-add.py')
+  writeFileSync(file, PTY)
+  return spawnSync('python3', ['-I', file, process.execPath], { cwd: top, env, encoding: 'utf8', timeout: 90_000, killSignal: 'SIGKILL' })
 }
 
 if (macOnly()) {

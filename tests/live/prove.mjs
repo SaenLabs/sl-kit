@@ -136,7 +136,10 @@ export const ROWS = Object.freeze([
 export const GUARD = pathToFileURL(join(HERE, 'row25-home.mjs')).href
 export function fixtureEnv(env) {
   if (typeof env.HOME !== 'string' || !env.HOME.startsWith(`${realpathSync(tmpdir())}${sep}`)) throw new Error('fixtureEnv: HOME is not a folder under the temporary folder')
-  return Object.assign(env, { NODE_OPTIONS: `--import=${GUARD}`, SAEN_ROW25_HOME: env.HOME })
+  // TMPDIR passes on: the guard acts only for a home under the child's own temporary folder, and on macOS a child
+  // with no TMPDIR takes /tmp while the scene's homes are under /var/folders/… (the Mac run of 2026-12-25: the guard
+  // was off and m8's hooks.mjs add wrote the owner's real ~/.claude/settings.json).
+  return Object.assign(env, { NODE_OPTIONS: `--import=${GUARD}`, SAEN_ROW25_HOME: env.HOME, SAEN_ROW25_TMP: realpathSync(tmpdir()), TMPDIR: env.TMPDIR ?? realpathSync(tmpdir()) })
 }
 export const realHomeCalls = (homes) => homes.reduce((sum, home) => sum + (existsSync(join(home, 'row25-guard.log'))
   ? readFileSync(join(home, 'row25-guard.log'), 'utf8').split('\n').filter((line) => line.includes('REFUSED-REAL-HOME')).length : 0), 0)
