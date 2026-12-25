@@ -24,6 +24,10 @@ import { fileURLToPath } from 'node:url'
 const MARK = Symbol.for('saen-kit.tests.row25-home')
 const home = process.env.SAEN_ROW25_HOME
 const tmp = (() => { try { return fs.realpathSync(os.tmpdir()) } catch { return null } })()
+// The scene's own temporary folder (fixtureEnv sets it): a program started with a TMPDIR of its own (row 37's merge)
+// still counts a home under the scene's folder as a fixture home.
+const sceneTmp = (() => { try { return process.env.SAEN_ROW25_TMP ? fs.realpathSync(process.env.SAEN_ROW25_TMP) : null } catch { return null } })()
+const fixtureHome = (path) => isAbsolute(path) && [tmp, sceneTmp].some((folder) => folder !== null && path.startsWith(`${folder}${sep}`))
 
 function install() {
   const realInfo = os.userInfo
@@ -33,7 +37,7 @@ function install() {
     'writeFileSync', 'renameSync', 'mkdirSync', 'rmSync', 'unlinkSync', 'copyFileSync', 'chmodSync'].map((name) => [name, fs[name]]))
   const under = (path, folder) => path === folder || path.startsWith(`${folder}${sep}`)
   const etc = (path) => under(path, '/etc/saen-kit')
-  const real = (path) => ['.config/saen-kit', '.saen-kit', '.claude'].some((rel) => under(path, join(realHome, rel)))
+  const real = (path) => ['.config/saen-kit', '.saen-kit', '.claude', 'Library/LaunchAgents', '.config/systemd/user'].some((rel) => under(path, join(realHome, rel)))
   const log = (call, path, word) => { try { original.appendFileSync(join(home, 'row25-guard.log'), `${process.pid} ${word} ${call} ${path}\n`) } catch { /* best effort */ } }
   const pathOf = (given) => (typeof given === 'string' ? resolve(given) : given instanceof URL && given.protocol === 'file:' ? fileURLToPath(given) : null)
   const error = (code, call, path) => Object.assign(new Error(`${code}: row 25's fixture home, ${call} '${path}'`), { code, errno: code === 'ENOENT' ? -2 : -13, syscall: call, path })
@@ -52,4 +56,13 @@ function install() {
   syncBuiltinESMExports()
   return true
 }
-if (typeof home === 'string' && isAbsolute(home) && tmp !== null && home.startsWith(`${tmp}${sep}`) && !globalThis[MARK]) globalThis[MARK] = install()
+// Fail closed: a program started with SAEN_ROW25_HOME set but a home this guard cannot take (not under this program's
+// own temporary folder, e.g. TMPDIR not passed on) stops before it runs, instead of running unguarded against the real
+// home (the Mac run of 2026-12-25, where the guard was silently off).
+if (typeof home === 'string' && !globalThis[MARK]) {
+  if (fixtureHome(home)) globalThis[MARK] = install()
+  else {
+    process.stderr.write(`row25-home: refused: SAEN_ROW25_HOME ${home} is not under this program's temporary folder ${tmp}: the real home is not guarded, so nothing runs (pass TMPDIR on)\n`)
+    process.exit(97)
+  }
+}
