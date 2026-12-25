@@ -214,7 +214,7 @@ describe('install on macOS', () => {
     expect([existsSync(plist(l)), existsSync(installedJson(l))]).toEqual([false, false]) // a repo's pass is not silenced by a watcher that does not run
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out[0]).toBe('watchman: LaunchAgent not installed, every - min, kit - copy; last pass never')
+    expect(l.out.slice(0, 2)).toEqual(['watchman: NOT alive: not installed', 'watchman: LaunchAgent not installed, every - min, kit - copy; last pass never'])
   })
 
   it('a label the user disabled: fails closed with the line that says how to enable it', () => {
@@ -309,7 +309,7 @@ describe('uninstall and status on macOS', () => {
     l.calls.length = 0
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out).toEqual(['watchman: LaunchAgent loaded, every 10 min, kit 1.8.0 copy; last pass 2026-12-18T11:55:00.000Z; runs 7; last exit code 1'])
+    expect(l.out).toEqual(['watchman: NOT alive: last exit code 1', 'watchman: LaunchAgent loaded, every 10 min, kit 1.8.0 copy; last pass 2026-12-18T11:55:00.000Z; runs 7; last exit code 1'])
     expect(l.calls).toEqual([`${LAUNCHCTL} print gui/${uid}/${LABEL}`])
     expect(W.timerState(l.system)).toMatchObject({ installed: true, on: true, agent: 'loaded', runs: 7, lastExit: '1', lastRun: '2026-12-18T11:55:00.000Z', linger: null })
   })
@@ -320,14 +320,14 @@ describe('uninstall and status on macOS', () => {
     l.mac.loaded.clear() // booted out by hand
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out).toEqual(['watchman: LaunchAgent not loaded, every 10 min, kit 1.8.0 copy; last pass never'])
+    expect(l.out).toEqual(['watchman: NOT alive: agent not loaded', 'watchman: LaunchAgent not loaded, every 10 min, kit 1.8.0 copy; last pass never'])
     l.mac.disabled = [LABEL]
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out).toEqual(['watchman: LaunchAgent disabled, every 10 min, kit 1.8.0 copy; last pass never'])
+    expect(l.out).toEqual(['watchman: NOT alive: agent not loaded', 'watchman: LaunchAgent disabled, every 10 min, kit 1.8.0 copy; last pass never'])
     const m = lab()
     expect(W.status(m.system)).toBe(0)
-    expect(m.out).toEqual(['watchman: LaunchAgent not installed, every - min, kit - copy; last pass never'])
+    expect(m.out).toEqual(['watchman: NOT alive: not installed', 'watchman: LaunchAgent not installed, every - min, kit - copy; last pass never'])
     expect(m.calls).toEqual([])
   })
 
@@ -339,6 +339,7 @@ describe('uninstall and status on macOS', () => {
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
     expect(l.out).toEqual([
+      'watchman: NOT alive: no pass yet',
       'watchman: LaunchAgent loaded, every 10 min, kit 1.8.0 copy; last pass never; runs 2; last exit code 0',
       `watchman: node moved: ${join(l.node, 'node')} is gone; run node .saen/watchman.mjs install again`,
       'watchman: the watcher cannot read repos in Documents/Desktop/Downloads: grant node access in System Settings > Privacy & Security > Files and Folders / Full Disk Access, or keep the repos elsewhere',
@@ -347,7 +348,7 @@ describe('uninstall and status on macOS', () => {
     writeFileSync(join(l.node, 'node'), '#!/bin/sh\n', { mode: 0o755 })
     l.out.length = 0
     expect(W.status(l.system)).toBe(0)
-    expect(l.out).toHaveLength(1)
+    expect(l.out).toHaveLength(2) // the alive line and the agent line
   })
 
   it('the timer state watchman.mjs status prints carries the agent word on macOS and none on Linux (its linger stays)', () => {
@@ -400,6 +401,62 @@ describe('SAEN_WATCHMAN_LABEL: a test label for scenes, validated', () => {
       if (before === undefined) delete process.env.SAEN_WATCHMAN_LABEL
       else process.env.SAEN_WATCHMAN_LABEL = before
     }
+  })
+})
+
+describe('story 119.18 DW-3: on macOS the first status line says whether the watchman is alive', () => {
+  const pass = (l, minutes) => {
+    const at = new Date(l.now - minutes * 60_000).toISOString()
+    writeFileSync(join(l.state, 'watchman', 'last-pass'), `${at}\n`, { mode: 0o600 })
+    return at
+  }
+  const statusOf = (l) => {
+    l.out.length = 0
+    expect(W.status(l.system)).toBe(0)
+    return l.out
+  }
+
+  it('loaded, two passes, the last 4 min ago with exit 0: `watchman: alive` with the next pass within one interval; the agent line follows unchanged', () => {
+    const l = lab({ mac: { runs: 2, lastExit: '0' } })
+    expect(W.install(ON, l.system)).toBe(0)
+    const at = pass(l, 4)
+    expect(statusOf(l)).toEqual([
+      `watchman: alive: last pass 4 min ago (${at}), next in about 6 min`,
+      `watchman: LaunchAgent loaded, every 10 min, kit 1.8.0 copy; last pass ${at}; runs 2; last exit code 0`,
+    ])
+  })
+
+  it('a last exit code other than 0, a pass over 3 intervals old, a pass in the future, the agent not loaded: NOT alive', () => {
+    const l = lab({ mac: { lastExit: '78' } })
+    expect(W.install(ON, l.system)).toBe(0)
+    pass(l, 4)
+    expect(statusOf(l)[0]).toBe('watchman: NOT alive: last exit code 78')
+    l.mac.lastExit = '0'
+    const old = pass(l, 45)
+    expect(statusOf(l)[0]).toBe(`watchman: NOT alive: last pass 45 min ago (${old}), over 3 intervals`)
+    const ahead = pass(l, -120)
+    expect(statusOf(l)[0]).toBe(`watchman: NOT alive: a last pass time in the future (${ahead})`)
+    l.mac.loaded.clear()
+    pass(l, 4)
+    expect(statusOf(l)[0]).toBe('watchman: NOT alive: agent not loaded')
+  })
+
+  it('the real `watchman.mjs status` on macOS starts with the alive line, then its 1.9.7 timer line; a last exit code 78 is NOT alive (live row 39)', async () => {
+    const M = await import(pathToFileURL(join(CORE, 'watchman.mjs')).href)
+    const mods = { 'watchman-install.mjs': W, 'watchman-alive.mjs': await import(pathToFileURL(join(CORE, 'watchman-alive.mjs')).href) }
+    const l = lab({ mac: { runs: 2, lastExit: '0' } })
+    expect(W.install(ON, l.system)).toBe(0)
+    const at = pass(l, 4)
+    const run = async (out = []) => [await M.main(['status'], { ...M.SYSTEM, ...l.system, wall: () => l.now, out: (t) => out.push(t), err: (t) => out.push(`err ${t}`), module: (name) => Promise.resolve(mods[name] ?? null) }), ...out.join('').split('\n').slice(0, 2)]
+    expect(await run()).toEqual([0, `watchman: alive: last pass 4 min ago (${at}), next in about 6 min`, `watchman: timer installed, every 10 min, loaded, last run ${at}`])
+    l.mac.lastExit = '78'
+    expect(await run()).toEqual([0, 'watchman: NOT alive: last exit code 78', `watchman: timer installed, every 10 min, loaded, last run ${at}`])
+  })
+
+  it('watchman-launchd.mjs takes it by one import and one call (agentLines)', () => {
+    const text = readFileSync(join(CORE, 'watchman-launchd.mjs'), 'utf8')
+    expect(text.match(/from '\.\/watchman-alive\.mjs'/g)).toHaveLength(1)
+    expect(text.match(/aliveLine\(/g)).toHaveLength(1)
   })
 })
 

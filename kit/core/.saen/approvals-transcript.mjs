@@ -59,7 +59,7 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { gitEnv, SAFE_GIT } from './opt-in.mjs'
+import { gitEnv, SAFE_GIT } from './opt-in.mjs' // 1.9.8 (119.19): tsys.carriedFits (approvals.mjs passes approvals-carried-rule.mjs's) judges a carried record
 
 /** The pair rules, or null when approvals-sessions.mjs or session-roles.mjs cannot be loaded (unloaded() below); the driver's list. */
 const [PAIR, ROLES, DRIVE] = [await import('./approvals-sessions.mjs').catch(() => null), await import('./session-roles.mjs').catch(() => null),
@@ -387,7 +387,7 @@ function fitTests(record, key, session, scope, pair) {
   return [
     [(m) => wordsFit(record.words, m) && dateFits(record.date, m.time), () => `words not found in an owner message of session ${show(session)}`],
     [(m) => m.time < until, () => `the owner message is not older than the former lead's Until: (${new Date(until).toISOString()})`],
-    [(m) => keyFits(m, key), () => `the owner message holds no ${KEY_NAMES[key]}, nor does the question it answers`],
+    [(m) => keyFits(m, key), () => `the owner message holds no ${KEY_NAMES[key]}, nor does the question it answers; ${TITLE[key]} takes ${KEY_NAMES[key]} in the owner's own message or in the question the owner answered (an answer in the question box counts)`],
     [(m) => !refusalStart(m), () => 'the owner message starts with a refusal (no, not, wait, stop, change, hold)'],
     [(m) => !namesOtherEpic(m, scope.epic), () => `the owner message names another epic, not epic ${scope.epic}`],
     [(m) => start !== null && m.time >= start, () => (start === null ? 'the epic folder has no commit yet; commit it, then ask the owner'
@@ -452,7 +452,7 @@ function readLog(session, main, tsys, pair) {
 
 /** checkWords' reading of the logs; `pair` is null in single mode. The messages it picks go to `scope.chosen`. */
 function readWords(records, keys, r1, main, tsys, states, scope, pair) {
-  const [logs, chosen, latest] = [new Map(), (scope.chosen = []), {}]
+  const [logs, chosen, latest] = [new Map(), (scope.chosen = tsys.chosen?.([]) ?? []), {}] // tsys.chosen: approvals-carry.mjs write reads the picks
   const moves = (m, words) => m.kind === 'answer' || opens(m.text, words) // may be the newer one
   const at = (one) => logs.get(one.session).messages.indexOf(one.message)
   const shared = (one, next) => r1 && one.key === 'plan' && next.key === 'ready' && one.message === next.message
@@ -464,7 +464,7 @@ function readWords(records, keys, r1, main, tsys, states, scope, pair) {
     const session = record.session ?? (main === null ? tsys.caller ?? null : sessionOf(main))
     if (!logs.has(session)) logs.set(session, readLog(session, main, tsys, pair))
     const read = logs.get(session)
-    const why = read.ok ? null : show(read.why)
+    const [why, carried] = read.ok ? [null, null] : [show(read.why), tsys.carriedFits?.({ key, record, session, read, tsys, scope, chosen, before }) ?? null]; if (carried === true) continue; else if (carried) { states[key] = carried; continue }
     if (!read.ok) states[key] = read.unchecked ? (scope.unchecked ??= new Set()).add(key) && `${UNCHECKED}${why})` : `session log cannot be read (${why})`
     else if (read.messages.length === 0) states[key] = NO_OWNER
     if (states[key]) continue

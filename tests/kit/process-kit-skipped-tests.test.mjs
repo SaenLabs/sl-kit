@@ -460,3 +460,82 @@ describe('fix pass A (security review L6): commands.skipList is tied to the defa
     expect(verdictOf(none, '')).toMatchObject({ state: 'none' })
   })
 })
+
+// ── 119.16 DW-2: the platform list ───────────────────────────────────────────
+
+describe('119.16 DW-2: a skip the default refs allow on this platform is allowed in every epic', () => {
+  const HERE = process.platform
+  const OTHER = HERE === 'darwin' ? 'linux' : 'darwin'
+  const PLATFORM_REASON = 'needs a tool this platform lacks'
+  /** Commits .saen/skips-by-platform.json on main (a text, or the skips of one platform), then goes back. */
+  const platform = (repo, value, branch = 'main') => {
+    const back = repo.git('rev-parse', '--abbrev-ref', 'HEAD')
+    if (back !== branch) repo.git('checkout', '-q', branch)
+    repo.write('.saen/skips-by-platform.json', typeof value === 'string' ? value : JSON.stringify(value))
+    repo.commit('platform skips')
+    if (back !== branch) repo.git('checkout', '-q', back)
+  }
+  const list = (name, ...tests) => ({ v: 1, [name]: tests.map((test) => ({ check: 'unit', test, reason: PLATFORM_REASON })) })
+  /** The repo under the 1.9.8 rules: a kit lock of 1.9.8 on main (rules-198.mjs). */
+  const adopt = (repo) => {
+    repo.write('.saen/process-kit.lock.json', JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.8', layers: ['core'], files: {} }))
+    repo.commit('kit 1.9.8')
+  }
+
+  it('allowed, its line naming the platform and the reason; the epic list still comes first', () => {
+    const repo = new Repo({ allowed: [['unit', 'a > epic']] })
+    platform(repo, list(HERE, 'a > mac only'))
+    const verdict = verdictOf(repo, 'unit\ta > epic\nunit\ta > mac only\n')
+    expect(verdict).toMatchObject({ state: 'allowed', skipped: 2, allowed: 2, refused: 0, why: null })
+    expect(verdict.lines).toContain(`skipped: unit a > mac only allowed (platform ${HERE}: ${PLATFORM_REASON})`)
+    expect(verdict.lines.at(-1)).toBe('skipped tests: 2, all allowed')
+    const other = verdictOf(repo, 'unit\ta > mac only\n', { epic: null }) // no epic: allowed too
+    expect(other.state).toBe('allowed')
+  })
+
+  it('through the broker: an own-tests record of a run that skips it passes', () => {
+    const repo = new Repo()
+    platform(repo, list(HERE, 'a > mac only'))
+    const r = repo.broker('own-tests', { skips: 'unit\ta > mac only\n' })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stderr).toContain(`skipped: unit a > mac only allowed (platform ${HERE}: ${PLATFORM_REASON})`)
+    expect(repo.skips()).toEqual([expect.objectContaining({ state: 'allowed', skipped: 1, allowed: 1, refused: 0 })])
+  })
+
+  it('B-2: a skip listed under another platform only: refused', () => {
+    const repo = new Repo()
+    platform(repo, list(OTHER, 'a > mac only'))
+    const verdict = verdictOf(repo, 'unit\ta > mac only\n')
+    expect(verdict).toMatchObject({ state: 'refused', refused: 1, why: '1 not in skips-allowed.json' })
+    expect(verdict.lines).toContain('skipped: unit a > mac only is not in skips-allowed.json')
+  })
+
+  it('B-1: the file on the story branch only (or in the work tree only): not read, the skip refused', () => {
+    const repo = new Repo()
+    repo.git('checkout', '-q', '-b', 'story/12.1-a')
+    platform(repo, list(HERE, 'a > mac only'), 'story/12.1-a')
+    expect(verdictOf(repo, 'unit\ta > mac only\n')).toMatchObject({ state: 'refused', refused: 1 })
+    repo.write('.saen/skips-by-platform.json', JSON.stringify(list(HERE, 'a > other')))
+    expect(verdictOf(repo, 'unit\ta > other\n')).toMatchObject({ state: 'refused', refused: 1 })
+  })
+
+  it('B-7: a file in error, under the 1.9.7 rules: the note, and the skip refused as 1.9.7 would refuse it', () => {
+    const repo = new Repo()
+    platform(repo, '{ "v": 1, "linux": [ }')
+    const verdict = verdictOf(repo, 'unit\ta > mac only\n')
+    expect(verdict).toMatchObject({ state: 'refused', refused: 1, why: '1 not in skips-allowed.json' })
+    expect(verdict.lines.find((line) => line.startsWith('platform skips not read: '))).toMatch(
+      /^platform skips not read: \.saen\/skips-by-platform\.json: not strict JSON at [0-9a-f]{12}$/)
+  })
+
+  it('B-7: a file in error, under rules198: refused with its error; with no skip outside the epic list it is not read', () => {
+    const repo = new Repo({ allowed: [['unit', 'a > epic']] })
+    adopt(repo)
+    platform(repo, '{ "v": 1, "linux": [ }')
+    const verdict = verdictOf(repo, 'unit\ta > mac only\n')
+    expect(verdict.state).toBe('refused')
+    expect(verdict.why).toMatch(/^\.saen\/skips-by-platform\.json: not strict JSON at [0-9a-f]{12}$/)
+    expect(verdict.lines.at(-1)).toBe(`skipped tests: refused (${verdict.why})`)
+    expect(verdictOf(repo, 'unit\ta > epic\n')).toMatchObject({ state: 'allowed', refused: 0 })
+  })
+})

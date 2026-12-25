@@ -716,3 +716,124 @@ describe('story 108.4, DW-1: with checks.ready off the READY check reads no chec
     })
   }
 })
+
+// ── story 119.8 DW-7 and DW-8: READY runs the spec check and needs each break-it item ticked with evidence ──
+
+describe('119.8 DW-7: READY under the 1.9.8 rules', () => {
+  const lock = (version) => `${JSON.stringify({ schemaVersion: 1, kitVersion: version, layers: ['core'], files: {} })}\n`
+  const PATH = 'docs/epics/9-demo/stories/STORY-9.1-a.md'
+  const story = ({ doneWhen = '- [x] **DW-1** it works (test: tests/a.test.mjs)\n      - → 1 passed', breaks = null, risk = 'none' } = {}) => [
+    '# STORY-9.1: a', '', `**Model**: ${risk === 'none' ? 'sonnet' : 'opus (the sign-in code path)'}`, `**Risk**: ${risk}`, '',
+    '## Goal', '', 'Return one.', '', '## Tasks', '', '- **T1** it (~30 min). Files: `src/a.mjs`. Meets: DW-1.', '',
+    '## Done When', '', doneWhen, '', ...(breaks === null ? [] : ['## Break-it list', '', ...breaks, '']),
+    '## Files', '', '- Create: `src/a.mjs`', '',
+  ].join('\n')
+  const TICKED = ['- [x] **B-1** empty: refused.', '  - → the empty case passes', '- [x] **B-2** a link: refused.', '  - → the link case passes',
+    '- [x] **B-3** huge: refused.', '  - → the size case passes']
+  /** A repo whose main holds the kit lock `version` and the story; READY run on it. */
+  function readyOn(text, version = '1.9.8', extra = {}) {
+    const made = lab({ '.saen/process-kit.lock.json': lock(version), [PATH]: text, ...extra })
+    return runScript(made.repo, ['--story', join(made.repo, PATH)])
+  }
+
+  it('a tight story with every item and break-it item ticked with evidence: ready', () => {
+    expect(readyOn(story())).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+    expect(readyOn(story({ risk: 'risky — auth', breaks: TICKED }))).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+  })
+  it('a break-it item unticked, or ticked with no evidence line: refused, named', () => {
+    const breaks = ['- [x] **B-1** empty: refused.', '  - → the empty case passes', '- [ ] **B-2** a link: refused.', '- [x] **B-3** huge: refused.', '  a note, no evidence']
+    const r = readyOn(story({ risk: 'risky — auth', breaks }))
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['story-ready: break-it item B-2: unticked', 'story-ready: break-it item B-3: no evidence'])
+  })
+  it('B-9: a story added after Ready with a bare (test) item: READY refused by the spec check', () => {
+    const r = readyOn(story({ doneWhen: '- [x] **DW-1** it works (test)\n      - → 1 passed' }))
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual(['story-ready: spec: STORY-9.1 Done When: DW-1: names no evidence: (test: <path>), (screenshot: <path>), (log line: <text>), (live row R<n>) or (manual: <text>)'])
+  })
+  it('a risky story with too few break-it items, and a story file in no commit: refused', () => {
+    const few = readyOn(story({ risk: 'risky — auth', breaks: TICKED.slice(0, 2) }))
+    expect(few.lines).toEqual(['story-ready: spec: STORY-9.1 Break-it list: 1 items: a risky story has at least 3'])
+    const made = lab({ '.saen/process-kit.lock.json': lock('1.9.8'), 'docs/epics/9-demo/README.md': '# 9\n' })
+    mkdirSync(join(made.repo, 'docs/epics/9-demo/stories'), { recursive: true })
+    writeFileSync(join(made.repo, PATH), story())
+    const r = runScript(made.repo, ['--story', join(made.repo, PATH)])
+    expect(r.status).toBe(1)
+    expect(r.lines).toEqual([expect.stringMatching(/^story-ready: spec: STORY-9\.1 file: no story file at [0-9a-f]{12}$/)])
+  })
+})
+
+describe('119.8 DW-8: READY under the 1.9.7 rules keeps them', () => {
+  it('the same loose story, with no 1.9.8 lock on the default ref: ready', () => {
+    const made = lab({ '.saen/process-kit.lock.json': `${JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.7', layers: ['core'], files: {} })}\n`,
+      'docs/epics/9-demo/stories/STORY-9.1-a.md': ['# STORY-9.1', '', '## Done When', '', '- [x] **DW-1** it works (test)', '  - → ran', '',
+        '## Break-it list', '', '- [ ] **B-1** not ticked', ''].join('\n') })
+    expect(runScript(made.repo, ['--story', join(made.repo, 'docs/epics/9-demo/stories/STORY-9.1-a.md')])).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+  })
+})
+
+// ── story 119.20 DW-11 (A2-M26, ruling R13): a story added after Ready that sets a limit owes a design attack ──
+
+describe('119.20 DW-11, B-12: an added story that sets a limit or accepts a numbered risk owes a design attack before READY', () => {
+  const GATE = () => import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'rereview-gate.mjs')).href)
+  const REC = () => import(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'review-record.mjs')).href)
+  const DIR = 'docs/epics/9-demo'
+  const lock = (version) => `${JSON.stringify({ schemaVersion: 1, kitVersion: version, layers: ['core'], files: {} })}\n`
+  const story = (id, done = 'it returns one', extra = []) => [
+    `# STORY-${id}: a`, '', '**Model**: sonnet', '**Risk**: none', '', '## Goal', '', 'Return one.', '', '## Tasks', '',
+    '- **T1** it (~30 min). Files: `src/a.mjs`. Meets: DW-1.', '', '## Done When', '', `- [x] **DW-1** ${done} (test: tests/a.test.mjs)`,
+    '      - → 1 passed', '', '## Files', '', '- Create: `src/a.mjs`', '', ...extra,
+  ].join('\n')
+  const BATCHES = ['# Epic 9: batches', '', '## Lead rulings', '', '- R4: the limit is accepted.', '', '## Limits shared across stories', '',
+    '| Limit | Value | The test that pins it |', '|---|---|---|', '| Fail-before limit | 10 min | `tests/a.test.mjs` |', ''].join('\n')
+  /** A repo under `version` whose epic's Ready record is committed with story 9.1; story 9.2 (`text`) committed after it. */
+  function added(text, { version = '1.9.8', batches = BATCHES } = {}) {
+    const made = lab({ '.saen/process-kit.lock.json': lock(version), [`${DIR}/BATCHES.md`]: BATCHES,
+      [`${DIR}/README.md`]: '# 9\n\n## Approvals\n\n- **Ready to implement**: 2026-12-20, the owner: "yes, ready to implement"\n',
+      [`${DIR}/stories/STORY-9.1-a.md`]: story('9.1', 'a 90 s limit') })
+    const path = join(made.repo, DIR, 'stories', 'STORY-9.2-b.md')
+    writeFileSync(path, text)
+    writeFileSync(join(made.repo, DIR, 'BATCHES.md'), batches)
+    git(made.repo, 'add', '-A')
+    git(made.repo, 'commit', '-q', '-m', 'story 9.2 after Ready')
+    return { ...made, path, head: git(made.repo, 'rev-parse', 'HEAD') }
+  }
+  const owed = (made) => `design attack owed: story 9.2 was added after Ready and sets a limit or accepts a numbered risk: ` +
+    `node .saen/review-record.mjs start --kind design-attack --epic 9-demo --commit ${made.head.slice(0, 12)}`
+
+  it('B-12: a fix story added after Ready whose Done When says a 90 s limit: READY refused; a design attack on a commit holding it: READY passes', async () => {
+    const made = added(story('9.2', 'it stops after a 90 s limit'))
+    const refused = runScript(made.repo, ['--story', made.path])
+    expect([refused.status, refused.lines]).toEqual([1, [owed(made)]])
+    const R = await REC()
+    const system = { ...R.SYSTEM, stateDir: () => process.env.SAEN_STATE_DIR, cwd: () => made.repo, out: () => {}, err: () => {} }
+    let id = ''
+    expect(await R.main(['start', '--kind', 'design-attack', '--epic', '9-demo', '--commit', made.head], { ...system, out: (t) => (id += t) })).toBe(0)
+    expect(await R.main(['done', '--id', id.trim().split('\n').at(-1), '--findings', 'none'], system)).toBe(0)
+    expect(runScript(made.repo, ['--story', made.path])).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+  })
+  it('B-12: an added story with no number and unit, no limit row and no ruling: no attack owed; the story at Ready owes none either', async () => {
+    const made = added(story('9.2'))
+    expect(runScript(made.repo, ['--story', made.path])).toMatchObject({ status: 0, lines: ['story-ready: ready (1 items)'] })
+    const G = await GATE()
+    expect(G.attackOwed(made.repo, null, join(made.repo, DIR, 'stories', 'STORY-9.1-a.md'), 'HEAD')).toEqual([]) // in the Ready commit's tree
+  })
+  it('each trigger: a unit in the Risk line, accepted risk, a ruling of BATCHES.md, a new limits row naming its test; not under 1.9.7', async () => {
+    const G = await GATE()
+    const cases = [
+      story('9.2').replace('**Risk**: none', '**Risk**: risky — a 64 KiB cap'),
+      story('9.2', 'it works', ['## Notes', '', 'An accepted risk: the cache.', '']),
+      story('9.2', 'it follows R4'),
+    ]
+    for (const text of cases) {
+      const made = added(text)
+      expect(G.attackOwed(made.repo, null, made.path, 'HEAD'), text).toEqual([owed(made)])
+    }
+    const row = added(story('9.2'), { batches: BATCHES.replace('| Fail-before limit |', '| New cap | 5 | `src/a.mjs` |\n| Fail-before limit |') })
+    expect(G.attackOwed(row.repo, null, row.path, 'HEAD')).toEqual([owed(row)])
+    const names = added(story('9.2', 'it names R9 and 5 apples'))
+    expect(G.attackOwed(names.repo, null, names.path, 'HEAD')).toEqual([]) // R9 is no ruling of BATCHES.md; 5 apples is no unit
+    const old = added(story('9.2', 'it stops after a 90 s limit'), { version: '1.9.7' })
+    expect(G.attackOwed(old.repo, null, old.path, 'HEAD')).toEqual([])
+  })
+})

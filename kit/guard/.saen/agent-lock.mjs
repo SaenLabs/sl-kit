@@ -158,8 +158,10 @@
  * .claude/settings.json, .claude/settings.local.json. A pattern fits a path by matchesPath from opt-in.mjs, with
  * letter case folded; this script has no matcher of its own.
  *
- * A JUDGE FILE A STORY OWNS (R13). A write to a judge path is allowed only when all of these hold; anything that
- * cannot be read, or that does not match exactly one story, is a refusal:
+ * A JUDGE FILE A STORY OWNS (R13; the check is story-owns.mjs's since kit 1.9.8, whose header has it in full, with
+ * the 1.9.8 route: a subagent whose cwd is the epic tree, for the story its brief names). A write to a judge path is
+ * allowed only when all of these hold; anything that cannot be read, or that does not match exactly one story, is a
+ * refusal:
  *   - the payload's cwd is in a linked worktree of the path's repo (its .git is a file), not the main checkout;
  *   - that worktree's branch is story/<id>-<slug>;
  *   - exactly one epic folder docs/epics/<NN>-<slug>/ on the local branches named by the repo's integrationBranch
@@ -244,6 +246,7 @@ const NAME = '\x03' // NAME + name + NAME: "$name", in the form text only
 /** Set once opt-in.mjs is loaded: { SAFE_GIT, findTop, gitEnv, matchesPath, openRepo, pathPatternProblem, read… }. */
 let kit
 let grant // adopt-grant.mjs, in watch mode (118.11)
+let owns // story-owns.mjs (119.12); null when it cannot be loaded, and then no story owns a judge file
 
 // ── the trigger: text the reader cannot read is refused only when it holds one of these ──
 
@@ -2156,7 +2159,7 @@ function judgeVerdict(absolute, ctx) {
     return info.patterns.some((p) => mayHold(parts, p)) ? ((ctx.note.end = rel), 'judge') : null
   }
   if (!info.patterns.some((p) => kit.matchesPath(p, rel))) return null
-  if (storyOwns(rel, found.top, ctx) ? (allowed('own'), 1) : allowed()) return null
+  if (owns?.storyOwns(rel, found.top, ctx, ownsParts()) ? (allowed('own'), 1) : allowed()) return null
   return (ctx.note.end = rel), 'judge'
 }
 
@@ -2360,92 +2363,8 @@ function linkedWorktree(top) {
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** R13: true only when the story of this worktree's branch, as committed on its integration branch, lists `rel`. */
-function storyOwns(rel, top, ctx) {
-  try {
-    const cwdTop = kit.findTop(ctx.cwd)
-    if (!cwdTop.ok || cwdTop.top !== top) return false
-    const state = folderState(top)
-    if (!linkedWorktree(top)) return false
-    const id = /^story\/([A-Za-z0-9][A-Za-z0-9.]*)-[^\s]+$/.exec(state.branch ?? '')?.[1]
-    if (!id) return false
-    const info = repoInfo(top)
-    if (!info.ref) return false
-    const settingsEntry = treeEntry(top, info.ref.commit, SETTINGS_FILE)
-    const settingsText = settingsEntry && blobText(top, settingsEntry)
-    const template = settingsText && JSON.parse(settingsText).integrationBranch
-    if (typeof template !== 'string' || !template.includes('{NN}') || !template.includes('{slug}')) return false
-    const branchName = new RegExp(
-      `^${escapeRegExp(template).replace('\\{NN\\}', '(?<NN>[0-9]+)').replace('\\{slug\\}', '(?<slug>[^/]+)')}$`,
-    )
-    const storyName = new RegExp(`^docs/epics/([^/]+)/stories/STORY-${escapeRegExp(id)}-[^/]*\\.md$`)
-    const holding = new Set()
-    let own = null
-    for (const ref of lines(git(top, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).out)) {
-      const m = branchName.exec(ref.slice('refs/heads/'.length))
-      if (!m) continue
-      const folder = `${m.groups.NN}-${m.groups.slug}`
-      const listed = git(top, ['ls-tree', '-r', '-z', '--full-tree', ref, '--', 'docs/epics/'])
-      if (!listed.ok) return false
-      const mine = []
-      for (const line of listed.out.toString('utf8').split('\0')) {
-        const e = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.*)$/s.exec(line)
-        const s = e && storyName.exec(e[4])
-        if (!s) continue
-        holding.add(s[1])
-        if (s[1] === folder) mine.push({ mode: e[1], id: e[3] })
-      }
-      if (mine.length > 1 || (mine.length && own)) return false
-      if (mine.length) own = mine[0]
-    }
-    if (holding.size !== 1 || !own) return false
-    const text = blobText(top, own)
-    return text !== null && filesPaths(text).some((p) => kit.matchesPath(p, rel))
-  } catch {
-    return false
-  }
-}
-
-/** The paths a story's `## Files` lists, read by collision-check.mjs's rules. */
-function filesPaths(text) {
-  const all = text.split(/\r?\n/)
-  const start = all.findIndex((l) => /^## Files\s*$/.test(l))
-  if (start === -1) return []
-  const items = []
-  const paragraph = []
-  let current = null
-  for (const line of all.slice(start + 1)) {
-    if (/^## /.test(line)) break
-    if (line.startsWith('- ')) {
-      current = { text: line.slice(2) }
-      items.push(current)
-    } else if (current && /^\s+\S/.test(line)) current.text += ` ${line.trim()}`
-    else {
-      current = null
-      if (line.trim() !== '') paragraph.push({ text: line.trim() })
-    }
-  }
-  const paths = []
-  for (const item of items.length ? items : paragraph) {
-    const itemText = item.text.trim()
-    if (/^(Read only|Not)\b/i.test(itemText)) continue
-    let depth = 0
-    for (const part of itemText.split(/(`[^`]*`)/)) {
-      if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) {
-        const raw = part.slice(1, -1)
-        if (depth > 0 || raw === '' || /\s/.test(raw)) continue
-        const span = raw.replace(/:\d+(-\d+)?$/, '')
-        if (span.includes('/') || span.includes('.')) paths.push(...expandBraces(span))
-        continue
-      }
-      for (const c of part) {
-        if (c === '(') depth++
-        else if (c === ')' && depth > 0) depth--
-      }
-    }
-  }
-  return paths
-}
+/** What story-owns.mjs (R13, 119.12) reads with: the lock's own git and caches. */
+const ownsParts = () => ({ kit, git, lines, folderState, linkedWorktree, repoInfo, treeEntry, blobText, expandBraces })
 
 // ── the judge-file watch (kit 1.8.8, story 112.4; see THE JUDGE-FILE WATCH above) ──
 
@@ -2584,7 +2503,7 @@ function watchPlaces(cwd) {
       settings: (rel) => SETTINGS_RELS.has(rel.toLowerCase()),
       owns: (rel) => {
         try {
-          return storyOwns(rel, top, { cwd })
+          return owns?.storyOwns(rel, top, { cwd }, ownsParts()) === true
         } catch {
           return false
         }
@@ -2905,7 +2824,7 @@ function checkPayload(bytes) {
   // head.moved: an earlier command in this text may have changed the branch HEAD names (F3)
   // env.gitPlace: GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR was set or exported earlier in this text (N4)
   // transcript, change, note (shared by the copies of ctx): AFTER READY
-  const ctx = { cwd, depth: 0, budget: { work: 0 }, folders: { list: [cwd], unknown: false }, head: { moved: false }, env: { gitPlace: false }, transcript: input.transcript_path, change: isCommand ? args.command : JSON.stringify(args), note: {} }
+  const ctx = { cwd, depth: 0, budget: { work: 0 }, folders: { list: [cwd], unknown: false }, head: { moved: false }, env: { gitPlace: false }, transcript: input.transcript_path, agent: input.agent_id, change: isCommand ? args.command : JSON.stringify(args), note: {} }
   try {
     checkCall(args, isEdit, ctx)
   } catch (error) {
@@ -2967,6 +2886,7 @@ else {
     try {
       // Loaded here, not with a static import, so that a missing or broken opt-in.mjs is a refusal, not a crash.
       kit = await import('./opt-in.mjs')
+      owns = await import('./story-owns.mjs').catch(() => null)
       if (MODE === 'watch') {
         grant = await import('./adopt-grant.mjs')
         line = watchPayload(size > WATCH_INPUT ? null : Buffer.concat(chunks)) ?? undefined

@@ -9,7 +9,7 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -36,6 +36,8 @@ const ENV = {
   GIT_CONFIG_NOSYSTEM: '1', GIT_EDITOR: 'true', GIT_AUTHOR_NAME: 'kit', GIT_AUTHOR_EMAIL: 'kit@example.invalid',
   GIT_COMMITTER_NAME: 'kit', GIT_COMMITTER_EMAIL: 'kit@example.invalid',
 }
+/** 119.15: the tools line full-check.mjs start prints first (owed.mjs nodeCheck), in a repo that asks for no Python. */
+const TOOLS = `full-check: tools: node ${process.versions.node} (${process.execPath}), python: not asked\n`
 let api
 const load = async () => (api ??= await import(pathToFileURL(join(KIT, 'work-state.mjs')).href))
 
@@ -193,6 +195,25 @@ describe('workState: one line that names the state, in the contract order', () =
     expect(workState(repo.dir, { allow: ['tests/new.test.mjs'] })).toBe('the work tree is not clean (1 path)')
   })
 
+  it('119.15 DW-9: when every path counted is an untracked symbolic link, the line says so, and still names no path', async () => {
+    const { workState, treeClean } = await load()
+    const repo = new Repo()
+    symlinkSync(join(repo.root, 'shared-node-modules'), join(repo.dir, 'node_modules'))
+    expect(workState(repo.dir)).toBe('the work tree is not clean (1 path) (1 untracked link: list them in .gitignore when commands.worktreeSetup makes them)')
+    symlinkSync('f.txt', join(repo.dir, 'secret-link'))
+    expect(workState(repo.dir)).toBe('the work tree is not clean (2 paths) (2 untracked links: list them in .gitignore when commands.worktreeSetup makes them)')
+    expect(workState(repo.dir)).not.toMatch(/secret|node_modules/)
+    expect(treeClean(repo.dir)).toBe(false)
+    repo.write('other.txt', 'x\n') // a link and another change: the line of before
+    expect(workState(repo.dir)).toBe('the work tree is not clean (3 paths)')
+    rmSync(join(repo.dir, 'other.txt'))
+    repo.git('add', 'secret-link')
+    repo.git('commit', '-q', '-m', 'a tracked link')
+    rmSync(join(repo.dir, 'secret-link'))
+    repo.write('secret-link', 'now a file\n') // a tracked link changed to a file: not an untracked link
+    expect(workState(repo.dir)).toBe('the work tree is not clean (2 paths)')
+  })
+
   it('DW-3: git that cannot answer is a refusal: the work tree\'s state cannot be read', async () => {
     const { workState } = await load()
     const repo = new Repo()
@@ -269,10 +290,10 @@ describe('the token log, docs/epics/<epic>/_evidence/agent-runs.jsonl, never mak
     const repo = new Repo({ optIn: { agentLimits: true } }) // no commands.verifyPr: start stops after the clean check
     repo.write(LOG, LINE)
     const alone = repo.run(FULL_CHECK, ['start'])
-    expect(alone.stderr).toBe('full-check: refused: commands.verifyPr is missing in HEAD\n')
+    expect(alone.stderr).toBe(`${TOOLS}full-check: refused: commands.verifyPr is missing in HEAD\n`)
     repo.write('new.txt', 'x\n')
     const more = repo.run(FULL_CHECK, ['start'])
-    expect(more.stderr).toMatch(/^full-check: refused: the work tree is not clean/)
+    expect(more.stderr).toMatch(/^full-check: tools: [^\n]*\nfull-check: refused: the work tree is not clean/)
     expect(more.status).toBe(3)
   })
 })
@@ -311,7 +332,7 @@ describe('DW-2: full-check.mjs start refuses each state with exit 3 and starts n
     repo.commit('settings')
     make(repo)
     const r = repo.run(FULL_CHECK, ['start', '--epic', EPIC])
-    expect(r.stderr).toBe(`full-check: refused: ${line}; finish it, then run again\n`)
+    expect(r.stderr).toBe(`${TOOLS}full-check: refused: ${line}; finish it, then run again\n`)
     expect(r.status).toBe(3)
     expect(existsSync(join(repo.state, 'checks')), 'no run was saved').toBe(false)
   })
@@ -320,7 +341,7 @@ describe('DW-2: full-check.mjs start refuses each state with exit 3 and starts n
     const repo = new Repo(FULL_SETTINGS(join(tmpdir(), 'never')))
     repo.write('new.txt', 'x\n')
     const r = repo.run(FULL_CHECK, ['start'])
-    expect(r.stderr).toMatch(/^full-check: refused: the work tree is not clean/)
+    expect(r.stderr).toMatch(/^full-check: tools: [^\n]*\nfull-check: refused: the work tree is not clean/)
     expect(r.status).toBe(3)
   })
 

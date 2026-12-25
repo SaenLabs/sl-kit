@@ -1,0 +1,539 @@
+{
+  "schemaVersion": 1,
+  "why": "Lead ruling 1 (story 119.10): the child-process calls of the test files at 119.10 whose env neither spreads process.env, nor calls childEnv(, nor sets HOME. tests/setup-no-real-home.test.mjs fails on a call not listed here and on an entry whose call is gone, so this list only shrinks; a new test file gets no entry.",
+  "count": 133,
+  "calls": [
+    {
+      "path": "tests/add-companions.test.mjs",
+      "text": "const ran = spawnSync(process.execPath, [join(REPO, 'node_modules/vitest/vitest.mjs'), 'run', '--root', dir, 'tests/kit/process-kit-size-budget.test.mjs', '-t', 'every file kit/kit.json lists'], {"
+    },
+    {
+      "path": "tests/check-public-safe.test.mjs",
+      "text": "const result = spawnSync('git', ['-c', 'init.defaultBranch=main', ...args], {"
+    },
+    {
+      "path": "tests/check-public-safe.test.mjs",
+      "text": "const result = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env: cleanEnv(names) });"
+    },
+    {
+      "path": "tests/check-public-safe.test.mjs",
+      "text": "return spawnSync("
+    },
+    {
+      "path": "tests/cli/package.test.mjs",
+      "text": "const npm = (args, cwd) => spawnSync('npm', args, { cwd, env: npmEnv(), encoding: 'utf8', shell: process.platform === 'win32' })"
+    },
+    {
+      "path": "tests/cli/package.test.mjs",
+      "text": "const npx = (args, cwd) => spawnSync('npx', args, { cwd, env: npmEnv(), encoding: 'utf8', shell: process.platform === 'win32' })"
+    },
+    {
+      "path": "tests/kit/process-kit-1-6-rules.test.mjs",
+      "text": "const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-adopt-grant.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-agent-lock-interpreters.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-agent-lock-launch.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-agent-lock-ready.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-agent-lock.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-agent-start-guard.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-1-8-2.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-1-8-2.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(root, '.saen', 'process-kit-check.mjs')], { cwd: root, encoding: 'utf8', env: ENV })"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-1-8-2.test.mjs",
+      "text": "const r = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', env: ENV })"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-1-8-2.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(root, '.saen', 'process-kit-check.mjs')], { cwd: root, encoding: 'utf8', env: ENV })"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-lows.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-approvals-review-c.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-ask-guard.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',"
+    },
+    {
+      "path": "tests/kit/process-kit-ask-guard.test.mjs",
+      "text": "const child = spawn(process.execPath, [join(pair, '.saen', 'ask-guard.mjs')], { cwd: '/', env: CLEAN })"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check-1-8-8.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, '--epic', EPIC], {"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check-1-8-8.test.mjs",
+      "text": "const both = [1, 2].map(() => new Promise((done) => spawn(process.execPath, [SCRIPT, '--epic', EPIC], { cwd: lab.repo,"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check-1-8-8.test.mjs",
+      "text": "const record = (...words) => spawnSync(process.execPath, [join(CORE, 'review-record.mjs'), ...words], { cwd: lab.repo,"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check.test.mjs",
+      "text": "const child = spawn(process.execPath, [script, ...args], { cwd: this.repo, env: { ...this.env, ...env } })"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-check.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [BROKER, 'run', '--cpu', '1', '--', process.execPath, SCRIPT, '--epic', EPIC],"
+    },
+    {
+      "path": "tests/kit/process-kit-batch-report.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: this.repo, encoding: 'utf8', timeout: 60_000, env: this.env })"
+    },
+    {
+      "path": "tests/kit/process-kit-brief-warning.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-brief-warning.test.mjs",
+      "text": "const child = spawn(process.execPath, [t.script], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-brief-warning.test.mjs",
+      "text": "const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(t.script).href)})`], {"
+    },
+    {
+      "path": "tests/kit/process-kit-builder-return.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-builder-return.test.mjs",
+      "text": "const r = spawnSync('git', args, { cwd: fx.dir, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-check-records-notes.test.mjs",
+      "text": "const record = (l, cwd, words) => spawnSync(process.execPath,"
+    },
+    {
+      "path": "tests/kit/process-kit-check-records-summary.test.mjs",
+      "text": "const git = (...a) => spawnSync('git', ['-c', 'user.name=k', '-c', 'user.email=k@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-check-records.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-check-records.test.mjs",
+      "text": "const id = spawnSync(process.execPath, ['--input-type=module', '-e', `import { repoOf } from ${JSON.stringify(pathToFileURL(join(REPO, 'kit', 'core', '.saen', 'broker-log.mjs')).href)}; console.log(repoOf(process.cwd()).repo)`], { cwd: dir, env: ENV, encoding: 'utf8' }).stdout.trim()"
+    },
+    {
+      "path": "tests/kit/process-kit-command-guard-approvals.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-command-guard-checks.test.mjs",
+      "text": "const r = spawnSync(process.execPath, args, { cwd: this.repo, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-command-guard-review-a.test.mjs",
+      "text": "const child = spawn(process.execPath, [this.script], { cwd: this.repo, env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-command-guard-review-a.test.mjs",
+      "text": "const r = spawnSync(process.execPath, args, { cwd: this.repo, env: this.env({ SAEN_BROKER: 'off' }), encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-deps-gate.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(repo, '.saen', SCRIPT), ...args], { cwd: repo, encoding: 'utf8', env })"
+    },
+    {
+      "path": "tests/kit/process-kit-drive-clean-tree.test.mjs",
+      "text": "const ran = spawnSync(process.execPath, [join(tree, '.saen', 'agent-runs.mjs')], { cwd: tree, env, input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-epic-compare.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, SAEN_STATE_DIR: state } })"
+    },
+    {
+      "path": "tests/kit/process-kit-epic-compare.test.mjs",
+      "text": "expect(spawnSync(process.execPath, [SCRIPT, '.'], { env: { PATH: process.env.PATH, SAEN_STATE_DIR: 'relative' }, encoding: 'utf8' }).status).toBe(3)"
+    },
+    {
+      "path": "tests/kit/process-kit-escalate.test.mjs",
+      "text": "const child = spawn(process.execPath, [script, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before-moves.test.mjs",
+      "text": "const r = spawnSync('git', [...set.flatMap((one) => ['-c', one]), ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before-moves.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, 'run', '--epic', EPIC, ...args], { cwd: l.repo, encoding: 'utf8', env,"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before.test.mjs",
+      "text": "const r = spawnSync('git', [...set.flatMap((one) => ['-c', one]), ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: l.repo, encoding: 'utf8', env: envOf(l, more),"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...nodeRun], { cwd: l.repo, encoding: 'utf8', env,"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before.test.mjs",
+      "text": "const child = spawn(process.execPath, [SCRIPT, ...nodeRun], { cwd: l.repo, env: envOf(l, { MARK: mark }) })"
+    },
+    {
+      "path": "tests/kit/process-kit-fail-before.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [broker, 'run', '--record', 'fail-before', '--epic', EPIC, '--what',"
+    },
+    {
+      "path": "tests/kit/process-kit-failure-log.test.mjs",
+      "text": "const child = spawn('node', [SCRIPT, 'explain', id, '--cause', cause, '--fix', TEXT.fix, '--prevent', TEXT.prevent],"
+    },
+    {
+      "path": "tests/kit/process-kit-failure-log.test.mjs",
+      "text": "const ran = spawnSync('node', [SCRIPT, 'add', '--epic', EPIC, '--what', 'a problem found by hand'], { cwd: lab.repo, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-failure-log.test.mjs",
+      "text": "const bad = spawnSync('node', [SCRIPT, 'list'], { cwd: lab.repo, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-file-times.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(CORE, 'batch-check.mjs'), '--epic', '1-x'], { cwd: repo.top, env, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-file-times.test.mjs",
+      "text": "const run = (...args) => spawnSync(process.execPath, [join(repo.dir, 'driver.mjs'), ...args], { cwd: repo.top, encoding: 'utf8', env, timeout: 90_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-full-check-results.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [script, ...args], { cwd: this.top, encoding: 'utf8', timeout: 90_000,"
+    },
+    {
+      "path": "tests/kit/process-kit-full-check.test.mjs",
+      "text": "const ran = spawnSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'stat=', '-o', 'command='], { encoding: 'latin1', env: {} })"
+    },
+    {
+      "path": "tests/kit/process-kit-gate-list.test.mjs",
+      "text": "const saved = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(join(CORE, 'change-map.mjs'))}).then((m) => m.saveMap(${"
+    },
+    {
+      "path": "tests/kit/process-kit-gate-list.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, '--epic', EPIC, ...args], { cwd: this.repo, encoding: 'utf8',"
+    },
+    {
+      "path": "tests/kit/process-kit-guard-lows-1-8-2.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-live-lend-scene.test.mjs",
+      "text": "const child = spawn(process.execPath, [BROKER, 'run', ...args, '--', ...command], { cwd: s.dir, env: s.env, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-live-lend-scene.test.mjs",
+      "text": "for (const unit of s.units) if (active(unit, s.env)) spawnSync('systemctl', ['--user', 'stop', unit], { env: s.env, stdio: 'ignore', timeout: 30_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-live-lend-scene.test.mjs",
+      "text": "const status = spawnSync(process.execPath, [BROKER, 'status'], { cwd: s.dir, env: s.env, encoding: 'utf8', timeout: 30_000 }).stdout"
+    },
+    {
+      "path": "tests/kit/process-kit-live-lend-scene.test.mjs",
+      "text": "pass = spawnSync(process.execPath, [join(KIT, 'watchman.mjs'), 'pass', '--quick'], { cwd: s.dir, env: s.env, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-lock-sync.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-logs-guard-memory.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-check.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: this.repo, encoding: 'utf8', timeout: 90_000,"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-check.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(CORE, 'broker.mjs'), 'run', '--record', 'merge-readers', '--story', '12.1',"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-story.test.mjs",
+      "text": "const r = spawnSync('git', args, { cwd: this.repo, encoding: 'utf8', env: this.env })"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-story.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, '--epic', EPIC, '--story', id, ...more],"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-story.test.mjs",
+      "text": "spawnSync('git', ['merge', '-q', '--no-ff', 'story/12.1-s'], { cwd: lab.repo, env: lab.env })"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-story.test.mjs",
+      "text": "const r = spawnSync('bash', ['-c', command], { cwd: lab.repo, env: lab.env, encoding: 'utf8', timeout: 90_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-merge-story.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(copy, 'merge-story.mjs'), '--epic', EPIC, '--story', '12.1'],"
+    },
+    {
+      "path": "tests/kit/process-kit-one-matcher.test.mjs",
+      "text": "const r = spawnSync('git', [...IDENTITY, ...args], { cwd: top, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-pair-guard.test.mjs",
+      "text": "const r = spawnSync('git', [...set.flatMap((one) => ['-c', one]), ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-pair-review-a.test.mjs",
+      "text": "const r = spawnSync('git', [...set.flatMap((one) => ['-c', one]), ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-parallel-suite.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [broker, 'run', '--cpu', String(cpu), '--mem', '1G', '--what', 'suite', '--', process.execPath, SCRIPT], {"
+    },
+    {
+      "path": "tests/kit/process-kit-parallel-suite.test.mjs",
+      "text": "const child = spawn(process.execPath, args, { cwd: lab.repo, env: { ...ON, TMPDIR: lab.tmp }, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-parallel-suite.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [lab.runner, '0', '16'], { cwd: lab.repo, encoding: 'utf8', env: { ...ON, TMPDIR: lab.tmp, SAEN_STATE_DIR: state }, timeout: 120_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-pr-base.test.mjs",
+      "text": "const r = spawnSync('git', [...IDENTITY, ...args], { cwd: this.top, encoding: 'utf8', env })"
+    },
+    {
+      "path": "tests/kit/process-kit-red-cut-chain.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [script, ...args], { cwd: this.repo, encoding: 'utf8', timeout: 90_000,"
+    },
+    {
+      "path": "tests/kit/process-kit-require-lease.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 30_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-review-111-records.test.mjs",
+      "text": "const node = (script, env) => spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } })"
+    },
+    {
+      "path": "tests/kit/process-kit-review-gate.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(CORE, name), ...args], { cwd, env: this.env(env), input, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-review-gate.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [wrapper, 'run'], { cwd: lab.top, encoding: 'utf8', timeout: 60_000,"
+    },
+    {
+      "path": "tests/kit/process-kit-run-ledger.test.mjs",
+      "text": "const ran = spawnSync('/bin/ps', args, { env: { LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8', timeout: 10_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-run-ledger.test.mjs",
+      "text": "const ran = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { env: {}, encoding: 'utf8', timeout: 10_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-run-ledger.test.mjs",
+      "text": "const child = spawn(program, args, { cwd, env: {}, detached: true, shell: false, stdio: ['ignore', output, output] })"
+    },
+    {
+      "path": "tests/kit/process-kit-session-guard.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-session-guard.test.mjs",
+      "text": "const child = spawn(process.execPath, [join(repo, '.saen', 'session-guard.mjs'), ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-session-guard.test.mjs",
+      "text": "return spawnSync('sh', ['-c', JSON.parse(guardJson())], { cwd, input, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-session-pair.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],"
+    },
+    {
+      "path": "tests/kit/process-kit-session-pair.test.mjs",
+      "text": "const status = (root) => spawnSync(process.execPath, [join(root, '.saen', 'session-guard.mjs'), 'status'], {"
+    },
+    {
+      "path": "tests/kit/process-kit-session-roles.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',"
+    },
+    {
+      "path": "tests/kit/process-kit-sessions.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',"
+    },
+    {
+      "path": "tests/kit/process-kit-sessions.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: ENV, encoding: 'utf8', timeout: 20_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-sessions.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: args[1] === 'worker' ? tree : dir, env, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-sessions.test.mjs",
+      "text": "const child = spawn(process.execPath, [SCRIPT, 'claim', 'worker', '--session', id, '--epic', '07-seven'], { cwd, env: ENV })"
+    },
+    {
+      "path": "tests/kit/process-kit-size-check.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env, timeout: 30_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-speed-budget.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=budget', '-c', 'user.email=budget@example.invalid', '-c', 'commit.gpgsign=false',"
+    },
+    {
+      "path": "tests/kit/process-kit-stage.test.mjs",
+      "text": "const child = spawn(process.execPath, [script, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-story-ready-records.test.mjs",
+      "text": "const r = spawnSync('git', [...who, ...safe, ...args], { cwd: repo, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-stricter-tests.test.mjs",
+      "text": "const r = spawnSync('git', [...IDENTITY, ...args], { cwd: this.top, encoding: 'utf8', env })"
+    },
+    {
+      "path": "tests/kit/process-kit-turn.test.mjs",
+      "text": "const child = spawn(process.execPath, [...preload, SCRIPT, ...args], { cwd: this.repo, env, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-unit-stacks.test.mjs",
+      "text": "const r = spawnSync('git', [...who, ...args], { cwd: repo, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-unit-stacks.test.mjs",
+      "text": "const r = spawnSync('git', args, { cwd: top, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-units-before-ready.test.mjs",
+      "text": "const r = spawnSync('git', [...who, ...args], { cwd: repo, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-units-before-ready.test.mjs",
+      "text": "const r = spawnSync('git', args, { cwd: repo, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-units-before-ready.test.mjs",
+      "text": "const sh = (command) => spawnSync('bash', ['-c', command], { cwd: made.repo, env, encoding: 'utf8', timeout: 100_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-units-before-ready.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [join(__dirname, '../../kit/core/.saen', name), ...args],"
+    },
+    {
+      "path": "tests/kit/process-kit-watch-agent.test.mjs",
+      "text": "execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman-install.test.mjs",
+      "text": "const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([n]) => !n.startsWith('GIT_'))) })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman-sessions.test.mjs",
+      "text": "const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: ENV, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const ran = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed', '--dry-run', '--quick'], { cwd: here, env, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const refused = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed'], { cwd: here, env, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, env: e, encoding: 'utf8' })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const ran = spawnSync(process.execPath, [join(here, 'watchman.mjs'), 'pass', '--installed', '--dry-run'], { cwd: here, env: e, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const ran = spawnSync(process.execPath, [join(link, 'watchman.mjs'), 'hooks', '--print'], { env: env(), encoding: 'utf8', timeout: 30_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-watchman.test.mjs",
+      "text": "const bad = spawnSync(process.execPath, [join(link, 'watchman.mjs'), 'nonsense'], { env: env(), encoding: 'utf8', timeout: 30_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const startRun = spawnSync(process.execPath, [join(KIT, 'full-check.mjs'), 'start'], { cwd: other, env, encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const stopped = spawnSync(process.execPath, [join(KIT, 'full-check.mjs'), 'stop', '--run', runId], { cwd: other, env, encoding: 'utf8', timeout: 90_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, 'hold', '--', process.execPath, '-e', 'process.exit(0)'], { cwd: HOME, env: envFor(state), encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, 'hold', '--', process.execPath, '-e', 'process.exit(0)', '$(touch x)', '`touch y`'], { cwd, env: envFor(state), encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, 'hold', '--', join(HOME, 'no-such-program')], { cwd: HOME, env: envFor(state), encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, 'hold', '--', process.execPath, '-e', 'process.exit(4)'], { cwd: HOME, env: envFor(state), encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo(), env: envFor(state), encoding: 'utf8', timeout: 60_000 })"
+    },
+    {
+      "path": "tests/kit/process-kit-workers.test.mjs",
+      "text": "const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pathToFileURL(SCRIPT).href)}).then((m) => console.log(Object.keys(m).sort().join(',')))`], {"
+    },
+    {
+      "path": "tests/public-readiness.test.mjs",
+      "text": "const result = spawnSync('git', ['-c', 'init.defaultBranch=main', '-c', 'user.name=Test', '-c',"
+    },
+    {
+      "path": "tests/public-readiness.test.mjs",
+      "text": "const result = spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8', env: cleanEnv(extra), timeout: 60000 });"
+    }
+  ]
+}

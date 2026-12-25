@@ -360,17 +360,37 @@ describe('security L2, L4 and final review Lows 3, 4, 9', () => {
   it('Low 4: commands.worktreeSetup gets a port of its own per story; a failed setup fails the step and its worktree goes', async () => {
     const l = lab({ settings: { commands: { unitAll: 'npx vitest run', worktreeSetup: 'echo {story} {port} >> ../../ports.txt' } }, stories: [['1.1', 'a', 1], ['1.2', 'b', 1]] })
     expect(await start(fake(l), '--no-push')).toBe(0)
-    const ports = readFileSync(join(l.base, 'ports.txt'), 'utf8').trim().split('\n').map((line) => Number(line.split(' ')[1]))
-    expect(ports).toHaveLength(2)
-    expect(new Set(ports).size).toBe(2)
+    const rows = readFileSync(join(l.base, 'ports.txt'), 'utf8').trim().split('\n') // F-M12: the integration worktree first, as story 1.0
+    expect(rows.map((line) => line.split(' ')[0])).toEqual(['1.0', '1.1', '1.2'])
+    const ports = rows.map((line) => Number(line.split(' ')[1]))
+    expect(new Set(ports).size).toBe(3)
     for (const port of ports) expect(port >= 4100 && port <= 4999, String(port)).toBe(true)
-    const m = lab({ settings: { commands: { unitAll: 'npx vitest run', worktreeSetup: 'exit 3' } } })
+    expect(stateOf(l).ports).toEqual(ports)
+    const m = lab({ settings: { commands: { unitAll: 'npx vitest run', worktreeSetup: '[ {story} != 1.1 ] || exit 3' } } })
     expect(await start(fake(m), '--no-push')).toBe(1)
     expect(stateOf(m).end).toBe('stopped: step build:1.1 failed 2 times')
     expect(events(m).filter((e) => /commands\.worktreeSetup failed in .* \(exit 3\)/.test(e.why ?? ''))).toHaveLength(2)
     expect(existsSync(join(m.base, 'wt', '1.1'))).toBe(false)
     const used = [4500]
     expect([D.portOf('0'.repeat(8), used), D.portOf('0'.repeat(8), used)]).toEqual([4100, 4101])
+  }, 60_000)
+  it('F-M12: a setup that fails in the driver\'s integration worktree stops start, and that worktree goes', async () => {
+    const m = lab({ settings: { commands: { unitAll: 'npx vitest run', worktreeSetup: 'exit 3' } } })
+    const f = fake(m)
+    expect(await start(f, '--no-push')).toBe(1)
+    expect(f.calls.err.join('\n')).toContain(`commands.worktreeSetup failed in ${m.int} (exit 3)`)
+    expect(existsSync(m.int)).toBe(false)
+    expect(existsSync(join(m.dir(), 'state.json'))).toBe(false)
+  }, 60_000)
+  it('F-H5: an epic under the 1.9.8 rules: the push step runs no local-gate.mjs verify (refused there), post-status still', async () => {
+    const commands = { unitAll: 'npx vitest run', verifyCommit: 'true', verifyPr: 'true' }
+    const today = new Date().toISOString().slice(0, 10)
+    const l = lab({ settings: { optIn: { localGate: true }, localGate: { lightBranches: ['story/*'] }, commands },
+      files: { '.saen/process-kit.lock.json': JSON.stringify({ kitVersion: '1.9.8' }),
+        [`docs/epics/${EPIC}/README.md`]: `# Epic 1\n\n## Approvals\n\n- **Ready to implement**: ${today}, the owner: "yes, ready to implement epic 1"\n` } })
+    const f = fake(l)
+    expect(await start(f), f.calls.err.join('\n')).toBe(0)
+    expect(f.calls.launch.filter((o) => /^(local-gate|push)/.test(o.id)).map((o) => o.id)).toEqual(['push -u', 'local-gate.mjs post-status'])
   }, 60_000)
   it('Low 9: on a branch the local gate does not make light, the push runs local-gate.mjs verify first and post-status after', async () => {
     const commands = { unitAll: 'npx vitest run', verifyCommit: 'true', verifyPr: 'true' }

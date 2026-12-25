@@ -115,7 +115,7 @@ const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 const HEX64 = /^[0-9a-f]{64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const WHAT = /^[A-Za-z0-9 ._-]{1,64}$/ // as broker.mjs takes --what
+const WHAT = /^[A-Za-z0-9 ._()-]{1,64}$/ // as broker.mjs takes --what
 const SIGNAL = /^SIG[A-Z0-9]{1,12}$/
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
 // eslint-disable-next-line no-control-regex
@@ -233,14 +233,14 @@ export function append(record, system = SYSTEM) {
   return writeRecord(record, system, STORE)
 }
 /** Adds a checked record to the store `name` (storeName) with its lock, size limit and chain: the sha256 of its stored
- * line. Throws why it cannot. */
-export function appendChained(record, system, name, valid) {
+ * line. Throws why it cannot, and what `check(lines)` (given the store's [{ record, line }] under the lock) throws. */
+export function appendChained(record, system, name, valid, check = (lines) => lines) {
   const probe = Buffer.byteLength(`${JSON.stringify({ ...record, prev: ZERO })}\n`)
   if (probe > MAX_LINE) throw new Error('the record is over 1 MiB')
   const state = openState(system)
   const release = lock(state, name, system)
   try {
-    const last = chained(state, name, valid).at(-1)
+    const last = check(chained(state, name, valid)).at(-1) // a use-once rule (review-store.mjs) judged under the lock
     const path = join(state.path, name)
     const stat = lstatSync(path, { throwIfNoEntry: false })
     // one kept: the file moves aside before a line that would take it past the limit (a link or another user's file
@@ -469,7 +469,7 @@ export async function main(args, system = SYSTEM) {
   }
   for (const { record: r, line } of records) {
     const state = skips.get(sha256(line))
-    const facts = `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}` +
+    const facts = r.kind === 'release-run' ? `${r.version} ${r.run} ${r.clean ? 'clean' : 'dirty'} result ${r.what}` : `exit ${r.exit} files ${r.files.length} ${r.clean ? 'clean' : 'dirty'}` +
       (r.kind === 'full-run' ? ` result ${r.what}` : '')
     const shown = state === undefined ? 'skips: not checked (no skip line)' : `skips ${state}`
     system.out(`${r.time} ${r.kind} ${safeText(r.story ?? r.epic ?? '-')} ${r.commit.slice(0, 12)} ${facts} ${shown}\n`)

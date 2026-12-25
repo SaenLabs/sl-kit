@@ -65,6 +65,8 @@
 //       of docs/releases/ only is no batch commit here), its lines after the others;
 //   (4) under the 1.8.5 rules, kit 1.8.8: every check a batch check owed is covered by a full run, and nothing owed was
 //       dropped (owed.mjs owedLines), its lines between (2) and (3).
+//   Kit 1.9.8 (119.3): for an epic under the 1.9.8 rules, epic-pr-rules.mjs prRules198's lines stand in place of (2),
+//   and (2), (4) and the re-run chain are not printed (owedLines moves to release-checks.mjs close).
 // A store that cannot be read: `checks: check records cannot be read: <why>`. `pr` also prints, on stderr, one
 // `check-gate: warning: split this: <file> ...` line for each file the newest full run named (file-times.mjs); never a stop.
 // THE RECORDS FOLDER GUARD, whatever the settings say (review A H1: no tool has a reason to write there). A Bash
@@ -93,6 +95,7 @@ import { covers, isTestFile, read, SYSTEM as RECORDS_SYSTEM } from './check-reco
 import { splitWarnings } from './file-times.mjs'
 import { gitEnv, openRepo, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { owedLines } from './owed.mjs'
+import { prRules198 } from './epic-pr-rules.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
 import { safeText } from './run-ledger.mjs'
 import { stricterPaths } from './stricter-tests.mjs'
@@ -360,6 +363,7 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   const note = from.why === null ? undefined : `checks: ${from.why}`
   const base = from.commit
   const rules = newRules({ git, top, epic, tip: at }, system)
+  const own198 = prRules198(top, epic, base, at, withGit(system, git)) // null: not under the 1.9.8 rules
   const allow = [`docs/epics/${epic}/`, 'docs/releases/']
   const lines = []
   const asking = (fn) => {
@@ -375,15 +379,16 @@ export function prChecks({ repo, epic, branch, base: asked }, system = SYSTEM) {
   else if (rules.now) {
     const [own, told] = [{ ...rules, base: from.how === 'given' && base }, {}]
     const before = lines.length
-    asking(() => fullRunLines(git, top, epic, at, allow, system, own, told))
+    if (own198 === null) asking(() => fullRunLines(git, top, epic, at, allow, system, own, told))
+    else lines.push(...own198)
     const ran = lines.length > before ? told.ran ?? null : null // the chain named what is open after the full run
     const failureList = defaultCommands(git).hashes?.failureList ?? null
-    asking(() => owedLines({ top, epic, head: at, t: rules.t, failureList }, withGit(system, git)))
+    if (own198 === null) asking(() => owedLines({ top, epic, head: at, t: rules.t, failureList }, withGit(system, git)))
     lines.push(...newTipLines({ git, top, epic, tip: at, base, rules, ran }, system))
   } else {
     const light = recordsOf({ kind: 'light-check', epic }, top, system)
     const linked = light.line ? light : lightLinks({ git, top, epic, allow }, system)
-    lines.push(...fullRunLines(git, top, epic, at, allow, system),
+    lines.push(...(own198 ?? fullRunLines(git, top, epic, at, allow, system)),
       ...(light.line ? [light.line] : attempt(() => tipLines(git, at, light.records, epic, allow, linked.links, base),
         [`checks: git cannot read the history of ${short(at)}: run the full check`])))
   }

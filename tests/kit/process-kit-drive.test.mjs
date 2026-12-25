@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -638,6 +639,33 @@ describe('DW-3: the start line and the environment', () => {
       SAEN_GUARD_OVERRIDE: 'r', SAEN_LEASE: 'l', SAEN_STATE_DIR: '/old', NPM_TOKEN: 't', NODE_AUTH_TOKEN: 't', GH_TOKEN: 't', GITHUB_TOKEN: 't', CLAUDE_CONFIG_DIR: '/c' },
     { session: 's', driver: 'd', epic: 'e', stateDir: '/state' })
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/c', SAEN_STATE_DIR: '/state', SAEN_DRIVE_SESSION: 's', SAEN_DRIVE_DRIVER: 'd', SAEN_DRIVE_EPIC: 'e' })
+  })
+})
+
+describe('119.15 DW-8: the story worktrees are set up through worktree-setup.mjs', () => {
+  it('the default refs\' commands.worktreeSetup runs once per story worktree with its story and port, and leaves its record there', async () => {
+    const text = 'echo {story} {port} >> ../../setup.txt' // from <base>/wt/<story>
+    const l = lab({ settings: { commands: { unitAll: 'npx vitest run', worktreeSetup: text } } })
+    const raw = JSON.parse(readFileSync(join(l.root, '.saen', 'process.json'), 'utf8'))
+    writeFileSync(join(l.root, '.saen', 'process.json'), JSON.stringify({ ...raw, commands: { ...raw.commands, worktreeSetup: 'echo tree >> ../setup.txt' } })) // the work tree's: not read
+    const f = fake(l)
+    expect(await startOf(l, f)).toBe(0)
+    const ran = readFileSync(join(l.base, 'setup.txt'), 'utf8').trim().split('\n')
+    expect(ran.map((line) => line.split(' ')[0])).toEqual(['1.0', '1.1', '1.2']) // F-M12: the integration worktree first, as story 1.0
+    for (const line of ran) expect(Number(line.split(' ')[1])).toBeGreaterThanOrEqual(4100)
+    expect(f.calls.run.some(([file]) => file === '/bin/bash')).toBe(false) // no setup of its own any more
+    const tree = join(l.base, 'wt', '1.1')
+    const record = git(tree, 'rev-parse', '--path-format=absolute', '--git-path', 'saen-setup.json').stdout.trim()
+    expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({ v: 1, exit: 0, command: createHash('sha256').update(text).digest('hex') })
+    const int = git(join(l.base, 'wt', '1-int'), 'rev-parse', '--path-format=absolute', '--git-path', 'saen-setup.json').stdout.trim()
+    expect(JSON.parse(readFileSync(int, 'utf8'))).toMatchObject({ v: 1, exit: 0 }) // F-M12: the driver's integration worktree is set up too
+  }, 60_000)
+  it('drive.mjs shrinks: under its 40,940 bytes, and it has no setup code or scriptEnvOf of its own', () => {
+    const source = readFileSync(join(KIT, 'core', '.saen', 'drive.mjs'), 'utf8')
+    expect(Buffer.byteLength(source)).toBeLessThan(40_940)
+    expect(source).not.toContain('commands?.worktreeSetup')
+    expect(source).not.toContain('scriptEnvOf')
+    expect(source).toContain("from './worktree-setup.mjs'")
   })
 })
 

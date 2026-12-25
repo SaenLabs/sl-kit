@@ -39,7 +39,7 @@ The coordinator then drafts the stories and the batch plan from the brief, befor
 story names the brief items it covers, and the stories carry the detailed behaviour. The plan answer (§ 1, "The
 approval gate") covers the brief, the stories and the batch plan together. A change after that answer that drops or
 shrinks what the brief promised comes back to the owner before any story changes; any other change is the
-coordinator's recorded ruling.
+coordinator's recorded ruling. One that edits an approved story's spec still comes back ("The approval gate").
 
 A bug needs no brief: it is a bug-fix story or a fix-lane fix, which states what is wrong, how to reproduce it and
 what should happen, and starts with a test that fails. A bug fix that changes a screen shows the planned screen before
@@ -104,8 +104,36 @@ batch check (`docs/WORKFLOW.md`, "Check order"). The rules:
 8. **Personas are walked once, at the PR.** The plan names the product's user personas and the screens each one
    uses. The one walk of § 3 takes every persona through the built screens. An epic with no screens says so.
 
-No plan review is a step of § 1: the collision check (rule 1) and the design attack ("The model follows the risk")
-run before the plan is shown.
+Each story's release checks are planned with it: what `release-checks.mjs add` will register for it (§ 4).
+
+**The spec check comes first.** Commit the stories and `BATCHES.md`, then run `node .saen/plan-gate.mjs check --epic
+<folder>`: it prints each problem of the tight-spec bar below at HEAD and exits 1 while there is one. Fix them before
+the attack, so the attack judges a plan that can pass.
+
+**The design attack is the plan review**, one per epic. After the stories and the batch plan, the spec check and the
+collision check (rule 1), one fresh **Fable** agent attacks the whole plan once: the design, whether any builder can
+build each story with no design choice of its own, the threat cases of risky stories, limits and numbered risks. Its
+brief carries
+`Stage: design-attack`. Record it: `node .saen/review-record.mjs start --epic <folder> --commit <plan commit> --kind
+design-attack`, then `done --id <id> --findings <ids|none>` (ids `<story id>-<H|M|L><n>` or `E-<H|M|L><n>`), and
+`fixed --id <id> --commit <sha>` once for the commit that writes the findings into the stories. The plan is shown after
+it.
+
+**The tight-spec bar** (`plan-spec.mjs`, `plan-gate.mjs`). Under the 1.9.8 rules the "Ready to implement?" question is
+refused, and a Ready record does not count, until every story passes it and a done design attack covers the **plan
+hash**: a hash over each story's Goal, Tasks, Done When (ticks and evidence aside), Files, Risk line, Model line and
+Break-it list, and `BATCHES.md`. A later change to any of them needs a new design attack. A story has:
+
+- `## Goal`, `## Tasks`, `## Done When` and `## Files`, each once; a `**Model**:` line (`sonnet`, or `opus` with a
+  reason in brackets of 3 or more words); a `**Risk**:` line (`none`, or `risky — <text>`);
+- every Done When item `DW-<n>` with its evidence: `(test: <path>)`, `(screenshot: <path>)`, `(log line: <text>)`,
+  `(live row R<n>)` or `(manual: <text>)`; the template's five fixed lines need none;
+- each task naming `Files:` and `Meets:` DW ids, every DW id met and every Files path in a task;
+- Files items `Create:`, `Modify:` or `Delete:` with one backticked path (no `*`, `?`, `...` or trailing `/`);
+- no `TBD`, `TODO`, `decide`, `as needed`, `if useful`, `if needed`, `where sensible`, `or similar`, `and so on` or
+  `etc` in Goal, Tasks, Done When or Files;
+- risky by its `Risk` line or a Files path matching `riskyPaths`: at least 3 break-it items `- [ ] **B-<n>**`, naming
+  each finding id the attack recorded against it.
 
 **The approval gate.** The coordinator runs `node .saen/plan-page.mjs docs/epics/XX-epic-name`, shows the owner the page
 it writes (`_evidence/plan.html`: the brief, the batch plan and the stories) and asks for the plan answer, once. The
@@ -121,9 +149,12 @@ ruling, recorded in `BATCHES.md` or `STATUS.md` and listed in the report.
   - a new paid service, a cost, or a step only the owner can do (credentials, 2FA, a merge to `main`, a publish);
   - a security or privacy trade-off that lowers protection;
   - a change that drops or shrinks what the approved brief promised (a Done When removed or weakened).
+  - a change to an approved story's Done When, Files, Risk line, Model line or Break-it list, or to the contracts and
+    limits tables of `BATCHES.md` (1.9.8: the commit is refused until the owner answers again, the same one question;
+    ticks and `- →` evidence lines do not count).
 - Rule and record instead of asking:
   - a story added to carry out an approved ruling;
-  - a Done When clarified or made stricter;
+  - a story added with a `**Fixes batch check**` line;
   - design changes after a design attack;
   - a failure that survives two fixes. Escalate the model, then try a different approach. Ask only if it still
     blocks the epic.
@@ -191,15 +222,16 @@ approval in its own question: until a repo runs 1.8.4, two asked in one question
 and the second is refused.
 
 A UI change after the plan approval re-opens it only when it drops or weakens a Done When. After the last answer,
-only the stop-and-ask cases of "The approval gate" ask again.
+only the stop-and-ask cases of "The approval gate" ask again. Under the 1.9.8 rules any change to a Done When is one.
 
 **Three approvals, no more.** After the last answer, a change to a mockup the owner approved needs no new yes: rewritten
 in place, or the same file moved from a path committed at the `UI approved` answer. The PR report lists each one, with
 its before and after, under "Mockups changed after approval", and `check-gate.mjs pr` refuses a report whose list
 differs from the PR head. These still need the owner's yes: a line of the brief's `In scope` or `Out of scope`; a story
 added or removed; a `## Done When` line removed, or its heading gone or doubled; a new or removed mockup; a story that
-had no screens gaining one; and the stop-and-ask cases of "The approval gate" (a cost, an owner-only step, a security
-trade-off, the merge).
+had no screens gaining one; under the 1.9.8 rules, any change to an approved story's Done When, Files, Risk, Model or
+Break-it list; and the stop-and-ask cases of "The approval gate" (a cost, an owner-only step, a security trade-off,
+the merge).
 
 In `pair` mode (`docs/workflow/sessions.md`) the lead asks each question and writes each record with `(session <the
 lead's id>)`; the worker never asks, and its log never counts as the owner's.

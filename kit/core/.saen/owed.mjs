@@ -38,7 +38,9 @@
 // THE NODE VERSION (nodeCheck). Before any part starts: `.nvmrc` (its first line: a version, compared as ^ that
 // version; an alias such as lts/* or node cannot be judged) and package.json engines.node (a range: || sets of
 // comparators with >=, >, <, <=, =, ^, ~, x and *, and hyphen ranges). A Node outside one refuses with one line naming
-// the Node found and the range; one that cannot be judged gives one line, and the run goes on. A part that ends in under
+// the Node found and the range; one that cannot be judged gives one line, and the run goes on. Then (119.15) tool-check.mjs
+// toolCheck: its tools line comes first in the notes, and its refusal is this one; then, only with checks.worktreeReady
+// true on the default refs, worktree-setup.mjs setupRefusal: a worktree never set up, or stale, is refused. A part that ends in under
 // 10 s with exit 1 or 127, with no test result in its log, adds "check `node --version`" (nodeHint).
 //
 // THE PLAN LINE (batchPlan, fullPlan): one line at the start: the planned time (for each part the mean of its last 3
@@ -55,6 +57,8 @@ import { uncleared } from './check-chain.mjs'
 import { appendChained, chained, read as readRecords, storeName, SYSTEM as RECORDS_SYSTEM } from './check-records.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 import { summarize } from './test-summary.mjs'
+import { SYSTEM as TOOLS, toolCheck } from './tool-check.mjs'
+import { setupRefusal } from './worktree-setup.mjs'
 
 export const OWED_ALL = 'FULL'
 const KEYS = ['v', 'time', 'epic', 'commit', 'checks', 'reason']
@@ -191,7 +195,7 @@ export function nodeFits(found, range) {
 const textOf = (top, name) => attempt(() => readFileSync(join(top, name), 'utf8').slice(0, 64 * 1024))
 
 /** { refuse } (one line: the Node is outside a range the repo names) or { notes } (lines; none when all is well). */
-export function nodeCheck(top, found = process.versions.node) {
+export function nodeCheck(top, found = process.versions.node, system = { tools: TOOLS, setup: undefined }) {
   const asks = []
   const nvmrc = textOf(top, '.nvmrc')
   if (nvmrc !== null) {
@@ -210,7 +214,10 @@ export function nodeCheck(top, found = process.versions.node) {
     }
     if (fits === null) notes.push(`${from} holds ${shown}, which cannot be judged here; the run goes on with Node ${found}`)
   }
-  return { notes }
+  const tools = toolCheck(top, { ...system.tools, node: () => ({ version: found, path: process.execPath }) }) // 119.15
+  if (tools.refuse) return { refuse: tools.refuse }
+  const unset = setupRefusal(top, system.setup) // only with checks.worktreeReady true on the default refs
+  return unset ? { refuse: unset } : { notes: [...tools.notes, ...notes] }
 }
 
 const RESULT_LINE = /^\s*(?:(?:not )?ok \d+|[✓✔✖×↓] |FAIL\s)/m

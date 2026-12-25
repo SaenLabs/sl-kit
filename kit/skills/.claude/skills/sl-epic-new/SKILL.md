@@ -271,7 +271,7 @@ the model `docs/WORKFLOW.md` § "Which model runs each stage" gives for story fi
 1. The epic's Phase 1 goal and "why now" (items 2 and 3), and `BRIEF.md`
 2. The specific story title and rough goal
 3. All sibling story titles (for scope context)
-4. Explicit instructions:
+4. Explicit instructions (every agent brief also carries one `Stage: <stage>` line):
    - Read `docs/epics/EPIC-BLUEPRINT.md` § "Story File" first; keep the story file's structure
      (it was written from the kit's template)
    - Read the relevant architecture doc for this story's domain (by short code with an extra
@@ -301,8 +301,8 @@ risk": `opus`, with the reason, and `risky` when the story changes how saved use
 migrated or deleted, or touches money, auth or RLS, a migration, untrusted input, uploads, response
 headers, a command that writes or deletes files or runs scripts, or a file other stories share;
 otherwise `sonnet` and `none`. A risky story's `## Break-it list` holds its attack cases, written
-now. A story whose design touches sign-in, user data or money, and is new or changes, gets the
-design attack before the approval question (Phase 3); other risky stories get none.
+now. Each story also meets the tight-spec bar (`docs/workflow/plan.md`: a `## Tasks` line per step, evidence on each
+Done When item, no vague words) and names the release checks `release-checks.mjs add` will register for it.
 
 ### Batches
 
@@ -321,13 +321,11 @@ Show the summary, the batch plan and the epic folder path, then go to Phase 3.
 ## Phase 3: The owner's asks: the plan, the mockups, "Ready to implement?" (HARD STOP)
 
 The owner is asked at most three times, never once per story or per step (`docs/workflow/plan.md`, "Approvals"). The
-first ask is on the **epic plan**: the brief, `BATCHES.md` and the stories, shown as one page. No plan review is a step
-of it (`docs/WORKFLOW.md` § 1). Before asking:
+first ask is on the **epic plan**: the brief, `BATCHES.md` and the stories, shown as one page. Before asking:
 
 1. **Collision check**: `node .saen/collision-check.mjs docs/epics/NN-name` exits 0 (`docs/WORKFLOW.md` § 1, rule 1).
-2. **Design attack**, where it applies: one fresh **Fable** agent attacks each story whose design touches sign-in,
-   user data or money and is new or changes, once, briefed with the plan's threat-model line and the story's
-   break-it list; its findings are written into the story once.
+2. **Design attack**, one per epic: it is the plan review. One fresh **Fable** agent (`Stage: design-attack`) attacks
+   the whole plan once, briefed with the threat-model line; its findings are written into the stories once.
 3. **Personas**: the README names the product's user personas and the screens each one uses; no persona walk runs
    before the approval. The one walk at the PR takes every persona through the built screens (`docs/WORKFLOW.md`
    § 1, rule 8). An epic with no screens says so in its plan.
@@ -478,8 +476,7 @@ model re-litigate settled decisions. A fresh context makes the story file the co
       (`research-<topic>.md`), cited by the brief and the README before the stories were drafted, or
       they say in one line why no research was needed
 - [ ] Every story has a `**Risk**:` line, and each risky story a `## Break-it list`
-- [ ] The collision check exited 0, and the design attack ran where a story's design touches
-      sign-in, user data or money
+- [ ] The collision check exited 0, and the epic's one design attack ran, its findings written into the stories
 - [ ] The README names the personas and their screens (or the plan says the epic has no screens)
 - [ ] `node .saen/plan-page.mjs` ran after the last change, and the plan question links `_evidence/plan.html`
 - [ ] The owner was asked at most three times: the plan, the mockups only where a story has screens, "Ready to

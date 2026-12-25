@@ -71,9 +71,9 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    units on the fix tip in its worktree (`broker.mjs run --record own-tests --story <NN>.<n> --what <NN>.<n>-units --
    /bin/bash -c '<commands.unitAll>'`), then runs `merge-story.mjs --story <NN>.<n> --branch fix/... --reply <its
    reply>`; then the same complete check again. At most 3 fix rounds a batch.
-4. When every batch is green (1.9.7: the reviews and their fix come before the one full run): the unit tests
-   (`batch-check.mjs --parts units,units-shared`); the fail-before run (`fail-before.mjs run -- <runner> {file}`, run by
-   the keeper with the repo's first runner, below); the security review and the final review of the whole epic diff
+4. When every batch is green (1.9.7: the reviews and their fix come before the final check): the unit tests
+   (`batch-check.mjs --parts units,units-shared`); the fail-before run (`fail-before.mjs run -- <runner> '{file}'`, run
+   by the keeper with the repo's first runner, below); the security review and the final review of the whole epic diff
    (two Fable sessions, side by side). The keeper records each review (`drive-final.mjs`): `review-record.mjs start
    --kind security|final` on the integration tip before its session starts, and `done --findings <ids|none>` with the
    finding ids of its reply after it returns (with the guard layer on, `done` reads the token log, so the keeper first
@@ -82,8 +82,11 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    the story branch `story/<NN>.<n>-final`, its story file (`STORY-<NN>.<n>-final.md`, the last batch, no Fixes line)
    committed and its units recorded by the keeper as above, merged as a story by `merge-story.mjs`, its merge tip bound
    to both reviews (`review-record.mjs fixed`), then the unit tests again (the complete `batch-check.mjs`, no
-   `--parts`, when the first were red). Then the one full run (`full-check.mjs start`, then `wait`), started only when
-   both reviews are done and each fix round is bound, so the review rule lets it start. A drive resumed from kit 1.9.6
+   `--parts`, when the first were red). Under the 1.9.8 rules the final check is the phase `touched` (`touched:1`):
+   `batch-check.mjs` on the final commit, no full run; a red one gets its own fix round (`finalfix:touched`, bound the
+   same way, then `units:3` and `touched:2`), and a red `touched:2` stops the drive. Under 1.9.7 it is the one full run
+   (`full-check.mjs start`, then `wait`), started only when both reviews are done and each fix round is bound, so the
+   review rule lets it start. The rest of step 4 about full runs is 1.9.7's. A drive resumed from kit 1.9.6
    state, whose reviews ran with no records, gets them from the keeper: each review is recorded on `units:1`'s commit
    with the finding ids of its kept reply, and the merged fix round is bound to both. A full run made before the
    reviews (1.9.6's order) is dropped when a fix was asked for, so the one full run comes after it. A red full run
@@ -96,11 +99,19 @@ merged), and the result of each step the keeper ran. The keeper starts what it l
    open, printed and counted) and `judge-check.mjs changed --base <the epic's base>` (keeper: a
    refusal ends the drive as `report ready` and opens nothing; a judge file listed ends `report ready: judge files
    changed; the owner pushes`, unless every one listed is a write the lock allowed after Ready: see Limits after
-   Ready); the push of the integration branch (below); `gh pr create`.
+   Ready); the push of the integration branch (below); under 1.9.8 the phase `register` (`drive-register.mjs
+   register`: refused while the PR rule of "The PR's checks" prints a line); `gh pr create`.
+   **The release entries** are the lead's to add, never a builder's (`add` is refused in a story worktree): in the
+   epic's integration worktree, once the stories that change a user-facing path are merged and before the driver
+   reaches `register`, which only checks them, `node .saen/release-checks.mjs add --epic <folder> --what "<what
+   changed>" --verify <kind:value>[,..] [--paths <pattern>[,..]] --evidence <kind>` (kinds `route`, `flow`, `screen`,
+   `device`, `manual`; evidence `test`, `screenshot`, `log-line`, `live-row`, `manual`), or `add --epic <folder>
+   --none "<reason>"`; then commit `docs/releases/checks/next/<folder>.md`.
    **The push** is refused when the epic changes a file under `.github/workflows/`, `.saen/` or `.claude/` or one the
    settings' `judgeFiles` name, other than a write the lock allowed after Ready (`report ready: judge files changed
    (<path>); the owner pushes`), and when a commit since
-   the last green full run changes anything outside `docs/epics/<folder>/` and `docs/releases/`. With `optIn.localGate`
+   the last green full run (1.9.8: touched check) changes anything outside `docs/epics/<folder>/` and
+   `docs/releases/`. With `optIn.localGate`
    on and a branch no `localGate.lightBranches` pattern fits, the push is `local-gate.mjs verify`, `git push`, then
    `local-gate.mjs post-status`. Only `push` and `pr` get `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN` and `NODE_AUTH_TOKEN`;
    every other script step, which may run tests a session wrote, runs without them.
@@ -186,7 +197,7 @@ claude -p --permission-mode default --permission-prompts none --strict-mcp-confi
 | No wrapper past the deny list | only the repo's runners after `--`; `&&`, `;`, `|`, `$(…)` checked per command | real call P5 to P7, P10 |
 | No file written or read outside the work tree | `Edit(./**)`, `Write(./**)`; no git that writes or reads elsewhere | real call P3, P4, P8, P9 |
 | No kill, no unit, no settings edit from a session | DENY (`kill`, `systemctl`, `.claude/`, `~/.claude/`) | the start line holds them |
-| No push of the default branch, nor of unchecked commits | the push step refuses it and `origin/HEAD`, and commits after the full run outside `docs/epics/<folder>/` and `docs/releases/` | push refusal tests |
+| No push of the default branch, nor of unchecked commits | the push step refuses it and `origin/HEAD`, and commits after the final check outside `docs/epics/<folder>/` and `docs/releases/` | push refusal tests |
 | No push of workflow, kit or judge files | the push step and `judge-check.mjs changed` end `report ready`; DENY Edit and Write of `.github/` | judge file tests |
 | No caps above the owner's | `drive.maxUsd`, `drive.maxHours` of the default branch; no resume after a cap without the owner's answer, or after Ready the lead's `--set` at most the ceiling, with the clock kept | ceiling and resume tests |
 | A driver never answers its own cap | `escalate-caps.mjs`: `--lead` on a limit only from the lead role's session, never with a `SAEN_DRIVE_` variable or a listed driver session | lead and driver session tests |

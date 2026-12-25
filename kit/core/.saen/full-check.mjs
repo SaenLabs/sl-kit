@@ -7,7 +7,7 @@
 // tools run-ledger.mjs names. It changes no check, and decides nothing about a merge or a release.
 //
 //   node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]
-//                                   [--changes N] [--again "<reason>"] [--no-review "<reason>"]
+//                                   [--changes N] [--again "<reason>"] [--no-review "<reason>"] [--owner-ruling Q]
 //       starts the check for HEAD in the background and prints the run's id (`started: <id>`), or `queued: <id> waits
 //       for the broker (<reason>) (queue <k>)` when its lease waits in the broker's line, for any reason: room
 //       (`<n> CPUs / <m> GB short`), a name (`stack held by builder '<what>'`) or another; `status` shows the same line.
@@ -72,11 +72,9 @@
 // SAEN_RUN_DIR and SAEN_COMPLETE_FILE; a red run's failed checks are saved, and wait and status print each. Not set:
 // none of this.
 //
-// THE REVIEW RULE (kit 1.9.7, review-gate.mjs, through full-check-results.mjs planOf): on an epic's integration branch
-// start refuses (exit 3) a commit no done final review covers; `--no-review "<reason>"` (10 to 300 printable
-// characters) starts it anyway and the runner records it in the review store with its run id. start and plan print
-// the `review rule:` line. The final lease's label is `<run id> review <id>` or `<run id> no-review` there. A run that
-// passed saves local-gate.mjs's pass record (THE PASS RECORD in full-check-results.mjs).
+// THE REVIEW RULE (1.9.7, review-gate.mjs via full-check-results.mjs planOf): on an epic's integration branch start
+// refuses (exit 3) a commit no done final review covers, unless `--no-review "<reason>"`. THE FULL-RUN RULE (1.9.8,
+// full-run-rule.mjs planOf around it): a default tip, a release start or `--owner-ruling "<quote>"`. Labels: there.
 //
 // KIT 1.8.8 (owed.mjs): start refuses (exit 3) a Node outside the repo's .nvmrc or engines.node first, and prints one
 // `plan:` line (planned time, CPUs, shards) before the runner starts; a failed run that ended in under 10 s with exit
@@ -150,6 +148,7 @@ import { append as appendCheckRecord, read as readCheckRecords, SYSTEM as RECORD
 import { timesEnv } from './file-times.mjs'
 import * as FIRST from './full-check-plan.mjs'
 import * as AROUND from './full-check-results.mjs'
+import * as RULE from './full-run-rule.mjs'
 import { limitOf, makeCut, readCut, scaleOf, timeEnv, timeSettingsOf } from './full-check-time.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { fullPlan, nodeCheck, nodeHint } from './owed.mjs'
@@ -180,7 +179,7 @@ const MAX_NAMED = 5
 const SUMMARY = /^(?:skipped tests|skip line): / // a skip verdict's lines that wait and status print among the others
 const USAGE = [
   'usage: node .saen/full-check.mjs start [--story S] [--epic F] [--port P] [--ports N] [--needs N] [--quiet N]',
-  '                                        [--changes N] [--again "<reason>"] [--no-review "<reason>"]',
+  '                                        [--changes N] [--again "<reason>"] [--no-review "<reason>"] [--owner-ruling "<quote>"]',
   '       node .saen/full-check.mjs plan [the options of start] [--list F]',
   '       node .saen/full-check.mjs wait|status|stop|cut [--run ID]',
 ].join('\n')
@@ -719,7 +718,7 @@ async function finalLease(runId, bytes, abort, onWait, ports, names, plan, syste
   if (outer !== null) return { id: env.SAEN_LEASE, within: true, cpu: { grant: outer.cpu }, mem: { grant: Math.floor(Math.min(gb, outer.mem) * 10 + 1e-9) / 10 }, ports: held.ports }
   const tenth = (n) => Math.floor(n * 10 + 1e-9) / 10
   const mem = tenth(Math.min(2, gb))
-  const spec = { class: 'final', what: plan.label ?? runId, ...(plan.cpu === undefined ? {} : { cpu: plan.cpu }), mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, names, ports, abort }
+  const spec = { class: plan.class ?? 'final', what: plan.label ?? runId, ...(plan.cpu === undefined ? {} : { cpu: plan.cpu }), mem: { min: mem, max: Math.max(mem, tenth(Math.min(gb, Math.max(4, gb / 4)))) }, names, ports, abort }
   // the broker's wait line (`broker: final '<what>' waits <m> min: <reason> (queue <k>)`) is when this run is queued,
   // whatever it waits for: its place and its reason
   const err = (text) => {
@@ -820,7 +819,7 @@ function timeOf(settings, lease, system) {
 }
 
 /** The runner: see THE RUNNER at the top of this file. Returns its exit code; it prints nothing. */
-async function runner({ run: runId, commit, story, epic: epicAsked, port, ports, names, again, 'no-review': noReview }, system) {
+async function runner({ run: runId, commit, story, epic: epicAsked, port, ports, names, again, 'no-review': noReview, 'owner-ruling': ownerRuling }, system) {
   const me = identity(system.pid, system)
   if (me.is !== 'running' || me.group !== system.pid) return 2 // only a runner that `start` started leads its group
   const top = findTop(system.cwd())
@@ -852,7 +851,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
     const { SAEN_BROKER: off, SAEN_LEASE: id } = system.env()
     const live = off !== 'off' && gb === null && attemptOr(() => grantOf(id, system), null) !== null
     limit = leaseLimit(limit, live ? attemptOr(() => brokerSnapshot(system).leases.find((one) => one.id === id), null) : null, computer, cgroup)
-    plan = AROUND.planOf({ settings, top, commit, epicAsked, again, noReview, run: runId }, system)
+    plan = RULE.planOf(AROUND, { settings, top, commit, epicAsked, again, noReview, ownerRuling, run: runId }, system)
     if (plan.refused !== undefined) refuse(plan.refused)
     plan = FIRST.sized(plan, settings, system)
   } catch (error) {
@@ -1042,7 +1041,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
   const recordExit = checked.state === 'refused' && exit?.code === 0 ? { ...exit, code: 1 } : exit
   const recordFacts = { top, commit, epicAsked, result, same, exit: recordExit, seconds, leaseId: lease?.id ?? null,
     cut, command }
-  const { hash, why: notWritten = null } = AROUND.appendRunRecord(recordFacts, system)
+  const { hash, why: notWritten = null } = RULE.runRecord(AROUND, plan, recordFacts, system)
   const skipped = closeSkips(checked, { of: 'full-run', record: hash, commit },
     { ...RECORDS_SYSTEM, stateDir: system.stateDir, cwd: () => top })
   const ended = ok && result === 'failed'
@@ -1069,7 +1068,7 @@ async function runner({ run: runId, commit, story, epic: epicAsked, port, ports,
 
 /** The options in `args`, or null when anything is missing, unknown or badly shaped. */
 function parse([command, ...args]) {
-  const starts = ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--no-review', '--list']
+  const starts = ['--story', '--epic', '--port', '--ports', '--needs', '--quiet', '--changes', '--again', '--no-review', '--owner-ruling', '--list']
   const allowed = {
     start: starts,
     plan: starts,
@@ -1090,6 +1089,7 @@ function parse([command, ...args]) {
     '--list': (value) => value !== '',
     '--again': (value) => AGAIN.test(value) && value.trim().length >= 10,
     '--no-review': (value) => AGAIN.test(value) && value.trim().length >= 10,
+    '--owner-ruling': (value) => value !== '',
     ...Object.fromEntries(KINDS.map((kind) => [`--${kind}`, (value) => value !== ''])),
   }
   const options = { command }
@@ -1234,7 +1234,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
     const missing = await NAMES.outerMissing(env.SAEN_LEASE, asked.names, system) // nothing is written when it refuses
     if (missing !== null) refuse(`inside lease ${env.SAEN_LEASE}, which does not hold ${missing}: pass the names to the outer run`)
   }
-  let plan = AROUND.planOf({ settings, top, commit: head.commit, epicAsked: asked.epic, again: asked.again, noReview: asked['no-review'] }, system)
+  let plan = RULE.planOf(AROUND, { settings, top, commit: head.commit, epicAsked: asked.epic, again: asked.again, noReview: asked['no-review'], ownerRuling: asked['owner-ruling'] }, system)
   if (plan.refused !== undefined) refuse(plan.refused)
   plan = FIRST.sized(plan, settings, system)
   const first = await FIRST.check({ top, head: head.commit, settings, plan, command: filled, runs: attemptOr(() => listRuns(state, system, repoId), []),
@@ -1253,7 +1253,7 @@ async function start(asked, { top, state, repoId, out, err, system }) {
 
   const runId = newRunId(top, system)
   const args = ['--run', runId, '--commit', head.commit]
-  for (const key of ['story', 'epic', 'again', 'no-review']) if (asked[key] !== undefined) args.push(`--${key}`, asked[key])
+  for (const key of ['story', 'epic', 'again', 'no-review', 'owner-ruling']) if (asked[key] !== undefined) args.push(`--${key}`, asked[key])
   if (asked.port !== undefined) args.push('--port', String(asked.port))
   if (asked.ports !== undefined) args.push('--ports', String(asked.ports))
   for (const kind of KINDS) if (asked.names[kind]?.length > 0) args.push(`--${kind}`, asked.names[kind].join(','))

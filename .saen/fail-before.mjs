@@ -46,11 +46,16 @@
 // out again after its run, so the base worktree holds only that one: 110.12) and run with
 // `node <this folder>/broker.mjs run --record fail-before --epic <folder> --what 'fail-before probed' -- node <this
 // file> probe <path> ... -- <command>` in the worktree, the environment without GIT_*. On exit 7 the helpers it names
-// are brought in from HEAD and the file is run again (at most 8 runs). The record the broker wrote last decides: a
+// are brought in from HEAD and the file is run again (at most 8 runs). THE LIMIT (1.9.8): each run goes through
+// fail-before-limit.mjs runLimited with the default refs' failBefore.fileMinutes (rules-198.mjs; 10 when missing): a
+// run over it, or stopped by a signal, is `not proven (limit)` or `not proven (stopped by <signal>)`, whatever its
+// exit. Else the record the broker wrote last decides: a
 // proof `failed on the base` (or moved, split, backfill); exit 0 `passed on the base`; no record, a signal or exit
 // 126 and over `did not run`; any other exit `not proven` (never a failing test). After each run the base worktree is
 // put back to the base commit (git reset --hard, git clean -fd: ignored files, such as what commands.worktreeSetup
-// installed, are kept), so what one file's run left behind never stops the next. One line a file, then a total.
+// installed, are kept), so what one file's run left behind never stops the next. One line a file, then a total. A run
+// that runs no file ends with `fail-before: ran no file: <why>` (no test file added or changed; every file skipped, with
+// the count; the files not brought in), its exit code unchanged (1.9.8, story 119.19).
 // UNFINISHED WORK (work-state.mjs): in the caller's tree, before anything is made, a merge, rebase, am, cherry-pick
 // or revert not finished, or a tree not clean, refuses the run (exit 1): `fail-before: refused: <line>; finish it,
 // then run again`. In the base worktree the broker refuses the same, except that the one test file brought in may be
@@ -73,6 +78,8 @@ import { isTestFile, PROBED, read as readRecords, SYSTEM as RECORDS_SYSTEM } fro
 import { claimedBy, EXITS, helpersFrom, probe as probeOf, probeWords } from './fail-before-moves.mjs'
 import { gitEnv, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 import { commitOf, defaultCommit, prBase } from './pr-base.mjs'
+import { runLimited } from './fail-before-limit.mjs'
+import { readDefaultRelease } from './rules-198.mjs'
 import { safeText } from './run-ledger.mjs'
 import { entryOf, passedLines, stricterPaths } from './stricter-tests.mjs'
 import { workState } from './work-state.mjs'
@@ -182,7 +189,7 @@ function parse(args) {
   const exact = asked.command.filter((word) => word === FILE_WORD).length
   const inside = asked.command.filter((word) => word !== FILE_WORD && word.includes(FILE_WORD)).length
   if (exact !== 1 || inside !== 0 || asked.command[0] === FILE_WORD) {
-    throw bad(`${FILE_WORD} must stand in the command exactly once, as a word of its own`)
+    throw bad(exact === 0 && inside === 0 ? `no ${FILE_WORD} in the test command; in zsh an unquoted ${FILE_WORD} before > is read as a redirection: quote it as '${FILE_WORD}'` : `${FILE_WORD} must stand in the command exactly once, as a word of its own`) // 119.19 DW-7, R34
   }
   return asked
 }
@@ -217,6 +224,8 @@ function plan(asked, system) {
   const checks = readDefaultChecks(top, git)
   if (checks.error) throw new Stop(3, `the default branch's settings are in error: ${checks.error}`)
   const patterns = checks.checks.testFiles
+  const { error: unset, fileMinutes: minutes } = readDefaultRelease(top) // the default refs' failBefore.fileMinutes (119.11)
+  if (unset) throw new Stop(3, `the default branch's settings are in error: ${unset}`)
   let setup = null
   if (git('cat-file', '-e', `${main}:.saen/process.json`).status === 0) {
     const read = readCommitSettings(main, top)
@@ -267,7 +276,7 @@ function plan(asked, system) {
   const stricter = stricterPaths({ top, head, base, epic: asked.epic, paths: files.map((f) => f.path) }, system)
   if (!stricter.ok) throw new Stop(1, `refused: ${stricter.why}`)
   const ctx = { top, base, head, isTest: (path) => isTestFile(path, patterns) }
-  return { top, head, base, patterns, setup, files, left, stricter, mutations, ctx }
+  return { top, head, base, patterns, setup, files, left, stricter, mutations, ctx, minutes }
 }
 
 /** The record that names `path` alone among its test files, with `sum`, on `base`. */
@@ -334,6 +343,7 @@ async function runAll(asked, facts, system) {
   for (const line of facts.left) say(line)
   if (facts.files.length === 0 && facts.left.length === 0) {
     say(`no test file added or changed since the base ${short(base)}; nothing to run`)
+    say('ran no file: no test file added or changed') // 1.9.8 (119.19): a run that runs no file says so last
     return 0
   }
   const listed = () => system.records({ kind: 'fail-before', epic: asked.epic }, top)
@@ -371,6 +381,7 @@ async function runAll(asked, facts, system) {
     try {
       if (!made.added) throw new Stop(1, `git cannot add a worktree of the base ${short(base)}`)
       say(`base ${short(base)} in ${safeText(made.tree)}`)
+      say(`each file stops at ${facts.minutes} min (failBefore.fileMinutes of the default branch)`)
       const env = Object.fromEntries(Object.entries(system.env()).filter(([key]) => !key.startsWith('GIT_')))
       const track = (one) => (child = one)
       if (facts.setup !== null && stopped === null) {
@@ -397,7 +408,7 @@ async function runAll(asked, facts, system) {
             process.execPath, fileURLToPath(import.meta.url), 'probe', file.path, ...probeWords({ head: facts.head,
               brought, report }), '--', ...words]
           rmSync(report, { force: true })
-          ran = await system.run(process.execPath, args, made.tree, env, track)
+          ran = await runLimited({ program: process.execPath, args, cwd: made.tree, env, onChild: track }, facts.minutes) // 119.11
           try {
             putBack(made.tree, system) // the next file's run sees only its own (review L1)
           } catch (error) {
@@ -410,7 +421,8 @@ async function runAll(asked, facts, system) {
         }
         if (ran === null) break
         const shown = safeText(file.path)
-        if (record !== null && proof(record, asked.epic)) {
+        if (ran.why) counts.unproven++, say(`${shown}: not proven (${ran.why})`) // a limit or a signal is never a proof (119.11)
+        else if (record !== null && proof(record, asked.epic)) {
           counts[record.exit === 1 ? 'failed' : 'kept']++
           say(`${shown}: ${SAID[record.exit]}`)
         } else if (record !== null && record.exit === 0 && record.signal === null) {
@@ -443,6 +455,7 @@ async function runAll(asked, facts, system) {
   passedLines({ ...facts.stricter, passed, epic: asked.epic }).forEach(say)
   const uncounted = passed.filter((path) => !facts.stricter.counted.has(path)).length
   const bad = uncounted + counts.unproven + counts.notRun + notReached + counts.left
+  if (run === 0 && stopped === null) say(`ran no file: ${counts.left === 0 ? `every file skipped (${counts.skipped})` : `${counts.skipped} skipped, ${counts.left} not brought in`}`)
   return bad === 0 && stopped === null ? 0 : 1
 }
 

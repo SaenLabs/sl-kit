@@ -22,7 +22,8 @@
 // broadRules, sessionArgs, childEnv, promptOf, next, judgeInput, parseAction, idleMinutes, runLines, fixStoryText,
 // redOf, isLight, pushProblem, resultOf, answeredBy, ruledBy, LIMITS, capOf, resumeOf, lockAllowed, planPathOf, portOf,
 // ceilingsOf, scriptEnvOf, startRefusal, storyFrom, statusLines, unitText, retroLines, dirtyWhy,
-// commitBooks, commitPaths, judgeBase.
+// commitBooks, commitPaths, judgeBase. 1.9.8: the final gate's phases are drive-register.mjs's (fact `rules198`).
+import { finalPhases, KINDS_198, RED_ONCE, STOP_RED } from './drive-register.mjs'
 
 export const [STORY, UUID, MIN] = [/^\d{1,4}\.\d{1,3}[a-z]?$/, /^[0-9a-f-]{36}$/, 60_000]
 export const CAPS = Object.freeze({ tries: 2, rounds: 3, stallMin: 30, waitMin: 5, usd: 300, hours: 24, tickS: 20, judgeMin: 5, limitWaits: 3 })
@@ -56,7 +57,7 @@ const FIXED = { fixer: 'opus', finalfix: 'opus', security: 'fable', final: 'fabl
 /** The model of a kind from the story's Model line; Fable only for the final and security review. */
 export const modelOf = (kind, story) => FIXED[kind] ?? (kind === 'review' ? (story === 'opus' ? 'sonnet' : 'opus') : story)
 export const ACTIONS = Object.freeze(['more-room', 'fewer', 'another-db', 'cancel <lease id>', 'reorder <story id>', 'fixer <batch>.<round>.<fix id>', 'stop-ask'])
-const INT = new Set(['merge', 'check', 'mergefix', 'units', 'full', 'retro', 'gate', 'push', 'pr']) // one at a time, in the integration tree
+const INT = new Set(['merge', 'check', 'mergefix', 'units', 'full', 'retro', 'gate', 'push', 'pr', ...KINDS_198]) // one at a time, in the integration tree
 const DROP = /^(CLAUDECODE|CLAUDE_CODE_(SESSION_ID|ENTRYPOINT|SSE_PORT)|CLAUDE_(PROJECT_DIR|ENV_FILE|AGENT_SDK_VERSION)|SAEN_(?!STATE_DIR$).*|NPM_TOKEN|NODE_AUTH_TOKEN|(GH|GITHUB|GH_ENTERPRISE)_TOKEN)$/
 export const [kindOf, restOf] = [(id) => id.split(':')[0], (id) => id.slice(id.indexOf(':') + 1)]
 export const storyOf = (id) => restOf(id).split('.').slice(0, 2).join('.')
@@ -124,7 +125,7 @@ export function promptOf(s, id, step) {
       fix: `Fix story ${file}: what to fix is in ${step.why} (its review's High and Medium findings, or a refusal: merge the integration branch in when it says so); its records again.${end}`,
       review: `Review story ${file} for correctness, security and scope.${review}`,
       fixer: `Fix group ${rest.split('.')[2]} of the fix plan ${step.plan ?? '(none: every failure)'}; the run's output is ${step.why}. Change only the group's files, ${fixStory}`,
-      finalfix: rest === 'full' ? `Fix the failures of the full run in ${step.why}, ${fixStory}`
+      finalfix: rest === 'full' || rest === 'touched' ? `Fix the failures of the ${rest === 'full' ? 'full run' : 'touched check'} in ${step.why}, ${fixStory}`
         : `Fix the High and Medium findings in ${s.out('security', 'reply')} and ${s.out('final', 'reply')} and the failures in ${step.why}, ${fixStory}`,
       security: `The security review of the whole epic diff ${s.base}..HEAD ${gate}.${review}`,
       final: `The final review of the whole epic diff ${s.base}..HEAD, every changed line read once; keep only findings you cannot disprove ${gate}.${review}`,
@@ -326,11 +327,9 @@ export function next(f) {
   }
   if (f.stories.length > 0 && batches.every(green)) { // the final gate (1.9.7: the reviews and their fix before the one full run), then the PR
     const fix = st('units:1') === 'red' || (S.security?.findings ?? 0) + (S.final?.findings ?? 0) > 0
-    if (['units:2', 'units:3', 'full:2'].some((id) => st(id) === 'red')) return { start: [], stop: 'still red after the final gate\'s one fix round' }
-    const phases = [['units:1'], ['failbefore'], ['security', 'final'], ...(fix ? [['finalfix'], ['mergefix:final'], ['units:2']] : []), ['full:1'],
-      ...(st('full:1') === 'red' ? [['finalfix:full'], ['mergefix:full'], ['units:3'], ['full:2']] : []), // a red full run: its fix, never a second review
-      ['tier'], ['retro'], ...(f.screens ? [] : [['gate'], ...(f.noPush ? [] : [['push'], ['pr']])])]
-    const left = phases.map((p) => p.filter((id) => !(ok(id) || (['units:1', 'full:1'].includes(id) && st(id) === 'red')))).find((p) => p.length > 0)
+    if (STOP_RED.some((id) => st(id) === 'red')) return { start: [], stop: 'still red after the final gate\'s one fix round' }
+    const phases = finalPhases({ rules198: f.rules198 === true, red: (id) => st(id) === 'red', fix, screens: f.screens, noPush: f.noPush })
+    const left = phases.map((p) => p.filter((id) => !(ok(id) || (RED_ONCE.includes(id) && st(id) === 'red')))).find((p) => p.length > 0)
     if (!left) return { start: [], done: true, walk: Boolean(f.screens) }
     left.forEach(want)
   }

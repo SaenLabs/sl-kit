@@ -213,6 +213,16 @@
 // The key of kit 1.9.7 (story 118.6), as watchman.notify:
 //   fullCheck.splitMinutes      a whole number from 1 to 720; 10. A file whose full-run time is over the lower of this
 //                               and half its planned shard is named "split this" (file-times.mjs)
+// The keys of kit 1.9.8 (119.1), in the read settings only when set, settingsSilenced may not name them, and read from
+// the default refs only (rules-198.mjs readDefaultRelease): docs/workflow/settings-release.md.
+// The keys of kit 1.9.8 (119.15), as those, read from the default refs only by readDefaultChecks:
+//   checks.worktreeReady        true or false; false. true: a check in a linked worktree whose setup never ran, or whose
+//                               package files changed since, is refused (worktree-setup.mjs, owed.mjs nodeCheck,
+//                               broker-builder.mjs). Adoption: set it only after every linked worktree of the repo has run
+//                               `node .saen/worktree-setup.mjs run` once, since every worktree with no record is `never`
+//   tools.python                a path starting with /, or one command word of a-z A-Z 0-9 . _ -, 1 to 200 characters;
+//                               not set. The Python a check uses (tool-check.mjs); the lowest-numbered default ref that
+//                               sets it, and refs that disagree are settings in error
 //
 // WHEN THE SETTINGS ARE IN ERROR, every switch is off and every other value is its default, so today's
 // rules apply. For the quality floor this fails closed: no commands and no exceptions, so the floor fails
@@ -292,7 +302,8 @@
 //   readDefaultChecks(top, run)        { checks: { ready, batch, pr, testFiles } } or { error }: checks.* from the
 //                                      default branch's committed settings, never HEAD's or the work tree's (THE
 //                                      SETTINGS in check-gate.mjs). `top` is openRepo's; run(...args), git there as
-//                                      { status, stdout: text }, is for tests
+//                                      { status, stdout: text }, is for tests. 119.15: checks.worktreeReady only when
+//                                      true, and tools: { python } only when a ref sets it
 //   readDefaultRiskyPaths(top, run)    { riskyPaths } or { error }: riskyPaths (kit 1.9.0) from the default refs' committed
 //                                      copies, as readDefaultChecks reads checks.*
 //   The first two return { ok, errors, settings }. `cwd` is any folder of the repo (default: the working folder).
@@ -428,18 +439,19 @@ const GROUPS = {
   sizeLimit: ['lines', 'warnAt', 'include', 'baseline'],
   watchman: ['enabled', 'everyMin', 'fix', 'sessionIdleMinutes', 'notify'],
   approvals: ['since', 'storyBranch'],
-  checks: ['ready', 'batch', 'pr', 'testFiles'],
+  checks: ['ready', 'batch', 'pr', 'testFiles', 'worktreeReady'],
   drift: ['allow'],
   sessions: ['mode'],
   batchCheck: ['targetMinutes', 'mapMaxCommits'],
-  guard: ['warnAt'],
+  guard: ['warnAt', 'editToolOnly'],
   context: ['remindAt'],
   alerts: ['ownerPush'],
   drive: ['maxUsd', 'maxHours'],
+  releaseChecks: ['routeMap', 'branch'], failBefore: ['fileMinutes'], tools: ['python'],
 }
 /** The quality floor's checks: the commands read here, and the keys of qualityFloor.exceptions. */
 const FLOOR_CHECKS = ['lint', 'typecheck', 'secrets', 'deps']
-const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers', 'unitsBeforeReady']
+const TOP_KEYS = [...Object.keys(GROUPS), 'standingServices', 'judgeFiles', 'commands', 'kitFeedback', 'tokenWeights', 'settingsSilenced', 'riskyPaths', 'batchWorkers', 'unitsBeforeReady', 'mainRun']
 /** A name as the top-level check compares it: in lower case, only ASCII letters and digits, and no `s` at the end. */
 const plainName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/s$/, '')
 /**
@@ -795,6 +807,7 @@ function readKeys(file, errors) {
   readKeys182(file, groups, settings, wrong)
   readKeys185(file, groups, settings, wrong)
   readKeys188(file, groups, settings, wrong)
+  readKeys198(file, groups, settings, wrong)
   const approvals = approvalValues(groups.approvals) // the group's shape was checked above
   for (const error of approvals.errors) errors.push(error)
   settings.approvals = { since: approvals.since, storyBranch: approvals.storyBranch }
@@ -1439,7 +1452,7 @@ const OPEN_COMMANDS = [
 ]
 /** The full names that settingsSilenced may hold: every setting of the kit. */
 const SETTING_NAMES = new Set([
-  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify', 'broker.starveMinutes', 'fullCheck.splitMinutes'].includes(name)), // 1.9.1, 1.9.2, 1.9.5, 1.9.7: an older reader calls them unknown
+  ...Object.entries(GROUPS).flatMap(([group, keys]) => keys.map((key) => `${group}.${key}`)).filter((name) => !['broker.lend', 'broker.shared', 'broker.portBlock', 'drive.maxUsd', 'drive.maxHours', 'watchman.notify', 'broker.starveMinutes', 'fullCheck.splitMinutes', 'guard.editToolOnly', 'checks.worktreeReady'].includes(name) && !/^(?:releaseChecks|failBefore|tools)\./.test(name)), // 1.9.1 to 1.9.8: an older reader calls them unknown
   ...[...FLOOR_CHECKS, ...DB_HOOKS, ...STACK_HOOKS, ...BATCH_COMMANDS.filter((key) => key !== 'ruleUnits'), ...OPEN_COMMANDS].map((key) => `commands.${key}`),
   'standingServices', 'judgeFiles', 'kitFeedback', 'tokenWeights',
 ])
@@ -1527,6 +1540,37 @@ function readKeys188(file, groups, settings, wrong) {
   if (Object.keys(groups.drive).length > 0) settings.drive = {} // kit 1.9.2: absent when not set
   readWhole(groups.drive, 'drive', ['maxUsd'], [1, 100000], settings.drive, wrong)
   readWhole(groups.drive, 'drive', ['maxHours'], [1, 720], settings.drive, wrong)
+}
+
+// ── the keys of kit 1.9.8 (story 119.1) ──
+const ROUTE = /^(?:route|flow|screen|device):[\x20-\x7b\x7d\x7e]{1,120}$/
+function readKeys198(file, { releaseChecks: rc, guard, failBefore, checks, tools }, settings, wrong) {
+  const routes = isObject(rc.routeMap) ? Object.entries(rc.routeMap) : []
+  if (has(rc, 'routeMap') && !isIntIn(routes.length, 1, 200)) wrong('releaseChecks.routeMap', `must be an object of 1 to 200 path patterns, ${found(rc.routeMap)}`)
+  for (const [path, names] of routes) {
+    const bad = pathPatternProblem(path) ?? (Array.isArray(names) && isIntIn(names.length, 1, 50) && names.every((n) => ROUTE.test(String(n)) && typeof n === 'string') ? null : 'must map to 1 to 50 names <route|flow|screen|device>:<1 to 120 of ASCII 32-126 but |>')
+    if (bad) wrong(`releaseChecks.routeMap.${path}`, bad)
+  }
+  if (routes.length > 0) settings.releaseChecks = { routeMap: rc.routeMap }
+  const bad = has(rc, 'branch') && (branchPatternProblem(rc.branch) ?? (rc.branch.split('*').length > 2 ? 'must hold at most one *' : null))
+  if (bad) wrong('releaseChecks.branch', `${bad}, ${found(rc.branch)}`)
+  else if (has(rc, 'branch')) (settings.releaseChecks ??= {}).branch = rc.branch
+  const run = file.mainRun
+  const keys = isObject(run) ? Object.keys(run).sort().join() : null
+  const idle = keys === 'idle' && isObject(run.idle) ? run.idle : {}
+  const time = /^(maxLoad,)?window$/.test(keys) && WINDOW.exec(String(run.window))
+  if (Object.keys(idle).sort().join() === 'maxLoadShare,minutes' && isIntIn(idle.minutes, 5, 720) && isNumberUpTo(idle.maxLoadShare, 1)) {
+    settings.mainRun = { idle: { minutes: idle.minutes, maxLoadShare: idle.maxLoadShare } }
+  } else if (time && time[1] + time[2] !== time[3] + time[4] && (!has(run, 'maxLoad') || isNumberUpTo(run.maxLoad, MAX_LOAD))) {
+    settings.mainRun = { window: run.window, maxLoad: run.maxLoad ?? 0.5 }
+  } else if (run === 'off') settings.mainRun = run
+  else if (has(file, 'mainRun')) wrong('mainRun', `must be "off", { "window", "maxLoad"? } or { "idle": { "minutes", "maxLoadShare" } } (settings-release.md), ${found(run)}`)
+  if (has(guard, 'editToolOnly') && patternList(guard.editToolOnly, 'guard.editToolOnly', [0, MAX_PATTERNS], pathPatternProblem, wrong)) settings.guard.editToolOnly = guard.editToolOnly
+  if (has(failBefore, 'fileMinutes')) readWhole(failBefore, 'failBefore', ['fileMinutes'], [1, 120], (settings.failBefore = {}), wrong)
+  readFlag(checks, 'checks', 'worktreeReady', settings.checks, wrong) // 119.15: in the settings only when set
+  const python = tools.python
+  if (typeof python === 'string' && (/^[A-Za-z0-9._-]{1,200}$/.test(python) || (/^\/.{0,199}$/s.test(python) && !HIDDEN.test(python)))) settings.tools = { python }
+  else if (has(tools, 'python')) wrong('tools.python', `must be a path starting with / or one command word of a-z A-Z 0-9 . _ -, 1 to 200 characters, ${found(python)}`)
 }
 
 /** `show` lines of the 1.8.5 and 1.8.8 keys that are not the default. */
@@ -1943,6 +1987,7 @@ export function readDefaultChecks(top, run = gitText(top)) {
   const checks = { ready: false, batch: false, pr: false, testFiles: [] }
   const commits = defaultRefCommits(run)
   const units = [] // off only when every ref with settings says so
+  let python // 119.15: tools.python of the first ref that sets it; refs that disagree are in error
   if (commits.length === 0) {
     if (!existsSync(join(top, FILE))) return { checks } // no settings in the work tree either: off
     const tree = readWorkTreeSettings(top)
@@ -1956,9 +2001,13 @@ export function readDefaultChecks(top, run = gitText(top)) {
     for (const key of gates) checks[key] ||= settings.checks[key]
     checks.testFiles = [...new Set([...checks.testFiles, ...settings.checks.testFiles])]
     units.push(settings.checks.unitsBeforeReady !== false)
+    if (settings.checks.worktreeReady === true) checks.worktreeReady = true // in the result only when on (119.15)
+    const own = settings.tools?.python
+    if (own !== undefined && python !== undefined && own !== python) return { error: 'tools.python: the default refs disagree' }
+    python ??= own
   }
   if (units.length > 0 && !units.includes(true)) checks.unitsBeforeReady = false
-  return { checks }
+  return python === undefined ? { checks } : { checks, tools: { python } }
 }
 
 // ── the commands ──────────

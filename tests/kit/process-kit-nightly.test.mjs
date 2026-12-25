@@ -71,7 +71,8 @@ async function until(check, ms = 20_000) {
   }
 }
 const alive = (pid) => spawnSync('/bin/kill', ['-0', String(pid)]).status === 0
-const kitFiles = () => Object.fromEntries(['known-failures.mjs', 'opt-in.mjs', 'run-ledger.mjs'].map((f) => [`.saen/${f}`, readFileSync(join(KIT, f), 'utf8')]))
+const KIT_FILES = ['known-failures.mjs', 'opt-in.mjs', 'run-ledger.mjs', 'skips-by-platform.mjs', 'rules-198.mjs', 'approvals-records.mjs', 'approvals-transcript.mjs', 'sessions.mjs', 'session-roles.mjs', 'approvals-sessions.mjs'] // known-failures.mjs and its imports (119.16)
+const kitFiles = () => Object.fromEntries(KIT_FILES.map((f) => [`.saen/${f}`, readFileSync(join(KIT, f), 'utf8')]))
 
 class Lab {
   constructor(name = 'repo') {
@@ -438,8 +439,9 @@ describe('[M4] the printed schedule runs the commit\'s copy, never the checked-o
     // every kit script, as main's .saen holds them all: a new import (broker.mjs -> broker-caps.mjs) is then in main's copy
     const names = readdirSync(KIT).filter((f) => f.endsWith('.mjs'))
     const files = Object.fromEntries(names.map((f) => [`.saen/${f}`, readFileSync(join(KIT, f), 'utf8')]))
-    // off on main, so main's copy prints one line and runs nothing
-    lab.commit({ ...lab.settings(), optIn: { nightly: false } }, { files })
+    // on in main while the schedule is printed (119.7: an off main run prints no schedule); off once the line runs, so
+    // main's copy prints one line and runs nothing
+    lab.commit(lab.settings(), { files })
     const marker = join(lab.dir, 'branch-code-ran')
     lab.commit(lab.settings(), {
       branch: 'story',
@@ -451,6 +453,12 @@ describe('[M4] the printed schedule runs the commit\'s copy, never the checked-o
     const ran = lab.run(['schedule'])
     expect(ran.code).toBe(0)
     const command = ran.out.split('\n').find((line) => /^\d+ \d+ \* \* \* /.test(line)).replace(/^(\S+ ){5}/, '')
+    // main turned off from another clone, so the checkout stays on the story branch with its uncommitted edit
+    const other = join(lab.dir, 'other')
+    git(lab.dir, 'clone', '-q', lab.origin, other)
+    writeFileSync(join(other, '.saen', 'process.json'), `${JSON.stringify({ ...lab.settings(), optIn: { nightly: false } }, null, 2)}\n`)
+    git(other, 'commit', '-q', '-am', 'off on main')
+    git(other, 'push', '-q', 'origin', 'main')
     const tmp = temp('kit-nightly-m4-tmp-')
     const words = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { ...BASE_ENV, TMPDIR: tmp } })
     expect(existsSync(marker)).toBe(false) // the branch's code never ran
@@ -518,7 +526,7 @@ describe('[DW-11] under worktreeRoot, and the turn', () => {
     expect(lab.callLines()).toEqual([])
   })
 
-  it('nightly.turn db: the run waits while another holds the turn db', async () => {
+  it('nightly.turn db (the broker off, 119.7): the run waits while another holds the turn db', async () => {
     const lab = new Lab()
     const [held, released] = [join(lab.dir, 'held'), join(lab.dir, 'released')]
     lab.commit(lab.settings({ nightly: { window: '22:00-05:00', turn: 'db' } }, { verifyPr: `if [ -e ${q(released)} ]; then echo after; else echo before; fi >> ${q(lab.calls)}` }))
@@ -529,7 +537,7 @@ describe('[DW-11] under worktreeRoot, and the turn', () => {
     })
     const holderDone = new Promise((resolve) => holder.on('exit', resolve))
     await until(() => existsSync(held))
-    const { done } = lab.start()
+    const { done } = lab.start(['run'], {}, { SAEN_BROKER: 'off' })
     expect((await done).code).toBe(0)
     await holderDone
     expect(lab.callLines()).toEqual(['after'])
@@ -600,5 +608,228 @@ describe('break-it list', () => {
     expect(lab.run(['run', '--now']).code).toBe(2)
     expect(lab.run(['start']).code).toBe(2)
     expect(lstatSync(lab.repo).isDirectory()).toBe(true)
+  })
+})
+
+// ── story 119.7: the main run on the repo's timing ───────────────────────────
+/** A state folder of its own (0700), with these broker events in leases/events.jsonl when given. */
+function stateWith(events) {
+  const state = temp('kit-nightly-own-state-')
+  if (events) {
+    mkdirSync(join(state, 'leases'), { mode: 0o700 })
+    writeFileSync(join(state, 'leases', 'events.jsonl'), events.map((one) => `${JSON.stringify(one)}\n`).join(''), { mode: 0o600 })
+  }
+  return state
+}
+const IDLE = { idle: { minutes: 5, maxLoadShare: 0.5 } }
+const off = (settings) => ({ ...settings, optIn: { nightly: false } })
+const builderEnd = (minutesBefore) => ({ type: 'end', class: 'builder', what: 'x', time: new Date(Date.parse('2026-12-04T23:30:00Z') - minutesBefore * 60_000).toISOString() })
+
+describe('[119.7 DW-3] mainRun replaces the window and load step, and wins over optIn.nightly', () => {
+  it('mainRun window with optIn.nightly off: it runs; outside that window: skipped with a report', () => {
+    const lab = new Lab()
+    lab.commit(off(lab.settings({ mainRun: { window: '23:00-23:45', maxLoad: 0.5 } })))
+    expect(lab.run(['run'], { clock: ['2026-12-04T22:30:00'] }).code).toBe(0)
+    expect(lab.lastReport()).toMatch(/- result: skipped: outside nightly.window 23:00-23:45 \(it is 22:30\)/)
+    expect(lab.run().code).toBe(0)
+    expect(lab.lastReport()).toMatch(/- result: passed/)
+    expect(lab.callLines()).toHaveLength(1)
+  })
+
+  it('mainRun "off" with optIn.nightly on: one line, exit 0, nothing written', () => {
+    const lab = new Lab()
+    const commit = lab.commit(lab.settings({ mainRun: 'off' }))
+    const ran = lab.run()
+    expect(ran.code).toBe(0)
+    expect(ran.out).toBe(`nightly: off: mainRun is "off" in main's commit ${commit.slice(0, 12)}; nothing ran\n`)
+    expect(existsSync(join(lab.root, 'saen-nightly'))).toBe(false)
+  })
+
+  it('mainRun idle with optIn.nightly off: the last builder lease ended 6 minutes ago, so it runs as a lease', () => {
+    const lab = new Lab()
+    lab.commit(off(lab.settings({ mainRun: IDLE })))
+    const ran = lab.run(['run'], {}, { SAEN_STATE_DIR: stateWith([builderEnd(6)]) })
+    expect(ran.code, ran.err).toBe(0)
+    expect(lab.lastReport()).toMatch(/- result: passed/)
+    expect(lab.callLines()).toHaveLength(1)
+  })
+
+  it('[B-1] [B-3] [B-4] idle, not idle: an end 4 minutes ago, a load share of 0.9, an event log that is a link: no run, no report', () => {
+    const lab = new Lab()
+    lab.commit(off(lab.settings({ mainRun: IDLE })))
+    const linked = stateWith(null)
+    mkdirSync(join(linked, 'leases'), { mode: 0o700 })
+    const elsewhere = join(temp(), 'events.jsonl')
+    writeFileSync(elsewhere, '')
+    symlinkSync(elsewhere, join(linked, 'leases', 'events.jsonl'))
+    const cases = [
+      [{}, stateWith([builderEnd(4)]), /skipped: a builder lease ended 4 min ago \(within mainRun.idle.minutes 5\) \(an idle tick: no report\)/],
+      [{ load: 14.4, cpus: 16 }, stateWith(null), /skipped: the load is 0.90 per CPU, over mainRun.idle.maxLoadShare 0.5/],
+      [{}, linked, /skipped: the broker's event log cannot be read \(.+\), so the machine is not known to be idle/],
+    ]
+    for (const [fake, state, line] of cases) {
+      const ran = lab.run(['run'], fake, { SAEN_STATE_DIR: state })
+      expect(ran.code, ran.err).toBe(0)
+      expect(ran.out).toMatch(line)
+    }
+    expect(lab.reports()).toEqual([])
+    expect(lab.callLines()).toEqual([])
+  })
+})
+
+describe('[119.7 B-2] idle, with a live lease or a run going: not started', () => {
+  it('a live builder lease in the state folder: skipped, no report; a tick while an idle run goes: skipped, exit 0', async () => {
+    const lab = new Lab()
+    const [started, holding] = [join(lab.dir, 'started'), join(lab.dir, 'holding')]
+    lab.commit(off(lab.settings({ mainRun: IDLE }, { verifyPr: `touch ${q(started)}; sleep 2; ${lab.mark('verify')}` })))
+    const state = stateWith(null)
+    const holder = spawn(process.execPath, [join(KIT, 'broker.mjs'), 'run', '--class', 'builder', '--cpu', '1', '--mem', '1G', '--what', 'held', '--',
+      process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(holding)}, 'x'); setTimeout(() => {}, 20000)`], { cwd: lab.repo, env: { ...BASE_ENV, SAEN_STATE_DIR: state }, stdio: 'ignore' })
+    const holderDone = new Promise((resolve) => holder.on('exit', resolve))
+    try {
+      await until(() => existsSync(holding))
+      const ran = lab.run(['run'], {}, { SAEN_STATE_DIR: state })
+      expect([ran.code, ran.out]).toEqual([0, expect.stringContaining("nightly: skipped: a builder lease is live ('held') (an idle tick: no report)")])
+    } finally {
+      holder.kill('SIGTERM')
+      await holderDone
+    }
+    const quietState = stateWith(null)
+    const first = lab.start(['run'], {}, { SAEN_STATE_DIR: quietState })
+    await until(() => existsSync(started))
+    const second = lab.run(['run'], {}, { SAEN_STATE_DIR: quietState })
+    expect([second.code, second.out]).toEqual([0, 'nightly: skipped: another nightly run is going (an idle tick: no report)\n'])
+    expect((await first.done).code).toBe(0)
+    expect(lab.reports()).toHaveLength(1)
+    expect(lab.callLines()).toHaveLength(1)
+  }, 60_000)
+})
+
+describe('[119.7 DW-2] once per commit', () => {
+  it('[B-5] idle: two idle periods on the same commit give one run; a new commit runs again', () => {
+    const lab = new Lab()
+    const commit = lab.commit(off(lab.settings({ mainRun: IDLE })))
+    const state = stateWith(null)
+    expect(lab.run(['run'], {}, { SAEN_STATE_DIR: state }).code).toBe(0)
+    const again = lab.run(['run'], { clock: ['2026-12-05T03:00:00'] }, { SAEN_STATE_DIR: state })
+    expect(again.code).toBe(0)
+    expect(again.out).toContain(`nightly: skipped: ${commit.slice(0, 12)} already ran (an idle tick: no report)`)
+    expect(lab.reports()).toHaveLength(1)
+    expect(lab.callLines()).toHaveLength(1)
+    lab.commit(off(lab.settings({ mainRun: IDLE }, { verifyPr: lab.mark('second') })))
+    expect(lab.run(['run'], { clock: ['2026-12-05T03:10:00'] }, { SAEN_STATE_DIR: state }).code).toBe(0)
+    expect(lab.callLines()).toHaveLength(2)
+  })
+
+  it('window: a commit that ran is skipped the next night, with a report', () => {
+    const lab = new Lab()
+    const commit = lab.commit(lab.settings())
+    expect(lab.run().code).toBe(0)
+    expect(lab.run(['run'], { clock: ['2026-12-05T23:30:00'] }).code).toBe(0)
+    expect(lab.lastReport()).toContain(`- result: skipped: ${commit.slice(0, 12)} already ran`)
+    expect(lab.callLines()).toHaveLength(1)
+  })
+})
+
+describe('[119.7 DW-4] the full run rule (H6): only a default ref\'s commit', () => {
+  const LOCK = { '.saen/process-kit.lock.json': `${JSON.stringify({ kitVersion: '1.9.8' })}\n` }
+
+  it('under the 1.9.8 rules, the default tip runs and says so', () => {
+    const lab = new Lab()
+    const commit = lab.commit(lab.settings(), { files: LOCK })
+    const ran = lab.run()
+    expect(ran.code, ran.err).toBe(0)
+    expect(ran.out).toContain(`nightly: full run rule: ${commit.slice(0, 12)} is a default ref's tip (the main run)`)
+    expect(lab.callLines()).toHaveLength(1)
+  })
+
+  it('F-M10: while a release is open (the start row and ticks on main), each tick is a quiet skip: exit 0, one line, no report, nothing runs', async () => {
+    const lab = new Lab()
+    const start = lab.commit(lab.settings(), { files: LOCK })
+    const RC = await import(pathToFileURL(join(KIT, 'release-checks.mjs')).href)
+    expect(await RC.main(['start', '--version', '1.0.0'], { ...RC.SYSTEM, stateDir: () => temp('kit-nightly-rc-'), cwd: () => lab.repo, wall: () => Date.now(), out: () => {}, err: () => {} })).toBe(0)
+    const [tip, ran] = [lab.commit(null), lab.run()]
+    expect([ran.code, ran.err, ran.out, lab.reports(), lab.callLines()]).toEqual([0, '', `nightly: skipped: the release of 1.0.0 is open (its start commit ${start.slice(0, 12)}; only documents since): the release run covers ${tip.slice(0, 12)}, no main run until it closes (no report)\n`, [], []])
+  })
+
+  it.each([['scratch', {}], ['feature/epic-5-demo', { 'docs/epics/5-demo/README.md': '# 5-demo\n' }]])(
+    'nightly.branch set to %s: refused, exit 1, nothing runs', (branch, files) => {
+      const lab = new Lab()
+      lab.commit(lab.settings({ nightly: { window: '22:00-05:00', branch } }), { files: LOCK })
+      mkdirSync(join(lab.repo, 'docs', 'epics', '5-demo'), { recursive: true })
+      const commit = lab.commit(lab.settings(), { branch, files })
+      const ran = lab.run()
+      expect(ran.code).toBe(1)
+      expect(lab.lastReport()).toContain(`- result: refused\n- why: full run rule: ${commit.slice(0, 12)} is neither a default ref's tip nor a release start commit`)
+      expect(lab.callLines()).toEqual([])
+    })
+})
+
+describe('[119.7 DW-5] the run holds a broker lease; the turn when the broker is off', () => {
+  const statusRun = (lab, statusFile) => lab.settings({}, { verifyPr: `${q(process.execPath)} ${q(join(KIT, 'broker.mjs'))} status > ${q(statusFile)}` })
+
+  it("broker on: a nightly lease 'main-run <commit 12>' is live while the command runs, and its end is logged", () => {
+    const lab = new Lab()
+    const statusFile = join(lab.dir, 'status')
+    const commit = lab.commit(statusRun(lab, statusFile))
+    const state = stateWith(null)
+    const ran = lab.run(['run'], {}, { SAEN_STATE_DIR: state })
+    expect(ran.code, ran.err + lab.lastReport()).toBe(0)
+    expect(readFileSync(statusFile, 'utf8')).toMatch(new RegExp(`nightly.*main-run ${commit.slice(0, 12)}`))
+    const events = readFileSync(join(state, 'leases', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    expect(events.filter((one) => one.what === `main-run ${commit.slice(0, 12)}`).map((one) => [one.type, one.class])).toEqual([['grant', 'nightly'], ['end', 'nightly']])
+  })
+
+  it('SAEN_BROKER=off: no lease, the turn as before', () => {
+    const lab = new Lab()
+    const statusFile = join(lab.dir, 'status')
+    const commit = lab.commit(statusRun(lab, statusFile))
+    const state = stateWith(null)
+    const ran = lab.run(['run'], {}, { SAEN_STATE_DIR: state, SAEN_BROKER: 'off' })
+    expect(ran.code, ran.err).toBe(0)
+    expect(readFileSync(statusFile, 'utf8')).not.toContain(`main-run ${commit.slice(0, 12)}`)
+    expect(existsSync(join(state, 'leases', 'events.jsonl')) ? readFileSync(join(state, 'leases', 'events.jsonl'), 'utf8') : '').not.toContain('main-run')
+  })
+})
+
+describe('[119.7 DW-6] the schedule, and a red run names the epics merged since the last green run', () => {
+  it('idle: a tick every 10 minutes; off: main run: off, exit 0, nothing printed to install', () => {
+    const lab = new Lab()
+    lab.commit(off(lab.settings({ mainRun: IDLE })))
+    const idle = lab.run(['schedule'])
+    expect(idle.code).toBe(0)
+    const lines = idle.out.split('\n')
+    expect(lines.filter((line) => /^\*\/10 \* \* \* \* cd /.test(line))).toHaveLength(1)
+    expect(lines).toContain('OnCalendar=*:0/10')
+    lab.commit(lab.settings({ mainRun: 'off' }))
+    const stopped = lab.run(['schedule'])
+    expect(stopped.code).toBe(0)
+    expect(stopped.out).toMatch(/^nightly: main run: off/)
+    expect(stopped.out).not.toMatch(/\* \* \*|OnCalendar/)
+  })
+
+  it('a red run after two merged fixture epics names both; a red run with no green report says so', () => {
+    const lab = new Lab()
+    lab.commit(lab.settings({}, { verifyPr: 'exit 1' }))
+    expect(lab.run().code).toBe(1)
+    expect(lab.lastReport()).toContain('## Merged since the last green run\n\n- no green run on record')
+    lab.commit(lab.settings(), { files: { 'a.txt': 'green\n' } })
+    expect(lab.run(['run'], { clock: ['2026-12-04T23:40:00'] }).code).toBe(0)
+    const merged = []
+    for (const folder of ['5-alpha', '6-beta']) {
+      git(lab.repo, 'checkout', '-q', '-b', `feature/epic-${folder}`)
+      mkdirSync(join(lab.repo, 'docs', 'epics', folder), { recursive: true })
+      writeFileSync(join(lab.repo, 'docs', 'epics', folder, 'README.md'), `# ${folder}\n`)
+      git(lab.repo, 'add', '-A')
+      git(lab.repo, 'commit', '-q', '-m', `epic ${folder}`)
+      git(lab.repo, 'checkout', '-q', 'main')
+      git(lab.repo, 'merge', '-q', '--no-ff', '-m', `Merge branch 'feature/epic-${folder}'`, `feature/epic-${folder}`)
+      merged.push(git(lab.repo, 'rev-parse', 'HEAD'))
+    }
+    lab.commit(lab.settings({}, { verifyPr: 'exit 1' }))
+    expect(lab.run(['run'], { clock: ['2026-12-04T23:50:00'] }).code).toBe(1)
+    const report = lab.lastReport()
+    expect(report).toMatch(/- result: failed/)
+    expect(report).toContain(`## Merged since the last green run\n\n- ${merged[0].slice(0, 12)} 5-alpha\n- ${merged[1].slice(0, 12)} 6-beta\n`)
   })
 })

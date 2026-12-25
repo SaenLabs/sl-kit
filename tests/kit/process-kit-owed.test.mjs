@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,6 +22,8 @@ afterAll(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true })
 })
 const C1 = 'a'.repeat(40)
+/** 119.15: the tools line nodeCheck's notes start with, in a folder that asks for no Python. */
+const tools = (version) => `tools: node ${version} (${process.execPath}), python: not asked`
 
 function lab() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-owed-')))
@@ -157,17 +159,80 @@ describe('DW-5: the Node version', () => {
       'asks for v20.11.1: switch to a Node in that range (nvm use), then run again. Nothing ran' })
     expect(nodeCheck(folder({ 'package.json': JSON.stringify({ engines: { node: '>=18 <21' } }) }), '25.1.0').refuse)
       .toContain('this is Node 25.1.0, and package.json engines.node asks for >=18 <21')
-    expect(nodeCheck(folder({ '.nvmrc': '20\n' }), '20.18.0')).toEqual({ notes: [] })
-    expect(nodeCheck(folder({}), '25.1.0')).toEqual({ notes: [] })
+    expect(nodeCheck(folder({ '.nvmrc': '20\n' }), '20.18.0')).toEqual({ notes: [tools('20.18.0')] }) // 119.15: the tools line first
+    expect(nodeCheck(folder({}), '25.1.0')).toEqual({ notes: [tools('25.1.0')] })
   })
   it('break-it: an alias it cannot judge gives one line, and the run goes on', () => {
     expect(nodeCheck(folder({ '.nvmrc': 'lts/*\n' }), '25.1.0'))
-      .toEqual({ notes: ['.nvmrc holds lts/*, which cannot be judged here; the run goes on with Node 25.1.0'] })
+      .toEqual({ notes: [tools('25.1.0'), '.nvmrc holds lts/*, which cannot be judged here; the run goes on with Node 25.1.0'] })
   })
   it('the hint: exit 1 or 127 in under 10 s only', () => {
     expect([nodeHint(1, 500), nodeHint(127, 9_999), nodeHint(1, 10_000), nodeHint(2, 500), nodeHint(0, 1)])
       .toEqual(['check `node --version`', 'check `node --version`', null, null, null])
   })
+})
+
+describe('119.15 DW-6: nodeCheck calls toolCheck, and setupState only with checks.worktreeReady true', () => {
+  const SETUP_LINE = 'this worktree was never set up (or its package files changed since): node .saen/worktree-setup.mjs run, then run again. Nothing ran'
+  const SETUP = join(CORE, 'worktree-setup.mjs')
+  const BATCH = join(CORE, 'batch-check.mjs')
+  const IDENTITY = ['-c', 'user.name=kit', '-c', 'user.email=kit@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+  /** A repo on main with `settings` (commands.worktreeSetup true, unitAll writing ../units-ran from a top folder) and a
+   * linked worktree on the epic's integration branch with one commit; `env` runs the kit there with SAEN_BROKER=off. */
+  function repoLab(settings) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'kit-owed-setup-')))
+    scratch.push(dir)
+    const [repo, wt, state] = [join(dir, 'repo'), join(dir, 'wt'), join(dir, 'state')]
+    mkdirSync(join(repo, '.saen'), { recursive: true })
+    mkdirSync(join(repo, 'docs', 'epics', EPIC), { recursive: true })
+    mkdirSync(state, { mode: 0o700 })
+    const git = (cwd, ...args) => { const r = spawnSync('git', [...IDENTITY, ...args], { cwd, encoding: 'utf8' }); expect(r.status, r.stderr).toBe(0); return r.stdout.trim() }
+    writeFileSync(join(repo, '.saen', 'process.json'), JSON.stringify({ ...settings, commands: { worktreeSetup: 'true', unitAll: 'echo units > ../units-ran' } }))
+    writeFileSync(join(repo, 'docs', 'epics', EPIC, 'README.md'), '# epic\n')
+    writeFileSync(join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n')
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'base')
+    git(repo, 'worktree', 'add', '-q', '-b', `feature/epic-${EPIC}`, wt, 'main')
+    writeFileSync(join(wt, 'app.js'), 'x\n')
+    git(wt, 'add', '-A')
+    git(wt, 'commit', '-q', '-m', 'the batch')
+    const env = { PATH: process.env.PATH, HOME: join(dir, 'home'), TMPDIR: tmpdir(), LC_ALL: 'C', SAEN_STATE_DIR: state, SAEN_BROKER: 'off' }
+    const node = (script, args) => spawnSync(process.execPath, [script, ...args], { cwd: wt, encoding: 'utf8', env, timeout: 60_000 })
+    return { dir, repo, wt, git, node, ran: join(dir, 'units-ran') }
+  }
+  it('with the key on: a worktree never set up is refused; once set up, the notes start with the tools line', () => {
+    const l = repoLab({ checks: { worktreeReady: true } })
+    expect(nodeCheck(l.wt, '22.0.0')).toEqual({ refuse: SETUP_LINE })
+    expect(nodeCheck(l.repo, '22.0.0')).toEqual({ notes: [tools('22.0.0')] }) // B-5: the main worktree is off
+    expect(l.node(SETUP, ['run']).status).toBe(0)
+    expect(nodeCheck(l.wt, '22.0.0')).toEqual({ notes: [tools('22.0.0')] })
+  })
+  it('a tools refusal is nodeCheck\'s refusal, and it comes before the setup one', () => {
+    const l = repoLab({ checks: { worktreeReady: true }, tools: { python: '/nonexistent/python3' } })
+    writeFileSync(join(l.wt, '.python-version'), '3.12\n')
+    expect(nodeCheck(l.wt, '22.0.0').refuse).toContain('/nonexistent/python3 did not answer --version, and .python-version asks for 3.12')
+  })
+  it('a Node refusal still comes first', () => {
+    const l = repoLab({ checks: { worktreeReady: true } })
+    writeFileSync(join(l.wt, '.nvmrc'), '18\n')
+    expect(nodeCheck(l.wt, '22.0.0').refuse).toContain('this is Node 22.0.0, and .nvmrc asks for 18')
+  })
+  it('B-3: package-lock.json changed after a good setup, key on: stale, batch-check refused before any part; key false: the tools line only, it runs', () => {
+    const on = repoLab({ checks: { worktreeReady: true } })
+    expect(on.node(SETUP, ['run']).status).toBe(0)
+    writeFileSync(join(on.wt, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n')
+    on.git(on.wt, 'commit', '-qam', 'lock')
+    const refused = on.node(BATCH, ['--epic', EPIC, '--parts', 'units'])
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toContain(SETUP_LINE)
+    expect(existsSync(on.ran)).toBe(false)
+    const off = repoLab({})
+    const ran = off.node(BATCH, ['--epic', EPIC, '--parts', 'units'])
+    expect(`${ran.stdout}${ran.stderr}`).toContain(`tools: node ${process.versions.node} (${process.execPath}), python: not asked`)
+    expect(`${ran.stdout}${ran.stderr}`).not.toContain(SETUP_LINE)
+    expect(existsSync(off.ran), `${ran.stdout}${ran.stderr}`).toBe(true)
+  }, 120_000)
 })
 
 describe('R9: the new setting keys of Epic 112, with their defaults (opt-in.mjs)', () => {

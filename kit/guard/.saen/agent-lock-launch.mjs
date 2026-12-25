@@ -11,6 +11,7 @@
  *
  *   node <state dir>/guard/.saen/agent-lock-launch.mjs watch     the judge-file watch's three entries
  *   node <state dir>/guard/.saen/agent-lock-launch.mjs config    the ConfigChange entry
+ *   node <state dir>/guard/.saen/agent-lock-launch.mjs notice    the SessionStart entry (kit 1.9.8, session-notice-row.mjs)
  *
  * WHY. Claude Code starts a hook's command anew each time, so an entry that runs `<repo>/.saen/agent-lock.mjs watch`
  * runs whatever that file holds when the hook starts. A sync writes that file (and the modules it loads), so the last
@@ -43,6 +44,16 @@
  * were at the session's first watched call (sessions/<session hash>.json, written then); with no such record, when the
  * file now sets disableAllHooks. The session keeps the hooks it runs; the owner restarts it to load the change.
  *
+ * THE NOTICE (`notice`, kit 1.9.8, story 119.18). The hook input (at most 1 MiB, read for at most 5 s) gives the
+ * session's `cwd`, taken as its real path. One line goes to stdout, `process kit: not loaded here (<folder> has no
+ * .saen/process.json up its tree): no guards, no sl- agents, no token log; open the session in the epic's worktree`,
+ * only when no folder from the cwd up holds .saen/process.json, and the cwd is the home folder, or is inside, or
+ * holds, a folder listed in <state dir>/watchman/repos.json (the watchman's known repos), or the nearest `.git` from
+ * the cwd up is a file whose `gitdir:` line (read as a file) names a path inside a listed folder's git folder (a
+ * worktree of a listed repo kept elsewhere). Anything else, or anything that cannot be read: nothing. The exit is
+ * always 0; it reads no repo file but those, imports no kit file and starts no process. It is information only: the
+ * repos list is a file of the user's (BATCHES.md threat model), and the line refuses nothing.
+ *
  * THE STORE: <state dir>/check-records/judge-watch/guard-code/ (beside the watch's own store), folders 0700 and files
  * 0600, this user's own: calls/, good/, blobs/, sessions/, run/. Once a day: a call's copy or a run folder older than a
  * day goes, a session record older than 30 days goes, and a blob that no good/ or calls/ record names goes.
@@ -53,20 +64,20 @@
  * Branch protection and the owner's merge stay the boundary. A program left running that changes the guard code
  * between two calls is taken as good at the next call, as for every judge file.
  *
- * Exit: the exit of the agent-lock.mjs it ran; 0 with nothing run (no guard here); 2 with one `agent-lock: ` line on
- * stderr for a launcher failure (bad arguments, the store, a missing copy, a time-out).
+ * Exit: the exit of the agent-lock.mjs it ran; 0 with nothing run (no guard here), and always 0 for `notice`; 2 with one
+ * `agent-lock: ` line on stderr for a launcher failure (bad arguments, the store, a missing copy, a time-out).
  */
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 export const RUN_MS = 9500 // under the hook's 10 s
 const [FILES_MAX, FILE_MAX, INPUT_MAX, SETTINGS_MAX] = [400, 4 << 20, 64 << 20, 1 << 20]
-const [INPUT_MS, DAY, KEEP] = [5000, 86_400_000, 30 * 86_400_000]
+const [INPUT_MS, DAY, KEEP, NOTICE_MAX] = [5000, 86_400_000, 30 * 86_400_000, 1 << 20]
 const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 const CODE_NAME = /^\.saen\/[A-Za-z0-9._-]{1,128}\.mjs$/
 const SHA = /^[0-9a-f]{64}$/
@@ -271,14 +282,56 @@ export function watch(bytes, project, env = process.env, home = homedir()) {
   }
 }
 
-/** Reads stdin whole (INPUT_MAX at most; past it the rest is dropped, as the watch reads a too-large result). */
-const readInput = () => new Promise((done) => {
+/** The folders from `dir` up to the root, `dir` first. */
+const upFrom = (dir) => {
+  const all = [dir]
+  while (dirname(all.at(-1)) !== all.at(-1)) all.push(dirname(all.at(-1)))
+  return all
+}
+const realOf = (path) => attempt(() => realpathSync(path))
+/** `path` is `folder` or inside it. */
+const within = (path, folder) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`)
+/** The path a `.git` file names (its `gitdir:` line, read as a file; at most 64 KiB), resolved from its folder; else null. */
+const gitdirOf = (dotGit) => attempt(() => {
+  const stat = lstatSync(dotGit)
+  const found = stat.isFile() && stat.size <= 1 << 16 ? /^gitdir:[ \t]*(.+?)[ \t]*\r?$/m.exec(readFileSync(dotGit, 'utf8')) : null
+  return found ? resolve(dirname(dotGit), found[1]) : null
+})
+/** The git folder of a listed folder: its `.git` folder, or the common folder its `.git` file leads to. */
+const gitFolderOf = (folder) => {
+  const dotGit = join(folder, '.git')
+  const own = attempt(() => lstatSync(dotGit).isDirectory(), false) ? dotGit : gitdirOf(dotGit)
+  if (own === null) return null
+  const path = resolve(own, attempt(() => readFileSync(join(own, 'commondir'), 'utf8').trim()) || '.')
+  return realOf(path) ?? path
+}
+
+/** THE NOTICE: its line for the hook input `input` (parsed), or null for none. */
+export function noticeLine(input, env = process.env, home = homedir()) {
+  const cwd = isObject(input) && typeof input.cwd === 'string' && isAbsolute(input.cwd) ? realOf(input.cwd) : null
+  if (cwd === null) return null
+  const chain = upFrom(cwd)
+  if (chain.some((dir) => attempt(() => lstatSync(join(dir, '.saen', 'process.json'), { throwIfNoEntry: false }) !== undefined, true))) return null
+  const seen = readJson(join(storePath(env, home).state, 'watchman', 'repos.json'))
+  const listed = Object.values(isObject(seen) ? seen : {}).flat().filter((p) => typeof p === 'string' && isAbsolute(p)).slice(0, 1000)
+    .map((p) => realOf(p) ?? resolve(p))
+  const near = chain.find((dir) => attempt(() => lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined, false))
+  const named = near === undefined ? null : gitdirOf(join(near, '.git'))
+  const gitdir = named === null ? null : realOf(named) ?? named
+  const shown = (text) => text.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '?')
+  const notLoaded = cwd === realOf(home) || listed.some((folder) => within(cwd, folder) || within(folder, cwd)) ||
+    (gitdir !== null && listed.some((folder) => { const git = gitFolderOf(folder); return git !== null && within(gitdir, git) }))
+  return notLoaded ? `process kit: not loaded here (${shown(cwd)} has no .saen/process.json up its tree): no guards, no sl- agents, no token log; open the session in the epic's worktree` : null
+}
+
+/** Reads stdin whole (`max` bytes at most, INPUT_MAX unless given; past it the rest is dropped, as the watch reads a too-large result). */
+const readInput = (max = INPUT_MAX) => new Promise((done) => {
   const chunks = []
   let size = 0
   const timer = setTimeout(() => done(Buffer.concat(chunks)), INPUT_MS)
   process.stdin.on('data', (chunk) => {
     size += chunk.length
-    if (size <= INPUT_MAX) chunks.push(chunk)
+    if (size <= max) chunks.push(chunk)
   })
   process.stdin.on('error', () => (clearTimeout(timer), done(Buffer.concat(chunks))))
   process.stdin.on('end', () => (clearTimeout(timer), done(Buffer.concat(chunks))))
@@ -286,7 +339,13 @@ const readInput = () => new Promise((done) => {
 
 async function main(args) {
   const [mode, ...rest] = args
-  if (rest.length > 0 || !['watch', 'config'].includes(mode)) fail('bad arguments')
+  if (rest.length > 0 || !['watch', 'config', 'notice'].includes(mode)) fail('bad arguments')
+  if (mode === 'notice') { // THE NOTICE: information only, always exit 0
+    const input = await readInput(NOTICE_MAX)
+    const line = attempt(() => noticeLine(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(input))))
+    if (line) process.stdout.write(`${line}\n`)
+    return 0
+  }
   const dir = process.env.CLAUDE_PROJECT_DIR
   const project = resolve(typeof dir === 'string' && dir !== '' ? dir : process.cwd())
   const bytes = await readInput()

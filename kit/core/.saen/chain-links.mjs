@@ -138,7 +138,7 @@ export function batchCommands(top, refs, system) {
       texts: { units: commands.unitAll, 'units-shared': commands.unitShared }, pool: stackNames(settings) })
   }
   if (!sets.some((one) => one.parts.length > 0)) {
-    return { line: 'checks: the default branch no longer sets commands.unitAll: merge the default branch' }
+    return { line: 'checks: the default branch no longer sets commands.unitAll: merge the default branch', none: true } // none: epic-pr-rules.mjs's own line
   }
   if (new Set(sets.map((one) => JSON.stringify(one.hashes))).size !== 1) {
     return { line: 'checks: the default branches set different batch check commands: make them the same' }

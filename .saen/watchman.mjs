@@ -21,7 +21,7 @@
 //                       what it would do and changes nothing. --quick (the broker's) skips the daily drift, the
 //                       transcripts and the browsers. At the end: watchman-install.mjs escalate(incidents, system).
 //                       First (1.9.5), with neither --installed nor --dry-run: watchman-version.mjs otherCopy (another kit version installed: one line, exit 0, nothing written).
-//   node .saen/watchman.mjs status       every incident file's open and acked incidents, escaped (the only place
+//   node .saen/watchman.mjs status       the alive line (1.9.8), then every incident file's open and acked incidents, escaped (the only place
 //                       subject and action are printed), the last full pass's notes (`watchman: note: <text>`, from
 //                       <state>/watchman/notes.json; 1.9.7: watchman-review.mjs olderWatcher's), then the timer from watchman-install.mjs timerState
 //   node .saen/watchman.mjs ack <id>     watchman-install.mjs ack(id, system) (R16)
@@ -180,7 +180,7 @@ async function contextOf(system, settings, flags) {
   const mods = {}
   for (const [key, file] of [['broker', 'broker.mjs'], ['log', 'broker-log.mjs'], ['idle', 'broker-idle.mjs'], ['stacks', 'broker-stacks.mjs'],
     ['psi', 'broker-psi.mjs'], ['caps', 'broker-caps.mjs'], ['names', 'broker-names.mjs'], ['status', 'broker-status.mjs'], ['install', INSTALL],
-    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs'], ['batches', 'batch-records.mjs'], ['records', 'check-records.mjs']]) {
+    ['sessions', 'watchman-sessions.mjs'], ['attention', 'attention.mjs'], ['batches', 'batch-records.mjs'], ['records', 'check-records.mjs'], ['release', 'watchman-release.mjs']]) {
     mods[key] = await attempt(() => system.module(file).catch((error) => (system.err(`${NAME}: ${file} could not be loaded (${safeText(why(error))})\n`), null)))
   }
   const state = openState(system).path
@@ -443,7 +443,7 @@ async function pass(flags, system) {
     const ctx = await contextOf(system, settings, flags)
     deadLeases(ctx), runLost(ctx), guardRecords(ctx), await runs(ctx), measures(ctx), await stacks(ctx), await machine(ctx), installStale(ctx), await prod(ctx)
     const known = knownRepos(ctx)
-    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known), epicWork(ctx, known), review(ctx, known))
+    if (!flags.quick) (transcripts(ctx, known), ctx.mods.sessions?.sessions?.(ctx, known), await drift(ctx, known), epicWork(ctx, known), review(ctx, known), ctx.mods.release?.release(ctx, known))
     ctx.opened = []
     await settle(ctx, known)
     await Promise.resolve().then(() => afterSettle(ctx, ctx.opened, JUDGE_PROMPT)).catch((error) => system.err(`${NAME}: judgement failed (${safeText(why(error))})\n`))
@@ -469,14 +469,14 @@ async function withInstall(system, command, use, install = attempt(() => system.
 }
 
 async function status(system) {
-  const cut = (text) => String(text ?? '').slice(0, 200)
+  const [cut, install] = [(text) => String(text ?? '').slice(0, 200), await attempt(() => system.module(INSTALL).catch(() => null))]
+  const [timer, alive] = install === null ? [{}, null] : [install.timerState?.(forInstall(install, system)) ?? {}, await attempt(() => system.module('watchman-alive.mjs').catch(() => null))]
+  if (typeof alive?.aliveLine === 'function') system.out(`${safeText(alive.aliveLine(timer, system.wall()))}\n`) // 119.18 DW-3
   for (const one of openIncidents(system)) system.out(`${safeText(`${one.repo}  ${one.id}  ${one.level}  ${one.rule}  ${one.state}  ${one.time}  ${cut(one.subject)}: ${cut(one.action)}`)}\n`)
   const dir = attempt(() => ownDir(system, 'watchman', false))
   const notes = dir === null ? [] : readJson(join(dir, 'notes.json'), [])
   for (const note of [...(Array.isArray(notes) ? notes.slice(0, 50) : []), ...olderWatcher(system)]) system.out(`${NAME}: note: ${cut(safeText(note))}\n`)
-  return withInstall(system, 'status', (install, sys, timer = install.timerState?.(sys) ?? {}) => {
-    system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, ${timer.agent ?? `linger ${timer.linger ? 'on' : 'off'}`}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`)
-  })
+  return withInstall(system, 'status', () => { system.out(`${NAME}: timer ${timer.installed ? `installed, every ${timer.everyMin} min, ${timer.agent ?? `linger ${timer.linger ? 'on' : 'off'}`}, last run ${timer.lastRun ?? 'never'}` : 'not installed'}\n`) }, install)
 }
 
 /** The command line. See the top of this file. */

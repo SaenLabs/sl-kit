@@ -43,17 +43,17 @@ describe('prove.mjs: the 1.9.7 rows (P1 to P9)', () => {
 })
 
 describe('the 1.9.7 release files', () => {
-  it('the version is 1.9.7 in package.json, package-lock.json, kit/kit.json and the root kit lock', () => {
-    expect(json('package.json').version).toBe('1.9.7')
-    expect(json('package-lock.json').version).toBe('1.9.7')
-    expect(json('kit/kit.json').kitVersion).toBe('1.9.7')
-    expect(json('.saen/process-kit.lock.json').kitVersion).toBe('1.9.7')
+  it('package.json, package-lock.json, kit/kit.json and the root kit lock name one version, 1.9.7 or later (1.9.8 moved the pin to process-kit-mac-proof.test.mjs)', () => {
+    const versions = [json('package.json').version, json('package-lock.json').version, json('kit/kit.json').kitVersion, json('.saen/process-kit.lock.json').kitVersion]
+    expect(new Set(versions).size).toBe(1)
+    const [major, minor, patch] = versions[0].split('.').map(Number)
+    expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(1_009_007)
   })
   const log = readFileSync(join(REPO, 'CHANGELOG.md'), 'utf8')
   const entry = log.slice(log.indexOf('\n## 1.9.7\n'), log.indexOf('\n## 1.9.6\n'))
-  it('one 1.9.7 entry, the newest, above 1.9.6', () => {
+  it('one 1.9.7 entry, above 1.9.6', () => {
     expect(log.match(/^## 1\.9\.7$/gm)).toHaveLength(1)
-    expect(/^## (\d+\.\d+\.\d+)$/m.exec(log)?.[1]).toBe('1.9.7')
+    expect(log.indexOf('\n## 1.9.7\n')).toBeLessThan(log.indexOf('\n## 1.9.6\n'))
     expect(entry.length).toBeGreaterThan(1000)
   })
   it('its Known limits state the narrowed promises', () => {

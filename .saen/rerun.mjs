@@ -348,7 +348,7 @@ function startedFrom() {
 
 const started = startedFrom()
 if (started === 'file') {
-  process.exitCode = await main(process.argv.slice(2))
+  main(process.argv.slice(2)).then((code) => (process.exitCode = code)) // not awaited: full-run-rule.mjs import()s epic-pr-rules.mjs, which imports this file
 } else if (started !== null) {
   process.stderr.write(`${NAME}: start this script from its file, by its full name, not from a folder, through stdin or with -e\n${USAGE}\n`)
   process.exitCode = 2

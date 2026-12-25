@@ -343,7 +343,8 @@ Checkpoint: docs/epics/[dir]/STATUS.md | Handoff: docs/epics/[dir]/HANDOFF.md
 
 **Health Checks** (suggest only what this repo declares):
 - `commands.verifyCommit` from `.saen/process.json` before a commit
-- `commands.verifyPr` from `.saen/process.json` before a push or a PR
+- the batch check (`node .saen/batch-check.mjs`) and the release entries before a PR; `commands.verifyPr` from
+  `.saen/process.json` at a release (under the 1.9.7 rules: before a push or a PR)
 - with an extra layer and SQL changed: the repo's own SQL check script, named by `commands.sqlCheck`
   (`node .saen/read-process.mjs commands.sqlCheck`; read the scripts `$APP_ROOT/package.json` declares
   first, and skip it when unset (none) or absent)

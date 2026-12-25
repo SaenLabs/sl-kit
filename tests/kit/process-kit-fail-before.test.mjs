@@ -18,6 +18,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { childEnv } from '../setup/no-real-home.mjs'
 
 const REPO = join(__dirname, '..', '..')
 const SCRIPT = process.env.KIT_FAIL_BEFORE_SCRIPT ?? join(REPO, 'kit', 'core', '.saen', 'fail-before.mjs')
@@ -97,6 +98,7 @@ function run(l, args, more) {
 }
 const cmd = (...words) => ['run', '--epic', EPIC, '--', ...words]
 const nodeRun = cmd('node', '{file}')
+const ZSH_LINE = "fail-before: no {file} in the test command; in zsh an unquoted {file} before > is read as a redirection: quote it as '{file}'"
 /** The fail-before records of the lab's store. */
 function records(l) {
   const folder = join(l.state, 'check-records')
@@ -210,7 +212,7 @@ describe('DW-3: only the added and changed test files, from HEAD', () => {
     const l = lab({ added: { 'tests/helper.mjs': 'x\n' } })
     const r = run(l, nodeRun)
     expect([r.status, r.out]).toEqual([0, `fail-before: no test file added or changed since the base ` +
-      `${l.base.slice(0, 12)}; nothing to run\n`])
+      `${l.base.slice(0, 12)}; nothing to run\nfail-before: ran no file: no test file added or changed\n`]) // 119.19 DW-7
     expect(records(l)).toEqual([])
     expect(tmpLeft(l)).toEqual([])
   }, 60_000)
@@ -310,7 +312,7 @@ describe('DW-7: the base worktree is private and removed', () => {
     child.kill('SIGINT')
     expect(await closed).toBe(1)
     expect(out).toContain('fail-before: stopped by SIGINT; the base worktree is removed\n')
-    expect(out).toMatch(/tests\/a\.test\.mjs: did not run/)
+    expect(out).toContain('fail-before: tests/a.test.mjs: not proven (stopped by SIGINT)\n') // 119.11 DW-3
     expect(readFileSync(mark, 'utf8')).toBe('x')
     expect(tmpLeft(l)).toEqual([])
     expect(callerState(l)).toEqual(before)
@@ -333,11 +335,13 @@ describe('DW-7: the base worktree is private and removed', () => {
 describe('DW-8: {file} and the words of the command', () => {
   it('{file} must stand once as its own word: else usage, exit 2', () => {
     const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
-    for (const words of [['node', 'x'], ['node', '{file}', '{file}'], ['node', '--x={file}'], ['{file}']]) {
+    for (const words of [['node', '{file}', '{file}'], ['node', '--x={file}'], ['{file}']]) {
       const r = run(l, cmd(...words))
       expect([r.status, r.err.split('\n')[0]]).toEqual([2,
         'fail-before: {file} must stand in the command exactly once, as a word of its own'])
     }
+    const none = run(l, cmd('node', 'x')) // 119.19 R34: no word holds {file}
+    expect([none.status, none.err.split('\n')[0]]).toEqual([2, ZSH_LINE])
     expect(run(l, ['run', '--epic', EPIC]).status).toBe(2)
     expect(run(l, ['run', '--', 'node', '{file}']).status).toBe(2)
     expect(records(l)).toEqual([])
@@ -553,5 +557,116 @@ describe('111.10 DW-2, DW-3, DW-4: a test that was only made stricter', () => {
       expect(records(l)).toEqual([])
       expect(tmpLeft(l)).toEqual([])
     }
+  }, 60_000)
+})
+
+describe('119.11: each file has a time limit; a limit hit or a stop is not proven', () => {
+  const SLEEPS = "import { appendFileSync } from 'node:fs'\nappendFileSync(process.env.MARK, 'x')\n" +
+    'setInterval(() => {}, 1000)\n'
+  /** As run, but waits up to `ms` (the limit of a minute needs longer than run's 60 s). */
+  const runLong = (l, args, more, ms) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: l.repo, encoding: 'utf8',
+      env: childEnv(envOf(l, more)), timeout: ms })
+    return { status: r.status, out: r.stdout, err: r.stderr }
+  }
+  it('DW-2: a file that runs past failBefore.fileMinutes is stopped there and is not proven, never failed', () => {
+    const l = lab({ settings: { failBefore: { fileMinutes: 1 } }, added: { 'tests/a.test.mjs': SLEEPS } })
+    const since = Date.now()
+    const r = runLong(l, nodeRun, { MARK: join(l.dir, 'mark') }, 150_000)
+    const ms = Date.now() - since
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('fail-before: each file stops at 1 min (failBefore.fileMinutes of the default branch)\n')
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: not proven (limit)\n')
+    expect(r.out).not.toMatch(/tests\/a\.test\.mjs: (?:failed|passed) on the base/)
+    expect(r.out).toContain(' 0 failed on the base, 0 passed on the base, 1 not proven,')
+    expect(ms).toBeGreaterThanOrEqual(60_000)
+    expect(ms).toBeLessThan(120_000)
+    expect(records(l).every((x) => x.exit !== 1 || x.signal !== null)).toBe(true) // no record of it is a proof
+    expect(tmpLeft(l)).toEqual([])
+  }, 160_000)
+  it('B-3: the default branch\'s failBefore.fileMinutes is used, never the branch\'s own (120); 10 when missing', () => {
+    const l = lab({ settings: { failBefore: { fileMinutes: 2 } }, branchSettings: { failBefore: { fileMinutes: 120 } },
+      added: { 'tests/a.test.mjs': FAILS } })
+    const r = run(l, nodeRun)
+    expect(r.out).toContain('fail-before: each file stops at 2 min (failBefore.fileMinutes of the default branch)\n')
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: failed on the base (exit 1)\n')
+    const none = lab({ branchSettings: { failBefore: { fileMinutes: 120 } }, added: { 'tests/a.test.mjs': FAILS } })
+    expect(run(none, nodeRun).out).toContain('fail-before: each file stops at 10 min (failBefore.fileMinutes of ' +
+      'the default branch)\n')
+  }, 60_000)
+  it('DW-3: a probe stopped by SIGTERM that exits 1 naming its file is not proven (stopped by SIGTERM)', async () => {
+    const trap = "import { appendFileSync } from 'node:fs'\nprocess.on('SIGTERM', () => { console.log(process.argv[1]); " +
+      "process.exit(1) })\nappendFileSync(process.env.MARK, 'x')\nsetInterval(() => {}, 1000)\n"
+    const l = lab({ added: { 'tests/a.test.mjs': trap } })
+    const mark = join(l.dir, 'mark')
+    const child = spawn(process.execPath, [SCRIPT, ...nodeRun], { cwd: l.repo, env: childEnv(envOf(l, { MARK: mark })) })
+    let out = ''
+    child.stdout.on('data', (c) => (out += c))
+    const closed = new Promise((done) => child.on('close', (code) => done(code)))
+    for (let n = 0; n < 300 && !existsSync(mark); n++) await new Promise((wait) => setTimeout(wait, 100))
+    child.kill('SIGTERM')
+    expect(await closed).toBe(1)
+    expect(out).toContain('fail-before: tests/a.test.mjs: not proven (stopped by SIGTERM)\n')
+    expect(out).not.toContain('failed on the base (exit 1)')
+    expect(out).toContain('fail-before: stopped by SIGTERM; the base worktree is removed\n')
+    expect(tmpLeft(l)).toEqual([])
+  }, 60_000)
+})
+
+describe('119.19 DW-7: a run that runs no file ends with one line that says why', () => {
+  it('no test file added or changed: the last line is ran no file, exit 0 as in 1.9.7', () => {
+    const l = lab({ added: { 'src/more.mjs': 'export const m = 1\n' } })
+    const r = run(l, nodeRun)
+    expect(r.status).toBe(0)
+    expect(r.out.trim().split('\n').at(-1)).toBe('fail-before: ran no file: no test file added or changed')
+  }, 60_000)
+  it('every file skipped: the last line names the count; a run that ran a file has no such line', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS, 'tests/b.test.mjs': `${FAILS}// b\n` } })
+    const first = run(l, nodeRun)
+    expect(first.status).toBe(0)
+    expect(first.out).not.toContain('ran no file')
+    const again = run(l, nodeRun)
+    expect(again.status).toBe(0)
+    expect(again.out.trim().split('\n').at(-1)).toBe('fail-before: ran no file: every file skipped (2)')
+    expect(again.out.split('ran no file').length - 1).toBe(1)
+  }, 120_000)
+  it('a file not brought in and the rest skipped: named with both counts, exit 1 as in 1.9.7', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    expect(run(l, nodeRun).status).toBe(0)
+    symlinkSync('old.test.mjs', join(l.repo, 'tests', 'link.test.mjs'))
+    git(l.repo, 'add', '-A')
+    git(l.repo, 'commit', '-q', '-m', 'link')
+    const r = run(l, nodeRun)
+    expect(r.status).toBe(1)
+    expect(r.out.trim().split('\n').at(-1)).toBe('fail-before: ran no file: 1 skipped, 1 not brought in')
+  }, 120_000)
+})
+
+describe('119.19 DW-7, R34: an unquoted {file} that zsh read as a redirection', () => {
+  const zsh = spawnSync('zsh', ['-fc', 'exit 0']).status === 0
+  it('the argv the Mac recorded (run --epic <e> -- node --test, no {file}): exit 2, the line on stderr, nothing made', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    const r = run(l, cmd('node', '--test'))
+    expect([r.status, r.out, r.err.split('\n')[0]]).toEqual([2, '', ZSH_LINE])
+    expect(records(l)).toEqual([])
+  }, 60_000)
+  it('the quoted form runs: {file} is its own word', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    const r = run(l, cmd('node', '{file}'))
+    expect(r.status).toBe(0)
+    expect(r.out).toContain('fail-before: tests/a.test.mjs: failed on the base (exit 1)\n')
+  }, 60_000)
+  it.skipIf(!zsh)('real zsh (skipped when zsh is not on PATH): case 1 shows the line on the terminal and leaves the log empty; quoted, the log has the run', () => {
+    const l = lab({ added: { 'tests/a.test.mjs': FAILS } })
+    const q = (text) => `'${text.replace(/'/g, "'\\''")}'`
+    const log = join(l.dir, 'm.log')
+    const line = (file) => `${q(process.execPath)} ${q(SCRIPT)} run --epic ${EPIC} -- ${q(process.execPath)} ${file} > ${q(log)} 2>&1`
+    const bare = spawnSync('zsh', ['-fc', line('{file}')], { cwd: l.repo, encoding: 'utf8', env: envOf(l), timeout: 60_000 })
+    expect(bare.status).toBe(2)
+    expect(`${bare.stdout}${bare.stderr}`).toContain(`${ZSH_LINE}\n`)
+    expect(readFileSync(log, 'utf8')).toBe('')
+    const quoted = spawnSync('zsh', ['-fc', line("'{file}'")], { cwd: l.repo, encoding: 'utf8', env: envOf(l), timeout: 60_000 })
+    expect([quoted.status, quoted.stdout, quoted.stderr]).toEqual([0, '', ''])
+    expect(readFileSync(log, 'utf8')).toContain('fail-before: tests/a.test.mjs: failed on the base (exit 1)\n')
   }, 60_000)
 })

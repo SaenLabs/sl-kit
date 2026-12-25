@@ -5,7 +5,8 @@
 #
 # The whole suite takes too long for one job on GitHub's runner, so `test` runs one job per test group, side by side
 # (scripts/test-group.mjs lists the groups; its `rest` group runs every file no other group names, and
-# tests/workflows.test.mjs fails unless every test file runs in exactly one group). `checks` runs the other checks
+# tests/workflows.test.mjs fails unless every test file runs in exactly one group); a group that runs over 60% of the
+# job's timeout-minutes, which the step passes as TEST_GROUP_LIMIT_MINUTES, fails its job. `checks` runs the other checks
 # once. `ci-ok` fails unless every other job passed: it is the one check a branch rule needs to require.
 name: CI
 
@@ -28,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [full-check, run-ledger, command-guard, fix-lane-and-turn, budget, rest]
+        group: [full-check, run-ledger, command-guard, fix-lane-and-turn, slow-a, slow-b, budget, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +42,8 @@ jobs:
       - run: node scripts/test-group.mjs "$TEST_GROUP"
         env:
           TEST_GROUP: ${{ matrix.group }}
+          # this job's timeout-minutes: a group that runs over 60% of it fails the job (scripts/test-group.mjs)
+          TEST_GROUP_LIMIT_MINUTES: 20
 
   checks:
     runs-on: ubuntu-latest

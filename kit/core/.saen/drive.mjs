@@ -21,7 +21,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { repoOf } from './broker-log.mjs'
-import { matchesPath, readCommitSettings, readWorkTreeSettings } from './opt-in.mjs'
+import { readCommitSettings, readWorkTreeSettings } from './opt-in.mjs'
+import * as R198 from './drive-register.mjs'
 import { appendLine, identity, openState, safeText, SYSTEM as LEDGER } from './run-ledger.mjs'
 import { epicTree, readMode } from './session-roles.mjs'
 import { DRIVEN, drivenHere, main as roles, SYSTEM as SESSIONS } from './sessions.mjs'
@@ -30,8 +31,9 @@ import { bindFixes, commitFix, fixStep, fullWhy, reviewDone, reviewStart } from 
 import { awake } from './drive-mac.mjs'
 import { lockFacts } from './judge-writes.mjs'
 import { quoted } from './watchman-install.mjs'
+import { scriptEnv as envOf, setupRun } from './worktree-setup.mjs'
 import { AGENTS, allowOf, broadRules, CAPS, capOf, ceilingsOf, childEnv, commitBooks, judgeBase, idleMinutes, isLight, judgeInput, kindOf, lockAllowed, MIN, modelOf, next, parseAction, planPathOf, portOf,
-  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runnersOf, dirtyWhy, scriptEnvOf, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
+  promptOf, pushProblem, redOf, restOf, resultOf, resumeOf, ruledBy, runnersOf, dirtyWhy, sessionArgs, startRefusal, statusLines, STORY, storyFrom, storyOf, unitText, UUID } from './drive-steps.mjs'
 export { CAPS, DENY, next } from './drive-steps.mjs'
 const EPIC = /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
@@ -94,7 +96,7 @@ const allowed = (ctx, paths) => lockAllowed(paths, lockFacts(ctx.top, (args) => 
 const ceilings = (ctx) => ceilingsOf((...args) => git(ctx, args), (commit) => readCommitSettings(commit, ctx.top))
 const books = (ctx) => commitBooks((...args) => git(ctx, args, ctx.tree), ctx.epic)
 const register = (ctx, session, driver) => appendLine(ctx.state, DRIVEN, { session, driver, epic: ctx.epic, time: new Date(ctx.system.now()).toISOString() })
-const scriptEnv = (ctx, tokens = false) => scriptEnvOf(ctx.system.env(), ctx.state.path, tokens)
+const scriptEnv = (ctx, tokens = false) => envOf(ctx.system.env(), ctx.state.path, tokens)
 const portFor = (ctx, state, story) => portOf(createHash('sha256').update(`${ctx.repo}/${ctx.epic}/${story}`).digest('hex'), (state.ports = Array.isArray(state.ports) ? state.ports : []))
 function treeOf(ctx, state, name, branch, story) {
   const path = join(state.root, name)
@@ -105,9 +107,8 @@ function treeOf(ctx, state, name, branch, story) {
   }
   const has = git(ctx, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).code === 0
   if (git(ctx, has ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, state.branch]).code !== 0) throw fail(`git worktree add ${branch} failed`)
-  const setup = ctx.settings.commands?.worktreeSetup
-  const ran = setup && ctx.system.run('/bin/bash', ['-c', setup.replaceAll('{story}', story).replaceAll('{port}', String(portFor(ctx, state, story)))], path, scriptEnv(ctx), 30 * MIN)
-  if (ran && ran.code !== 0) { // the next try makes the worktree again (L4)
+  const ran = setupRun(path, { story, port: () => portFor(ctx, state, story), env: scriptEnv(ctx), quiet: true }) // worktree-setup.mjs run (119.15)
+  if (ran.code !== 0) { // the next try makes the worktree again (L4)
     git(ctx, ['worktree', 'remove', '--force', path])
     throw fail(`commands.worktreeSetup failed in ${path} (exit ${ran.code})`)
   }
@@ -120,9 +121,9 @@ function prepare(ctx, state, id) {
   const s = state.stories.find((x) => x.id === storyOf(id))
   if (['build', 'review', 'fix', 'ready'].includes(kind)) step.cwd = treeOf(ctx, state, s.id, `story/${s.id}-${s.slug}`, s.id)
   else if (kind === 'fixer' || kind === 'finalfix') { // H1: a fixer's branch is fix/<name>; the final fix is a story branch
-    const [check, final] = [state.steps[kind === 'fixer' ? `check:${storyOf(id)}` : state.steps['full:1']?.state === 'red' ? 'full:1' : 'units:1'], kind === 'finalfix']
+    const [check, final] = [state.steps[kind === 'fixer' ? `check:${storyOf(id)}` : R198.redFinal(state.steps)], kind === 'finalfix']
     step.fixId ??= `${nn}.${Math.max(0, ...state.stories.map((x) => Number(x.id.split('.')[1]) || 0)) + (state.fixes = (state.fixes ?? 0) + 1)}`
-    const name = `${nn}-${final ? `final${rest === 'full' ? '-full' : ''}` : rest.replace(/\./g, '-')}`
+    const name = `${nn}-${final ? `final${R198.HEADS.includes(rest) ? `-${rest}` : ''}` : rest.replace(/\./g, '-')}`
     Object.assign(step, { plan: check?.planPath ?? null, why: check ? outFile(ctx, check.id) : null, commit: final ? null : (check?.at ?? check?.commit ?? '').slice(0, 12) || null,
       branch: final ? `story/${step.fixId}-final` : `fix/${name}`, storyFile: `docs/epics/${ctx.epic}/stories/STORY-${step.fixId}-${final ? 'final' : 'fix'}.md`,
       batch: final ? Math.max(1, ...state.stories.map((x) => x.batch)) : Number(rest.split('.')[0]) })
@@ -131,7 +132,7 @@ function prepare(ctx, state, id) {
   else step.cwd = ctx.tree
   const waits = bindFixes(fin(ctx), state) ?? fullWhy(state)
   if (waits && kind === 'full') throw fail(`the full run waits for the review records: ${waits}`)
-  if (['check', 'units', 'full'].includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // a red check's commit
+  if (R198.CHECKS.includes(kind)) step.at = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim() // a red check's commit
   if (['review', 'security', 'final'].includes(kind)) { // the keeper writes the diff a review reads: reviews have no git
     const range = kind === 'review' ? `${state.branch}...HEAD` : `${state.base}..HEAD`
     writeFileSync(outFile(ctx, id, 'diff'), git(ctx, ['-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--no-textconv', range], step.cwd).text, { mode: 0o600 })
@@ -147,32 +148,22 @@ function commandsOf(ctx, state, id, s) {
   const record = (story, text) => node('broker.mjs', 'run', '--record', 'own-tests', '--story', story, '--class', 'builder', '--what', `${story}-units`, '--', '/bin/bash', '-c', text)
   const runner = runnersOf(c)[0]
   const local = ctx.settings.optIn?.localGate && !isLight(state.branch, ctx.settings.localGate?.lightBranches) // L9: the push gate wants the pass record
+  const verify = kind === 'push' && local && !R198.under(ctx.tree, e, 'HEAD') // F-H5: under 1.9.8 verify is refused on an epic tip; the push takes the touched check
   if (kind === 'failbefore' && !runner) throw fail('no test runner in the repo\'s commands for the fail-before run')
   return { ready: [...(c.unitAll ? [record(rest, c.unitAll)] : []), node('story-ready.mjs', '--story', s?.file, '--base', state.branch, '--driven', e)],
     merge: [node('merge-story.mjs', '--epic', e, '--story', rest, '--reply', outFile(ctx, reply, 'reply'))],
     mergefix: [...(c.unitAll ? [[...record(fix?.fixId, c.unitAll), fix?.cwd]] : []), // H1: the units record of the fix tip, in its worktree
-      node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(['final', 'full'].includes(rest) ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],
-    check: [node('batch-check.mjs', '--epic', e)], full: [node('full-check.mjs', 'start', '--epic', e), node('full-check.mjs', 'wait')],
+      node('merge-story.mjs', '--epic', e, '--story', fix?.fixId, ...(R198.ROUNDS.includes(rest) ? [] : ['--branch', fix?.branch]), '--reply', outFile(ctx, fix?.id ?? '-', 'reply'))],
+    ...R198.commands(node, e, state.base), check: [node('batch-check.mjs', '--epic', e)], full: [node('full-check.mjs', 'start', '--epic', e), node('full-check.mjs', 'wait')],
     units: [node('batch-check.mjs', '--epic', e, ...(rest === '2' && state.steps['units:1']?.state === 'red' ? [] : ['--parts', 'units,units-shared']))],
     failbefore: [node('fail-before.mjs', 'run', '--epic', e, '--', ...String(runner).split(' '), '{file}')],
     tier: [node('review-tier.mjs', '--base', state.base, '--paths', outFile(ctx, 'tier', 'paths'))],
     gate: [node('check-gate.mjs', 'pr', '--epic', e), node('drive-close.mjs', '--epic', e, '--log', ctx.file('log.jsonl')), node('judge-check.mjs', 'changed', '--base', judgeBase((...a) => git(ctx, a), state.base))],
-    push: [...(local ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
+    push: [...(verify ? [node('local-gate.mjs', 'verify')] : []), ['git', ['push', '-u', 'origin', state.branch]], ...(local ? [node('local-gate.mjs', 'post-status')] : [])],
     pr: [['gh', ['pr', 'create', '--head', state.branch, '--title', `Epic ${e}`, '--body-file', join('docs', 'epics', e, '_evidence', 'pr-body.md')]]] }[kind]
 }
-/** Why the push may not go: the default branch (L2), judge files in the epic (M3), or a commit after the last green
- * full run outside the epic's folder and docs/releases/ (M1, L3). A line that starts `report ready` is the end. */
-function pushRefusal(ctx, state) {
-  const head = state.steps['full:2']?.head ?? state.steps['full:1']?.head
-  const origin = git(ctx, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD']).text.trim().replace(/^origin\//, '')
-  if (/^(main|master)$/.test(state.branch) || state.branch === origin) return 'the driver never pushes the default branch'
-  if (!head) return 'no green full run records its commit'
-  const names = (from) => { const r = git(ctx, ['diff', '--name-only', '--no-renames', from, 'HEAD'], ctx.tree); return r.code === 0 ? r.text.split('\n').filter(Boolean) : null }
-  const [epicPaths, laterPaths] = [names(state.base), names(head)]
-  if (!epicPaths || !laterPaths) return `git cannot list the files changed since ${head.slice(0, 12)}`
-  const found = pushProblem({ epicPaths, laterPaths, epic: ctx.epic, judged: (p) => (ctx.settings.judgeFiles ?? []).some((g) => matchesPath(g, p)), allowed: (p) => allowed(ctx, [p]) })
-  return found && (found.end ?? `commits after the full run on ${head.slice(0, 12)} change ${found.path}`)
-}
+/** Why the push may not go (L2, M3, M1, L3): drive-register.mjs pushRefusal. */
+const pushRefusal = (ctx, state) => R198.pushRefusal({ state, epic: ctx.epic, git: (a, c) => git(ctx, a, c), tree: ctx.tree, judgeFiles: ctx.settings.judgeFiles, allowed: (p) => allowed(ctx, [p]), problem: pushProblem })
 function begin(ctx, state, id, running) {
   const kind = kindOf(id)
   const step = (state.steps[id] = { ...state.steps[id], id, state: 'run', started: ctx.system.now(), killed: false })
@@ -244,21 +235,21 @@ function finish(ctx, state, id, code) {
       return log(ctx, { type: 'step-end', step: id, code, then: 'fix' })
     }
     step.state = 'fail'
-  } else if (!step.killed && ['check', 'units', 'full'].includes(kind) && redOf(code, text)) { // a stopped one is a fail (H7); a refusal too (L1)
+  } else if (!step.killed && R198.CHECKS.includes(kind) && redOf(code, text)) { // a stopped one is a fail (H7); a refusal too (L1)
     const path = planPathOf(text, tmpdir()) // the last, in the temp folder (L5)
     const plan = path && attempt(() => lstatSync(path).isFile()) ? attempt(() => JSON.parse(readFileSync(path, 'utf8'))) : null
     const ids = plan?.epic === ctx.epic ? (plan.stories ?? []).map((x) => x?.id).filter((x) => /^fix-\d{1,3}$/.test(x)) : []
     Object.assign(step, { state: 'red', planPath: ids.length ? path : null, plan: ids.length ? ids : ['fix-1'] })
   } else {
     step.state = (code === 0 || (kind === 'gate' && allowed(ctx, { text, by: step.failed }))) && !step.killed ? 'ok' : 'fail'
-    if (kind === 'full' && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim()
+    if (R198.HEADS.includes(kind) && step.state === 'ok') step.head = git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim()
     const judged = kind === 'gate' && /^judge-check: \d+ judge files? changed since/m.test(text)
     if (['gate', 'pr'].includes(kind) && step.state === 'fail' && !step.killed) {
       state.end = judged ? `report ready: judge files changed; the owner pushes (${outFile(ctx, id)})` : `report ready: ${kind === 'gate' ? 'the PR gates' : 'gh pr create'} refused; nothing opened (${outFile(ctx, id)})`
     }
   }
   if (step.state === 'fail') step.tries = (step.tries ?? 0) + 1
-  else if (kind === 'mergefix' && ['final', 'full'].includes(rest)) bindFixes(fin(ctx), state) // its tip: a fix range
+  else if (kind === 'mergefix' && R198.ROUNDS.includes(rest)) bindFixes(fin(ctx), state) // its tip: a fix range
   log(ctx, { type: 'step-end', step: id, state: step.state, code, minutes: step.minutes, model: step.model ?? 'script', tokens: step.tokens ?? null, usd: step.usd ?? null })
 }
 
@@ -274,7 +265,7 @@ function factsOf(ctx, state, running) {
   const agents = [...running.keys()].filter((id) => AGENTS[kindOf(id)]).length
   const may = agents < state.cap && kit(ctx, ctx.top, 'workers.mjs', 'may-start', '--running', String(agents)).code === 0
   return { stories: state.stories, merged: state.stories.filter((s) => ctx.findMerge(g, ref, s.id) !== null).map((s) => s.id), // merge-check.mjs's (L4)
-    steps: state.steps, slots: may ? 1 : 0, noPush: state.noPush, first: state.first, screens: state.stories.some((s) => s.screens) }
+    steps: state.steps, slots: may ? 1 : 0, noPush: state.noPush, rules198: R198.under(ctx.tree, ctx.epic, g('rev-parse', ref)), first: state.first, screens: state.stories.some((s) => s.screens) }
 }
 function halt(ctx, state, why) {
   const runs = Object.entries(state.steps).filter(([, s]) => s.state === 'run')
@@ -416,10 +407,13 @@ async function start(ctx, o) {
   const path = String(system.env().PATH ?? '').split(':').filter((d) => isAbsolute(d) && !/[\s:"\\%$]/.test(d)) // M9
   if (!claude || [root, ctx.state.path, claude, ...path].some((p) => /[\u0000-\u001f\u007f]/.test(p))) throw fail('no claude on PATH, or a path with a control character')
   let branch = (ctx.raw.integrationBranch || 'feature/epic-{NN}-{slug}').replace('{NN}', nn).replace('{slug}', ctx.epic.slice(nn.length + 1))
+  const held = { ports: old?.ports } // the ports given out, the integration worktree's first (portFor)
   if (resolve(ctx.tree) === resolve(main)) { // Prepare (build.md step 1): the integration worktree
     ctx.tree = join(root, `${nn}-int`)
     const has = git(ctx, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).code === 0
     if (git(ctx, has ? ['worktree', 'add', ctx.tree, branch] : ['worktree', 'add', '-b', branch, ctx.tree, 'HEAD']).code !== 0) throw fail(`git worktree add ${branch} failed`)
+    const ran = setupRun(ctx.tree, { story: `${nn}.0`, port: () => portFor(ctx, held, `${nn}.0`), env: scriptEnv(ctx), quiet: true }) // F-M12: as a story's worktree
+    if (ran.code !== 0) throw (git(ctx, ['worktree', 'remove', '--force', ctx.tree]), fail(`commands.worktreeSetup failed in ${ctx.tree} (exit ${ran.code})`))
   } else branch = git(ctx, ['rev-parse', '--abbrev-ref', 'HEAD'], ctx.tree).text.trim()
   const driver = randomUUID()
   register(ctx, driver, driver)
@@ -427,7 +421,7 @@ async function start(ctx, o) {
   const claim = () => roles(['claim', 'worker', '--session', driver, '--epic', ctx.epic], { ...SESSIONS, cwd: () => ctx.tree, session: () => driver, out: () => {}, err: (t) => (why += t) })
   if (readMode(ctx.top).mode === 'pair' && claim() !== 0) throw fail(`the worker role cannot be claimed: ${safeText(why.trim())}`) // the driver is the worker
   save(ctx, { v: 1, epic: ctx.epic, approved: true, driver, branch, base: old?.base ?? git(ctx, ['rev-parse', 'HEAD'], ctx.tree).text.trim(), root, claude,
-    usd: old?.usd ?? 0, noPush: Boolean(o.noPush), stories: [], end: null, ...resumeOf({ o, ceiling, old, ruled, now: system.now() }), // M2, 115.3
+    usd: old?.usd ?? 0, noPush: Boolean(o.noPush), stories: [], end: null, ...(Array.isArray(held.ports) ? { ports: held.ports } : {}), ...resumeOf({ o, ceiling, old, ruled, now: system.now() }), // M2, 115.3
     steps: Object.fromEntries(Object.entries(old?.steps ?? {}).map(([id, s]) => [id, s.state === 'fail' ? { ...s, state: 'want', tries: 0 } : s])) }) // a resume tries again (L3)
   log(ctx, { type: 'start', driver })
   if (o.foreground || system.platform === 'darwin') {

@@ -61,35 +61,34 @@ The model names in the kit are tiers. Use the closest model you have:
   own tokens are counted in the release report (§ 4).
 - **Risky**: a change to how saved user data is stored, migrated or deleted, money, auth/RLS, a migration, untrusted
   input, uploads, response headers, a command that writes or deletes files or runs scripts, a shared file.
-- **Design attack**: only when a story's design touches sign-in (auth, sessions, tokens, secrets), who can read
-  or change user data (permissions/RLS), how saved user data is stored, migrated or deleted, or money, and is
-  new or changes, one fresh **Fable** agent attacks it once before the approval, briefed with the plan's
-  threat-model line and the break-it list; its findings are written into the story once. Other risky stories
-  get none. A mid-story change to such a design without one is a violation; a changed Done When returns to the
-  owner.
+- **Design attack**: one fresh **Fable** agent attacks every epic's whole plan once, before "Ready to
+  implement?"; it is the plan review.
+  Its findings are written into the stories once, and a risky story's break-it list names their ids.
+  A changed Done When, Files or Risk line returns to the owner.
 - **Break-it list**: each risky story lists its attack cases at plan time; the worker proves every one.
 - Build: **Sonnet**; risky **Opus**. A merge: **Opus** when it conflicts, else **Sonnet** or a script. Research,
   check runs, the walk, mock-ups: **Sonnet** or a script.
 - **Security review**: one separate **Fable** security review runs at the final gate when the epic changes sign-in,
-  who can read or change user data, how saved user data is stored, migrated or deleted, or money (the design
-  attack's list above), and also when the epic publishes something (a package, a release, a site) or makes
-  something public (a repo, a page, a file). An epic that does none of these gets none.
+  who can read or change user data, how saved user data is stored, migrated or deleted, or money, and also
+  when the epic publishes something (a package, a release, a site) or makes something public (a repo, a
+  page, a file). An epic that does none of these gets none.
 - Escalate, do not retry: a Sonnet story that fails its READY check twice is rebuilt on Opus; a Sonnet story
   with a High or Medium at the PR is fixed on Opus; the report says how many escalated.
 - **Check order:** builders write and commit their tests, run their own new or changed test and check files once (never
   the whole suite, never zero) and a compile check of the files they changed, and record their build start and end times
   in the story evidence. Each batch merge gets one batch check: all unit tests and the browser tests of the changed
   screens, side by side; never a full browser run at a batch (`docs/workflow/build.md`, "Batch gate"). Builds overlap,
-  merges wait; after a red check the fixes are built and the same check runs again. At the end, one fail-before run of
-  the test files the epic added or changed against the base commit (only the tests checked out), the final review (and
-  any security review), fixes built once, then one full run on the final commit from a clean build, then the walk (§ 3;
-  not per story or batch), units green first (`docs/workflow/finish-and-release.md`, "The PR's checks", also for the fix
-  pass, which has no re-review); a later re-vendor or release re-runs only what changed; the live-session gate runs once
-  per epic, only for guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4
-  and 5). What still guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
+  merges wait; after a red check the fixes are built and the same check runs again. At the epic's end: units, one
+  fail-before run of the test files the epic added or changed against the base commit (only the tests checked out), the
+  final review (and any security review), fixes built once, then the batch check on the final commit and the walk of the
+  touched screens (§ 3; `docs/workflow/finish-and-release.md`, "The PR's checks"; re-reviewed only per
+  finish-and-release.md). The full run, full browser walk, journeys and phone runs run once per release (§ 4).
+  The live-session gate runs once per epic, only for
+  guard or hook changes. Each step's record is checked by a script (`docs/workflow/build.md`, steps 4 and 5). What still
+  guards quality: `docs/workflow/finish-and-release.md`, "Final gate".
 - Never cut: a test for every Done When; the fail-before gate (a new test that passes on the base commit is fixed or
-  replaced); the full run; the final review its review tier sets (on tier A, every changed line read once); the
-  security review where triggered; no loosened check; a selector that selects nothing fails.
+  replaced); the release's full run; the final review its review tier sets (on tier A, every changed line read once);
+  the security review where triggered; no loosened check; a selector that selects nothing fails.
 
 A story **fails review** when one of the PR's reviews (§ 3) returns a High or Medium finding in it; its fix is
 built on **Opus** when the story was built on Sonnet.
@@ -111,13 +110,14 @@ Every story file carries a `**Model**:` line (`sonnet` or `opus`, with the reaso
 - The design attack: **Fable** ("The model follows the risk").
 - Small mechanical jobs (status pages, re-reading a one-line fix, describing screenshots): **Sonnet** or a script.
 - At the PR (§ 3), in this order: the fail-before run as a script; the security review on **Fable**, where triggered;
-  the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`), then the full run as a
+  the final review (both recorded: `node .saen/review-record.mjs start`, `done`, `fixed`), then the batch check as a
   script; the walk on **Sonnet**. In the final review as the review tier sets it: on tier A, one **Fable** agent with a
   security lens over the risky files and one **Opus** agent over the rest find, so every changed line is read once, and
   the disprove stage runs on **Opus** (**Fable** for a High or a file it read); on tier B, one narrow review on
   **Sonnet**; on tier C, none (§ 3); `/sl-final-PR-check`'s per-file reviewers, on **Opus**, only when the owner asks.
-- At a release (§ 4): a re-run of what changed since the final run, as a script, with the harder tests for risky
-  code where the repo has the tools.
+- At a release (§ 4): the release review (recorded), then the release run as a script,
+  with the harder tests for
+  risky code where the repo has the tools.
 - The fix lane's one final review, where `optIn.fixLane` is on: one fresh **Opus** agent, in place of the epic's
   final review ("The bug path").
 - A fix from the PR: on the story's model; **Opus** for a Sonnet story with a High or Medium.

@@ -7,6 +7,10 @@
 //   { of, log?, summary? }   the log and counts of the main-store record whose line has the sha256 `of`
 //   a whole record           of a kind only 1.9.0 has (rule-units, merge-readers), `result: not-checked` included,
 //                            and `reason` (why it was accepted)
+//   a release run (1.9.8)    { v: 1, time, kind: 'release-run', version, commit, clean, what, run, lease }: the full
+//                            run of a release (full-run-rule.mjs, written by full-check's runner at its end), commit the
+//                            release start commit, what pass, fail, cut or incomplete (RELEASE_RUN), run the run's id,
+//                            lease the lease id or null; release-checks.mjs tick and close read it (isReleaseRun)
 // check-records.mjs owns the chain and the record shape and passes them in as `store` ({ chained, appendChained,
 // storeName, isRecord }), so this file imports nothing from it. Importing it runs nothing.
 import { createHash } from 'node:crypto'
@@ -35,9 +39,26 @@ export function isOptionalOk({ kind, log, summary, result, reason, exit, files }
     (reason === undefined || (NEW_KINDS.includes(kind) && typeof reason === 'string' && !HIDDEN.test(reason) &&
       [...reason].length >= 10 && [...reason].length <= 300))
 }
+export const RELEASE_RUN = Object.freeze(['pass', 'fail', 'cut', 'incomplete']) // a release run's what
+const RUN_KEYS = ['v', 'time', 'kind', 'version', 'commit', 'clean', 'what', 'run', 'lease']
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,40})?$/ // as release-checks-file.mjs takes a version
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+const RUN_ID = /^w[0-9a-f]{12}-\d{8}T\d{9}-[0-9a-f]{8}$/ // as full-check.mjs names a run
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
+/** True when `value` is a release-run record of the shape at the top of this file, with exactly its keys. */
+export function isReleaseRun(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  if (Object.keys(value).length !== RUN_KEYS.length || !RUN_KEYS.every((key) => Object.hasOwn(value, key))) return false
+  const { v, time, kind, version, commit, clean, what, run, lease } = value
+  const text = (one, shape) => typeof one === 'string' && shape.test(one)
+  return v === 1 && kind === 'release-run' && text(time, TIME) && !Number.isNaN(Date.parse(time)) &&
+    text(version, VERSION) && text(commit, COMMIT) && typeof clean === 'boolean' && RELEASE_RUN.includes(what) &&
+    text(run, RUN_ID) && (lease === null || text(lease, UUID))
+}
 const shapeOf = (isRecord) => (value) => {
   if (value === null || typeof value !== 'object') return false
-  if (!Object.hasOwn(value, 'of')) return isRecord(value) && NEW_KINDS.includes(value.kind)
+  if (!Object.hasOwn(value, 'of')) return (isRecord(value) && NEW_KINDS.includes(value.kind)) || isReleaseRun(value)
   return Object.keys(value).every((key) => ['of', 'log', 'summary'].includes(key)) &&
     typeof value.of === 'string' && HEX64.test(value.of) && isOptionalOk(value)
 }
@@ -56,6 +77,12 @@ export function writeRecord(record, system, store) {
     }
   }
   return id
+}
+/** Adds a release-run record (isReleaseRun) to the second store: the sha256 of its stored line (its id is the first 12
+ * hex). Throws why it cannot. */
+export function writeReleaseRun(record, system, store) {
+  if (!isReleaseRun(record)) throw new Error('the record is not of the release-run shape')
+  return store.appendChained(record, system, store.storeName(system, SUFFIX), shapeOf(store.isRecord))
 }
 /** Both stores as [{ record, line }]: the main store's, each with its log and counts, then the second store's own.
  * Throws for a broken chain in either. */

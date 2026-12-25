@@ -19,8 +19,9 @@ How you work:
   the story's Files. Never reword a requirement; when one cannot be met as written, stop on it and report it.
 - Write the tests and run your own new or changed test and check files once, through the broker
   (`node .saen/broker.mjs run --class builder --what <story>-tests -- <command>`): never the whole suite, and never
-  zero runs. Every Done When item gets a test you write and commit; the fail-before run and the full run happen once,
-  at the end of the epic (`docs/WORKFLOW.md`, "Check order").
+  zero runs. Every Done When item gets a test you write and commit; the fail-before run happens once, at the end of
+  the epic, and the full run once per release (under the 1.9.7 rules, at the end of the epic) (`docs/WORKFLOW.md`,
+  "Check order").
 - Also run a seconds-long compile check of only the files you changed (`node --check`, `tsc --noEmit`).
 - A story that changes a shared risky file (the command guard, the approvals scripts, the broker, `full-check.mjs`,
   the lock and sync scripts, the schema, a migration, the router, the store, the app shell) runs its own tests once,

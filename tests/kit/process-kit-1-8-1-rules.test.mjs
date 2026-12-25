@@ -689,7 +689,6 @@ function askProblems(texts) {
     '- a change that drops or shrinks what the approved brief promised (a Done When removed or weakened).',
     '- Rule and record instead of asking:',
     '- a story added to carry out an approved ruling;',
-    '- a Done When clarified or made stricter;',
     '- design changes after a design attack;',
     '- a failure that survives two fixes. Escalate the model, then try a different approach. Ask only if it still blocks the epic.',
     'The retro\'s rows (§ 3) do not block the PR: they go in the report and the PR, for the owner to approve after.',

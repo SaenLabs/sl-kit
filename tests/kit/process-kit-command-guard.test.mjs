@@ -2375,6 +2375,115 @@ describe('broker commands (106.9)', () => {
 
 // ── DW-13 ───────────────────────────────────────────────────────────────────
 
+// ── story 119.5 (kit 1.9.8): the checklist, edit-tool-only and wip-push refusals ──
+// The refusals themselves: process-kit-checklist-guard.test.mjs, process-kit-scripted-writes.test.mjs and
+// process-kit-push-rules.test.mjs (each with SAEN_GUARD_OVERRIDE set by the agent, refused).
+describe('119.5 DW-4, DW-5: the three new guard files, their calls and their refusal keys', () => {
+  const read = (...path) => readFileSync(join(KIT, ...path), 'utf8')
+  /** Every refusal key a guard file names: `{ key: '<k>'`, refuse('<k>') or Refusal('<k>'), hyphens too. */
+  const keysIn = (text) => [...text.matchAll(/(?:\{ key: |refuse\(|Refusal\()'([a-zA-Z-]+)'/g)].map((m) => m[1])
+  const NEW = { 'checklist-guard.mjs': ['checklist'], 'scripted-writes.mjs': ['edit-tool-only'], 'push-rules.mjs': ['wip-push'] }
+  it('DW-4: command-guard.mjs makes one load and one call, after the other checks; that call runs the three, one load and one call each', () => {
+    const source = read('guard', '.saen', 'command-guard.mjs')
+    expect(source.split("W?.kitModule('./checklist-guard.mjs')").length - 1).toBe(1)
+    expect(source.split('G?.guardWrites(').length - 1).toBe(1)
+    expect(source.indexOf('G?.guardWrites(')).toBeGreaterThan(source.indexOf('await softly(() => checkGates(command, hookInput))'))
+    const checklist = read('guard', '.saen', 'checklist-guard.mjs')
+    expect(checklist).toContain("const RULES = [['scripted-writes', 'scriptedWrite'], ['push-rules', 'wipPush']]")
+    expect(checklist.split('helper.kitModule(`./${file}.mjs`)').length - 1).toBe(1)
+    expect(checklist.split('checklistWrite(ctx)').length - 1).toBe(1)
+    for (const [name, keys] of Object.entries(NEW)) expect([name, keysIn(read('guard', '.saen', name))]).toEqual([name, expect.arrayContaining(keys)])
+  })
+  it('DW-5, B-8: through the guard as it ships, a checklist write with the agent\'s own override is refused', async () => {
+    const line = 'command-guard: the release checklist (docs/releases/checks/) is written only by its command: node .saen/release-checks.mjs (add, none, correct, start, tick, close). No override passes this refusal.\n'
+    for (const command of ['SAEN_GUARD_OVERRIDE="needed" sed -i s/a/b/ docs/releases/checks/next/12-x.md', 'SAEN_GUARD_OVERRIDE="needed" echo x >> docs/releases/checks/next/_release.md']) {
+      const r = await guard(payload(command))
+      expect([command, r.status, r.stderr]).toEqual([command, 2, line])
+    }
+  })
+  it('DW-5: checklist and edit-tool-only are hard, wip-push owner-only; every key of the guards is on exactly one list', () => {
+    const first = read('guard', '.saen', 'override-first.mjs') // the lists as written (this file loads no kit code)
+    const listOf = (name) => [...new RegExp(`export const ${name} = Object\\.freeze\\(([\\s\\S]*?)\\)\\n`).exec(first)[1]
+      .matchAll(name === 'OVERRIDABLE_KEYS' ? /[{,]\s*'?([a-zA-Z-]+)'?:/g : /'([a-zA-Z-]+)'/g)].map((m) => m[1])
+    const [overridable, hard, owner] = ['OVERRIDABLE_KEYS', 'HARD_KEYS', 'OWNER_KEYS'].map(listOf)
+    expect(overridable).toEqual(['approvals', 'slow', 'checks', 'pair', 'broker', 'epicPr'])
+    expect(hard).toEqual(expect.arrayContaining(['payload', 'records', 'checklist', 'edit-tool-only']))
+    expect(owner).toEqual(['wip-push'])
+    const lists = [overridable, hard, owner]
+    const source = read('guard', '.saen', 'command-guard.mjs')
+    const reasons = /const REASONS = \{([\s\S]*?)\n\}/.exec(source)[1]
+    const keys = new Set([...reasons.matchAll(/^ {2}'?([a-zA-Z-]+)'?:/gm)].map((m) => m[1]))
+    const files = [['guard', 'command-guard.mjs'], ['guard', 'approvals-guard.mjs'], ['guard', 'pair-guard.mjs'], ['core', 'check-gate.mjs'],
+      ...Object.keys(NEW).map((name) => ['guard', name])]
+    for (const [layer, name] of files) for (const key of keysIn(read(layer, '.saen', name))) keys.add(key)
+    keys.delete('slow') // the slow line is the overridable key `slow`
+    const unlisted = (all) => [...all].filter((key) => !lists.some((list) => list.includes(key)))
+    expect(unlisted(keys)).toEqual([])
+    expect(unlisted([...keys, ...keysIn("return { key: 'made-up-key', text: LINE }")])).toEqual(['made-up-key']) // an unlisted key fails
+    expect([...keys].filter((key) => lists.filter((list) => list.includes(key)).length > 1)).toEqual([])
+  })
+})
+
+describe('119.19 DW-9: kill $(lsof -tiTCP:<port> -sTCP:LISTEN), alone, is judged as lsof -ti :<port> | xargs kill', () => {
+  const KILL_LINE = 'command-guard: stop processes by PID or port: node .saen/stop-server.mjs <port>, kill <pid> or pkill -P <pid>. A name or pattern also matches other sessions. An alert is not permission to stop a process: stop only what you started.\n'
+  const form = (port) => `kill $(lsof -tiTCP:${port} -sTCP:LISTEN)`
+  const SETUP = new URL('../setup/no-machine-file.mjs', import.meta.url).href
+  /**
+   * A folder with both layers in .saen/ and its own state folder. `machine`: the text of this user's machine file, read in
+   * place of the real one through the test setup's stand-in (a preload: every other machine path reads as missing).
+   */
+  const lab = (machine, without = []) => {
+    const dir = tempDir('kit-guard-119-19-')
+    const [state, args] = [join(dir, 'state'), []]
+    mkdirSync(join(dir, '.saen'), { recursive: true })
+    mkdirSync(state, { mode: 0o700 })
+    for (const layer of ['core', 'guard']) {
+      for (const name of readdirSync(join(KIT, layer, '.saen')).filter((n) => n.endsWith('.mjs') && !without.includes(n))) copyFileSync(join(KIT, layer, '.saen', name), join(dir, '.saen', name))
+    }
+    writeFileSync(join(dir, '.saen', 'process.json'), JSON.stringify({ schemaVersion: 1, layers: ['core', 'guard'] }))
+    if (machine !== undefined) {
+      writeFileSync(join(dir, 'machine.json'), machine, { mode: 0o600 })
+      writeFileSync(join(dir, 'preload.mjs'), `import { HIDDEN, hiding, standIn } from ${JSON.stringify(SETUP)}\nstandIn(Object.fromEntries(HIDDEN.map((path) => [path, path.endsWith('/.config/saen-kit/machine.json') ? ${JSON.stringify(join(dir, 'machine.json'))} : ${JSON.stringify(join(dir, 'none.json'))}])))\nhiding(false)\n`)
+      args.push(`--import=${join(dir, 'preload.mjs')}`)
+    }
+    return async (command) => {
+      const r = await guard(payload(command), args, join(dir, '.saen', 'command-guard.mjs'), { cwd: dir, env: { ...process.env, SAEN_STATE_DIR: state } })
+      return [command, r.status, r.stderr]
+    }
+  }
+  it('passes alone with a literal port of 1 to 65535 and no machine file', async () => {
+    const run = lab()
+    for (const command of [form(3000), form(1), form(65535), `  ${form(8080)}  `, 'kill $(lsof\t-tiTCP:3000 -sTCP:LISTEN)']) {
+      expect(await run(command)).toEqual([command, 0, ''])
+    }
+  }, 60_000)
+  it('B-5: not alone, a variable port, -ti:<port> with no -sTCP:LISTEN, port 0 or 70000, other spellings: refused with the kill line', async () => {
+    const run = lab()
+    for (const command of [`${form(3000)}; rm -rf build`, `${form(3000)} && echo done`, 'kill $(lsof -tiTCP:$PORT -sTCP:LISTEN)', 'kill $(lsof -ti:3000)',
+      'kill $(lsof -tiTCP:3000)', form(0), form(70000), form(123456), form('03000'), 'kill -9 $(lsof -tiTCP:3000 -sTCP:LISTEN)', 'kill $(lsof -tiTCP:3000 -sTCP:LISTEN -sTCP:ESTABLISHED)',
+      'kill `lsof -tiTCP:3000 -sTCP:LISTEN`', 'kill $(lsof -tiUDP:3000 -sTCP:LISTEN)']) {
+      expect(await run(command)).toEqual([command, 2, KILL_LINE])
+    }
+  }, 120_000)
+  it('B-11, S-L6: a port the machine file protects is refused with a line saying the form checks only that, naming stop-server.mjs; a bad machine file refuses every port', async () => {
+    const LISTEN_LINE = 'command-guard: kill $(lsof -tiTCP:<port> -sTCP:LISTEN) checks only that the port is not one the machine file (prod.protected.ports) protects, and this port is, or the machine file cannot be read. Its listener may not be yours: node .saen/stop-server.mjs <port> makes the full checks (only your own listener, in your work tree).\n'
+    const run = lab(JSON.stringify({ prod: { protected: { ports: [3000] } } }))
+    expect(await run(form(3000))).toEqual([form(3000), 2, LISTEN_LINE])
+    expect(await run(form(3001))).toEqual([form(3001), 0, ''])
+    const bad = lab('not json\n')
+    expect(await bad(form(3001))).toEqual([form(3001), 2, LISTEN_LINE])
+  }, 60_000)
+  it('prod-guard.mjs that cannot load: refused; so is the form in the kit\'s own guard folder (no prod-guard.mjs beside it)', async () => {
+    const [command, status] = await lab(undefined, ['prod-guard.mjs'])(form(3000))
+    expect([command, status]).toEqual([form(3000), 2])
+    expect(verdict(await guard(payload(form(3000))))).toBe('refused')
+  }, 60_000)
+  it('the kill line names node .saen/stop-server.mjs <port> first', async () => {
+    expect(await lab()('killall node')).toEqual(['killall node', 2, KILL_LINE])
+    expect(KILL_LINE.indexOf('node .saen/stop-server.mjs <port>')).toBeLessThan(KILL_LINE.indexOf('kill <pid>'))
+  }, 60_000)
+})
+
 describe('real bash', () => {
   /**
    * What `bash -n` says of each text, in their order. Each text has its own process, so no text can hide or run into another.

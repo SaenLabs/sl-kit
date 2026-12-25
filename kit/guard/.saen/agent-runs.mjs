@@ -4,9 +4,9 @@
  * session ends (SessionEnd): the model, the tokens, the minutes, the story and the stage, read from the transcript. The release report
  * (release-report.mjs) reads the log; model-check.mjs reads the models in it.
  *
- * Part of the process kit (guard layer): identical in every repo, not edited in a repo. It uses Node built-ins only, never starts a
- * process, reads one transcript and appends one line to one log. It runs as the hook only when node starts it from its file; importing it
- * runs nothing (a test imports main and SYSTEM and passes its own system).
+ * Part of the process kit (guard layer): identical in every repo, not edited in a repo. It uses Node built-ins (and the kit files it loads by
+ * name), reads one transcript and appends one line to one log; it starts no process itself (in a linked worktree agent-runs-target.mjs's
+ * session-roles.mjs runs git for the worktree list). It runs as the hook only when node starts it from its file; importing it runs nothing.
  *
  * IT NEVER FAILS THE AGENT. The hook exits 0 in every case and prints nothing on stdout: no stdin, bad JSON, no or an unreadable
  * transcript, a transcript with no assistant line, a field missing or of the wrong type, a write that fails, an error thrown anywhere.
@@ -20,26 +20,23 @@
  * text, and is kept.
  *
  * THE LINE (one JSON object, one line):
- *   {time, agentId, agentType, stage, story?, stories?, branch?, model, inTokens, outTokens, cacheRead, cacheWrite, minutes, start?, end?}
- *   time      the hook's own time, ISO.   agentId  agent_id, or session_id for the main session.   agentType agent_type, or `main`.
- *   stage     SubagentStop: from the agent type: sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger
- *   merge; for another type from a `Stage: <stage>` line of the agent's first user message, when it is one
- *   of the release report's stages or design-attack (R46), or (kit 1.8.2) plan, batch-check, final or
- *   release; for sl-reviewer such a line also gives security-review (R26) or design-attack (R46).
- *   Otherwise null. SessionEnd: null.
- *   model     the last assistant message's `model` (a `<synthetic>` one, which Claude Code writes for an interrupted
- *   turn, is not a model), or null. branch: the last `gitBranch` of the transcript; left out when none.
- *   inTokens, outTokens, cacheRead, cacheWrite   the sums of the assistant messages' usage: input_tokens,
- *   output_tokens, cache_read_input_tokens, cache_creation_input_tokens. A message that Claude Code wrote on
- *   several lines (one per content block, the same id) counts once, with the largest figure of each kind
- *   among its lines, as release-report.mjs counts a session; a line with no id counts as is.
- *   minutes   the last minus the first `timestamp` of the transcript, one decimal, never below 0.
- *   start, end  (kit 1.8.2) the first and the last `timestamp` of the transcript, ISO; both left out when the
- *   transcript has none. usage.mjs prints them per stage and per story.
- *   story     (kit 1.8.8) the agent's own brief first (outside code blocks): a `Story:` line, else a `STORY-<id>...md`
- *   name, else the first `story <id>`; only when it names none, the branch, the last `cwd`, or a path part of
- *   the cwd that is the id. An id is <digits>.<digits> and one optional letter. None: the key is left out.
- *   `stories` (only when over 1) is how many different ids the brief names.
+ *   {time, agentId, agentType, stage, story?, stories?, branch?, model, models, modelsMore?, inTokens, outTokens, cacheRead, cacheWrite,
+ *   minutes, start?, end?}   time: the hook's own time, ISO. agentId: agent_id, or session_id for the main session. agentType: agent_type, or `main`.
+ *   stage     SubagentStop: from the agent type: sl-builder build, sl-reviewer final-review, sl-walker walk, sl-merger merge; for another type
+ *   from a `Stage: <stage>` line of the agent's first user message, when it is one of the release report's stages or design-attack (R46),
+ *   or (kit 1.8.2) plan, batch-check, final or release; for sl-reviewer such a line also gives security-review (R26), design-attack (R46)
+ *   or (kit 1.9.8, 119.20's review) fix-review. Otherwise null. SessionEnd: null.
+ *   model     the last assistant message's `model` (a `<synthetic>` one, which Claude Code writes for an interrupted turn, is not a model),
+ *   or null. models (kit 1.9.8): the distinct models of the assistant messages, first seen first, at most 8; `modelsMore: true` when a
+ *   ninth was seen, so a review that switched model part way shows. branch: the last `gitBranch` of the transcript; left out when none.
+ *   inTokens, outTokens, cacheRead, cacheWrite   the sums of the assistant messages' usage: input_tokens, output_tokens,
+ *   cache_read_input_tokens, cache_creation_input_tokens. A message that Claude Code wrote on several lines (one per content block, the
+ *   same id) counts once, with the largest figure of each kind among its lines, as release-report.mjs counts a session; a line with no id
+ *   counts as is. minutes: the last minus the first `timestamp` of the transcript, one decimal, never below 0. start, end (kit 1.8.2):
+ *   the first and the last `timestamp`, ISO; both left out when the transcript has none (usage.mjs prints them per stage and story).
+ *   story     (kit 1.8.8) the agent's own brief first (outside code blocks): a `Story:` line, else a `STORY-<id>...md` name, else the
+ *   first `story <id>`; only when it names none, the branch, the last `cwd`, or a path part of the cwd that is the id. An id is
+ *   <digits>.<digits> and one optional letter. None: the key is left out. `stories` (only when over 1): how many ids the brief names.
  *
  * WHERE THE LINE GOES. <repo> is the folder that holds this script's `.saen` (as session-guard.mjs does). <main> is the main worktree: the
  * folder of the git common folder `.git`, read from the files (as `git rev-parse --git-common-dir` says). The epic is the part before the
@@ -47,24 +44,22 @@
  * `docs/epics/<n>-…` of <repo>, else of <main>. No epic named: <main>'s one open epic folder (no README.md or STATUS.md with a finished
  * `**Status**:`, as session-handoff.mjs reads it). The line goes to that folder's `_evidence/agent-runs.jsonl` (`_evidence` is made 0755
  * when absent; a link there is not used). Anything else, two or more open epics too: <git common folder>/saen/agent-runs.jsonl, with
- * `epic: null` and `branch` (null when none); never a file in a worktree. Only with no git repo: <repo>/.saen/agent-runs.jsonl. One
- * appendFileSync call writes the one line; the file is created 0600. A log that is a link or not a plain file is not written. The
- * transcript is read line by line, the first 512 MiB of it, a line of at most 64 MiB; a line that is not JSON is skipped; a transcript
- * that is a link is not read. (1.9.5) A session drive.mjs started (SAEN_DRIVE_SESSION): <SAEN_STATE_DIR>/drive/session-lines.jsonl, never a worktree.
+ * `epic: null` and `branch` (null when none); never a file in a worktree. (1.9.8) <repo> a linked worktree off the epic tree (a story, fix
+ * or driver worktree): the epic tree's log, else the git common folder's (agent-runs-target.mjs; without it, the git common folder's).
+ * Only with no git repo: <repo>/.saen/agent-runs.jsonl. One appendFileSync call writes the line; the file is created 0600. A log that is a
+ * link or not a plain file is not written. The transcript is read line by line, the first 512 MiB, a line of at most 64 MiB; a line that is
+ * not JSON is skipped; a link is not read. (1.9.5) A session drive.mjs started: <SAEN_STATE_DIR>/drive/session-lines.jsonl, never a worktree.
  *
  * TURNING IT ON. The kit never edits Claude settings. The owner adds these two entries to `hooks` in the user-level Claude settings
- * (`~/.claude/settings.json`), keeping what is there. They run the hook only where the session's project has `.saen/agent-runs.mjs`, and
- * do nothing (exit 0, no output) elsewhere. Until they are added the hook never runs; release-report.mjs check fails while they are
- * missing (R18). `watchman.mjs hooks --print` prints them.
- *
+ * (`~/.claude/settings.json`), keeping what is there. They run the hook only where the session's project has `.saen/agent-runs.mjs`, and do
+ * nothing (exit 0, no output) elsewhere. Until they are added the hook never runs; release-report.mjs check fails while they are missing (R18).
  *   "SubagentStop": [{ "hooks": [{ "type": "command", "command": RUNS, "timeout": 30 }] }],
  *   "SessionEnd":   [{ "hooks": [{ "type": "command", "command": RUNS, "timeout": 30 }] }]
  *   where RUNS is the text
  *   "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; test -f \"$d/.saen/agent-runs.mjs\" || exit 0; exec node \"$d/.saen/agent-runs.mjs\""
- *
  *   built as the GUARD text of session-guard.mjs is: $CLAUDE_PROJECT_DIR, or the hook's working directory when that is unset or empty. The
- *   timeout matters for SessionEnd: its default budget is 1.5 s, and a per-hook timeout raises it (to the highest one in the settings
- *   files, up to 60 s).
+ *   timeout matters for SessionEnd: its default budget is 1.5 s, and a per-hook timeout raises it (to the highest in the settings files, up
+ *   to 60 s). `watchman.mjs hooks --print` prints them.
  *
  * THE USAGE SO FAR (kit 1.8.4). `node .saen/agent-runs.mjs so-far --epic <folder> [--session <id>]` writes a main line of a running
  * session to docs/epics/<folder>/_evidence/agent-runs.jsonl (a real folder). The session is --session, else CLAUDE_CODE_SESSION_ID;
@@ -90,11 +85,9 @@ import { fileURLToPath } from 'node:url'
 
 const MIB = 1024 * 1024
 const LIMITS = Object.freeze({ input: MIB, inputMs: 5000, transcript: 512 * MIB, line: 64 * MIB })
-const MAX_TEXT = 200
-const STAGES = [
-  'research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix',
-  'fix-review', 'other', 'plan', 'batch-check', 'final', 'release', 'diff-review',
-]
+const [MAX_TEXT, MAX_MODELS] = [200, 8]
+const STAGES = ['research', 'stories', 'design-attack', 'tests', 'build', 'merge', 'checks', 'walk', 'security-review', 'final-review', 'fix',
+  'fix-review', 'other', 'plan', 'batch-check', 'final', 'release', 'diff-review']
 const TYPE_STAGE = new Map([['sl-builder', 'build'], ['sl-reviewer', 'final-review'], ['sl-walker', 'walk'], ['sl-merger', 'merge']])
 // A story id is `\d+\.\d+[a-z]?` (token-sessions.mjs STORY_ID; this layer cannot import it); idOf drops a second letter.
 const re = (source, flags) => new RegExp(source.replace('ID', '(\\d+\\.\\d+[a-z]*)'), flags)
@@ -148,9 +141,7 @@ const text = (value, fallback) => (typeof value === 'string' ? value.slice(0, MA
 const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, '?').slice(0, 200)
 
 /** What `fn` returns, or `otherwise` when it throws. */
-function attempt(fn, otherwise = null) {
-  try { return fn() } catch { return otherwise }
-}
+function attempt(fn, otherwise = null) { try { return fn() } catch { return otherwise } }
 
 /** 'folder', 'file', 'link', 'other' or 'absent' for a path (lstat: a link is never followed). */
 const kindOf = (path) => attempt(() => {
@@ -166,7 +157,7 @@ const zeros = () => [0, 0, 0, 0]
 /** `after`: only messages whose first line is later count (ms, or null for all). `open`: the last message tracked. */
 function newFacts(after = null) {
   const none = { model: null, branch: null, cwd: null, first: null, last: null, brief: null, open: null, cut: null }
-  return { ...none, byId: new Map(), loose: zeros(), counted: 0, after, userAfter: false }
+  return { ...none, byId: new Map(), models: [], modelsMore: false, loose: zeros(), counted: 0, after, userAfter: false }
 }
 
 /** The text of a message's content: the text, or the text parts joined by a newline. */
@@ -189,6 +180,7 @@ function take(facts, value) {
   if (value.type === 'user' && facts.brief === null) facts.brief = message === null ? '' : textOf(message.content)
   if (value.type !== 'assistant' || message === null) return
   if (typeof message.model === 'string' && message.model !== '' && message.model !== '<synthetic>') facts.model = message.model
+  if (facts.model !== null && !facts.models.includes(facts.model)) facts.models.length < MAX_MODELS ? facts.models.push(facts.model) : (facts.modelsMore = true)
   const usage = isObject(message.usage) ? message.usage : {}
   const tokens = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count)
   if (typeof message.id === 'string' && message.id !== '') {
@@ -274,7 +266,7 @@ function epicOf(story, branch) {
 /** The stage: the type's own (R26), else the first known `Stage:` line of the brief; sl-reviewer may be refined. */
 function stageOf(agentType, brief) {
   const fromBrief = [...(brief ?? '').matchAll(STAGE_LINE)].map((m) => m[1].toLowerCase()).find((word) => STAGES.includes(word)) ?? null
-  if (agentType === 'sl-reviewer' && (fromBrief === 'security-review' || fromBrief === 'design-attack')) return fromBrief
+  if (agentType === 'sl-reviewer' && ['security-review', 'design-attack', 'fix-review'].includes(fromBrief)) return fromBrief
   return TYPE_STAGE.get(agentType) ?? fromBrief
 }
 const isoOf = (time) => new Date(time).toISOString()
@@ -295,7 +287,8 @@ function lineOf(facts, who, now) {
     ...(story === null ? {} : { story }),
     ...(stories > 1 ? { stories } : {}),
     ...(facts.branch === null ? {} : { branch: text(facts.branch, null) }),
-    model: text(facts.model, null), inTokens: sums[0], outTokens: sums[1], cacheRead: sums[2], cacheWrite: sums[3],
+    model: text(facts.model, null), models: facts.models.map((one) => text(one, null)), ...(facts.modelsMore ? { modelsMore: true } : {}),
+    inTokens: sums[0], outTokens: sums[1], cacheRead: sums[2], cacheWrite: sums[3],
     minutes, ...(first === null ? {} : { start: isoOf(first), end: isoOf(last) }),
     ...(who.after ? { after: who.after } : {}),
     epic: epicOf(story, facts.branch), // taken out before the line is written
@@ -370,6 +363,13 @@ function logFor(root, epic, marked = null) {
     if (found !== null) return found
   }
   return common === null ? { file: join(root, '.saen', 'agent-runs.jsonl') } : { file: fallbackLog(common), fallback: true }
+}
+
+/** Where a hook line goes (kit 1.9.8): agent-runs-target.mjs first; without it, a linked worktree's line goes to the git common folder. */
+async function placeOf(system, epic) {
+  const [target, common] = [await system.load('agent-runs-target.mjs'), gitCommon(system.root)]
+  const lost = () => (common !== null && kindOf(join(system.root, '.git')) === 'file' ? { file: fallbackLog(common), fallback: true } : null)
+  return (target === null ? lost() : await target.targetLog(system.root, { ...system, epic, paths: { gitCommon, epicNames, evidenceLog, fallbackLog, kindOf } })) ?? logFor(system.root, epic)
 }
 
 /** Appends the line at `place`; returns null, or why it could not. */
@@ -467,7 +467,7 @@ async function log(system) {
     ? { agentId: text(payload.agent_id, 'unknown'), agentType: text(payload.agent_type, 'unknown'), main: false }
     : { agentId: text(payload.session_id, 'unknown'), agentType: 'main', main: true }
   const { epic, ...line } = lineOf(read.facts, who, system.now())
-  const why = append(system, driven ? { file: join(states, 'drive', 'session-lines.jsonl') } : logFor(system.root, epic), line)
+  const why = append(system, driven ? { file: join(states, 'drive', 'session-lines.jsonl') } : await placeOf(system, epic), line)
   return why === null ? undefined : say(system, `${why}; nothing was logged`)
 }
 

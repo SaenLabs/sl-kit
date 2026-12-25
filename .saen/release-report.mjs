@@ -181,8 +181,9 @@ import { endListParts, withEndList } from './release-end-list.mjs'
 import { afterProblem, mergeRuns, plus } from './usage-lines.mjs'
 import { fixStories } from './story-ready-records.mjs'
 import { epicRules } from './chain-links.mjs'
+import { prRules198 } from './epic-pr-rules.mjs'
 import { readStricter } from './stricter-tests.mjs'
-import { noReviewText } from './review-record.mjs'
+import { noReviewText } from './review-store.mjs'; import { releaseText } from './rereview-gate.mjs' // 119.20: carried approvals, fix-review fix lines
 import { collectTokens, failureRows } from './usage.mjs'
 import { branchPatternProblem, gitEnv, isCommitName, openRepo, readCommitSettings, readDefaultChecks, SAFE_GIT } from './opt-in.mjs'
 
@@ -212,9 +213,9 @@ const KINDS = ['agent', 'loop', 'run']
 const LOG_KEYS = ['date', 'story', 'stage', 'model', 'tokens', 'minutes', 'kind', 'note']
 const HOOK_KEYS = [
   'time', 'agentId', 'agentType', 'stage', 'story', 'branch', 'model', 'inTokens', 'outTokens', 'cacheRead',
-  'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories',
+  'cacheWrite', 'minutes', 'start', 'end', 'after', 'stories', 'models', 'modelsMore', // models: 1.9.8 (119.18)
 ]
-const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories']
+const HOOK_OPTIONAL = ['story', 'branch', 'start', 'end', 'after', 'stories', 'models', 'modelsMore']
 const HOOK_NEEDED = HOOK_KEYS.filter((key) => !HOOK_OPTIONAL.includes(key))
 const FIGURES = { in: 'inTokens', out: 'outTokens', cacheRead: 'cacheRead', cacheWrite: 'cacheWrite' }
 const HOOK_EVENTS = ['SubagentStop', 'SessionEnd']
@@ -1666,6 +1667,7 @@ function checkLines(system, top, asked) {
     const none = `checks: check-gate.mjs pr --epic ${epic} ended with ${ran.code}`
     lines.push(...(said.length > 0 ? said.map(escapeText) : [none]))
   }
+  for (const epic of asked.epics) lines.push(...(prRules198(top, epic, null, asked.head ? commitId(top, `refs/heads/${asked.head}`) : head, system) ?? []).filter((l) => !lines.includes(l))) // 1.9.8, 119.3
   // the report, and every Answer of its tables
   // with --head, the report of the branch the PR is for, as committed there (never this work tree's copy)
   const all = asked.head
@@ -1930,7 +1932,7 @@ export async function main(argv, system = SYSTEM) {
       tokens: `${tokens.text}\n\n${costPart(lines, settings.tokenWeights ?? {})}`,
       'main-session': mains.text === null ? sessions.text : `${sessions.text}\n\n${mains.text}`,
       loops: loops.text,
-      runs: `${runs.text}\n\n${noReviewText(top, asked.epics, system)}`,
+      runs: `${runs.text}\n\n${noReviewText(top, asked.epics, system)}\n\n${await releaseText(top, asked.epics, system)}`,
       ci,
       'per-story': perStory,
       'known-failures': knownPart(known),

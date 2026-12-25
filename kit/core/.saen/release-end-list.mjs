@@ -32,7 +32,9 @@
 //                              run, and said).
 //   Guard overrides and        the counts in the window of guard-overrides.jsonl and guard-refusals.jsonl (each with
 //   refusals                   its `.1`), and of their `ownerOnly: true` lines. Always printed, zeros too: the owner's
-//                              audit of the agents.
+//                              audit of the agents. Then (1.9.8, 119.11) the count of the builder `--why` lines of the
+//                              broker's leases/events.jsonl (and `.1`) of this repo in the window (type `why`, class
+//                              builder, not a unit-suite line), how many name the owner and how many a committed ruling.
 // A file that is missing is an empty record. One that is a link, not a regular file or over its size is named in
 // `unread` (the report's "What could not be read"). Text from a file is printed with characters other than printable
 // ASCII as `?`, and ` | \ [ ] < > as `?`, cut at 200 characters; at most MAX_LISTED lines a list, the rest counted.
@@ -62,6 +64,9 @@ const [MAX_STATE, MAX_DOC, MAX_LISTED, MAX_TEXT] = [16 * 1024 * 1024, 1024 * 102
 const RULING = /^- (\d{4}-\d{2}-\d{2}) (\S+) = (.+?): (.+) \(by the lead\)$/
 const MEANT = 'the write meant is in the state file' // a refused change may hold a secret: the report never prints it
 const WRITES = 'check-records/judge-writes.jsonl' // judge-writes.mjs THE RECORD
+const [EVENTS, UNIT_SUITE] = ['leases/events.jsonl', /^commands\.unit(?:All|Shared)$/] // broker-log.mjs EVENTS; broker-builder.mjs's why lines
+// broker-builder.mjs OWNER, the same (a test pins them equal): the owner as the one who spoke, not the word alone (F-L9)
+export const OWNER = /\bowners?(?:'s|’s|s'|’)|\b(?:per|by|from)\s+(?:the\s+)?owners?\b|\bowners?\s+(?:said|says|asked|asks|approved|approves|agreed|agrees|wants|wanted|told|tells|ruled|rules|ruling|decided|decides|confirmed|confirms|requested|requests|chose|okayed|ok'd|accepted|allowed|gave|signed)\b/i
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 /** Text from a file, safe in a report line. See the top of this file. */
@@ -239,12 +244,16 @@ function guardText(ctx) {
     return [lines.length, lines.filter((one) => one.ownerOnly === true).length]
   }
   const [overrides, refusals] = [count('guard-overrides.jsonl'), count('guard-refusals.jsonl')]
+  const whys = stateLines(state, [`${EVENTS}.1`, EVENTS], unread).filter((one) => one.type === 'why' && one.class === 'builder' && one.suite === undefined &&
+    typeof one.why === 'string' && !UNIT_SUITE.test(one.why) && mine(one.repo) && inside(window, one.time)) // 119.11 (L3): each builder --why, a speed bump
   const iso = (at) => (Number.isFinite(at) ? new Date(at).toISOString() : 'the first line')
   return [
     `This repo's guard records in the state folder, from ${iso(window.since)} to ${iso(window.until)}: the owner's audit of the agents.`, '',
     '| Record | Count | Owner-only |', '|---|---|---|',
     `| Guard overrides (\`guard-overrides.jsonl\`) | ${overrides[0]} | ${overrides[1]} |`,
-    `| Guard refusals (\`guard-refusals.jsonl\`) | ${refusals[0]} | ${refusals[1]} |`,
+    `| Guard refusals (\`guard-refusals.jsonl\`) | ${refusals[0]} | ${refusals[1]} |`, '',
+    `Builder \`--why\` lines (\`${EVENTS}\`, type \`why\`): ${whys.length}; naming the owner: ${whys.filter((one) => OWNER.test(one.why)).length}; ` +
+    `naming a committed ruling: ${whys.filter((one) => Array.isArray(one.ruling) && one.ruling.length > 0).length}. Each is a logged speed bump, not a proof.`,
   ].join('\n')
 }
 

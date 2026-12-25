@@ -27,8 +27,9 @@ Batches are as big as file independence allows: prefer fewer, bigger batches, us
 Gates (`docs/WORKFLOW.md`, "Check order"): builders write their tests and run their own new or changed test files
 once; each story passes the coordinator's READY check before its merge; each batch merge gets one batch check, run
 once by the merger (all unit tests and the browser tests of the changed screens), with no reviewer and no full browser
-run; at the end, the fail-before run, the reviews and their fixes (recorded with `review-record.mjs`), one full run on
-the final commit, and a fix pass that re-runs the unit tests and the checks it touches.
+run; at the end, the fail-before run, the reviews and their fixes (recorded with `review-record.mjs`), then the batch
+check on the final commit and the release entries; the full run is the release's (an epic under the 1.9.7 rules runs one
+full run on the final commit, and its fix pass re-runs the unit tests and the checks it touches).
 
 ## Contracts fixed by this plan
 
@@ -84,10 +85,11 @@ risky stories and shared files and one **Opus** agent over the rest, so every ch
 tries to disprove each finding on **Opus**; tier B: one narrow review on **Sonnet**; tier C: none), its brief carrying
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list; each fix built once,
-with no re-review, and the unit tests and the checks it touches re-run; then the one full run on the final commit, from
-a clean build ("The PR's checks", `docs/workflow/finish-and-release.md`); one walk of every screen the epic touched,
-each persona, as one journey; then the retro and one PR. A later release re-runs only what changed
-(`docs/WORKFLOW.md` § 4).
+with no re-review (except "The one re-review" of finish-and-release.md), and the unit tests and the checks it touches
+re-run; then the batch check on the final commit and the release entries ("The PR's checks",
+`docs/workflow/finish-and-release.md`; an epic under the 1.9.7 rules runs the one full run on the final commit there,
+from a clean build); one walk of every screen the epic touched, each persona, as one journey; then the retro and one PR.
+The full run, full browser walk, journeys and phone runs run once per release (`docs/WORKFLOW.md` § 4).
 
 ## Checked mechanically
 

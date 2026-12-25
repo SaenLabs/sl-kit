@@ -1,7 +1,7 @@
 // watchman-rules.mjs: the rule table of the watchman, and the decisions it makes from one pass's findings.
 //
 // Part of the process kit (core layer): identical in every repo, not edited in a repo. Imported by watchman.mjs; it
-// has no command line. It uses Node built-ins and run-ledger.mjs's safeText, starts nothing and reads or writes no
+// has no command line. It uses Node built-ins, run-ledger.mjs's safeText and session-notice-row.mjs, starts nothing and reads or writes no
 // file: each function here is pure. Importing it runs nothing.
 //
 // THE TABLE (RULES): one row per kind of finding, { id, symptom, act, level }. level `fixed`: the watchman makes the
@@ -30,39 +30,15 @@
 //   measureFindings, batchPlan, storyPlan, watchFinding, RECORD_WHAT, parseTrees, parseRefs, mergedIds, rerunTrees
 //     the pure parts of THE WATCHER ACTS (each documented where it is)
 //
-// THE WATCHER ACTS (kit 1.9.2, story 113.5; watchman-checks.mjs runs it, and when in doubt it does nothing and reports).
-// measures(ctx), each pass: measureFindings; the idle-wait minutes of the day to <state>/watchman/idle-wait.json
-// ({ "<repo id>": minutes }, 0600); dead batch leases a pass found to watchman/lost.json for the next full pass.
-// lendFits/wake: the head fits the lent room of broker.lend; one file made and removed in leases/.
-// epicWork(ctx, known), full passes: each repo's epics with a batch record in 24 h (or a live run), its own
-// watchman.fix deciding. On the record's commit: a part with any line that ran red, 10 min old, no fix started (no
-// newer fix/ branch, `fix` run or branch holding the commit): `watch: … fix`; then nothing on that commit is run again.
-// Parts that never ran, and no part ran red: the same complete check once per commit (`--parts` of the parts that
-// ran; after a reboot the whole check), the worktree's own batch-check.mjs, detached, in a clean worktree at that
-// commit that is on no story/ or fix/ branch (rerunTrees; none: report only), never beside a running batch check;
-// still red 10 min after: `watch: … fix`. A part stopped by a signal: `part-cancelled`, never restarted. Stories at
-// the tip of the branch that holds the record's commit (none: nothing):
-// storyPlan's `build` lines; `close` for an agent whose records pass on its tip, or whose units record waited 10 min
-// in the queue (when its wait is gone and no record of that commit was written since, the same record starts once,
-// in a worktree of `git worktree list`, through that worktree's own broker.mjs with the unit command of its HEAD
-// settings; never for a record the watchman started). These two starts run a worktree's own script and command, which
-// a session there may have changed: unlike the drift's (R56 H1), they are not the watchman's own copies.
-// afterSettle(ctx, opened, prompt): each new `watch:` line appended to <state>/drive/<repo>/<epic>/watch when that
-// folder (the driver's, story 113.9) is there. Then, full passes with watchman.fix not off and a claude program
-// (findClaude: PATH, then <home>/.local/bin), at most one judgement agent (askJudge: judgeArgs, stdin) for this pass's
-// JUDGED findings, 48 a day; its answer runs only when judgeFits (stop-idle: broker-idle.mjs review() calls the run
-// idle); every answer is logged in watchman/judge.jsonl. startDetached: system.start, detached, no shell.
+// THE WATCHER ACTS (kit 1.9.2, story 113.5): the doc of its rows is at the top of watchman-release.mjs (moved, 1.9.8).
 //   queueText(ahead)            `queue ~<m> min`, or `queue at least ~<m> min` when the time of one run is unknown;
 //     ahead: [{ leftS }] (a number, or null when unknown)
 //   incidentId(rule, repo, subject)  `<rule>-<12 hex>`: the same rule, repo and subject give the same id
 //   clip(text)                  the text escaped (control characters and the marks that reorder text) and cut to 200
 //   update(lines, outcomes, checked, nowMs)  the incident lines to add to one repo's file, see INCIDENTS below
 //   isRule(id)                  whether id is a row of RULES
-//   HOOKS                       the one list of the hook entries the kit wants: { event, script, timeout, matcher?,
-//     onFailure?, args?, layer, file }. args: words after the script in the command (`watch`). layer: the kit layer
-//     that ships the script; file: `repo` or `user` (the agent lock's), as HOOK_FILES names them. hooks.mjs reads it
-//     whole; every hook script of a layer has a row
-//   HOOK_FILES                  file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
+//   HOOKS                       the hook entries the kit wants: the doc of its rows is at the top of session-notice-row.mjs
+//   HOOK_FILES                 file -> the path it names: `.claude/settings.json`, `~/.claude/settings.json`
 //   entryOf(row)                the settings entry of a row: { matcher?, hooks: [{ type, command, timeout,
 //     onFailure? }] }, its command built as session-guard.mjs's GUARD text (R27); the launcher's rows run LAUNCHER
 //   HOOK_EVENTS, hookEntries()  the guard layer's rows of the repo file, as [event, script, timeout, matcher?], and
@@ -88,6 +64,7 @@
 // subject and action are free text: clip() makes them safe, and only `watchman.mjs status` prints them (R23).
 import { createHash } from 'node:crypto'
 import { safeText } from './run-ledger.mjs'
+import { NOTICE_ROWS } from './session-notice-row.mjs'
 
 const row = (id, level, symptom, act) => Object.freeze({ id, symptom, act, level })
 export const RULES = Object.freeze([
@@ -141,6 +118,12 @@ export const RULES = Object.freeze([
   row('soft-limit', 'lead', 'a live lease reniced 10 min ago or more, macOS (until it ends)', 'report'),
   row('full-before-review', 'owner', 'a full run before its review (watchman-review.mjs)', 'report'),
   row('prod-touched', 'owner', 'prod touched by a lease (watchman-prod.mjs)', 'report'),
+  // kit 1.9.8 (119.6): the release order (watchman-release.mjs)
+  row('epic-no-entries', 'lead', 'an epic under the 1.9.8 rules merged into the default branch with no release checklist file', 'report'),
+  row('full-outside-release', 'lead', 'a full run that was neither a release run, a default-ref run nor ruled', 'report'),
+  row('release-open', 'lead', 'a release tagged and not closed 24 h after its release run', 'report'),
+  row('checklist-hand-edit', 'lead', 'a refused or found hand edit of the release checklist', 'report'),
+  row('approval-carried', 'lead', 'an approval carried from another machine and accepted there', 'report'), // 119.19
 ])
 export const KIT_OWNED = Object.freeze(['dead-lease', 'stack-idle', 'stack-orphaned', 'stack-start', 'give-back', 'rule6-stop', 'part-never-ran', 'lend-wake', 'record-run'])
 export const END_LIST = Object.freeze(['owner-only', 'hooks-missing', 'guard-layer-missing', 'session-idle'])
@@ -433,6 +416,7 @@ export const HOOKS = Object.freeze([
   ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((event) => hook(event, LAUNCH, '*', 'guard', 'user', { onFailure: 'block', args: 'watch' })),
   hook('ConfigChange', LAUNCH, 'user_settings|project_settings|local_settings', 'guard', 'user', { onFailure: 'block', args: 'config' }),
   hook('PostToolUse', 'brief-warning.mjs', 'Write|Edit|MultiEdit', 'core'),
+  ...NOTICE_ROWS,
 ])
 export const HOOK_FILES = Object.freeze({ repo: '.claude/settings.json', user: '~/.claude/settings.json' })
 export const HOOK_EVENTS = Object.freeze(HOOKS.filter((one) => one.layer === 'guard' && one.file === 'repo')
@@ -444,8 +428,8 @@ const has = (file) => ` test -f ${file} || exit 0;`
 /** The settings entry of a row of HOOKS. See the top of this file. */
 export function entryOf(row) {
   const file = row.script === LAUNCH ? LAUNCHER : `"$d/.saen/${row.script}"`
-  const test = row.script === LAUNCH ? ` test -f ${file} || {${has('"$d/.saen/agent-lock.mjs"')} echo 'agent-lock: no launcher: run node .saen/hooks.mjs add' >&2; exit 2; };` : has(file)
-  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}";${test} exec node ${file}${row.args ? ` ${row.args}` : ''}`
+  const test = row.script === LAUNCH && !row.quiet ? ` test -f ${file} || {${has('"$d/.saen/agent-lock.mjs"')} echo 'agent-lock: no launcher: run node .saen/hooks.mjs add' >&2; exit 2; };` : has(file)
+  const command = `d="\${CLAUDE_PROJECT_DIR:-$PWD}";${test} ${row.quiet ? '' : 'exec '}node ${file}${row.args ? ` ${row.args}` : ''}`
   const one = { type: 'command', command, timeout: row.timeout, ...(row.onFailure ? { onFailure: row.onFailure } : {}) }
   return { ...(row.matcher ? { matcher: row.matcher } : {}), hooks: [one] }
 }

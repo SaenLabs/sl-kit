@@ -6,8 +6,10 @@ commands. Nothing here needs a setting.
 ## The order
 
 Units and the fail-before run; the final review (and the security review where sign-in, data or money changed); their
-fixes built once and recorded with `fixed`; one full check; the walk; the PR. A late fix runs only the checks it
-touches. No review repeats, and a fix after the full check is not reviewed again.
+fixes built once and recorded with `fixed`; the batch check on the final commit and the release entries; the walk; the
+PR. The full run is the release's; an epic under the 1.9.7 rules runs one full check in place of the batch check and
+release entries. A late fix runs only the checks it touches. No review repeats, and a fix after that last check is not
+reviewed again.
 
 ## The review records
 

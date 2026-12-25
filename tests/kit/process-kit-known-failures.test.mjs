@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -657,5 +657,98 @@ describe('show, and the arguments', () => {
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout.trim()).toBe('checkRegister,isLive,main,parseFailureList')
     expect(existsSync(join(lab.repo, 'ran'))).toBe(false)
+  })
+})
+
+// ── 119.16 DW-3: known failures per platform ─────────────────────────────────
+
+describe('119.16 DW-3: a failure the default refs know on this platform passes, and is never written to the register', () => {
+  const HERE = process.platform
+  const OTHER = HERE === 'darwin' ? 'linux' : 'darwin'
+  const WHY = 'the clock of this platform rounds'
+  /** Commits .saen/skips-by-platform.json (a text or a value) on main, or on the branch given. */
+  const platform = (lab, value, branch = 'main') => {
+    const back = git(lab.repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+    if (back !== branch) git(lab.repo, 'checkout', '-q', branch)
+    writeFileSync(join(lab.repo, '.saen', 'skips-by-platform.json'), typeof value === 'string' ? value : JSON.stringify(value))
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-q', '-m', 'platform skips')
+    if (back !== branch) git(lab.repo, 'checkout', '-q', back)
+  }
+  const known = (name, ...items) => ({ v: 1, known: { [name]: items.map(([check, line]) => ({ check, line, reason: WHY })) } })
+  const adopt = (lab) => {
+    writeFileSync(join(lab.repo, '.saen', 'process-kit.lock.json'), JSON.stringify({ schemaVersion: 1, kitVersion: '1.9.8', layers: ['core'], files: {} }))
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-q', '-m', 'kit 1.9.8')
+  }
+
+  it('passes as known (platform <name>: <reason>), beside a register entry; the register is not changed', () => {
+    const lab = new Lab()
+    lab.register([entry('date', { line: 'FAIL src/date.test.ts > rolls over' })])
+    git(lab.repo, 'add', '-A')
+    git(lab.repo, 'commit', '-q', '-m', 'register')
+    platform(lab, known(HERE, ['e2e', 'FAIL tests/clock.spec.ts > ticks']))
+    const before = readFileSync(join(lab.repo, '.saen', 'known-failures.json'), 'utf8')
+    lab.failures([['unit', 'FAIL src/date.test.ts > rolls over'], ['e2e', 'FAIL tests/clock.spec.ts > ticks']])
+    const r = lab.check()
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toContain(`known-failures: e2e: FAIL tests/clock.spec.ts > ticks: known (platform ${HERE}: ${WHY})\n`)
+    expect(r.stdout).toContain('passed with 2 known failures: date, 1 on this platform\n')
+    expect(readFileSync(join(lab.repo, '.saen', 'known-failures.json'), 'utf8')).toBe(before)
+  })
+
+  it('with no register at all, and a known item listed for another check or platform: those fail', () => {
+    const lab = new Lab()
+    platform(lab, { v: 1, known: { [HERE]: [{ check: 'unit', line: 'FAIL a', reason: WHY }], [OTHER]: [{ check: 'e2e', line: 'FAIL b', reason: WHY }] } })
+    lab.failures([['unit', 'FAIL a']])
+    expect(lab.check().stdout).toContain('passed with 1 known failures: 1 on this platform\n')
+    lab.failures([['e2e', 'FAIL a'], ['e2e', 'FAIL b']])
+    const r = lab.check()
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('unmatched failure: e2e: FAIL a')
+    expect(r.stderr).toContain('unmatched failure: e2e: FAIL b')
+  })
+
+  it('B-8: a known line that differs by one character from the failure: not known, the run fails', () => {
+    const lab = new Lab()
+    platform(lab, known(HERE, ['e2e', 'FAIL tests/clock.spec.ts > tick']))
+    lab.failures([['e2e', 'FAIL tests/clock.spec.ts > ticks']])
+    const r = lab.check()
+    expect(r.status, r.all).toBe(1)
+    expect(r.stderr).toContain('unmatched failure: e2e: FAIL tests/clock.spec.ts > ticks')
+    expect(r.stdout).not.toContain('known (platform')
+  })
+
+  it('the file on another branch only, or in the work tree only: not read', () => {
+    const lab = new Lab()
+    git(lab.repo, 'checkout', '-q', '-b', 'story/1.1-a')
+    platform(lab, known(HERE, ['e2e', 'FAIL x']), 'story/1.1-a')
+    lab.failures([['e2e', 'FAIL x']])
+    expect(lab.check().status).toBe(1)
+  })
+
+  it('release lists every platform\'s known items under `platform known:` with their count, and its exit stays', () => {
+    const lab = new Lab()
+    platform(lab, { v: 1, known: { darwin: [{ check: 'e2e', line: 'FAIL x', reason: WHY }], linux: [{ check: 'unit', line: 'FAIL y', reason: WHY }] } })
+    const r = lab.run(['release'])
+    expect(r.status, r.all).toBe(0)
+    expect(r.stdout).toBe(`known-failures: platform known: 2\nknown-failures: platform known: darwin: e2e: FAIL x (${WHY})\n` +
+      `known-failures: platform known: linux: unit: FAIL y (${WHY})\nrelease: no known failures\n`)
+  })
+
+  it('a file in error: a note under the 1.9.7 rules (the failure stays unmatched); refused under rules198', () => {
+    const lab = new Lab()
+    platform(lab, '{ "v": 1, "known": ')
+    lab.failures([['e2e', 'FAIL x']])
+    const old = lab.check()
+    expect(old.status, old.all).toBe(1)
+    expect(old.stdout).toMatch(/known-failures: platform skips not read: \.saen\/skips-by-platform\.json: not strict JSON at [0-9a-f]{12}\n/)
+    expect(old.stderr).toContain('unmatched failure: e2e: FAIL x')
+    expect(lab.run(['release']).stdout).toContain('known-failures: platform skips not read: ')
+    adopt(lab)
+    const strict = lab.check()
+    expect(strict.status, strict.all).toBe(1)
+    expect(strict.stderr).toMatch(/known-failures: refused: \.saen\/skips-by-platform\.json: not strict JSON at [0-9a-f]{12}\n/)
+    expect(lab.run(['release']).stderr).toContain('known-failures: refused: .saen/skips-by-platform.json: not strict JSON')
   })
 })

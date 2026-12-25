@@ -12,13 +12,15 @@ sets: on tier A, a find stage split between one **Fable** agent with a security 
 **Opus** agent over the rest of the diff, then a disprove stage on **Opus** (`docs/WORKFLOW.md` § 3). Their brief carries
 the plan's `**Threat model:**` line, the fixed untrusted floor, a security lens over each risky story that got no
 security review, and "Outside the threat model (not analysed)" lines, which join the Parked list. When it runs, it
-runs in that final gate, after the units and the fail-before run and before the one full check, on the commit the full
-check will cover; the lead records it (`node .saen/review-record.mjs start`, `done`, `fixed`). Its job is to find what the automated PR
+runs in that final gate, after the units and the fail-before run and before the batch check, on the commit the check
+will cover (under the 1.9.7 rules: before the one full check); the lead records it
+(`node .saen/review-record.mjs start`, `done`, `fixed`). Its job is to find what the automated PR
 reviewers would find, before they do, and to report only what survives `## Find, then disprove`.
 
 **Report-only.** It never edits files or commits. It returns a severity-ranked findings table and a
-verdict; the coordinator builds each fix once, records it with `review-record.mjs fixed`, with no re-review, and
-re-runs only the tests it touches, before the one full check (`docs/WORKFLOW.md` § 3, "After a final-gate finding").
+verdict; the coordinator builds each fix once, records it with `review-record.mjs fixed`, with no re-review (except
+"The one re-review" of finish-and-release.md), and re-runs only the tests it touches, before the final check
+(`docs/WORKFLOW.md` § 3, "After a final-gate finding").
 
 ---
 
@@ -36,8 +38,8 @@ misses things for three structural reasons; this pass, run on the owner's reques
 3. **The coordinator's own commits are never read as code.** In this workflow the coordinator
    commits directly on the integration branch (catalogue regenerations, conflict resolutions,
    integration fixes), and no worker built them. → **Phase 2 reads them once, in this run, as
-   untrusted new code.** It is not a review of a fix: the fixes are not re-reviewed; only the
-   tests they touch re-run (`docs/WORKFLOW.md` § 3).
+   untrusted new code.** It is not a review of a fix: the fixes are not re-reviewed, except "The one re-review"
+   (finish-and-release.md); only the tests they touch re-run (`docs/WORKFLOW.md` § 3).
 
 If you only remember one thing: **grade the diff, not the story; cover every file; read the coordinator's own commits.**
 
@@ -201,10 +203,11 @@ Skip it only when the diff is pure prose with no code, SQL or script, and say so
   inside the repo (this skill is report-only), and check it with `tsc -p` against a config that
   extends the project's, never `tsc <file>` (which ignores `tsconfig.json`, its paths and its
   strictness).
-- **The repo's own gates**: this skill runs no full check. The final gate's one full run follows the review and its
-  fixes (`docs/workflow/finish-and-release.md`, "Final gate"), and `review-gate.mjs` refuses one before a final review
-  is done. Read what the records already hold with `check-gate.mjs pr` (the block below) and put its lines in the
-  report; a missing full run is expected here and is no finding. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0`
+- **The repo's own gates**: this skill runs no full check. The batch check follows the review and its fixes, and the
+  full run is the release's (`docs/workflow/finish-and-release.md`, "Final gate" and § 4; under the 1.9.7 rules the
+  epic's one full run, which `review-gate.mjs` refuses before a final review is done). Read what the records already
+  hold with `check-gate.mjs pr` (the block below) and put its lines in the report; a missing final check is expected
+  here and is no finding. Then look for any `SKIP_*`, `--no-verify` or `HUSKY=0`
   in the branch's commits, scripts or CI: a branch that only passes because a gate was bypassed is not clean.
 
 A cited TS block, type-checked with the project's own config (`APP` is the folder holding the
@@ -301,8 +304,8 @@ which.
 SHIP (zero open Crit/High) / FIX-FIRST (N Crit + M High open: each fix built once, docs/WORKFLOW.md § 3) / review incomplete (no marker for <head sha>: no verdict)
 ```
 
-After a fix: no re-review; only the tests the fix touches re-run (`docs/WORKFLOW.md` § 3, "After a final-gate
-finding").
+After a fix: no re-review, except "The one re-review" (finish-and-release.md); only the tests the fix touches re-run
+(`docs/WORKFLOW.md` § 3, "After a final-gate finding").
 
 ## Hard rules
 
@@ -317,8 +320,8 @@ finding").
    before this review, once; the fixes made after it are not reviewed again, and there is no
    second Phase 2 (`docs/WORKFLOW.md` § 3).
 5. **Build-and-run beats reading** for SQL and TS: run it.
-6. **Run it once, and only when the owner asks**, before the one full check, on the commit the full check will
-   cover. There are no earlier review rounds to replace: the reviews come before the full check and once
+6. **Run it once, and only when the owner asks**, before the final check, on the commit that check will
+   cover. There are no earlier review rounds to replace: the reviews come before the final check and once
    (`docs/WORKFLOW.md` § 3).
 7. **No verdict without both passes.** The find pass and the disprove pass are two fresh agents, and the report
    carries both markers for the commit under review (`## Find, then disprove`).

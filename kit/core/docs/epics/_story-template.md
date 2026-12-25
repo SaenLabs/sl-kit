@@ -58,8 +58,8 @@ anything else means it has screens, and the epic needs a `UI approved` record (`
 
 ## Tasks
 
-One builder works the tasks in order, in one context. Each task is small (about 30 minutes) and names its own files (a
-subset of `## Files`) and the Done When lines it meets:
+Required. One builder works the tasks in order, in one context. Each task is small (about 30 minutes) and names
+its own files (a subset of `## Files`) and the Done When lines it meets:
 
 - **T1** <title> (~<m> min). Files: `path/to/file.ts`. Meets: DW-1.
 
@@ -80,18 +80,20 @@ indented `- → …` line. **Never reword a requirement to match what was built.
       `node .saen/broker.mjs run --record own-tests --story XX.N -- <command>`, naming each test file: READY needs
       its `own-tests` record (`docs/workflow/build.md`, worker rules)
 - [ ] No new console errors on any page this story touches
-- [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run, and the full run passes
-      on the final commit (`docs/WORKFLOW.md` § 3; the coordinator runs them, ticks this box at the final gate, and
-      the PR report records the results; `story-ready.mjs --story` skips it at READY)
+- [ ] **Final gate:** This story's new tests fail on the base commit in the fail-before run; the full run passes at
+      release, not on the epic's final commit (`docs/WORKFLOW.md` § 3 and § 4; the coordinator runs the fail-before,
+      ticks this box at the final gate, and the PR report records the result; `story-ready.mjs --story` skips it at
+      READY)
 - [ ] **Test catalogue updated**: if this story created or deleted a test file, record it in
       whatever test catalogue this repo declares. If it declares none, say so here rather than
       inventing one.
 
 **Story-specific** (prefix each with a stable ID, `DW-1`, `DW-2`, …, so later sections can
-reference them):
+reference them; each names its evidence: `(test: <path>)`, `(screenshot: <path>)`, `(log line: <text>)`,
+`(live row R<n>)` or `(manual: <text>)`):
 
 - [ ] **DW-1** [a criterion that is verifiable with ONE command; see `docs/epics/EPIC-BLUEPRINT.md`
-      § "Done When — phrasing guidance"]
+      § "Done When — phrasing guidance"] (test: `path/to/test.ts`)
 - [ ] **DW-2** …
 
 ## Acceptance tests
@@ -180,11 +182,12 @@ none
 
 ## Break-it list
 
-Required when `**Risk**:` says risky: the attack cases, written at plan time, each one the worker proves with a test
-or a recorded command (`docs/WORKFLOW.md`, "The model follows the risk"). Cases git or the platform cannot produce are
-listed as accepted, with the reason. When the story is not risky, write `none — not risky`.
+Required when `**Risk**:` says risky, or a `## Files` path matches `riskyPaths` (then a `none` Risk line is refused):
+at least 3 attack cases, written at plan time, each proven with a test or a recorded command and naming the design
+attack's finding ids against the story (`docs/WORKFLOW.md`, "The model follows the risk"). Cases git or the platform
+cannot produce are listed as accepted, with the reason. When the story is not risky, write `none — not risky`.
 
-- [an input, a file or a state that tries to break the design, and what must happen]
+- [ ] **B-1** [an input, a file or a state that tries to break the design, and what must happen] (finding ids)
 
 ## Files
 
@@ -201,6 +204,8 @@ change without stopping; the worker reports each one.
 
 An item that starts `Sync` lists the kit paths a sync changed; an item that starts `Changed test` names a test file and
 quotes the `old:` and `new:` lines (`docs/workflow/build.md`, worker rules).
+
+An item that starts `Merger:` lists the rows the merger writes (`kit.json`, a size record).
 
 ## Test Evidence
 

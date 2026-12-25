@@ -92,7 +92,7 @@ describe('H4: a record fits only an owner message that approves this epic', () =
     const log = session([typed('Start epic 12 and draft the plan; do not build anything until I have read it.', 1)])
     expect(check(repo, log).lines).toEqual([
       "approvals: Plan approved: the owner message is older than the epic folder's first commit (2026-12-08T10:05:00.000Z)",
-      'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers',
+      'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers; Ready to implement takes "ready to implement" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)', // 119.19 DW-5
     ])
   })
   it('input 2: the answer "No, change story 2 first" to the plan question', () => {
@@ -175,8 +175,8 @@ describe('H4: a record fits only an owner message that approves this epic', () =
   it('by reading: a short whole message such as "yes" or "go ahead" fits no record', () => {
     for (const words of ['yes', 'go ahead']) {
       expect(check(lab({ readme: r1(words) }), session([typed(words, 1)])).lines, words).toEqual([
-        'approvals: Plan approved: the owner message holds no "plan", nor does the question it answers',
-        'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers',
+        'approvals: Plan approved: the owner message holds no "plan", nor does the question it answers; Plan approved takes "plan" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)', // 119.19 DW-5
+        'approvals: Ready to implement: the owner message holds no "ready to implement", nor does the question it answers; Ready to implement takes "ready to implement" in the owner\'s own message or in the question the owner answered (an answer in the question box counts)',
       ])
     }
     const log = session([ask('q1', 1), answer('q1', BOTH, 'yes', 2)])

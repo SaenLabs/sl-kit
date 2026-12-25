@@ -27,7 +27,7 @@
 //                               nothing else. The exit code
 //   timerState(system)          { installed, on, everyMin, kitVersion, nodeDir, linger, lastRun } (linger true, false
 //                               or null when unknown; lastRun the ISO time in watchman/last-pass, or null)
-//   status(system)              prints the timer line, a line per repo with incidents and a line per open owner
+//   status(system)              prints the alive line (watchman-alive.mjs, 1.9.8), the timer line, a line per repo with incidents and a line per open owner
 //                               incident (subject and action escaped, each cut to 200 characters). The exit code (0)
 //   escalate(incidents, system) the node check (checkNode), then each incident `open`, of level `lead` or `owner`, not
 //                               acked: a Ready epic's repo, watchman-ready.mjs afterReady (1.9.4); else, 30 minutes old
@@ -64,6 +64,7 @@ import { leadDecision, notifyMode, ownerItem, summarize } from './watchman-notif
 import { afterReady } from './watchman-ready.mjs'
 import { INSTALLED, installedText } from './watchman-version.mjs'
 import { agentInstall, agentLines, agentNode, agentState, agentUninstall } from './watchman-launchd.mjs'
+import { aliveLine } from './watchman-alive.mjs'
 
 const NAME = 'watchman'
 export const COPIES = Object.freeze([
@@ -78,24 +79,26 @@ export const COPIES = Object.freeze([
   'broker-log.mjs',
   'broker-names.mjs', 'broker-ports.mjs',
   'broker-psi.mjs',
-  'broker-stacks.mjs',
+  'broker-stacks.mjs', 'stack-fresh.mjs', // 1.9.8 (119.17): broker-stacks.mjs imports it
   'broker-status.mjs',
   'broker-watch.mjs',
   'batch-records.mjs', 'check-records.mjs', 'check-records-next.mjs', 'fail-before-moves.mjs', 'fail-before-pairs.mjs', 'known-failures.mjs', 'test-summary.mjs', // batch-records.mjs: 113.5's epicWork
   'opt-in.mjs', 'run-ledger.mjs', 'prod-guard.mjs', // prod-guard.mjs: the broker's modules and attention.mjs import it (118.12)
-  'session-roles.mjs', 'skipped-tests.mjs',
+  'session-roles.mjs', 'skipped-tests.mjs', 'skips-by-platform.mjs', // skips-by-platform.mjs: skipped-tests and known-failures (119.16)
   'stage.mjs',
   'process-kit-check.mjs',
   'quality-floor.mjs', 'require-lease.mjs',
-  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', // 1.9.4: the Ready check
-  'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
-  'watchman-version.mjs', 'watchman-launchd.mjs', // 1.9.5: the installed version; 1.9.6: the macOS agent
-  'watchman-review.mjs', 'watchman-prod.mjs', 'review-gate.mjs', 'review-record.mjs', 'change-map.mjs', // 1.9.7: full-before-review, prod-touched
+  'stack-doctor.mjs', 'unit-match.mjs', 'work-state.mjs', 'watchman-ready.mjs', 'watchman-notify.mjs', 'approvals.mjs', 'approvals-transcript.mjs', 'approvals-records.mjs', 'approvals-carry.mjs', 'approvals-carried-file.mjs', 'approvals-carried-rule.mjs', // 1.9.4: the Ready check; 1.9.8 (119.19): its carried records
+  'approvals-exempt.mjs', 'approvals-mockups.mjs', 'approvals-after-ready.mjs', 'approvals-spec.mjs', 'approvals-sessions.mjs', 'sessions.mjs', 'mockup-links.mjs', 'plan-page-mockups.mjs',
+  'watchman-version.mjs', 'watchman-launchd.mjs', 'watchman-alive.mjs', 'session-notice-row.mjs', // 1.9.5: the installed version; 1.9.6: the macOS agent; 1.9.8: the alive line, the notice row
+  'watchman-review.mjs', 'watchman-prod.mjs', 'review-gate.mjs', 'review-store.mjs', 'change-map.mjs', // 1.9.7: full-before-review, prod-touched
+  'plan-gate.mjs', 'plan-spec.mjs', 'rules-198.mjs', 'model-check.mjs', 'review-fix.mjs', 'rereview-gate.mjs', // 1.9.8: the Ready gate approvals.mjs and review-store.mjs load; 119.20: review-store.mjs and epic-pr-rules.mjs load the last two
+  'full-run-rule.mjs', 'epic-pr-rules.mjs', 'release-checks-file.mjs', 'watchman-release.mjs', // 1.9.8 (119.4): review-gate.mjs, broker-run.mjs and full-check.mjs load it; it loads 119.3's; 119.6: the release rules
   // 1.9.7: what review-gate.mjs loads by import() for the pre-push run and the pass record (never in a pass)
   'local-gate.mjs', 'workers.mjs', 'full-check.mjs', 'full-check-plan.mjs', 'full-check-results.mjs', 'full-check-time.mjs', 'chain-links.mjs',
   'check-chain.mjs', 'rerun.mjs', 'rerun-records.mjs', 'pr-base.mjs', 'red-cut.mjs', 'failure-log.mjs', 'kit-feedback.mjs', 'owed.mjs',
   'size-check.mjs', 'review-tier.mjs', 'story-ready.mjs', 'story-ready-records.mjs', 'builder-return.mjs', 'usage.mjs', 'usage-lines.mjs',
-  'token-collect.mjs', 'token-sessions.mjs', 'file-times.mjs', 'shard-demand.mjs', // 1.9.7: full-check-results.mjs imports them (118.6, 118.10)
+  'token-collect.mjs', 'token-sessions.mjs', 'file-times.mjs', 'shard-demand.mjs', 'worktree-setup.mjs', 'tool-check.mjs', // 1.9.7: full-check-results.mjs imports them (118.6, 118.10); 119.15: broker-builder.mjs, owed.mjs
 ])
 const UNIT = 'saen-watchman'
 const MARK = '# saen-watchman: written by the process kit (node .saen/watchman.mjs uninstall removes it)'
@@ -408,14 +411,13 @@ const word = (value, yes, no) => (value === true ? yes : value === false ? no : 
 
 /** See the top of this file. */
 export function status(system = SYSTEM) {
-  if (system.platform === 'darwin') for (const line of agentLines(timerState(system), attempt(() => openState(system).path, ''))) system.out(line) // 1.9.6
+  if (system.platform === 'darwin') for (const line of agentLines(timerState(system), attempt(() => openState(system).path, ''), system.now())) system.out(line) // 1.9.6
   else if (system.platform !== 'linux') system.out(`${NAME}: the timer runs on Linux only`)
   else {
     const t = timerState(system)
-    system.out(
-      `${NAME}: timer ${t.on ? 'on' : 'off'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? shown(t.kitVersion) : '-'} copy; ` +
-        `last pass ${t.lastRun ?? 'never'}; lingering ${word(t.linger, 'on', 'off')}`,
-    )
+    system.out(aliveLine(t, system.now())) // 1.9.8: the alive line first (watchman-alive.mjs)
+    system.out(`${NAME}: timer ${t.on ? 'on' : 'off'}, every ${t.everyMin ?? '-'} min, kit ${t.kitVersion ? shown(t.kitVersion) : '-'} copy; ` +
+      `last pass ${t.lastRun ?? 'never'}; lingering ${word(t.linger, 'on', 'off')}`)
     if (t.linger === false) system.out(lingerLine(safeText(system.user())))
   }
   const state = attempt(() => openState(system))

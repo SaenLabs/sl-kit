@@ -271,7 +271,9 @@ class Lab {
   }
 }
 
-const refusal = (lab, said, parts = 'units') => `full-check: refused: the unit tests are not green on ` +
+/** 119.15 (R33): the tools line start prints first (owed.mjs nodeCheck), in a repo that asks for no Python. */
+const TOOLS = `full-check: tools: node ${process.versions.node} (${process.execPath}), python: not asked\n`
+const refusal = (lab, said, parts = 'units') => `${TOOLS}full-check: refused: the unit tests are not green on ` +
   `${lab.head.slice(0, 12)} (${said}); run first: node .saen/batch-check.mjs --epic ${EPIC} --parts ${parts}\n`
 
 describe('DW-1: a full run is refused until the unit parts are green on this commit', () => {
@@ -409,7 +411,7 @@ describe('kit 1.8.5 L2: no new full run while re-runs can carry the newest one',
     return lab
   }
   const FAIL = { what: 'fail', exit: 1 }
-  const line = (lab, was) => `full-check: refused: the full run on ${lab.ran.slice(0, 12)} was ${was}: fix, then node ` +
+  const line = (lab, was) => `${TOOLS}full-check: refused: the full run on ${lab.ran.slice(0, 12)} was ${was}: fix, then node ` +
     `.saen/rerun.mjs --since ${lab.ran.slice(0, 12)}; for a change that needs a new full run: --again "<reason>"\n`
   const fixed = (lab, path = 'app.js') => (lab.commit(path), lab.units())
 
@@ -526,7 +528,7 @@ describe('DW-2: the room of a full run', () => {
   it('a computer too small for it: one line says so, and it gets all beside the reserve', () => {
     const lab = new Lab({ script: SEEN }).units()
     const { started, result } = lab.full({}, { cpus: 8, load: 0 })
-    expect(started.stderr).toBe('full-check: a full run asks for at least 12 CPUs (fullCheck.minShards x ' +
+    expect(started.stderr).toBe(`${TOOLS}full-check: a full run asks for at least 12 CPUs` + ' (fullCheck.minShards x ' +
       'cpuPerShard); this computer has 6 beside the reserve, so it gets 6\n')
     expect(result.state).toBe('passed')
     expect(lab.seen().slice(0, 2)).toEqual(['3', '6'])
@@ -538,7 +540,7 @@ describe('DW-2: the room of a full run', () => {
       mem: { min: 1, max: 1 } }, lab.view())
     const few = await take(11)
     const refused = lab.run(['start'], { SAEN_LEASE: few.id })
-    expect([refused.status, refused.stderr]).toEqual([3, `full-check: refused: inside lease ${few.id}, which has 11 ` +
+    expect([refused.status, refused.stderr]).toEqual([3, `${TOOLS}full-check: refused: inside lease ${few.id}, which has 11 ` +
       'CPUs; a full run needs 12 (fullCheck.minShards x cpuPerShard): start it outside broker.mjs run\n'])
     expect(existsSync(join(lab.state, 'checks'))).toBe(false)
     await broker.release(few.id, lab.view())

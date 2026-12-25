@@ -31,5 +31,6 @@ A Must finding of a tier-B review raises this PR to tier A once: write "Review t
 
 ## Checks
 
-- [ ] `commands.verifyPr` passed on the final commit: [command and the end of its output]
+- [ ] The batch check is green on the final commit and the release entries cover the change (under the 1.9.7 rules:
+      `commands.verifyPr` passed on the final commit): [command and the end of its output]
 - [ ] `node .saen/local-gate.mjs pr-check` passed on this text: [its line]

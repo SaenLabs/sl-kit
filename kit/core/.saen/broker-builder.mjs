@@ -20,13 +20,15 @@
 // `feature/epic-*`, or is `main`, `master`, `develop`, `trunk` or a remote's HEAD. With no such branch, or outside a git repo, a test run and a run naming a check file
 // are refused. Shell text is split into its commands, `cd` followed; `:<line>` and `::<name>` are dropped. git runs in the top folder, without GIT_DIR and the like.
 // LIST FILES. An argument that ends in .txt, .list or .lst, or starts with `@`, and names a file on disk is a list file when a line of it (first 1 MiB; blank and `#`
-// lines skipped) is a check or test file; its lines are then the files named, and another line is refused. A link or unreadable file is refused. THE WAY OUT: `--why
-// "<text>"`, 10 to 300 characters naming an owner ruling (`R<n>`, or the word owner then a date or a quote); written to the broker's event log (type `why`), and
-// refused when that cannot be written. ONLY AN EXPLICIT `--class builder` is measured and gets an end. THE LEASE END: `--for <minutes>` (1 to 240; default 30),
-// recorded as `ends` (ISO) and printed by `broker status`; nothing here ends a lease that passes it. KNOWN GAPS. Runs inside another live lease or with
-// SAEN_BROKER=off; a script or package script that finds files itself (`find | xargs`, another loop or runner name); alias and package imports.
+// lines skipped) is a check or test file; its lines are then the files named, and another line is refused. A link or unreadable file is refused. THE WAY OUT (1.9.8):
+// `--why "<reason>"`, 10 to 300 characters: any reason passes, written to the broker's event log (type `why`, with `repo`; refused when it cannot be written): a logged
+// speed bump, not a proof, counted in the release report (release-end-list.mjs). One naming the owner as its speaker (OWNER) passes only when the text between its double quotes is an owner
+// message (H7: an answer or typed message of this repo's sessions within 24 h, used once: system.ownerWhy, broker-run.mjs's full-run-rule.mjs useOwnerWhy). An
+// `R<n>` is logged as `ruling` only when on the integration branch's BATCHES.md as committed at the epic's Ready commit (M6). ONLY AN EXPLICIT `--class builder` is
+// measured and gets an end. THE LEASE END: `--for <minutes>` (1 to 240; default 30), recorded as `ends` (ISO) and printed by `broker status`; nothing here ends a lease that passes it.
+// KNOWN GAPS. Runs inside another live lease or with SAEN_BROKER=off; a script or package script that finds files itself (`find | xargs`, another loop or runner name); alias and package imports.
 //   askProblem(asked)  null, or the usage text for a bad --why or --for (exit 2). forOf(spec), endsOf(minutes, since)  a builder lease's minutes; its { ends }. SYSTEM  what a test replaces
-//   check(asked, system, state, run)  the refusal text, or null. allowedFiles(..)  { files, others, changed, readers, top, based, base }. unitSuiteOf(..)  'unitAll', 'unitShared' or null
+//   check(asked, system, state, run)  the refusal text, or null. allowedFiles(..)  { files, others, changed, readers, top, based, base, ref, folder }. unitSuiteOf(..)  'unitAll', 'unitShared' or null
 import { spawnSync } from 'node:child_process'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -34,14 +36,12 @@ import { fileURLToPath } from 'node:url'
 import * as LOG from './broker-log.mjs'
 import { safeText } from './run-ledger.mjs'
 import { isTestFile } from './check-records.mjs'
-import { readCommitSettings } from './opt-in.mjs'
+import { readCommitSettings } from './opt-in.mjs'; import { setupRefusal } from './worktree-setup.mjs' // 119.15
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-export const FOR_DEFAULT = 30
-const [WHY_MIN, WHY_MAX, LIST_MAX] = [10, 300, 1024 * 1024]
-const LIST_NAME = /\.(?:txt|list|lst)$/
-const RULING = /\bR\d{1,3}\b|\bowner\b[^.]{0,60}?(?:\b\d{4}-\d{2}-\d{2}\b|[\s:(]["'“‘]\S)/i
-const BASES = /^(?:feature\/epic-.+|main|master|develop|trunk)$/
+const [WHY_MIN, WHY_MAX, LIST_MAX, LIST_NAME] = [10, 300, 1024 * 1024, /\.(?:txt|list|lst)$/]
+export const FOR_DEFAULT = 30, OWNER = /\bowners?(?:'s|’s|s'|’)|\b(?:per|by|from)\s+(?:the\s+)?owners?\b|\bowners?\s+(?:said|says|asked|asks|approved|approves|agreed|agrees|wants|wanted|told|tells|ruled|rules|ruling|decided|decides|confirmed|confirms|requested|requests|chose|okayed|ok'd|accepted|allowed|gave|signed)\b/i // F-L9: the owner as the speaker ("owner said", "the owner's", "per the owner"), not the word alone; release-end-list.mjs's too
+const [RULE_ID, READY_LINE, FOLDER, BASES] = [/\bR(\d{1,3})\b/g, /^- \*\*Ready to implement\*\*: \d{4}.*$/m, /^\d{1,4}-[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, /^(?:feature\/epic-.+|main|master|develop|trunk)$/]
 const CHECK_DIR = /(?:^|\/)(?:e2e|checks|journeys|browser)\/(?:[^/]+\/)*(?:[^/]+\.(?:[cm]?[jt]sx?|py)|(?:run[-_])?all(?:[-_][\w-]+)?\.sh|run[-_](?:checks|e2e|journeys)[\w-]*\.sh)$/
 const [SCRIPT_FILE, INTERPRETER, KEPT] = [/\.(?:[cm]?[jt]sx?|py|sh)$/, /^(?:node|tsx|bun|bash|sh|zsh|deno|python3?)$/, /(?:^|\/)(?:checks|journeys)\//] // KEPT: never a runner there
 const bare = (path) => basename(path).replace(/\.[^.]+$/, '')
@@ -49,8 +49,7 @@ const NOT_CHECK = /(?:^|\/)(?:node_modules|dist|build|out|coverage|\.next|fixtur
 const HELPER = /(?:^|\/)(?:_[^/]*|(?:[^/]*[-_.])?(?:setup|teardown|server|helpers?|fixtures?|utils?|env|support|seed|mocks?))\.[a-z]+$/
 const CHECK_FOLDER = /(?:^|\/)(?:e2e|tests?)\/(?:[^/]+\/)*(?:checks|journeys|e2e)$|^(?:checks|journeys|e2e)$/
 const LOADS = /^(?:-r|--(?:import|require|loader|experimental-loader|setupFiles|globalSetup))$/ // its value is loaded, not a check
-const IMPORTED = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`](\.{1,2}\/[^'"`\n]+)['"`]/g
-const PATH_NAMED = /[\w.@+-]*\/[\w./@+-]+\.(?:[cm]?[jt]sx?|py|sh)\b/g
+const [IMPORTED, PATH_NAMED] = [/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`](\.{1,2}\/[^'"`\n]+)['"`]/g, /[\w.@+-]*\/[\w./@+-]+\.(?:[cm]?[jt]sx?|py|sh)\b/g]
 const EXTENSIONS = ['', '.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.mts', '.cts', '/index.ts', '/index.js', '/index.mjs']
 const inCheckDir = (path) => CHECK_DIR.test(path) && !NOT_CHECK.test(path) && !HELPER.test(path)
 
@@ -74,11 +73,7 @@ function readsChanged(top, path, changed, system) { // it, or what it imports by
 }
 const isCheck = (path, patterns) => isTestFile(path, patterns) || inCheckDir(path)
 const attempt = (fn, otherwise = null) => { try { return fn() } catch { return otherwise } }
-const gitFree = () => { // the environment without what would point git at another repo than the folder's
-  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' }
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[name]
-  return env
-}
+const gitFree = () => Object.fromEntries(Object.entries({ ...process.env, GIT_ALLOW_PROTOCOL: 'none' }).filter(([name]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'].includes(name))) // the environment without what would point git at another repo than the folder's
 export const SYSTEM = Object.freeze({
   git: (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8', shell: false, maxBuffer: 1 << 26, env: gitFree() }),
   affected: (cwd, base) => spawnSync(process.execPath, [join(HERE, 'affected-tests.mjs'), '--base', base], { cwd, encoding: 'utf8', shell: false, timeout: 120_000, maxBuffer: 1 << 26, env: gitFree() }),
@@ -97,7 +92,7 @@ export const SYSTEM = Object.freeze({
 export function askProblem(asked) {
   if ((asked.why !== undefined || asked.for !== undefined) && !(asked.classGiven && asked.class === 'builder')) return '--why and --for are for --class builder runs'
   if (asked.for !== undefined && !(/^\d{1,3}$/.test(asked.for) && Number(asked.for) >= 1 && Number(asked.for) <= 240)) return '--for must be 1 to 240 minutes'
-  if (asked.why !== undefined && !(asked.why.length >= WHY_MIN && asked.why.length <= WHY_MAX && RULING.test(asked.why))) return `--why must be ${WHY_MIN} to ${WHY_MAX} characters that name an owner ruling (R<n>, or the word owner then a date or a quote)`
+  if (asked.why !== undefined && !(asked.why.trim().length >= WHY_MIN && asked.why.length <= WHY_MAX)) return `--why "<reason>" must be ${WHY_MIN} to ${WHY_MAX} characters: the reason for the run, logged and counted in the release report`
   return null
 }
 export const forOf = (spec) => (spec.class === 'builder' && spec.for !== undefined ? Number(spec.for) : undefined)
@@ -106,7 +101,7 @@ export const endsOf = (minutes, since) => (Number.isFinite(minutes) && Number.is
 function templateOf(text) {
   const template = attempt(() => JSON.parse(text).integrationBranch)
   if (typeof template !== 'string' || template === '') return null
-  const plain = template.split(/(\{NN\}|\{slug\})/).map((part) => (part === '{NN}' ? '\\d+' : part === '{slug}' ? '.+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  const plain = template.split(/(\{NN\}|\{slug\})/).map((part, i, all) => (part === '{NN}' ? (all.indexOf(part) === i ? '(?<NN>\\d+)' : '\\d+') : part === '{slug}' ? (all.indexOf(part) === i ? '(?<slug>.+)' : '.+') : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   return new RegExp(`^${plain.join('')}$`)
 }
 
@@ -125,7 +120,8 @@ export function allowedFiles(cwd, patterns, system = SYSTEM) {
     if (name === current || !(BASES.test(name) || template?.test(name) || (remote && points))) continue
     const base = out('merge-base', 'HEAD', ref)?.trim()
     const count = base ? Number(out('rev-list', '--count', `${base}..HEAD`)) : NaN
-    if (Number.isFinite(count) && (best === null || count < best.count)) best = { base, count }
+    const [named, folder] = [template?.exec(name)?.groups ?? {}, /^feature\/epic-(.+)$/.exec(name)?.[1]] // the epic folder of an integration branch
+    if (Number.isFinite(count) && (best === null || count < best.count)) best = { base, count, ref, folder: [named.NN && named.slug ? `${named.NN}-${named.slug}` : folder].find((one) => FOLDER.test(one ?? '')) ?? null }
   }
   const changed = [...list('diff', '--name-only', '--no-renames', best?.base ?? 'HEAD'), ...list('ls-files', '--others', '--exclude-standard')]
   const files = new Set(changed.filter((path) => isCheck(path, patterns)))
@@ -138,18 +134,20 @@ export function allowedFiles(cwd, patterns, system = SYSTEM) {
     }
   }
   const others = list('ls-files', '--cached', '--others', '--exclude-standard').filter((path) => isCheck(path, patterns) && !files.has(path))
-  return { files, others, changed, readers, top, based: best !== null, base: best?.base ?? null }
+  return { files, others, changed, readers, top, based: best !== null, base: best?.base ?? null, ref: best?.ref ?? null, folder: best?.folder ?? null }
+}
+/** The R<n> of `why` on the integration branch's BATCHES.md as committed at the epic's Ready commit (M6), else none. */
+function rulingsOf(top, { ref, folder }, why, run) {
+  const [ids, show, readme] = [[...new Set([...why.matchAll(RULE_ID)].map((m) => m[1]))], (spec) => { const r = run.git(top, ['show', spec]); return r.status === 0 ? r.stdout : '' }, `docs/epics/${folder}/README.md`]
+  const line = ids.length > 0 && folder ? READY_LINE.exec(show(`${ref}:${readme}`))?.[0] : undefined // the Ready commit: the first of the branch with this Ready line
+  const ready = !line ? null : (run.git(top, ['log', '--reverse', '--format=%H', '-G', '^- \\*\\*Ready to implement\\*\\*: [0-9]{4}', ref, '--', readme]).stdout ?? '').split('\n').find((commit) => /^[0-9a-f]{40,64}$/.test(commit) && show(`${commit}:${readme}`).split('\n').includes(line))
+  return ids.filter((n) => ready && new RegExp(`^\\s*- (?:\\*\\*)?R${n}(?!\\d)`, 'm').test(show(`${ready}:docs/epics/${folder}/BATCHES.md`))).map((n) => `R${n}`)
 }
 
-const SHELLS = /^(?:bash|sh|zsh|dash)$/
-const RUNNERS = /^(?:vitest|jest|mocha|pytest|py\.test)$/
-const MANAGERS = /^(?:npm|pnpm|yarn|bun|turbo)$/
-const SCRIPT = /^(?:test|check|checks|e2e|journeys)(?:$|[:_.-])/
+const [SHELLS, RUNNERS, MANAGERS, SCRIPT] = [/^(?:bash|sh|zsh|dash)$/, /^(?:vitest|jest|mocha|pytest|py\.test)$/, /^(?:npm|pnpm|yarn|bun|turbo)$/, /^(?:test|check|checks|e2e|journeys)(?:$|[:_.-])/]
 const STATIC = /^checks?[:_.-](?:types?|typecheck|tsc|ts|lint|eslint|format|fmt|prettier|style)(?:$|[:_.-])/ // by name (check-types, check:lint): a build step, never a test run
-const NOT_A_RUN = /^(?:echo|printf|grep|rg|cat|ls|which|pkill|pgrep|git|mkdir|rm|cp|mv)$/
-const READS_ONLY = /^(?:eslint|prettier|biome|tsc)$/ // as after NOT_A_RUN, their words run no file of a check folder
-const INSTALLS = /^(?:install|add|remove|uninstall|i|ci|update|up)$/
-const DIRECTED = /^(?:-C|--dir|--prefix|--cwd|--filter|-F|-w|--workspace)$/
+const [NOT_A_RUN, READS_ONLY] = [/^(?:echo|printf|grep|rg|cat|ls|which|pkill|pgrep|git|mkdir|rm|cp|mv)$/, /^(?:eslint|prettier|biome|tsc)$/] // READS_ONLY: as after NOT_A_RUN, their words run no file of a check folder
+const [INSTALLS, DIRECTED] = [/^(?:install|add|remove|uninstall|i|ci|update|up)$/, /^(?:-C|--dir|--prefix|--cwd|--filter|-F|-w|--workspace)$/]
 const VALUED = /^(?:-C|-c|-g|-k|-m|--dir|--root|--rootdir|--prefix|--cwd|--config|--output\w*|--outDir|--junitxml|--reporter|--test-reporter[\w-]*|--exclude|--ignore[\w-]*|--grep|--project|--filter)$/ // the next word is its value
 const nameOf = (word) => basename(word).replace(/\.[cm]?js$/, '')
 
@@ -273,10 +271,10 @@ export function check(asked, system, state, run = SYSTEM) {
   if (asked.class !== 'builder' || !asked.classGiven) return null // a run with no --class is the old default: not measured
   const cwd = system.cwd()
   const patterns = attempt(() => system.settings(cwd).settings.checks?.testFiles, []) ?? []
-  const { files, others, changed, readers, top, based, base } = allowedFiles(cwd, patterns, run)
-  const reads = (path) => based && inCheckDir(path) && readsChanged(top, path, changed, run)
-  const own = (path) => files.has(path) || reads(path)
+  const { files, others, changed, readers, top, based, base, ref, folder } = allowedFiles(cwd, patterns, run)
+  const own = (path) => files.has(path) || (based && inCheckDir(path) && readsChanged(top, path, changed, run)) // its own, or a check that reads its changes
   const { named, problems, wide, runs, unnamed } = namedBy(asked.command, cwd, top ?? cwd, others, patterns, own, files, run)
+  const unset = runs > 0 && top !== null ? (run.setup ?? setupRefusal)(top) : null; if (unset) return `builder run refused: ${unset}` // THE SETUP (119.15): with checks.worktreeReady true on the default refs, a test run in a worktree never set up or stale (worktree-setup.mjs) is refused; no --why passes it
   const bad = [...problems, ...named.filter((path) => !own(path)), ...wide]
   const measured = runs > 0 || named.length > 0 || problems.length > 0 || wide.length > 0
   let line = null
@@ -286,14 +284,16 @@ export function check(asked, system, state, run = SYSTEM) {
   if (line === null) return null
   const suite = unitSuiteOf(asked.command, top, base, run) // THE UNIT SUITES: logged as a why line, with the name
   const why = suite !== null ? `commands.${suite}` : asked.why
+  const owned = suite === null && why !== undefined && OWNER.test(why) ? (system.ownerWhy?.({ top, why, what: asked.what }) ?? (system.ownerWhy ? null : "builder run refused: a --why that names the owner passes only when the text between its double quotes is an owner message (full-run-rule.mjs cannot be loaded to find one); give the reason without naming the owner")) : null; if (owned !== null) return owned // H7, R22: full-run-rule.mjs useOwnerWhy
   if (why !== undefined) {
     try { state()
-      LOG.write({ type: 'why', class: 'builder', what: asked.what, why: safeText(why), files: suite !== null ? [] : bad.slice(0, 20) }, system)
+      const ruling = suite === null && top !== null ? attempt(() => rulingsOf(top, { ref, folder }, why, run), []) : [] // M6: only a committed ruling
+      LOG.write({ type: 'why', class: 'builder', what: asked.what, why: safeText(why), files: suite !== null ? [] : bad.slice(0, 20), repo: attempt(() => LOG.repoOf(top).repo) ?? top, ...(suite !== null ? { suite } : {}), ...(ruling.length > 0 ? { ruling } : {}) }, system)
       return null
     } catch (error) {
       return `builder run refused: the ${suite !== null ? why : '--why'} line could not be written to the broker log (${safeText(String(error?.message ?? error))})`
     }
   }
   const unread = top !== null && based && !readers ? ' (the readers of the changed files were not read)' : ''
-  return `builder run refused: ${line}${unread}; run only the story's own checks, or add --why "<text>" that names an owner ruling`
+  return `builder run refused: ${line}${unread}; run only the story's own checks, or add --why "<reason>" (${WHY_MIN} to ${WHY_MAX} characters, logged and counted in the release report)`
 }

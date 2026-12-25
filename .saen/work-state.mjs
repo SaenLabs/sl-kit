@@ -18,7 +18,8 @@
 //                                        HEAD on a branch: `git commit` after a conflict leaves it)
 //     then CLEAN as full-check.mjs defines it: `git status --porcelain=v2 --untracked-files=all
 //     --ignore-submodules=none` prints nothing and every file of `git ls-files -v` has the tag H; else
-//     `the work tree is not clean (<n> paths)`. Git that cannot answer: `the work tree's state cannot be read`, with
+//     `the work tree is not clean (<n> paths)`, and when every path counted is an untracked symbolic link (119.15) the line
+//     ends ` (<n> untracked links: list them in .gitignore when commands.worktreeSetup makes them)`. Git that cannot answer: `the work tree's state cannot be read`, with
 //     git's first line on stderr after it when there is one (`(git: <line>)`, control characters escaped).
 //     `allow`: paths, relative to the top folder, that may be untracked, or a tracked regular file changed in the work
 //     tree only (only fail-before's run in its base worktree passes one: its test file). Any other change is counted.
@@ -142,9 +143,10 @@ export function workState(top, { allow = [] } = {}, system = SYSTEM) {
       if (!present(path)) continue
       return name === 'rebase-apply' && present(join(path, 'applying')) ? 'an am is not finished' : SAID[name]
     }
-    const count = changedCount(top, allow, system)
+    const { count, links } = changedCount(top, allow, system)
     const paths = count === 1 ? 'path' : 'paths'
-    return count === 0 ? null : `the work tree is not clean (${count} ${paths})`
+    const linked = links === count ? ` (${count} untracked link${count === 1 ? '' : 's'}: list them in .gitignore when commands.worktreeSetup makes them)` : '' // 119.15
+    return count === 0 ? null : `the work tree is not clean (${count} ${paths})${linked}`
   } catch (error) {
     return error instanceof Unreadable && error.message !== '' ? `${UNREADABLE} (git: ${error.message})` : UNREADABLE
   }
@@ -159,13 +161,16 @@ function changedCount(top, allow, system) {
   const files = gitText(system, top, ['ls-files', '-v', '-z']).split('\0')
   if (files.pop() !== '') throw new Unreadable()
   for (const entry of files) if (!entry.startsWith('H ')) changed.add(entry.slice(2))
-  return changed.size
+  const untracked = new Set(status.split('\0').filter((field) => field.startsWith('? ')).map((field) => field.slice(2)))
+  const links = [...changed].filter((path) => untracked.has(path) && attempt(() => lstatSync(join(top, path)).isSymbolicLink())).length
+  return { count: changed.size, links }
 }
+const attempt = (fn) => { try { return fn() } catch { return false } }
 
 /** true when the tree is clean (the token log excused), false when not, null when git cannot answer. */
 export function treeClean(top, system = SYSTEM) {
   try {
-    return changedCount(top, [], system) === 0
+    return changedCount(top, [], system).count === 0
   } catch {
     return null
   }

@@ -16,11 +16,18 @@
 // or a deleted file would drop its tests from the group without a word). A run of `rest` that selects no file ends
 // with vitest's own "No test files found", exit 1; the script adds nothing to that.
 //
-// Exit codes: vitest's own; 1 when a named group lists a file that does not exist, or vitest could not start or was
-// stopped by a signal; 2 for a missing or unknown group, or vitest not installed.
+// The time limit (story 119.10): the workflow passes the job's timeout-minutes as TEST_GROUP_LIMIT_MINUTES. After
+// vitest ends, the script prints `test-group: <group> ran <m> min, within 60% of <limit>`, or, when the group ran
+// longer than 60% of the limit, `test-group: <group> ran <m> min, over 60% of <limit>` and exits 1 even though vitest
+// was green, so a group that grows is split long before the job's own limit cancels it. Unset (a run by hand), no
+// limit applies and no line is printed.
 //
-// Importing this file runs nothing. It exports main and SYSTEM too (the root, the groups, vitest's path, the output
-// and the spawn), for tests/workflows.test.mjs, which runs main on a throwaway root.
+// Exit codes: vitest's own; 1 when a named group lists a file that does not exist, vitest could not start or was
+// stopped by a signal, or a green group ran over 60% of its limit; 2 for a missing or unknown group, vitest not
+// installed, or a TEST_GROUP_LIMIT_MINUTES that is not a whole number of minutes from 1 to 360.
+//
+// Importing this file runs nothing. It exports main and SYSTEM too (the root, the groups, vitest's path, the output,
+// the spawn, the env and the clock), for tests/workflows.test.mjs, which runs main on a throwaway root.
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -34,6 +41,43 @@ export const GROUPS = {
   'run-ledger': ['tests/kit/process-kit-run-ledger.test.mjs'],
   'command-guard': ['tests/kit/process-kit-command-guard.test.mjs'],
   'fix-lane-and-turn': ['tests/kit/process-kit-fix-lane-check.test.mjs', 'tests/kit/process-kit-turn.test.mjs'],
+  // The slowest files `rest` held (rest ran 17 of CI's 20 minutes on f741c46): split into two groups by their CI
+  // times, so each group, and `rest`, runs about 16 minutes of file time, under 60% of the job's limit (119.10).
+  'slow-a': [
+    'tests/kit/process-kit-agent-start-guard.test.mjs',
+    'tests/kit/process-kit-batch-check.test.mjs',
+    'tests/kit/process-kit-broker-lend.test.mjs',
+    'tests/kit/process-kit-chain-links.test.mjs',
+    'tests/kit/process-kit-check-gate-batch.test.mjs',
+    'tests/kit/process-kit-command-guard-approvals.test.mjs',
+    'tests/kit/process-kit-full-check-time.test.mjs',
+    'tests/kit/process-kit-local-gate.test.mjs',
+    'tests/kit/process-kit-opt-in.test.mjs',
+    'tests/kit/process-kit-release-report-check.test.mjs',
+    'tests/kit/process-kit-release-report.test.mjs',
+    'tests/kit/process-kit-session-pair.test.mjs',
+    'tests/kit/process-kit-slow-guard-1-8-8.test.mjs',
+    'tests/kit/process-kit-story-db.test.mjs',
+    'tests/public-readiness.test.mjs',
+  ],
+  'slow-b': [
+    'tests/kit/process-kit-agent-lock-ready.test.mjs',
+    'tests/kit/process-kit-agent-lock.test.mjs',
+    'tests/kit/process-kit-broker-aged.test.mjs',
+    'tests/kit/process-kit-broker-names.test.mjs',
+    'tests/kit/process-kit-broker.test.mjs',
+    'tests/kit/process-kit-drive-fixes.test.mjs',
+    'tests/kit/process-kit-drive.test.mjs',
+    'tests/kit/process-kit-full-check-plan.test.mjs',
+    'tests/kit/process-kit-full-check-results.test.mjs',
+    'tests/kit/process-kit-merge-story.test.mjs',
+    'tests/kit/process-kit-owner-away.test.mjs',
+    'tests/kit/process-kit-pair-guard.test.mjs',
+    'tests/kit/process-kit-parallel-suite.test.mjs',
+    'tests/kit/process-kit-session-guard.test.mjs',
+    'tests/kit/process-kit-slow-approvals-1-8-6.test.mjs',
+    'tests/kit/process-kit-slow-approvals-1-8-7.test.mjs',
+  ],
   // The speed budgets (real wall-clock times): its own CI job, and left out of `rest`, which the batch merge's unit run
   // uses, so a loaded shared machine cannot turn a batch merge red by chance.
   budget: ['tests/kit/process-kit-speed-budget.test.mjs'],
@@ -50,6 +94,8 @@ export const SYSTEM = Object.freeze({
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
   spawn: (command, args, options) => spawnSync(command, args, options),
+  env: process.env,
+  now: () => Date.now(),
 });
 
 export function groupNames(groups = GROUPS) {
@@ -84,6 +130,13 @@ export function main(argv, system = SYSTEM) {
     system.err('test-group: vitest is not installed; run npm ci first\n');
     return 2;
   }
+  const limit = limitOf(system.env ?? {});
+  if (limit === null) {
+    system.err(`test-group: TEST_GROUP_LIMIT_MINUTES must be a whole number of minutes from 1 to ${MAX_LIMIT}\n`);
+    return 2;
+  }
+  const now = system.now ?? Date.now;
+  const started = now();
   const r = system.spawn(process.execPath, [system.vitest, 'run', ...args], { cwd: system.root, stdio: 'inherit' });
   if (r.error) {
     system.err(`test-group: vitest could not start: ${r.error.message}\n`);
@@ -93,7 +146,28 @@ export function main(argv, system = SYSTEM) {
     system.err(`test-group: vitest was stopped by ${r.signal}\n`);
     return 1;
   }
-  return r.status;
+  if (limit === undefined) return r.status;
+  const minutes = (now() - started) / 60000;
+  const over = minutes > SHARE * limit;
+  const line = `test-group: ${argv[0]} ran ${minutes.toFixed(1)} min, ${over ? 'over' : 'within'} 60% of ${limit}\n`;
+  if (over) system.err(line);
+  else system.out(line);
+  return r.status === 0 && over ? 1 : r.status;
+}
+
+// The share of the job's limit a group may run (story 119.10): a group past it fails its job, so a slow group is
+// split before the job's own limit cancels it.
+export const SHARE = 0.6;
+const MAX_LIMIT = 360;
+
+// TEST_GROUP_LIMIT_MINUTES, the job's timeout-minutes as the workflow passes it: undefined when unset (a run by hand),
+// null when it is not a whole number from 1 to MAX_LIMIT.
+export function limitOf(env) {
+  const text = env.TEST_GROUP_LIMIT_MINUTES;
+  if (text === undefined || text === '') return undefined;
+  if (!/^\d+$/.test(String(text))) return null;
+  const minutes = Number(text);
+  return minutes >= 1 && minutes <= MAX_LIMIT ? minutes : null;
 }
 
 function startedAsScript() {

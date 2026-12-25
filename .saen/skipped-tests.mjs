@@ -25,6 +25,8 @@
 // JSON, exactly { "v": 1, "allowed": [{ "check", "test", "reason" }] }; check and test as skipList prints them,
 // matched exactly; reason 10 to 300 characters, no control character; no pair twice; at most 500 entries and
 // 256 KiB; a regular file, not a link. Missing (or no epic): an empty list.
+// THE PLATFORM LIST (1.9.8): a skip not in it that the default refs' .saen/skips-by-platform.json allows for this
+// platform is allowed too, in every epic (skips-by-platform.mjs skipsByPlatform, which also says what a file in error does).
 // THE VERDICT, when the command exited 0: no skip `none`; every skip allowed `allowed`; a skip not allowed, a
 // skipList that failed or printed a bad line, a bad allow list or settings that cannot be read `refused`: the run
 // fails. A command that exited non-zero: `not-checked` (`the run failed`). No commands.skipList at the commit:
@@ -45,6 +47,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appendChained, chained, storeName } from './check-records.mjs'
 import { parseFailureList } from './known-failures.mjs'
+import { skipsByPlatform } from './skips-by-platform.mjs'
 import { openState, safeText } from './run-ledger.mjs'
 
 export const CHECKED = Object.freeze(['own-tests', 'light-check', 'cut-rerun', 'full-run', 'rerun'])
@@ -247,11 +250,14 @@ function judge({ top, commit, epic, env }, folder, code, list, system) {
   const skips = new Map(parsed.failures.map(({ check, line }) => [pairOf(check, line), { check, test: line }]))
   const allow = readAllowList(top, commit, epic, system)
   if (allow.why !== undefined) return verdict('refused', allow.why, { skipped: skips.size })
-  const not = [...skips.entries()].filter(([pair]) => !allow.entries.has(pair)).map(([, skip]) => skip)
+  const outside = [...skips.entries()].filter(([pair]) => !allow.entries.has(pair)).map(([, skip]) => skip)
+  const platform = skipsByPlatform({ top, commit, epic, not: outside }, system)
+  if (platform.refused !== null) return verdict('refused', platform.refused, { skipped: skips.size })
+  const { not } = platform
   const unused = [...allow.entries.entries()].filter(([pair]) => !skips.has(pair)).map(([, entry]) => entry)
   const show = (list, text) => [...list.slice(0, MAX_SHOWN).map(({ check, test }) => `skipped: ${safeText(check)} ` +
     `${safeText(test)} ${text}`), ...(list.length > MAX_SHOWN ? [`and ${list.length - MAX_SHOWN} more`] : [])]
-  const lines = [...show(unused, `is allowed in ${ALLOW_FILE} but was not skipped`),
+  const lines = [...show(unused, `is allowed in ${ALLOW_FILE} but was not skipped`), ...platform.lines,
     ...show(not, `is not in ${ALLOW_FILE}`)]
   const counts = { skipped: skips.size, allowed: skips.size - not.length, refused: not.length }
   if (not.length > 0) return verdict('refused', `${not.length} not in ${ALLOW_FILE}`, counts, lines)

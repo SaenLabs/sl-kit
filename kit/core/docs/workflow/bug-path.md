@@ -45,10 +45,15 @@ with its command, and the files; by the final commit it also lists the six bug-f
 (`CONST-CITE-OR-SPOT-CHECK`). One change is never split across several notes to fit the limit. Work on a
 `fix/<slug>` branch and follow the Bug Fix Loop. On the final commit, run `node .saen/fix-lane-check.mjs` and put its
 result in the PR. Anything but exit 0 with both result lines means: stop and write the story. A yes does not show
-that the fix is low risk; that still needs judgement. Run `commands.verifyPr` once on that commit. Then one fresh
-**Opus** agent reviews the whole diff once, as the final review. It checks that the result names this commit, runs
-the merge base's copies of `fix-lane-check.mjs` and `opt-in.mjs` together from a temporary folder, with the repo
-as the working folder (`git show <merge base>:.saen/<name>` into that folder; if the merge base has no copy of
+that the fix is low risk; that still needs judgement. Run `commands.verifyPr` once on that commit (the lane goes to
+`main` and is released on its own). Under the 1.9.8 rules that run is a full run off the default branch, so it takes
+an owner ruling: the owner's own words asking for it, holding `full run`, quoted as
+`node .saen/full-check.mjs start --owner-ruling "<the words>"` (a fix branch has no epic, so no Ready record is asked;
+each message is used once); its pass record then lets the pre-push hook through. A commit that changes only documents
+after a passed release run (the release close commit) needs no ruling. Then one fresh **Opus** agent reviews the
+whole diff once, as the final review. It checks that the result names this commit, runs the merge base's copies of
+`fix-lane-check.mjs` and `opt-in.mjs` together from a temporary folder, with the repo as the working folder
+(`git show <merge base>:.saen/<name>` into that folder; if the merge base has no copy of
 either script, the lane is off: stop and write the story), and judges the risk itself, and the changed screens are
 walked (none: the PR says so). Findings are fixed once, and only the checks, this script included, run again; a
 failure that survives two fix attempts escalates the model, then tries a different approach, and goes to the owner

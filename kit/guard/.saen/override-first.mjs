@@ -16,7 +16,13 @@
 //   hardLine(rule)       `No override passes this refusal: <rule>.`
 //   OVERRIDABLE_KEYS     the refusal keys an override may pass, each with its pattern in require-lease.mjs OVERRIDABLE
 //   HARD_KEYS            the refusal keys no override passes (a test lists the keys of the four guards and fails when
-//                        one is on neither list)
+//                        one is on neither list; 1.9.8, 119.5: `checklist` and `edit-tool-only` too, 119.19: `carried`, and a test of the
+//                        command guard lists the new guard files' keys, hyphens too, on one of the three lists)
+//   OWNER_KEYS           1.9.8 (119.5): the refusal keys only the owner's own words pass (`wip-push`): ownerKey
+//   ownerKey(helper, key, input, override)  a promise: true when the override (the command's, else the hook's
+//                        SAEN_GUARD_OVERRIDE) of an OWNER_KEYS refusal quotes an owner message (require-lease.mjs
+//                        ownerQuote) newer than the repo's newest refusal of that key in guard-refusals.jsonl, in a
+//                        session no driver started; then logged (pattern: the key; ownerOnly, session, offset)
 //   pairFirst(helper, request, env)  a promise: true when a good override passes the pair rules before they are checked
 //                        (never when the request writes a file the rules guard, holds a sessions.mjs command or an
 //                        unreadable text: `file` and `claim` take no override; never when a pair file or the mode cannot
@@ -52,7 +58,8 @@ export const OVERRIDABLE_KEYS = Object.freeze({
   approvals: 'approvals <epic>', slow: 'approvals slow check', checks: 'checks batch', pair: 'pair <rule>', broker: 'require-lease', epicPr: 'gh pr create',
 })
 export const HARD_KEYS = Object.freeze(['payload', 'internal', 'unreadable', 'hooks', 'hooksOff', 'gates', 'main', 'force', 'push', 'verb',
-  'kill', 'tmux', 'redefine', 'shell', 'inline', 'records'])
+  'kill', 'tmux', 'redefine', 'shell', 'inline', 'records', 'checklist', 'edit-tool-only', 'carried'])
+export const OWNER_KEYS = Object.freeze(['wip-push'])
 
 const reasonOf = (lease, value) => lease.overrideReason(value ?? null)
 
@@ -222,6 +229,28 @@ async function driven(helper, input, env = process.env) {
   const id = typeof input?.session_id === 'string' ? input.session_id : (/([^/]+)\.jsonl$/.exec(path)?.[1] ?? null)
   const S = await helper.kitModule('./sessions.mjs')
   return Boolean(S?.driverOf?.(id))
+}
+
+/** The time (ms) of the newest refusal of `key` for the repo in guard-refusals.jsonl (guard-records.mjs R), or null. */
+function newestOf(R, repo, key) {
+  const file = join(R.stateDir(), R.FILES.refusals)
+  let time = null
+  for (const line of (textOr(file) ?? '').split('\n')) {
+    let one = null
+    try { one = JSON.parse(line) } catch { continue }
+    if (one?.key === key && one.repo === repo && Date.parse(one.time) > (time ?? -Infinity)) time = Date.parse(one.time)
+  }
+  return time
+}
+/** 1.9.8 (119.5): the owner's own words for an OWNER_KEYS refusal (see the top of this file). */
+export async function ownerKey(helper, key, input, override, env = process.env.SAEN_GUARD_OVERRIDE) {
+  if (!OWNER_KEYS.includes(key)) return false
+  const [lease, R] = [await helper.kitModule('./require-lease.mjs'), await helper.kitModule('./guard-records.mjs')]
+  const reason = lease ? reasonOf(lease, override === undefined ? env : override) : null
+  if (reason === null || !R || (await driven(helper, input))) return false
+  const since = newestOf(R, R.repoOf(input?.cwd), key)
+  const found = since === null ? null : await lease.ownerQuote(reason, input?.transcript_path, since)
+  return found !== null && lease.logOverride(key, reason, undefined, { ownerOnly: true, session: input?.session_id ?? null, offset: found.offset })
 }
 
 /** The owner's quote for an owner-only refusal (see the top of this file). */

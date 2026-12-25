@@ -248,7 +248,7 @@ describe('the report', () => {
     const lines = (name) => readFileSync(join(CORE, '.saen', name), 'utf8').split('\n').length - 1
     expect(lines('release-speed.mjs')).toBeLessThan(500)
     expect(lines('release-report.mjs')).toBeLessThanOrEqual(1964 + 30)
-    expect(lines('check-gate.mjs')).toBeLessThanOrEqual(489)
+    expect(lines('check-gate.mjs')).toBeLessThanOrEqual(494) // 119.3: epic PR rules import (R20)
   })
 })
 

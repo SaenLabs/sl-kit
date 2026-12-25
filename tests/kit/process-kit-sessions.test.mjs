@@ -182,6 +182,8 @@ describe('story 109.1 DW-8: release, pointer and show', () => {
       ['07-seven', 'a..b', 'docs/epics/07-seven/HANDOFF.md'],
       ['07-seven', 'b', 'docs/epics/../HANDOFF.md'],
       ['07-seven', 'b', '/etc/passwd'],
+      // 119.2 DW-1: docs/releases/checks/ is the release checklist's folder, never a handoff's slug
+      ['07-seven', 'b', 'docs/releases/checks/HANDOFF.md'], ['07-seven', 'b', 'docs/releases/Checks/HANDOFF.md'],
       // M11: a line break, a control or a direction character in each value, an empty one and 201 characters
       ...[`\nLead: ${A} | Since: 2026-12-10T00:00:00Z`, '\r', '\x07', String.fromCharCode(0x202e), String.fromCharCode(0x2028)].flatMap((bad) => [
         [`07-seven${bad}`, 'b', 'docs/epics/07-seven/HANDOFF.md'],
@@ -195,6 +197,13 @@ describe('story 109.1 DW-8: release, pointer and show', () => {
     }
     expect(run(dir, 'pointer', '--epic', '07-seven').code).toBe(2)
     expect(existsSync(join(dir, ACTIVE))).toBe(false)
+  })
+
+  it('119.2 DW-1: a release handoff such as docs/releases/hotfix/HANDOFF.md is still taken; only checks is refused', () => {
+    const { dir, tree } = repo()
+    run(dir, 'claim', 'lead', '--session', A)
+    expect(run(tree, 'pointer', '--epic', '07-seven', '--branch', 'b', '--handoff', 'docs/releases/hotfix/HANDOFF.md').code).toBe(0)
+    expect(run(tree, 'pointer', '--epic', '07-seven', '--branch', 'b', '--handoff', 'docs/releases/checks/HANDOFF.md')).toMatchObject({ code: 2 })
   })
 
   it('show prints the mode and the roles', () => {

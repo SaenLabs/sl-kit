@@ -185,11 +185,16 @@ function checkTestJobs(workflow, add) {
       && sameJson(matrix.group, groupNames());
     const installed = runsOf(job).indexOf('npm ci') !== -1 && runsOf(job).indexOf('npm ci') < steps.indexOf(testStep);
     const always = counts(job) && steps.every(counts);
-    if (!groupsOk || !sameJson(testStep.env, TEST_ENV) || !installed || !always) add('test-groups', jobName);
+    // the step's time limit, TEST_GROUP_LIMIT_MINUTES, is limitProblems' rule (story 119.10)
+    const { [LIMIT_ENV]: _limit, ...env } = testStep?.env ?? {};
+    if (!groupsOk || !testStep || !sameJson(env, TEST_ENV) || !installed || !always) add('test-groups', jobName);
     if (job.strategy?.['fail-fast'] !== false) add('test-fail-fast', jobName);
   }
   if (!jobs.some(([, job]) => runsChecks(job))) add('checks-job', CHECK_RUNS.join('; '));
 }
+
+// The test step's time limit (story 119.10): its rules are in tests/workflows-limits.test.mjs.
+const LIMIT_ENV = 'TEST_GROUP_LIMIT_MINUTES';
 
 // ci.yml's aggregate job: named ci-ok, it needs every other job, runs even when one failed, and fails unless each
 // passed (the script itself is run by a test further down).
@@ -342,7 +347,15 @@ describe('workflows in this repo', () => {
     expect(release.publish.needs).toEqual(['verify', 'checks']);
     expect(release.publish.if).toBeUndefined();
     expect(release.verify.strategy).toEqual(ci.test.strategy);
-    expect(stepsOf(release.verify)).toEqual(stepsOf(ci.test));
+    // the same steps, but for the time limit each test step passes: its own job's timeout-minutes (119.10)
+    const withoutLimit = (job) => stepsOf(job).map(({ env, ...step }) => {
+      if (env === undefined) return step;
+      const { [LIMIT_ENV]: _limit, ...rest } = env;
+      return { ...step, env: rest };
+    });
+    expect(withoutLimit(release.verify)).toEqual(withoutLimit(ci.test));
+    expect(stepsOf(release.verify).at(-1).env[LIMIT_ENV]).toBe(release.verify['timeout-minutes']);
+    expect(stepsOf(ci.test).at(-1).env[LIMIT_ENV]).toBe(ci.test['timeout-minutes']);
     expect(stepsOf(release.checks)).toEqual(stepsOf(ci.checks));
   });
 
@@ -1256,9 +1269,9 @@ describe('the package as released (DW-2)', () => {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const lifecycle = (scripts) => PUBLISH_LIFECYCLE.filter((name) => scripts && Object.hasOwn(scripts, name));
 
-  it('is public, at 1.9.7, with the repository npm checks provenance against', () => {
+  it('is public, at 1.9.8, with the repository npm checks provenance against', () => {
     expect(pkg.private).toBeUndefined();
-    expect(pkg.version).toBe('1.9.7');
+    expect(pkg.version).toBe('1.9.8');
     expect(pkg.repository?.url).toBe('git+https://github.com/SaenLabs/sl-kit.git');
     expect(pkg.publishConfig?.access).toBe('public');
   });
@@ -1311,7 +1324,7 @@ describe('the 1.6.0 notes in docs/reference.md (moved from the README in 105.2) 
     // 1.8.0: the `recipes/` folder (story 106.8) is not a stage file; any other folder or file still counts.
     // 1.8.3: nor is `sessions.md` (story 109.7), the page for the lead and the worker; 1.9.2: nor `drive.md` (113.9), the driver's.
     const shipped = readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'), { withFileTypes: true })
-      .filter((e) => !['sessions.md', 'drive.md'].includes(e.name) && (e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
+      .filter((e) => !['sessions.md', 'drive.md', 'settings-release.md', 'two-machines.md'].includes(e.name) &&(e.isFile() || e.name !== 'recipes')).map((e) => e.name).sort();
     expect(shipped).toEqual([...stageFiles].sort());
     expect(readdirSync(join(repoRoot, 'kit', 'core', 'docs', 'workflow'))).toContain('drive.md');
     for (const file of stageFiles) expect(readme, file).toContain(`\`${file}\``);

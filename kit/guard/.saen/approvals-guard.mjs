@@ -33,14 +33,8 @@
 //       `git checkout -b|-B|--orphan`; short flags in a group and long ones by a unique prefix (M3);
 //   (b) on a story branch, in a story worktree, or on the epic's integration branch (R-Q1): `git commit` unless every
 //       path it commits (staged, pathspecs, --amend's commit) is under docs/epics/<NN>-*/ of that epic; merge,
-//       cherry-pick, revert, am, rebase and pull, except --abort and --quit.
-//       R5: the index is read before the command runs, so a staging step earlier in the same text (`git add`, `rm`,
-//       `mv`, `checkout <paths>`, `restore --staged`) adds the paths it names; one whose paths can't be known (`.` and
-//       other folders outside the epic's, globs, `-A`, `-u`, no path, a variable; `reset`, `stash pop|apply`, `apply
-//       --cached|--index`, `update-index`, `read-tree`; `commit -a|--all`) makes the commit count as code.
-//       H1: a `git switch` or `git checkout <branch>` earlier in the text is the branch the commit is judged on (an
-//       ambiguous `checkout <name>` keeps the branch before too); one that can't be known (`-`, a variable) refuses.
-//       H2: a commit word that can't be known (a glob, a variable) is code unless it is a value glued to its flag.
+//       cherry-pick, revert, am, rebase and pull, except --abort and --quit. How a commit's paths are read (R5, H1, H2),
+//       and 1.9.8's check of every commit there, docs-only too (an approved story edited after Ready): approvals-story-edit.mjs.
 //   (c) M5: `git remote set-head`, and `symbolic-ref` or `update-ref` under refs/remotes/, refuse with a fixed line;
 //       so do (review D M1) `git config` of remote.origin, `git remote add|remove|rename origin`, a fetch or push from
 //       this repo or a path into refs/remotes/origin/, and a Bash write under .git/refs/remotes or to .git/packed-refs;
@@ -102,6 +96,7 @@ export async function kitModule(name) {
     throw error
   }
 }
+const EDIT = await kitModule('./approvals-story-edit.mjs') // 1.9.8 (119.9); missing while the kit lock lists it: refused (M6)
 /** logs-guard.mjs beside this file (the session-logs scan, 1.8.2), or null: command-guard.mjs loads it through here. */
 export const logsGuard = () => kitModule('./logs-guard.mjs')
 /** True when approvals.mjs is beside this file: without it nothing of the gate applies, and nothing need be read. */
@@ -324,6 +319,8 @@ export function gatePoints(ctx, rule) {
     else if (point.branch) {
       if (lost || moves.get(s.top)?.unknown) return { key: 'unreadable' }
       targets = onBranch(ctx, s, dir, point.branch, stages.map((e) => stageOf(ctx, e.g, e.point)).filter(Boolean), moves.get(s.top))
+      if (!ctx.anyEpic && !s.error && point.branch.verb === 'commit') refusals.push(...(EDIT ? EDIT.storyEdit({ cwd: s.top, staged: { on: onBranch(ctx, s, dir, {}, [], moves.get(s.top)).length > 0, point: point.branch, here: dir, stages: stages.length, transcript: ctx.transcript } })
+        : kitListed(KIT_TOP, ['.saen/approvals-story-edit.mjs']) ? [{ lines: ['command-guard: approvals-story-edit.mjs is missing, and the kit lock lists it'], pattern: 'approvals story edit' }] : []))
     } else {
       if (!s.error) moves.set(s.top, moveTo(moves.get(s.top), point.move)) // a switch only: nothing to refuse
       continue
