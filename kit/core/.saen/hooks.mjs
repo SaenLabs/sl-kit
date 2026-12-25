@@ -268,7 +268,8 @@ async function writeOne(key, file, text, system) {
     } catch (error) {
       const said = String(error?.message ?? error)
       const loose = / has a looser mode than 700$/.exec(said) // 1.9.9 (A-M5): name the remedy
-      return `the copy of ${file.path} could not be made (${loose ? `${said}: chmod 700 ${said.slice(0, loose.index)}` : said})`
+      const quoted = loose ? `'${said.slice(0, loose.index).replaceAll("'", "'\\''")}'` : ''
+      return `the copy of ${file.path} could not be made (${loose ? `${said}: chmod 700 ${quoted}` : said})`
     }
     if (copy === null) return `the copy of ${file.path} could not be made`
     system.out(`${NAME}: copy of ${file.path}: ${copy}\n`)

@@ -91,7 +91,7 @@
     ".saen/full-check.mjs": "sha256-8c589b7cf54762e057f2322aa8e682d07f163e89eac98f6ff28c728caf023db7",
     ".saen/full-run-rule.mjs": "sha256-cf26edaa31641c6103b6252a4e1e1df3ac3b3f2a15e754a859f855810f48e543",
     ".saen/gate-list.mjs": "sha256-576fcbf618aadb24a97341ef2bf7c7c785664a9683502013a9517850141c64e1",
-    ".saen/hooks.mjs": "sha256-da0ec31de0c273634463132ab6b98490af9769f396aa60f4c93c38ee9c4eb90c",
+    ".saen/hooks.mjs": "sha256-390948e028d519fa22ec66ccc75459319ba5182c4da2bcd172fe60d627424708",
     ".saen/judge-check.mjs": "sha256-464df84933c8adcaf198282f2cfc4e3d6f43019b9e90ae8e8d5f2bddebfd8955",
     ".saen/judge-writes.mjs": "sha256-4ecfa95ee3f5ca83899bb7fff37e3e9f1b5b5a4191f7837ab65aa459d019528b",
     ".saen/kit-feedback.mjs": "sha256-d1d79f2aaa8cb9f02f4cead92a36a83a985bd47dc0f53577de33be0a60b71547",
@@ -206,7 +206,7 @@
     "docs/workflow/recipes/stack-port-check.md": "sha256-a72e80ec83b27bb7bc4f8446ee8a6deb8512f3a1ccc936789b576e2177c6a0a3",
     "docs/workflow/recipes/story-database-supabase.md": "sha256-136290d6e967ce007915edcefb2b0cea475830105ec4041655f7bf7f4b121e44",
     "docs/workflow/sessions.md": "sha256-f80f1690c2b0b7ef1224471fb4b36179297634aaf6988e938a1daf4a1aeb1762",
-    "docs/workflow/settings-release.md": "sha256-b6122aecfe9697b125354397333f229d90803b24cbf5da680557a0addb1d3edc",
+    "docs/workflow/settings-release.md": "sha256-367905f347e90b10ff1e7a7e43ad63dd67cdcd3416225308cf12ed8da2860f23",
     "docs/workflow/settings.md": "sha256-7ff80594958fde1ab70628e1a8cf7e8daab4f07fa8a2cee15ed550247ce8a75b",
     "docs/workflow/two-machines.md": "sha256-a87ad2cc7e06b49176e8fb300307b870376cda212462b63ba04312896d16b0c0"
   }
