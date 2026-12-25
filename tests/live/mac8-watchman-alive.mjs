@@ -15,7 +15,7 @@
  *
  *   1. A repo with the copy's core and guard layers synced in by its own CLI (epic-repo.mjs), `watchman.enabled`,
  *      `everyMin` 1, committed on main; the fixture home and the scene's state folder.
- *   2. The owner runs `hooks.mjs add` in the repo in a terminal (`script` gives it one; the typed answer is `yes`):
+ *   2. The owner runs `hooks.mjs add` in the repo in a terminal (`script` on Linux, `expect` on macOS gives it one; the typed answer is `yes`):
  *      the launcher copy and the fixture home's ~/.claude/settings.json entries. Every SessionStart entry there runs
  *      as Claude Code runs it (bash -c, CLAUDE_PROJECT_DIR and working folder the session's cwd, the SessionStart
  *      JSON on stdin) with cwd the fixture home (the Mac's home folder as the kit sees it).
@@ -30,7 +30,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -50,8 +50,25 @@ const print = (uid, label) => runText('/bin/launchctl', ['print', `gui/${uid}/${
 const realState = (uid) => ({ loaded: print(uid, REAL_LABEL).status === 0, plist: readText(join(realAgents(), `${REAL_LABEL}.plist`)) })
 /** The hook commands of one event in a settings file ([] when none). */
 const entriesOf = (file, event) => (json(existsSync(file) ? readFileSync(file, 'utf8') : 'null')?.hooks?.[event] ?? []).flatMap((group) => group.hooks ?? []).filter((one) => one.type === 'command')
-/** `hooks.mjs add` in a terminal: util-linux `script -qec <cmd> /dev/null`, BSD (macOS) `script -q /dev/null <cmd...>`. */
-const terminalArgs = (node) => (process.platform === 'darwin' ? ['-q', '/dev/null', node, '.saen/hooks.mjs', 'add'] : ['-qec', `'${node}' .saen/hooks.mjs add`, '/dev/null'])
+/** The expect script that types `yes` at `hooks.mjs add` in a pseudo terminal; argv 0 is node, the exit is add's. */
+const EXPECT = [
+  'set timeout 60',
+  'spawn -noecho [lindex $argv 0] .saen/hooks.mjs add',
+  'expect { -re {type yes} { send "yes\\r"; exp_continue } eof }',
+  'lassign [wait] pid id os code',
+  'exit $code',
+].join('\n')
+/**
+ * `hooks.mjs add` in a terminal. util-linux: `script -qec <cmd> /dev/null` with the answer on stdin. macOS: BSD
+ * `script` refuses a stdin that is not a terminal ("tcgetattr/ioctl: Operation not supported on socket", the Mac run
+ * of 2026-12-25), so the system's /usr/bin/expect opens the terminal and types the answer.
+ */
+function addInTerminal(top, env, home) {
+  if (process.platform !== 'darwin') return spawnSync('script', ['-qec', `'${process.execPath}' .saen/hooks.mjs add`, '/dev/null'], { cwd: top, env, input: 'yes\n', encoding: 'utf8', timeout: 60_000 })
+  const file = join(home, 'hooks-add.exp')
+  writeFileSync(file, `${EXPECT}\n`)
+  return spawnSync('/usr/bin/expect', [file, process.execPath], { cwd: top, env, encoding: 'utf8', timeout: 90_000 })
+}
 
 if (macOnly()) {
   await runScene('m8: the watchman is alive on macOS (a test label), and the no-kit session notice for the home', 8 * 60_000, async (ctx) => {
@@ -76,8 +93,8 @@ async function steps(ctx, s, home) {
   const top = repo.top
 
   // 2. hooks.mjs add, then the notice for the home
-  const add = spawnSync('script', terminalArgs(process.execPath), { cwd: top, env: s.env, input: 'yes\n', encoding: 'utf8', timeout: 60_000 })
-  say(`hooks.mjs add: exit ${add.status}\n${(add.stdout ?? '').trim().split('\n').slice(-5).join('\n')}`)
+  const add = addInTerminal(top, s.env, home)
+  say(`hooks.mjs add: exit ${add.status}\n${(add.stdout ?? '').trim().split('\n').slice(-5).join('\n')}${add.stderr?.trim() ? `\nstderr: ${quote(add.stderr, 300)}` : ''}`)
   gitIn(top, s.env, 'add', '-A'), gitIn(top, s.env, 'commit', '-q', '--allow-empty', '-m', 'the hook entries')
   const starts = entriesOf(join(home, '.claude', 'settings.json'), 'SessionStart')
   const input = JSON.stringify({ session_id: 'scene', transcript_path: join(home, 't.jsonl'), cwd: home, hook_event_name: 'SessionStart', source: 'startup' })
