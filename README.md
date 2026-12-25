@@ -1,7 +1,7 @@
 # sl-kit
 
 A process kit for repos worked on with Claude Code: rules, templates, small Node scripts and skills that keep agents
-inside a plan the owner approved, and records that show each check ran. This README describes kit 1.9.6.
+inside a plan the owner approved, and records that show each check ran. This README describes kit 1.9.9.
 
 [![The sl-kit flow page: a column each for you, the main session, agents, scripts and GitHub][flow-image]][flow]
 
@@ -190,7 +190,7 @@ You need Node 22.12 or later and a git repo. The package and the command are cal
    is replaced without asking, so move it first or list it under `exclude`:
 
    ```sh
-   K="saenlabs-kit@1.9.6"
+   K="saenlabs-kit@1.9.9"
    npx --yes --package "$K" saenlabs-kit sync --dry-run
    ```
 

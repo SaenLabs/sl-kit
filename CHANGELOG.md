@@ -4,6 +4,43 @@ All notable changes to `saenlabs-kit` are listed here, newest first. The package
 (`kitVersion` in `kit/kit.json`) are always the same number, and a test checks it. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.9.9
+
+A push of an epic's integration branch or of the release branch now runs as its own command. The guard runs before a
+Bash text, so the rule that refuses a `wip` commit on such a push saw only commits that already existed: in a real
+session on 1.9.8, `git commit --allow-empty -qm "wip: save" && git push -q origin feature/epic-12-x` was let through and
+the `wip` commit reached origin.
+
+Changed:
+
+- A text that pushes an integration or release branch is refused when it also runs, before the push, any git command
+  other than `status`, `log`, `diff`, `show`, `add`, `rev-parse` or a `fetch` with no `:`; a git global option other
+  than `-C`, `-c`, `--config-env` or `--no-pager` before the push also refuses. A `fetch` passes only when the push
+  sends `HEAD` or a local branch, not `FETCH_HEAD`, a remote-tracking ref or a commit. With a function, a loop, `&`, a
+  pipe or a heredoc holding `$(…)` in the text, a git command anywhere in it counts. The line is `this text runs git
+  commands before its push of an integration or release branch, so the wip check cannot see their commits: run the
+  push as its own command.` No override passes it. Pushed alone, the branch is judged as in 1.9.8. A push of any
+  other branch is as before.
+- `node .saen/hooks.mjs add`, when it refuses a state folder looser than 700, now names the remedy
+  (`chmod 700 '<path>'`).
+- The install steps in `README.md` name this version (they named 1.9.6).
+
+Known limits: the rule is a mistake guard, not a security boundary. It does not see a git run by a program that is not a
+wrapper (`flock … git …`), a shell text held in a variable, a script file, a trap text, or a git setting that runs a
+program (e.g. `core.fsmonitor`).
+
+Upgrade: sync 1.9.9 and commit the result. No setting changes.
+
+Proof (row 42 of `tests/live/prove.mjs`, run on a Linux machine against this version and against the 1.9.8 tarball;
+rows 26 to 41 were run again against this version and all pass):
+
+| Row | Promise | 1.9.9 | 1.9.8 |
+|---|---|---|---|
+| 42 | A push runs as its own command | PASS: the chain with a `wip` commit and the push of `feature/epic-12-x` refused, origin without the branch; the same chain pushing a story branch passes; split, the push alone is refused naming the commit | FAIL: the chain is let through and the `wip` commit is on origin |
+
+Tarball (`npm pack` of this tree): `saenlabs-kit-1.9.9.tgz`, sha256
+`2e1470baf0a5c8fdc23667ada63fe07bebeb729d46f80e6fce562ab2463ecad1`, 248 files.
+
 ## 1.9.8
 
 The full run, the full browser walk, journeys and phone runs now happen once, at release, and every epic must register

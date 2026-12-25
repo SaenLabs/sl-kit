@@ -272,6 +272,19 @@ describe('DW-5 the copy before a write', () => {
       expect(bytes(w.repoFile).equals(old)).toBe(true)
     }
   })
+  it('120.1 DW-4 (A-M5): a state folder looser than 700 names its remedy, still followed by ; nothing written', async () => {
+    state = join(temp('kit-hooks-state-'), 'state')
+    process.env.SAEN_STATE_DIR = state
+    mkdirSync(state, { mode: 0o755 })
+    chmodSync(state, 0o755)
+    const w = world(['brief-warning'], { layers: ['core'] })
+    put(w.repoFile, { model: 'x' })
+    const old = bytes(w.repoFile)
+    const s = sys(w)
+    expect(await main(['add'], s)).toBe(1)
+    expect(s.lines.at(-1)).toBe(`hooks: refused: the copy of ${w.repoFile} could not be made (${state} has a looser mode than 700: chmod 700 '${state}'); nothing written`)
+    expect(bytes(w.repoFile).equals(old)).toBe(true)
+  })
 })
 
 describe('DW-6 refusals: exit 1, nothing written', () => {

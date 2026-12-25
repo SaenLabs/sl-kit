@@ -358,17 +358,30 @@ describe('mac-proof.mjs: the logs go only to a PRIVATE repository the caller nam
   })
 })
 
-describe('the 1.9.8 release files (story 119.14 DW-4, DW-5)', () => {
+describe('the release files of 1.9.9 and 1.9.8 (stories 119.14 DW-4, DW-5 and 120.2)', () => {
   const REPO = join(LIVE, '..', '..')
   const json = (rel) => JSON.parse(readFileSync(join(REPO, rel), 'utf8'))
   const log = readFileSync(join(REPO, 'CHANGELOG.md'), 'utf8')
   const entry = log.slice(log.indexOf('\n## 1.9.8\n'), log.indexOf('\n## 1.9.7\n'))
-  it('the version is 1.9.8 in package.json, package-lock.json, kit/kit.json and the root kit lock', () => {
-    expect([json('package.json').version, json('package-lock.json').version, json('kit/kit.json').kitVersion, json('.saen/process-kit.lock.json').kitVersion]).toEqual(['1.9.8', '1.9.8', '1.9.8', '1.9.8'])
+  it('the version is 1.9.9 in package.json, package-lock.json, kit/kit.json and the root kit lock', () => {
+    expect([json('package.json').version, json('package-lock.json').version, json('kit/kit.json').kitVersion, json('.saen/process-kit.lock.json').kitVersion]).toEqual(['1.9.9', '1.9.9', '1.9.9', '1.9.9'])
   })
-  it('one 1.9.8 entry, the newest, with the known limits the rulings name', () => {
+  it("README.md names package.json's version, on line 4 and in the K= line of the install steps", () => {
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8')
+    const version = json('package.json').version
+    expect(readme.split('\n')[3]).toContain(`This README describes kit ${version}.`)
+    expect([...readme.matchAll(/K="saenlabs-kit@([^"]*)"/g)].map((m) => m[1])).toEqual([version])
+  })
+  it('one 1.9.9 entry, the newest; it names no story, epic, ruling or attack id and gives the tarball with its sha256', () => {
+    expect(log.match(/^## 1\.9\.9$/gm)).toHaveLength(1)
+    expect(/^## (\d+\.\d+\.\d+)$/m.exec(log)?.[1]).toBe('1.9.9')
+    const newest = log.slice(log.indexOf('\n## 1.9.9\n'), log.indexOf('\n## 1.9.8\n'))
+    expect(newest).not.toMatch(/\b1(?:19|20)\.\d+|STORY-|\bEpic 1\d\d\b|\b[Rr]uling R\d|\bA2?-[HML]\d/)
+    expect(newest).toMatch(/`saenlabs-kit-1\.9\.9\.tgz`, sha256\s+`[0-9a-f]{64}`, \d+ files\./)
+    expect(newest.split('\n').filter((line) => !line.startsWith('|') && line.length > 120)).toEqual([])
+  })
+  it('one 1.9.8 entry, with the known limits the rulings name', () => {
     expect(log.match(/^## 1\.9\.8$/gm)).toHaveLength(1)
-    expect(/^## (\d+\.\d+\.\d+)$/m.exec(log)?.[1]).toBe('1.9.8')
     const limits = entry.slice(entry.indexOf('Known limits:'), entry.indexOf('Proof ('))
     for (const text of ['mistake guard, not a security boundary', 'as broken lines', '<run id> rel <v> rv <8 hex>', '`checks.worktreeReady: true`', 'Not in this release:']) expect(limits).toContain(text)
   })
@@ -407,9 +420,9 @@ describe('prove.mjs: the Mac rows', () => {
     expect(mac.filter((row) => row.paid).map((row) => row.n)).toEqual(['m5'])
     for (const row of mac) expect(existsSync(join(LIVE, row.file)), row.file).toBe(true)
   })
-  it("the 1.9.8 rows: 26 to 41 and m6 to m9 (R11, R12, R14 and R15's mac parts), each baseFails, each with its scene; ids stay one digit (DW-1, DW-6)", () => {
+  it("the 1.9.8 rows and later: 26 to 42 and m6 to m9 (R11, R12, R14 and R15's mac parts), each baseFails, each with its scene; ids stay one digit (DW-1, DW-6)", () => {
     const rows = ROWS.filter((row) => homeRow(row.n))
-    expect(rows.map((row) => row.n)).toEqual([26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 'm6', 'm7', 'm8', 'm9'])
+    expect(rows.map((row) => row.n)).toEqual([26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 'm6', 'm7', 'm8', 'm9'])
     for (const row of rows) expect([row.baseFails, row.paid ?? false, existsSync(join(LIVE, row.file))], row.file).toEqual([true, false, true])
     expect(rows.filter((row) => row.mac).map((row) => [row.n, row.file])).toEqual([['m6', 'mac6-python-first.mjs'], ['m7', 'mac7-platform-skips.mjs'], ['m8', 'mac8-watchman-alive.mjs'], ['m9', 'mac9-zsh-stop-server.mjs']])
     expect([rowIds('m9'), rowIds('m10'), rowIds('26,41,m6')]).toEqual([['m9'], null, [26, 41, 'm6']])

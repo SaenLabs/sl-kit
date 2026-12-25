@@ -112,6 +112,117 @@ describe('DW-4, DW-5, B-8: owner-only: the agent\'s override never passes; the o
   }, 60_000)
 })
 
+// ── story 120.1 (kit 1.9.9): a push of an integration or release branch runs as its own command ──
+
+const SAME = 'command-guard: this text runs git commands before its push of an integration or release branch, so the wip check cannot see their commits: run the push as its own command.\n'
+const SAME_TEXT = { status: 2, stderr: SAME }
+const PUSH = `git push origin ${BRANCH}`
+/** A lab with origin, BRANCH holding a clean commit, and story/12.1-x beside it. */
+function cleanLab(settings) {
+  const { lab } = labWith('feat(12.1): b', settings)
+  lab.git('branch', 'story/12.1-x')
+  return lab
+}
+
+describe('120.1 DW-1 (A-H1): before a guarded push, only status, log, diff, show, add, rev-parse and fetch with no `:` pass', () => {
+  const BEFORE = ['git commit -m wip', 'git commit -m fix', 'git commit --amend --no-edit', 'git merge story/12.1-x',
+    'git reset --hard story/12.1-x', `git branch -f ${BRANCH} story/12.1-x`, `git checkout -B ${BRANCH}`, `git switch -C ${BRANCH}`,
+    `git worktree add -B ${BRANCH} ../w`, `git fetch origin a:${BRANCH}`, 'git ci -m x', 'git --work-tree . commit -m x',
+    'git cherry-pick story/12.1-x', 'git -P commit -m x', 'git -P status', 'git fetch origin "$REF"', 'git', 'git -C']
+  it('each verb not on the list, an unknown verb, an alias and a global option not on the list: refused with the fixed line', async () => {
+    const lab = cleanLab()
+    await each(lab, BEFORE.map((c) => `${c} && ${PUSH}`), SAME_TEXT)
+    await each(lab, [`git checkout story/12.1-x && git push origin HEAD:${BRANCH}`, `git commit -m wip; git push -u origin HEAD:refs/heads/${BRANCH}`,
+      `git commit -m wip\n${PUSH}`, `git push origin story/12.1-x && ${PUSH}`], SAME_TEXT)
+  }, 180_000)
+  it('in any folder or repo, in $(…), a subshell, sh -c and bash -c texts: refused', async () => {
+    const lab = cleanLab()
+    const other = new GuardLab()
+    await each(lab, [`git -C ${other.repo} commit -m wip && ${PUSH}`, `(cd ${other.repo} && git commit -m wip) && ${PUSH}`,
+      `cd /tmp && git commit -m x; cd ${lab.repo} && ${PUSH}`, `echo "$(git commit -m wip)" && ${PUSH}`, `(git commit -m wip) && ${PUSH}`,
+      `sh -c 'git commit -m wip' && ${PUSH}`, `bash -c "git commit -m wip && ${PUSH}"`, `git -C ${lab.repo} commit -m x && git -C ${lab.repo} push origin ${BRANCH}`], SAME_TEXT)
+  }, 120_000)
+  it('read-only git before the push, or a push of story/* or another branch after a commit: passes', async () => {
+    const lab = cleanLab()
+    await each(lab, [`git add -A && ${PUSH}`, `git fetch && ${PUSH}`, `git status; ${PUSH}`, `git fetch origin main && ${PUSH}`,
+      `git --no-pager log -1 && git -C ${lab.repo} diff --stat && git -c core.quotepath=off show HEAD && git rev-parse HEAD && ${PUSH}`,
+      `git --config-env=core.pager=PAGER status && ${PUSH}`, `${PUSH} && git commit -m wip`, `echo "$(git rev-parse HEAD)" && ${PUSH}`], PASS)
+    lab.git('checkout', '-q', '-b', 'story/12.2-y')
+    lab.git('branch', 'fix/x')
+    await each(lab, ['git commit -m wip && git push origin story/12.2-y', 'git commit --amend --no-edit && git push origin HEAD:story/12.2-y',
+      'git merge main && git push origin fix/x'], PASS)
+  }, 120_000)
+  it('the release branch is judged; where the release settings cannot be read, every branch is judged', async () => {
+    const release = new GuardLab({ settings: { layers: ['core', 'guard'], releaseChecks: { branch: 'release/*' } } })
+    release.remote()
+    release.git('checkout', '-q', '-b', 'release/1.2')
+    release.commit('feat: notes', 'src/r.js')
+    expect(await release.guard('git commit -m x && git push origin release/1.2')).toEqual(SAME_TEXT)
+    const plain = new GuardLab()
+    plain.remote()
+    plain.git('checkout', '-q', '-b', 'release/1.2')
+    expect(await plain.guard('git commit -m x && git push origin release/1.2')).toEqual(PASS)
+    // no default branch to read them from (no origin, no main or master): rules-198.mjs readDefaultRelease is in error
+    const split = new GuardLab()
+    split.git('branch', '-m', 'main', 'trunk')
+    split.git('checkout', '-q', '-b', 'fix/x')
+    expect(await split.guard('git commit -m x && git push origin fix/x')).toEqual(SAME_TEXT)
+    expect(await split.guard('git push origin fix/x')).toEqual(PASS)
+  }, 120_000)
+  it('R-M1: a fetch before a push of FETCH_HEAD or a remote-tracking ref: refused; of HEAD or a local branch: passes', async () => {
+    const lab = cleanLab()
+    lab.git('push', '-q', 'origin', 'story/12.1-x')
+    await each(lab, [`git fetch . story/12.1-x && git push origin FETCH_HEAD:${BRANCH}`,
+      `git fetch origin && git push origin origin/story/12.1-x:${BRANCH}`,
+      `git fetch origin && git push origin refs/remotes/origin/story/12.1-x:${BRANCH}`, `${PUSH} & git fetch; git push origin FETCH_HEAD:${BRANCH}`], SAME_TEXT)
+    await each(lab, [`git fetch && ${PUSH}`, `git fetch origin && git push origin HEAD:${BRANCH}`,
+      `git fetch origin && git push origin refs/heads/${BRANCH}:${BRANCH}`, `git status && git push origin FETCH_HEAD:${BRANCH}`], PASS)
+  }, 120_000)
+  it('R-L1: a heredoc holding $(git commit …) on the push (expanded before it, read after it): refused', async () => {
+    const lab = cleanLab()
+    await each(lab, [`${PUSH} <<EOF\n$(git commit --allow-empty -m "wip: save")\nEOF`,
+      `${PUSH} <<EOF\n\`git commit --allow-empty -m "wip: save"\`\nEOF`], SAME_TEXT)
+    await each(lab, [`${PUSH} <<EOF\nplain text\nEOF`], PASS)
+  }, 60_000)
+  it('an alias set by -c and a verb that is not literal stay refused by the guard\'s own git checks', async () => {
+    const lab = cleanLab()
+    for (const command of [`git -c alias.st=commit st && ${PUSH}`, `git $VERB && ${PUSH}`]) expect((await lab.guard(command)).status, command).toBe(2)
+  }, 60_000)
+})
+
+describe('120.1 DW-2 (A-M2): with a function, a loop, & or a pipe, a git command anywhere counts as before the push', () => {
+  it('the function, for, while, & and pipe cases: refused; the same with read-only git only: passes', async () => {
+    const lab = cleanLab()
+    await each(lab, [`p() { ${PUSH}; }; git commit --allow-empty -m wip; p`, `function p { ${PUSH}; }; git commit --allow-empty -m wip; p`,
+      `for i in 1 2; do ${PUSH}; git commit --allow-empty -m wip; done`, `while true; do ${PUSH}; git commit -m wip; done`,
+      `{ sleep 1; ${PUSH}; } & git commit --allow-empty -m wip; wait`, `${PUSH} & git commit -m wip; wait`, `${PUSH} | git commit -m wip`,
+      `sh -c '${PUSH} & git commit -m wip; wait'`], SAME_TEXT)
+    await each(lab, [`for i in 1 2; do ${PUSH}; git status; done`, `${PUSH} & git fetch; wait`, `${PUSH} 2>&1 | tail -3`], PASS)
+  }, 120_000)
+})
+
+describe('120.1 DW-3 (A-M1): the refusal is the hard key push: no override, no owner-away words, no push notification', () => {
+  it('SAEN_GUARD_OVERRIDE in the text or the hook, and the owner\'s own words, never pass it; recorded with key push, not owner-only', async () => {
+    const lab = cleanLab()
+    await each(lab, [`SAEN_GUARD_OVERRIDE="needed" git commit -m x && SAEN_GUARD_OVERRIDE="needed" ${PUSH}`], SAME_TEXT)
+    await each(lab, [`git commit -m x && ${PUSH}`], SAME_TEXT, { env: { SAEN_GUARD_OVERRIDE: 'needed for the merge' } })
+    const transcript = join(lab.root, 'session.jsonl')
+    const words = 'commit and push the integration branch in one go'
+    writeFileSync(transcript, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: new Date(Date.now() + 60_000).toISOString(), message: { role: 'user', content: `Yes, ${words}.` } })}\n`, { mode: 0o600 })
+    const hook = (command) => ({ tool_name: 'Bash', session_id: 'check-120-1', transcript_path: transcript, tool_input: { command } })
+    expect(await lab.guard(hook(`git commit -m x && ${PUSH}`))).toEqual(SAME_TEXT)
+    expect(await lab.guard(hook(`git commit -m x && SAEN_GUARD_OVERRIDE="the owner wrote: ${words}" ${PUSH}`))).toEqual(SAME_TEXT)
+    const lines = lab.records('guard-refusals.jsonl')
+    expect(lines.map((l) => [l.guard, l.key, l.ownerOnly])).toEqual([['command-guard', 'push', false], ['command-guard', 'push', false]])
+    expect(lines.every((l) => !l.line.includes(AWAY))).toBe(true)
+    expect(lab.records('guard-overrides.jsonl')).toEqual([])
+  }, 60_000)
+  it('the 1.9.8 wip-subject refusal stays owner-only when the push is its own command', async () => {
+    const { lab, wip } = labWith('wip: half done')
+    expect(await lab.guard(PUSH)).toEqual(refusedFor(wip))
+  }, 60_000)
+})
+
 // ── story 119.20 DW-8: a push of the integration branch waits for the fix pass's re-review, as the epic PR does ──
 
 const REC = await import(join(KIT, 'core', '.saen', 'review-record.mjs'))

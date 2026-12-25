@@ -266,7 +266,10 @@ async function writeOne(key, file, text, system) {
       const state = openState(system)
       if (saveOnce(state, name, file.bytes)) copy = join(state.path, name)
     } catch (error) {
-      return `the copy of ${file.path} could not be made (${error?.message ?? error})`
+      const said = String(error?.message ?? error)
+      const loose = / has a looser mode than 700$/.exec(said) // 1.9.9 (A-M5): name the remedy
+      const quoted = loose ? `'${said.slice(0, loose.index).replaceAll("'", "'\\''")}'` : ''
+      return `the copy of ${file.path} could not be made (${loose ? `${said}: chmod 700 ${quoted}` : said})`
     }
     if (copy === null) return `the copy of ${file.path} could not be made`
     system.out(`${NAME}: copy of ${file.path}: ${copy}\n`)
